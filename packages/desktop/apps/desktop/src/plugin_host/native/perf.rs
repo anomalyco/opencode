@@ -1,8 +1,9 @@
-//! `ui.perfChart`: native GPU vector charts over the current window's published `PerfSnapshot`.
+//! `ui.perfChart`: native GPU vector charts over the current window's live ring or published snapshot.
 //!
-//! Reads `Dep::Perf` so standalone mounts stay reactive; inside `plugins/perf/view.js`, surrounding
-//! `v.Memo` blocks key on `window.revision` (4 Hz) or `process.revision` (1 Hz), creating a fresh
-//! `Rc<ShapeBuilder>` only when data changes so Rune repaints strictly the updated chart rect.
+//! Live frame charts (`histogram`, `alloc`, `tapeH`, `tapeV`) mount via `El::shape_with_rev` keyed
+//! on the window's passive `drawn_gen` cell so every real `Drawn` frame updates GPU vector bars
+//! directly inside paint with recycled `Shape` storage, zero JS calls, zero layout, and zero
+//! sibling repaint. `Seeded` scenes, `stageRing`, and memory sparklines stay on static `.shape_with`.
 
 #![forbid(unsafe_code)]
 
@@ -32,6 +33,21 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 
     cx::read(Dep::Perf);
     let label = kind_label(kind);
+
+    if let Some(src) = cx::with_app(|app| crate::shell::perf::live_chart_source(app, kind)).flatten() {
+        let handle = src.handle;
+        let budget_ms = src.budget_ms;
+        return Ok(el()
+            .role("img")
+            .label(label)
+            .w_full()
+            .h_full()
+            .paint_contained_self()
+            .shape_with_rev(src.drawn_gen, move |sz, scale, shape| {
+                handle.build_live_chart(kind, budget_ms, dark, sz, scale, &opts, shape)
+            }));
+    }
+
     let Some(snap) = cx::with_app(crate::shell::perf::snapshot_for_window) else {
         return Ok(el().role("img").label(label).w_full().h_full());
     };

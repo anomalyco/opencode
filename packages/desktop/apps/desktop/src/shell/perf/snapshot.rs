@@ -137,6 +137,8 @@ pub struct PerfWindow {
     pub eligible_stage_frames: usize,
     pub dominant_breach_stage: Option<&'static str>,
     pub caches: PerfCaches,
+    /// Hysteresis-smoothed Y-axis ceiling from live `CeilState`; `None` for `Seeded`/empty scenes.
+    pub ceil_ms: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +249,7 @@ impl PerfSnapshot {
                 eligible_stage_frames: 0,
                 dominant_breach_stage: None,
                 caches: PerfCaches::default(),
+                ceil_ms: None,
             },
             process: PerfProcess::empty(),
         }
@@ -352,6 +355,7 @@ pub fn project_window(
     observed: bool,
     minimum_samples: u16,
     origin: Instant,
+    ceil_ms: Option<f32>,
 ) -> PerfWindow {
     let hist = snap.latency();
     let verdict = match snap.verdict() {
@@ -392,6 +396,7 @@ pub fn project_window(
         eligible_stage_frames: snap.eligible_stage_frames(),
         dominant_breach_stage: snap.dominant_breach_stage().map(stage_name),
         caches,
+        ceil_ms,
     }
 }
 
@@ -653,11 +658,13 @@ pub fn to_summary_js_val(ctx: &mut HostCtx<'_>, snap: &PerfSnapshot) -> Val {
     let act = activity_obj(ctx, w.activity);
     let lat = latency_obj(ctx, &w.latency);
     let caches = caches_obj(ctx, w.caches);
-    let ceil_ms = super::charts::compute_frame_ceil(
-        &w.frames,
-        w.latency.budget_ms as f32,
-        w.latency.p995.as_ref().map(|b| b.lower_ms as f32),
-    );
+    let ceil_ms = w.ceil_ms.unwrap_or_else(|| {
+        super::charts::compute_frame_ceil(
+            &w.frames,
+            w.latency.budget_ms as f32,
+            w.latency.p995.as_ref().map(|b| b.lower_ms as f32),
+        )
+    });
     let has_frames = w.latency.count > 0 || !w.frames.is_empty();
     let (mut alloc_sum, mut alloc_count) = (0u128, 0u64);
     for pt in &w.frames {

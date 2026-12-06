@@ -14,8 +14,22 @@ use super::snapshot::{PerfActivity, PerfProcess, PerfSnapshot};
 /// Maximum publication rate to JS (`4 Hz` ceiling, never a repeating clock).
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
 
+/// One-shot trailing flush delay matching [`PUBLISH_INTERVAL`] so a burst ending mid-cooldown
+/// flushes its final bar and 4 Hz numbers once without spinning.
+const TRAILING_FLUSH_SECS: f64 = 0.25;
+
 /// Single non-rearming settle delay so moving activity transitions to `Idle` once drawing stops.
 const IDLE_SETTLE_SECS: f64 = 2.15;
+
+/// Explicit marker replacing a `bool` for whether `lifecycle::poll` settled strictly `perf`'s own
+/// decoded image(s).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PendingImageDecode {
+    #[default]
+    None,
+    SelfOnly,
+}
+
 /// Shared monotonic counters carried across `Hidden <-> Visible` transitions.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Counters {
@@ -51,18 +65,19 @@ pub(super) enum CaptureLease {
     },
 }
 
-/// Non-rearming idle settle schedule while [`PerfState::Visible`].
+/// Non-rearming trailing-flush and idle-settle schedule while [`PerfState::Visible`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum SettlePhase {
+pub(super) enum IdleTimer {
     #[default]
     Quiet,
-    Armed { due_clock: f64 },
+    TrailingFlush { due_clock: f64 },
+    IdleSettle { due_clock: f64 },
 }
 
 /// Pending publication state while [`PerfState::Visible`].
 pub(super) enum PublishedView {
     None,
-    Ready { snapshot: Rc<PerfSnapshot>, at: Instant },
+    Ready { snapshot: Rc<PerfSnapshot>, at: Instant, at_clock: f64 },
 }
 
 impl PublishedView {
@@ -77,6 +92,19 @@ impl PublishedView {
         match self {
             Self::None => true,
             Self::Ready { at, .. } => now.saturating_duration_since(*at) >= PUBLISH_INTERVAL,
+        }
+    }
+
+    fn ceil_rose(&self, ceil_ms: f32) -> bool {
+        self.snapshot()
+            .and_then(|s| s.window.ceil_ms)
+            .is_some_and(|prev| ceil_ms.is_finite() && ceil_ms > prev)
+    }
+
+    fn trailing_due_clock(&self, clock: f64) -> f64 {
+        match self {
+            Self::None => clock + TRAILING_FLUSH_SECS,
+            Self::Ready { at_clock, .. } => (at_clock + TRAILING_FLUSH_SECS).max(clock + 1e-3),
         }
     }
 }
@@ -101,7 +129,7 @@ pub(super) enum PerfState {
     /// Actively displayed in a visible global window slot (`window.bottom` or `window.right`).
     Visible {
         capture_lease: CaptureLease,
-        settle: SettlePhase,
+        timer: IdleTimer,
         published: PublishedView,
         control_sync: ControlSync,
         counters: Counters,
@@ -114,11 +142,10 @@ pub(super) enum PerfState {
 }
 
 impl PerfState {
-    /// Returns whether [`step`] with `Event::Poll` would mutate state or emit a publish, lease, or
-    /// gate effect. Allows `mod.rs::poll` to return early without `DerefMut` on `PERF` during
-    /// cooldown, frozen, seeded, or unchanged self-image frames. Cumulative `FeedCache` deltas
-    /// (`last_plugin_hits`/`last_plugin_renders`) wait and flush together on the next `step`
-    /// (`WindowMonitor::record_cache` is a monotonic `saturating_add`).
+    /// Returns whether [`step`] with `Event::Poll` would mutate state or emit a publish, wake,
+    /// lease, or gate effect. Allows `mod.rs::poll` to return early without `DerefMut` on `PERF`
+    /// during cooldown (once `TrailingFlush` is armed), frozen, seeded, or unchanged frames.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn needs_poll_step(
         &self,
         displayed: bool,
@@ -126,12 +153,13 @@ impl PerfState {
         now: Instant,
         capture: Capture,
         raw_gen: u64,
+        ceil_ms: f32,
         proc_rev: u64,
     ) -> bool {
         match self {
             Self::Seeded { .. } => false,
             Self::Hidden { .. } => displayed,
-            Self::Visible { capture_lease, settle, published, control_sync, counters } => {
+            Self::Visible { capture_lease, timer, published, control_sync, counters } => {
                 if !displayed {
                     return true;
                 }
@@ -145,17 +173,25 @@ impl PerfState {
                 let has_new_win = raw_gen != counters.last_raw_gen;
                 let has_new_proc = effective_proc_rev != counters.last_proc_rev;
                 let interval_ok = published.interval_elapsed(now);
-                let settle_due = matches!(
-                    settle,
-                    SettlePhase::Armed { due_clock } if clock + 1e-6 >= *due_clock
-                );
+                let ceil_rose = published.ceil_rose(ceil_ms);
+                let timer_due = match timer {
+                    IdleTimer::Quiet => false,
+                    IdleTimer::TrailingFlush { due_clock }
+                    | IdleTimer::IdleSettle { due_clock } => clock + 1e-6 >= *due_clock,
+                };
+                let arm_trailing = has_new_win
+                    && !interval_ok
+                    && capture != Capture::Frozen
+                    && !matches!(timer, IdleTimer::TrailingFlush { .. });
                 let immediate = matches!(published, PublishedView::None)
                     || *control_sync != ControlSync::Clean
-                    || capture_changed;
+                    || capture_changed
+                    || ceil_rose;
                 immediate
                     || lease_mismatch
                     || ((has_new_win || has_new_proc) && interval_ok)
-                    || settle_due
+                    || timer_due
+                    || arm_trailing
             }
         }
     }
@@ -185,11 +221,12 @@ pub(super) enum Event {
     Poll {
         displayed: bool,
         app_changed: bool,
-        self_image_only: bool,
+        pending_image: PendingImageDecode,
         clock: f64,
         now: Instant,
         capture: Capture,
         raw_gen: u64,
+        ceil_ms: f32,
         proc_rev: u64,
         hits: u64,
         renders: u64,
@@ -285,13 +322,13 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             *state = hidden;
         }
         (
-            PerfState::Visible { capture_lease, settle, published, control_sync, counters },
+            PerfState::Visible { capture_lease, timer, published, control_sync, counters },
             Event::Rest,
         ) => {
             if matches!(capture_lease, CaptureLease::Frozen { .. }) {
                 *state = PerfState::Visible {
                     capture_lease,
-                    settle,
+                    timer,
                     published,
                     control_sync,
                     counters,
@@ -305,7 +342,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                 // Never schedule a wake inside `on_rest`; wait for a real user wake to publish `Rest`.
                 *state = PerfState::Visible {
                     capture_lease,
-                    settle: SettlePhase::Quiet,
+                    timer: IdleTimer::Quiet,
                     published,
                     control_sync: next_sync,
                     counters,
@@ -329,7 +366,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             *state = PerfState::Hidden { retained, retained_history, counters };
         }
         (
-            PerfState::Visible { mut capture_lease, settle, published, mut counters, .. },
+            PerfState::Visible { mut capture_lease, timer, published, mut counters, .. },
             Event::ControlApplied {
                 capture_after,
                 reset_cache_baseline,
@@ -363,7 +400,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             }
             *state = PerfState::Visible {
                 capture_lease,
-                settle,
+                timer,
                 published,
                 control_sync: ControlSync::NeedsPublish,
                 counters,
@@ -431,7 +468,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             });
             *state = PerfState::Visible {
                 capture_lease,
-                settle: SettlePhase::Quiet,
+                timer: IdleTimer::Quiet,
                 published: PublishedView::None,
                 control_sync: ControlSync::Clean,
                 counters,
@@ -440,7 +477,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
         (
             PerfState::Visible {
                 mut capture_lease,
-                settle,
+                mut timer,
                 published,
                 control_sync,
                 mut counters,
@@ -448,11 +485,12 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             Event::Poll {
                 displayed: true,
                 app_changed,
-                self_image_only,
+                pending_image,
                 clock,
                 now,
                 capture,
                 raw_gen,
+                ceil_ms,
                 proc_rev,
                 hits,
                 renders,
@@ -498,25 +536,44 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             let has_new_win = raw_gen != counters.last_raw_gen;
             let has_new_proc = effective_proc_rev != counters.last_proc_rev;
             let interval_ok = published.interval_elapsed(now);
-            let settle_due =
-                matches!(settle, SettlePhase::Armed { due_clock } if clock + 1e-6 >= due_clock);
+            let ceil_rose = published.ceil_rose(ceil_ms);
+            let trailing_due = matches!(
+                timer,
+                IdleTimer::TrailingFlush { due_clock } if clock + 1e-6 >= due_clock
+            );
+            let settle_due = matches!(
+                timer,
+                IdleTimer::IdleSettle { due_clock } if clock + 1e-6 >= due_clock
+            );
             let control_dirty = control_sync == ControlSync::NeedsPublish;
             let activity_dirty = control_sync == ControlSync::ActivityOnly;
-            let immediate = matches!(published, PublishedView::None) || control_dirty || trigger_fired;
+            let immediate = matches!(published, PublishedView::None)
+                || control_dirty
+                || trigger_fired
+                || ceil_rose;
             let should_publish = immediate
                 || activity_dirty
                 || ((has_new_win || has_new_proc) && interval_ok)
+                || trailing_due
                 || settle_due;
+            let is_self_img = pending_image == PendingImageDecode::SelfOnly;
 
             if should_publish {
-                // Only bump `window.revision` when actual frame/control data changed — never on an
-                // idle/rest activity transition alone, so JS keeps its existing SVG handles intact.
+                // Only bump `window.revision` when actual frame/control/ceiling data changed —
+                // never on an idle/rest activity transition alone.
                 let bump_win_rev = immediate || has_new_win;
                 let next_win_rev =
                     if bump_win_rev { counters.win_rev.wrapping_add(1) } else { counters.win_rev };
-                let only_settle =
-                    settle_due && !immediate && !activity_dirty && !has_new_win && !has_new_proc;
-                let self_only_draw = (!app_changed || self_image_only) && !has_new_win;
+                let only_settle = (settle_due || trailing_due)
+                    && !immediate
+                    && !activity_dirty
+                    && !has_new_win
+                    && !has_new_proc;
+                // Any publish fired without an app-side mutation (`TrailingFlush`, `IdleSettle`,
+                // 1 Hz memory tick, or self-image decode) is tagged `IgnoreNextUnprompted` so it
+                // never bumps `raw_gen` into a self-observation loop (`LiveBarRing` stays 1:1 with
+                // `WindowMonitor` via passive `drawn_gen`); post-poll input or trigger freeze bypasses.
+                let self_only_draw = !app_changed || is_self_img;
                 fx.push(Effect::Publish {
                     next_win_rev,
                     has_new_win,
@@ -524,22 +581,31 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                     only_settle,
                     self_only_draw,
                 });
-            } else if self_image_only {
-                // A repaint triggered purely by perf's own SVG decode finishing must not re-enter
-                // `raw_gen` and restart the idle settle cycle.
-                fx.push(Effect::SuppressNextSelfDraw);
+            } else {
+                if has_new_win
+                    && !interval_ok
+                    && capture != Capture::Frozen
+                    && !matches!(timer, IdleTimer::TrailingFlush { .. })
+                {
+                    let due_clock = published.trailing_due_clock(clock);
+                    fx.push(Effect::WakeAt(due_clock));
+                    timer = IdleTimer::TrailingFlush { due_clock };
+                }
+                if is_self_img {
+                    fx.push(Effect::SuppressNextSelfDraw);
+                }
             }
 
             *state = PerfState::Visible {
                 capture_lease,
-                settle,
+                timer,
                 published,
                 control_sync,
                 counters,
             };
         }
         (
-            PerfState::Visible { capture_lease, settle: prev_settle, mut counters, .. },
+            PerfState::Visible { capture_lease, timer: prev_timer, mut counters, .. },
             Event::Published {
                 snapshot,
                 now,
@@ -560,12 +626,8 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             counters.last_proc_rev = snapshot.process.revision;
             counters.pub_rev = counters.pub_rev.wrapping_add(1);
 
-            // Single non-rearming settle wake:
-            // - `Active` / `PhantomWake`: always settle to `Idle` once drawing stops.
-            // - `Unknown`: settle when samples exist or a frame delta was observed so short bursts
-            //   never stall on `"warming"`.
-            // - `Rest`: settle once when a poll publishes `Rest` after a user wake (never from
-            //   `on_rest`, and never re-arming when `settle_due` fired).
+            // Single non-rearming idle-settle wake (`TrailingFlush` always transitions to
+            // `IdleSettle` or `Quiet` once flushed; never arm an idle wake for `CeilState`).
             let needs_settle = next_capture != Capture::Frozen
                 && match next_activity {
                     PerfActivity::Active { .. } | PerfActivity::PhantomWake { .. } => true,
@@ -573,27 +635,27 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                     PerfActivity::Rest => !settle_due,
                     PerfActivity::Idle => false,
                 };
-            let settle = if needs_settle {
-                match prev_settle {
-                    SettlePhase::Armed { due_clock } if due_clock > clock + 1e-6 => {
-                        SettlePhase::Armed { due_clock }
+            let timer = if needs_settle {
+                match prev_timer {
+                    IdleTimer::IdleSettle { due_clock } if due_clock > clock + 1e-6 => {
+                        IdleTimer::IdleSettle { due_clock }
                     }
                     _ => {
                         let due_clock = clock + IDLE_SETTLE_SECS;
                         fx.push(Effect::WakeAt(due_clock));
-                        SettlePhase::Armed { due_clock }
+                        IdleTimer::IdleSettle { due_clock }
                     }
                 }
             } else {
-                SettlePhase::Quiet
+                IdleTimer::Quiet
             };
             if self_only_draw {
                 fx.push(Effect::SuppressNextSelfDraw);
             }
             *state = PerfState::Visible {
                 capture_lease,
-                settle,
-                published: PublishedView::Ready { snapshot, at: now },
+                timer,
+                published: PublishedView::Ready { snapshot, at: now, at_clock: clock },
                 control_sync: ControlSync::Clean,
                 counters,
             };
@@ -604,7 +666,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
         ) => {
             *state = PerfState::Visible {
                 capture_lease,
-                settle: SettlePhase::Quiet,
+                timer: IdleTimer::Quiet,
                 published,
                 control_sync,
                 counters,

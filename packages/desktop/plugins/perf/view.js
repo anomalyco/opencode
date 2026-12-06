@@ -751,10 +751,10 @@ function snapHasFrames(snap) {
     return w.hasFrames === true || (w.latency && w.latency.count > 0);
 }
 
-function exportButton(key, env, hasFrames, compact) {
+function exportButton(key, env, hasFrames, compact, sizeOverride) {
     const saving = env.getExportState() === "saving";
     const disabled = saving || !hasFrames;
-    const size = compact ? 24 : 18;
+    const size = sizeOverride != null ? sizeOverride : compact ? 20 : 18;
     const props = {
         key,
         role: "button",
@@ -782,50 +782,16 @@ function exportButton(key, env, hasFrames, compact) {
     return ui.row(props, [ui.icon("download", { size: compact ? 13 : 12, color: "icon-weak" })]);
 }
 
-function tapeChip(key, env) {
-    return ui.row(
-        {
-            key,
-            role: "button",
-            label: "Tape",
-            help: "Collapse to compact chromeless seismograph tape",
-            h: 18,
-            px: 6,
-            radius: 4,
-            fill: "surface-2",
-            border: "border-base",
-            borderWidth: 0.5,
-            align: "center",
-            center: true,
-            hover: "surface-hover",
-            press: "surface-press",
-            hoverTransition: "instant",
-            shrink: false,
-            onPress: () => env.setCompact(true),
-        },
-        [
-            ui.text("Tape", {
-                size: 10.5,
-                weight: "medium",
-                lineHeight: 12,
-                tracking: -0.02,
-                color: "text-chrome",
-                noWrap: true,
-                dir: "ltr",
-            }),
-        ]
-    );
-}
-
-function closeButton(key, env) {
+function closeButton(key, env, size) {
+    const s = size != null ? size : 18;
     return ui.row(
         {
             key,
             role: "button",
             label: "Close Performance",
             help: "Hide Performance monitor (Ctrl/Cmd+Shift+F3)",
-            w: 18,
-            h: 18,
+            w: s,
+            h: s,
             radius: 4,
             center: true,
             hover: "surface-hover",
@@ -838,54 +804,92 @@ function closeButton(key, env) {
     );
 }
 
-function slotActions(keyPrefix, env, targetEdge, compactLabel) {
+// Persistent pinned `[chevron] [×]` overlay rendered directly inside the outer edge card (outside
+// mode-switched `v.Memo` bodies) so toggling `Tape <-> Full` keeps node identity and smoothly
+// springs `rotate: 0 <-> 180`. Rune mirrors `pin.right` and `ui.row` order automatically under
+// `Flow::Rtl` for default flowing pins (`crates/rune/src/runtime/anchor.rs`).
+function pinnedCardControls(edgeKey, iconName, env, compact, forcedCompact, pinPos, size, iconSize) {
+    const items = [];
+    if (!forcedCompact) {
+        items.push(
+            ui.row(
+                {
+                    key: `${edgeKey}-toggle`,
+                    role: "button",
+                    label: compact ? "Expand Performance" : "Collapse Performance to Tape",
+                    help: compact
+                        ? "Expand full performance monitor"
+                        : "Collapse to compact tape",
+                    w: size,
+                    h: size,
+                    radius: 4,
+                    center: true,
+                    hover: "surface-hover",
+                    press: "surface-press",
+                    hoverTransition: "instant",
+                    shrink: false,
+                    onPress: () => env.setCompact(!compact),
+                },
+                [
+                    ui.box(
+                        {
+                            key: `${edgeKey}-toggle-glyph`,
+                            w: iconSize,
+                            h: iconSize,
+                            center: true,
+                            rotate: compact ? 0 : 180,
+                            origin: { x: 0.5, y: 0.5 },
+                        },
+                        [ui.icon(iconName, { size: iconSize, color: "icon-weak" })]
+                    ),
+                ]
+            )
+        );
+    }
+    items.push(closeButton(`${edgeKey}-close`, env, size));
+    return ui.row(
+        {
+            key: `${edgeKey}-controls`,
+            pin: pinPos,
+            gap: 2,
+            align: "center",
+            shrink: false,
+        },
+        items
+    );
+}
+
+function slotActions(keyPrefix, env, targetEdge, compactLabel, reserveW) {
     const label = targetEdge === "right" ? (compactLabel ? "Right" : "Dock right") : "Bottom";
     const help =
         targetEdge === "right"
             ? "Move Performance monitor to trailing right edge"
             : "Move Performance monitor to bottom edge";
-    return ui.row({ key: `${keyPrefix}-actions`, gap: 4, align: "center", shrink: false }, [
+    const items = [
         ghostLink(`${keyPrefix}-flip`, label, false, () => env.setEdge(targetEdge), help),
-        tapeChip(`${keyPrefix}-tape`, env),
-        closeButton(`${keyPrefix}-close`, env),
-    ]);
-}
-
-function expandButton(key, iconName, env) {
-    return ui.row(
-        {
-            key,
-            role: "button",
-            label: "Expand Performance",
-            help: "Expand Performance monitor",
-            w: 24,
-            h: 24,
-            radius: 4,
-            center: true,
-            hover: "surface-hover",
-            press: "surface-press",
-            hoverTransition: "instant",
-            shrink: false,
-            onPress: () => env.setCompact(false),
-        },
-        [ui.icon(iconName, { size: 14, color: "icon-weak" })]
-    );
+    ];
+    if (reserveW > 0) {
+        items.push(ui.box({ w: reserveW, h: 1, shrink: false }));
+    }
+    return ui.row({ key: `${keyPrefix}-actions`, gap: 4, align: "center", shrink: false }, items);
 }
 
 // ---- Recessed `surface-1` chart tray (`anomaly-design` §4.2) -----------------------------------
 
 function chartTray(key, opts, child) {
     const pad = opts.pad != null ? opts.pad : 3;
+    const px = opts.px != null ? opts.px : pad;
+    const py = opts.py != null ? opts.py : pad;
     const outerR = opts.radius != null ? opts.radius : 6;
-    const innerR = Math.max(1, outerR - pad);
+    const innerR = Math.max(1, outerR - Math.min(px, py));
     const props = {
         key,
         fill: "surface-1",
         border: "border-weak",
         borderWidth: 0.5,
         radius: outerR,
-        px: pad,
-        py: pad,
+        px,
+        py,
         clip: true,
     };
     if (opts.w != null) props.w = opts.w;
@@ -1121,7 +1125,7 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
             ]),
             ui.row({ key: `${keyPrefix}-alloc-row`, w: "full", h: ah + 4, gap: 6, align: "center", shrink: false }, [
                 ui.box({ w: axisW, shrink: false }),
-                chartTray(`${keyPrefix}-alloc-tray`, { grow: 1, minW: 48, h: ah + 4, radius: 4, pad: 2 }, allocImg),
+                chartTray(`${keyPrefix}-alloc-tray`, { grow: 1, minW: 48, h: ah + 4, radius: 4, px: 3, py: 2 }, allocImg),
             ]),
             ui.row({ key: `${keyPrefix}-alloc-meta`, w: "full", h: 13, pl: axisW + 6, align: "center", justify: "between", shrink: false }, [
                 ui.text("UI allocations", MICRO),
@@ -1133,7 +1137,7 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
     });
 }
 
-function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCaches, keyPrefix, preMode, preData) {
+function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCaches, keyPrefix, preMode, preData, trailingReserve, sectionW) {
     const w = snap.window;
     // Read stage mode outside `v.Memo` so any host state subscriptions stay active on memo hits.
     const mode = preMode || (env.getStageMode() === "spike" ? "spike" : "avg");
@@ -1142,6 +1146,10 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
     const activeCulpritKey = isBreach && data.available ? data.culpritGroup : null;
     const headingCulprit = isBreach ? data.culpritPretty : null;
     const themeTag = dark ? "d" : "l";
+    const reserveW = trailingReserve > 0 ? trailingReserve : 0;
+    const availW = typeof sectionW === "number" && sectionW > 0 ? sectionW : 320;
+    const showCulprit = !!(headingCulprit && (reserveW > 0 ? availW >= 250 : availW >= 205));
+    const narrowRows = availW < 235;
 
     const rs = Math.max(54, Math.round(ringSize));
     const sw = rs >= 78 ? 7.5 : 6.5;
@@ -1154,8 +1162,8 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
         ? `${memoCache.text}:${memoCache.cold ? 1 : 0}|${paintCache.text}:${paintCache.cold ? 1 : 0}|${appCache.text}:${appCache.cold ? 1 : 0}`
         : "";
     const memoKey =
-        `${themeId}:${ringKey}:${data.slices.length}:${data.emptyReason}:${headingCulprit || ""}:` +
-        `${showInlineCaches ? 1 : 0}:${cacheKey}`;
+        `${themeId}:${ringKey}:${data.slices.length}:${data.emptyReason}:${showCulprit ? headingCulprit : ""}:` +
+        `${showInlineCaches ? 1 : 0}:${reserveW}:${narrowRows ? 1 : 0}:${cacheKey}`;
 
     return memo(v, `${keyPrefix}-stages`, memoKey, () => {
         const ramp = dark ? STAGE_RAMPS.dark : STAGE_RAMPS.light;
@@ -1165,15 +1173,18 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
         const headerRow = ui.row(
             { key: `${keyPrefix}-hdr`, w: "full", h: 18, align: "center", justify: "between", gap: 6, shrink: false },
             [
-                ui.row({ gap: 6, align: "center", shrink: true, minW: 0 }, [
-                    ui.text("Stages", SECTION_TITLE),
-                    headingCulprit
-                        ? ui.row({ gap: 4, align: "center", shrink: true, minW: 0 }, [
+                ui.row({ gap: 6, align: "center", grow: 1, shrink: true, minW: 0, clip: true }, [
+                    ui.text("Stages", { ...SECTION_TITLE, shrink: false }),
+                    showCulprit
+                        ? ui.row({ gap: 4, align: "center", grow: 1, shrink: true, minW: 0 }, [
                               sepDot(`${keyPrefix}-cs`),
                               ui.text(headingCulprit, {
                                   ...MICRO,
                                   color: "text-muted",
                                   weight: "medium",
+                                  truncate: true,
+                                  shrink: true,
+                                  minW: 0,
                               }),
                           ])
                         : ui.row({ w: 0, h: 0 }),
@@ -1194,6 +1205,7 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
                         () => env.setStageMode("spike"),
                         "Worst captured frame stage breakdown"
                     ),
+                    ...(reserveW > 0 ? [ui.box({ w: reserveW, h: 1, shrink: false })] : []),
                 ]),
             ]
         );
@@ -1235,21 +1247,29 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
                           : ui.hex((ramp[sl.rampIndex] || "#8f8f8f") + "ff");
                       const pct = denom > 0 ? Math.round((sl.ms / denom) * 100) : 0;
                       // Positional key prevents live 4 Hz rank swaps from mid-spring overlapping text.
+                      const rowGapX = narrowRows ? 4 : 6;
+                      const valW = narrowRows ? 42 : 48;
+                      const pctW = narrowRows ? 22 : 27;
+                      const lblSize = narrowRows ? 10.5 : 11;
+                      const valSize = narrowRows ? 10 : 11;
                       return ui.row(
-                          { key: `${keyPrefix}-r-${idx}`, w: "full", h: rowH, align: "center", gap: 6 },
+                          { key: `${keyPrefix}-r-${idx}`, w: "full", h: rowH, align: "center", gap: rowGapX },
                           [
                               ui.box({ w: 5, h: 5, radius: 1.5, fill: swatch, shrink: false }),
-                              ui.row({ grow: 1, minW: 0, align: "center" }, [
+                              ui.row({ grow: 1, shrink: true, minW: 0, align: "center" }, [
                                   ui.text(sl.label, {
                                       ...ROW_LABEL,
-                                      size: 11,
+                                      size: lblSize,
                                       lineHeight: rowH,
                                       color: isCulprit ? "text-chrome" : "text-muted",
                                       weight: isCulprit ? "medium" : "regular",
+                                      truncate: true,
+                                      shrink: true,
+                                      minW: 0,
                                   }),
                               ]),
-                              rightCell(48, ui.text(`${fmt2(sl.ms)} ms`, { ...ROW_VALUE, size: 11, lineHeight: rowH })),
-                              rightCell(27, ui.text(`${pct}%`, MICRO)),
+                              rightCell(valW, ui.text(`${fmt2(sl.ms)} ms`, { ...ROW_VALUE, size: valSize, lineHeight: rowH })),
+                              rightCell(pctW, ui.text(`${pct}%`, narrowRows ? { ...MICRO, size: 9.5 } : MICRO)),
                           ]
                       );
                   })
@@ -1260,7 +1280,7 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
 
         const children = [
             headerRow,
-            ui.row({ key: `${keyPrefix}-body`, w: "full", grow: 1, minH: 0, gap: 12, align: "center" }, [
+            ui.row({ key: `${keyPrefix}-body`, w: "full", grow: 1, minH: 0, gap: narrowRows ? 8 : 12, align: "center" }, [
                 ringEl,
                 rowsEl,
             ]),
@@ -1426,21 +1446,22 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
 
 // ---- Layout 1: Bottom · Full (`h: 224` card in `window.bottom`) --------------------------------
 
-function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
-    if (typeof availH === "number" && availH > 0 && availH < 340) {
-        return renderBottomTape(env, v, snap, winW, dark, themeId);
-    }
+// Pinned `[chevron] [×]` on `perf-bottom-card`: two 20x20 buttons (`gap: 2` = 42 pt) at `right: 12`.
+const BOTTOM_CTL_SIZE = 20;
+const BOTTOM_CTL_ICON = 13;
+const BOTTOM_CTL_RIGHT = 12;
+const BOTTOM_CTL_PAIR_W = BOTTOM_CTL_SIZE * 2 + 2;
+
+function renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId) {
     const cardW = Math.max(240, winW - 16);
-    const cardH =
-        typeof availH === "number" && availH > 0
-            ? Math.min(BOTTOM_FULL_H, Math.max(156, Math.floor(availH * 0.48)))
-            : BOTTOM_FULL_H;
     const innerH = cardH - 20;
     const allocH = 14;
     // Exact fixed siblings + gaps + tray pads: 79 + allocH = 93 (unstacked), + 23 = 116 (stacked).
     const unstackedPlotH = Math.max(34, innerH - 93);
     const stackedPlotH = Math.max(34, innerH - 116);
     const sparkH = Math.max(40, innerH - 89);
+    // Card has `px: 14`; pinned pair covers `[W - 54, W - 12]` -> reserve `54 - 14 = 40 pt`.
+    const fullReserve = BOTTOM_CTL_RIGHT + BOTTOM_CTL_PAIR_W - 14;
 
     // Exact horizontal chrome: px(14)*2 = 28; each divider adds 2*gap(14) + rule(0.5) = 28.5.
     const showMem = cardW >= 720;
@@ -1454,8 +1475,8 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
         const memW = Math.min(340, Math.max(200, Math.floor(avail * 0.24)));
         const frameW = Math.max(180, avail - stageW - memW);
         const ringSize = Math.min(86, Math.max(54, Math.floor(Math.min(innerH - 56, stageW * 0.31))));
-        const tightAct = memW < 318;
-        const actions = slotActions("bf", env, "right", tightAct);
+        const tightAct = memW < 280;
+        const actions = slotActions("bf", env, "right", tightAct, fullReserve);
         const stacked3 = env.canExport() && frameW < 268;
         cols.push(
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
@@ -1474,11 +1495,11 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
             ]),
             vRule("bf-div-1"),
             ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
-                renderStageSection(env, v, snap, dark, themeId, ringSize, stageW >= 245 && innerH >= 170, "bf"),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, stageW >= 245 && innerH >= 170, "bf", null, null, 0, stageW),
             ]),
             vRule("bf-div-2"),
             ui.col({ key: "bf-c3", w: memW, shrink: false, h: "full" }, [
-                renderMemorySection(env, v, snap, dark, themeId, memW - 10, sparkH, "bf", actions, `r:${tightAct ? 1 : 0}`),
+                renderMemorySection(env, v, snap, dark, themeId, memW - 10, sparkH, "bf", actions, `r:${tightAct ? 1 : 0}:${fullReserve}`),
             ])
         );
     } else if (showStages) {
@@ -1486,7 +1507,7 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
         const stageW = Math.min(270, Math.max(200, Math.floor(avail * 0.40)));
         const frameW = Math.max(160, avail - stageW);
         const ringSize = Math.min(74, Math.max(54, Math.floor(Math.min(innerH - 56, stageW * 0.30))));
-        const actions = slotActions("bf", env, "right", true);
+        const actions = slotActions("bf", env, "right", true, 0);
         const stacked = frameW < (env.canExport() ? 364 : 340);
         cols.push(
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
@@ -1499,18 +1520,18 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
                     frameW - 32,
                     stacked ? stackedPlotH : unstackedPlotH,
                     allocH,
-                    { stacked, trailingActions: actions, actionsKey: "r:1" },
+                    { stacked, trailingActions: actions, actionsKey: "r:1:0" },
                     "bf"
                 ),
             ]),
             vRule("bf-div-1"),
             ui.col({ key: "bf-c2", w: stageW, shrink: false, h: "full" }, [
-                renderStageSection(env, v, snap, dark, themeId, ringSize, false, "bf"),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, false, "bf", null, null, fullReserve + 2, stageW),
             ])
         );
     } else {
         const frameW = Math.max(160, cardW - 28);
-        const actions = slotActions("bf", env, "right", true);
+        const actions = slotActions("bf", env, "right", true, fullReserve);
         const stacked = frameW < (env.canExport() ? 444 : 420);
         cols.push(
             ui.col({ key: "bf-c1", grow: 1, minW: 0, h: "full" }, [
@@ -1523,37 +1544,30 @@ function renderBottomFull(env, v, snap, winW, availH, dark, themeId) {
                     frameW - 32,
                     stacked ? stackedPlotH : unstackedPlotH,
                     allocH,
-                    { stacked, trailingActions: actions, actionsKey: "r:1" },
+                    { stacked, trailingActions: actions, actionsKey: `r:1:${fullReserve}` },
                     "bf"
                 ),
             ])
         );
     }
 
-    return ui.col({ key: "perf-bottom-slot", w: "full", px: 8, pb: 8, shrink: false }, [
-        ui.row(
-            {
-                key: "perf-bottom-full",
-                w: "full",
-                h: cardH,
-                radius: 10,
-                fill: "bg-base",
-                border: "border-base",
-                borderWidth: 0.5,
-                px: 14,
-                py: 10,
-                gap: 14,
-                align: "stretch",
-                clip: true,
-            },
-            cols
-        ),
-    ]);
+    return ui.row(
+        {
+            key: "perf-bottom-full",
+            w: "full",
+            h: "full",
+            px: 14,
+            py: 10,
+            gap: 14,
+            align: "stretch",
+        },
+        cols
+    );
 }
 
 // ---- Layout 2: Bottom · Tape (default chromeless `46 pt` seismograph card) ---------------------
 
-function renderBottomTape(env, v, snap, winW, dark, themeId) {
+function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) {
     const cardW = Math.max(240, winW - 16);
     const w = snap.window;
     const l = w.latency;
@@ -1563,10 +1577,19 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
     const mem = summarizeMemory(p);
     const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
 
-    const showStage = cardW >= 500;
-    const showMem = cardW >= 420;
-    const showSlope = climbing && cardW >= 640;
-    const showExport = env.canExport();
+    const innerW = Math.max(0, cardW - BOTTOM_CTL_RIGHT * 2);
+    const ctlReserve = forcedCompact ? BOTTOM_CTL_SIZE : BOTTOM_CTL_PAIR_W;
+    const showStage = cardW >= 520;
+    const showMem = cardW >= 440;
+    const showSlope = climbing && cardW >= 660;
+    const showAct = cardW >= 290;
+    const canExport = env.canExport();
+    // Conservative left KPI width (`led + p99.5 + label [+ activity]`) so ultra-narrow tape rows
+    // never push `bt-export` underneath the pinned `[chevron] [×]` controls.
+    const leftEstW = showAct ? 156 : 108;
+    const showExport = canExport && innerW - ctlReserve - BOTTOM_CTL_SIZE - 12 >= 100;
+    const exportReserve = showExport ? BOTTOM_CTL_SIZE + 2 : 0;
+    const showTray = showMem || innerW - leftEstW - exportReserve - ctlReserve - 20 >= 48;
     const hasFrames = snapHasFrames(snap);
     const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
     const tapeH = 26;
@@ -1574,7 +1597,7 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
 
     const memoKey =
         `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}:${exportKey}`;
+        `${themeId}:${themeTag}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}${showAct ? 1 : 0}${showTray ? 1 : 0}:${ctlReserve}:${exportKey}`;
 
     return memo(v, "bt-body", memoKey, () => {
         const p995 = fmtBinShort(l.p995, budget);
@@ -1613,48 +1636,103 @@ function renderBottomTape(env, v, snap, winW, dark, themeId) {
                 ])
             );
         }
-        // Canonical achromatic export + expand controls — zero tab header, zero `×`.
+        // Export aligns cleanly beside the persistent pinned `[chevron] [×]` controls (2 pt gap).
+        const reserveSpacer = ui.box({ w: ctlReserve, h: 1, shrink: false });
         const tailBtns = showExport
-            ? [exportButton("bt-export", env, hasFrames, true), expandButton("bt-expand", "chevron-up", env)]
-            : [expandButton("bt-expand", "chevron-up", env)];
+            ? [exportButton("bt-export", env, hasFrames, true, BOTTOM_CTL_SIZE), reserveSpacer]
+            : [reserveSpacer];
         rightItems.push(ui.row({ key: "bt-act", gap: 2, align: "center", shrink: false }, tailBtns));
 
-        return ui.col({ key: "perf-bottom-slot", w: "full", px: 8, pb: 8, shrink: false }, [
-            ui.row(
-                {
-                    key: "perf-bottom-tape",
-                    w: "full",
-                    h: BOTTOM_TAPE_H,
-                    radius: 10,
-                    fill: "bg-base",
-                    border: "border-base",
-                    borderWidth: 0.5,
-                    px: 12,
-                    gap: 10,
-                    align: "center",
-                    clip: true,
-                },
-                [
-                    ui.row({ key: "bt-left", gap: 6, align: "center", shrink: false }, [
-                        ledDot("bt-led", dark, l.verdict, w.activity?.kind),
-                        ui.text(`${p995} ms`, { ...KPI_VALUE, size: 13 }),
-                        ui.text("p99.5", MICRO),
-                        sepDot("bt-s0"),
-                        ui.text(act, META),
-                    ]),
-                    chartTray(
-                        "bt-tray",
-                        { grow: 1, minW: 64, h: tapeH + 4, radius: 5, pad: 2 },
-                        ui.perfChart({ key: "bt-tape-chart", kind: "tapeH", ceilMs: ceil, w: "full", h: tapeH })
-                    ),
-                    ui.row({ key: "bt-right", gap: 7, align: "center", shrink: false }, rightItems),
-                ]
-            ),
-        ]);
+        const leftItems = [
+            ledDot("bt-led", dark, l.verdict, w.activity?.kind),
+            ui.text(`${p995} ms`, { ...KPI_VALUE, size: 13 }),
+            ui.text("p99.5", MICRO),
+        ];
+        if (showAct) {
+            leftItems.push(sepDot("bt-s0"), ui.text(act, META));
+        }
+
+        const rowChildren = [
+            ui.row({ key: "bt-left", gap: 6, align: "center", shrink: !showTray, minW: 0, clip: !showTray }, leftItems),
+        ];
+        if (showTray) {
+            rowChildren.push(
+                chartTray(
+                    "bt-tray",
+                    { grow: 1, minW: 48, h: tapeH + 4, radius: 5, pad: 2 },
+                    ui.perfChart({ key: "bt-tape-chart", kind: "tapeH", ceilMs: ceil, w: "full", h: tapeH })
+                )
+            );
+        }
+        rowChildren.push(ui.row({ key: "bt-right", gap: 7, align: "center", shrink: false }, rightItems));
+
+        return ui.row(
+            {
+                key: "perf-bottom-tape",
+                w: "full",
+                h: "full",
+                px: BOTTOM_CTL_RIGHT,
+                gap: 10,
+                align: "center",
+                justify: showTray ? "start" : "between",
+                clip: true,
+            },
+            rowChildren
+        );
     });
 }
 
+function renderBottomSlot(env, v, snap, winW, availH, dark, themeId, compact) {
+    const forcedCompact = typeof availH === "number" && availH > 0 && availH < 340;
+    const effectiveCompact = compact || forcedCompact;
+    const cardH = effectiveCompact
+        ? BOTTOM_TAPE_H
+        : typeof availH === "number" && availH > 0
+          ? Math.min(BOTTOM_FULL_H, Math.max(156, Math.floor(availH * 0.48)))
+          : BOTTOM_FULL_H;
+    const pinTop = effectiveCompact ? (BOTTOM_TAPE_H - BOTTOM_CTL_SIZE) / 2 : 9;
+    const body = effectiveCompact
+        ? renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact)
+        : renderBottomFullBody(env, v, snap, winW, cardH, dark, themeId);
+
+    return ui.col({ key: "perf-bottom-slot", w: "full", px: 8, pb: 8, shrink: false }, [
+        ui.box(
+            {
+                key: "perf-bottom-card",
+                w: "full",
+                h: cardH,
+                radius: 10,
+                fill: "bg-base",
+                border: "border-base",
+                borderWidth: 0.5,
+                clip: true,
+            },
+            [
+                body,
+                pinnedCardControls(
+                    "perf-bottom",
+                    "chevron-up",
+                    env,
+                    effectiveCompact,
+                    forcedCompact,
+                    { top: pinTop, right: BOTTOM_CTL_RIGHT },
+                    BOTTOM_CTL_SIZE,
+                    BOTTOM_CTL_ICON
+                ),
+            ]
+        ),
+    ]);
+}
+
 // ---- Layout 3: Right · Full (`w: clamp(300..340)` in `window.right`) ---------------------------
+
+// Pinned `[chevron] [×]` on `perf-right-card`: two 18x18 buttons (`gap: 2` = 38 pt) at the exact
+// same `(top: 10, right: 7)` inside both `52 pt` Tape and `300..340 pt` Full (zero cursor shift).
+const RIGHT_CTL_SIZE = 18;
+const RIGHT_CTL_ICON = 12;
+const RIGHT_CTL_TOP = 10;
+const RIGHT_CTL_RIGHT = 7;
+const RIGHT_CTL_PAIR_W = RIGHT_CTL_SIZE * 2 + 2;
 
 function rightFullCardWidth(availWinW) {
     // Always preserve >= 280 pt usable space in `window-main` (even in a 420x360 Settings window!).
@@ -1663,14 +1741,12 @@ function rightFullCardWidth(availWinW) {
     return Math.min(preferred, maxForMain);
 }
 
-function renderRightFull(env, v, snap, availWinW, availH, dark, themeId, rtl) {
-    const cardW = rightFullCardWidth(availWinW);
-    if (cardW < 220) {
-        return renderRightTape(env, v, snap, availH, dark, themeId, rtl);
-    }
+function renderRightFullBody(env, v, snap, cardW, availH, dark, themeId) {
     const cardH = Math.max(200, availH - 8);
     const innerW = Math.max(160, cardW - 28);
-    const innerH = Math.max(176, cardH - 24);
+    const innerH = Math.max(176, cardH - 20);
+    // Card has `px: 14`; pinned pair covers `[W - 45, W - 7]` -> reserve `45 - 14 = 31 pt`.
+    const fullReserve = RIGHT_CTL_RIGHT + RIGHT_CTL_PAIR_W - 14;
 
     const showStages = innerH >= 280;
     const showMem = showStages && innerH >= 420;
@@ -1684,7 +1760,7 @@ function renderRightFull(env, v, snap, availWinW, availH, dark, themeId, rtl) {
     const allocH = 15;
     // Exact fixed siblings + gaps + tray pads (stacked, allocH = 15): 79 + 15 + 18 + 5 = 117.
     const plotH = Math.max(34, frameH - 117);
-    const ringSize = innerW >= 300 ? 84 : 68;
+    const ringSize = innerW >= 300 ? 84 : innerW >= 230 ? 68 : 54;
     const stageMode = showStages ? (env.getStageMode() === "spike" ? "spike" : "avg") : null;
     const stageData = showStages ? resolveStageData(snap.window, stageMode) : null;
     const stageRows = stageData ? Math.max(6, stageData.slices.length) : 6;
@@ -1692,7 +1768,7 @@ function renderRightFull(env, v, snap, availWinW, availH, dark, themeId, rtl) {
     const memAvailH = Math.max(120, innerH - frameH - stagesH - 49);
     const sparkH = Math.max(40, memAvailH - 89);
 
-    const actions = slotActions("rf", env, "bottom", true);
+    const actions = slotActions("rf", env, "bottom", true, fullReserve);
     const s1Props = hasLower
         ? { key: "rf-s1", w: "full", h: frameH, shrink: false }
         : { key: "rf-s1", w: "full", grow: 1, minH: 0, shrink: false };
@@ -1707,7 +1783,7 @@ function renderRightFull(env, v, snap, availWinW, availH, dark, themeId, rtl) {
                 innerW - 26,
                 plotH,
                 allocH,
-                { stacked: true, trailingActions: actions, actionsKey: "b:1" },
+                { stacked: true, trailingActions: actions, actionsKey: `b:1:${fullReserve}` },
                 "rf"
             ),
         ]),
@@ -1719,7 +1795,7 @@ function renderRightFull(env, v, snap, availWinW, availH, dark, themeId, rtl) {
         sections.push(
             hRule("rf-div-1"),
             ui.col(s2Props, [
-                renderStageSection(env, v, snap, dark, themeId, ringSize, innerW >= 230, "rf", stageMode, stageData),
+                renderStageSection(env, v, snap, dark, themeId, ringSize, innerW >= 230, "rf", stageMode, stageData, 0, innerW),
             ])
         );
     }
@@ -1732,30 +1808,22 @@ function renderRightFull(env, v, snap, availWinW, availH, dark, themeId, rtl) {
         );
     }
 
-    // Rune's `pr` is logical and auto-mirrors under `Flow::Rtl` — do not swap to `pl`.
-    return ui.row({ key: "perf-right-slot", h: "full", pr: 8, pb: 8, shrink: false }, [
-        ui.col(
-            {
-                key: "perf-right-full",
-                w: cardW,
-                h: "full",
-                radius: 10,
-                fill: "bg-base",
-                border: "border-base",
-                borderWidth: 0.5,
-                px: 14,
-                py: 12,
-                gap: 12,
-                clip: true,
-            },
-            sections
-        ),
-    ]);
+    return ui.col(
+        {
+            key: "perf-right-full",
+            w: "full",
+            h: "full",
+            px: 14,
+            py: RIGHT_CTL_TOP,
+            gap: 12,
+        },
+        sections
+    );
 }
 
 // ---- Layout 4: Right · Tape (chromeless `52 pt` full-height vertical strip) --------------------
 
-function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
+function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
     const cardH = Math.max(200, availH - 8);
     const w = snap.window;
     const l = w.latency;
@@ -1772,117 +1840,159 @@ function renderRightTape(env, v, snap, availH, dark, themeId, rtl) {
     const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
     const trackW = Math.max(24, Math.min(36, RIGHT_TAPE_W - 14));
 
-    const memoKey =
-        `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${rtl ? 1 : 0}:${trackW}:${showMiniSpark ? 1 : 0}:${pm.label}:${exportKey}`;
-
-    return memo(v, "rt-body", memoKey, () => {
+    const headKey = `${w.revision}:${activityKey(w.activity)}:${l.verdict}:${budget}:${themeId}:${themeTag}`;
+    const headEl = memo(v, "rt-head-memo", headKey, () => {
         const p995 = fmtBinShort(l.p995, budget);
         const act = fmtActivity(w.activity, true);
-        const stage = tapeStageSummary(w);
-        const memShort = mem.latest ? fmtMb(pm.bytes, true) : "—";
-
-        const footItems = [
-            ui.col({ key: "rt-stg", align: "center", gap: 1, shrink: false }, [
-                ui.row({ gap: 3, align: "center", shrink: false }, [
-                    stage.highlight
-                        ? ui.box({ w: 4, h: 4, radius: 1, fill: vermilionHex(dark), shrink: false })
-                        : ui.row({ w: 0, h: 0 }),
-                    ui.text(stage.shortLabel, {
-                        size: 9,
-                        weight: stage.highlight ? "medium" : "regular",
-                        lineHeight: 11,
-                        color: stage.highlight ? "text-chrome" : "text-muted",
-                        noWrap: true,
-                        dir: "ltr",
-                    }),
-                ]),
-                stage.shortPct
-                    ? ui.text(stage.shortPct, { ...AXIS_TEXT, size: 9.5 })
-                    : ui.row({ w: 0, h: 0 }),
+        return ui.col({ key: "rt-head", align: "center", gap: 1.5, shrink: false }, [
+            ui.box({ pb: 2, center: true }, [
+                ledDot("rt-led", dark, l.verdict, w.activity?.kind),
             ]),
-            hRule("rt-fr-1"),
-        ];
-
-        if (mem.supported) {
-            const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
-            footItems.push(
-                ui.text(memShort, {
-                    size: 10,
-                    weight: "medium",
-                    lineHeight: 12,
-                    tabular: true,
-                    color: climbing ? mutedAmberHex(dark) : "text-chrome",
-                    noWrap: true,
-                    dir: "ltr",
-                })
-            );
-            if (showMiniSpark) {
-                footItems.push(
-                    chartTray(
-                        "rt-mem-tray",
-                        { w: trackW + 4, h: 24, radius: 4, pad: 2, shrink: false },
-                        ui.perfChart({ key: "rt-mem-chart", kind: "memorySparkMini", w: trackW, h: 20 })
-                    )
-                );
-            }
-        }
-
-        const footBtns = showExport
-            ? [
-                  exportButton("rt-export", env, hasFrames, true),
-                  expandButton("rt-expand", rtl ? "chevron-right" : "chevron-left", env),
-              ]
-            : [expandButton("rt-expand", rtl ? "chevron-right" : "chevron-left", env)];
-        footItems.push(ui.col({ key: "rt-act", gap: 4, align: "center", shrink: false }, footBtns));
-
-        // Rune's `pr` is logical and auto-mirrors under `Flow::Rtl` — do not swap to `pl`.
-        return ui.row({ key: "perf-right-slot", h: "full", pr: 8, pb: 8, shrink: false }, [
-            ui.col(
-                {
-                    key: "perf-right-tape",
-                    w: RIGHT_TAPE_W,
-                    h: "full",
-                    radius: 10,
-                    fill: "bg-base",
-                    border: "border-base",
-                    borderWidth: 0.5,
-                    px: 5,
-                    py: 9,
-                    gap: 6,
-                    align: "center",
-                    clip: true,
-                },
-                [
-                    ui.col({ key: "rt-head", align: "center", gap: 1.5, shrink: false }, [
-                        ui.box({ pb: 2, center: true }, [
-                            ledDot("rt-led", dark, l.verdict, w.activity?.kind),
-                        ]),
-                        ui.text(p995, {
-                            size: 13,
-                            weight: "medium",
-                            lineHeight: 14,
-                            tracking: -0.04,
-                            tabular: true,
-                            color: "text-chrome",
-                            noWrap: true,
-                            dir: "ltr",
-                        }),
-                        ui.text("ms", { ...AXIS_TEXT, size: 9, lineHeight: 10 }),
-                        ui.box({ pt: 1, center: true }, [
-                            ui.text(act, { ...AXIS_TEXT, size: 9.5, color: "text-muted" }),
-                        ]),
-                    ]),
-                    chartTray(
-                        "rt-tray",
-                        { w: trackW + 4, grow: 1, minH: 64, radius: 5, pad: 2 },
-                        ui.perfChart({ key: "rt-tape-chart", kind: "tapeV", ceilMs: ceil, w: "full", h: "full" })
-                    ),
-                    ui.col({ key: "rt-foot", w: "full", align: "center", gap: 5, shrink: false }, footItems),
-                ]
-            ),
+            ui.text(p995, {
+                size: 13,
+                weight: "medium",
+                lineHeight: 14,
+                tracking: -0.04,
+                tabular: true,
+                color: "text-chrome",
+                noWrap: true,
+                dir: "ltr",
+            }),
+            ui.text("ms", { ...AXIS_TEXT, size: 9, lineHeight: 10 }),
+            ui.box({ pt: 1, center: true }, [
+                ui.text(act, { ...AXIS_TEXT, size: 9.5, color: "text-muted" }),
+            ]),
         ]);
     });
+
+    const trayKey = `${w.revision}:${ceil}:${themeId}:${themeTag}:${trackW}`;
+    const trayEl = memo(v, "rt-tray-memo", trayKey, () =>
+        chartTray(
+            "rt-tray",
+            { w: trackW + 4, grow: 1, minH: 48, radius: 5, pad: 2 },
+            ui.perfChart({ key: "rt-tape-chart", kind: "tapeV", ceilMs: ceil, w: "full", h: "full" })
+        )
+    );
+
+    const stageKey = `${w.revision}:${l.verdict}:${themeId}:${themeTag}`;
+    const stageEl = memo(v, "rt-stg-memo", stageKey, () => {
+        const stage = tapeStageSummary(w);
+        return ui.col({ key: "rt-stg", align: "center", gap: 1, shrink: false }, [
+            ui.row({ gap: 3, align: "center", shrink: false }, [
+                stage.highlight
+                    ? ui.box({ w: 4, h: 4, radius: 1, fill: vermilionHex(dark), shrink: false })
+                    : ui.row({ w: 0, h: 0 }),
+                ui.text(stage.shortLabel, {
+                    size: 9,
+                    weight: stage.highlight ? "medium" : "regular",
+                    lineHeight: 11,
+                    color: stage.highlight ? "text-chrome" : "text-muted",
+                    noWrap: true,
+                    dir: "ltr",
+                }),
+            ]),
+            stage.shortPct
+                ? ui.text(stage.shortPct, { ...AXIS_TEXT, size: 9.5 })
+                : ui.row({ w: 0, h: 0 }),
+        ]);
+    });
+
+    // Separate 1 Hz memo so `memorySparkMini` stays completely calm across 4 Hz frame ticks.
+    const memKey = `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${trackW}:${showMiniSpark ? 1 : 0}:${pm.label}`;
+    const memEl = mem.supported
+        ? memo(v, "rt-mem-memo", memKey, () => {
+              const memShort = mem.latest ? fmtMb(pm.bytes, true) : "—";
+              const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
+              const items = [
+                  ui.text(memShort, {
+                      size: 10,
+                      weight: "medium",
+                      lineHeight: 12,
+                      tabular: true,
+                      color: climbing ? mutedAmberHex(dark) : "text-chrome",
+                      noWrap: true,
+                      dir: "ltr",
+                  }),
+              ];
+              if (showMiniSpark) {
+                  items.push(
+                      chartTray(
+                          "rt-mem-tray",
+                          { w: trackW + 4, h: 24, radius: 4, pad: 2, shrink: false },
+                          ui.perfChart({ key: "rt-mem-chart", kind: "memorySparkMini", w: trackW, h: 20 })
+                      )
+                  );
+              }
+              return ui.col({ key: "rt-mem", align: "center", gap: 4, shrink: false }, items);
+          })
+        : null;
+
+    const footItems = [stageEl, hRule("rt-fr-1")];
+    if (memEl) footItems.push(memEl);
+    if (showExport) {
+        footItems.push(
+            memo(v, "rt-exp-memo", `${exportKey}:${themeId}:${themeTag}`, () =>
+                exportButton("rt-export", env, hasFrames, true, 22)
+            )
+        );
+    }
+
+    return ui.col(
+        {
+            key: "perf-right-tape",
+            w: "full",
+            h: "full",
+            px: 5,
+            pt: RIGHT_CTL_TOP + RIGHT_CTL_SIZE + 6,
+            pb: 8,
+            gap: 6,
+            align: "center",
+        },
+        [
+            headEl,
+            trayEl,
+            ui.col({ key: "rt-foot", w: "full", align: "center", gap: 5, shrink: false }, footItems),
+        ]
+    );
+}
+
+function renderRightSlot(env, v, snap, availWinW, availH, dark, themeId, rtl, compact) {
+    const fullW = rightFullCardWidth(availWinW);
+    const forcedCompact = fullW < 220;
+    const effectiveCompact = compact || forcedCompact;
+    const cardW = effectiveCompact ? RIGHT_TAPE_W : fullW;
+    const body = effectiveCompact
+        ? renderRightTapeBody(env, v, snap, availH, dark, themeId)
+        : renderRightFullBody(env, v, snap, cardW, availH, dark, themeId);
+
+    // Rune's `pr` is logical and auto-mirrors under `Flow::Rtl` — do not swap to `pl`.
+    return ui.row({ key: "perf-right-slot", h: "full", pr: 8, pb: 8, shrink: false }, [
+        ui.box(
+            {
+                key: "perf-right-card",
+                w: cardW,
+                h: "full",
+                radius: 10,
+                fill: "bg-base",
+                border: "border-base",
+                borderWidth: 0.5,
+                clip: true,
+            },
+            [
+                body,
+                pinnedCardControls(
+                    "perf-right",
+                    rtl ? "chevron-right" : "chevron-left",
+                    env,
+                    effectiveCompact,
+                    forcedCompact,
+                    { top: RIGHT_CTL_TOP, right: RIGHT_CTL_RIGHT },
+                    RIGHT_CTL_SIZE,
+                    RIGHT_CTL_ICON
+                ),
+            ]
+        ),
+    ]);
 }
 
 // ---- Entrypoint --------------------------------------------------------------------------------
@@ -1904,13 +2014,9 @@ function renderSlot(env, v, props, edge, compact) {
     const rtl = dir === "rtl";
 
     if (edge === "bottom") {
-        return compact
-            ? renderBottomTape(env, v, snap, availW, dark, themeId)
-            : renderBottomFull(env, v, snap, availW, availH, dark, themeId);
+        return renderBottomSlot(env, v, snap, availW, availH, dark, themeId, compact);
     }
-    return compact
-        ? renderRightTape(env, v, snap, availH, dark, themeId, rtl)
-        : renderRightFull(env, v, snap, availW, availH, dark, themeId, rtl);
+    return renderRightSlot(env, v, snap, availW, availH, dark, themeId, rtl, compact);
 }
 
 module.exports = { renderSlot };

@@ -21,12 +21,12 @@ use opencode_plugin_spec::PerfChartKind;
 use rune::color::srgb_decode;
 use rune::{Color, LineCap, Shape, ShapeGradient};
 
+use super::live_ring::{
+    LiveBar, LiveBarRing, PLOT_CAP, PixelGrid, base_ceil_for_budget, ceil_rung_for_max,
+    push_collinear_pt, sanitize_budget_ms,
+};
 use super::snapshot::{PerfFrameDetail, PerfPoint, PerfSnapshot, PerfStages, PerfWindow};
 
-const PLOT_CAP: usize = 180;
-const DEFAULT_BUDGET_MS: f32 = 5.0;
-const BASE_CEIL_MS: f32 = 8.0;
-const CEIL_RUNGS: [f32; 6] = [8.0, 16.0, 24.0, 32.0, 48.0, 64.0];
 const RESIDUAL_EPS_MS: f64 = 0.05;
 const RING_FULL_STEPS: usize = 144;
 const RING_STEP_DEG: f32 = 2.5;
@@ -120,10 +120,8 @@ fn palette(dark: bool) -> Palette {
 /// Stays at `max(8.0, budget * 1.6)` when `max_seen <= base_ceil`; otherwise selects the smallest
 /// rung in `[8, 16, 24, 32, 48, 64]` covering `max_seen * 1.08`.
 pub(crate) fn compute_frame_ceil(frames: &[PerfPoint], budget_ms: f32, latest_p995: Option<f32>) -> f32 {
-    let budget = if budget_ms.is_finite() && budget_ms > 0.0 { f64::from(budget_ms) } else { f64::from(DEFAULT_BUDGET_MS) };
-    let base_ceil = f64::from(BASE_CEIL_MS).max(budget * 1.6);
     let mut max_seen = 0.0f64;
-    for pt in tail_slice(frames) {
+    for pt in tail_slice(frames, PLOT_CAP) {
         if let Some(ms) = pt.work_ms.filter(|v| v.is_finite()) {
             max_seen = max_seen.max(ms);
         }
@@ -134,17 +132,54 @@ pub(crate) fn compute_frame_ceil(frames: &[PerfPoint], budget_ms: f32, latest_p9
     if let Some(lp) = latest_p995.filter(|v| v.is_finite()) {
         max_seen = max_seen.max(f64::from(lp));
     }
-    if max_seen <= base_ceil {
-        return base_ceil as f32;
+    ceil_rung_for_max(max_seen, budget_ms)
+}
+
+/// Builds a live GPU vector [`Shape`] into a recycled buffer (`El::shape_with_rev`) directly from
+/// [`LiveBarRing`]. Honors `opts.ceil_ms` so the budget hairline and JS Y-axis labels never disagree
+/// mid-interval; transient spikes above `opts.ceil_ms` draw with the vermilion over-ceiling cap tick.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_live_shape(
+    kind: PerfChartKind,
+    ring: &LiveBarRing,
+    budget_ms: f32,
+    fallback_ceil: f32,
+    dark: bool,
+    sz: [f32; 2],
+    scale: f32,
+    opts: &ChartOpts,
+    shape: Shape,
+) -> Shape {
+    let [w, h] = sz;
+    if !(w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0) {
+        return shape;
     }
-    let target = max_seen * 1.08;
-    for rung in CEIL_RUNGS {
-        let r = f64::from(rung);
-        if r >= target && r >= base_ceil {
-            return rung;
+    let sc = if scale.is_finite() && scale > 0.0 { scale.max(0.25) } else { 1.0 };
+    let budget = sanitize_budget_ms(budget_ms);
+    let ceil = match opts.ceil_ms {
+        Some(c) if c.is_finite() && c >= budget => c,
+        _ if fallback_ceil.is_finite() && fallback_ceil >= budget => fallback_ceil,
+        _ => base_ceil_for_budget(budget),
+    };
+    let pal = palette(dark);
+    match kind {
+        PerfChartKind::Histogram | PerfChartKind::TapeH => {
+            let grid = PixelGrid::for_span(w, sc);
+            let count = ring.len().min(grid.visible);
+            render_vertical_bars(shape, ring.iter_tail(count), count, grid, [budget, ceil], &pal, [w, h], kind == PerfChartKind::Histogram)
         }
+        PerfChartKind::Alloc => {
+            let grid = PixelGrid::for_span(w, sc);
+            let count = ring.len().min(grid.visible);
+            render_alloc_bars(shape, ring.iter_tail(count), count, ring.max_alloc_bytes(), grid, &pal, h)
+        }
+        PerfChartKind::TapeV => {
+            let grid = PixelGrid::for_span(h, sc);
+            let count = ring.len().min(grid.visible);
+            render_tape_v_bars(shape, ring.iter_tail(count), count, grid, [budget, ceil], &pal, [w, h])
+        }
+        _ => shape,
     }
-    CEIL_RUNGS[CEIL_RUNGS.len() - 1]
 }
 
 /// Builds the GPU vector [`Shape`] for `kind` at laid-out element size `sz` (points) and display `scale`.
@@ -163,10 +198,25 @@ pub fn build_shape(
     let sc = if scale.is_finite() && scale > 0.0 { scale.max(0.25) } else { 1.0 };
     let pal = palette(dark);
     match kind {
-        PerfChartKind::Histogram => build_vertical_bars(snap, &pal, [w, h], sc, opts.ceil_ms, true),
-        PerfChartKind::Alloc => build_alloc(&snap.window.frames, &pal, w, h, sc),
-        PerfChartKind::TapeH => build_vertical_bars(snap, &pal, [w, h], sc, opts.ceil_ms, false),
-        PerfChartKind::TapeV => build_tape_v(snap, &pal, w, h, sc, opts.ceil_ms),
+        PerfChartKind::Histogram | PerfChartKind::TapeH => {
+            let range = resolve_budget_and_ceil(snap, opts.ceil_ms);
+            let grid = PixelGrid::for_span(w, sc);
+            let tail = tail_slice(&snap.window.frames, grid.visible);
+            render_vertical_bars(Shape::new(), tail.iter().map(LiveBar::from_point), tail.len(), grid, range, &pal, [w, h], kind == PerfChartKind::Histogram)
+        }
+        PerfChartKind::Alloc => {
+            let retained = tail_slice(&snap.window.frames, PLOT_CAP);
+            let max_bytes = retained.iter().filter_map(|pt| pt.ui_alloc_bytes).max().unwrap_or(0);
+            let grid = PixelGrid::for_span(w, sc);
+            let tail = tail_slice(retained, grid.visible);
+            render_alloc_bars(Shape::new(), tail.iter().map(LiveBar::from_point), tail.len(), max_bytes, grid, &pal, h)
+        }
+        PerfChartKind::TapeV => {
+            let range = resolve_budget_and_ceil(snap, opts.ceil_ms);
+            let grid = PixelGrid::for_span(h, sc);
+            let tail = tail_slice(&snap.window.frames, grid.visible);
+            render_tape_v_bars(Shape::new(), tail.iter().map(LiveBar::from_point), tail.len(), grid, range, &pal, [w, h])
+        }
         PerfChartKind::StageRing => build_stage_ring(&snap.window, &pal, w, h, opts),
         PerfChartKind::MemorySpark => build_memory_spark(snap, &pal, w, h, sc, false),
         PerfChartKind::MemorySparkMini => build_memory_spark(snap, &pal, w, h, sc, true),
@@ -174,15 +224,14 @@ pub fn build_shape(
 }
 
 #[inline]
-fn tail_slice(frames: &[PerfPoint]) -> &[PerfPoint] {
-    &frames[frames.len().saturating_sub(PLOT_CAP)..]
+fn tail_slice(frames: &[PerfPoint], max_len: usize) -> &[PerfPoint] {
+    &frames[frames.len().saturating_sub(max_len)..]
 }
 
 #[inline]
-fn resolve_budget_and_ceil(snap: &PerfSnapshot, override_ceil: Option<f32>) -> (f32, f32) {
-    let raw = snap.window.latency.budget_ms as f32;
-    let budget = if raw.is_finite() && raw > 0.0 { raw } else { DEFAULT_BUDGET_MS };
-    let ceil = match override_ceil {
+fn resolve_budget_and_ceil(snap: &PerfSnapshot, override_ceil: Option<f32>) -> [f32; 2] {
+    let budget = sanitize_budget_ms(snap.window.latency.budget_ms as f32);
+    let ceil = match override_ceil.or(snap.window.ceil_ms) {
         Some(c) if c.is_finite() && c >= budget => c,
         _ => compute_frame_ceil(
             &snap.window.frames,
@@ -190,25 +239,7 @@ fn resolve_budget_and_ceil(snap: &PerfSnapshot, override_ceil: Option<f32>) -> (
             snap.window.latency.p995.as_ref().map(|b| b.lower_ms as f32),
         ),
     };
-    (budget, ceil.max(budget))
-}
-
-#[inline]
-fn bar_slot_geom(span_pt: f32, scale: f32) -> (f32, f32) {
-    let slot = span_pt / PLOT_CAP as f32;
-    let span_px = span_pt * scale;
-    let ratio = if span_px >= (PLOT_CAP * 4) as f32 {
-        0.75
-    } else if span_px >= (PLOT_CAP * 3) as f32 {
-        2.0 / 3.0
-    } else if span_px >= (PLOT_CAP * 2) as f32 {
-        0.5
-    } else {
-        1.0
-    };
-    let min_bar = (1.0 / scale).min(slot);
-    let bar = if ratio >= 1.0 { slot } else { (slot * ratio).clamp(min_bar, slot) };
-    (slot, bar)
+    [budget, ceil.max(budget)]
 }
 
 #[inline]
@@ -216,21 +247,22 @@ fn hairline(px: f32, limit: f32) -> f32 {
     0.75f32.clamp(px.min(limit), limit)
 }
 
-/// Shared 180-frame vertical-bar builder for `histogram` (`full = true`) and `tapeH` (`full = false`).
+/// Shared vertical-bar builder for `histogram` (`full = true`) and `tapeH` (`full = false`).
 ///
 /// Histogram vertical geometry (`pad_top = 3`, `plot_h = (h - 4).max(10)`) matches the pinned Y-axis
 /// text labels in `plugins/perf/view.js`.
-fn build_vertical_bars(
-    snap: &PerfSnapshot,
+#[allow(clippy::too_many_arguments)]
+fn render_vertical_bars(
+    mut shape: Shape,
+    bars: impl Iterator<Item = LiveBar>,
+    count: usize,
+    grid: PixelGrid,
+    [budget, ceil]: [f32; 2],
     pal: &Palette,
-    sz: [f32; 2],
-    scale: f32,
-    override_ceil: Option<f32>,
+    [w, h]: [f32; 2],
     full: bool,
 ) -> Shape {
-    let [w, h] = sz;
-    let (budget, ceil) = resolve_budget_and_ceil(snap, override_ceil);
-    let px = 1.0 / scale;
+    let px = grid.px;
     let pad_top = (if full { 3.0f32 } else { 2.0f32 }).min(h * 0.25);
     let pad_bot = 1.0f32.min(h * 0.25);
     let plot_h = if full && h >= 14.0 { h - 4.0 } else { (h - pad_top - pad_bot).max(1.0) };
@@ -238,25 +270,23 @@ fn build_vertical_bars(
     let y_budget_f = pad_top + plot_h * (1.0 - budget / ceil);
     let y_budget = y_budget_f.clamp(0.0, (y_zero - px).max(0.0));
 
-    let mut shape = Shape::new();
     if y_budget > 0.0 {
         shape = shape.rect([0.0, 0.0, w, y_budget], pal.over);
     }
 
-    let tail = tail_slice(&snap.window.frames);
-    let start_slot = PLOT_CAP - tail.len();
-    let (slot_w, bar_w) = bar_slot_geom(w, scale);
+    let bar_w = grid.bar_pt;
     let inv_ceil = 1.0 / ceil;
     let cap_h = (if full { 2.0f32 } else { 1.5f32 }).min(h);
     let calm_span = (y_zero - y_budget).max(1e-3);
     let tip_span = (y_budget - pad_top).max(1e-3);
     let base_max = (y_zero - 1.0).max(y_budget);
     let tip_max = (y_budget - px).max(0.0);
-    let mut p995_pts = if full { Vec::with_capacity(tail.len()) } else { Vec::new() };
+    let mut p995_runs: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut p995_pts = if full { Vec::with_capacity(32) } else { Vec::new() };
 
-    for (i, pt) in tail.iter().enumerate() {
-        let x0 = (start_slot + i) as f32 * slot_w;
-        if let Some(ms) = pt.work_ms.map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0) {
+    for (i, bar) in bars.enumerate() {
+        let x0 = grid.slot_pos(i, count);
+        if let Some(ms) = bar.work_ms_pos() {
             let y_base = (pad_top + plot_h * (1.0 - ms.min(budget) * inv_ceil)).clamp(y_budget, base_max);
             let bh = y_zero - y_base;
             if bh > 0.0 {
@@ -269,19 +299,21 @@ fn build_vertical_bars(
                 };
             }
             // Strict geometric boundary: vermilion ONLY for frames strictly `ms > budget`.
-            if ms > budget && y_budget > 0.0 {
-                let y_top_f = pad_top + plot_h * (1.0 - ms.min(ceil) * inv_ceil);
-                if y_budget_f - y_top_f > 0.15 {
-                    let y_top = y_top_f.clamp(0.0, tip_max);
-                    let th = y_budget - y_top;
-                    if th > 0.0 {
-                        shape = if full {
-                            let t = ((y_top - pad_top) / tip_span).clamp(0.0, 1.0);
-                            let top = pal.vermilion_top.mix(pal.vermilion, t);
-                            shape.rect_gradient([x0, y_top, bar_w, th], ShapeGradient::vertical(top, pal.vermilion))
-                        } else {
-                            shape.rect([x0, y_top, bar_w, th], pal.vermilion)
-                        };
+            if ms > budget {
+                if y_budget > 0.0 {
+                    let y_top_f = pad_top + plot_h * (1.0 - ms.min(ceil) * inv_ceil);
+                    if y_budget_f - y_top_f > 0.15 {
+                        let y_top = y_top_f.clamp(0.0, tip_max);
+                        let th = y_budget - y_top;
+                        if th > 0.0 {
+                            shape = if full {
+                                let t = ((y_top - pad_top) / tip_span).clamp(0.0, 1.0);
+                                let top = pal.vermilion_top.mix(pal.vermilion, t);
+                                shape.rect_gradient([x0, y_top, bar_w, th], ShapeGradient::vertical(top, pal.vermilion))
+                            } else {
+                                shape.rect([x0, y_top, bar_w, th], pal.vermilion)
+                            };
+                        }
                     }
                 }
                 if ms > ceil {
@@ -289,57 +321,63 @@ fn build_vertical_bars(
                 }
             }
         }
-        if full
-            && let Some(q) = pt.rolling_p995.as_ref().map(|b| b.lower_ms as f32).filter(|v| v.is_finite())
-        {
-            p995_pts.push([x0 + bar_w * 0.5, pad_top + plot_h * (1.0 - q.clamp(0.0, ceil) * inv_ceil)]);
+        if full {
+            if let Some(q) = bar.p995_ms_opt() {
+                push_collinear_pt(&mut p995_pts, x0 + bar_w * 0.5, pad_top + plot_h * (1.0 - q.clamp(0.0, ceil) * inv_ceil));
+            } else if p995_pts.len() >= 2 {
+                p995_runs.push(std::mem::take(&mut p995_pts));
+            } else {
+                p995_pts.clear();
+            }
         }
     }
 
     let line_h = hairline(px, h);
     shape = shape.rect([0.0, y_budget.min(h - line_h), w, line_h], pal.budget);
-    if full && p995_pts.len() >= 2 {
-        shape = shape.stroke(p995_pts, 1.25, pal.p995);
-    }
+    for run in p995_runs { shape = shape.stroke(run, 1.25, pal.p995); }
+    if p995_pts.len() >= 2 { shape = shape.stroke(p995_pts, 1.25, pal.p995); }
     shape
 }
 
-/// Slim monochrome UI allocation lane synced with the 180-frame ring.
-fn build_alloc(frames: &[PerfPoint], pal: &Palette, w: f32, h: f32, scale: f32) -> Shape {
-    let tail = tail_slice(frames);
-    let max_bytes = tail.iter().filter_map(|pt| pt.ui_alloc_bytes).max().unwrap_or(0);
-    if max_bytes == 0 || tail.is_empty() {
-        return Shape::new();
+/// Slim monochrome UI allocation lane synced with the 180-frame ring on the same integer grid.
+fn render_alloc_bars(
+    mut shape: Shape,
+    bars: impl Iterator<Item = LiveBar>,
+    count: usize,
+    max_bytes: u64,
+    grid: PixelGrid,
+    pal: &Palette,
+    h: f32,
+) -> Shape {
+    if max_bytes == 0 || count == 0 {
+        return shape;
     }
     let pad = 1.0f32.min(h * 0.25);
     let plot_h = (h - pad * 2.0).max(1.0);
     let y_zero = (h - pad).max(1.0);
     let min_bar = 1.0f32.min(plot_h);
     let inv_max = plot_h / (max_bytes as f32);
-    let start_slot = PLOT_CAP - tail.len();
-    let (slot_w, bar_w) = bar_slot_geom(w, scale);
 
-    let mut shape = Shape::new();
-    for (i, pt) in tail.iter().enumerate() {
-        if let Some(b) = pt.ui_alloc_bytes.filter(|&b| b > 0) {
+    for (i, bar) in bars.enumerate() {
+        if let Some(b) = bar.alloc_bytes.filter(|&b| b > 0) {
             let bh = ((b as f32) * inv_max).clamp(min_bar, y_zero);
-            shape = shape.rect([(start_slot + i) as f32 * slot_w, (y_zero - bh).max(0.0), bar_w, bh], pal.alloc);
+            shape = shape.rect([grid.slot_pos(i, count), (y_zero - bh).max(0.0), grid.bar_pt, bh], pal.alloc);
         }
     }
     shape
 }
 
 /// Vertical seismograph wall tape (`Right · Tape`: bars grow left -> right, newest at bottom).
-fn build_tape_v(
-    snap: &PerfSnapshot,
+fn render_tape_v_bars(
+    mut shape: Shape,
+    bars: impl Iterator<Item = LiveBar>,
+    count: usize,
+    grid: PixelGrid,
+    [budget, ceil]: [f32; 2],
     pal: &Palette,
-    w: f32,
-    h: f32,
-    scale: f32,
-    override_ceil: Option<f32>,
+    [w, h]: [f32; 2],
 ) -> Shape {
-    let (budget, ceil) = resolve_budget_and_ceil(snap, override_ceil);
-    let px = 1.0 / scale;
+    let px = grid.px;
     let pad_left = 1.0f32.min(w * 0.25);
     let plot_w = (w - pad_left - 2.5).max((w - pad_left).clamp(0.5, 1.0));
     let line_w = hairline(px, w);
@@ -350,38 +388,38 @@ fn build_tape_v(
     // Start breach vermilion strictly right of the budget hairline so the hairline blends over calm/bg.
     let x_tip_start = (x_budget + line_w).min(w);
 
-    let mut shape = Shape::new();
     if x_tip_start < w {
         shape = shape.rect([x_tip_start, 0.0, w - x_tip_start, h], pal.over);
     }
 
-    let tail = tail_slice(&snap.window.frames);
-    let start_slot = PLOT_CAP - tail.len();
-    let (slot_h, bar_h) = bar_slot_geom(h, scale);
+    let bar_h = grid.bar_pt;
     let inv_ceil = plot_w / ceil;
     let base_min = (pad_left + 1.0).min(x_tip_start);
     let tip_min = (x_tip_start + px).min(w);
     let cap_w = 1.75f32.min((w - x_tip_start).max(0.0));
 
-    for (i, pt) in tail.iter().enumerate() {
-        let Some(ms) = pt.work_ms.map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0) else {
+    for (i, bar) in bars.enumerate() {
+        let Some(ms) = bar.work_ms_pos() else {
             continue;
         };
-        let y0 = (start_slot + i) as f32 * slot_h;
+        let y0 = grid.slot_pos(i, count);
         let base_end = (pad_left + ms.min(budget) * inv_ceil).clamp(base_min, x_tip_start);
         if base_end > pad_left {
             shape = shape.rect([pad_left, y0, base_end - pad_left, bar_h], pal.bar_calm_top);
         }
-        if ms > budget && x_tip_start < w {
-            let x_end_f = pad_left + ms.min(ceil) * inv_ceil;
-            if x_end_f - x_budget_f > 0.15 {
-                let tip_end = x_end_f.clamp(tip_min, w);
-                if tip_end > x_tip_start {
-                    shape = shape.rect([x_tip_start, y0, tip_end - x_tip_start, bar_h], pal.vermilion);
+        if ms > budget {
+            if x_tip_start < w {
+                let x_end_f = pad_left + ms.min(ceil) * inv_ceil;
+                if x_end_f - x_budget_f > 0.15 {
+                    let tip_end = x_end_f.clamp(tip_min, w);
+                    if tip_end > x_tip_start {
+                        shape = shape.rect([x_tip_start, y0, tip_end - x_tip_start, bar_h], pal.vermilion);
+                    }
                 }
             }
-            if ms > ceil && cap_w > 0.0 {
-                shape = shape.rect([w - cap_w, y0, cap_w, bar_h], pal.vermilion);
+            if ms > ceil {
+                let cw = if cap_w > 0.0 { cap_w } else { 1.75f32.min(w) };
+                shape = shape.rect([w - cw, y0, cw, bar_h], pal.vermilion);
             }
         }
     }
