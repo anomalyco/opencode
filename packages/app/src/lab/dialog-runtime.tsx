@@ -501,6 +501,8 @@ type DialogLabRuntimeOptions = {
   integrations?: IntegrationInfo[]
   /** The Console usage limits the location reports; signed out (`null`) by default. */
   usageLimits?: UsageLimitsInfo | null
+  /** The flags the server reports to clients; all off by default. */
+  flags?: Record<string, boolean>
 }
 
 const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex"]
@@ -530,6 +532,7 @@ const labPlugins: PluginInfo[] = [
 export function createLabFetch(
   overrides: IntegrationInfo[] = [],
   usageLimits: UsageLimitsInfo | null = null,
+  flags: Record<string, boolean> = {},
 ): typeof fetch {
   const integrations = [
     ...overrides,
@@ -547,8 +550,7 @@ export function createLabFetch(
       return errorResponse("UnauthorizedError", "Authentication required", 401)
     }
 
-    const directory =
-      url.searchParams.get("location[directory]") ?? url.searchParams.get("directory") ?? LAB_DIRECTORY
+    const directory = url.searchParams.get("location[directory]") ?? url.searchParams.get("directory") ?? LAB_DIRECTORY
 
     const location = locationEnvelope(directory)
 
@@ -756,7 +758,7 @@ export function createLabFetch(
 
     if (pathname.startsWith("/api/experimental/media/")) return new Response(null, { status: 404 })
 
-    if (pathname === "/api/experimental/flag") return jsonResponse({ location, data: {} })
+    if (pathname === "/api/experimental/flag") return jsonResponse({ location, data: flags })
 
     return jsonResponse({ location, data: [] })
   }
@@ -803,7 +805,7 @@ export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
     restart: async () => {},
     notify: async () => {},
     storage: createMemoryStorage(),
-    fetch: createLabFetch(props.integrations, props.usageLimits),
+    fetch: createLabFetch(props.integrations, props.usageLimits, props.flags),
   }
 
   const client = new QueryClient({
