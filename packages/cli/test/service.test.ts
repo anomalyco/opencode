@@ -32,6 +32,44 @@ test("managed service ports are stable per installation channel", () => {
   expect(ServiceConfig.defaultPort("preview-a", "linux")).not.toBe(ServiceConfig.defaultPort("preview-b", "linux"))
 })
 
+test("automatic managed service ports are stable per user and distinct between users", () => {
+  const port = ServiceConfig.automaticPort("latest", "linux", 1000)
+  expect(ServiceConfig.automaticPort("latest", "linux", 1000)).toBe(port)
+  expect(ServiceConfig.automaticPort("latest", "linux", 1001)).not.toBe(port)
+  // Shared release channels keep one selection so a dev client finds the latest service and back.
+  expect(ServiceConfig.automaticPort("dev", "linux", 1000)).toBe(port)
+  expect(ServiceConfig.automaticPort("beta", "linux", 1000)).toBe(port)
+  expect(ServiceConfig.automaticPort("next", "linux", 1000)).toBe(port)
+  expect(ServiceConfig.automaticPort("local", "linux", 1000)).not.toBe(port)
+  expect(ServiceConfig.automaticPort("preview-a", "linux", 1000)).not.toBe(port)
+})
+
+test("automatic managed service ports stay in the platform-safe range", () => {
+  for (const channel of ["latest", "local", "preview-a"]) {
+    for (let uid = 0; uid < 200; uid++) {
+      const windows = ServiceConfig.automaticPort(channel, "win32", uid)
+      expect(windows).toBeGreaterThanOrEqual(10_000)
+      expect(windows).toBeLessThan(0x8000)
+      const linux = ServiceConfig.automaticPort(channel, "linux", uid)
+      expect(linux).toBeGreaterThanOrEqual(10_000)
+      expect(linux).toBeLessThanOrEqual(65_535)
+    }
+  }
+})
+
+test("automatic managed service port candidates advance deterministically within the range", () => {
+  const start = 10_000
+  const size = 0x7fff - start + 1
+  const first = ServiceConfig.automaticPort("latest", "win32", 1000)
+  expect(ServiceConfig.portCandidates("latest", "win32", 1000, 3)).toEqual(
+    [0, 1, 2].map((index) => start + ((first - start + index) % size)),
+  )
+  const all = ServiceConfig.portCandidates("latest", "win32", 1000, 100_000)
+  expect(all).toHaveLength(size)
+  expect(new Set(all).size).toBe(size)
+  expect(ServiceConfig.portCandidates("latest", "linux", 1000)).toHaveLength(16)
+})
+
 test("managed service ports on Windows stay below the ranges Windows and WSL reserve", () => {
   expect(ServiceConfig.defaultPort("latest", "win32")).toBe(0x70de)
   expect(ServiceConfig.defaultPort("dev", "win32")).toBe(0x70de)
@@ -517,6 +555,77 @@ test("configured managed service port overrides the channel default", async () =
     await fs.rm(root, { recursive: true, force: true })
   }
 }, 30_000)
+
+test("automatic managed service falls back to the next candidate and registers the bound port", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-automatic-"))
+  const candidates = ServiceConfig.portCandidates("local", process.platform, undefined, 3)
+  // A foreign listener on the first candidate stands in for another user's service: the bind
+  // failure, not a pre-check, is what moves this user to the next candidate.
+  using squatter = Bun.serve({ hostname: "127.0.0.1", port: candidates[0], fetch: () => new Response() })
+  expect(squatter.port).toBe(candidates[0])
+  const registration = path.join(root, "state", "opencode", "service-local.json")
+  const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
+    env: serviceEnv(root),
+    stderr: "pipe",
+    stdout: "ignore",
+  })
+  try {
+    const info = await waitForInfo(registration)
+    expect(new URL(info.url).port).toBe(String(candidates[1]))
+    // Clients connect through the registration, so they reach the port that actually bound.
+    const endpoint = await Effect.runPromise(
+      Service.discover({ file: registration }).pipe(
+        Effect.filterOrFail((value) => value !== undefined),
+        Effect.retry({ times: 400, schedule: Schedule.spaced("50 millis") }),
+        Effect.provide(NodeFileSystem.layer),
+      ),
+    )
+    expect(endpoint.url).toBe(info.url)
+    await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
+    await owner.exited
+    expect(await Bun.file(registration).exists()).toBe(false)
+  } finally {
+    owner.kill("SIGTERM")
+    await owner.exited
+    await fs.rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("concurrent automatic managed service processes elect one server on the fallback candidate", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-automatic-election-"))
+  const candidates = ServiceConfig.portCandidates("local", process.platform, undefined, 3)
+  using squatter = Bun.serve({ hostname: "127.0.0.1", port: candidates[0], fetch: () => new Response() })
+  expect(squatter.port).toBe(candidates[0])
+  const env = serviceEnv(root)
+  const registration = path.join(root, "state", "opencode", "service-local.json")
+  const command = [process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"]
+  const processes = Array.from({ length: 2 }, () => Bun.spawn(command, { env, stderr: "pipe", stdout: "ignore" }))
+  try {
+    const info = await waitForInfo(registration)
+    expect(new URL(info.url).port).toBe(String(candidates[1]))
+    const winner = processes.find((process) => process.pid === info.pid)
+    const loser = processes.find((process) => process.pid !== info.pid)
+    if (winner === undefined || loser === undefined) throw new Error("Contenders did not produce a winner and a loser")
+    expect(await Promise.race([loser.exited.then(() => true), Bun.sleep(15_000).then(() => false)])).toBe(true)
+    expect(loser.exitCode).toBe(0)
+    expect(winner.exitCode).toBe(null)
+    const contender = Bun.spawn(command, { env, stderr: "pipe", stdout: "ignore" })
+    try {
+      expect(await Promise.race([contender.exited.then(() => true), Bun.sleep(15_000).then(() => false)])).toBe(true)
+      expect(contender.exitCode).toBe(0)
+      expect((await waitForInfo(registration)).id).toBe(info.id)
+    } finally {
+      contender.kill("SIGTERM")
+      await contender.exited
+    }
+    await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
+    await winner.exited
+  } finally {
+    processes.forEach((process) => process.kill("SIGTERM"))
+    await Promise.all(processes.map((process) => process.exited))
+    await fs.rm(root, { recursive: true, force: true })
+  }
+}, 45_000)
 
 test.each([
   { args: [], origins: ["http://192.0.2.10:3001", "https://configured.example.com"] },
