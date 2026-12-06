@@ -45,7 +45,7 @@ const context = {
 }
 
 type Runner = {
-  readonly executeTool?: Parameters<typeof CodeModeTool.create>[2]
+  readonly executeTool?: Parameters<typeof CodeModeTool.create>[0]["executeTool"]
   readonly durable?: CodeModeTool.Durable
 }
 
@@ -57,17 +57,15 @@ const executeTool = (
   handoff?: ServerHandoff.Interface,
 ) => {
   const tools = Array.isArray(tool) ? tool : [tool]
-  const created = CodeModeTool.create(
-    { tools: new Map(tools.map((item) => [item.name, item])) },
-    full ? { full: true, agents: false } : CodeModeTool.plain,
-    (name, _tool, input, call) => runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
-    allowAll,
-    undefined,
-    undefined,
-    undefined,
-    runner.durable,
+  const created = CodeModeTool.create({
+    inventory: { tools: new Map(tools.map((item) => [item.name, item])) },
+    mode: full ? { full: true, agents: false } : CodeModeTool.plain,
+    executeTool: (name, _tool, input, call) =>
+      runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
+    permission: allowAll,
+    durable: runner.durable,
     handoff,
-  )
+  })
   const phases = durablePhases(created.execute)
   if (phases === undefined) throw new Error("execute is not durable")
   return { created, phases }
@@ -75,12 +73,12 @@ const executeTool = (
 
 // A run with no tools of its own, for programs that only use the fetch global.
 const fetchPhases = () => {
-  const created = CodeModeTool.create(
-    { tools: new Map() },
-    CodeModeTool.plain,
-    () => Effect.die("The runtime runs tool calls through Run."),
-    allowAll,
-  )
+  const created = CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: CodeModeTool.plain,
+    executeTool: () => Effect.die("The runtime runs tool calls through Run."),
+    permission: allowAll,
+  })
   const phases = durablePhases(created.execute)
   if (phases === undefined) throw new Error("execute is not durable")
   return phases
