@@ -31,6 +31,27 @@ test("renders every admitted tool family and hides timeline-only exclusions", as
   await expect(timeline.locator('[data-timeline-part-id="tool_family_todo"]')).toHaveCount(0)
 })
 
+story("makes answered question text selectable", async ({ mount }) => {
+  const timeline = await mount("current-session-research-agents--agent-research", { args: { scenario: "workflow" } })
+
+  const first = timeline.locator(
+    '[data-timeline-part-ids="tool_family_read,tool_family_glob,tool_family_grep,tool_family_list,tool_family_webfetch,tool_family_websearch,tool_family_subagent,tool_family_shell,tool_family_edit,tool_family_write,tool_family_write_extra,tool_family_patch"]',
+  )
+  const second = timeline.locator('[data-timeline-part-ids="tool_family_skill,tool_family_custom"]')
+  await first.getByRole("button").click()
+  await second.getByRole("button").click()
+
+  const question = timeline.locator('[data-timeline-part-id="tool_family_question"]')
+  await expect(question.locator('[data-component="question-answers"] [data-slot="question-text"]')).toHaveCSS(
+    "user-select",
+    "text",
+  )
+  await expect(question.locator('[data-component="question-answers"] [data-slot="answer-text"]')).toHaveCSS(
+    "user-select",
+    "text",
+  )
+})
+
 // Moved from packages/app/e2e/regression/session-timeline-tool-projection.spec.ts
 test("renders every tool error outcome without leaking hidden tools", async ({ mount }) => {
   const timeline = await mount("current-session-research-agents--agent-research", { args: { scenario: "failures" } })
