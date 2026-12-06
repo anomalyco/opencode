@@ -29,6 +29,7 @@ import path from "path"
 import { SessionRunner } from "./session/runner/index.js"
 import { SessionStore } from "./session/store.js"
 import { SessionExecution } from "./session/execution.js"
+import { SessionRetry } from "./session/retry.js"
 import {
   AttachmentError,
   BusyError,
@@ -262,6 +263,7 @@ export interface Interface {
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
+  readonly retry: (input: SessionRetry.Target) => Effect.Effect<boolean, NotFoundError>
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>
@@ -292,6 +294,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const projects = yield* Project.Service
     const execution = yield* SessionExecution.Service
+    const retries = yield* SessionRetry.Service
     const llm = yield* AI.Service
     const transport = yield* SessionModelTransport.Service
     const store = yield* SessionStore.Service
@@ -574,6 +577,10 @@ const layer = Layer.effect(
       resume: (sessionID) => sessions.forSession(sessionID).resume(),
       synthetic: (input) => sessions.forSession(input.sessionID).synthetic(input),
       interrupt: (sessionID, options) => sessions.forSession(sessionID).interrupt(options),
+      retry: Effect.fn("Session.retry")(function* (input) {
+        yield* result.get(input.sessionID)
+        return yield* retries.retry(input)
+      }),
       revert: {
         stage: (input) =>
           Effect.gen(function* () {
@@ -600,6 +607,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     Bus.node,
     Project.node,
     SessionExecution.node,
+    SessionRetry.node,
     SessionModelTransport.node,
     aiClient,
     SessionStore.node,

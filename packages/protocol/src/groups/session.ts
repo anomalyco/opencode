@@ -773,6 +773,26 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.post("session.retry", "/api/experimental/session/:sessionID/retry", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          assistantMessageID: SessionMessage.ID,
+          attempt: PositiveInt,
+        }),
+        success: Schema.Struct({
+          retried: Schema.Boolean,
+        }).annotate({ identifier: "SessionRetryResponse" }),
+        error: [SessionNotFoundError, ServiceUnavailableError, LocationNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.retry",
+          summary: "Retry a waiting session now",
+          description:
+            "Experimental: may change without compatibility guarantees. Requires the retry_now feature flag in the session's location; returns 503 when disabled. Skip the active retry countdown without interrupting the agent. Returns retried=false when this process is not waiting on the specified assistant message and attempt. Automatic retry policy is unchanged.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.background", "/api/session/:sessionID/background", {
         params: { sessionID: Session.ID },
         success: HttpApiSchema.NoContent,

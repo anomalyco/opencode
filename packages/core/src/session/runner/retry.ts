@@ -4,12 +4,11 @@ import { AIError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { SessionError } from "@opencode/schema/session-error"
-import { Clock, Duration, Effect } from "effect"
-import { Bus } from "../../bus.js"
+import { Effect } from "effect"
 import { ModelRetry } from "../../model-retry.js"
 import type { PluginHooks } from "../../plugin/hooks.js"
-import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
+import { SessionRetry } from "../retry.js"
 import { SessionSchema } from "../schema.js"
 
 interface Input {
@@ -52,7 +51,7 @@ export const policy = (sessionID: SessionSchema.ID) =>
       })
   })
 
-export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
+export const make = (retries: SessionRetry.Interface, sessionID: SessionSchema.ID) =>
   Effect.gen(function* () {
     const decide = yield* policy(sessionID)
     const wait = (input: {
@@ -60,17 +59,12 @@ export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
       readonly assistantMessageID: SessionMessage.ID
       readonly error: SessionError.Error
     }) =>
-      Effect.gen(function* () {
-        const scheduled = yield* Clock.currentTimeMillis
-        yield* bus.publish(SessionEvent.RetryScheduled, {
-          sessionID,
-          assistantMessageID: input.assistantMessageID,
-          attempt: input.decision.attempt,
-          at: scheduled + input.decision.delay,
-          error: input.error,
-        })
-        const remaining = Math.max(0, scheduled + input.decision.delay - (yield* Clock.currentTimeMillis))
-        yield* Effect.sleep(Duration.millis(remaining))
+      retries.wait({
+        sessionID,
+        assistantMessageID: input.assistantMessageID,
+        attempt: input.decision.attempt,
+        delay: input.decision.delay,
+        error: input.error,
       })
     return { decide, wait }
   })

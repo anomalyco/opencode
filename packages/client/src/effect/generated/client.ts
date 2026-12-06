@@ -109,6 +109,8 @@ import type {
   ExperimentalSessionInstructionsEntryRemoveOutput,
   ExperimentalSessionLogInput,
   ExperimentalSessionLogOutput,
+  ExperimentalSessionRetryInput,
+  ExperimentalSessionRetryOutput,
   MessageListInput,
   MessageListOutput,
   ModelListInput,
@@ -942,6 +944,14 @@ const EndpointExperimentalSessionLog = (raw: RawClient["server.session"]) => (in
     ),
   )
 
+const EndpointExperimentalSessionRetry = (raw: RawClient["server.session"]) => (input: ExperimentalSessionRetryInput) =>
+  preserveEffect<ExperimentalSessionRetryOutput>()(
+    raw["session.retry"]({
+      params: { sessionID: input["sessionID"] },
+      payload: { assistantMessageID: input["assistantMessageID"], attempt: input["attempt"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
   import: EndpointExperimentalSessionImport(raw),
@@ -956,6 +966,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
     },
   },
   log: EndpointExperimentalSessionLog(raw),
+  retry: EndpointExperimentalSessionRetry(raw),
 })
 
 const EndpointMessageList = (raw: RawClient["server.message"]) => (input: MessageListInput) =>
