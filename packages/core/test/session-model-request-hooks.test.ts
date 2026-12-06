@@ -9,6 +9,7 @@ import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionHookMessage } from "@opencode/core/session/hook-message"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
@@ -237,6 +238,85 @@ describe("SessionModelRequest HTTP hooks", () => {
       ])
       expect(inputSchema.required).toEqual(["id"])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("shares untouched tool schemas and lazily clones only accessed ones", () =>
+    Effect.gen(function* () {
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const untouchedSchema = { type: "object", properties: { a: { type: "string" } }, required: ["a"] }
+      const renamedSchema = { type: "object", properties: { b: { type: "string" } }, required: ["b"] }
+      const replacedSchema = { type: "object", properties: { c: { type: "string" } }, required: ["c"] }
+      const nextSchema = { type: "object", properties: { d: { type: "number" } }, required: ["d"] }
+      const tools = {
+        definitions: [
+          new ToolDefinition({ name: "untouched", description: "Untouched", inputSchema: untouchedSchema }),
+          new ToolDefinition({ name: "rename_me", description: "Rename", inputSchema: renamedSchema }),
+          new ToolDefinition({ name: "replace_me", description: "Replace", inputSchema: replacedSchema }),
+        ],
+        execute: () => Effect.die("unused tool execution"),
+      }
+
+      // With zero hooks, all schemas pass through by reference.
+      const noHooks = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [],
+        tools,
+      })
+      const noHookUntouched = noHooks.request.tools.find((t) => t.type === "tool" && t.name === "untouched")
+      expect(noHookUntouched?.type === "tool" && noHookUntouched.inputSchema).toBe(tools.definitions[0]!.inputSchema)
+
+      // With a hook that renames one tool and replaces another's input, untouched and renamed schemas are not deep-cloned.
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.tools.renamed = event.tools.rename_me!
+          delete event.tools.rename_me
+          event.tools.replace_me!.input = nextSchema
+        }),
+      )
+      const withHooks = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [],
+        tools,
+      })
+      const byName = new Map(withHooks.request.tools.map((t) => [t.type === "tool" ? t.name : "", t]))
+      const tUntouched = byName.get("untouched")
+      const tRenamed = byName.get("renamed")
+      const tReplaced = byName.get("replace_me")
+      expect(tUntouched?.type === "tool" && tUntouched.inputSchema).toBe(tools.definitions[0]!.inputSchema)
+      expect(tRenamed?.type === "tool" && tRenamed.inputSchema.properties).toBe(renamedSchema.properties)
+      expect(tReplaced?.type === "tool" && tReplaced.inputSchema).toEqual(nextSchema)
+      expect(replacedSchema.properties).toEqual({ c: { type: "string" } })
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("preserves clean message and array references across no-op message hooks", () =>
+    Effect.gen(function* () {
+      const clean = Message.user([TextPart.make("hello"), TextPart.make("world")])
+      expect(SessionHookMessage.toHook(clean)).toBe(clean)
+      expect(SessionHookMessage.fromHook(SessionHookMessage.toHook(clean))).toBe(clean)
+
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", () => Effect.void)
+      yield* hooks.register("session", "context", () => Effect.void)
+      const messages: Array<SessionRequestMessage> = [SessionHookMessage.toHook(clean)]
+      const event = yield* hooks.trigger("session", "context", {
+        sessionID: session.id,
+        model: model.ref,
+        agent: Agent.ID.make("build"),
+        system: [],
+        messages,
+        tools: {},
+        options: {},
+      })
+      expect(event.messages).toBe(messages)
+    }),
   )
 
   const signed = (signature: string) => ({ test: { signature } })
