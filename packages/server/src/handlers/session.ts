@@ -5,6 +5,7 @@ import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { Form } from "@opencode/core/form"
+import { Flag } from "@opencode/core/flag"
 import { DateTime, Effect, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -634,6 +635,22 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         Effect.fnUntraced(function* (ctx) {
           yield* requireSession(ctx.params.sessionID)
           return { interrupted: yield* session.interrupt(ctx.params.sessionID, { resume: ctx.query.resume }) }
+        }),
+      )
+      .handle(
+        "session.retry",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          const enabled = yield* Flag.enabled("retry_now").pipe(instances.provide(info), locationErrors)
+          if (!enabled)
+            return yield* new ServiceUnavailableError({
+              message: "Retry now is disabled. Enable the retry_now feature flag to use it.",
+            })
+          return {
+            retried: yield* session
+              .retry({ sessionID: ctx.params.sessionID, ...ctx.payload })
+              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
+          }
         }),
       )
       .handle(

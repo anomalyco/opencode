@@ -16,6 +16,7 @@ export const registry = {
   model_speeds:
     "Offer a model's faster and slower service tiers (fast, flex…) as speeds of that model: one entry in the model picker with a speed selector, instead of a separate entry per tier such as gpt-5.5-fast.",
   full_codemode: "Enable the full Code Mode work in progress.",
+  retry_now: "Let users skip an active retry countdown without interrupting the session's agent.",
   codemode_agents:
     "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
   machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
@@ -39,7 +40,7 @@ export const registry = {
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = ["full_codemode"]
+export const ui: readonly Key[] = ["full_codemode", "retry_now"]
 
 export const optInOnly: ReadonlySet<Key> = new Set(["todo"])
 

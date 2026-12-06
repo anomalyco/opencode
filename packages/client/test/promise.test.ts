@@ -85,6 +85,7 @@ test("exposes every standard HTTP API group", () => {
     "wait",
     "instructions",
     "log",
+    "retry",
   ])
   expect(Object.keys(client.experimental.voice)).toEqual(["models", "session"])
   expect(Object.keys(client.experimental.usage)).toEqual(["limits"])

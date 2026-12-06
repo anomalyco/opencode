@@ -6842,15 +6842,48 @@ describe("SessionRunnerLLM", () => {
     })
   }
 
+  scenario("retries now without interrupting the agent or changing the next backoff", function* (s) {
+    yield* s.admit("Retry now")
+    yield* s.llm.push(
+      Stream.fail(providerUnavailable()),
+      Stream.fail(providerUnavailable()),
+      TestLLM.text("Recovered", "manual-retry"),
+    )
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    const assistantMessageID = yield* Queue.take(scheduled)
+    const target = { sessionID, assistantMessageID, attempt: 2 }
+    expect(yield* s.session.retry(target)).toBe(true)
+    expect(yield* s.session.retry(target)).toBe(false)
+    yield* Queue.take(scheduled)
+    expect(s.requests).toHaveLength(2)
+    expect(yield* s.session.retry(target)).toBe(false)
+    yield* TestClock.adjust("3199 millis")
+    expect(s.requests).toHaveLength(2)
+    yield* TestClock.adjust("1601 millis")
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(3)
+    expect(s.requests[1]?.messages).toEqual(s.requests[0]?.messages)
+    expect(s.requests[2]?.messages).toEqual(s.requests[0]?.messages)
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Retry now"),
+      Expected.assistant({ finish: "stop" }, [Expected.text("Recovered")]),
+    ])
+    expect(s.settlements).toHaveLength(1)
+    expect(Exit.isSuccess(s.settlements[0].exit)).toBe(true)
+  })
+
   scenario("does not start another physical attempt after interruption during retry backoff", function* (s) {
     yield* s.admit("Interrupt retry backoff")
     yield* s.llm.push(Stream.fail(providerUnavailable()), TestLLM.text("Must not run", "unused-retry"))
     const scheduled = yield* subscribeRetries(s)
     const run = yield* s.resume.pipe(Effect.forkChild)
-    yield* Queue.take(scheduled)
+    const assistantMessageID = yield* Queue.take(scheduled)
     yield* s.session.interrupt(sessionID)
     const exit = yield* Fiber.await(run)
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(yield* s.session.retry({ sessionID, assistantMessageID, attempt: 2 })).toBe(false)
     yield* TestClock.adjust("1 minute")
     expect(s.requests).toHaveLength(1)
     const events = yield* recordedEventTypes(sessionID)

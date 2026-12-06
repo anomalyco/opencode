@@ -81,7 +81,7 @@ describe("Flag.resolve", () => {
       ])
   })
 
-  test.each(["full_codemode", "sqlite_fts"] as const)(
+  test.each(["full_codemode", "sqlite_fts", "retry_now"] as const)(
     "%s defaults to on in local and dev builds, off in releases, and follows overrides and wildcards",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "local" })[key]).toEqual({

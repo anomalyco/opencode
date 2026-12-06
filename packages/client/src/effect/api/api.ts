@@ -1458,6 +1458,16 @@ export type ExperimentalSessionLogOperation<E = never> = (
   input: ExperimentalSessionLogInput,
 ) => Stream.Stream<ExperimentalSessionLogOutput, E>
 
+export type ExperimentalSessionRetryInput = {
+  readonly sessionID: Session.ID
+  readonly assistantMessageID: SessionMessage.ID
+  readonly attempt: number
+}
+export type ExperimentalSessionRetryOutput = { readonly retried: boolean }
+export type ExperimentalSessionRetryOperation<E = never> = (
+  input: ExperimentalSessionRetryInput,
+) => Effect.Effect<ExperimentalSessionRetryOutput, E>
+
 export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
@@ -1472,6 +1482,7 @@ export interface ExperimentalSessionApi<E = never> {
     }
   }
   readonly log: ExperimentalSessionLogOperation<E>
+  readonly retry: ExperimentalSessionRetryOperation<E>
 }
 
 export type MessageListInput = {
