@@ -1,5 +1,5 @@
 /* oxlint-disable */
-import * as Effect from "effect/Effect"
+import { Effect } from "effect"
 import { SqlClient } from "effect/sql/SqlClient"
 import { EffectLogger } from "drizzle-orm/effect-core"
 import { entityKind } from "drizzle-orm/entity"
@@ -36,7 +36,8 @@ export const make = Effect.fn("SQLiteDrizzle.make")(function* () {
   const client = yield* SqlClient
   const logger = yield* EffectLogger
 
-  const dialect = new SQLiteDialect()
+  // Keep JIT row mappers disabled so workerd never hits dynamic Function codegen.
+  const dialect = new SQLiteDialect({ useJitMappers: false })
   const session = new EffectSQLiteSession(client, dialect, { logger })
   const db = new EffectSQLiteDatabase(dialect, session) as EffectSQLiteDatabase & {
     $client: SqlClient

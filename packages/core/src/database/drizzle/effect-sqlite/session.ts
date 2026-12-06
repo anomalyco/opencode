@@ -8,13 +8,13 @@ import type { QueryEffectHKTBase } from "drizzle-orm/effect-core/query-effect"
 import { entityKind } from "drizzle-orm/entity"
 import type { Query } from "drizzle-orm/sql/sql"
 import type { SQLiteDialect } from "drizzle-orm/sqlite-core/dialect"
+import type { PreparedQueryConfig, SQLiteExecuteMethod, SQLiteTransactionConfig } from "drizzle-orm/sqlite-core/session"
+import type { RowsMapper } from "drizzle-orm/utils"
 import {
   SQLiteEffectPreparedQuery,
   SQLiteEffectSession,
   SQLiteEffectTransaction,
 } from "../sqlite-core/effect/session.js"
-import type { SelectedFieldsOrdered } from "drizzle-orm/sqlite-core/query-builders/select.types"
-import type { PreparedQueryConfig, SQLiteExecuteMethod, SQLiteTransactionConfig } from "drizzle-orm/sqlite-core/session"
 
 export interface EffectSQLiteQueryEffectHKT extends QueryEffectHKTBase {
   readonly error: EffectDrizzleQueryError
@@ -54,19 +54,19 @@ export class EffectSQLiteSession extends SQLiteEffectSession<EffectSQLiteQueryEf
 
   override prepareQuery<T extends PreparedQueryConfig = PreparedQueryConfig>(
     query: Query,
-    fields: SelectedFieldsOrdered | undefined,
+    mapper: RowsMapper<unknown[]> | undefined,
     executeMethod: SQLiteExecuteMethod,
   ): SQLiteEffectPreparedQuery<T, EffectSQLiteQueryEffectHKT> {
     return new SQLiteEffectPreparedQuery<T, EffectSQLiteQueryEffectHKT>(
       (params, method) => this.execute(query, params, method),
       query,
       this.options.logger,
-      fields,
+      mapper,
       executeMethod,
     )
   }
 
-  private execute(query: Query, params: unknown[], method: SQLiteExecuteMethod | "values") {
+  private execute(query: Query, params: unknown[], method: SQLiteExecuteMethod) {
     const statement = this.client.unsafe(query.sql, params)
     if (method === "values") return statement.values.pipe(Effect.withTracerEnabled(false))
     if (method === "get")
