@@ -416,6 +416,13 @@ const layer = Layer.effect(
       return value !== undefined ? value : CodeModeTool.jsonValue(decoded)
     }
     const durableSpec = (tool: Tool.Info) => Tool.durablePhases(tool.execute)
+    const phaseContext = (context: Tool.Context, id: Tool.CallID) => ({
+      ...context,
+      id,
+      codemode: true,
+      progress: () => Effect.void,
+      cancel: undefined,
+    })
     const durableRunner = (
       tools: ReadonlyMap<string, Tool.Info>,
       reachable: ReadonlyMap<string, Tool.Info>,
@@ -430,7 +437,7 @@ const layer = Layer.effect(
             const id = callID === undefined ? Tool.CallID.make(`call_${Identifier.ascending()}`) : yield* callID
             yield* annotateCall(name, id, context)
             if (callID === undefined) yield* permission.nested(id, context.id)
-            const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
+            const phase = phaseContext(context, id)
             const event = yield* beforeExecute(name, tool, input, phase)
             const selected = event.tool === name ? tool : tools.get(event.tool)
             // A renamed call to a missing tool fails as it does on dev, before the after hook.
@@ -497,7 +504,7 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             const id = record.callID
             if (callID === undefined) yield* permission.nested(id, context.id)
-            const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
+            const phase = phaseContext(context, id)
             const execution = yield* Effect.suspend(() =>
               spec.wait(record.data, { ...phase, tool: calls(reachable, phase) }),
             ).pipe(
