@@ -280,8 +280,8 @@
 }
 
 /* Folded, the New question UI keeps only its header. Clicking the header or its fold button folds and unfolds it. The
-   button shows on hover or keyboard focus, in place of the progress lines, so the header's right side gains nothing at
-   rest; the header shows it too with a tint, keeping the default desktop cursor. */
+   header shows that on hover with a tint, keeping the default desktop cursor. The button shows on hover where there are
+   no progress dashes, and in their place on keyboard focus, so the header's right side gains nothing at rest. */
 [data-component="session-question-dock"][data-composer] > [data-component="dock-prompt"] {
   [data-slot="question-header"] {
     position: relative;
@@ -361,8 +361,8 @@
   }
 }
 
-/* Open, the dashes take the pointer, so the chevron beneath them never catches a hover or a click. */
-[data-component="session-question-dock"][data-composer]:not([data-minimized])
+/* The dashes take the pointer, folded or not, so the chevron beneath them never catches a hover or a click. */
+[data-component="session-question-dock"][data-composer]
   > [data-component="dock-prompt"]
   [data-slot="question-fold-swap"]:has([data-slot="question-progress"])
   > [data-slot="question-fold-toggle"] {
@@ -384,20 +384,6 @@
   [data-slot="question-header"]::before {
     inset-block: -4px;
   }
-
-  /* Folded, the dashes only show progress: the fold button spans them, with its chevron where it sits when open, so the
-     pointer reaching it never meets a dash. */
-  [data-slot="question-progress"] {
-    pointer-events: none;
-  }
-
-  [data-slot="question-fold-toggle"] {
-    justify-self: stretch;
-    justify-content: end;
-    inline-size: auto;
-    min-inline-size: 24px;
-    padding-inline-end: 4px;
-  }
 }
 
 /* The dashes and × keep their own clicks, so the header reads as one target away from them, and on the fold button. */
@@ -411,29 +397,10 @@
         background-color: var(--v2-background-bg-layer-01);
       }
 
-      /* Open, the chevron shows only without dashes: swapping the two in one spot flickered as the pointer crossed
-         a dash's edge. */
+      /* The chevron shows only without dashes: swapping the two in one spot flickered as the pointer crossed a dash's
+         edge. */
       [data-slot="question-fold-swap"]:not(:has([data-slot="question-progress"])) > [data-slot="question-fold-toggle"] {
         opacity: 1;
-      }
-    }
-  }
-
-  /* Folded, the whole header but × is one target, the gap beside × included, so nothing switches before × does. */
-  [data-component="session-question-dock"][data-composer][data-minimized]
-    > [data-component="dock-prompt"]
-    [data-slot="question-header"] {
-    &:hover:not(:has([data-slot="question-header-actions"] > :last-child:hover)) {
-      &::before {
-        background-color: var(--v2-background-bg-layer-01);
-      }
-
-      [data-slot="question-fold-toggle"] {
-        opacity: 1;
-      }
-
-      [data-slot="question-fold-toggle"] ~ [data-slot="question-progress"] {
-        opacity: 0;
       }
     }
   }

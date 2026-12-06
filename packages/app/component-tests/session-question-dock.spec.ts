@@ -585,17 +585,21 @@ test.describe("New question UI", () => {
     await page.mouse.up()
     await expect(dock).not.toHaveAttribute("data-minimized")
 
-    // Folded, the dashes only show progress: a press on them unfolds the question rather than jumping to another one.
+    // Folded, a dash switches the question the header shows, and the question stays folded.
     await page.evaluate(() => window.getSelection()?.removeAllRanges())
     await question.click()
     await expect(dock).toHaveAttribute("data-minimized", "true")
 
-    const dash = await dock.getByRole("button", { name: "Question 3", exact: true }).boundingBox()
+    const third = dock.getByRole("button", { name: "Question 3", exact: true })
 
-    expect(dash).not.toBeNull()
-    await page.mouse.click(dash!.x + dash!.width / 2, dash!.y + dash!.height / 2)
+    await third.click()
+    await expect(third).toHaveAttribute("aria-current", "step")
+    await expect(dock).toHaveAttribute("data-minimized", "true")
+    await expect(third).toBeFocused()
+    await expect(question).not.toHaveText(text)
+
+    await question.click()
     await expect(dock).not.toHaveAttribute("data-minimized")
-    await expect(dock.getByRole("button", { name: "Question 2", exact: true })).toHaveAttribute("aria-current", "step")
 
     await dock.getByRole("button", { name: "Dismiss", exact: true }).click()
     await expect(component.locator("output")).toHaveText("Dismissed the question locally")

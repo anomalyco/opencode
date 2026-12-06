@@ -728,7 +728,8 @@ export const SessionQuestionDockClassic: Component<{
       setStore("optionsHeight", optionsRef.scrollHeight)
     }
 
-    if (props.composer) return land()
+    // Folded, switching questions only changes the header, so focus stays on the dash that was pressed.
+    if (props.composer) return store.minimized || land()
 
     if (!store.minimized && !keepAnswerFocus) focus(focusIndex ?? pickFocus(tab))
   }
