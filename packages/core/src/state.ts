@@ -83,16 +83,6 @@ type Batch = {
 const CurrentBatch = Context.Reference<Batch | undefined>("@opencode/State/CurrentBatch", {
   defaultValue: () => undefined,
 })
-
-/**
- * The batch of the most recently opened `run`, visible to effects whose fiber left the batched
- * context: a plugin cleanup runs its explicit `dispose()` calls with the context frozen at
- * activation time, so a disposal during a swap or shutdown would otherwise notify per removal
- * and make every rebuild replay the surviving transforms. Swaps serialize on the plugin lock,
- * so at most one of these is meaningfully open at a time.
- */
-let ambient: Batch | undefined
-
 /** Coalesces notifications until the effect completes. Reads inside stay fresh; nothing is rolled back. */
 export function batch<A, E, R>(effect: Effect.Effect<A, E, R>) {
   return run(effect, false)
@@ -109,15 +99,8 @@ function run<A, E, R>(effect: Effect.Effect<A, E, R>, shutdown: boolean) {
       const current = yield* CurrentBatch
       if (current?.active && !shutdown) return yield* restore(effect)
       const batch: Batch = { active: true, shutdown, notifications: new Set() }
-      const previous = ambient
-      ambient = batch
-      const exit = yield* Effect.ensuring(
-        restore(effect.pipe(Effect.provideService(CurrentBatch, batch))).pipe(Effect.exit),
-        Effect.sync(() => {
-          batch.active = false
-          ambient = previous
-        }),
-      )
+      const exit = yield* restore(effect.pipe(Effect.provideService(CurrentBatch, batch))).pipe(Effect.exit)
+      batch.active = false
       // A shutdown batch never collects notifications: changed() closes the State instead.
       const notifications = yield* Effect.forEach(batch.notifications, (notify) => restore(notify).pipe(Effect.exit))
       // Aggregate ordinary failures across domains, while allowing cancellation to stop observer work.
@@ -240,10 +223,7 @@ export function create<State, Editor>(options: Options<State, Editor>): Interfac
     Effect.gen(function* () {
       if (closed) return
       invalidate()
-      // A stale batch reference captured into a frozen context (a Promise plugin's activation
-      // context) must not shadow the live one.
-      const ctxBatch = yield* CurrentBatch
-      const batch = ctxBatch?.active ? ctxBatch : ambient
+      const batch = yield* CurrentBatch
       if (batch?.active) {
         if (batch.shutdown) {
           closed = true
