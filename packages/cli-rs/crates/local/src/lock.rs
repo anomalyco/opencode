@@ -387,6 +387,19 @@ mod tests {
         }
     }
 
+    // The sweep above derives its answers with the rule it tests; these are written out.
+    #[test]
+    fn a_busy_heartbeat_keeps_its_lock_and_a_missing_one_does_not() {
+        let (limit, old) = (Duration::from_secs(60), Duration::from_secs(61));
+        let busy = |err: &io::Error| err.kind() == io::ErrorKind::PermissionDenied;
+        // The heartbeat, then an old meta.json.
+        let stale = |heartbeat: io::ErrorKind| expired([Err(heartbeat.into()), Ok(old)], limit, busy).unwrap();
+        assert!(!stale(io::ErrorKind::PermissionDenied));
+        assert!(stale(io::ErrorKind::NotFound));
+        // TypeScript's `makeLockDir`: 10 ms doubled over eight waits.
+        assert_eq!(busy::WAIT * DELETING_TRIES, Duration::from_millis(2550));
+    }
+
     // Windows reports `ERROR_ACCESS_DENIED` (5) busy and tries it `BUSY_TRIES` times more; elsewhere 5 is `EIO` and fails at once.
     #[test]
     fn a_lock_path_that_stays_busy_fails_after_the_bound() {
