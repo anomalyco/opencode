@@ -10,6 +10,7 @@ test("embedded worktree APIs use project IDs and SDK-registered strategies", asy
   await using directory = await tmpdir("opencode-sdk-worktree-")
   await initRepo(directory.path)
   const state = { activated: 0, discovered: 0, removed: 0 }
+  const ready = Promise.withResolvers<void>()
   const plugin = Plugin.define({
     id: "sdk-worktrees",
     async setup(ctx) {
@@ -34,6 +35,7 @@ test("embedded worktree APIs use project IDs and SDK-registered strategies", asy
           },
         }),
       )
+      ready.resolve()
     },
   })
   await using opencode = await OpenCode.create({
@@ -46,6 +48,8 @@ test("embedded worktree APIs use project IDs and SDK-registered strategies", asy
   const projectID = session.projectID
   expect(await opencode.worktree.list({ projectID })).toHaveLength(1)
   expect(state.activated).toBe(0)
+  await opencode.plugin.list({ location: { directory: directory.path } })
+  await ready.promise
   const worktree = await opencode.worktree.create({
     projectID,
     directory: join(directory.path, "copies"),
