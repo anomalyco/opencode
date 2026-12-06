@@ -366,14 +366,15 @@
     display: none;
   }
 
+  /* The 4px gap to the hidden answers stays below the header, so the padding splits it: 12px above the header, and 8px
+     plus that gap below, which keeps the folded card's height and centres the header in it. */
   [data-slot="question-body"] {
-    padding-block-end: 10px;
+    padding-block: 12px 8px;
   }
 
-  /* Folded, the card holds only the header, so the tint sits 8px inside the card on both sides: the body's 10px
-     padding above, and below it that padding plus the 4px gap to the hidden answers. */
+  /* The tint sits 8px inside the card on both sides. */
   [data-slot="question-header"]::before {
-    inset-block: -2px -6px;
+    inset-block: -4px;
   }
 
   /* Folded, the dashes only show progress: the fold button spans them, with its chevron where it sits when open, so the
