@@ -243,6 +243,30 @@ export const read = Effect.fnUntraced(function* (db: DatabaseService, hash: stri
   return blob && { mime: blob.mime, data: view(blob.data) }
 })
 
+/** Whether a referenced blob exists without reading its bytes, for conditional `If-None-Match` checks. */
+const has = Effect.fnUntraced(function* (db: DatabaseService, hash: string) {
+  const row = yield* db
+    .select({ one: sql`1` })
+    .from(BlobTable)
+    .where(
+      and(
+        eq(BlobTable.hash, hash),
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(BlobRefTable)
+            .where(eq(BlobRefTable.hash, BlobTable.hash)),
+        ),
+      ),
+    )
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  return row !== undefined
+})
+
+export { has as exists }
+
 /** A blob's hash is the lowercase hex SHA-256 of its raw bytes. */
 export const hashBytes = (raw: Uint8Array) => createHash("sha256").update(raw).digest("hex")
 
