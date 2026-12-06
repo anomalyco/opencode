@@ -820,10 +820,6 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       type: __,
       ...data
     } = encodeMessage(message.type === "assistant" ? { ...message, content: [] } : message)
-    const knownSplit =
-      message.type === "assistant" &&
-      message.content.length === 0 &&
-      getSplit(db, message.id)?.sessionID === event.data.sessionID
     return db
       .update(SessionMessageTable)
       .set({
@@ -831,7 +827,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
           ? { time_created: DateTime.toEpochMillis(message.time.created) }
           : {}),
         data:
-          message.type === "assistant" && !knownSplit
+          message.type === "assistant"
             ? sql`json_set(${JSON.stringify(data)}, '$.content', json(coalesce(json_extract(${SessionMessageTable.data}, '$.content'), '[]')))`
             : data,
       })
