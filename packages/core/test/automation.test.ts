@@ -1302,6 +1302,27 @@ describe("Automation", () => {
       yield* automations.tick
       expect(wakes).toEqual([sessionID])
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, lastOutcome: "late" })
+
+      // A run that never ends is given up on and backs off the same way, so it can't hold the tick.
+      const stuck = yield* automations.create({
+        sessionID,
+        name: "stuck",
+        trigger: { type: "at", at: "in 1 minute" },
+        action: prompt("stuck"),
+      })
+      yield* TestClock.adjust("1 minute")
+      const entered = yield* Latch.make()
+      activationGate = entered.open.pipe(Effect.andThen(Effect.never))
+      const ticking = yield* Effect.forkChild(automations.tick, { startImmediately: true })
+      yield* entered.await.pipe(Effect.timeout("5 seconds"), TestClock.withLive)
+      yield* TestClock.adjust("2 minutes")
+      yield* Fiber.join(ticking)
+      expect(yield* automations.get(stuck.id)).toMatchObject({
+        status: "active",
+        runCount: 0,
+        lastOutcome: "failed",
+        lastOutput: "Timed out after 2 minutes",
+      })
     }),
   )
 
