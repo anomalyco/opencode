@@ -11,7 +11,7 @@ use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::groups::{self, nav_key};
-use super::view_model::{DraftRow, Row, Section, SectionHeading, SessionRow, Status};
+use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status};
 use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::tabs::pins::{self, PinRef};
@@ -41,13 +41,14 @@ pub(super) fn render_row(
     pos: usize,
     size: usize,
     layout: Option<&RowLayout>,
-    multi_server: bool,
+    servers: &[NavServer],
     under_project: bool,
+    under_server: bool,
     actions: &[RowAction],
 ) -> El {
     match r {
         Row::Draft(d) => render_draft_row(p, d, pos, size),
-        Row::Session(sr) => render_session_row(s, p, sr, pos, size, layout, multi_server, under_project, actions),
+        Row::Session(sr) => render_session_row(s, p, sr, pos, size, layout, servers, under_project, under_server, actions),
     }
 }
 
@@ -56,14 +57,15 @@ pub(super) fn render_section_rows(
     p: &Pal,
     sec: &Section,
     layout: Option<&RowLayout>,
-    multi_server: bool,
+    servers: &[NavServer],
     actions: &[RowAction],
 ) -> El {
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
+    let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
     let size = sec.rows.len();
     let mut list = col().w_full().gap(2.0);
     for (idx, r) in sec.rows.iter().enumerate() {
-        list = list.child(render_row(s, p, r, idx + 1, size, layout, multi_server, under_project, actions));
+        list = list.child(render_row(s, p, r, idx + 1, size, layout, servers, under_project, under_server, actions));
     }
     list
 }
@@ -129,8 +131,20 @@ fn session_project<'a>(s: &'a App, sr: &SessionRow) -> Option<&'a opencode_kit::
 
 struct LayoutCtx<'a> {
     layout: &'a RowLayout,
-    multi_server: bool,
+    servers: &'a [NavServer],
     under_project: bool,
+    under_server: bool,
+}
+
+/// Resolves a session's server display label from the collected `NavServer` list, falling back to
+/// `servers::registry::label_of` (which yields display name or stripped address;
+/// `packages/app/src/shell/navigation/row.tsx:463`).
+fn server_name(s: &App, servers: &[NavServer], key: &opencode_kit::servers::ServerKey) -> String {
+    servers
+        .iter()
+        .find(|srv| srv.key == *key && !srv.name.is_empty())
+        .map(|srv| srv.name.clone())
+        .unwrap_or_else(|| crate::servers::registry::label_of(s, key))
 }
 
 fn render_layout_item(
@@ -182,10 +196,16 @@ fn render_layout_item(
                 .child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted))
                 .child(text(wt.clone()).font(SUB_META).color(p.faint).truncate())
         }),
-        RowItem::Server => ctx.multi_server.then(|| {
-            let mut r = row().gap(3.0).center_y().child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
+        // Match `packages/app/src/shell/navigation/row.tsx:410,463,546` (`RowLines` / `Meta`):
+        // omit under Server headings and show the server's display name (or address), with a
+        // tooltip when rendered icon-only.
+        RowItem::Server => (!ctx.under_server && ctx.servers.len() > 1).then(|| {
+            let name = server_name(s, ctx.servers, &info.server);
+            let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
             if ctx.layout.form(FormItem::Server) == ItemForm::Name {
-                r = r.child(text(info.server.as_str().to_owned()).font(SUB_META).color(p.faint).truncate());
+                r = r.child(text(name).font(SUB_META).color(p.faint).truncate().dir(rune::Direction::Auto));
+            } else {
+                r = r.help(name);
             }
             r
         }),
@@ -203,8 +223,9 @@ fn render_session_row(
     pos: usize,
     size: usize,
     layout: Option<&RowLayout>,
-    multi_server: bool,
+    servers: &[NavServer],
     under_project: bool,
+    under_server: bool,
     actions: &[RowAction],
 ) -> El {
     let info = &sr.session;
@@ -220,7 +241,7 @@ fn render_session_row(
     let detailed = layout.is_some();
 
     let body = if let Some(layout) = layout {
-        let ctx = LayoutCtx { layout, multi_server, under_project };
+        let ctx = LayoutCtx { layout, servers, under_project, under_server };
         let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
         for lane in [&layout.line1, &layout.line2] {
             let cells: Vec<El> = lane

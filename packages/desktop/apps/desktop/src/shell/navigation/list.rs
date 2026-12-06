@@ -211,7 +211,6 @@ pub fn view(s: &App, p: &Pal) -> El {
     let (input, list_view) = super::cached_view(s);
     let settings = &s.settings.new_navigation;
     let layout = settings.shown_layout();
-    let multi_server = input.servers.len() > 1;
 
     let home_active = *s.route == Route::Home && !s.settings_open();
     let auto_active = *s.route == Route::Automations && !s.settings_open();
@@ -328,7 +327,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         let estimate = if layout.is_some() { DETAILED_EST } else { COMPACT_EST };
         let lines = Rc::new(lines);
         let (keys_view, keys_lines) = (Rc::clone(&list_view), Rc::clone(&lines));
-        let (built_view, built_lines) = (Rc::clone(&list_view), lines);
+        let (built_input, built_view, built_lines) = (Rc::clone(&input), Rc::clone(&list_view), lines);
         let built_layout = layout.clone();
         let built_actions: Rc<[RowAction]> = settings.row_actions.as_slice().into();
         let pal = *p;
@@ -350,6 +349,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                         NavLine::Row { sec, row, pos, size } => {
                             let section = &built_view.sections[sec as usize];
                             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
+                            let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
                             render_row(
                                 s,
                                 &pal,
@@ -357,8 +357,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                                 pos as usize,
                                 size as usize,
                                 built_layout.as_ref(),
-                                multi_server,
+                                &built_input.servers,
                                 under_project,
+                                under_server,
                                 &built_actions,
                             )
                         }
@@ -377,7 +378,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     let shelf = shelf_idx.map(|idx| {
         let sec = &list_view.sections[idx];
         let label = plural!("navigation.running", sec.total);
-        let rows = render_section_rows(s, p, sec, layout.as_ref(), multi_server, &settings.row_actions);
+        let rows = render_section_rows(s, p, sec, layout.as_ref(), &input.servers, &settings.row_actions);
         col()
             .key("nav-running-shelf")
             .w_full()

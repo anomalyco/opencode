@@ -244,7 +244,7 @@ pub(crate) fn customized(s: &App, p: &Pal) -> El {
     let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
     let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
     let group_of: HashMap<usize, &Group> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().map(move |&i| (i, g))).collect();
-    let ctx = Ctx { s, p, rows: &rows, items: &items, by_key: &by_key, group_of: &group_of };
+    let ctx = Ctx { s, p, rows: &rows, items: &items, by_key: &by_key, group_of: &group_of, visible_servers: servers.len() };
 
     let mut list = col().key("customize-sections").w_full().pt(4.0).child(ctx.sections(&plans(&rows, &items, &groups)));
     let filtered = st.filters.count() > 0;
@@ -314,6 +314,7 @@ struct Ctx<'a, 'g> {
     items: &'a [Item<'a>],
     by_key: &'a HashMap<&'a str, usize>,
     group_of: &'a HashMap<usize, &'g Group>,
+    visible_servers: usize,
 }
 
 impl Ctx<'_, '_> {
@@ -331,6 +332,7 @@ impl Ctx<'_, '_> {
         let mut parts: Vec<(String, usize, El, f32)> = vec![];
         let mut indices: Vec<usize> = vec![];
         let mut bare: Vec<bool> = vec![];
+        let mut labels: Vec<Option<String>> = vec![];
         for (n, plan) in plans.iter().enumerate() {
             if let Some((g, section)) = plan.header {
                 // A leaf group's 28 pt row, or a section's 24 pt title 8 under what is above it.
@@ -338,6 +340,7 @@ impl Ctx<'_, '_> {
                 parts.push((format!("head-{}", plan.key), indices.len(), self.header(g, section, n == 0), h));
             }
             bare.extend(plan.tabs.iter().map(|_| plan.hide_avatars));
+            labels.extend(plan.tabs.iter().map(|&tab_idx| self.tab_label(tab_idx)));
             indices.extend(&plan.tabs);
             let (rows, h) = self.after(plan);
             if !rows.is_empty() {
@@ -351,7 +354,7 @@ impl Ctx<'_, '_> {
         let room: f32 = parts.iter().map(|(.., h)| h + 3.0).sum();
         let h = rune::memo::layout_with("cz-tabs-list", |r| r[3]).unwrap_or(indices.len() as f32 * 31.0 + room + 16.0);
         let breaks = parts.into_iter().map(|(key, at, row, h)| TabBreak::new(key, at, row, h)).collect();
-        col().key("cz-tabs-box").w_full().h(h).child(crate::view::tab_strip::grouped_strip(self.s, self.p, "cz-tabs", &indices, Sections { breaks, bare }))
+        col().key("cz-tabs-box").w_full().h(h).child(crate::view::tab_strip::grouped_strip(self.s, self.p, "cz-tabs", &indices, Sections { breaks, bare, labels }))
     }
 
     /// What stands after a section's tabs: the sessions under its open tabs (their subagents),
@@ -412,15 +415,34 @@ impl Ctx<'_, '_> {
         (out, more)
     }
 
+    /// Server tag for row `i` where several servers mix: in one ungrouped list, or a project
+    /// spanning servers (`showLabel`, `packages/app/src/shell/titlebar/sidebar-customized.tsx:568-579`).
+    fn row_label(&self, i: usize) -> Option<String> {
+        let st = &self.s.project_state.customize;
+        if !st.show.server_labels || self.visible_servers < 2 {
+            return None;
+        }
+        let group = self.group_of.get(&i).copied();
+        if group.is_some_and(|g| g.kind != Kind::All && !g.spans_servers) {
+            return None;
+        }
+        crate::servers::registry::tag_of(self.s, &self.items[i].server)
+    }
+
+    /// Trailing server label for an open tab row (`tabLabel`,
+    /// `packages/app/src/shell/titlebar/sidebar-customized.tsx:954-965`).
+    fn tab_label(&self, tab_idx: usize) -> Option<String> {
+        let row_idx = self.items.iter().position(|it| it.tab == Some(tab_idx))?;
+        self.row_label(row_idx)
+    }
+
     /// A session row (`SessionRowItem`), `flat` for a collapsed group's current one; none for a
     /// row whose session the server has not listed.
     fn session(&self, i: usize, flat: bool) -> Option<El> {
         let (row, it) = (&self.rows[i], &self.items[i]);
         let info = it.session?;
         let group = self.group_of.get(&i).copied();
-        let st = &self.s.project_state.customize;
-        // A server's label where several mix: in one list, or a project spanning servers.
-        let label = (st.show.server_labels && group.is_none_or(|g| g.kind == Kind::All || g.spans_servers)).then(|| crate::servers::runtime::tag(&it.server)).flatten();
+        let label = self.row_label(i);
         // Rows outside a project group carry their project's avatar; subagents follow their parent.
         let project = it.project.filter(|_| group.is_none_or(|g| g.kind != Kind::Project) && row.parent.is_none());
         let depth = if flat { 0 } else { anchor(self.rows, self.by_key, i).1 };
