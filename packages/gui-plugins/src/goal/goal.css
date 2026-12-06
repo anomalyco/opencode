@@ -41,3 +41,30 @@
     color: var(--v2-state-fg-success);
   }
 }
+
+[data-slot="goal-queue"] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  [data-slot="goal-queue-title"] {
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--v2-text-text-muted);
+  }
+
+  /* The list scrolls under its title, so a long queue keeps its heading in view. The shared base styles drop list
+     markers, so the queue is numbered here. */
+  ol {
+    max-height: 160px;
+    overflow-y: auto;
+    margin: 0;
+    list-style: decimal;
+    padding-inline-start: 18px;
+    color: var(--v2-text-text-muted);
+    font-size: 13px;
+    line-height: var(--line-height-base);
+    letter-spacing: -0.04px;
+    white-space: pre-wrap;
+  }
+}

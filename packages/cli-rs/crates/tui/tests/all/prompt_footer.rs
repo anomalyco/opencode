@@ -126,6 +126,26 @@ fn a_remount_while_the_read_is_pending_keeps_the_read() {
 }
 
 #[test]
+fn the_footer_counts_the_queued_goals_and_the_panel_lists_them() {
+    let server = Gated::new(true);
+    let h = mount(&server, 100, true);
+    h.wait_for("◎ goal");
+    h.wait("the reads to be answered", || server.memory.in_flight() == 0 && server.sent(GET).len() == server.reads());
+    let mut queued = goal("active", None);
+    queued["queue"] = json!(["Write the changelog", "Tag the release"]);
+    server.memory.emit(&json!({
+        "id": "evt_goal_queue", "created": 3, "type": "rpc.opencode.goal.changed",
+        "location": { "directory": DIRECTORY },
+        "data": { "sessionID": "ses_a", "goal": queued },
+    }));
+    h.wait_for("◎ goal +2");
+    let (x, y) = support::at(&h.app.text(), "◎ goal +2").unwrap();
+    h.app.click(x, y);
+    let screen = h.wait_for("2 queued");
+    assert!(screen.contains("• Write the changelog") && screen.contains("• Tag the release"), "{screen}");
+}
+
+#[test]
 fn the_busy_footer_shrinks_on_a_narrow_terminal() {
     let server = Gated::new(true);
     let h = mount(&server, 40, true);
