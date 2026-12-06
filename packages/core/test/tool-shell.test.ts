@@ -273,6 +273,13 @@ const call = (input: typeof ShellTool.Input.Type, id = "call-shell") => ({
 const isWindows = process.platform === "win32"
 
 const cwdCommand = isWindows ? "(Get-Location).Path; Start-Sleep -Milliseconds 100" : "pwd"
+const defaultEnvCommand = isWindows
+  ? `[Console]::Out.Write(${Object.keys(ShellTool.DEFAULT_ENV)
+      .map((key) => `$env:${key}`)
+      .join(" + '|' + ")})`
+  : `printf %s "${Object.keys(ShellTool.DEFAULT_ENV)
+      .map((key) => "${" + key + "-unset}")
+      .join("|")}"`
 const helloCommand = isWindows ? "[Console]::Out.Write('hello'); Start-Sleep -Milliseconds 100" : "printf hello"
 const stderrCommand = isWindows
   ? "[Console]::Error.Write('stderr only'); Start-Sleep -Milliseconds 100"
@@ -1755,6 +1762,115 @@ describe("ShellTool", () => {
         )
       }),
     { timeout: 15_000 },
+  )
+
+  productionIt.live(
+    "gives agent shell commands non-interactive editor, pager and terminal defaults over inherited values",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            yield* sessions.environment({ sessionID, variables: { TERM: "xterm-256color", PAGER: "less" } })
+            const expected = Object.values(ShellTool.DEFAULT_ENV).join("|")
+            const settled = yield* executeTool(registry, call({ command: defaultEnvCommand }))
+            expect(settled.status).toBe("completed")
+            expect(settled.content?.[0]).toEqual({ type: "text", text: expected })
+
+            const bus = yield* Bus.Service
+            const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+              Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+              Stream.runHead,
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            const background = yield* executeTool(
+              registry,
+              call({ command: defaultEnvCommand, background: true }, "call-background-default-env"),
+            )
+            expect(background.status).toBe("completed")
+            expect((yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload).toMatchObject({
+              text: expect.stringContaining(`\n${expected}\n`),
+            })
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  productionIt.live(
+    "lets a create.before hook change or delete the agent shell defaults",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const hooks = yield* PluginHooks.Service
+            yield* hooks.register("shell", "create.before", (event) =>
+              Effect.sync(() => {
+                event.env.GIT_EDITOR = "hook-editor"
+                delete event.env.PAGER
+              }),
+            )
+            const settled = yield* executeTool(registry, call({ command: defaultEnvCommand }))
+
+            expect(settled.status).toBe("completed")
+            expect(settled.content?.[0]).toEqual({
+              type: "text",
+              text: Object.entries(ShellTool.DEFAULT_ENV)
+                .map(([key, value]) =>
+                  key === "GIT_EDITOR" ? "hook-editor" : key === "PAGER" ? (isWindows ? "" : "unset") : value,
+                )
+                .join("|"),
+            })
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  const gitTest = isWindows || !Bun.which("git") ? productionIt.live.skip : productionIt.live
+  gitTest(
+    "runs an interactive rebase and amend without waiting on an editor",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return Effect.promise(async () => {
+          const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: tmp.path, stdin: "ignore" })
+          git("init", "-q")
+          git("config", "user.email", "test@opencode.ai")
+          git("config", "user.name", "test")
+          // Editors that never return, as an inherited or configured one would.
+          git("config", "core.editor", "sleep 60; true")
+          git("config", "sequence.editor", "sleep 60; true")
+          await Bun.write(path.join(tmp.path, "file"), "one")
+          git("add", "file")
+          git("commit", "-qm", "one")
+          await Bun.write(path.join(tmp.path, "file"), "two")
+          git("commit", "-qam", "two")
+        }).pipe(
+          Effect.andThen(
+            withSession(tmp.path, (registry) =>
+              Effect.gen(function* () {
+                const sessions = yield* Session.Service
+                yield* sessions.environment({ sessionID, variables: { ...process.env, EDITOR: "sleep 60; true" } })
+                const settled = yield* executeTool(
+                  registry,
+                  call({
+                    command: "git rebase -i HEAD~1 && git commit --amend && git log -1 --format=%s",
+                    timeout: 10_000,
+                  }),
+                )
+                expect(settled.status).toBe("completed")
+                expect(settled.content?.[0]).toMatchObject(
+                  Expected.text(expect.stringMatching(/^Successfully rebased[\s\S]*\ntwo\n?$/)),
+                )
+              }),
+            ),
+          ),
+        )
+      }),
+    { timeout: 20_000 },
   )
 
   it.live("resolves a relative workdir from the active Location", () =>
