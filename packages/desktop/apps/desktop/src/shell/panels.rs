@@ -15,6 +15,11 @@ use session_view::palette::Pal;
 use crate::{App, Route};
 
 pub(crate) static SIDE: Slot<SideState> = Slot::new();
+#[derive(Clone, Copy)]
+enum PollSurfaces { Off, Empty, Ready((u32, u64), u64) }
+thread_local! {
+    static POLL_SURFACES: std::cell::Cell<PollSurfaces> = const { std::cell::Cell::new(PollSurfaces::Off) };
+}
 
 impl PanelsHost for App {
     fn side(&self) -> &SideState {
@@ -128,6 +133,10 @@ impl PanelsHost for App {
     }
 
     fn plugin_surfaces_version(&self) -> u64 {
+        if let PollSurfaces::Ready(ver, sv) = POLL_SURFACES.get() {
+            POLL_SURFACES.set(PollSurfaces::Empty);
+            if ver == (self.kernel.slots.cell_id(&SIDE), self.kernel.slots.version(&SIDE)) { return sv; }
+        }
         crate::plugin_host::surfaces_version(self)
     }
 
@@ -139,19 +148,37 @@ impl PanelsHost for App {
         use rune::Tracked;
         let slots = &self.kernel.slots;
         let mut h = DefaultHasher::new();
-        // The strip's session and the routed one, which its panels list for.
-        let panel_sid = self.panel_session_id();
-        (panel_sid, self.active_session_id()).hash(&mut h);
+        let active_sid = self.active_session_id();
+        let panel_sid = active_sid.map(|id| self.panel_root(id));
+        let plugins = Tracked::untracked(&self.plugins);
+        let side_ver = (slots.cell_id(&SIDE), slots.version(&SIDE));
+        let unlisted = matches!(*Tracked::untracked(&self.source), crate::Source::Live { .. })
+            && active_sid.is_some_and(|id| self.session_directory(id).is_none_or(str::is_empty));
+        let has_transient = !unlisted && panel_sid.and_then(|sid| slots.untracked(&SIDE).sessions.get(sid)).is_some_and(|st| {
+            st.tab_state.tabs.all.iter().any(|k| plugins.listed().any(|(_, p)| {
+                k.strip_prefix(p.manifest.id.as_str()).is_some_and(|r| r.starts_with(':'))
+                    && p.half.contribs.borrow().panels.iter().any(|c| c.spec.transient == Some(true))
+            }))
+        });
+        if !has_transient {
+            // Only `rekey_plugin` can run without transient stored tabs (or while unlisted).
+            (0u8, panel_sid, active_sid, unlisted, side_ver, Tracked::id(&self.plugins), Tracked::version(&self.plugins), crate::plugin_host::epoch()).hash(&mut h);
+            for (_, p) in plugins.listed() {
+                let c = p.half.contribs.borrow();
+                if !c.panels.is_empty() || c.menu_items.iter().any(|m| m.spec.menu == opencode_plugin_spec::MenuName::SessionPanel) {
+                    (p.manifest.id.as_str(), c.panels.iter().any(|q| q.spec.transient == Some(true))).hash(&mut h);
+                }
+            }
+            return h.finish();
+        }
+        (1u8, panel_sid, active_sid).hash(&mut h);
         crate::servers::runtime::active(self).hash(&mut h);
         let server_base = match Tracked::untracked(&self.source) {
             crate::Source::Live { server, allow_send, .. } => {
                 (true, server.base.as_str(), server.is_local(), *allow_send).hash(&mut h);
                 server.base.as_str()
             }
-            crate::Source::Fixture => {
-                (false, "", false, false).hash(&mut h);
-                "fixture"
-            }
+            crate::Source::Fixture => { (false, "", false, false).hash(&mut h); "fixture" }
         };
         if let Some(sid) = panel_sid {
             let key_len = server_base.len().saturating_add(1).saturating_add(sid.len());
@@ -166,38 +193,24 @@ impl PanelsHost for App {
                 None => 0u8.hash(&mut h),
             }
         }
+        let pa_len = plugins.panel_answers.borrow().len();
+        let sv = crate::plugin_host::surfaces_version(self);
+        if !matches!(POLL_SURFACES.get(), PollSurfaces::Off) && plugins.panel_answers.borrow().len() == pa_len {
+            POLL_SURFACES.set(PollSurfaces::Ready(side_ver, sv));
+        }
         let pickers = self.composer_ext.pickers.catalog_untracked();
-        (
-            crate::plugin_host::surfaces_version(self),
-            opencode_i18n::I18N.locale(),
-            crate::plugin_host::services::servers_version(self),
-            crate::updater::revision_untracked(self),
-            pickers.models.len(),
-            pickers.limits.len(),
-            pickers.paid.len(),
-        )
-            .hash(&mut h);
+        (sv, opencode_i18n::I18N.locale(), crate::plugin_host::services::servers_version(self), crate::updater::revision_untracked(self), pickers.models.len(), pickers.limits.len(), pickers.paid.len()).hash(&mut h);
         [
-            (slots.cell_id(&SIDE), slots.version(&SIDE)),
-            (Tracked::id(&self.workspace_panes.browser), Tracked::version(&self.workspace_panes.browser)),
-            (slots.cell_id(&crate::files::FILES), slots.version(&crate::files::FILES)),
-            (slots.cell_id(&crate::review::REVIEW), slots.version(&crate::review::REVIEW)),
-            (slots.cell_id(&crate::line_comments::LINE_COMMENTS), slots.version(&crate::line_comments::LINE_COMMENTS)),
-            (slots.cell_id(&crate::new_worktree::NEW_WORKTREE), slots.version(&crate::new_worktree::NEW_WORKTREE)),
-            (Tracked::id(&self.diag.debug), Tracked::version(&self.diag.debug)),
-            (Tracked::id(&self.sessions), Tracked::version(&self.sessions)),
-            (Tracked::id(&self.projects), Tracked::version(&self.projects)),
-            (Tracked::id(&self.running), Tracked::version(&self.running)),
-            (Tracked::id(&self.inboxes), Tracked::version(&self.inboxes)),
-            (Tracked::id(&self.context_windows), Tracked::version(&self.context_windows)),
-            (Tracked::id(&self.transcripts), Tracked::version(&self.transcripts)),
-            (Tracked::id(&self.settings), Tracked::version(&self.settings)),
-            (Tracked::id(&self.plugins), Tracked::version(&self.plugins)),
-            (Tracked::id(&self.layout), Tracked::version(&self.layout)),
-            (Tracked::id(&self.workspace_panes.panel_sidebar), Tracked::version(&self.workspace_panes.panel_sidebar)),
-            (Tracked::id(&self.default_dir), Tracked::version(&self.default_dir)),
-        ]
-            .hash(&mut h);
+            side_ver, (Tracked::id(&self.workspace_panes.browser), Tracked::version(&self.workspace_panes.browser)),
+            (slots.cell_id(&crate::files::FILES), slots.version(&crate::files::FILES)), (slots.cell_id(&crate::review::REVIEW), slots.version(&crate::review::REVIEW)),
+            (slots.cell_id(&crate::line_comments::LINE_COMMENTS), slots.version(&crate::line_comments::LINE_COMMENTS)), (slots.cell_id(&crate::new_worktree::NEW_WORKTREE), slots.version(&crate::new_worktree::NEW_WORKTREE)),
+            (Tracked::id(&self.diag.debug), Tracked::version(&self.diag.debug)), (Tracked::id(&self.sessions), Tracked::version(&self.sessions)),
+            (Tracked::id(&self.projects), Tracked::version(&self.projects)), (Tracked::id(&self.running), Tracked::version(&self.running)),
+            (Tracked::id(&self.inboxes), Tracked::version(&self.inboxes)), (Tracked::id(&self.context_windows), Tracked::version(&self.context_windows)),
+            (Tracked::id(&self.transcripts), Tracked::version(&self.transcripts)), (Tracked::id(&self.settings), Tracked::version(&self.settings)),
+            (Tracked::id(&self.plugins), Tracked::version(&self.plugins)), (Tracked::id(&self.layout), Tracked::version(&self.layout)),
+            (Tracked::id(&self.workspace_panes.panel_sidebar), Tracked::version(&self.workspace_panes.panel_sidebar)), (Tracked::id(&self.default_dir), Tracked::version(&self.default_dir)),
+        ].hash(&mut h);
         h.finish()
     }
 
@@ -554,6 +567,9 @@ impl App {
     }
 
     pub fn poll_panels(&mut self, tx: &mut Tx) -> bool {
+        struct Guard(PollSurfaces);
+        impl Drop for Guard { fn drop(&mut self) { POLL_SURFACES.set(self.0); } }
+        let _guard = Guard(POLL_SURFACES.replace(PollSurfaces::Empty));
         poll_panels(self, tx)
     }
 

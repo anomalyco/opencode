@@ -222,19 +222,25 @@ impl FilesHost for App {
             }
             let sid = self.active_session_id()?;
             let ws = self.kernel.slots.get(&FILES).sessions.get(sid);
-            let (opened, active) = self.session_open_file_tabs(sid);
-            let has_selected = active
-                .as_deref()
-                .is_some_and(|act| opened.iter().any(|id| id == act))
-                || !opened.is_empty();
+            let side = self.kernel.slots.get(&crate::panels::SIDE);
+            let has_open_file = side.sessions.get(self.panel_root(sid)).is_some_and(|st| {
+                st.tab_state
+                    .tabs
+                    .all
+                    .iter()
+                    .filter_map(|k| k.strip_prefix("file:"))
+                    .any(|id| id != data::OPEN_TAB_ID)
+            });
             let browsing = ws.is_some_and(|w| w.narrow == crate::files::narrow::NarrowFiles::Browse)
-                || !has_selected;
+                || !has_open_file;
             return browsing.then(|| sid.to_owned());
         }
         let (sid, path) = self.active_file_tab()?;
+        if path.is_none() {
+            return Some(sid);
+        }
         let pane_w = crate::plugin_host::native::sidebar::current_panel_width(self);
-        let opened = self.workspace_panes.panel_sidebar.is_opened(pane_w) || path.is_none();
-        opened.then_some(sid)
+        self.workspace_panes.panel_sidebar.is_opened(pane_w).then_some(sid)
     }
 
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {
@@ -402,6 +408,54 @@ impl App {
     pub fn active_file_tab(&self) -> Option<(String, Option<String>)> {
         if !(self.side_open() || self.fixture_run.stage.is_some()) {
             return None;
+        }
+        let view_sid = self.active_session_id()?;
+        let plugins = rune::Tracked::untracked(&self.plugins);
+        let (_, fp) = plugins.running().find(|(_, p)| p.manifest.id == "file")?;
+        let (no_panels, all_list, builtin_main_list) = {
+            let c = fp.half.contribs.borrow();
+            let all_list = c.panels.iter().all(|p| p.f("list").is_some());
+            let builtin_main = fp.half.is_builtin("file")
+                && c.panels.len() == 1
+                && c.panels[0].spec.id == "main"
+                && c.panels[0].f("list").is_some()
+                && c.panels[0].f("enabled").is_none()
+                && c.panels[0].spec.enabled != Some(false);
+            (c.panels.is_empty(), all_list, builtin_main)
+        };
+        if no_panels || (all_list && fp.adopted_script().is_none()) {
+            return None;
+        }
+        let panel_sid = self.panel_root(view_sid);
+        let side = self.kernel.slots.get(&crate::panels::SIDE);
+        let stored = side.sessions.get(panel_sid).map(|st| &st.tab_state.tabs);
+        if all_list && stored.is_none_or(|s| !s.all.iter().any(|k| k.starts_with("file:"))) {
+            return None;
+        }
+        if let Some(stored) = stored
+            && let Some(act) = stored.active.as_deref()
+            && stored.all.iter().any(|k| k == act)
+        {
+            if let Some(id) = act.strip_prefix("file:") {
+                if builtin_main_list {
+                    if id == data::OPEN_TAB_ID {
+                        return Some((view_sid.to_owned(), None));
+                    }
+                    if let Some(path) = data::file_tab_path(id) {
+                        return Some((view_sid.to_owned(), Some(path)));
+                    }
+                }
+            } else if let Some((plugin, tab_id)) = act.split_once(':')
+                && let Some((_, other)) = plugins.running().find(|(_, p)| p.manifest.id == plugin)
+                && other.half.contribs.borrow().panels.iter().any(|p| {
+                    p.spec.id == tab_id
+                        && p.f("list").is_none()
+                        && p.f("enabled").is_none()
+                        && p.spec.enabled != Some(false)
+                })
+            {
+                return None;
+            }
         }
         let reg = self.resolve_side_region()?;
         let act = reg.active.as_deref()?;

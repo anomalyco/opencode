@@ -60,7 +60,20 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     }
     // When the Files tree becomes visible again (panel opened, switched back, sidebar opened,
     // narrow tree opened, or session changed), retry failed loads or run a throttled refresh.
-    let tree_shown = host.files_tree_shown_session();
+    // While `side_open()` is true the window is wide (`!narrow`), so `files_tree_shown_session`
+    // depends solely on `active_file_tab` (plus `panel_sidebar.is_opened` for concrete files).
+    // `ops::on_tree_shown` only spawns dir listings and never changes the active tab.
+    let (tree_shown, active_tab) = if host.side_open() {
+        let active_tab = host.active_file_tab();
+        let tree_shown = match &active_tab {
+            None => None,
+            Some((sid, None)) => Some(sid.clone()),
+            Some((_, Some(_))) => host.files_tree_shown_session(),
+        };
+        (tree_shown, active_tab)
+    } else {
+        (host.files_tree_shown_session(), host.active_file_tab())
+    };
     if tree_shown != host.files().shown_tree {
         let armed = tree_shown.as_ref().is_none_or(|sid| {
             if host.live_server().is_some() {
@@ -77,7 +90,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
     }
     // A file tab that comes to show arms its watch again (Desktop's tab `focus` syncs it).
-    let active_file = host.active_file_tab().and_then(|(sid, path)| Some((sid, path?)));
+    let active_file = active_tab.and_then(|(sid, path)| Some((sid, path?)));
     // It counts as shown once its watch could be asked (its session's folder may come later).
     if active_file != host.files().shown {
         let armed = active_file
@@ -197,7 +210,9 @@ fn merge_dir_entries(ws: &mut SessionFiles, rel_dir: &str, entries: Vec<(String,
 /// Applies a completed [`DirBatch`] from a background worker onto its session.
 fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mut Tx) -> bool {
     let now = Instant::now();
-    let tree_visible = host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str());
+    let has_failed_root = batch.results.iter().any(|(rel, entries)| rel.is_empty() && entries.is_none());
+    let tree_visible = has_failed_root
+        && host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str());
     let pane = host.files_mut();
     let waker = pane.waker.clone();
     let Some(ws) = pane.sessions.get_mut(&batch.session_id) else {
@@ -264,10 +279,17 @@ fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mut Tx) -> bo
 /// Fires due scheduled trailing refreshes and automatic root-load retries without mutating
 /// tracked state or requesting wakes while idle.
 fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) {
+    let has_timer = host.files().sessions.values().any(|ws| {
+        matches!(ws.tree_refresh, TreeRefresh::Scheduled { .. })
+            || matches!(ws.tree_load, TreeLoad::RetryWait { .. })
+    });
+    if !has_timer {
+        return;
+    }
     let now = Instant::now();
     let mut due_refreshes = Vec::new();
     let mut due_retry = None;
-    let shown_tree = host.files_tree_shown_session();
+    let mut shown_tree: Option<Option<String>> = None;
     for (sid, ws) in host.files().sessions.iter() {
         if let TreeRefresh::Scheduled { due } = ws.tree_refresh {
             if now < due {
@@ -276,13 +298,14 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) {
                 due_refreshes.push(sid.clone());
             }
         }
-        if shown_tree.as_deref() == Some(sid.as_str())
-            && let TreeLoad::RetryWait { retry_at, .. } = ws.tree_load
-        {
-            if now < retry_at {
-                tx.wake_after(retry_at - now);
-            } else {
-                due_retry = Some(sid.clone());
+        if let TreeLoad::RetryWait { retry_at, .. } = ws.tree_load {
+            let shown = shown_tree.get_or_insert_with(|| host.files_tree_shown_session());
+            if shown.as_deref() == Some(sid.as_str()) {
+                if now < retry_at {
+                    tx.wake_after(retry_at - now);
+                } else {
+                    due_retry = Some(sid.clone());
+                }
             }
         }
     }

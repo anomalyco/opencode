@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_ui::keymap::Bind;
 use rune::{Ime, Key, KeyEvent, Tx};
 
-use crate::SessionPane;
+use crate::{PanelRegistration, SessionPane};
 use crate::closing::{Effect, Event};
 use crate::host::PanelsHost;
 use crate::state::{
@@ -53,6 +54,12 @@ pub fn closing_side_entry<'a>(
 
 /// `sid`'s side region is shut with nothing in it: no side tab, and no New tab on its way.
 fn side_region_shut(host: &dyn PanelsHost, sid: &str, reg: Option<&ResolvedRegion>) -> bool {
+    if host.panel_session_id() != Some(sid)
+        || side_open(host)
+        || host.side().adding.iter().any(|n| n.session_id == sid && n.pane != SessionPane::Bottom)
+    {
+        return false;
+    }
     let resolved;
     let reg = match reg {
         Some(r) => Some(r),
@@ -61,10 +68,7 @@ fn side_region_shut(host: &dyn PanelsHost, sid: &str, reg: Option<&ResolvedRegio
             resolved.as_deref()
         }
     };
-    host.panel_session_id() == Some(sid)
-        && !side_open(host)
-        && reg.is_none_or(|r| r.strip.iter().all(|e| e.pane == SessionPane::Bottom))
-        && !host.side().adding.iter().any(|n| n.session_id == sid && n.pane != SessionPane::Bottom)
+    reg.is_none_or(|r| r.strip.iter().all(|e| e.pane == SessionPane::Bottom))
 }
 
 pub(crate) fn run_closing(effects: Vec<Effect>, tx: &mut Tx) -> bool {
@@ -123,49 +127,70 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
         if host.side().tabs_stamp.get() != Some(stamp)
             && let Some(sid) = host.panel_session_id().map(str::to_owned)
         {
+            let before_gen = host.side().resolved_gen.get();
+            let mut mutated_side = false;
+            let mut resolved_recomputed = false;
             let panels = all_panels(host);
             let needs_rekey = host.side().sessions.get(&sid).is_some_and(|st| {
                 panels
                     .iter()
                     .any(|prov| needs_rekey_plugin(&st.tab_state.tabs, prov.plugin))
             });
-            if needs_rekey && let Some(st) = host.side_mut().sessions.get_mut(&sid) {
-                for prov in &panels {
-                    changed |= rekey_plugin(&mut st.tab_state.tabs, prov.plugin);
+            if needs_rekey {
+                mutated_side = true;
+                if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
+                    for prov in &panels {
+                        changed |= rekey_plugin(&mut st.tab_state.tabs, prov.plugin);
+                    }
                 }
             }
             // A plugin lists its tabs from what it kept for the session, and that is kept under
             // the session's folder: while the server hasn't listed the routed session (a
             // subagent's page at launch) its list is empty, and a tab it doesn't name isn't a
             // closed one. The check runs again when the session is listed (`tabs_check_stamp`).
-            if !routed_unlisted(host)
-                && panels.iter().any(|p| p.transient)
-                && let Some(reg) = resolve_side_region(host)
-            {
-                let listed: HashSet<&str> = reg.entries.iter().map(|e| e.key.as_str()).collect();
-                let transient_prefixes: Vec<String> = panels
-                    .iter()
-                    .filter(|p| p.transient)
-                    .map(|p| format!("{}:", p.plugin))
-                    .collect();
-                let needs_prune = host.side().sessions.get(&sid).is_some_and(|st| {
-                    st.tab_state.tabs.all.iter().any(|k| {
-                        !listed.contains(k.as_str())
-                            && transient_prefixes.iter().any(|pref| k.starts_with(pref))
-                    })
+            let has_transient_tab = !routed_unlisted(host)
+                && host.side().sessions.get(&sid).is_some_and(|st| {
+                    st.tab_state.tabs.all.iter().any(|k| is_transient_key(k, &panels))
                 });
-                if needs_prune && let Some(st) = host.side_mut().sessions.get_mut(&sid) {
-                    let before = st.tab_state.tabs.all.len();
-                    st.tab_state.tabs.all.retain(|k| {
-                        listed.contains(k.as_str())
-                            || !transient_prefixes.iter().any(|pref| k.starts_with(pref))
+            if has_transient_tab {
+                let prev_reg = host
+                    .side()
+                    .resolved
+                    .borrow()
+                    .as_ref()
+                    .and_then(|(_, _, r)| r.clone());
+                let reg = resolve_side_region(host);
+                resolved_recomputed = !matches!((&prev_reg, &reg), (Some(a), Some(b)) if Rc::ptr_eq(a, b));
+                drop(prev_reg);
+                if let Some(reg) = reg {
+                    let listed: HashSet<&str> = reg.entries.iter().map(|e| e.key.as_str()).collect();
+                    let needs_prune = host.side().sessions.get(&sid).is_some_and(|st| {
+                        st.tab_state.tabs.all.iter().any(|k| {
+                            !listed.contains(k.as_str()) && is_transient_key(k, &panels)
+                        })
                     });
-                    if st.tab_state.tabs.all.len() != before {
-                        changed = true;
+                    if needs_prune {
+                        mutated_side = true;
+                        if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
+                            let before = st.tab_state.tabs.all.len();
+                            st.tab_state.tabs.all.retain(|k| {
+                                listed.contains(k.as_str()) || !is_transient_key(k, &panels)
+                            });
+                            if st.tab_state.tabs.all.len() != before {
+                                changed = true;
+                            }
+                        }
                     }
                 }
             }
-            let after = tabs_check_stamp(host);
+            let after = if !mutated_side
+                && !resolved_recomputed
+                && host.side().resolved_gen.get() == before_gen
+            {
+                stamp
+            } else {
+                tabs_check_stamp(host)
+            };
             host.side().tabs_stamp.set(Some(after));
         }
     }
@@ -346,9 +371,18 @@ fn adjacent(order: &[&str], current: Option<&str>, offset: i32) -> Option<String
         .map(str::to_owned)
 }
 
+fn is_transient_key(key: &str, panels: &[PanelRegistration]) -> bool {
+    panels
+        .iter()
+        .any(|p| p.transient && key.strip_prefix(p.plugin).is_some_and(|r| r.starts_with(':')))
+}
+
 fn needs_rekey_plugin(tabs: &SessionTabs, plugin: &str) -> bool {
-    let old = format!("plugin:{plugin}.");
-    tabs.all.iter().any(|k| k.starts_with(&old))
+    tabs.all.iter().any(|k| {
+        k.strip_prefix("plugin:")
+            .and_then(|r| r.strip_prefix(plugin))
+            .is_some_and(|r| r.starts_with('.'))
+    })
 }
 
 /// Moves plugin `plugin`'s tabs stored under the host's old `plugin` panel
