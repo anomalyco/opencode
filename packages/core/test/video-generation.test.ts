@@ -1,6 +1,6 @@
 import path from "node:path"
 import { expect, test } from "bun:test"
-import { Duration, Effect, Fiber, Layer, Stream } from "effect"
+import { Context, Deferred, Duration, Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { VideoStatus } from "@opencode/ai/effect"
 import { Database } from "@opencode/core/database/database"
@@ -34,6 +34,11 @@ const provider = () => ({
   submitted: 0,
   status: new Map<string, VideoStatus>(),
   cancelled: [] as string[],
+  downloads: [] as string[],
+  /** Runs before a download returns its videos. */
+  download: Effect.void as Effect.Effect<void>,
+  /** Runs after each read of the job records, before its caller sees them. */
+  scanned: Effect.void as Effect.Effect<unknown>,
 })
 type State = ReturnType<typeof provider>
 
@@ -43,6 +48,27 @@ const app = (dir: string, state: State) =>
     [
       Global.node.replace(Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })),
       Database.node.replace(Database.configured({ path: "opencode.db" })),
+      KV.node.replace(
+        KV.node.mapLayer((layer) =>
+          Layer.effect(
+            KV.Service,
+            Effect.map(Layer.build(layer), (context) => {
+              const kv = Context.get(context, KV.Service)
+              return KV.Service.of({
+                ...kv,
+                scan: (options) =>
+                  kv
+                    .scan(options)
+                    .pipe(
+                      Effect.tap(() =>
+                        Effect.suspend(() => (options.prefix === "video:" ? state.scanned : Effect.void)),
+                      ),
+                    ),
+              })
+            }),
+          ),
+        ),
+      ),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
       Generate.node.replace(
@@ -57,11 +83,16 @@ const app = (dir: string, state: State) =>
               video: {
                 start: () => Effect.sync(() => ({ id: `remote_${++state.submitted}` })),
                 status: (_, remote) => Effect.sync(() => state.status.get(remote) ?? { status: "running" }),
-                result: () =>
-                  Effect.succeed([
-                    { mime: "video/mp4", stream: Stream.make(mp4) },
-                    { mime: "video/mp4", stream: Stream.make(mp4, mp4) },
-                  ]),
+                result: (_, remote) =>
+                  Effect.suspend(() => {
+                    state.downloads.push(remote)
+                    return state.download
+                  }).pipe(
+                    Effect.as([
+                      { mime: "video/mp4", stream: Stream.make(mp4) },
+                      { mime: "video/mp4", stream: Stream.make(mp4, mp4) },
+                    ]),
+                  ),
                 cancel: (_, remote) => Effect.sync(() => void state.cancelled.push(remote)),
               },
             }),
@@ -129,6 +160,32 @@ it.effect("keeps video jobs across restarts and forgets them a day after they fi
         app(dir, state).pipe(Layer.provide(Layer.succeed(VideoGeneration.PollInterval, Duration.minutes(30)))),
       ),
     )
+  }),
+)
+
+it.effect("downloads a job once when it finishes while the next check reads the records", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-generation-")).path
+    const state = provider()
+    const downloading = yield* Deferred.make<void>()
+    const resume = yield* Deferred.make<void>()
+    state.status.set("remote_1", { status: "completed" })
+    state.download = Deferred.succeed(downloading, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+    yield* Effect.gen(function* () {
+      const generations = yield* VideoGeneration.Service
+      const cat = yield* generations.start({ model, prompt: "a cat" })
+      const snail = yield* generations.start({ model, prompt: "a snail" })
+      yield* Deferred.await(downloading)
+      // The next check has read the cat as running. Finish the cat before the check acts on that.
+      state.scanned = Deferred.succeed(resume, undefined).pipe(
+        Effect.andThen(eventually(generations.get(cat.id), (job) => job.status !== "running")),
+        Effect.andThen(Effect.sync(() => state.status.set("remote_2", { status: "completed" }))),
+        Effect.orDie,
+      )
+      // The same check starts both jobs, so a second download of the cat starts before the snail is stored.
+      yield* settled(snail.id)
+      expect(state.downloads).toEqual(["remote_1", "remote_2"])
+    }).pipe(Effect.provide(app(dir, state)))
   }),
 )
 

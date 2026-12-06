@@ -214,7 +214,11 @@ const layer = Layer.effect(
     })
 
     // A status read that fails is tried again at the next check: the provider may be briefly unavailable.
-    const check = Effect.fnUntraced(function* (id: VideoID, job: Running, now: number) {
+    const check = Effect.fnUntraced(function* (id: VideoID, now: number) {
+      // Read here, not in `tick`: the previous check can finish the job after `tick` read it as running, and a second
+      // download of a finished job would leave duplicate blobs until `finish` drops them.
+      const job = yield* load(id)
+      if (job?.status !== "running") return
       if (now >= job.created + Duration.toMillis(DEADLINE))
         return yield* finish(id, job, {
           status: "error",
@@ -311,7 +315,7 @@ const layer = Layer.effect(
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))
-        return Effect.succeed(id && job.status === "running" ? [{ id, job }] : [])
+        return Effect.succeed(id && job.status === "running" ? [id] : [])
       })).flat()
       const leading =
         running.length > 0 &&
@@ -323,8 +327,7 @@ const layer = Layer.effect(
       if (!leading) return yield* FiberMap.clear(checks)
       yield* Effect.forEach(
         running,
-        (entry) =>
-          FiberMap.run(checks, entry.id, check(entry.id, entry.job, now).pipe(Effect.ignore), { onlyIfMissing: true }),
+        (id) => FiberMap.run(checks, id, check(id, now).pipe(Effect.ignore), { onlyIfMissing: true }),
         { discard: true },
       )
     })
