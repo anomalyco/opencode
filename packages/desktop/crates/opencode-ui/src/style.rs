@@ -599,3 +599,42 @@ pub fn eased_fade(bg: Color) -> [(f32, Color); 16] {
 pub fn moment(t: LocalTime) -> opencode_i18n::date::Moment {
     opencode_i18n::date::Moment { year: t.year, month: t.month, day: t.day, hour: t.hour, minute: t.minute, offset: t.offset }
 }
+
+/// Line-break characters that split a text run onto multiple lines in Parley / Unicode UAX #14.
+pub fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Collapses runs of whitespace (tabs, line breaks, repeated spaces) into single spaces.
+pub fn collapse_inline_whitespace(s: &str) -> String {
+    if !s.contains(|c: char| is_line_break(c) || (c.is_whitespace() && c != ' ')) && !s.contains("  ") {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_space = false;
+    for ch in s.chars() {
+        if is_line_break(ch) || ch.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+                in_space = true;
+            }
+        } else {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    out
+}
+
+/// Normalizes a display title onto a single line: trims outer whitespace, collapses any embedded
+/// line breaks or non-space whitespace to single spaces, and falls back to `fallback` when blank.
+pub fn single_line_title<'a>(raw: &'a str, fallback: &'a str) -> std::borrow::Cow<'a, str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        std::borrow::Cow::Borrowed(fallback)
+    } else if trimmed.contains(|c: char| is_line_break(c) || (c.is_whitespace() && c != ' ')) {
+        std::borrow::Cow::Owned(collapse_inline_whitespace(trimmed))
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    }
+}

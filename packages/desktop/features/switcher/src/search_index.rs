@@ -365,8 +365,8 @@ fn session_snapshot(host: &dyn SwitcherHost) -> Snapshot {
             });
             (crate::project_label(host, s), project)
         });
-        let title = if s.title.is_empty() { opencode_i18n::t!("rune.session.untitled") } else { s.title.as_str() };
-        text.push_str(title);
+        let title = opencode_ui::style::single_line_title(&s.title, opencode_i18n::t!("rune.session.untitled"));
+        text.push_str(&title);
         text.push('\0');
         text.push_str(label);
         ids.push(s.id.as_str().into());

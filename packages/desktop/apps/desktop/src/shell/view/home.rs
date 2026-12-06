@@ -408,7 +408,7 @@ fn list_row(s: &App, p: &Pal, ses: &SessionInfo, nav_ids: &std::rc::Rc<Vec<Strin
     let mut r = row()
         .key(format!("r-{}", ses.id))
         .role("button")
-        .label(ses.title.clone())
+        .label(title_of(ses))
         .focusable(true)
         .focus_selected(index == 0)
         .w_full()

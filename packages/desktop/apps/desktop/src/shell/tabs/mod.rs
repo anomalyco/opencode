@@ -158,32 +158,6 @@ fn fnv(text: &str) -> u32 {
     text.bytes().fold(0x811c_9dc5, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
-/// Line-break characters that split a text run onto multiple lines in Parley / Unicode UAX #14.
-fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}')
-}
-
-/// Collapses runs of whitespace (tabs, line breaks, repeated spaces) into single spaces.
-fn collapse_inline_whitespace(s: &str) -> String {
-    if !s.contains(|c: char| c.is_whitespace() && c != ' ') && !s.contains("  ") {
-        return s.to_owned();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut in_space = false;
-    for ch in s.chars() {
-        if ch.is_whitespace() {
-            if !in_space {
-                out.push(' ');
-                in_space = true;
-            }
-        } else {
-            out.push(ch);
-            in_space = false;
-        }
-    }
-    out
-}
-
 /// Single-line title for an unsent draft: the first non-empty line with internal whitespace
 /// collapsed to single spaces, or "New session" when blank.
 ///
@@ -193,9 +167,9 @@ fn collapse_inline_whitespace(s: &str) -> String {
 /// a fixed-height sidebar row.
 pub fn draft_title(raw: Option<&str>) -> String {
     raw.and_then(|text| {
-        text.split(is_line_break).find_map(|line| {
+        text.split(opencode_ui::style::is_line_break).find_map(|line| {
             let trimmed = line.trim();
-            (!trimmed.is_empty()).then(|| collapse_inline_whitespace(trimmed))
+            (!trimmed.is_empty()).then(|| opencode_ui::style::collapse_inline_whitespace(trimmed))
         })
     })
     .unwrap_or_else(|| opencode_i18n::t!("command.session.new").to_owned())
@@ -209,10 +183,8 @@ pub fn tab_title(title: &str) -> String {
     let fallback = ["New session - ", "Child session - "].iter().any(|p| trimmed.strip_prefix(p).is_some_and(is_iso_stamp));
     if trimmed.is_empty() || fallback {
         opencode_i18n::t!("session.tab.session").into()
-    } else if trimmed.contains(|c: char| is_line_break(c) || (c.is_whitespace() && c != ' ')) {
-        collapse_inline_whitespace(trimmed)
     } else {
-        trimmed.to_owned()
+        opencode_ui::style::single_line_title(trimmed, opencode_i18n::t!("session.tab.session")).into_owned()
     }
 }
 

@@ -573,7 +573,7 @@ pub(crate) fn ui_direction() -> rune::Direction {
 }
 
 pub(crate) fn title_of(s: &SessionInfo) -> String {
-    if s.title.is_empty() { opencode_i18n::t!("rune.session.untitled").into() } else { s.title.clone() }
+    opencode_ui::style::single_line_title(&s.title, opencode_i18n::t!("rune.session.untitled")).into_owned()
 }
 
 pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> String {

@@ -690,7 +690,7 @@ fn found_message(host: &dyn SwitcherHost, id: &str, query: &str) -> Option<Strin
     let fold = opencode_search::SearchFold::for_query(q);
     let rows = host.palette_fulltext_rows();
     let row = rows.iter().find(|r| r.session == id)?;
-    let titled = host.session(id).is_some_and(|s| fold.fold(&s.title).contains(&fold.fold(q)));
+    let titled = host.session(id).is_some_and(|s| fold.fold(&title_of(s)).contains(&fold.fold(q)));
     row.message.clone().filter(|_| !titled)
 }
 
@@ -753,7 +753,7 @@ pub(crate) fn ui_direction() -> Direction {
 }
 
 pub(crate) fn title_of(s: &SessionInfo) -> String {
-    if s.title.is_empty() { opencode_i18n::t!("rune.session.untitled").into() } else { s.title.clone() }
+    opencode_ui::style::single_line_title(&s.title, opencode_i18n::t!("rune.session.untitled")).into_owned()
 }
 
 pub(crate) fn project_or_dir(project: Option<&Project>, dir: &str) -> String {

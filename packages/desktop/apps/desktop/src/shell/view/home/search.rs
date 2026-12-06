@@ -123,7 +123,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
             .pb(8.0)
             .children(results.iter().map(|ses| {
                 // A session only its messages matched shows the line of context under its row.
-                let found = s.fulltext_row(crate::fulltext::Surface::Home, &ses.id).filter(|_| !fold.fold(&ses.title).contains(&fold.fold(q)));
+                let found = s.fulltext_row(crate::fulltext::Surface::Home, &ses.id).filter(|_| !fold.fold(&title_of(ses)).contains(&fold.fold(q)));
                 let r = result_row(s, p, ses, active.as_deref() == Some(ses.id.as_str()), show_project, labels_w, narrow);
                 let Some((rows, at)) = found else { return r };
                 let hit = &rows[at];
@@ -181,7 +181,7 @@ fn result_row(s: &App, p: &Pal, ses: &SessionInfo, selected: bool, show_project:
     let mut r = row()
         .key(format!("sr-{}", ses.id))
         .role("option")
-        .label(ses.title.clone())
+        .label(title_of(ses))
         .w_full()
         .h(if stacked && show_project { 48.0 } else { 40.0 })
         .pl(18.0)
