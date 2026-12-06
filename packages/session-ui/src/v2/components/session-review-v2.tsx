@@ -31,6 +31,9 @@ export const SESSION_REVIEW_V2_SIDEBAR_WIDTH_MIN = 200
 
 export const SESSION_REVIEW_V2_SIDEBAR_WIDTH_MAX = 480
 
+// Width of the file preview kept beside a sidebar that is limited by a narrow panel.
+const SESSION_REVIEW_V2_PREVIEW_WIDTH_MIN = 120
+
 export type SessionReviewExpandMode = "expand" | "collapse"
 
 export type SessionReviewV2Props = {
@@ -85,12 +88,14 @@ export function SessionReviewV2Sidebar(props: SessionReviewV2SidebarProps) {
   const [resizing, setResizing] = createSignal(false)
   const [room, setRoom] = createSignal<number>()
   let root: HTMLDivElement | undefined
-  // The stored width can exceed a panel narrowed after it was set; render at most the panel's width so the sidebar
-  // and its resize handle stay inside it, while the stored width comes back when the panel widens again.
+  // The stored width can exceed a panel narrowed after it was set; render at most the panel's width, less a little
+  // room for the preview, so the sidebar and its resize handle stay inside it, while the stored width comes back when
+  // the panel widens again.
   const width = () => {
     const stored = props.width ?? SESSION_REVIEW_V2_SIDEBAR_WIDTH_DEFAULT
     const available = room()
-    return available === undefined ? stored : Math.min(stored, available)
+    if (available === undefined) return stored
+    return Math.min(stored, Math.max(0, available - SESSION_REVIEW_V2_PREVIEW_WIDTH_MIN))
   }
   const minWidth = () => props.minWidth ?? SESSION_REVIEW_V2_SIDEBAR_WIDTH_MIN
   const maxWidth = () => props.maxWidth ?? SESSION_REVIEW_V2_SIDEBAR_WIDTH_MAX
