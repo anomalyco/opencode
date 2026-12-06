@@ -281,7 +281,11 @@ const layer = Layer.effect(
       let retryAttempt: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
-        const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(loadContext)))
+        const loaded =
+          initial ??
+          (yield* prepareContext(sessionID).pipe(
+            Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+          ))
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
