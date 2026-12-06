@@ -1,7 +1,7 @@
 export * as Vcs from "./vcs.js"
 
 import path from "path"
-import { Cause, Context, Effect, FiberSet, Layer, Schema, Semaphore, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Fiber, FiberSet, Layer, Schema, Semaphore, Stream } from "effect"
 import type { VcsDefinition, VcsEditor } from "@opencode/plugin/effect/vcs"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { FileSystem } from "@opencode/schema/filesystem"
@@ -17,6 +17,22 @@ import { State } from "./state.js"
 import { emptyPatch, MAX_TOTAL_PATCH_BYTES, PATCH_CONTEXT_LINES } from "./vcs/patch.js"
 
 export { Base, BranchList, FileStatus, Info, Mode, Untracked }
+
+const trustedProviders = new WeakSet<VcsDefinition>()
+
+/** Mark a built-in provider whose output already satisfies the VCS schemas and total patch byte cap. */
+export const trust = <T extends VcsDefinition>(provider: T): T => {
+  trustedProviders.add(provider)
+  return provider
+}
+
+interface InflightEntry {
+  readonly provider: VcsDefinition
+  readonly deferred: Deferred.Deferred<unknown, unknown>
+  waiters: number
+  done: boolean
+  fiber?: Fiber.Fiber<void>
+}
 
 export class DiffError extends Schema.TaggedError<DiffError>()("Vcs.DiffError", {
   message: Schema.String,
@@ -80,17 +96,78 @@ const layer = Layer.effect(
     const decodeBranches = Schema.decodeUnknownEffect(BranchList)
     const decodeStatus = Schema.decodeUnknownEffect(Schema.Array(FileStatus))
     const decodeDiff = Schema.decodeUnknownEffect(Schema.Array(FileDiff.Info))
+
+    const inflight = new Map<string, InflightEntry>()
+
+    const invalidate = () => {
+      if (inflight.size > 0) inflight.clear()
+    }
+
+    const releaseInflight = (key: string, entry: InflightEntry) => {
+      entry.waiters--
+      if (entry.waiters > 0 || entry.done) return Effect.void
+      if (inflight.get(key) === entry) inflight.delete(key)
+      return entry.fiber ? Fiber.interrupt(entry.fiber) : Effect.void
+    }
+
+    const coalesce = <A, E>(input: {
+      readonly key: string
+      readonly provider: VcsDefinition
+      readonly run: Effect.Effect<A, E>
+    }): Effect.Effect<A, E> =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const existing = inflight.get(input.key)
+          if (existing && existing.provider === input.provider) {
+            existing.waiters++
+            return yield* restore(Deferred.await(existing.deferred as Deferred.Deferred<A, E>)).pipe(
+              Effect.onExit(() => releaseInflight(input.key, existing)),
+            )
+          }
+          const deferred = Deferred.makeUnsafe<A, E>()
+          const entry: InflightEntry = {
+            provider: input.provider,
+            deferred: deferred as Deferred.Deferred<unknown, unknown>,
+            waiters: 1,
+            done: false,
+          }
+          inflight.set(input.key, entry)
+          const fiber = yield* input.run.pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                entry.done = true
+                if (inflight.get(input.key) === entry) inflight.delete(input.key)
+                Deferred.doneUnsafe(deferred, exit)
+              }),
+            ),
+            Effect.ignoreCause,
+            Effect.forkIn(root, { startImmediately: true }),
+          )
+          entry.fiber = fiber
+          return yield* restore(Deferred.await(deferred)).pipe(Effect.onExit(() => releaseInflight(input.key, entry)))
+        }),
+      )
+
     const state: State.Interface<Data, VcsEditor> = State.create<Data, VcsEditor>({
       name: "vcs",
       initial: () => ({ providers: new Map() }),
       editor: (editor) => ({
-        add: (provider) => editor.providers.set(provider.id, provider),
+        add: (provider) => {
+          invalidate()
+          editor.providers.set(provider.id, provider)
+        },
         default: {
           get: () => editor.selection,
-          set: (selection) => (editor.selection = selection),
+          set: (selection) => {
+            invalidate()
+            editor.selection = selection
+          },
         },
       }),
-      notify: () => State.reconcile(root, fork, () => refresh()),
+      notify: () => {
+        invalidate()
+        return State.reconcile(root, fork, () => refresh())
+      },
     })
     const selected = () => {
       const value = state.get()
@@ -144,6 +221,7 @@ const layer = Layer.effect(
         return changed
       }).pipe(Semaphore.withPermit(refreshLock))
       if (!changed) return
+      invalidate()
       // Legacy listeners can publish nested updates before streams and SSE receive
       // this event. Re-announce the latest branch if publication was overtaken.
       while (true) {
@@ -160,16 +238,17 @@ const layer = Layer.effect(
           ? (file: string) => path.basename(file) === "HEAD" && FSUtil.contains(store, file)
           : (file: string) => path.resolve(file) === path.join(store, "branch")
       yield* bus.subscribe(FileSystem.Event.Changed).pipe(
-        Stream.filter((event) => isBranchMetadata(event.data.file)),
-        Stream.runForEach((event) =>
-          refresh().pipe(
+        Stream.runForEach((event) => {
+          invalidate()
+          if (!isBranchMetadata(event.data.file)) return Effect.void
+          return refresh().pipe(
             Effect.catchCauseIf(
               (cause) => !Cause.hasInterrupts(cause),
               (cause) => Effect.logWarning("vcs refresh failed", { file: event.data.file, cause }),
             ),
             Effect.withSpan("Vcs.refreshBranch", { attributes: { file: event.data.file } }),
-          ),
-        ),
+          )
+        }),
         Effect.forkScoped({ startImmediately: true }),
       )
     }
@@ -209,6 +288,7 @@ const layer = Layer.effect(
                   ),
             ),
           )
+        invalidate()
       }),
       info: Effect.fn("Vcs.info")(function* () {
         return current.info
@@ -216,57 +296,80 @@ const layer = Layer.effect(
       base: Effect.fn("Vcs.base")(function* () {
         const provider = selected()
         if (!provider?.base) return null
-        return yield* review(provider, "base", provider.base(scope).pipe(Effect.flatMap(decodeBase)))
+        const raw = trustedProviders.has(provider)
+          ? provider.base(scope)
+          : provider.base(scope).pipe(Effect.flatMap(decodeBase))
+        return yield* coalesce({
+          key: "base",
+          provider,
+          run: review(provider, "base", raw),
+        })
       }),
       branches: Effect.fn("Vcs.branches")(function* (options?: BranchOptions) {
         const provider = selected()
-        if (provider)
-          return yield* protect(
-            provider,
-            "branches",
-            provider.branches({ ...scope, ...options }).pipe(Effect.flatMap(decodeBranches)),
-            [],
-          )
-        return []
+        if (!provider) return []
+        const raw = provider.branches({ ...scope, ...options })
+        const decoded = trustedProviders.has(provider) ? raw : raw.pipe(Effect.flatMap(decodeBranches))
+        const rows = yield* coalesce({
+          key: `branches\0${options?.search ?? ""}\0${options?.limit ?? ""}`,
+          provider,
+          run: protect(provider, "branches", decoded, [] as BranchList),
+        })
+        return rows.slice()
       }),
       status: Effect.fn("Vcs.status")(function* () {
         const provider = selected()
-        if (provider)
-          return yield* protect(
-            provider,
-            "status",
-            provider.status(scope).pipe(
+        if (!provider) return []
+        const raw = provider.status(scope)
+        const decoded = trustedProviders.has(provider)
+          ? raw.pipe(Effect.map((rows) => Array.from(rows)))
+          : raw.pipe(
               Effect.flatMap(decodeStatus),
               Effect.map((rows) => Array.from(rows)),
-            ),
-            [],
-          )
-        return []
+            )
+        const rows = yield* coalesce({
+          key: "status",
+          provider,
+          run: protect(provider, "status", decoded, [] as FileStatus[]),
+        })
+        return rows.slice()
       }),
       diff: Effect.fn("Vcs.diff")(function* (mode: Mode, options?: DiffOptions) {
         const provider = selected()
         if (!provider) return []
-        const rows = yield* review(
-          provider,
-          "diff",
-          provider
-            .diff({
-              ...scope,
-              mode,
-              ...(options?.base !== undefined ? { base: options.base } : {}),
-              ...(options?.untracked !== undefined ? { untracked: options.untracked } : {}),
-              context: options?.context ?? PATCH_CONTEXT_LINES,
-              maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
-            })
-            .pipe(Effect.flatMap(decodeDiff)),
-        )
-        let total = 0
-        return rows.map((row) => {
-          const bytes = Buffer.byteLength(row.patch)
-          if (total + bytes > MAX_TOTAL_PATCH_BYTES) return { ...row, patch: emptyPatch(row.file) }
-          total += bytes
-          return row
+        const context = options?.context ?? PATCH_CONTEXT_LINES
+        const trusted = trustedProviders.has(provider)
+        const raw = provider.diff({
+          ...scope,
+          mode,
+          ...(options?.base !== undefined ? { base: options.base } : {}),
+          ...(options?.untracked !== undefined ? { untracked: options.untracked } : {}),
+          context,
+          maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
         })
+        const rows = yield* coalesce({
+          key: `diff\0${mode}\0${options?.base ?? ""}\0${options?.untracked ?? ""}\0${context}`,
+          provider,
+          run: review(
+            provider,
+            "diff",
+            trusted
+              ? raw.pipe(Effect.map((items) => Array.from(items)))
+              : raw.pipe(
+                  Effect.flatMap(decodeDiff),
+                  Effect.map((items) => {
+                    let total = 0
+                    return items.map((row) => {
+                      const bytes = Buffer.byteLength(row.patch)
+                      if (total + bytes > MAX_TOTAL_PATCH_BYTES) return { ...row, patch: emptyPatch(row.file) }
+                      total += bytes
+                      return row
+                    })
+                  }),
+                ),
+          ),
+        })
+        return rows.slice()
       }),
     })
   }),

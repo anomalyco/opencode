@@ -7,12 +7,16 @@ export const PATCH_CONTEXT_LINES = 2_147_483_647
 export const MAX_PATCH_BYTES = 10_000_000
 export const MAX_TOTAL_PATCH_BYTES = 10_000_000
 
+const GIT_DIFF_HEADER = "diff --git "
+const GIT_DIFF_BOUNDARY = "\ndiff --git "
+
 export interface Patch {
   readonly text: string
   readonly truncated: boolean
 }
 
-export const emptyPatch = (file: string) => formatPatch(structuredPatch(file, file, "", "", "", "", { context: 0 }))
+export const emptyPatch = (file: string) =>
+  `Index: ${file}\n===================================================================\n--- ${file}\t\n+++ ${file}\t\n`
 
 export const addPatch = (file: string, content: string) =>
   formatPatch(structuredPatch(file, file, "", content, "", "", { context: 0 }))
@@ -20,13 +24,32 @@ export const addPatch = (file: string, content: string) =>
 export const deletePatch = (file: string, content: string) =>
   formatPatch(structuredPatch(file, file, content, "", "", "", { context: 0 }))
 
-/** Count changed lines in a unified diff, ignoring `+++`/`---` file headers. */
+/** Count changed lines in a unified diff by scanning hunk bodies after `@@ ` headers. */
 export const countPatch = (patch: string) => {
   let additions = 0
   let deletions = 0
-  for (const line of patch.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) additions++
-    else if (line.startsWith("-") && !line.startsWith("---")) deletions++
+  let inHunk = false
+  let pos = 0
+  const length = patch.length
+  while (pos < length) {
+    const end = patch.indexOf("\n", pos)
+    const lineEnd = end === -1 ? length : end
+    const first = patch.charCodeAt(pos)
+    if (first === 100 && patch.startsWith(GIT_DIFF_HEADER, pos)) {
+      inHunk = false
+      pos = lineEnd + 1
+      continue
+    }
+    if (first === 64 && patch.startsWith("@@ ", pos)) {
+      inHunk = true
+      pos = lineEnd + 1
+      continue
+    }
+    if (inHunk) {
+      if (first === 43) additions++
+      if (first === 45) deletions++
+    }
+    pos = lineEnd + 1
   }
   return { additions, deletions }
 }
@@ -42,11 +65,23 @@ const parseQuotedPath = (value: string) => {
     }
 
     const next = value[++idx]
-    if (next === "t") out += "\t"
-    else if (next === "n") out += "\n"
-    else if (next === "r") out += "\r"
-    else if (next === '"' || next === "\\") out += next
-    else out += next ?? ""
+    if (next === "t") {
+      out += "\t"
+      continue
+    }
+    if (next === "n") {
+      out += "\n"
+      continue
+    }
+    if (next === "r") {
+      out += "\r"
+      continue
+    }
+    if (next === '"' || next === "\\") {
+      out += next
+      continue
+    }
+    out += next ?? ""
   }
 }
 
@@ -88,12 +123,21 @@ const fileFromPatchChunk = (chunk: string) => {
 
 /** Split `git diff`-format output into per-file chunks, dropping a trailing partial chunk when truncated. */
 export const splitGitPatch = (patch: Patch) => {
-  const starts = [...patch.text.matchAll(/(?:^|\n)diff --git /g)].map((match) =>
-    match[0].startsWith("\n") ? match.index + 1 : match.index,
-  )
-  const chunks = starts.map((start, index) => patch.text.slice(start, starts[index + 1] ?? patch.text.length))
-  if (!patch.truncated) return chunks
-  return chunks.slice(0, -1)
+  const text = patch.text
+  if (!text) return []
+  const chunks: string[] = []
+  const initial = text.startsWith(GIT_DIFF_HEADER) ? 0 : text.indexOf(GIT_DIFF_BOUNDARY)
+  if (initial === -1) return []
+  let start = initial > 0 || text.charCodeAt(0) === 10 ? initial + 1 : 0
+  while (true) {
+    const next = text.indexOf(GIT_DIFF_BOUNDARY, start)
+    if (next === -1) {
+      if (!patch.truncated) chunks.push(text.slice(start))
+      return chunks
+    }
+    chunks.push(text.slice(start, next + 1))
+    start = next + 1
+  }
 }
 
 /** Map per-file chunks by the file they touch, concatenating chunks for the same file. */

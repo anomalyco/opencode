@@ -13,10 +13,11 @@ import { AppProcess } from "@opencode/util/process"
 import { Environment } from "../../environment/index.js"
 import { Location } from "../../location.js"
 import type { Adapter, BranchOptions, DiffOptions, Untracked } from "../../vcs.js"
-import { DiffError } from "../../vcs.js"
+import { DiffError, trust } from "../../vcs.js"
 import { gitExecutable } from "../../util/git-executable.js"
 import {
   chunksByFile,
+  countPatch,
   emptyPatch,
   MAX_PATCH_BYTES,
   MAX_TOTAL_PATCH_BYTES,
@@ -24,6 +25,8 @@ import {
   splitGitPatch,
 } from "../../vcs/patch.js"
 import type { Patch } from "../../vcs/patch.js"
+
+const FALLBACK_CONCURRENCY = 8
 
 export const Plugin = define({
   id: "opencode.vcs.git",
@@ -41,23 +44,25 @@ export const Plugin = define({
     })
 
     yield* ctx.vcs.transform((editor) => {
-      editor.add({
-        id: "git",
-        name: "Git",
-        init: (input) =>
-          Effect.gen(function* () {
-            const result = yield* processes.run(
-              ChildProcess.make(gitExecutable(), ["init"], { cwd: input.worktree, stdin: "ignore" }),
-            )
-            if (result.exitCode !== 0) return yield* Effect.fail(new Error("Git initialization failed"))
-          }),
-        info: () => adapter.info(),
-        base: () => adapter.base(),
-        branches: (input) => adapter.branches({ search: input.search, limit: input.limit }),
-        status: () => adapter.status(),
-        diff: (input) =>
-          adapter.diff(input.mode, { context: input.context, base: input.base, untracked: input.untracked }),
-      })
+      editor.add(
+        trust({
+          id: "git",
+          name: "Git",
+          init: (input) =>
+            Effect.gen(function* () {
+              const result = yield* processes.run(
+                ChildProcess.make(gitExecutable(), ["init"], { cwd: input.worktree, stdin: "ignore" }),
+              )
+              if (result.exitCode !== 0) return yield* Effect.fail(new Error("Git initialization failed"))
+            }),
+          info: () => adapter.info(),
+          base: () => adapter.base(),
+          branches: (input) => adapter.branches({ search: input.search, limit: input.limit }),
+          status: () => adapter.status(),
+          diff: (input) =>
+            adapter.diff(input.mode, { context: input.context, base: input.base, untracked: input.untracked }),
+        }),
+      )
     })
   }),
 })
@@ -85,47 +90,57 @@ function make(proc: AppProcess.Interface, input: { directory: string; worktree: 
     }),
     status: Effect.fn("VcsGit.status")(function* () {
       const git = ctx.git
-      const ref = (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined
+      // `stats(HEAD)` returns empty on an unborn branch (exit 128), avoiding a serial `hasHead` spawn.
       const [list, stats] = yield* Effect.all(
-        [
-          statusItems(ctx).pipe(Effect.map((result) => result.list)),
-          ref ? git.stats(ctx.directory, ref) : Effect.succeed([] as Stat[]),
-        ],
+        [statusItems(ctx).pipe(Effect.map((result) => result.list)), git.stats(ctx.directory, "HEAD")],
         { concurrency: 2 },
       )
       const map = nums(stats)
+      const sorted = list.toSorted((a, b) => a.file.localeCompare(b.file))
       const untracked = yield* untrackedBatch(
         ctx,
-        list.filter((item) => item.status === "added" && !map.has(item.file)).map((item) => item.file),
+        sorted.filter((item) => item.status === "added" && !map.has(item.file)).map((item) => item.file),
       )
-      return yield* Effect.forEach(
-        list.toSorted((a, b) => a.file.localeCompare(b.file)),
-        (item) =>
-          Effect.gen(function* () {
-            const stat =
-              map.get(item.file) ??
-              (item.status === "added"
-                ? (untracked.stats.get(item.file) ?? (yield* git.statUntracked(ctx.worktree, item.file)))
-                : undefined)
-            return {
-              file: item.file,
-              additions: stat?.additions ?? 0,
-              deletions: stat?.deletions ?? 0,
-              status: item.status,
-            } satisfies FileStatus
-          }),
+      const missing = sorted.filter(
+        (item) => item.status === "added" && !map.has(item.file) && !untracked.stats.has(item.file),
       )
+      const fallback = new Map<string, Stat>()
+      if (missing.length > 0) {
+        const resolved = yield* Effect.forEach(missing, (item) => git.statUntracked(ctx.worktree, item.file), {
+          concurrency: FALLBACK_CONCURRENCY,
+        })
+        for (const stat of resolved) {
+          if (stat) fallback.set(stat.file, stat)
+        }
+      }
+      return sorted.map((item) => {
+        const stat =
+          map.get(item.file) ??
+          (item.status === "added" ? (untracked.stats.get(item.file) ?? fallback.get(item.file)) : undefined)
+        return {
+          file: item.file,
+          additions: stat?.additions ?? 0,
+          deletions: stat?.deletions ?? 0,
+          status: item.status,
+        } satisfies FileStatus
+      })
     }),
     diff: Effect.fn("VcsGit.diff")(function* (mode: Mode, options?: DiffOptions) {
       const git = ctx.git
       if (mode === "working") {
-        return yield* track(ctx, (yield* git.hasHead(ctx.directory)) ? "HEAD" : undefined, options)
+        return yield* diffAgainstRef(ctx, "HEAD", options, true)
       }
 
-      if (!(yield* git.hasHead(ctx.directory))) {
-        return mode === "committed" ? [] : yield* track(ctx, undefined, options)
+      const [head, root] = yield* Effect.all(
+        [git.hasHead(ctx.directory), options?.base ? Effect.undefined : git.defaultBranch(ctx.directory)],
+        { concurrency: 2 },
+      )
+      if (!head) {
+        if (mode === "committed") return []
+        const status = yield* statusItems(ctx, options?.untracked)
+        return withMore(yield* files(ctx, undefined, status.list, new Map(), emptyBatch(), options), status.more)
       }
-      const base = options?.base ?? (yield* git.defaultBranch(ctx.directory))?.ref
+      const base = options?.base ?? root?.ref
       const ref = base ? yield* git.mergeBase(ctx.directory, base) : undefined
       if (!ref) {
         return yield* new DiffError({
@@ -202,7 +217,7 @@ const numstat = (text: string) =>
 
 const count = (value: string) => {
   const parsed = value === "-" ? 0 : Number.parseInt(value || "0", 10)
-  return Number.isFinite(parsed) ? parsed : 0
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
 }
 
 function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
@@ -235,13 +250,6 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
       .split(/\r?\n/)
       .map((item) => item.trim())
       .filter(Boolean)
-  })
-
-  const configured = Effect.fnUntraced(function* (cwd: string, list: string[]) {
-    const result = yield* run(["config", "init.defaultBranch"], { cwd })
-    const name = result.text().trim()
-    if (!name || !list.includes(name)) return
-    return { name, ref: name }
   })
 
   const primary = Effect.fnUntraced(function* (cwd: string) {
@@ -299,9 +307,15 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
       }
     }
 
-    const list = yield* lines(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"], { cwd })
-    const next = yield* configured(cwd, list)
-    if (next) return next
+    const [list, configResult] = yield* Effect.all(
+      [
+        lines(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"], { cwd }),
+        run(["config", "init.defaultBranch"], { cwd }),
+      ],
+      { concurrency: 2 },
+    )
+    const configured = configResult.text().trim()
+    if (configured && list.includes(configured)) return { name: configured, ref: configured }
     if (list.includes("main")) return { name: "main", ref: "main" }
     if (list.includes("master")) return { name: "master", ref: "master" }
   })
@@ -320,16 +334,18 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
   const namedRef = Effect.fnUntraced(function* (cwd: string, input: string) {
     // Creation hints must identify a branch, not HEAD, an object ID, or a revision expression.
     if (input === "HEAD" || input.endsWith("/HEAD") || /[~^:@{}\s]/.test(input)) return
-    const ref = (yield* text(["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", input], {
-      cwd,
-    })).trim()
-    if (!/^refs\/(heads|remotes)\/.+/.test(ref) || ref.endsWith("/HEAD") || !(yield* resolve(cwd, ref))) return
+    const [rawRef, resolved] = yield* Effect.all(
+      [text(["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", input], { cwd }), resolve(cwd, input)],
+      { concurrency: 2 },
+    )
+    const ref = rawRef.trim()
+    if (!/^refs\/(heads|remotes)\/.+/.test(ref) || ref.endsWith("/HEAD") || !resolved) return
     return { name: ref.replace(/^refs\/heads\//, "").replace(/^refs\/remotes\/[^/]+\//, ""), ref }
   })
 
   const base = Effect.fn("VcsGit.base")(function* (cwd: string) {
-    if (!(yield* hasHead(cwd))) return null
-    const current = yield* branch(cwd)
+    const [head, current] = yield* Effect.all([hasHead(cwd), branch(cwd)], { concurrency: 2 })
+    if (!head) return null
     if (!current) return yield* new DiffError({ message: "Choose a review base" })
     const history = (yield* lines(
       ["reflog", "show", "--max-count=256", "--format=%H%x00%gs", `refs/heads/${current}`],
@@ -344,13 +360,11 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     const creation = renamed ? undefined : history.find((entry) => entry.message.startsWith("branch: Created from "))
     const origin = creation?.message.slice("branch: Created from ".length)
     if (creation && origin) {
-      const candidate = yield* namedRef(cwd, origin)
-      if (
-        candidate &&
-        candidate.name !== current &&
-        (yield* ancestor(cwd, creation.commit, "HEAD")) &&
-        (yield* ancestor(cwd, creation.commit, candidate.ref))
-      ) {
+      const [candidate, inHead] = yield* Effect.all(
+        [namedRef(cwd, origin), ancestor(cwd, creation.commit, "HEAD")],
+        { concurrency: 2 },
+      )
+      if (candidate && candidate.name !== current && inHead && (yield* ancestor(cwd, creation.commit, candidate.ref))) {
         return { ...candidate, source: "reflog" } satisfies Base
       }
     }
@@ -393,28 +407,31 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     })
   })
 
-  const diff = Effect.fn("VcsGit.diffNames")(function* (cwd: string, ref: string, target?: string) {
+  const diffRaw = Effect.fn("VcsGit.diffNames")(function* (cwd: string, ref: string, target?: string) {
     const result = yield* run(
       ["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", ref, ...(target ? [target] : []), "--", "."],
       { cwd },
     )
-    if (result.exitCode !== 0) return yield* new DiffError({ message: "Unable to list Git changes" })
+    if (result.exitCode !== 0) return { ok: false as const, list: [] as Item[] }
     const list = nuls(result.text())
-    return list.flatMap((code, idx) => {
-      if (idx % 2 !== 0) return []
-      const file = list[idx + 1]
-      if (!code || !file) return []
-      return [{ file, code, status: kind(code) } satisfies Item]
-    })
+    return {
+      ok: true as const,
+      list: list.flatMap((code, idx) => {
+        if (idx % 2 !== 0) return []
+        const file = list[idx + 1]
+        if (!code || !file) return []
+        return [{ file, code, status: kind(code) } satisfies Item]
+      }),
+    }
   })
 
   const stats = Effect.fn("VcsGit.stats")(function* (cwd: string, ref: string, target?: string) {
-    return numstat(
-      yield* text(
-        ["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, ...(target ? [target] : []), "--", "."],
-        { cwd },
-      ),
+    const result = yield* run(
+      ["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", ref, ...(target ? [target] : []), "--", "."],
+      { cwd },
     )
+    if (result.exitCode !== 0) return [] as Stat[]
+    return numstat(result.text())
   })
 
   const diffPatch = Effect.fnUntraced(function* (
@@ -512,7 +529,7 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
     hasHead,
     mergeBase,
     status,
-    diff,
+    diffRaw,
     stats,
     patch,
     patchAll,
@@ -524,14 +541,21 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
   }
 }
 
-const emptyUntracked = () => ({ stats: new Map<string, Stat>(), patches: new Map<string, string>() })
+const emptyUntracked = () => ({
+  stats: new Map<string, Stat>(),
+  patches: new Map<string, string>(),
+  eligible: new Set<string>(),
+  lastParsed: undefined as string | undefined,
+  capped: false,
+})
 
 /**
- * Prefetches what `statUntracked` and `patchUntracked` report, in three Git processes instead of two
- * per file. The files are recorded intent-to-add in an otherwise empty throwaway index, so a plain
- * `git diff` against it shows exactly those files as new, with the same attribute handling and patch
- * text as `git diff --no-index /dev/null <file>`. Files the batch cannot reproduce byte for byte are
- * left out, and callers fall back to the per-file commands.
+ * Prefetches what `statUntracked` and `patchUntracked` report, in two Git processes when
+ * untruncated instead of two per file. The files are recorded intent-to-add in an otherwise
+ * empty throwaway index, so a plain `git diff` against it shows exactly those files as new,
+ * with the same attribute handling and patch text as `git diff --no-index /dev/null <file>`.
+ * Files the batch cannot reproduce byte for byte are left out, and callers fall back to the
+ * per-file commands.
  */
 const untrackedBatch = Effect.fnUntraced(function* (
   ctx: Ctx,
@@ -552,7 +576,7 @@ const untrackedBatch = Effect.fnUntraced(function* (
       }),
     ).then((list) => list.filter((file) => file !== undefined)),
   )
-  // The batch costs up to three processes; for a single file the per-file commands are cheaper.
+  // The batch costs at least two processes; for a single file the per-file commands are cheaper.
   if (eligible.length < 2) return emptyUntracked()
 
   return yield* Effect.acquireUseRelease(
@@ -565,30 +589,51 @@ const untrackedBatch = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const git = makeGit(ctx.proc, { GIT_INDEX_FILE: `${base}.index` })
         yield* git.intentToAdd(ctx.worktree, `${base}.list`)
-        const [stats, patch] = yield* Effect.all(
-          [
-            git.worktreeStats(ctx.worktree),
-            patches
-              ? git.worktreePatch(ctx.worktree, {
-                  context: patches.context ?? PATCH_CONTEXT_LINES,
-                  maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
-                })
-              : Effect.succeed({ text: "", truncated: false } satisfies Patch),
-          ],
-          { concurrency: 2 },
-        )
         const wanted = new Set(eligible)
+        if (!patches) {
+          const stats = yield* git.worktreeStats(ctx.worktree)
+          return {
+            stats: new Map(stats.filter((item) => wanted.has(item.file)).map((item) => [item.file, item] as const)),
+            patches: new Map<string, string>(),
+            eligible: wanted,
+            lastParsed: undefined as string | undefined,
+            capped: false,
+          }
+        }
+        const patch = yield* git.worktreePatch(ctx.worktree, {
+          context: patches.context ?? PATCH_CONTEXT_LINES,
+          maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
+        })
         const headers = new Map<string, string>(eligible.map((file) => [`diff --git a/${file} b/${file}`, file]))
+        // Only chunks with the default `a/` and `b/` prefixes match the per-file output; configured
+        // prefixes and quoted paths fall back to it.
+        const parsed = splitGitPatch(patch).flatMap((chunk) => {
+          const file = headers.get(chunk.slice(0, chunk.indexOf("\n")))
+          return file === undefined ? [] : [[file, chunk] as const]
+        })
+        const patchMap = new Map(parsed)
+        const statMap =
+          !patch.truncated && patchMap.size === eligible.length
+            ? new Map(
+                Array.from(patchMap, ([file, chunk]) => {
+                  const counted = countPatch(chunk)
+                  return [
+                    file,
+                    { file, additions: counted.additions, deletions: counted.deletions } satisfies Stat,
+                  ] as const
+                }),
+              )
+            : new Map(
+                (yield* git.worktreeStats(ctx.worktree))
+                  .filter((item) => wanted.has(item.file))
+                  .map((item) => [item.file, item] as const),
+              )
         return {
-          stats: new Map(stats.filter((item) => wanted.has(item.file)).map((item) => [item.file, item] as const)),
-          // Only chunks with the default `a/` and `b/` prefixes match the per-file output; configured
-          // prefixes and quoted paths fall back to it.
-          patches: new Map(
-            splitGitPatch(patch).flatMap((chunk) => {
-              const file = headers.get(chunk.slice(0, chunk.indexOf("\n")))
-              return file === undefined ? [] : [[file, chunk] as const]
-            }),
-          ),
+          stats: statMap,
+          patches: patchMap,
+          eligible: wanted,
+          lastParsed: parsed.at(-1)?.[0],
+          capped: patch.truncated,
         }
       }),
     (base) =>
@@ -654,6 +699,16 @@ const withMore = (rows: FileDiff.Info[], folder: string | undefined) =>
 const nums = (list: Stat[]) =>
   new Map(list.map((item) => [item.file, { additions: item.additions, deletions: item.deletions }] as const))
 
+const statsFromPatches = (list: readonly Item[], patches: ReadonlyMap<string, string>) => {
+  const map = new Map<string, { additions: number; deletions: number }>()
+  for (const item of list) {
+    const chunk = patches.get(item.file)
+    if (chunk === undefined) return undefined
+    map.set(item.file, countPatch(chunk))
+  }
+  return map
+}
+
 const merge = (...lists: Item[][]) => {
   const out = new Map<string, Item>()
   lists.flat().forEach((item) => {
@@ -663,21 +718,6 @@ const merge = (...lists: Item[][]) => {
 }
 
 const emptyBatch = () => ({ patches: new Map<string, string>(), capped: false })
-
-const batchPatches = Effect.fnUntraced(function* (ctx: Ctx, ref: string, list: Item[], options?: GitDiffOptions) {
-  if (list.length === 0) return emptyBatch()
-
-  const result = yield* ctx.git.patchAll(ctx.directory, ref, {
-    target: options?.target,
-    context: options?.context ?? PATCH_CONTEXT_LINES,
-    maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
-  })
-
-  return {
-    patches: chunksByFile(result, (index) => list[index]?.file),
-    capped: result.truncated,
-  }
-})
 
 const nativePatch = Effect.fnUntraced(function* (
   ctx: Ctx,
@@ -701,30 +741,6 @@ const nativePatch = Effect.fnUntraced(function* (
   return emptyPatch(item.file)
 })
 
-const totalPatch = (file: string, patch: string, total: number) => {
-  if (total + Buffer.byteLength(patch) <= MAX_TOTAL_PATCH_BYTES) return { patch, capped: false }
-  return { patch: emptyPatch(file), capped: true }
-}
-
-const patchForItem = Effect.fnUntraced(function* (
-  ctx: Ctx,
-  ref: string | undefined,
-  item: Item,
-  batch: { patches: Map<string, string>; capped: boolean },
-  untracked: Map<string, string>,
-  capped: boolean,
-  options?: GitDiffOptions,
-) {
-  if (capped) return emptyPatch(item.file)
-
-  const batched = batch.patches.get(item.file)
-  if (batched !== undefined) return batched
-  if (item.code !== "??" && batch.capped) return emptyPatch(item.file)
-  const prefetched = item.code === "??" || !ref ? untracked.get(item.file) : undefined
-  if (prefetched !== undefined) return prefetched
-  return yield* nativePatch(ctx, ref, item, options)
-})
-
 const files = Effect.fnUntraced(function* (
   ctx: Ctx,
   ref: string | undefined,
@@ -733,55 +749,153 @@ const files = Effect.fnUntraced(function* (
   batch: { patches: Map<string, string>; capped: boolean },
   options?: GitDiffOptions,
 ) {
+  const sorted = list.toSorted((a, b) => a.file.localeCompare(b.file))
   const untracked = yield* untrackedBatch(
     ctx,
-    list
+    sorted
       .filter(
         (item) => item.code === "??" || !ref || (!options?.target && item.status === "added" && !map.has(item.file)),
       )
       .map((item) => item.file),
     options ?? {},
   )
-  const next: FileDiff.Info[] = []
-  let total = 0
-  let capped = false
 
-  for (const item of list.toSorted((a, b) => a.file.localeCompare(b.file))) {
-    const stat =
-      map.get(item.file) ??
-      (!options?.target && item.status === "added"
-        ? (untracked.stats.get(item.file) ?? (yield* ctx.git.statUntracked(ctx.worktree, item.file)))
-        : undefined)
-    const patch = yield* patchForItem(ctx, ref, item, batch, untracked.patches, capped, options)
-    const result: { patch: string; capped: boolean } = capped
-      ? { patch, capped: true }
-      : totalPatch(item.file, patch, total)
-    capped = capped || result.capped
-    if (!capped) {
-      total += Buffer.byteLength(result.patch)
-      capped = total >= MAX_TOTAL_PATCH_BYTES
+  const missingStats = sorted.filter(
+    (item) => !map.has(item.file) && !options?.target && item.status === "added" && !untracked.stats.has(item.file),
+  )
+  const fallbackStats = new Map<string, Stat>()
+  if (missingStats.length > 0) {
+    const resolved = yield* Effect.forEach(
+      missingStats,
+      (item) => ctx.git.statUntracked(ctx.worktree, item.file),
+      { concurrency: FALLBACK_CONCURRENCY },
+    )
+    for (const stat of resolved) {
+      if (stat) fallbackStats.set(stat.file, stat)
     }
-    next.push({
-      file: item.file,
-      patch: result.patch,
-      additions: stat?.additions ?? 0,
-      deletions: stat?.deletions ?? 0,
-      status: item.status,
+  }
+
+  const lastParsed = untracked.lastParsed
+  const lastParsedIndex = lastParsed === undefined ? -1 : sorted.findIndex((item) => item.file === lastParsed)
+  let knownBytes = 0
+  const resolvedPatches: Array<{ readonly text: string; readonly bytes: number } | undefined> = sorted.map(
+    (item, index) => {
+      if (knownBytes >= MAX_TOTAL_PATCH_BYTES) {
+        const text = emptyPatch(item.file)
+        return { text, bytes: Buffer.byteLength(text) }
+      }
+      const batched = batch.patches.get(item.file)
+      if (batched !== undefined) {
+        const bytes = Buffer.byteLength(batched)
+        knownBytes += bytes
+        return { text: batched, bytes }
+      }
+      if (item.code !== "??" && batch.capped) {
+        const text = emptyPatch(item.file)
+        const bytes = Buffer.byteLength(text)
+        knownBytes += bytes
+        return { text, bytes }
+      }
+      if (item.code === "??" || !ref) {
+        const prefetched = untracked.patches.get(item.file)
+        if (prefetched !== undefined) {
+          const bytes = Buffer.byteLength(prefetched)
+          knownBytes += bytes
+          return { text: prefetched, bytes }
+        }
+        if (
+          untracked.capped &&
+          lastParsed !== undefined &&
+          lastParsedIndex !== -1 &&
+          index > lastParsedIndex &&
+          untracked.eligible.has(item.file) &&
+          Buffer.compare(Buffer.from(item.file), Buffer.from(lastParsed)) > 0
+        ) {
+          const text = emptyPatch(item.file)
+          const bytes = Buffer.byteLength(text)
+          knownBytes += bytes
+          return { text, bytes }
+        }
+      }
+      return undefined
+    },
+  )
+
+  const missingPatchIndices = resolvedPatches.flatMap((entry, index) => (entry === undefined ? [index] : []))
+  if (missingPatchIndices.length > 0) {
+    const fetched = yield* Effect.forEach(
+      missingPatchIndices,
+      (index) =>
+        nativePatch(ctx, ref, sorted[index]!, options).pipe(
+          Effect.map((text) => ({ text, bytes: Buffer.byteLength(text) })),
+        ),
+      { concurrency: FALLBACK_CONCURRENCY },
+    )
+    missingPatchIndices.forEach((index, offset) => {
+      resolvedPatches[index] = fetched[offset]!
     })
   }
 
-  return next
+  let total = 0
+  let capped = false
+  return sorted.map((item, index) => {
+    const stat =
+      map.get(item.file) ??
+      (!options?.target && item.status === "added"
+        ? (untracked.stats.get(item.file) ?? fallbackStats.get(item.file))
+        : undefined)
+    const entry = resolvedPatches[index]!
+    const fits = !capped && total + entry.bytes <= MAX_TOTAL_PATCH_BYTES
+    const patch = fits ? entry.text : emptyPatch(item.file)
+    if (fits) total += entry.bytes
+    capped = !fits || total >= MAX_TOTAL_PATCH_BYTES
+    return {
+      file: item.file,
+      patch,
+      additions: stat?.additions ?? 0,
+      deletions: stat?.deletions ?? 0,
+      status: item.status,
+    } satisfies FileDiff.Info
+  })
 })
 
-const diffAgainstRef = Effect.fnUntraced(function* (ctx: Ctx, ref: string, options?: GitDiffOptions) {
-  const [list, stats, extra] = yield* Effect.all(
+const diffAgainstRef = Effect.fnUntraced(function* (
+  ctx: Ctx,
+  ref: string,
+  options?: GitDiffOptions,
+  allowUnborn = false,
+) {
+  const [diffResult, patchResult, extra] = yield* Effect.all(
     [
-      ctx.git.diff(ctx.directory, ref, options?.target),
-      ctx.git.stats(ctx.directory, ref, options?.target),
+      ctx.git.diffRaw(ctx.directory, ref, options?.target),
+      ctx.git.patchAll(ctx.directory, ref, {
+        target: options?.target,
+        context: options?.context ?? PATCH_CONTEXT_LINES,
+        maxOutputBytes: MAX_TOTAL_PATCH_BYTES,
+      }),
       options?.target ? Effect.succeed({ list: [], more: undefined }) : statusItems(ctx, options?.untracked),
     ],
     { concurrency: 3 },
   )
+  if (!diffResult.ok) {
+    if (allowUnborn && !(yield* ctx.git.hasHead(ctx.directory))) {
+      return withMore(yield* files(ctx, undefined, extra.list, new Map(), emptyBatch(), options), extra.more)
+    }
+    return yield* new DiffError({ message: "Unable to list Git changes" })
+  }
+  const list = diffResult.list
+  const batch =
+    list.length === 0
+      ? emptyBatch()
+      : {
+          patches: chunksByFile(patchResult, (index) => list[index]?.file),
+          capped: patchResult.truncated,
+        }
+  const map =
+    list.length === 0
+      ? new Map<string, { additions: number; deletions: number }>()
+      : ((!batch.capped ? statsFromPatches(list, batch.patches) : undefined) ??
+        nums(yield* ctx.git.stats(ctx.directory, ref, options?.target)))
   const rows = yield* files(
     ctx,
     ref,
@@ -789,17 +903,9 @@ const diffAgainstRef = Effect.fnUntraced(function* (ctx: Ctx, ref: string, optio
       list,
       extra.list.filter((item) => item.code === "??"),
     ),
-    nums(stats),
-    yield* batchPatches(ctx, ref, list, options),
+    map,
+    batch,
     options,
   )
   return withMore(rows, extra.more)
-})
-
-const track = Effect.fnUntraced(function* (ctx: Ctx, ref: string | undefined, options?: DiffOptions) {
-  if (!ref) {
-    const status = yield* statusItems(ctx, options?.untracked)
-    return withMore(yield* files(ctx, ref, status.list, new Map(), emptyBatch(), options), status.more)
-  }
-  return yield* diffAgainstRef(ctx, ref, options)
 })
