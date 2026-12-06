@@ -16,7 +16,7 @@ use crate::{ClosedTabInfo, SessionPane};
 use super::{
     BackgroundOpenEvent, CloseTabGuardEvent, NewTabEntry, NewTabFocus, SavedKeyboardFocus, SideMenu, Visibility,
     WidthHoldEvent, all_panels, find_panel, panes_shown, release_strip_width_holds, resolve_side_region,
-    session_side_mut, shown_new_tab, side_open, side_stored_open,
+    session_side_mut, side_open, side_stored_open,
 };
 
 /// Begins a background open (`BackgroundOpen::Active`) and snapshots current keyboard focus.
@@ -217,11 +217,8 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     // below, and without this nothing had it, so a reader heard nothing.
     tx.focus_when_shown("side-panel", tx.focus_visible());
 
-    // An empty strip shows a New tab at once rather than on the next frame's poll.
-    if sync_empty_side(host) {
-        host.set_composer_focused(false);
-        return;
-    }
+    // Wake launchers and drop composer focus immediately on an empty side panel open.
+    sync_empty_side(host);
     let entered = resolve_side_region(host).and_then(|r| {
         let act_key = r.active.as_deref()?;
         let entry = r.entry(act_key)?;
@@ -230,6 +227,8 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     if let Some((provider, tab_id)) = entered {
         let view = view_session(host, &sid);
         provider.enter(host, &view, &tab_id);
+    } else {
+        host.set_composer_focused(false);
     }
 }
 
@@ -259,28 +258,15 @@ pub fn sync_empty_side(host: &mut dyn PanelsHost) -> bool {
     if !host.side_mut().empty_span.step(&id, open_empty) {
         return false;
     }
-    let woke = host.wake_panel_launchers();
-    // One left from an earlier opening shows again rather than being joined by another.
-    if shown_new_tab(host, &id, SessionPane::Side, None).is_some() {
-        return woke;
-    }
-    // Focus stays where it is, as Desktop's does: a terminal exiting doesn't take it.
-    let side = host.side_mut();
-    let new = NewTabEntry {
-        id: format!("new:{}", side.next_new_serial),
-        pane: SessionPane::Side,
-        session_id: id,
-        over: None,
-    };
-    side.next_new_serial += 1;
-    side.chosen_new_tab.insert(SessionPane::Side, new.id.clone());
-    side.adding.push(new);
+    // True 0-tab empty state renders the launcher card stack directly without a "New tab" pill.
+    let _ = host.wake_panel_launchers();
     true
 }
 
 pub fn toggle_bottom_region(host: &mut dyn PanelsHost) {
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let side = host.side_mut();
+    side.menu = SideMenu::Closed;
     let st = side.sessions.entry(sid).or_default();
     st.bottom_open = !st.bottom_open;
     if st.bottom_open {
@@ -603,7 +589,13 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         let side = host.side_mut();
         side.sessions.entry(sid.clone()).or_default().bottom_open = false;
         side.adding.retain(|n| !(n.session_id == sid && n.pane == SessionPane::Bottom));
+        side.menu = SideMenu::Closed;
         side.focus.blur();
+    }
+    if was_pane == SessionPane::Split
+        && next_reg.as_ref().is_none_or(|r| !r.strip.iter().any(|e| e.pane == SessionPane::Split))
+    {
+        host.side_mut().menu = SideMenu::Closed;
     }
     if strip_empty && !side_new && side_stored_open(host) {
         // The side region slides shut on its spring; restore animation in case the closing tab's
@@ -614,6 +606,7 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         let effects = {
             let side = host.side_mut();
             set_side_open(side, shared, &sid, false);
+            side.menu = SideMenu::Closed;
             side.focus.blur();
             entry
                 .filter(|_| was_pane != SessionPane::Bottom)

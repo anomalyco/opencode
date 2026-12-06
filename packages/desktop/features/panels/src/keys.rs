@@ -11,7 +11,7 @@ use crate::closing::{Effect, Event};
 use crate::host::PanelsHost;
 use crate::state::{
     CloseTabGuardEffect, CloseTabGuardEvent, EdgeFlightEffect, EdgeFlightEvent, ResolvedEntry, ResolvedRegion,
-    SideMenu, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab, open_side_new_tab,
+    SideMenu, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab,
     release_pane_width_hold, reopen_closed_side_tab, resolve_side_region, routed_unlisted, select_side_tab, shown_new_tab,
     side_open, sync_empty_side,
     toggle_bottom_region, toggle_side_region,
@@ -196,7 +196,11 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         }
     }
 
-    if ev.key == Key::Escape && host.side().menu.is_open() {
+    if crate::menus::add_menu_key(host, ev, tx) {
+        return true;
+    }
+
+    if (ev.key == Key::Escape || is_close_key) && host.side().menu.is_open() {
         tx.instant();
         host.side_mut().menu = SideMenu::Closed;
         return true;
@@ -283,9 +287,20 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
     }
 
     if Bind::PaneTabNew.matches_tx(ev, tx) {
-        tx.instant();
         let pane = host.side().active_pane_focus;
-        open_side_new_tab(host, pane);
+        let visible = if pane == SessionPane::Bottom { bottom_open(host) } else { side_open(host) };
+        let anchor_drawn = rune::memo::layout(crate::menus::pane_add_key(pane))
+            .is_some_and(|r| r[2] > 0.0 && r[3] > 0.0);
+        if !visible || !anchor_drawn {
+            return false;
+        }
+        tx.instant();
+        host.wake_panel_launchers();
+        if resolve_side_region(host).is_none_or(|reg| crate::menus::add_menu_entries(&reg).is_empty()) {
+            return false;
+        }
+        host.side_mut().menu = SideMenu::Add { pane, active: Some(0) };
+        tx.focus_when_shown("side-add-menu", false);
         return true;
     }
 

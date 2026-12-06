@@ -399,6 +399,9 @@ pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let hits: Vec<&'static str> = all(app)
         .into_iter()
         .filter(|c| {
+            if c.id.starts_with("browser.") && dormant::recorded_fn(app, "browser", "commands", c.id, "enabled") {
+                return false;
+            }
             offered(app, c)
                 && panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.')))
                 && effective_keybind(c).is_some_and(|k| k.matches_tx(ev, tx))

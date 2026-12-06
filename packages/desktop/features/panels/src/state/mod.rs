@@ -150,8 +150,8 @@ pub enum SideMenu {
     Closed,
     /// Right-click context menu on a side tab.
     Tab { key: String, x: f32, y: f32 },
-    /// `+` launcher dropdown menu anchor.
-    Add { pane: SessionPane, x: f32, y: f32 },
+    /// `+` launcher dropdown menu anchored below the pane's `+` trigger.
+    Add { pane: SessionPane, active: Option<usize> },
 }
 
 impl SideMenu {

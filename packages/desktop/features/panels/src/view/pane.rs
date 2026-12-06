@@ -103,6 +103,8 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
         col().key("side-pending").w_full().grow(1.0).min_h(0.0)
+    } else if pane == SessionPane::Side && reg.strip.is_empty() && reg.launchers.iter().any(|(_, d, _)| !d.opened) {
+        new_tab_view(host, p, reg, pane, pane_size.0)
     } else {
         empty_pane_view(p)
     };
@@ -152,6 +154,7 @@ fn compute_bar_hash(
             shown_new.map(|n| n.id.as_str()),
             (reserve_toggle, compact_bar, super::toggle_in_strip(host)),
             focused,
+            matches!(host.side().menu, crate::state::SideMenu::Add { pane: mp, .. } if mp == pane),
             host.side().pane_drag.dragging(),
             entries.len(),
             live_new.len(),

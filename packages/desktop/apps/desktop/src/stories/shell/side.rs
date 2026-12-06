@@ -329,7 +329,8 @@ fn scene_side_new_tab(s: &mut App) {
             },
         );
     }
-    s.open_side_new_tab(SessionPane::Side);
+    let mut tx = rune::Tx::default();
+    s.toggle_side_region(&mut tx);
 }
 
 /// Headless verification scene for `opencode#67580`: side panel New tab page with "From this
@@ -390,7 +391,8 @@ fn scene_browser_new_tab_links(s: &mut App) {
         r#"{"visits":[{"url":"http://localhost:3000/dashboard","title":"Local Dashboard"},{"url":"https://docs.rs/rune","title":"rune - Rust"}]}"#.into(),
     );
     crate::plugin_host::services::store::store_changed("browser", "history");
-    s.open_side_new_tab(SessionPane::Side);
+    let mut tx = rune::Tx::default();
+    s.toggle_side_region(&mut tx);
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [

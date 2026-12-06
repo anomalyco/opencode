@@ -732,7 +732,7 @@ impl Feature<App> for PanelsFeature {
             opencode_kernel::OverlayRegistration::<App>::new("overlay.panel_menus")
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
                     let p = crate::palette::pal(s.dark(cx));
-                    view::context_menus(s, p).into_iter().collect()
+                    view::context_menus(s, p)
                 })
                 .above("overlay.line_comment_toolbar"),
         );

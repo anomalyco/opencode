@@ -14,7 +14,7 @@ use crate::drag::{choose_side_new_tab, side_new_tab_gesture, side_tab_gesture};
 use crate::host::PanelsHost;
 use crate::state::{
     FocusMode, MouseClose, NewTabEntry, ResolvedEntry, SideMenu, StripScroll, WidthHoldEvent, close_side_tab,
-    dismiss_side_new_tab, open_side_new_tab, promote_preview_tab, release_pane_width_hold, select_side_tab,
+    dismiss_side_new_tab, promote_preview_tab, release_pane_width_hold, select_side_tab,
     toggle_bottom_region,
 };
 use crate::{CloseButtonMode, SessionPane, TERMINAL_PLUGIN};
@@ -193,20 +193,30 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
             }
         })
         .child(viewport)
-        .child(
-            el().key(format!("side-add-{slug}"))
+        .child({
+            let menu_open = matches!(host.side().menu, SideMenu::Add { pane: mp, .. } if mp == pane);
+            let mut add = el()
+                .key(format!("side-add-{slug}"))
                 .role("button")
-                .label_static(opencode_i18n::t!("session.tab.new"))
+                .label_static(opencode_i18n::t!("session.tab.add"))
+                .expanded(menu_open)
                 .size(28.0, 28.0)
                 .radius(6.0)
                 .center()
+                .focus_inset(p)
+                .fill(if menu_open { p.pressed } else { Color::TRANSPARENT })
                 .hover(p.hover)
                 .press(p.pressed)
                 .hover_motion(INSTANT, INSTANT)
-                .on_press_tx(move |s: &mut H, tx: &mut Tx| on_open_new_tab(s, pane, tx))
-                .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| on_open_add_menu(s, pane, ev, tx))
-                .child(icon(&ic::PLUS, 16.0).color(p.icon_muted)),
-        );
+                .on_press_tx(move |s: &mut H, tx: &mut Tx| on_toggle_add_menu(s, pane, tx))
+                .on_secondary_press(move |s: &mut H, _: PointerPress, tx: &mut Tx| on_open_add_menu(s, pane, tx))
+                .child(icon(&ic::PLUS, 16.0).color(if menu_open { p.icon } else { p.icon_muted }));
+            // Suppress the tooltip while the menu is open so it doesn't cover the first item.
+            if !menu_open {
+                add = add.help(opencode_i18n::t!("session.tab.add"));
+            }
+            add
+        });
 
     // Every pane's strip is `--tabs-bar-height` tall (or compact 28 pt for Bottom tape).
     let bar_h = if compact { crate::width::COMPACT_BOTTOM_BAR_H } else { 48.0 };
@@ -653,20 +663,33 @@ fn on_mouse_dismiss_new_tab(
     }
 }
 
-fn on_open_new_tab(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx) {
+fn on_toggle_add_menu(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx) {
     tx.instant();
     release_pane_width_hold(host, pane);
-    open_side_new_tab(host, pane);
-    // A press on `+` is a press inside the region: in Desktop the button takes the focus, so the
-    // region is `data-focused` and its new tab shows in the selected ink (`tabs.css:578-584`).
-    host.side_mut().focus.press();
+    if matches!(host.side().menu, SideMenu::Add { pane: mp, .. } if mp == pane) {
+        host.side_mut().menu = SideMenu::Closed;
+        return;
+    }
+    host.wake_panel_launchers();
+    let active = if tx.focus_visible() { Some(0) } else { None };
+    let side = host.side_mut();
+    side.focus.press();
+    side.active_pane_focus = pane;
+    side.menu = SideMenu::Add { pane, active };
     host.set_composer_focused(false);
+    tx.focus_when_shown("side-add-menu", false);
 }
 
-fn on_open_add_menu(host: &mut dyn PanelsHost, pane: SessionPane, ev: PointerPress, tx: &mut Tx) {
+fn on_open_add_menu(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx) {
     tx.instant();
+    release_pane_width_hold(host, pane);
     host.wake_panel_launchers();
-    host.side_mut().menu = SideMenu::Add { pane, x: ev.x, y: ev.y };
+    let side = host.side_mut();
+    side.focus.press();
+    side.active_pane_focus = pane;
+    side.menu = SideMenu::Add { pane, active: None };
+    host.set_composer_focused(false);
+    tx.focus_when_shown("side-add-menu", false);
 }
 
 fn on_tab_press(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {

@@ -1567,6 +1567,10 @@ module.exports = plugin.defineWindow((ctx) => {
         tab.Close();
         return true;
     }, "tab.close");
+    scoped("newTab", "mod+t", true, I18n.T("command.newTab"), () => {
+        task.spawn(() => openNew(null, "address"));
+        return true;
+    });
     scoped("inspect", "mod+shift+c", false, I18n.T("command.inspect"), (tab) => {
         if (pageUrl(tab) === "") {
             return false;
@@ -1575,63 +1579,22 @@ module.exports = plugin.defineWindow((ctx) => {
         return true;
     });
 
-    // Side panel New tab: browser address bar across the top and recent pages below launchers
-    // (`packages/gui-plugins/src/browser/renderer.tsx:409-447`, opencode#66818).
-    function openFromNewTab(sid, pane, url) {
-        newTabTarget = { sessionId: sid ?? null, pane: pane ?? null };
-        dispatch({ type: "navigated", tab: address.NEW_TAB_ID, url, epoch: address.BLANK_EPOCH });
-    }
-
-    newTabBarHandle = ctx.AddSlot({
-        id: "new-tab-bar",
-        at: "session.panel.new",
-        render: (view, props) => {
-            if (!Browser.Available()) {
-                return null;
-            }
-            const sid = props.sessionId;
-            const pane = props.pane;
-            const width = props.width || 480;
-            if (props.focusToken != null && props.focusToken !== lastFocusToken) {
-                lastFocusToken = props.focusToken;
-                task.delay(0, () => {
-                    editNewTab(sid, pane);
-                });
-            }
-            return panel.newTabBar(
-                env,
-                view,
-                width,
-                () => {
-                    editNewTab(sid, pane);
-                },
-                () => {
-                    editor.Focus();
-                },
-                (url) => {
-                    openFromNewTab(sid, pane, url);
-                },
-                (url) => {
-                    dispatch({ type: "forget", url, visits: visits() });
-                    editor.Focus();
-                }
-            );
+    // The + menu's and empty side panel's Browser row, between Review and Terminal (order 15).
+    ctx.AddMenuItem({
+        menu: "session.panel",
+        id: "open",
+        title: I18n.T("tab.title"),
+        icon: "globe",
+        keybind: "browser.open",
+        order: 15,
+        when(sid) {
+            return Sessions.Get(sid) != null && Browser.Available();
         },
-    });
-
-    newTabRecentHandle = ctx.AddSlot({
-        id: "new-tab-recent",
-        at: "session.panel.new.list",
-        render: (view, props) => {
-            if (!Browser.Available()) {
-                return null;
-            }
-            const sid = props.sessionId;
-            const pane = props.pane;
-            const width = props.width || 480;
-            return panel.newTabRecent(env, view, sid, width, (url) => {
-                openFromNewTab(sid, pane, url);
-            });
+        hover() {
+            Browser.Prepare();
+        },
+        run(sid) {
+            task.spawn(() => openNew(sid ?? null, "address"));
         },
     });
 
