@@ -42,7 +42,7 @@ import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
 import { CodeModeJob } from "./job.js"
-import type { ServerHandoff } from "./handoff-signal.js"
+import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 import { CodeModeSnapshots } from "./snapshots.js"
@@ -888,11 +888,7 @@ export const create = (
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
     start: ({ code }: CodeMode.Input, context) =>
       Effect.gen(function* () {
-        if (mode.full && handoff?.active() === true)
-          return yield* new ToolError({
-            message:
-              "The server is restarting, so this Code Mode script was not started. Run it again after the restart.",
-          })
+        if (mode.full && handoff?.active() === true) return yield* new ToolError({ message: ServerHandoff.REFUSED })
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
