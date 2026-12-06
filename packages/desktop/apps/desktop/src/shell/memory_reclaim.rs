@@ -11,6 +11,312 @@ use crate::{App, Route, files, windows};
 /// Periodic quiet sweep cadence while the window is active and `App::on_rest` cannot fire.
 const SWEEP_INTERVAL_SECS: f64 = 30.0;
 
+/// Minimum live-heap drop from the tracked peak since the last forced purge that triggers
+/// `mi_collect(true)` on the active 30-second sweep.
+#[cfg(not(target_arch = "wasm32"))]
+const PURGE_DROP_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Growth of OS private retained bytes above the post-purge baseline that accelerates periodic
+/// forced `mi_collect(true)` purges from 120 s (4 sweeps) to 60 s (2 sweeps).
+#[cfg(not(target_arch = "wasm32"))]
+const PURGE_OVERHEAD_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Quantization hysteresis for updating the intra-sweep peak on `poll` so tiny per-frame
+/// allocations do not repeatedly write `PURGE_TRACKER` while multi-MiB bursts are captured.
+#[cfg(not(target_arch = "wasm32"))]
+const PEAK_HYSTERESIS_BYTES: u64 = 1024 * 1024;
+
+/// Forced purge interval (in 30 s sweeps) when OS growth above baseline meets
+/// `PURGE_OVERHEAD_BYTES` (60 s).
+#[cfg(not(target_arch = "wasm32"))]
+const HIGH_OVERHEAD_SWEEPS: u8 = 2;
+
+/// Maximum consecutive 30 s active sweeps before running a periodic forced `mi_collect(true)`
+/// purge even without a sharp live-heap drop (120 s).
+#[cfg(not(target_arch = "wasm32"))]
+const PERIODIC_PURGE_SWEEPS: u8 = 4;
+
+/// Explicit state machine governing whether an active 30-second sweep performs a soft
+/// (`mi_collect(false)`) or forced (`mi_collect(true)`) mimalloc purge.
+///
+/// Stored once on the UI thread in [`PURGE_TRACKER`] so multiple open windows share a single
+/// purge cadence (one heap drop never triggers duplicate forced purges across windows, and a full
+/// rest or tab close in one window resets the tracker for every window). Preserved across
+/// `active == false` 30 s disarm ticks so intermittent interactive use without a 10 s `on_rest`
+/// still hits the 60 s / 120 s forced purge cadence.
+///
+/// `baseline_retained` stores OS private footprint/commit sampled right after a forced purge (or
+/// on the first overhead check after start/rest) so static driver/VRAM mappings do not permanently
+/// pin the 60 s high-overhead branch. Windows `HeapCompact(GetProcessHeap(), 0)` stays strictly on
+/// `App::on_rest` and tab close so active frames never lock the process heap (see PR #2496).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PurgeTracker {
+    /// No active heap sample or sweep recorded since start or the last full rest.
+    #[default]
+    Unprimed,
+    /// Counting allocator active: holds the live-heap peak since the last forced purge, the
+    /// post-purge private OS baseline (when anchored), and consecutive soft sweeps elapsed.
+    Tracking {
+        peak_live: u64,
+        baseline_retained: Option<u64>,
+        soft_sweeps: u8,
+    },
+    /// Counting allocator unavailable: falls back to the fixed periodic forced-purge cadence.
+    Uncounted { soft_sweeps: u8 },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug)]
+enum PurgeEvent {
+    /// Lightweight per-poll live-heap observation from relaxed atomics (zero syscalls).
+    ObserveLive(u64),
+    /// Active 30-second sweep completed eviction and incremental plugin GC.
+    ActiveSweep { live: Option<u64>, os_retained: Option<u64> },
+    /// Forced `mi_collect(true)` just finished; anchor the post-purge private OS baseline.
+    AfterForcePurge { live: Option<u64>, os_retained: Option<u64> },
+    /// An out-of-band full purge (such as tab close) already ran `mi_collect(true)`.
+    ExternalPurge { live: Option<u64> },
+    /// Full `App::on_rest` completed; reset without calling `procwatch::usage()` synchronously.
+    FullRest,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PurgeAction {
+    None,
+    Soft,
+    Force,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PurgeTracker {
+    /// Returns `true` only when `step_purge` needs an OS private-memory sample to decide between
+    /// `Soft` and `Force`, avoiding `procwatch::usage()` syscalls on sweeps 1, 4, or drops.
+    fn needs_os_retained(self, live: Option<u64>) -> bool {
+        let Some(live) = live else { return false };
+        match self {
+            Self::Unprimed => false,
+            Self::Tracking { peak_live, soft_sweeps, .. } => {
+                let elapsed = soft_sweeps.saturating_add(1);
+                let dropped = peak_live.saturating_sub(live) >= PURGE_DROP_BYTES;
+                !dropped && elapsed >= HIGH_OVERHEAD_SWEEPS && elapsed < PERIODIC_PURGE_SWEEPS
+            }
+            Self::Uncounted { soft_sweeps } => {
+                let elapsed = soft_sweeps.saturating_add(1);
+                elapsed >= HIGH_OVERHEAD_SWEEPS && elapsed < PERIODIC_PURGE_SWEEPS
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn step_purge(state: &mut PurgeTracker, event: PurgeEvent) -> PurgeAction {
+    match (*state, event) {
+        (_, PurgeEvent::FullRest) => {
+            *state = PurgeTracker::Unprimed;
+            PurgeAction::None
+        }
+        (PurgeTracker::Unprimed, PurgeEvent::ObserveLive(live)) => {
+            *state = PurgeTracker::Tracking {
+                peak_live: live,
+                baseline_retained: None,
+                soft_sweeps: 0,
+            };
+            PurgeAction::None
+        }
+        (
+            PurgeTracker::Tracking {
+                peak_live,
+                baseline_retained,
+                soft_sweeps,
+            },
+            PurgeEvent::ObserveLive(live),
+        ) => {
+            if live >= peak_live.saturating_add(PEAK_HYSTERESIS_BYTES) {
+                *state = PurgeTracker::Tracking {
+                    peak_live: live,
+                    baseline_retained,
+                    soft_sweeps,
+                };
+            }
+            PurgeAction::None
+        }
+        (PurgeTracker::Uncounted { soft_sweeps }, PurgeEvent::ObserveLive(live)) => {
+            *state = PurgeTracker::Tracking {
+                peak_live: live,
+                baseline_retained: None,
+                soft_sweeps,
+            };
+            PurgeAction::None
+        }
+        (_, PurgeEvent::AfterForcePurge { live: Some(live), os_retained }) => {
+            *state = PurgeTracker::Tracking {
+                peak_live: live,
+                baseline_retained: os_retained,
+                soft_sweeps: 0,
+            };
+            PurgeAction::None
+        }
+        (_, PurgeEvent::AfterForcePurge { live: None, .. }) => {
+            *state = PurgeTracker::Uncounted { soft_sweeps: 0 };
+            PurgeAction::None
+        }
+        (_, PurgeEvent::ExternalPurge { live: Some(live) }) => {
+            *state = PurgeTracker::Tracking {
+                peak_live: live,
+                baseline_retained: None,
+                soft_sweeps: 0,
+            };
+            PurgeAction::None
+        }
+        (_, PurgeEvent::ExternalPurge { live: None }) => {
+            *state = PurgeTracker::Uncounted { soft_sweeps: 0 };
+            PurgeAction::None
+        }
+        (cur, PurgeEvent::ActiveSweep { live: Some(live), os_retained }) => {
+            let (peak_live, prev_baseline, prev_soft) = match cur {
+                PurgeTracker::Unprimed => (live, None, 0),
+                PurgeTracker::Tracking {
+                    peak_live,
+                    baseline_retained,
+                    soft_sweeps,
+                } => (peak_live.max(live), baseline_retained, soft_sweeps),
+                PurgeTracker::Uncounted { soft_sweeps } => (live, None, soft_sweeps),
+            };
+            let elapsed = prev_soft.saturating_add(1);
+            let dropped = peak_live.saturating_sub(live) >= PURGE_DROP_BYTES;
+            let high_overhead = match (prev_baseline, os_retained) {
+                (Some(base), Some(os)) => os.saturating_sub(base) >= PURGE_OVERHEAD_BYTES,
+                _ => false,
+            };
+            let due_periodic = elapsed >= PERIODIC_PURGE_SWEEPS
+                || (high_overhead && elapsed >= HIGH_OVERHEAD_SWEEPS);
+            if dropped || due_periodic {
+                *state = PurgeTracker::Tracking {
+                    peak_live: live,
+                    baseline_retained: prev_baseline,
+                    soft_sweeps: 0,
+                };
+                PurgeAction::Force
+            } else {
+                let baseline_retained = match (prev_baseline, os_retained) {
+                    (Some(base), Some(os)) => Some(base.min(os)),
+                    (None, Some(os)) => Some(os),
+                    (prev, None) => prev,
+                };
+                *state = PurgeTracker::Tracking {
+                    peak_live,
+                    baseline_retained,
+                    soft_sweeps: elapsed,
+                };
+                PurgeAction::Soft
+            }
+        }
+        (cur, PurgeEvent::ActiveSweep { live: None, .. }) => {
+            let prev_soft = match cur {
+                PurgeTracker::Unprimed => 0,
+                PurgeTracker::Tracking { soft_sweeps, .. }
+                | PurgeTracker::Uncounted { soft_sweeps } => soft_sweeps,
+            };
+            let elapsed = prev_soft.saturating_add(1);
+            if elapsed >= PERIODIC_PURGE_SWEEPS {
+                *state = PurgeTracker::Uncounted { soft_sweeps: 0 };
+                PurgeAction::Force
+            } else {
+                *state = PurgeTracker::Uncounted { soft_sweeps: elapsed };
+                PurgeAction::Soft
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static PURGE_TRACKER: std::cell::Cell<PurgeTracker> = const { std::cell::Cell::new(PurgeTracker::Unprimed) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sample_live_bytes() -> Option<u64> {
+    procwatch::alloc::live_bytes().map(|b| u64::try_from(b).unwrap_or(0))
+}
+
+/// Private process memory sample: prefers macOS physical footprint, then Windows private commit,
+/// falling back to resident only when neither private counter is exposed (avoiding inflation from
+/// shared DLL working sets).
+#[cfg(not(target_arch = "wasm32"))]
+fn sample_os_retained() -> Option<u64> {
+    let u = procwatch::usage();
+    u.footprint.or(u.private_commit).or(u.resident)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn observe_live_heap() {
+    if let Some(live) = sample_live_bytes() {
+        PURGE_TRACKER.with(|cell| {
+            let prev = cell.get();
+            let mut next = prev;
+            let _ = step_purge(&mut next, PurgeEvent::ObserveLive(live));
+            if next != prev {
+                cell.set(next);
+            }
+        });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_active_purge() {
+    let live = sample_live_bytes();
+    let cur = PURGE_TRACKER.with(std::cell::Cell::get);
+    let os_retained = if cur.needs_os_retained(live) {
+        sample_os_retained()
+    } else {
+        None
+    };
+    let mut next = cur;
+    let action = step_purge(&mut next, PurgeEvent::ActiveSweep { live, os_retained });
+    PURGE_TRACKER.with(|cell| cell.set(next));
+    match action {
+        PurgeAction::Force => {
+            crate::collect_thread_heap();
+            let post_live = sample_live_bytes();
+            let post_os = post_live.and_then(|_| sample_os_retained());
+            PURGE_TRACKER.with(|cell| {
+                let mut cur = cell.get();
+                let _ = step_purge(
+                    &mut cur,
+                    PurgeEvent::AfterForcePurge {
+                        live: post_live,
+                        os_retained: post_os,
+                    },
+                );
+                cell.set(cur);
+            });
+        }
+        PurgeAction::Soft => crate::purge_free_pages_soft(),
+        PurgeAction::None => {}
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn note_external_purge() {
+    let live = sample_live_bytes();
+    PURGE_TRACKER.with(|cell| {
+        let mut cur = cell.get();
+        let _ = step_purge(&mut cur, PurgeEvent::ExternalPurge { live });
+        cell.set(cur);
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn note_full_rest() {
+    PURGE_TRACKER.with(|cell| {
+        let mut cur = cell.get();
+        let _ = step_purge(&mut cur, PurgeEvent::FullRest);
+        cell.set(cur);
+    });
+}
+
 /// Explicit state machine for the periodic quiet memory sweep.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum MemorySweep {
@@ -60,8 +366,9 @@ fn step_sweep(state: &mut MemorySweep, event: SweepEvent) -> SweepEffect {
 
 pub(crate) static SWEEP: opencode_kernel::Slot<MemorySweep> = opencode_kernel::Slot::new();
 
-/// Quiet periodic sweep called from `tick::poll`: reclaims closed sessions and enforces decoded
-/// image budgets across active and parked servers while active without forcing a redraw or
+/// Quiet periodic sweep called from `tick::poll`: reclaims closed sessions, enforces decoded
+/// image budgets, runs one bounded incremental plugin GC step, and executes soft or forced
+/// `mimalloc` purging (without Windows `HeapCompact`) while active without forcing a redraw or
 /// re-arming periodic wakes once rested.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     let now = *s.clock;
@@ -72,11 +379,17 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     if next != prev {
         *s.kernel.slots.get_or_default(&SWEEP) = next;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if active || !matches!(prev, MemorySweep::Rested) {
+        observe_live_heap();
+    }
     match effect {
         SweepEffect::None => {}
         SweepEffect::Schedule(due) => tx.wake_at(due),
         SweepEffect::Run { reschedule } => {
             sweep_all(s, false);
+            #[cfg(not(target_arch = "wasm32"))]
+            run_active_purge();
             if let Some(due) = reschedule {
                 tx.wake_at(due);
             }
@@ -94,6 +407,11 @@ pub(crate) fn rest_all(s: &mut App, _: &mut rune::Tx) -> bool {
         *s.kernel.slots.get_or_default(&SWEEP) = next;
     }
     sweep_all(s, true);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::purge_free_pages();
+        note_full_rest();
+    }
     crate::shell::perf::on_rest(s);
     false
 }
@@ -172,7 +490,10 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
         retain_global_user_messages(s);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    crate::purge_free_pages();
+    {
+        crate::purge_free_pages();
+        note_external_purge();
+    }
 }
 
 fn sweep_all(s: &mut App, full_rest: bool) {
@@ -247,23 +568,14 @@ fn sweep_all(s: &mut App, full_rest: bool) {
         s.kernel.slots.get(&crate::app::MATH).rest();
     }
 
-    let plugin_pruned = if full_rest {
+    if full_rest {
         if has_rest_hooks {
             scheduler.run_rest(s, &|id| all_kept_ids.contains(id));
         }
-        false
     } else {
-        crate::plugin_host::PluginHostFeature::prune_caches(s, &|id| all_kept_ids.contains(id), false)
-    };
-
-    #[cfg(not(target_arch = "wasm32"))]
-    if full_rest {
-        crate::purge_free_pages();
-    } else if removed_any || !review_gone.is_empty() || !files_gone.is_empty() || plugin_pruned {
-        crate::purge_free_pages_soft();
+        let _ = crate::plugin_host::PluginHostFeature::prune_caches(s, &|id| all_kept_ids.contains(id), false);
+        let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s);
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = plugin_pruned;
 }
 
 fn sweep_current_server(s: &mut App, other_unreported: bool, full_rest: bool, is_initial: bool) -> (HashSet<String>, HashSet<String>, bool) {

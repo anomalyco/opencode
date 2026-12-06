@@ -143,11 +143,18 @@ fn keep_panel_answer(key: &crate::plugin_host::panels::AnswerKey, plugins: &[cra
 pub struct PluginHostFeature;
 
 impl PluginHostFeature {
+    /// Runs one bounded incremental `Session::gc_step()` on a single running PsychoScript VM for
+    /// the active 30-second sweep, keeping full stop-the-world collection strictly on `App::on_rest`.
+    pub(crate) fn step_active_gc(s: &mut App) -> bool {
+        memory::collect_garbage_one(s)
+    }
+
     /// Lightweight, non-STW plugin cache pruning shared by the 30-second active sweep
     /// (`full_rest == false`) and full idle rest (`full_rest == true`). Only `full_rest` trims
     /// source-keyed plugin images or wipes `> 256` `slot:session.message.*` surface entries;
-    /// JS GC, VM dormancy, and `session_sweep` clearing remain in `plugin_host.rest`. Returns
-    /// `true` when any memo, resource, or surface entry was evicted.
+    /// full all-VM JS GC, VM dormancy, and `session_sweep` clearing remain in `plugin_host.rest`
+    /// (active sweeps step one VM per tick via `Self::step_active_gc`). Returns `true` when any
+    /// memo, resource, or surface entry was evicted.
     pub(crate) fn prune_caches(s: &mut App, keep: &dyn Fn(&str) -> bool, full_rest: bool) -> bool {
         if !s.popup.is_open() {
             crate::popup::context::clear_message_menu_snapshot(s);
@@ -270,6 +277,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
             .after("panels.poll");
         builder.register_slot(&services::app_meta::WINDOW_VISIBILITY);
         builder.register_slot(&runtime::lifecycle::WINDOW_DISPOSE);
+        builder.register_slot(&memory::GC_CURSOR);
         builder.register_slot(&services::timeline::TIMELINE_NAV);
         builder.register_slot(&ui::virtual_list::VIRTUAL_LIST_SCROLL);
         builder.register_slot(&services::composer_state::COMPOSER_GHOST);
@@ -372,6 +380,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 dormant::sleep_unused(s);
             }
             memory::collect_garbage(s);
+            memory::reset_gc_cursor(s);
             #[cfg(feature = "alloc-sites")]
             memory::publish_vms(s);
         });

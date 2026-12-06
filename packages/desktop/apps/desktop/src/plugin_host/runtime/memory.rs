@@ -36,6 +36,227 @@ pub fn report() -> String {
 #[cfg(feature = "alloc-sites")]
 static VMS: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
 
+/// Explicit per-window round-robin state machine for staggered incremental PsychoScript JS GC
+/// during active 30-second sweeps: steps each running window half with a bounded
+/// `Session::gc_step()` once per cycle, then advances the shared UI-thread app-half cursor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum GcCursor {
+    /// Fresh cycle or just completed a full rest GC.
+    #[default]
+    Idle,
+    /// Next active sweep steps running window-half `index`.
+    WindowHalf { index: usize },
+    /// Next active sweep steps the next process-wide app half via [`APP_HALF_GC`]; `taken`
+    /// counts how many app-half turns this window has yielded in the current cycle.
+    AppHalfTurn { taken: usize },
+}
+
+/// Explicit UI-thread-shared cursor over process-wide plugin app halves so multiple open windows
+/// rotate cleanly across distinct app halves instead of stepping the same VM redundantly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AppHalfCursor {
+    #[default]
+    Idle,
+    At { index: usize },
+}
+
+impl AppHalfCursor {
+    fn index(self) -> usize {
+        match self {
+            Self::Idle => 0,
+            Self::At { index } => index,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum AppHalfEvent {
+    Stepped { visited: usize, total: usize },
+    Empty,
+    FullRest,
+}
+
+fn step_app_half_cursor(state: &mut AppHalfCursor, event: AppHalfEvent) {
+    *state = match event {
+        AppHalfEvent::Empty | AppHalfEvent::FullRest => AppHalfCursor::Idle,
+        AppHalfEvent::Stepped { visited, total } if total > 0 => {
+            AppHalfCursor::At { index: (visited + 1) % total }
+        }
+        AppHalfEvent::Stepped { .. } => AppHalfCursor::Idle,
+    };
+}
+
+thread_local! {
+    static APP_HALF_GC: std::cell::Cell<AppHalfCursor> = const { std::cell::Cell::new(AppHalfCursor::Idle) };
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GcEvent {
+    Sweep { window_vms: usize },
+    AppHalfDone { taken: usize, app_vms: usize, window_vms: usize },
+    FullRest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GcDecision {
+    None,
+    StepWindowHalf(usize),
+    StepAppHalf { taken: usize },
+}
+
+fn next_after_window(index: usize, window_vms: usize) -> GcCursor {
+    if index + 1 < window_vms {
+        GcCursor::WindowHalf { index: index + 1 }
+    } else {
+        GcCursor::AppHalfTurn { taken: 0 }
+    }
+}
+
+fn step_gc_cursor(state: &mut GcCursor, event: GcEvent) -> GcDecision {
+    match (*state, event) {
+        (_, GcEvent::FullRest) => {
+            *state = GcCursor::Idle;
+            GcDecision::None
+        }
+        (GcCursor::Idle, GcEvent::Sweep { window_vms }) => {
+            if window_vms > 0 {
+                *state = next_after_window(0, window_vms);
+                GcDecision::StepWindowHalf(0)
+            } else {
+                GcDecision::StepAppHalf { taken: 0 }
+            }
+        }
+        (GcCursor::WindowHalf { index }, GcEvent::Sweep { window_vms }) => {
+            if index < window_vms {
+                *state = next_after_window(index, window_vms);
+                GcDecision::StepWindowHalf(index)
+            } else {
+                GcDecision::StepAppHalf { taken: 0 }
+            }
+        }
+        (GcCursor::AppHalfTurn { taken }, GcEvent::Sweep { .. }) => {
+            GcDecision::StepAppHalf { taken }
+        }
+        (_, GcEvent::AppHalfDone { app_vms: 0, window_vms: 0, .. }) => {
+            *state = GcCursor::Idle;
+            GcDecision::None
+        }
+        (_, GcEvent::AppHalfDone { app_vms: 0, window_vms, .. }) => {
+            *state = next_after_window(0, window_vms);
+            GcDecision::StepWindowHalf(0)
+        }
+        (_, GcEvent::AppHalfDone { taken, app_vms, window_vms }) => {
+            let next_taken = taken.saturating_add(1);
+            *state = if next_taken < app_vms {
+                GcCursor::AppHalfTurn { taken: next_taken }
+            } else if window_vms > 0 {
+                GcCursor::WindowHalf { index: 0 }
+            } else {
+                GcCursor::AppHalfTurn { taken: 0 }
+            };
+            GcDecision::None
+        }
+    }
+}
+
+fn gc_step_window_half(app: &crate::App, idx: usize) -> bool {
+    rune::Tracked::untracked(&app.plugins)
+        .list
+        .iter()
+        .filter_map(|p| p.script())
+        .nth(idx)
+        .is_some_and(|script| script.with_session(|s| s.gc_step()).is_some())
+}
+
+fn gc_step_one_app_half() -> (bool, usize) {
+    let target = APP_HALF_GC.with(|c| c.get().index());
+    let mut total = 0usize;
+    let mut stepped = false;
+    let _ = super::app_half::each(|a| {
+        if total == target {
+            stepped = a.script.with_session(|s| s.gc_step()).is_some();
+        }
+        total += 1;
+        None::<()>
+    });
+    if total == 0 {
+        APP_HALF_GC.with(|c| {
+            let mut cur = c.get();
+            step_app_half_cursor(&mut cur, AppHalfEvent::Empty);
+            c.set(cur);
+        });
+        return (false, 0);
+    }
+    let visited = if target < total {
+        target
+    } else {
+        // App-half list shrank past `target`; wrap to index 0 on this turn.
+        let mut seen = 0usize;
+        let _ = super::app_half::each(|a| {
+            if seen == 0 {
+                stepped = a.script.with_session(|s| s.gc_step()).is_some();
+            }
+            seen += 1;
+            None::<()>
+        });
+        0
+    };
+    APP_HALF_GC.with(|c| {
+        let mut cur = c.get();
+        step_app_half_cursor(&mut cur, AppHalfEvent::Stepped { visited, total });
+        c.set(cur);
+    });
+    (stepped, total)
+}
+
+pub(crate) static GC_CURSOR: opencode_kernel::Slot<GcCursor> = opencode_kernel::Slot::new();
+
+/// Active 30-second sweep: runs one bounded incremental `Session::gc_step()` (without walking the
+/// full reachable heap graph) on at most one running plugin VM, rotating per-window halves via
+/// [`GC_CURSOR`] and shared process-wide app halves via [`APP_HALF_GC`] without marking
+/// `Tracked<Plugins>`. Full stop-the-world collection stays in [`collect_garbage`] (`App::on_rest`).
+/// Returns `true` when a VM executed an incremental step.
+pub fn collect_garbage_one(app: &mut crate::App) -> bool {
+    let window_vms = rune::Tracked::untracked(&app.plugins)
+        .list
+        .iter()
+        .filter(|p| p.script().is_some())
+        .count();
+    let prev = app.kernel.slots.try_untracked(&GC_CURSOR).copied().unwrap_or_default();
+    let mut next = prev;
+    let ran = match step_gc_cursor(&mut next, GcEvent::Sweep { window_vms }) {
+        GcDecision::None => false,
+        GcDecision::StepWindowHalf(idx) => gc_step_window_half(app, idx),
+        GcDecision::StepAppHalf { taken } => {
+            let (stepped, app_vms) = gc_step_one_app_half();
+            match step_gc_cursor(&mut next, GcEvent::AppHalfDone { taken, app_vms, window_vms }) {
+                GcDecision::StepWindowHalf(idx) => gc_step_window_half(app, idx),
+                GcDecision::None | GcDecision::StepAppHalf { .. } => stepped,
+            }
+        }
+    };
+    if next != prev {
+        *app.kernel.slots.get_or_default(&GC_CURSOR) = next;
+    }
+    ran
+}
+
+/// Resets the per-window and shared app-half incremental GC cursors after a full `App::on_rest`
+/// collection.
+pub fn reset_gc_cursor(app: &mut crate::App) {
+    let prev = app.kernel.slots.try_untracked(&GC_CURSOR).copied().unwrap_or_default();
+    let mut next = prev;
+    let _ = step_gc_cursor(&mut next, GcEvent::FullRest);
+    if next != prev {
+        *app.kernel.slots.get_or_default(&GC_CURSOR) = next;
+    }
+    APP_HALF_GC.with(|c| {
+        let mut cur = c.get();
+        step_app_half_cursor(&mut cur, AppHalfEvent::FullRest);
+        c.set(cur);
+    });
+}
+
 /// `App::rest`: every running VM (window halves and app halves) collects its garbage in full.
 pub fn collect_garbage(app: &crate::App) {
     for p in app.plugins.list.iter() { if let Some(s) = p.script() { s.collect_garbage(); } }

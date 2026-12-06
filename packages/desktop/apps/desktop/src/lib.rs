@@ -14,9 +14,10 @@ fn commit_pages_on_demand() {
         fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
     }
     // Verified against vendor/libmimalloc-sys/c_src/mimalloc/v3/include/mimalloc.h (3.3):
-    //   15 = mi_option_purge_delay (default 1000 ms -> 250 ms for faster OS decommit)
-    //   35 = mi_option_page_reclaim_on_free (1 = allow cross-thread reclaim of abandoned pages)
-    //   40 = mi_option_page_commit_on_demand (1 = commit pages in 16 KiB steps on demand)
+    //   15 = mi_option_purge_delay (line 455; default 1000 ms -> 250 ms for faster OS decommit)
+    //   35 = mi_option_page_reclaim_on_free (line 475; 1 = cross-thread reclaim of abandoned pages)
+    //   40 = mi_option_page_commit_on_demand (line 480; 1 = commit pages in 16 KiB steps on demand)
+    // `mi_option_arena_purge_mult` (line 464) already defaults to 1 in v3/src/options.c:149.
     // Guarded on mimalloc 3.3 so a later version with renumbered options is never misconfigured.
     // SAFETY: plain calls into the linked mimalloc before worker threads spin up.
     unsafe {
@@ -26,10 +27,15 @@ fn commit_pages_on_demand() {
             mi_option_set(40, 1);
         }
     }
+    // Drain long-lived plugin worker thread heaps before they park idle so temporary JSON/HTTP
+    // buffers return to mimalloc arenas and the OS without adding unsafe FFI to the runtime crate.
+    opencode_plugin_runtime::tasks::configure_on_idle(collect_thread_heap);
 }
 
-/// Collects the calling thread's mimalloc heap and purges freed arena slices back to the OS.
-/// Long-lived worker threads call this before parking so cross-thread frees don't stay pinned.
+/// Collects the calling thread's mimalloc heap (`mi_collect(true)`, including full-page
+/// cross-thread frees and retired pages) and purges free arena slices back to the OS without
+/// taking the Windows process-heap lock (`HeapCompact`). Called by long-lived worker threads
+/// before parking and by active 30-second sweeps on heap drops or periodic overhead intervals.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unsafe_code)]
 pub(crate) fn collect_thread_heap() {
