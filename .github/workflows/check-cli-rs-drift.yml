@@ -4,14 +4,16 @@ name: check-cli-rs-drift
 # runs on pull requests only when they change packages/cli-rs, to keep its slow cargo job off other teams' changes, so
 # a server API or config schema change otherwise passes its own checks and turns dev's Rust check red. This job builds
 # nothing: Bun, node_modules and rustfmt are all the generators need. The paths are the generators' own sources: the API
-# (protocol, schema, the generated client), the TUI's keybinds and themes, and the CLI's commands. Changes that reach
-# them only through imports, or that only the parity oracles read, still show on the dev push run of check-cli-rs.yml.
+# (protocol, schema, the generated client, its codegen), the TUI's keybinds and themes, and the CLI's commands. Changes
+# that reach them only through imports, or that only the parity oracles read, still show on the dev push run of
+# check-cli-rs.yml.
 on:
   pull_request:
     paths:
       - packages/protocol/**
       - packages/schema/**
       - packages/client/**
+      - packages/httpapi-codegen/**
       - packages/tui/src/config/**
       - packages/tui/src/theme/**
       - packages/theme/**
