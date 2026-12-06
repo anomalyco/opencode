@@ -3,12 +3,12 @@ export * as ImageGenerateTool from "./image-generate.js"
 import path from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import type { Document, Entry } from "@opencode/schema/config"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
-import { Duration, Effect, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Schema, Scope } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
+import { MediaGenerate } from "./media-generate.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
@@ -19,7 +19,6 @@ import { Mime } from "../../mime.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
-import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { collectBoundedResponseBody } from "../http-body.js"
@@ -31,7 +30,7 @@ const GENERATE_TIMEOUT = Duration.minutes(30)
 
 /** The completion notice for a background image job, tagged with its job ID like `<background-result kind="shell" id=…>` notices. */
 export function notice(input: { id: string; state: string; body: string }) {
-  return BackgroundResult.render(`kind="image" id="${input.id}" state="${input.state}"`, input.body)
+  return MediaGenerate.notice("image", input)
 }
 const INPUT_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"]
 const EXTENSIONS: Record<string, string> = {
@@ -96,7 +95,7 @@ export const Plugin = {
       const available = yield* models.available(["image"])
       if (!input) {
         // A configured default is a preference: when it can't serve this call, pick automatically and say so.
-        const configured = configuredModel(yield* config.entries())
+        const configured = MediaGenerate.configuredModel(imageGenerate(yield* config.entries()))
         const preferred = configured
           ? available.find((model) => model.providerID === configured.providerID && model.id === configured.model)
           : undefined
@@ -123,25 +122,9 @@ export const Plugin = {
             : "doesn't accept input images"
         return { model, note: ` ${ref} ${reason}; used ${model.providerID}/${model.id}.` }
       }
-      const ref = yield* Effect.try({
-        try: () => Model.Ref.parse(input),
-        catch: () =>
-          new ToolFailure({
-            message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
-          }),
-      })
-      const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
-      if (model === undefined)
-        return yield* new ToolFailure({
-          message: `Model "${ref.providerID}/${ref.id}" is not an available image model. Use the models tool with type: "image" to see what is available.`,
-        })
-      if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
-        return yield* new ToolFailure({
-          message:
-            model.variants.length === 0
-              ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
-              : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
-        })
+      const ref = yield* MediaGenerate.parseModelRef(input, true)
+      const model = yield* MediaGenerate.findModel(available, ref, "image")
+      yield* MediaGenerate.validateModelVariant(model, ref)
       if (images && !acceptsImages(model)) {
         const capable = available.filter(acceptsImages).slice(0, 3)
         return yield* new ToolFailure({
@@ -161,13 +144,7 @@ export const Plugin = {
       const loaded = /^https?:\/\//i.test(source)
         ? yield* Effect.gen(function* () {
             // Downloads follow the same rule as the webfetch tool, so denying web access also covers image URLs.
-            yield* permission.assert({
-              action: "webfetch",
-              resources: [source],
-              save: Permission.site(source),
-              metadata: { url: source },
-              ...Permission.invocation(context),
-            })
+            yield* MediaGenerate.authorizeUrlFetch(permission, source, context)
             const bytes = yield* Effect.gen(function* () {
               const response = yield* http
                 .execute(HttpClientRequest.get(source))
@@ -186,53 +163,12 @@ export const Plugin = {
             )
             return { bytes, name: path.basename(source) }
           })
-        : yield* Effect.gen(function* () {
-            const target = yield* access.authorizeRead(source, context)
-            const info = yield* target.environment.files
-              .stat(target.absolute)
-              .pipe(
-                Effect.catchTag(
-                  "Environment.NotFound",
-                  () => new ToolFailure({ message: `File not found: ${source}` }),
-                ),
-              )
-            if (info.size > MAX_INPUT_BYTES)
-              return yield* new ToolFailure({ message: `${source} is larger than 20 MiB.` })
-            return {
-              bytes: (yield* target.environment.files.read(target.absolute)).bytes,
-              name: target.environment.path.basename(target.absolute),
-            }
-          })
+        : yield* MediaGenerate.readLocalInput(access, source, context, MAX_INPUT_BYTES)
       const mime = Mime.detectMedia(loaded.bytes)
       if (!mime || !INPUT_TYPES.includes(mime))
         return yield* new ToolFailure({ message: `${source} is not a PNG, JPEG, WebP or GIF image.` })
       return { data: Buffer.from(loaded.bytes).toString("base64"), mime, name: loaded.name }
     })
-
-    const notifyWhenDone = Effect.fn("ImageGenerateTool.notifyWhenDone")(
-      function* (input: { sessionID: SessionSchema.ID; id: string; notificationID: SessionMessage.ID; file: string }) {
-        const info = (yield* jobs.wait({ id: input.id })).info
-        if (!info || info.status === "running") return
-        yield* sessions.synthetic({
-          id: input.notificationID,
-          sessionID: input.sessionID,
-          description: "Image generation",
-          text: notice({
-            id: input.id,
-            state: info.status,
-            body:
-              info.status === "completed"
-                ? (info.output ?? "")
-                : info.status === "error"
-                  ? (info.error ?? `Image request failed for ${input.file}.`)
-                  : `Image request for ${input.file} was cancelled.`,
-          }),
-          metadata: { source: name, jobID: input.id, state: info.status, path: input.file },
-        })
-        yield* jobs.completeBackground(input.notificationID)
-      },
-      Effect.forkIn(scope, { startImmediately: true }),
-    )
 
     // On by default. `experimental.image_generate: false` is still honored for configs from when the tool was opt-in;
     // permissions are the supported way to turn it off. Internal plugins are not re-run on config changes, so reload the
@@ -240,25 +176,11 @@ export const Plugin = {
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), imageGenerate)
 
     // Registered only while an image model is available, re-evaluated whenever the catalog changes.
-    // Subscribing before the first read keeps a change in between from being missed.
-    const wanted = models.available(["image"]).pipe(Effect.map((available) => available.length > 0))
-    let enabled = false
-    const refresh = wanted.pipe(
-      Effect.flatMap((next) => {
-        if (next === enabled) return Effect.void
-        enabled = next
-        return ctx.tool.reload()
-      }),
-    )
-    yield* ctx.event.subscribe({ types: ["model.updated"] }).pipe(
-      Stream.runForEach(() => refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    enabled = yield* wanted
+    const enabled = yield* MediaGenerate.observeModelAvailability(models, ctx, "image")
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!enabled || imageGenerate(loaded.entries) === false) return
+        if (!enabled() || imageGenerate(loaded.entries) === false) return
         editor.add({
           name,
           options: { codemode: true },
@@ -284,22 +206,14 @@ export const Plugin = {
                 target && base ? yield* access.resolve({ path: `${stem}.png`, base, kind: "file" }) : undefined
               const files = target?.environment.files ?? environment.files
 
-              yield* permission.assert({
+              const auth = { access, permission, context }
+              yield* MediaGenerate.authorizeGeneration(auth, {
                 action: name,
-                resources: [ref],
-                save: ["*"],
+                model: ref,
                 metadata: { ...input, model: ref },
-                ...Permission.invocation(context),
+                target,
+                probe: stemProbe,
               })
-              if (target && stemProbe) {
-                yield* access.authorizeExternal([target, stemProbe], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
-              }
               const images = input.images
                 ? yield* Effect.forEach(input.images, (image) => readImage(image, context))
                 : undefined
@@ -331,33 +245,14 @@ export const Plugin = {
                 // The edit prompt covered the requested path. Re-check deny rules before writing once the background
                 // call finishes, and ask before replacing a different existing file.
                 const saved = target
-                  ? yield* Effect.gen(function* () {
-                      const changed = file !== target.absolute
-                      const actual =
-                        changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
-                      if (actual.externalDirectory) {
-                        yield* permission.assertNotDenied({
-                          action: "external_directory",
-                          resources: [actual.externalDirectory.resource],
-                          ...Permission.invocation(context),
-                        })
-                      }
-                      const replaces =
-                        changed &&
-                        (yield* files.stat(actual.absolute).pipe(
-                          Effect.as(true),
-                          Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                        ))
-                      const request = {
-                        action: "edit",
-                        resources: [actual.resource],
-                        ...Permission.invocation(context),
-                      }
-                      yield* replaces
-                        ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                        : permission.assertNotDenied(request)
-                      return actual.absolute
-                    })
+                  ? yield* MediaGenerate.authorizeOutputWrite(
+                      auth,
+                      files,
+                      file !== target.absolute && base
+                        ? yield* access.resolve({ path: file, base, kind: "file" })
+                        : target,
+                      file !== target.absolute,
+                    )
                   : file
                 yield* files.write(saved, bytes)
                 return `Image request finished. Saved image: ${saved} (${ref}).\nUse the read tool on this path to view the image.`
@@ -377,7 +272,16 @@ export const Plugin = {
                 background: true,
                 run,
               })
-              yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
+              yield* MediaGenerate.notifyJobDone({
+                jobs,
+                sessions,
+                scope,
+                kind: "image",
+                id,
+                notificationID,
+                sessionID: context.sessionID,
+                path: stem,
+              })
               return {
                 output: [
                   `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${resolved.note ?? ""}`,
@@ -403,17 +307,7 @@ export function defaultModel(
   return candidates.find((model) => model.providerID === input.providerID) ?? candidates[0]
 }
 
-// Read per field so a later config that sets other experimental options doesn't hide this one.
-function imageGenerate(entries: readonly Entry[]) {
-  return entries.findLast(
-    (entry): entry is Document => entry.type === "document" && entry.info.experimental?.image_generate !== undefined,
-  )?.info.experimental?.image_generate
-}
-
-function configuredModel(entries: readonly Entry[]) {
-  const value = imageGenerate(entries)
-  return typeof value === "object" ? value.model : undefined
-}
+const imageGenerate = MediaGenerate.experimentalField("image_generate")
 
 function acceptsImages(model: Model.Info) {
   return model.capabilities.input.some((item) => item.startsWith("image"))
