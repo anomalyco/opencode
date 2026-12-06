@@ -18,11 +18,13 @@ This matters only when a terminal that sets the token starts the TypeScript CLI 
 
 Rust: `env::take_resume_token` takes the token out of the environment in `main`, before any thread starts, so
 nothing the client starts gets it: the service, the standalone server, delegated TypeScript commands, `$EDITOR`,
-links, the pager, plugins and the session environment uploaded to the server. `main` keeps the value for the TUI,
-which is to report `opencode-native --session <id>` (or the bare name on Home) and clear the record when the user
-quits; until it does, neither client reports.
+links, the pager, plugins and the session environment uploaded to the server. `main` hands the value to the TUI
+(`features/program_resume.rs`), which reports `opencode-native --session <id>`, or the bare name on Home, with
+`--standalone` when it was given and the directory it started in. A plugin's route keeps the last report. `app.exit`
+clears the record; a signal or a closed terminal keeps it. Nothing is reported with `--server`, from `mini` or `run`,
+or from a TUI that `--wizard` started, as it runs the client again without the token.
 
-Accepted limit of the coming reports: the resumed command runs in a new shell, so a target chosen by an inline
+Accepted limit: the resumed command runs in a new shell, so a target chosen by an inline
 `OPENCODE_CHANNEL`, `OPENCODE_TS_BIN` or XDG override (`OPENCODE_CHANNEL=x opencode-native`) comes back against the
 default target, where the unknown `--session` id starts a new session. Values set in the shell's startup files come
 back.
