@@ -206,7 +206,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         .pl(16.0)
         .pr(16.0)
         .gap(if first_has_desc { 4.0 } else { 2.0 })
-        .radius(10.0)
+        .radius(crate::composer::RADIUS)
         .fill(p.bg_base)
         .transition(fade())
         .child(header)
@@ -344,7 +344,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             .padding(8.0)
             .gap(4.0)
             .items_end()
-            .radius(12.0)
+            .radius(crate::composer::RADIUS)
             .fill(if p.dark { p.layer1 } else { p.bg_base })
             .elevate(p.raised)
             .transition(fade())
@@ -439,7 +439,7 @@ fn option_mark(p: &Pal, multi: bool, picked: bool) -> El {
 /// `opencode#68047`): `Submit` variant on the last question, `Neutral` before it, normal 28 pt height.
 fn composer_advance_button<S: DockHost>(p: &Pal, last: bool, label: &'static str, submit_keys: Vec<String>, live: bool) -> El {
     let variant = if last { Variant::Submit } else { Variant::Neutral };
-    let b = button(p, "q-next", label, variant, None, live).h(28.0).px(12.0);
+    let b = button(p, "q-next", label, variant, None, live);
     if !live {
         return b;
     }

@@ -73,63 +73,22 @@ struct SheetPal {
 
 impl SheetPal {
     fn new(p: &Pal) -> Self {
-        let hex = |s: &str, fb: Color| rune::color::hex(s).unwrap_or(fb);
-        let drop = |y: f32, blur: f32, spread: f32, color: Color| Shadow { y, blur, spread, color, ..Shadow::default() };
-        if p.theme > 0 || p.forced {
-            let mixer = if p.dark { Color::WHITE } else { Color::BLACK };
-            let bg = p.code_bg;
-            let gutter = crate::palette::over(bg, mixer, 0.035);
-            let gutter_rule = opencode_ui::palette::flat(if p.forced { p.border } else { p.border_muted }, gutter);
-            let err_bg = opencode_ui::palette::over(bg, p.danger, if p.dark { 0.10 } else { 0.06 });
-            let err_gutter = opencode_ui::palette::over(err_bg, p.danger, if p.dark { 0.08 } else { 0.06 });
-            let err_rule = p.danger_border.alpha(if p.forced { 0.80 } else { 0.40 });
-            return Self {
-                scrim: p.scrim.alpha((p.scrim.a * 0.65).clamp(0.18, 0.45)),
-                bg,
-                gutter,
-                gutter_rule,
-                err_bg,
-                err_gutter,
-                err_gutter_rule: opencode_ui::palette::flat(err_rule, err_gutter),
-                elevation: p.overlay,
-            };
-        }
-        if p.dark {
-            let (bg, gutter, err_bg) = (hex("#141416", p.code_bg), hex("#19191c", p.layer1), hex("#221213", p.danger_bg));
-            let err_gutter = opencode_ui::palette::over(err_bg, hex("#b4282d", p.danger), 0.10);
-            Self {
-                scrim: Color::BLACK.alpha(0.38),
-                bg,
-                gutter,
-                gutter_rule: opencode_ui::palette::flat(p.border_muted, gutter),
-                err_bg,
-                err_gutter,
-                err_gutter_rule: opencode_ui::palette::flat(p.danger_border.alpha(0.38), err_gutter),
-                elevation: [
-                    drop(18.0, 40.0, 0.0, Color::BLACK.alpha(0.52)),
-                    drop(4.0, 10.0, 0.0, Color::BLACK.alpha(0.38)),
-                    drop(0.0, 0.0, 0.5, Color::WHITE.alpha(0.14)),
-                    drop(-0.5, 0.0, 0.0, Color::WHITE.alpha(0.08)),
-                ],
-            }
-        } else {
-            let (bg, gutter, err_bg) = (hex("#ffffff", p.bg_base), hex("#f5f5f7", p.layer1), hex("#fdf3f2", p.danger_bg));
-            let err_gutter = opencode_ui::palette::over(err_bg, hex("#b4282d", p.danger), 0.10);
-            Self {
-                scrim: Color::BLACK.alpha(0.20),
-                bg,
-                gutter,
-                gutter_rule: opencode_ui::palette::flat(p.border_muted, gutter),
-                err_bg,
-                err_gutter,
-                err_gutter_rule: opencode_ui::palette::flat(p.danger_border.alpha(0.55), err_gutter),
-                elevation: [
-                    drop(18.0, 38.0, 0.0, Color::BLACK.alpha(0.11)),
-                    drop(4.0, 10.0, 0.0, Color::BLACK.alpha(0.07)),
-                    drop(0.0, 0.0, 0.5, Color::BLACK.alpha(0.11)),
-                    Shadow::default(),
-                ],
-            }
+        let mixer = if p.dark { Color::WHITE } else { Color::BLACK };
+        let bg = p.code_bg;
+        let gutter = crate::palette::over(bg, mixer, if p.dark { 0.035 } else { 0.03 });
+        let gutter_rule = opencode_ui::palette::flat(if p.forced { p.border } else { p.border_muted }, gutter);
+        let err_bg = opencode_ui::palette::over(bg, p.danger, if p.dark { 0.10 } else { 0.06 });
+        let err_gutter = opencode_ui::palette::over(err_bg, p.danger, if p.dark { 0.08 } else { 0.06 });
+        let err_rule = p.danger_border.alpha(if p.forced { 0.80 } else { 0.45 });
+        Self {
+            scrim: p.scrim.alpha((p.scrim.a * 0.65).clamp(0.18, 0.45)),
+            bg,
+            gutter,
+            gutter_rule,
+            err_bg,
+            err_gutter,
+            err_gutter_rule: opencode_ui::palette::flat(err_rule, err_gutter),
+            elevation: p.overlay,
         }
     }
 }
@@ -400,7 +359,7 @@ fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, cont
     };
 
     let overflows_y = spec.natural_h - spec.max_h > 0.5;
-    let copy_right = if overflows_y { BAR_GUTTER + 2.0 } else { 7.0 };
+    let copy_right = BAR_GUTTER + 2.0;
     let bg_right = if overflows_y { -(copy_right - BAR_GUTTER) } else { -copy_right };
 
     let copy_key = format!("copy-execute-{}-{}", spec.id, spec.part);

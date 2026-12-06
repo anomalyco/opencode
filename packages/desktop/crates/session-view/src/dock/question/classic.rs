@@ -32,8 +32,8 @@ pub(super) const INPUT: TextStyle = TextStyle::new(13.0, 440.0).lh(18.0);
 fn custom_label() -> &'static str {
     opencode_i18n::t!("ui.question.custom.answerPlaceholder")
 }
-/// The footer tray's height: 16 pt over and 8 pt under the 32 pt buttons, inside its borders.
-const TRAY_H: f32 = 57.0;
+/// The footer tray's height: 16 pt over and 8 pt under the 28 pt buttons, inside its borders.
+const TRAY_H: f32 = 53.0;
 /// How far the tray tucks up under the body (`margin-block-start: -9px`).
 const TUCK: f32 = 9.0;
 /// The gap the dock keeps from the top of the pane (`measure`'s `gap`), and its floor.
@@ -142,11 +142,11 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let body = col()
         .key("question")
         .w_full()
-        .pt(8.0)
-        .px(12.0)
+        .pt(10.0)
+        .px(16.0)
         .pb(12.0)
-        .gap(16.0)
-        .radius(10.0)
+        .gap(12.0)
+        .radius(crate::composer::RADIUS)
         .fill(p.bg_base)
         .transition(fade())
         .child(header)
@@ -160,7 +160,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
 
     let last = f.last(tab);
     // Both labels keep their room so the button doesn't change width between Next and Submit.
-    let advance_w = [opencode_i18n::t!("ui.common.next"), opencode_i18n::t!("ui.common.submit")].map(|l| rune::text::measure(l, &[], BUTTON, None).0).into_iter().fold(0.0, f32::max) + 30.0;
+    let advance_w = [opencode_i18n::t!("ui.common.next"), opencode_i18n::t!("ui.common.submit")].map(|l| rune::text::measure(l, &[], BUTTON, None).0).into_iter().fold(0.0, f32::max) + 24.0;
     let submit = super::submit_keys(s.dock_question_submit());
     let back = crate::keymap::Bind::QuestionBack.keycaps();
     let footer = row()
@@ -174,7 +174,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         // whole device pixels and lays out as such (`border_layout`: 1 pt each side at 1x, 0.667
         // at 1.5x). It sits under the body's bottom edge (`paint_order`), so the body's shadow
         // falls on it.
-        .corners([0.0, 0.0, 10.0, 10.0])
+        .corners([0.0, 0.0, crate::composer::RADIUS, crate::composer::RADIUS])
         .fill(p.layer1)
         .border_sides([0.5, 0.5, 0.5, 0.5], p.border)
         .border_layout()

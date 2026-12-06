@@ -112,10 +112,13 @@ fn render_car<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, car: &Car, trail
         r = r.child(
             row()
                 .key(format!("chip-{ns}"))
-                .pr(if i + 1 < car.chips.len() || !car.clauses.is_empty() { 6.0 } else { 0.0 })
+                .pr(if i + 1 < car.chips.len() { 4.0 } else { 0.0 })
                 .center_y()
                 .child(crate::tools::codemode::namespace_chip(p, ns)),
         );
+    }
+    if !car.chips.is_empty() && !car.clauses.is_empty() {
+        r = r.child(text(", ").key("chip-comma").pl(1.0).font(UI).color(p.muted));
     }
     for (idx, c) in car.clauses.iter().enumerate() {
         r = r.child(render_clause(s, p, group_key, c, idx > 0, seen_before && idx > 0));

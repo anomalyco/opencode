@@ -20,50 +20,88 @@ use super::{Call, Ctx, Display, Press, Trigger, body, disclosure, field, file_na
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{HOVER_FADE, INSTANT, TOOL_CODE, UI, arrow, readable};
+use crate::activity::{BADGE_PX, micro_badge, whisper_tint};
+use crate::style::{HOVER_FADE, INSTANT, UI, arrow, readable};
 use crate::turns::codemode::{
     CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, normalized_tool_name, repeat_count_of, script_runtime_error, split_tool_namespace,
 };
 
 const CHIP_FONT: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(16.0);
-const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0).mono().lh(11.0).tracking(0.05).features("\"tnum\"");
-const PILL_FONT: TextStyle = TextStyle::new(11.0, 440.0).mono().lh(16.0);
+const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0).mono().lh(11.0).features("\"tnum\", \"lnum\"");
 
-/// Compact `×N` count badge for consecutive identical calls collapsed from a Code Mode loop
-/// (`RepeatBadge`, `codemode-tools.tsx:12-22`).
+/// Optical `(dx, dy)` shift in points centering `label`'s rendered glyph ink inside its laid-out
+/// text box at the active display scale (matching `opencode_ui::keycap::optical_offset`), so
+/// `×N` mono glyphs (`×` flush-left, digit right side-bearing) sit dead-center inside the pill.
+fn badge_optical_offset(label: &str, style: TextStyle) -> (f32, f32) {
+    let (w, h) = rune::text::measure(label, &[], style, None);
+    let scale = crate::scroller::device_scale().max(1.0);
+    let f = scale / 8.0;
+    let optical_size = match style.optical_size {
+        rune::OpticalSize::Auto => rune::OpticalSize::Fixed(style.size),
+        other => other,
+    };
+    let at_scale = TextStyle {
+        size: style.size * f,
+        line_height: style.line_height * f,
+        tracking: style.tracking * f,
+        optical_size,
+        ..style
+    };
+    let Some([cx, cy]) = rune::text::ink(label, at_scale)
+        .map(|coarse| coarse.centre().map(|v| v / f))
+        .or_else(|| rune::text::ink(label, style).map(|fine| fine.centre()))
+    else {
+        return (0.0, 0.0);
+    };
+    let snap = |v: f32| (v * scale).round() / scale;
+    (snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy))
+}
+
+/// Compact borderless whisper-tint `×N` count badge for consecutive identical calls collapsed
+/// from a Code Mode loop (`RepeatBadge`, `codemode-tools.tsx:12-22`).
 pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
     let n = count.filter(|&n| n > 1)?;
     let label = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
+    let (dx, dy) = badge_optical_offset(&label, BADGE_FONT);
     Some(
-        row()
-            .key("codemode-repeat-badge")
-            .role("status")
-            .label(label.clone())
-            .h(16.0)
-            .px(4.0)
-            .center()
-            .radius(2.0)
-            .fill(p.layer2)
-            .border(0.5, p.border)
-            .child(text(label).font(BADGE_FONT).color(p.muted).a11y_hidden()),
+        micro_badge(
+            p,
+            "codemode-repeat-badge",
+            whisper_tint(p),
+            p.border,
+            text(label.clone()).font(BADGE_FONT).color(p.muted).offset(dx, dy).a11y_hidden(),
+        )
+        .role("status")
+        .label(label),
     )
 }
 
-/// Inline monospace chip showing a raw MCP/arbitrary tool namespace (`NamespaceChip`,
-/// `codemode-tools.tsx:25-27`, `timeline-next.css:713-727`).
+/// Collapsed activity summary server chip: borderless whisper-tint pill in proportional `UI` font
+/// with `p.text` ink and an `"MCP tool"` hover tooltip.
 pub fn namespace_chip(p: &Pal, name: &str) -> El {
-    row()
-        .key(format!("ns-{name}"))
-        .px(5.0)
-        .h(18.0)
-        .center_y()
-        .radius(5.0)
-        .fill(p.layer2)
-        // Multiply existing border alpha by 0.7 (`color-mix(in srgb, border-base 70%, transparent)`),
-        // and lay out the 1 pt border outside the 5 pt horizontal padding (`timeline-next.css:713-726`).
-        .border(1.0, p.border.alpha(p.border.a * 0.7))
-        .border_layout()
-        .child(text(name.to_owned()).font(CHIP_FONT).color(p.text))
+    micro_badge(
+        p,
+        format!("ns-{name}"),
+        whisper_tint(p),
+        p.border,
+        text(name.to_owned()).font(UI).color(p.text),
+    )
+    .help("MCP tool")
+    .help_above()
+}
+
+/// Expanded `Called` row chip: borderless whisper-tint monospace pill styling `namespace` in
+/// `p.muted`, `.` in `p.faint`, and `method` in `p.text`.
+fn called_chip(p: &Pal, name: &str) -> El {
+    let mut lbl = text(name.to_owned()).dir(rune::Direction::Ltr).font(CHIP_FONT).color(p.text);
+    if let Some((ns, _)) = split_tool_namespace(name) {
+        let dot = ns.len();
+        lbl = lbl.spans(vec![
+            rune::Span::new(0, dot).color(p.muted),
+            rune::Span::new(dot, dot + 1).color(p.faint),
+        ]);
+    }
+    micro_badge(p, format!("ns-{name}"), whisper_tint(p), p.border, lbl)
 }
 
 /// Unflattened `Script` row (`ScriptTool`, `timeline-next/tools/script.tsx`), used for 0-call
@@ -167,14 +205,15 @@ pub fn mcp_expandable_in(input: &Value, tool_name: &str, repeat: Option<u64>, av
         return true;
     }
     let called_w = rune::text::measure(opencode_i18n::t!("ui.timeline.codemode.called"), &[], UI, None).0;
+    let pad = 2.0 * BADGE_PX;
     let chip_w = if split_tool_namespace(tool_name).is_some() {
-        rune::text::measure(tool_name, &[], CHIP_FONT, None).0 + 12.0 + 6.0
+        rune::text::measure(tool_name, &[], CHIP_FONT, None).0 + pad + 6.0
     } else {
         0.0
     };
     let badge_w = repeat.filter(|&n| n > 1).map_or(0.0, |n| {
         let lbl = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
-        rune::text::measure(&lbl, &[], BADGE_FONT, None).0 + 10.0 + 6.0
+        rune::text::measure(&lbl, &[], BADGE_FONT, None).0 + pad + 6.0
     });
     let mut inline = String::from("(");
     for (idx, (k, v)) in obj.iter().take(3).enumerate() {
@@ -270,7 +309,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     };
     let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(title);
     if split_tool_namespace(c.name).is_some() {
-        words = words.child(crate::style::align_baseline(namespace_chip(p, c.name), UI, CHIP_FONT));
+        words = words.child(called_chip(p, c.name));
     }
     if !entries.is_empty() && !(expandable && d.open()) {
         // Build the entire `(k1: v1, k2: v2, ...)` preview as one styled text run so earlier
@@ -384,37 +423,40 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             .ceil();
         let mut grid = col().key("codemode-params-grid").w_full().gap(5.0);
         for (k, v) in &entries {
+            let mut key_el = text((*k).clone()).w(key_w).font(CHIP_FONT).color(p.muted);
             let val_el = if let Some(items) = is_primitive_array(v) {
+                key_el = key_el.pt(1.0);
                 let mut pills = row().key("pills").flex_wrap().gap(4.0).grow(1.0).shrink().min_w(0.0);
                 for item in items {
                     let s = match item {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
                     };
-                    pills = pills.child(
-                        row()
-                            .px(5.0)
-                            .h(18.0)
-                            .center_y()
-                            .radius(4.0)
-                            .fill(p.bg_base)
-                            .border(0.5, p.border)
-                            .child(text(s).font(PILL_FONT).color(p.text)),
-                    );
+                    let mut pill = row()
+                        .px(5.0)
+                        .h(18.0)
+                        .center_y()
+                        .radius(4.0)
+                        .fill(whisper_tint(p))
+                        .child(text(s).font(CHIP_FONT).color(p.text));
+                    if p.forced {
+                        pill = pill.box_shadow(Pal::ring_in(p.border));
+                    }
+                    pills = pills.child(pill);
                 }
                 pills
             } else if v.is_array() || v.is_object() {
+                key_el = key_el.pt(6.0);
                 let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
                 let vp = col().w_full().max_h(180.0);
-                let inner = col().w_full().px(8.0).py(6.0).child(readable(p, text(pretty).font(PILL_FONT).color(p.text).wrap()));
+                let inner = col().w_full().px(8.0).py(6.0).child(readable(p, text(pretty).font(CHIP_FONT).color(p.text).wrap()));
                 col()
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
-                    .mt(2.0)
                     .radius(4.0)
                     .fill(p.bg_base)
-                    .border(0.5, p.border)
+                    .box_shadow(Pal::ring_in(p.border))
                     .clip_rounded(4.0)
                     .child(crate::scroller::scroller(format!("json-{k}")).hidden(vp, inner))
             } else {
@@ -425,14 +467,14 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
                     Value::String(s) => (s.clone(), p.text),
                     other => (other.to_string(), p.text),
                 };
-                readable(p, text(s).font(TOOL_CODE.lh(16.0)).color(ink).wrap_anywhere()).grow(1.0).shrink().min_w(0.0)
+                readable(p, text(s).font(CHIP_FONT).color(ink).wrap_anywhere()).grow(1.0).shrink().min_w(0.0)
             };
             grid = grid.child(
                 row()
                     .w_full()
                     .gap(14.0)
                     .items_start()
-                    .child(text((*k).clone()).w(key_w).font(CHIP_FONT).color(p.muted))
+                    .child(key_el)
                     .child(val_el),
             );
         }

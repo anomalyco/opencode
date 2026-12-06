@@ -23,7 +23,6 @@ mod heading;
 pub use fade::{Fade, Fades};
 pub use heading::{STAGGER as HEADING_STAGGER, heading_row, heading_row_with, reasoning_heading};
 
-use rune::color::{hex, srgb_decode, srgb_encode};
 use rune::{Color, Easing, El, LoopSpec, TextStyle, el, text};
 
 use crate::TimelineHost;
@@ -33,7 +32,7 @@ use crate::knobs::{
     secs,
 };
 use crate::palette::Pal;
-use crate::style::UI;
+use crate::style::{UI, UI_MED};
 
 /// Explicit turn-end handoff state machine synchronizing `Working -> Copy` with the streaming
 /// reply row's `GrowTrack` visual landing (`El::on_growth_settled`), capped at 280 ms.
@@ -603,12 +602,15 @@ fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) {
 /// its loops would keep waking frames. On the active session's last lane (`morph`) new words
 /// take its one slot once the old are out ([`WordMorph`]), so it changes width only out of sight.
 pub fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, drum_key: Option<&str>) -> El {
+    let reduced_live = live && s.reduced_motion();
+    let font = if reduced_live { UI_MED } else { UI };
     let Some(key) = drum_key else {
-        return rune::row().w(width(words)).h(LINE).center_y().child(label_str(s, p, session, live, true, words));
+        let w = rune::text::measure(words, &[], font, None).0;
+        return rune::row().w(w).h(LINE).center_y().child(label_str(s, p, session, live, true, words));
     };
     // Only the live face sweeps: it keeps one node across new words, so the light carries on
     // over them. A face rolling out is a fresh node whose loops would only wait unseen.
-    opencode_ui::drum::Drum::new(format!("status/{key}"), words, UI, p.muted)
+    opencode_ui::drum::Drum::new(format!("status/{key}"), words, font, p.muted)
         .reduced(s.reduced_motion())
         .face(&|w, is_live| label_str(s, p, session, live, is_live, w))
         .build()
@@ -645,8 +647,9 @@ pub fn width(label: &str) -> f32 {
 /// too, unless motion is reduced.
 fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, sweep: bool, words: &str) -> El {
     let (weak, strong) = colors(p);
-    let ink = if on { weak } else { p.muted };
-    let base = rune::row().key("label").w_full().h(LINE).child(text(words.to_owned()).key("a").font(UI).color(ink));
+    let reduced_active = on && sweep && s.reduced_motion();
+    let (font, ink) = if reduced_active { (UI_MED, strong) } else if on { (UI, weak) } else { (UI, p.muted) };
+    let base = rune::row().key("label").w_full().h(LINE).child(text(words.to_owned()).key("a").font(font).color(ink));
     if !on || !sweep || words.is_empty() || s.reduced_motion() {
         return base;
     }
@@ -675,10 +678,11 @@ fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, sweep: bo
 /// would park the light mid-word).
 pub fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     let (weak, strong) = colors(p);
-    let base = text(words.to_owned()).key("label").font(font).color(weak);
     if s.reduced_motion() {
-        return rune::row().child(base);
+        let active_font = if font == UI { UI_MED } else { font };
+        return rune::row().child(text(words.to_owned()).key("label").font(active_font).color(strong));
     }
+    let base = text(words.to_owned()).key("label").font(font).color(weak);
     let lit = weak.mix(strong, s.knobs().get(&WORKING_INTENSITY));
     let w = rune::text::measure(words, &[], font, None).0;
     sweep(Run { since: 0.0, now: 0.0 }, words, font, base, lit, band(s, w))
@@ -769,19 +773,8 @@ fn sheen(run: Run, words: &str, font: TextStyle, lit: Color, b: Band) -> El {
     el().key("sheen").absolute(0.0, 0.0).w(w).h_full().clip_fade(b.soft, 0.0, b.soft, 0.0).looping(spec(b.x0 / w, b.x1 / w)).child(copy)
 }
 
-/// Desktop's `--text-weak` and `--text-strong` (white at 42.2% and 93.6% on dark), each solved
-/// to the opaque colour a browser blends over the page in sRGB.
+/// Semantic resting and peak shimmer inks (`p.muted` sweeping to `p.text`), passing WCAG AA in
+/// both light and dark mode across every theme.
 pub fn colors(p: &Pal) -> (Color, Color) {
-    if p.theme > 0 {
-        return (p.muted, p.text);
-    }
-    if !p.dark {
-        return (hex("#8f8f8f").unwrap_or(p.muted), hex("#171717").unwrap_or(p.text));
-    }
-    let bg = p.bg_base;
-    let over = |a: f32| {
-        let c = |b: f32| srgb_decode(srgb_encode(b) + (1.0 - srgb_encode(b)) * a);
-        Color { r: c(bg.r), g: c(bg.g), b: c(bg.b), a: 1.0 }
-    };
-    (over(0.422), over(0.936))
+    (p.muted, p.text)
 }

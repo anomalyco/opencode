@@ -129,7 +129,7 @@ pub enum Variant {
     Contrast,
 }
 
-/// `button-v2` at size large.
+/// `button-v2` at normal dock scale (`28 pt` height, matching the composer toolbar).
 pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&str>, live: bool) -> El {
     let (fill, fg) = match variant {
         Variant::Ghost => (Color::TRANSPARENT, p.text),
@@ -145,8 +145,8 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
         .key(key)
         .role("button")
         .label(label.to_owned())
-        .h(32.0)
-        .px(15.0)
+        .h(28.0)
+        .px(12.0)
         .gap(6.0)
         .center_y()
         .radius(6.0)
