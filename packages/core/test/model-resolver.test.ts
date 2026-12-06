@@ -3,7 +3,7 @@ import { AI, ai, LanguageModel, Message } from "@opencode/ai/effect"
 import { Api, RequestExecutor } from "@opencode/ai/internal"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { compileRequest } from "@opencode/ai/testing"
-import { ConfigProvider, Effect, Exit, Layer } from "effect"
+import { ConfigProvider, Effect, Exit, Layer, Logger } from "effect"
 import type { HttpClientRequest } from "effect/http"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
@@ -745,6 +745,59 @@ describe("ModelResolver", () => {
       const headers = (yield* sent(resolved)).headers
 
       expect(headers.authorization).toBe("Bearer stored-secret")
+    }),
+  )
+
+  it.effect("warns when a stored credential overrides a different key in provider settings", () =>
+    Effect.gen(function* () {
+      const messages = new Array<unknown>()
+      const logger = Logger.map(Logger.formatStructured, (entry) => {
+        if (
+          Array.isArray(entry.message) &&
+          entry.message[0] === "stored credential overrides the credential configured for the provider"
+        )
+          messages.push(entry.message)
+      })
+      yield* ModelResolver.fromCatalogModel(
+        model(Provider.aisdk("@ai-sdk/openai"), {
+          settings: { apiKey: "configured-secret", baseURL: "https://openai.example/v1" },
+          headers: {},
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "stored-secret" }),
+      ).pipe(Effect.provide(Logger.layer([logger])))
+
+      expect(messages).toEqual([
+        [
+          "stored credential overrides the credential configured for the provider",
+          { providerID: Provider.ID.make("test-provider"), modelID: ID.make("test-model"), fields: ["apiKey"] },
+        ],
+      ])
+    }),
+  )
+
+  it.effect("does not warn when the stored credential matches provider settings", () =>
+    Effect.gen(function* () {
+      const output = new Array<ReturnType<typeof Logger.formatStructured.log>>()
+      const logger = Logger.map(Logger.formatStructured, (entry) => {
+        output.push(entry)
+      })
+      yield* ModelResolver.fromCatalogModel(
+        model(Provider.aisdk("@ai-sdk/openai"), {
+          settings: { apiKey: "same-secret", baseURL: "https://openai.example/v1" },
+          headers: {},
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "same-secret" }),
+      ).pipe(Effect.provide(Logger.layer([logger])))
+
+      expect(
+        output.filter(
+          (entry) =>
+            Array.isArray(entry.message) &&
+            entry.message[0] === "stored credential overrides the credential configured for the provider",
+        ),
+      ).toHaveLength(0)
     }),
   )
 

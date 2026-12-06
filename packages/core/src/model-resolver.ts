@@ -195,6 +195,34 @@ export interface Dependencies {
   readonly loadAISDK?: (model: RuntimeInfo) => Effect.Effect<LanguageModel, AISDK.InitError>
 }
 
+/** Provider settings that carry a credential; a stored credential takes precedence over the configured value. */
+const credentialSettingKeys = ["apiKey", "accessToken", "authToken"] as const
+
+const storedSecret = (credential: Credential.Value): string | undefined => {
+  if (credential.type === "key") return credential.key
+  if (credential.type === "oauth") return credential.access
+  return undefined
+}
+
+/**
+ * A stored credential silently wins over the same credential set in provider settings, so a key rotated in
+ * `opencode.json` is shadowed by a stale stored one with no trace. Warn when the two disagree.
+ */
+const warnOverriddenCredentialSettings = (model: RuntimeInfo, credential: Credential.Value | undefined) => {
+  if (!credential) return Effect.void
+  const secret = storedSecret(credential)
+  const overridden = credentialSettingKeys.filter((key) => {
+    const configured = model.settings?.[key]
+    return typeof configured === "string" && configured !== "" && configured !== secret
+  })
+  if (overridden.length === 0) return Effect.void
+  return Effect.logWarning("stored credential overrides the credential configured for the provider", {
+    providerID: model.providerID,
+    modelID: model.id,
+    fields: overridden,
+  })
+}
+
 export const fromCatalogModel = (
   model: RuntimeInfo,
   credential?: Credential.Value,
@@ -207,7 +235,8 @@ export const fromCatalogModel = (
   | UnresolvedProviderVariablesError
   | UnsupportedCompactionError
 > =>
-  resolveCatalogModel(model, credential, dependencies).pipe(
+  warnOverriddenCredentialSettings(model, credential).pipe(
+    Effect.andThen(resolveCatalogModel(model, credential, dependencies)),
     Effect.flatMap((resolved) => validateProviderVariables(model, resolved)),
     Effect.flatMap((resolved) => {
       // Reject provider compaction policies up front so the misconfiguration surfaces before any step runs.
