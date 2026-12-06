@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Money } from "@opencode/schema/money"
-import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import { App } from "@opencode/core/app"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -18,8 +19,10 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v4:catalog"
+const cacheKey = "models-dev:v5:catalog"
 const metaKey = `${cacheKey}:meta`
+const legacyCacheKey = "models-dev:v4:catalog"
+const legacyMetaKey = `${legacyCacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
   expect(Model.compatibility("reasoning_text")).toEqual({ reasoningField: "reasoning_text" })
@@ -231,7 +234,7 @@ const buildLayer = (
 const makeCache = (): MockCache => ({ values: new Map(), reads: [] })
 
 const writeCacheText = (cache: MockCache, text: string, updatedAt = Date.now()) =>
-  cache.values.set(cacheKey, { updatedAt, digest: bodyDigest(text), body: text })
+  cache.values.set(legacyCacheKey, { updatedAt, digest: bodyDigest(text), body: text })
 
 const writeCache = (cache: MockCache, data: object, updatedAt?: number) =>
   writeCacheText(cache, JSON.stringify(data), updatedAt)
@@ -1087,8 +1090,8 @@ describe("ModelsDev Service", () => {
       const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(Effect.provide(context))
       expect(result).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        compiled: { base: expect.any(String), speeds: expect.any(String) },
       })
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
@@ -1177,8 +1180,8 @@ describe("ModelsDev Service", () => {
       expect(result.before).toEqual(fixtureSnapshot)
       expect(result.after).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        compiled: { base: expect.any(String), speeds: expect.any(String) },
       })
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
@@ -1233,8 +1236,8 @@ describe("ModelsDev Service", () => {
       expect(final.calls.length).toBe(1)
       expect(after).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        compiled: { base: expect.any(String), speeds: expect.any(String) },
       })
     }),
   )
@@ -1288,7 +1291,7 @@ describe("ModelsDev Service", () => {
     Effect.gen(function* () {
       const cache = makeCache()
       writeCache(cache, fixture, Date.now() - 10 * 60 * 1000)
-      const body = cache.values.get(cacheKey)
+      const body = cache.values.get(legacyCacheKey)
       // The server serves a byte-identical body, so the refresh still hits
       // the network but must only record the check time, not publish Refreshed.
       const state = yield* Ref.make(initialState)
@@ -1315,9 +1318,9 @@ describe("ModelsDev Service", () => {
       )
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
-      expect(cache.values.get(cacheKey)).toBe(body)
-      expect(cache.values.get(metaKey)).toMatchObject({ digest: bodyDigest(JSON.stringify(fixture)) })
-      expect(Date.now() - (cache.values.get(metaKey) as { updatedAt: number }).updatedAt).toBeLessThan(60 * 1000)
+      expect(cache.values.get(legacyCacheKey)).toBe(body)
+      expect(cache.values.get(legacyMetaKey)).toMatchObject({ digest: bodyDigest(JSON.stringify(fixture)) })
+      expect(Date.now() - (cache.values.get(legacyMetaKey) as { updatedAt: number }).updatedAt).toBeLessThan(60 * 1000)
     }),
   )
 
@@ -1414,7 +1417,7 @@ describe("ModelsDev Service", () => {
   it.live("refresh(false) republishes once for legacy cache entries without a digest", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      cache.values.set(cacheKey, { updatedAt: Date.now() - 10 * 60 * 1000, body: JSON.stringify(fixture) })
+      cache.values.set(legacyCacheKey, { updatedAt: Date.now() - 10 * 60 * 1000, body: JSON.stringify(fixture) })
       const state = yield* Ref.make(initialState)
       yield* provided(
         state,
@@ -1585,6 +1588,288 @@ describe("ModelsDev Service", () => {
         expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
         expect(yield* svc.get()).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
+
+  it.effect("lazily migrates v4 KV cache to compiled v5 and shares a single KV read across get(false) and get(true)", () =>
+    Effect.gen(function* () {
+      const catalog = {
+        acme: {
+          ...fixture.acme,
+          models: {
+            "acme-1": sourceModel("acme-1", {
+              capabilities: {
+                tools: { supported: true },
+                reasoning: { supported: false },
+                temperature: true,
+                service_tier: ["priority"],
+              },
+              cost: {
+                text: { input: { price: 2 }, output: { price: 10 } },
+                multipliers: [{ when: { service_tier: { equals: "priority" } }, factor: 2 }],
+              },
+            }),
+          },
+        },
+      }
+      const text = JSON.stringify(catalog)
+      const cache = makeCache()
+      const updatedAt = Date.now() - 1000
+      cache.values.set(legacyCacheKey, { updatedAt, digest: bodyDigest(text), body: text })
+      cache.values.set(legacyMetaKey, { updatedAt, digest: bodyDigest(text), etag: 'W/"v4-tag"' })
+      const state = yield* Ref.make(initialState)
+
+      // Cold migration boot reads v4, writes compiled v5, preserves ETag, and drops v4.
+      const migrated = yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        return { base: yield* svc.get(false), speeds: yield* svc.get(true) }
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false, snapshot: false })))
+
+      expect(migrated.base[0]?.models.map((m) => m.id)).toEqual([Model.ID.make("acme-1")])
+      expect(migrated.speeds[0]?.models.map((m) => m.id)).toEqual([
+        Model.ID.make("acme-1"),
+        Model.ID.make("acme-1-fast"),
+      ])
+      expect(cache.values.has(legacyCacheKey)).toBe(false)
+      expect(cache.values.has(legacyMetaKey)).toBe(false)
+      expect(cache.values.get(metaKey)).toMatchObject({ digest: bodyDigest(text), etag: 'W/"v4-tag"' })
+
+      // Warm boot: get(false) then get(true) reads KV exactly once.
+      cache.reads.length = 0
+      const warmForward = yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        return { base: yield* svc.get(false), speeds: yield* svc.get(true) }
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false, snapshot: false })))
+      expect(cache.reads).toEqual([cacheKey])
+      expect(warmForward).toEqual(migrated)
+
+      // Warm boot reverse order: get(true) then get(false) also reads KV exactly once.
+      cache.reads.length = 0
+      const warmReverse = yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        return { speeds: yield* svc.get(true), base: yield* svc.get(false) }
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false, snapshot: false })))
+      expect(cache.reads).toEqual([cacheKey])
+      expect(warmReverse).toEqual(migrated)
+    }),
+  )
+
+  it.live("get() recovers from a corrupted v5 compiled KV entry by fetching fresh", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      cache.values.set(cacheKey, {
+        updatedAt: Date.now(),
+        digest: "bad",
+        compiled: { base: "not-valid-gzip!!!", speeds: "", dateCosts: { base: [], speeds: [] } },
+      })
+      const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
+      const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(
+        Effect.provide(buildLayer(state, cache, { fetch: true, snapshot: false })),
+      )
+      expect(result).toEqual(fixture2Snapshot)
+      expect(cache.values.get(cacheKey)).toMatchObject({ digest: bodyDigest(JSON.stringify(fixture2)) })
+      expect((yield* Ref.get(state)).calls).toHaveLength(1)
+    }),
+  )
+
+  it.effect("invalidates v5 cache and skips 304/digest shortcuts when buildVersion changes", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const layerForVersion = (
+        state: Ref.Ref<MockState>,
+        version: string,
+        options: ModelsDev.Options = { fetch: false, snapshot: false },
+      ) =>
+        Layer.fresh(
+          AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+            App.node.replace(App.configured({ version })),
+            ModelsDev.node.replace(ModelsDev.configured(options)),
+            LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+            KV.node.replace(makeMockKV(cache)),
+          ]),
+        )
+
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture), etag: 'W/"v1"' })
+      yield* ModelsDev.Service.use((svc) => svc.refresh(true)).pipe(Effect.provide(layerForVersion(state, "1.0.0")))
+      expect(cache.values.get(cacheKey)).toMatchObject({ buildVersion: "1.0.0:1" })
+      expect(cache.values.get(metaKey)).toMatchObject({ buildVersion: "1.0.0:1", etag: 'W/"v1"' })
+
+      // Same raw body + fresh TTL under a new app version must skip If-None-Match and digest short-circuit.
+      yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        const bus = yield* Bus.Service
+        const refreshed = yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkScoped,
+          Effect.flatMap((fiber) =>
+            Effect.gen(function* () {
+              yield* Effect.yieldNow
+              yield* svc.refresh(false)
+              return yield* Fiber.join(fiber)
+            }),
+          ),
+        )
+        expect(refreshed.length).toBe(1)
+      }).pipe(Effect.provide(layerForVersion(state, "2.0.0")))
+      expect((yield* Ref.get(state)).calls.map((c) => c.ifNoneMatch)).toEqual([undefined])
+      expect(cache.values.get(cacheKey)).toMatchObject({ buildVersion: "2.0.0:1" })
+      expect(cache.values.get(metaKey)).toMatchObject({ buildVersion: "2.0.0:1", etag: 'W/"v1"' })
+
+      // 304 revalidation under the same version preserves buildVersion on metaKey.
+      yield* TestClock.adjust("6 minutes")
+      yield* Ref.update(state, (s) => ({ ...s, calls: [], status: 304 }))
+      yield* ModelsDev.Service.use((svc) => svc.refresh(false)).pipe(Effect.provide(layerForVersion(state, "2.0.0")))
+      expect((yield* Ref.get(state)).calls.map((c) => c.ifNoneMatch)).toEqual(['W/"v1"'])
+      expect(cache.values.get(metaKey)).toMatchObject({ buildVersion: "2.0.0:1", etag: 'W/"v1"' })
+
+      // loadFromCache() treats a mismatched buildVersion as a cache miss and fetches fresh.
+      yield* Ref.update(state, (s) => ({ ...s, calls: [], status: 200, body: JSON.stringify(fixture2), etag: 'W/"v2"' }))
+      const upgraded = yield* ModelsDev.Service.use((svc) => svc.get()).pipe(
+        Effect.provide(layerForVersion(state, "3.0.0", { fetch: true, snapshot: false })),
+      )
+      expect(upgraded).toEqual(fixture2Snapshot)
+      expect(cache.values.get(cacheKey)).toMatchObject({
+        buildVersion: "3.0.0:1",
+        digest: bodyDigest(JSON.stringify(fixture2)),
+      })
+    }),
+  )
+
+  it.effect("stale populate() skipped shareIfNeeded() when refresh() completes concurrently", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const seedState = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture) })
+      yield* ModelsDev.Service.use((svc) => svc.refresh(true)).pipe(Effect.provide(buildLayer(seedState, cache)))
+
+      const paused = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let gated = true
+      const gatedKV = Layer.mock(KV.Service, {
+        get: (key) =>
+          Effect.gen(function* () {
+            const snapshot = cache.values.get(key)
+            if (key === cacheKey && gated) {
+              gated = false
+              yield* Deferred.succeed(paused, undefined)
+              yield* Deferred.await(release)
+            }
+            cache.reads.push(key)
+            return snapshot
+          }),
+        set: (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
+        remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
+      })
+
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2) })
+      const layer = Layer.fresh(
+        AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+          ModelsDev.node.replace(ModelsDev.configured({ fetch: false, snapshot: false })),
+          LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+          KV.node.replace(gatedKV),
+        ]),
+      )
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        const staleFiber = yield* Effect.forkScoped(svc.get(false))
+        yield* Deferred.await(paused)
+        yield* svc.refresh(true)
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(staleFiber)
+
+        // get(false) consumes memory.pending; get(true) must not receive the stale shared v1 payload.
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect("lazy v4->v5 migration does not overwrite a v5 entry written concurrently", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, fixture, Date.now() - 10 * 60 * 1000)
+
+      const paused = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let gated = true
+      const gatedKV = Layer.mock(KV.Service, {
+        get: (key) =>
+          Effect.gen(function* () {
+            const snapshot = cache.values.get(key)
+            if (key === legacyMetaKey && gated) {
+              gated = false
+              yield* Deferred.succeed(paused, undefined)
+              yield* Deferred.await(release)
+            }
+            cache.reads.push(key)
+            return snapshot
+          }),
+        set: (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
+        remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
+      })
+
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2) })
+      const layer = Layer.fresh(
+        AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+          ModelsDev.node.replace(ModelsDev.configured({ fetch: false, snapshot: false })),
+          LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+          KV.node.replace(gatedKV),
+        ]),
+      )
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        const migratingFiber = yield* Effect.forkScoped(svc.get(false))
+        yield* Deferred.await(paused)
+        yield* svc.refresh(true)
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(migratingFiber)
+
+        expect(cache.values.get(cacheKey)).toMatchObject({ digest: bodyDigest(JSON.stringify(fixture2)) })
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect("lazy v4->v5 migration skips writing when v5 appears before lock acquisition", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const seedState = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2) })
+      const seedCache = makeCache()
+      yield* ModelsDev.Service.use((svc) => svc.refresh(true)).pipe(Effect.provide(buildLayer(seedState, seedCache)))
+      const externalV5 = seedCache.values.get(cacheKey)!
+      const externalMeta = seedCache.values.get(metaKey)!
+
+      writeCache(cache, fixture)
+      const gatedKV = Layer.mock(KV.Service, {
+        get: (key) =>
+          Effect.sync(() => {
+            if (key === legacyMetaKey && !cache.values.has(cacheKey)) {
+              cache.values.set(cacheKey, externalV5)
+              cache.values.set(metaKey, externalMeta)
+            }
+            cache.reads.push(key)
+            return cache.values.get(key)
+          }),
+        set: (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
+        remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
+      })
+
+      const state = yield* Ref.make<MockState>(initialState)
+      const layer = Layer.fresh(
+        AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+          ModelsDev.node.replace(ModelsDev.configured({ fetch: false, snapshot: false })),
+          LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+          KV.node.replace(gatedKV),
+        ]),
+      )
+
+      yield* ModelsDev.Service.use((svc) => svc.get(false)).pipe(Effect.provide(layer))
+      expect(cache.values.get(cacheKey)).toBe(externalV5)
+      expect(cache.values.get(metaKey)).toBe(externalMeta)
     }),
   )
 })
