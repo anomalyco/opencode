@@ -169,27 +169,27 @@ const baseLayer = Layer.effect(
 
     return Service.of({
       find: Effect.fn("FileSystem.find")(function* (input) {
+        if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
         const entries = yield* search.find(input)
-        // Both search backends omit ignored files and serve a stale index for a few seconds after a
-        // file appears. Resolve an exact relative path on a miss: a path-like query, or a bare name at
-        // the project root, which is how the Desktop renderer sends root-level links. Ordinary fuzzy
-        // queries simply miss the probe and stay index-only.
-        if (path.isAbsolute(input.query)) return entries
-        const trimmed = input.query.replace(/\/$/, "")
-        const exact = trimmed.startsWith("./") ? trimmed.slice(2) : trimmed
-        if (entries.some((entry) => entry.path === exact || entry.path === `${exact}${path.sep}`)) return entries
-        const found = yield* resolve(RelativePath.make(exact)).pipe(
-          Effect.flatMap((target) => fs.stat(target.real)),
-          Effect.map((info) => {
-            const type = info.type === "File" ? "file" : info.type === "Directory" ? "directory" : undefined
-            if (!type || (input.type && input.type !== type)) return undefined
-            return Entry.make({ path: RelativePath.make(exact + (type === "directory" ? path.sep : "")), type })
-          }),
-          // Best-effort probe: resolve() dies on non-NotFound realPath failures (ENOTDIR through a
-          // file, permission errors) and orElseSucceed only catches typed errors, so a path-like
-          // query that goes through a file failed the whole find. Swallow every cause instead.
-          Effect.catchCause(() => Effect.succeed<Entry | undefined>(undefined)),
-        )
+        // Probe only the exact requested entry; never enumerate ignored directories for fuzzy search.
+        if (!input.query || input.query.includes("\u0000") || envPath.isAbsolute(input.query)) return entries
+        const exact = envPath.normalize(input.query).replace(/[\\/]$/, "")
+        if (!exact || exact === ".") return entries
+        if (entries.some((entry) => entry.path === exact || entry.path === `${exact}${envPath.sep}`)) return entries
+        const absolute = envPath.resolve(location.directory, exact)
+        if (!FSUtil.contains(location.directory, absolute, envPath)) return entries
+        const found = yield* Effect.gen(function* () {
+          const realpath = environment.local ? environment.files.realpath : undefined
+          const target = realpath ? yield* realpath(absolute) : absolute
+          if (realpath && !FSUtil.contains(root, target, envPath)) return
+          const info = yield* environment.files.stat(target)
+          if (info.type !== "file" && info.type !== "directory") return
+          if (input.type && input.type !== info.type) return
+          return Entry.make({
+            path: RelativePath.make(exact + (info.type === "directory" ? envPath.sep : "")),
+            type: info.type,
+          })
+        }).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
         return found ? [found, ...entries].slice(0, input.limit ?? 50) : entries
       }),
       read: Effect.fn("FileSystem.read")(function* (input) {
