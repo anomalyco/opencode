@@ -704,17 +704,34 @@ impl App {
                 });
             }
         }
-        // Keep keyboard focus on the routed session's active browser tab when visible.
-        if self.side_open()
-            && !self.window.hidden
-            && !self.workspace_panes.browser.visibility.window.is_hidden()
+        // Keep keyboard focus on the routed session's active browser tab when its pane is open.
+        if !self.window.hidden
+            && !rune::Tracked::untracked(&self.workspace_panes.browser).visibility.window.is_hidden()
             && !self.settings_open()
             && !self.narrow()
+            && (self.side_open() || self.bottom_open())
+            && let Some(sid) = self.panel_session_id()
             && let Some(id) = self.active_browser_tab_id()
-            && self.workspace_panes.browser.host.focused_tab_id() != Some(id)
+            && self
+                .kernel
+                .slots
+                .untracked(&crate::panels::SIDE)
+                .sessions
+                .get(sid)
+                .and_then(|st| {
+                    let act = st.tab_state.tabs.active.as_deref()?;
+                    Some(crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, act))
+                })
+                .is_some_and(|pane| match pane {
+                    SessionPane::Side | SessionPane::Split => self.side_open(),
+                    SessionPane::Bottom => self.bottom_open(),
+                })
+            && {
+                let host = &rune::Tracked::untracked(&self.workspace_panes.browser).host;
+                host.tab(id).is_some() && host.focused_tab_id() != Some(id)
+            }
         {
-            self.workspace_panes.browser.host.focus_tab(id);
-            changed = true;
+            changed |= self.workspace_panes.browser.host.focus_tab(id);
         }
         changed |= self.drain_extension_wake_tabs();
         // Sync the exact visible set across Side, Split, and Bottom panes (deduplicated).

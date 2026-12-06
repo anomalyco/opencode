@@ -376,20 +376,20 @@ mod native {
             self.shown_browser_tab_for_session(sid).filter(|&id| self.browser_tab_session(id) == Some(sid))
         }
 
-        /// The browser tab strip `sid` (a panel session) has selected, if one is.
+        /// The live browser tab strip `sid` (a panel session) has selected, if one is.
         fn strip_browser_tab(&self, sid: &str) -> Option<u64> {
             let side = self.kernel.slots.get(&crate::panels::SIDE);
             let st = side.sessions.get(sid)?;
             let act = st.tab_state.tabs.active.as_deref()?;
             let (plugin, tid) = split_panel_key(act)?;
-            if plugin != PLUGIN {
+            if plugin != PLUGIN || !st.tab_state.tabs.all.iter().any(|k| k == act) {
                 return None;
             }
             let pane = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, act);
             if side.adding.iter().any(|n| n.session_id == sid && n.pane == pane && n.over.as_deref() == Some(act)) {
                 return None;
             }
-            tid.parse::<u64>().ok()
+            tid.parse::<u64>().ok().filter(|&id| self.workspace_panes.browser.host.tab(id).is_some())
         }
 
         /// Best default browser tab for `sid`: its active browser tab, else its most recent live tab,

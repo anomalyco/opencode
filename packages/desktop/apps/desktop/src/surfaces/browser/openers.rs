@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use browser_pane::BrowserHost;
+use browser_pane::{BrowserHost, BrowserTab};
 
 use crate::panels::{SessionPane, panel_key, tabs::split_panel_key};
 use crate::App;
@@ -116,6 +116,30 @@ impl TabOpeners {
         ids
     }
 
+    fn is_unnamed_resolved(before: &UnnamedSnap, tab: &BrowserTab) -> bool {
+        let blank = tab.url.is_empty() || tab.url == "about:blank";
+        if !tab.loading {
+            (before.loading || before.had_error) && (blank || !tab.title.is_empty())
+        } else {
+            !blank && !tab.title.is_empty() && tab.title != before.title && tab.url == before.url
+        }
+    }
+
+    /// Allocation-free pre-check mirroring `sync_unnamed` so callers skip `Tracked::DerefMut`
+    /// when every entry in `unnamed` is already up to date.
+    pub fn needs_sync_unnamed(&self, host: &BrowserHost) -> bool {
+        self.unnamed.iter().any(|(&id, before)| {
+            let Some(tab) = host.tab(id) else {
+                return true;
+            };
+            Self::is_unnamed_resolved(before, tab)
+                || before.url != tab.url
+                || before.title != tab.title
+                || before.loading != tab.loading
+                || before.had_error != tab.load_error.is_some()
+        })
+    }
+
     /// Advances unnamed link-opened tabs against current engine snapshots (`pane-machine.ts` `named`).
     pub fn sync_unnamed(&mut self, host: &BrowserHost) -> bool {
         if self.unnamed.is_empty() {
@@ -130,13 +154,7 @@ impl TabOpeners {
                 continue;
             };
             let Some(before) = self.unnamed.get(&id).cloned() else { continue };
-            let blank = tab.url.is_empty() || tab.url == "about:blank";
-            let is_named = if !tab.loading {
-                (before.loading || before.had_error) && (blank || !tab.title.is_empty())
-            } else {
-                !blank && !tab.title.is_empty() && tab.title != before.title && tab.url == before.url
-            };
-            if is_named {
+            if Self::is_unnamed_resolved(&before, tab) {
                 self.unnamed.remove(&id);
                 changed = true;
             } else {
@@ -326,7 +344,10 @@ impl App {
             let prev = self.workspace_panes.browser.openers.last_selected.insert(sid, active);
             self.workspace_panes.browser.openers.on_select(prev, active);
         }
-        if !rune::Tracked::untracked(&self.workspace_panes.browser).openers.unnamed.is_empty() {
+        if {
+            let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
+            browser.openers.needs_sync_unnamed(&browser.host)
+        } {
             let browser: &mut super::BrowserPane = &mut self.workspace_panes.browser;
             changed |= browser.openers.sync_unnamed(&browser.host);
         }

@@ -17,7 +17,7 @@ use crate::state::{
     side_open, sync_empty_side,
     toggle_bottom_region, toggle_side_region,
 };
-use crate::tabs::{SessionTabs, panel_key};
+use crate::tabs::{SessionTabState, SessionTabs, panel_key, session_tab_pane};
 
 pub fn select_adjacent_side_tab(host: &mut dyn PanelsHost, offset: i32, tx: &mut Tx) -> bool {
     let Some(reg) = resolve_side_region(host) else { return false };
@@ -121,7 +121,7 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
     let has_stored_tabs = host
         .panel_session_id()
         .and_then(|sid| host.side().sessions.get(sid))
-        .is_some_and(|st| !st.tab_state.tabs.all.is_empty());
+        .is_some_and(|st| any_tab_key(&st.tab_state, |_| true));
     if has_stored_tabs {
         let stamp = tabs_check_stamp(host);
         if host.side().tabs_stamp.get() != Some(stamp)
@@ -150,7 +150,7 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
             // closed one. The check runs again when the session is listed (`tabs_check_stamp`).
             let has_transient_tab = !routed_unlisted(host)
                 && host.side().sessions.get(&sid).is_some_and(|st| {
-                    st.tab_state.tabs.all.iter().any(|k| is_transient_key(k, &panels))
+                    any_tab_key(&st.tab_state, |k| is_transient_key(k, &panels))
                 });
             if has_transient_tab {
                 let prev_reg = host
@@ -165,20 +165,14 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
                 if let Some(reg) = reg {
                     let listed: HashSet<&str> = reg.entries.iter().map(|e| e.key.as_str()).collect();
                     let needs_prune = host.side().sessions.get(&sid).is_some_and(|st| {
-                        st.tab_state.tabs.all.iter().any(|k| {
-                            !listed.contains(k.as_str()) && is_transient_key(k, &panels)
+                        any_tab_key(&st.tab_state, |k| {
+                            !listed.contains(k) && is_transient_key(k, &panels)
                         })
                     });
                     if needs_prune {
                         mutated_side = true;
                         if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
-                            let before = st.tab_state.tabs.all.len();
-                            st.tab_state.tabs.all.retain(|k| {
-                                listed.contains(k.as_str()) || !is_transient_key(k, &panels)
-                            });
-                            if st.tab_state.tabs.all.len() != before {
-                                changed = true;
-                            }
+                            changed |= prune_stale_transient(&mut st.tab_state, &listed, &panels);
                         }
                     }
                 }
@@ -369,6 +363,76 @@ fn adjacent(order: &[&str], current: Option<&str>, offset: i32) -> Option<String
         .map(|step| order[(index as i32 + offset * step).rem_euclid(n) as usize])
         .next()
         .map(str::to_owned)
+}
+
+fn any_tab_key(tab_state: &SessionTabState, mut f: impl FnMut(&str) -> bool) -> bool {
+    let t = &tab_state.tabs;
+    t.all.iter().any(|k| f(k))
+        || t.active.as_deref().is_some_and(&mut f)
+        || t.selected.values().any(|k| f(k))
+        || t.panes.keys().any(|k| f(k))
+        || tab_state.preview.as_deref().is_some_and(f)
+}
+
+/// Removes unlisted transient keys from `all`, `panes`, `active`, `selected`, and `preview`,
+/// mirroring `persist::scrub_legacy_perf` so closed/restarted tabs cannot linger as active.
+fn prune_stale_transient(
+    tab_state: &mut SessionTabState,
+    listed: &HashSet<&str>,
+    panels: &[PanelRegistration],
+) -> bool {
+    let is_stale = |k: &str| !listed.contains(k) && is_transient_key(k, panels);
+    let tabs = &mut tab_state.tabs;
+    let mut changed = false;
+
+    let before_all = tabs.all.len();
+    tabs.all.retain(|k| !is_stale(k));
+    changed |= tabs.all.len() != before_all;
+
+    let stale_active_pane = tabs
+        .active
+        .as_deref()
+        .filter(|k| is_stale(k))
+        .map(|k| session_tab_pane(tabs, k));
+
+    let before_panes = tabs.panes.len();
+    tabs.panes.retain(|k, _| !is_stale(k));
+    changed |= tabs.panes.len() != before_panes;
+
+    if let Some(pane) = stale_active_pane {
+        tabs.active = tabs
+            .all
+            .iter()
+            .find(|k| session_tab_pane(tabs, k) == pane)
+            .or_else(|| tabs.all.first())
+            .cloned();
+        changed = true;
+    }
+
+    let stale_panes: Vec<SessionPane> = tabs
+        .selected
+        .iter()
+        .filter(|(_, k)| is_stale(k.as_str()))
+        .map(|(&pane, _)| pane)
+        .collect();
+    for pane in stale_panes {
+        match tabs.all.iter().find(|k| session_tab_pane(tabs, k) == pane).cloned() {
+            Some(next) => {
+                tabs.selected.insert(pane, next);
+            }
+            None => {
+                tabs.selected.remove(&pane);
+            }
+        }
+        changed = true;
+    }
+
+    if tab_state.preview.as_deref().is_some_and(is_stale) {
+        tab_state.preview = None;
+        changed = true;
+    }
+
+    changed
 }
 
 fn is_transient_key(key: &str, panels: &[PanelRegistration]) -> bool {

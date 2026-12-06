@@ -537,15 +537,16 @@ impl BrowserHost {
         }
     }
 
-    pub fn focus_tab(&mut self, id: u64) {
-        if self.tabs.iter().any(|t| t.id == id) {
-            if self.focused_tab != Some(id) {
-                self.close_extension_popup();
-                self.rearm_tab_prompts(id);
-            }
+    pub fn focus_tab(&mut self, id: u64) -> bool {
+        if !self.tabs.iter().any(|t| t.id == id) { return false; }
+        let changed = self.focused_tab != Some(id);
+        if changed {
+            self.close_extension_popup();
+            self.rearm_tab_prompts(id);
             self.focused_tab = Some(id);
-            self.send(HostMsg::FocusTab { tab_id: id });
         }
+        self.send(HostMsg::FocusTab { tab_id: id });
+        changed
     }
 
     pub fn close_tab(&mut self, id: u64) {
