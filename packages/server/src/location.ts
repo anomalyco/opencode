@@ -55,13 +55,21 @@ export const sessionInfo = Effect.fnUntraced(function* (sessions: Session.Interf
 })
 
 export function requestRef(request: HttpServerRequest.HttpServerRequest): Location.Ref {
-  const query = new URL(request.url, "http://localhost").searchParams
-  const directory =
-    query.get("location[directory]") ||
-    (request.headers["x-opencode-directory"] ? decode(request.headers["x-opencode-directory"]) : process.cwd())
+  const header = request.headers["x-opencode-directory"]
+  const directory = queryDirectory(request.url) || (header ? decode(header) : process.cwd())
   return Location.Ref.make({
     directory: AbsolutePath.make(directory),
   })
+}
+
+function queryDirectory(url: string) {
+  const start = url.indexOf("?")
+  if (start === -1 || !url.includes("location", start + 1)) return undefined
+  const end = url.indexOf("#", start + 1)
+  return (
+    new URLSearchParams(end === -1 ? url.slice(start + 1) : url.slice(start + 1, end)).get("location[directory]") ||
+    undefined
+  )
 }
 
 function decode(input: string) {
@@ -79,8 +87,9 @@ export const layer = Layer.effect(
     return LocationMiddleware.of((effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
-        return yield* effect.pipe(Effect.provide(locations.get(requestRef(request))), locationErrors)
-      }),
+        const context = yield* locations.contextEffect(requestRef(request))
+        return yield* Effect.provideContext(effect, context)
+      }).pipe(locationErrors),
     )
   }),
 )
