@@ -225,6 +225,12 @@ const layer = Layer.effect(
       ]
     })
 
+    const toResult = <A, R>(effect: Effect.Effect<A, Tool.Error, R>) =>
+      effect.pipe(
+        Effect.map((value) => Result.succeed(value)),
+        Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+      )
+
     const hookEvent = (name: string, info: Tool.Info | undefined, input: unknown, context: Call) => ({
       tool: name,
       ...(info === undefined ? {} : { info }),
@@ -310,10 +316,7 @@ const layer = Layer.effect(
         !flags.current().full_codemode.enabled
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
-      const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(
-        Effect.map((value) => Result.succeed(value)),
-        Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
-      )
+      const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(toResult)
       return yield* complete(tool, name, input, context, execution)
     })
 
@@ -471,8 +474,7 @@ const layer = Layer.effect(
                 const work = data
                 return Effect.ignoreCause(spec.cancel(work, phase))
               }),
-              Effect.map((value) => Result.succeed(value)),
-              Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+              toResult,
             )
             // A start that failed after its before hook still reports through the after hook, like a direct call.
             if (Result.isFailure(started)) return yield* fail(tool, name, event.input, phase, started.failure)
@@ -501,8 +503,7 @@ const layer = Layer.effect(
             ).pipe(
               Effect.flatMap((result) => settle(tool, result, true)),
               Effect.mapError(settleError),
-              Effect.map((result) => Result.succeed(result)),
-              Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+              toResult,
             )
             return yield* complete(tool, name, record.input, phase, execution)
           }),
@@ -749,9 +750,8 @@ const layer = Layer.effect(
                         // The outer execute's after hook runs once, when the resumed script settles.
                         Effect.flatMap((result) => settle(codemode.tool, result)),
                         Effect.mapError(settleError),
-                        Effect.map((result) => Result.succeed(result)),
                         // Report a failed wait through the after hook too, as a direct call does.
-                        Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+                        toResult,
                         Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
                         Effect.provideService(CodeModeSnapshots.Service, snapshots),
                       )
