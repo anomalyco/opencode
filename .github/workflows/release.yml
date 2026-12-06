@@ -190,7 +190,7 @@ jobs:
         with:
           bun-version: 1.4.4
       - name: Stage Windows helpers
-        run: bun packages/cli/script/stage-windows-helpers.ts --outdir="${{ runner.temp }}/windows-helpers"
+        run: bun packages/cli/script/stage-windows-helpers.ts --outdir="$RUNNER_TEMP/windows-helpers"
       - id: upload
         name: Upload
         uses: ./.github/release/upload
