@@ -156,6 +156,8 @@ export const isEmpty = Effect.fnUntraced(function* (
   sessionID: SessionSchema.ID,
   expectedModeKey: string,
 ) {
+  const lock = locks.get(sessionID)
+  if (lock !== undefined && (lock.activeRunID !== undefined || lock.waiters > 0)) return false
   if (warm.get(sessionID)?.modeKey === expectedModeKey) return false
   const row = yield* db
     .select({ mode_key: CodeModeReplSessionTable.mode_key, root_blob: CodeModeReplSessionTable.root_blob })
