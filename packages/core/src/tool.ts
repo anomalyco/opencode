@@ -142,8 +142,6 @@ export interface CheckInput {
 /** A local execution result after hooks and content normalization. */
 /** A call's context before `tool.call` is bound to it. */
 type Call = Omit<Tool.Context, "tool"> & {
-  /** Another call from inside this one, which has no running part of its own. */
-  readonly nested?: boolean
   /**
    * A Code Mode call's `tool.execute.before` outcome. A call run again after a suspend skips the hook and runs with
    * what the first run's hook produced.
@@ -314,7 +312,6 @@ const layer = Layer.effect(
         "session.id": context.sessionID,
         "gen_ai.agent.name": context.agent,
       })
-      const { nested: _, ...rest } = context
       const phases = Tool.durablePhases(tool.execute)
       // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
       // runs the durable execute itself, which always cancels on failure.
@@ -325,7 +322,7 @@ const layer = Layer.effect(
         !flags.current().full_codemode.enabled
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
-      const execution = yield* execute(runnable, input, { ...rest, tool: calls(reachable, context) }).pipe(
+      const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(
         Effect.map((value) => Result.succeed(value)),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
       )
@@ -397,7 +394,6 @@ const layer = Layer.effect(
           return yield* run(tools, found.registration, found.id, input, {
             ...parent,
             id,
-            nested: true,
             // A nested call is its own call, with its own before hook.
             before: undefined,
             // Progress belongs to the outer call, and a stop is its to handle.
