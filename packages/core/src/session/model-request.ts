@@ -184,6 +184,21 @@ export const mediaBytes = (media: Media.Asset) => {
   return 0
 }
 
+const mapParts = <P extends ContentPart>(parts: ReadonlyArray<P>, visit: (part: P) => P) => {
+  let next: Array<P> | undefined
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!
+    const updated = visit(part)
+    if (updated !== part) {
+      if (next === undefined) next = parts.slice(0, i)
+      next.push(updated)
+      continue
+    }
+    if (next !== undefined) next.push(part)
+  }
+  return next
+}
+
 /** Replaces media with the returned text; messages without replacements are returned unchanged. */
 const replaceMedia = (
   messages: LLMRequest["messages"],
@@ -196,38 +211,69 @@ const replaceMedia = (
   const toolResult = (part: ToolResultPart) => {
     if (part.result.type !== "content") return part
     const result = part.result
-    const value = result.value.map((item): Content => {
-      if (item.type !== "file") return item
-      const text = replace({ mime: item.mime, name: item.name, bytes: () => item.uri.length })
-      return text === undefined ? item : { type: "text", text }
-    })
-    return value.every((item, index) => item === result.value[index]) ? part : { ...part, result: { ...result, value } }
+    let value: Array<Content> | undefined
+    for (let i = 0; i < result.value.length; i++) {
+      const item = result.value[i]!
+      if (item.type === "file") {
+        const text = replace({ mime: item.mime, name: item.name, bytes: () => item.uri.length })
+        if (text !== undefined) {
+          if (value === undefined) value = result.value.slice(0, i)
+          value.push({ type: "text", text })
+          continue
+        }
+      }
+      if (value !== undefined) value.push(item)
+    }
+    return value === undefined ? part : { ...part, result: { ...result, value } }
   }
-  return messages.map((message) => {
+  const visitUser = (part: UserMessage["content"][number]) => (part.type === "media" ? media(part) : part)
+  const visitAssistant = (part: AssistantMessage["content"][number]) =>
+    part.type === "media" ? media(part) : part.type === "tool-result" ? toolResult(part) : part
+  let next: Array<Message> | undefined
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!
+    let updated: Message = message
     switch (message.role) {
-      case "system":
-        return message
       case "user": {
-        const content = message.content.map((part) => (part.type === "media" ? media(part) : part))
-        return sameParts(content, message.content) ? message : new UserMessage({ ...message, content })
+        const content = mapParts(message.content, visitUser)
+        if (content !== undefined) updated = new UserMessage({ ...message, content })
+        break
       }
       case "assistant": {
-        const content = message.content.map((part) => {
-          if (part.type === "media") return media(part)
-          return part.type === "tool-result" ? toolResult(part) : part
-        })
-        return sameParts(content, message.content) ? message : new AssistantMessage({ ...message, content })
+        const content = mapParts(message.content, visitAssistant)
+        if (content !== undefined) updated = new AssistantMessage({ ...message, content })
+        break
       }
       case "tool": {
-        const content = message.content.map(toolResult)
-        return sameParts(content, message.content) ? message : new ToolMessage({ ...message, content })
+        const content = mapParts(message.content, toolResult)
+        if (content !== undefined) updated = new ToolMessage({ ...message, content })
+        break
       }
     }
-  })
+    if (updated !== message) {
+      if (next === undefined) next = messages.slice(0, i)
+      next.push(updated)
+      continue
+    }
+    if (next !== undefined) next.push(message)
+  }
+  return next ?? messages
 }
 
-const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<ContentPart>) =>
-  next.every((part, index) => part === previous[index])
+const stripMetadata = (messages: ReadonlyArray<SessionHookMessage.RequestMessage>): LLMRequest["messages"] => {
+  let next: Array<Message> | undefined
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!
+    if (message.metadata === undefined) {
+      if (next !== undefined) next.push(message)
+      continue
+    }
+    if (next === undefined) next = messages.slice(0, i)
+    const { metadata: _metadata, ...rest } = message
+    next.push(Message.make(rest))
+  }
+  return next ?? messages
+}
 
 export const unsupportedParts = (
   messages: LLMRequest["messages"],
@@ -259,15 +305,24 @@ const bound = (
   target: Budget,
   removed: (media: { mime: string; name: string | undefined }) => string,
 ) => {
-  const sizes = messages.flatMap((message) =>
-    message.content.flatMap((part) => {
-      if (part.type === "media") return matches(part.media.mediaType) ? [mediaBytes(part.media)] : []
-      if (part.type !== "tool-result" || part.result.type !== "content") return []
-      return part.result.value.flatMap((item: Content) =>
-        item.type === "file" && matches(item.mime) ? [item.uri.length] : [],
-      )
-    }),
-  )
+  const sizes: Array<number> = []
+  for (let i = 0; i < messages.length; i++) {
+    const parts = messages[i]!.content
+    for (let j = 0; j < parts.length; j++) {
+      const part = parts[j]!
+      if (part.type === "media") {
+        if (matches(part.media.mediaType)) sizes.push(mediaBytes(part.media))
+        continue
+      }
+      if (part.type !== "tool-result" || part.result.type !== "content") continue
+      const items = part.result.value
+      for (let k = 0; k < items.length; k++) {
+        const item = items[k]!
+        if (item.type === "file" && matches(item.mime)) sizes.push(item.uri.length)
+      }
+    }
+  }
+  if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
   // and with it the provider's prompt cache, stays the same between cuts.
@@ -315,48 +370,97 @@ export const layer = Layer.effect(
         definitions: [],
         execute: () => new Tool.Error({ message: "Tools are not available for this request" }),
       }
-      // Remember which tool each definition object came from. Hooks rename a tool by moving
-      // its definition to a new key, so after the hook we find the tool by object identity.
-      // Definitions are shared across steps and sessions, and hooks may edit schemas in place,
-      // so each hook gets a deep copy.
-      const given = new Map(
-        tools.definitions.map(
-          (t) => [{ description: t.description, input: JSON.parse(JSON.stringify(t.inputSchema)) }, t] as const,
-        ),
-      )
-      // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
+      // Hooks see messages in hook shape and lazy-cloned tool schemas; with none to run, skip conversion and cloning.
       const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
+      type ToolDef = Tool.Snapshot["definitions"][number]
+      type ToolEntry = Definitions[string]
+      type LazyTool = { readonly tool: ToolDef; readonly inputSchema: () => ToolDef["inputSchema"] }
+      const given = new Map<ToolEntry, LazyTool>()
+      const toolRecord: Definitions = {}
+      if (kind !== "title") {
+        for (const t of tools.definitions) {
+          if (!converted) {
+            toolRecord[t.name] = { description: t.description, input: t.inputSchema }
+            continue
+          }
+          // Remember which tool each definition object came from. Hooks rename a tool by moving
+          // its definition to a new key, so after the hook we find the tool by object identity.
+          // Definitions are shared across steps and sessions, and hooks may edit schemas in place,
+          // so `input` is deep-cloned lazily on first access.
+          let cloned: ToolDef["inputSchema"] | undefined
+          let replaced = false
+          const entry: ToolEntry = {
+            description: t.description,
+            get input() {
+              if (!replaced && cloned === undefined) cloned = JSON.parse(JSON.stringify(t.inputSchema))
+              return cloned!
+            },
+            set input(value) {
+              replaced = true
+              cloned = value
+            },
+          }
+          given.set(entry, {
+            tool: t,
+            inputSchema: () => (replaced || cloned !== undefined ? cloned! : t.inputSchema),
+          })
+          toolRecord[t.name] = entry
+        }
+      }
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
+      const defaultOptions: SessionRequest["options"] =
+        kind === "primary"
+          ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
+          : kind === "compaction"
+            ? { maxTokens: outputLimit(model.limit, input.inputTokens) }
+            : {}
       const shaped = yield* shape(
         {
           sessionID: session.id,
           model: model.ref,
           system: input.system,
           messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
-          options:
-            kind === "primary"
-              ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
-              : kind === "compaction"
-                ? { maxTokens: outputLimit(model.limit, input.inputTokens) }
-                : {},
+          options: defaultOptions,
         },
-        Object.fromEntries(Array.from(given, ([d, t]) => [t.name, d])),
+        toolRecord,
       )
       // Match by identity first, then by key. Entries matching neither were invented by a
       // hook and are dropped. `t.name` stays the real name so execution can map renames back.
-      const byName = new Map(tools.definitions.map((t) => [t.name, t]))
-      const hooked = new Map(
-        Object.entries(shaped.tools ?? {}).flatMap(([name, d]) => {
-          const t = given.get(d) ?? byName.get(name)
-          return t ? [[name, { ...t, description: d.description, inputSchema: d.input }] as const] : []
-        }),
-      )
-      const entries = Object.entries(shaped.options)
-      const generation = Object.fromEntries(
-        entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
+      const hooked = new Map<string, ToolDef>()
+      const requestTools: Array<ToolDef> = []
+      if (!converted) {
+        if (kind !== "title") {
+          for (const t of tools.definitions) {
+            hooked.set(t.name, t)
+            requestTools.push(t)
+          }
+        }
+      }
+      if (converted && shaped.tools) {
+        const byName = new Map(tools.definitions.map((t) => [t.name, t]))
+        for (const [name, d] of Object.entries(shaped.tools)) {
+          const matched = given.get(d)
+          const t = matched?.tool ?? byName.get(name)
+          if (!t) continue
+          const inputSchema = matched ? matched.inputSchema() : d.input
+          const updated =
+            d.description === t.description && inputSchema === t.inputSchema
+              ? t
+              : ({ ...t, description: d.description, inputSchema } as ToolDef)
+          hooked.set(name, updated)
+          requestTools.push(name === updated.name ? updated : ({ ...updated, name } as ToolDef))
+        }
+      }
+      const optionEntries = converted ? Object.entries(shaped.options) : undefined
+      const generation = (
+        optionEntries
+          ? Object.fromEntries(optionEntries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)))
+          : defaultOptions
       ) as GenerationOptionsFields
-      const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
+      const native = optionEntries
+        ? Object.fromEntries(optionEntries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
+        : undefined
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
         model: model.model,
@@ -380,35 +484,40 @@ export const layer = Layer.effect(
         messages: boundMedia(
           unsupportedParts(
             // Strip the stored metadata hooks could read, so it never reaches the provider.
-            (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
+            stripMetadata(converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages),
             model.capabilities,
             model.model.provider,
             model.model.api.name,
           ),
         ),
-        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
+        tools: requestTools,
         toolChoice: input.toolChoice,
         ...generation,
-        native: Object.keys(native).length === 0 ? undefined : native,
+        native: native && Object.keys(native).length > 0 ? native : undefined,
       })
 
-      const baseURL = ProviderShared.baseURL(base.model)
-      const modelHook = yield* hooks.trigger("session", "model.request", {
-        ...scope,
-        baseURL,
-        headers: { ...base.http?.headers },
-      })
-      const request = {
-        ...base,
-        model:
-          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
-            ? LanguageModel.update(base.model, { api: base.model.api.with({ baseURL: modelHook.baseURL }) })
-            : base.model,
-        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
-      }
+      const hasModelHook = yield* hooks.has("session", "model.request", model.ref.providerID)
+      const request = hasModelHook
+        ? yield* Effect.gen(function* () {
+            const baseURL = ProviderShared.baseURL(base.model)
+            const modelHook = yield* hooks.trigger("session", "model.request", {
+              ...scope,
+              baseURL,
+              headers: { ...base.http?.headers },
+            })
+            return {
+              ...base,
+              model:
+                modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
+                  ? LanguageModel.update(base.model, { api: base.model.api.with({ baseURL: modelHook.baseURL }) })
+                  : base.model,
+              http: {
+                ...base.http,
+                headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
+              },
+            }
+          })
+        : base
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
         (yield* hooks.has("session", "http.response", model.ref.providerID))
