@@ -514,7 +514,7 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         model::capitalize(&model.variant)
     };
     let agent = (s.settings.show_agent || s.subagent_page().is_some()).then(|| model::capitalize(&selected.agent));
-    let model_name = s.composer_ext.pickers.composer_model_name(&model);
+    let model_name = s.composer_ext.pickers.model_name(&model);
     let provider = s.composer_ext.pickers.provider_label(&model);
     // What the model's button measures to: the provider, its slash's 6 pt either side, the name.
     let model_label = match &provider {
@@ -527,12 +527,9 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     // row's end, which scrolls (`editor.tsx`, `overflow-x-auto`): it folds nothing. The row folds as
     // if it weren't there, and it shows where it fits without folding anything.
     let default_effort = model.variant.is_empty() || model.variant == "default";
-    // The speed's button, after the effort's and folded with it; none at the standard speed
-    // (`editor.tsx`, opencode#65749).
-    let speed = s.speed_shown().then(|| model::capitalize(&s.picker_current(Kind::Speed)));
     let badge = session_view::pickers::view::model_trigger_badge(s, &model.key());
     let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
-    let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), (&model_label.0, model_label.1), badge_text, [effort, speed.as_deref()], mic.is_some(), dictating);
+    let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), (&model_label.0, model_label.1), badge_text, effort, mic.is_some(), dictating);
     let fold = fold_with(s.has_effort().then_some(effort.as_str()).filter(|_| !default_effort));
     let effort_shows = s.has_effort() && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
     let agent = agent.and_then(|name| match fold.agent {
@@ -546,9 +543,6 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     out.push(hidden(session_view::pickers::view::model_trigger(s, p, provider.as_deref(), &model_name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), fold.chevrons).shrink().min_w(0.0)));
     if effort_shows {
         out.push(hidden(session_view::pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
-    }
-    if speed.is_some() && fold.effort {
-        out.push(hidden(session_view::pickers::view::speed_trigger(s, p, fold.chevrons)));
     }
     // Shell mode has no other delivery, and its Exit stands where that hint would.
     let actions = if s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
@@ -584,8 +578,7 @@ fn folds(
     // The model's label and whether a provider and its slash lead it.
     model: (&str, bool),
     badge: Option<&str>,
-    // The effort's and the speed's labels, which fold together.
-    after: [Option<&str>; 2],
+    effort: Option<&str>,
     mic: bool,
     dictating: bool,
 ) -> narrow::Toolbar {
@@ -617,10 +610,8 @@ fn folds(
         let badge_w = badge.map_or(0.0, |b| 4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE));
         let whole = label(model.0, t.chevrons) + if model.1 { 4.0 } else { 0.0 } + badge_w;
         push(if t.model_whole { whole } else { whole.min(narrow::MODEL_FLOOR) });
-        if t.effort {
-            for name in after.iter().flatten() {
-                push(label(name, t.chevrons));
-            }
+        if let Some(effort) = effort.filter(|_| t.effort) {
+            push(label(effort, t.chevrons));
         }
         sum + 2.0 * (count - 1) as f32
     };

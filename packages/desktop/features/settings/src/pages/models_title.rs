@@ -142,7 +142,7 @@ fn build_menu(s: &dyn SettingsHost) -> Menu {
         .item(Item::new("", t!("settings.models.titleModel.automatic")).checked(current.is_empty()));
 
     // Allow picking any connected model for title generation, even ones hidden from the primary coding picker.
-    let mut models: Vec<&Model> = s.models().iter().filter(|m| m.speed.is_none()).collect();
+    let mut models: Vec<&Model> = s.models().iter().collect();
     let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
         Some(at) => (at, String::new()),
         None => (POPULAR.len(), m.group.to_lowercase()),
@@ -192,7 +192,7 @@ pub fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let selected = parsed.as_ref().and_then(|r| {
         s.models()
             .iter()
-            .find(|m| m.speed.is_none() && m.provider == r.provider_id && m.id == r.model_id)
+            .find(|m| m.provider == r.provider_id && m.id == r.model_id)
     });
     let label_text = if current.is_empty() {
         t!("settings.models.titleModel.automatic").to_owned()

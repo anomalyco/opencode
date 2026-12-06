@@ -1,4 +1,4 @@
-//! The model list's Favorites and Recent, each model's speed and effort
+//! The model list's Favorites and Recent, and each model's effort
 //! (`session_view::pickers::prefs`), kept in Desktop's global `model` key
 //! (`providers/models.tsx` `ModelState`). A run with no person at it (headless) reads them but
 //! never writes them back, as it never writes tabs, drafts or settings; the harness standing in

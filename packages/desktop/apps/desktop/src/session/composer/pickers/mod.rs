@@ -233,7 +233,7 @@ impl App {
         let pickers = &self.composer_ext.pickers;
         let agent = pickers.effective_agent(&confirmed.agent, show_agent);
         let landed = pickers.selections.get(sid).is_some_and(|held| {
-            let resolved = pickers.resolve_selection(held.clone(), false);
+            let resolved = pickers.resolve_selection(held.clone());
             resolved.agent == agent && same_model(&resolved.model, &confirmed.model)
         });
         if landed {

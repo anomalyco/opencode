@@ -88,7 +88,7 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
                 return false;
             }
             if !expanded {
-                let has_paid = s.models().iter().any(|m| m.provider == provider && m.speed.is_none() && !m.free);
+                let has_paid = s.models().iter().any(|m| m.provider == provider && !m.free);
                 let in_console = has_paid && console_group(s).is_some_and(|cg| cg.ids.contains(&provider));
                 if in_console {
                     Folds::expand(s, &[CONSOLE_GROUP_KEY, provider.as_str()]);
@@ -185,8 +185,6 @@ fn groups(s: &dyn SettingsHost) -> Vec<(String, Vec<&Model>)> {
     let mut models: Vec<&Model> = s
         .models()
         .iter()
-        // A model's speeds are not entries of their own (`settings/models/models.tsx` `listed`).
-        .filter(|m| m.speed.is_none())
         .filter(|m| query.is_empty() || opencode_search::model_search::score(&query, &[m.group.as_str(), m.name.as_str(), m.id.as_str()]).is_some())
         .collect();
     let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
@@ -270,7 +268,7 @@ fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bo
     let keys: Vec<String> = s
         .models()
         .iter()
-        .filter(|m| m.provider == provider && m.speed.is_none() && m.free == free)
+        .filter(|m| m.provider == provider && m.free == free)
         .map(|m| m.key.clone())
         .collect();
     for key in keys {

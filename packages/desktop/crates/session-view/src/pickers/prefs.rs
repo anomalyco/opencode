@@ -19,9 +19,6 @@ pub struct ModelPrefs {
     pub recent: Vec<String>,
     /// `provider:id` keys Manage models showed (true) or hid (false), in the order first set.
     pub user: Vec<(String, bool)>,
-    /// The speed last chosen for each model, by `provider:id`; a model without one runs at its
-    /// standard speed (`ModelState.speed`, keyed `provider/model` there).
-    speeds: BTreeMap<String, String>,
     /// The effort last chosen for each model, by `provider:id`: one of its efforts, or
     /// `default` for none (`ModelState.variant`, keyed `provider/model` there).
     variants: BTreeMap<String, String>,
@@ -46,13 +43,10 @@ impl ModelPrefs {
         let user = v["user"].as_array().into_iter().flatten()
             .filter_map(|m| Some((format!("{}:{}", m["providerID"].as_str()?, m["modelID"].as_str()?), m["visibility"].as_str()? == "show")))
             .collect();
-        let speeds = v["speed"].as_object().into_iter().flatten()
-            .filter_map(|(k, speed)| Some((k.split_once('/').map(|(p, m)| format!("{p}:{m}"))?, speed.as_str()?.to_owned())))
-            .collect();
         let variants = v["variant"].as_object().into_iter().flatten()
             .filter_map(|(k, variant)| Some((k.split_once('/').map(|(p, m)| format!("{p}:{m}"))?, variant.as_str()?.to_owned())))
             .collect();
-        ModelPrefs { favorites: keys(&v["favorite"]), recent, user, speeds, variants, write }
+        ModelPrefs { favorites: keys(&v["favorite"]), recent, user, variants, write }
     }
 
     pub fn is_favorite(&self, key: &str) -> bool {
@@ -93,20 +87,6 @@ impl ModelPrefs {
         self.save();
     }
 
-    /// The speed last chosen for the model `key`, if not its standard one.
-    pub fn speed(&self, key: &str) -> Option<&str> {
-        self.speeds.get(key).map(String::as_str)
-    }
-
-    /// Remembers the model `key`'s speed; none is its standard one (`models.tsx` `speed.remember`).
-    pub fn set_speed(&mut self, key: &str, speed: Option<&str>) {
-        match speed {
-            Some(speed) => self.speeds.insert(key.to_owned(), speed.to_owned()),
-            None => self.speeds.remove(key),
-        };
-        self.save();
-    }
-
     /// The effort saved under the model `key` itself: an effort's id, or `default`.
     pub fn variant(&self, key: &str) -> Option<&str> {
         self.variants.get(key).map(String::as_str)
@@ -128,13 +108,10 @@ impl ModelPrefs {
             let (p, m) = k.split_once(':')?;
             Some(json!({ "providerID": p, "modelID": m, "visibility": if *shown { "show" } else { "hide" } }))
         }).collect();
-        let speed: serde_json::Map<String, Value> = self.speeds.iter()
-            .filter_map(|(k, speed)| Some((k.split_once(':').map(|(p, m)| format!("{p}/{m}"))?, json!(speed))))
-            .collect();
         let variant: serde_json::Map<String, Value> = self.variants.iter()
             .filter_map(|(k, variant)| Some((k.split_once(':').map(|(p, m)| format!("{p}/{m}"))?, json!(variant))))
             .collect();
-        let body = json!({ "favorite": refs(&self.favorites), "recent": refs(&self.recent), "user": user, "speed": speed, "variant": variant }).to_string();
+        let body = json!({ "favorite": refs(&self.favorites), "recent": refs(&self.recent), "user": user, "variant": variant }).to_string();
         write(body);
     }
 }

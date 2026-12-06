@@ -327,7 +327,7 @@ pub fn composer(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> 
                     return;
                 }
                 tx.instant();
-                let key = s.composer_ext.pickers.standard_key(&sel.model.key());
+                let key = sel.model.key();
                 sel.model.variant = normalized.clone();
                 sel.effort = Effort::Chosen;
                 s.composer_ext.pickers.prefs.set_variant(&key, &normalized);

@@ -13,9 +13,8 @@
 //!
 //! It holds what those two places draw from, as the server's lists name it, so the catalog's own
 //! loaders read it back: a model's name, efforts, context window and whether its tokens cost
-//! money. Not what a list of models needs (what it reads, its speeds, whether it is free): the
-//! server's catalog replaces all of it when it lands, and a model that is another's speed shows
-//! under its own name until then.
+//! money. Not what a list of models needs (what it reads, whether it is free): the
+//! server's catalog replaces all of it when it lands.
 //!
 //! Written with the saved session list (`saved_list`): when the first reads land and as a
 //! window hides, closes or quits.

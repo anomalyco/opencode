@@ -432,7 +432,6 @@ mod scenes {
             latest: false,
             inputs: vec![],
             tools: true,
-            speed: None,
         }));
         super::preview_step(s, "drive", Step::Models);
     }
@@ -441,8 +440,8 @@ mod scenes {
     fn single_models(s: &mut App) {
         if !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider == "drive") {
             s.composer_ext.pickers.catalog.models.extend([
-                crate::pickers::Model { key: "drive:simulated".into(), id: "simulated".into(), provider: "drive".into(), group: "Drive".into(), name: "Drive Simulated".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true, speed: None },
-                crate::pickers::Model { key: "drive:fast".into(), id: "fast".into(), provider: "drive".into(), group: "Drive".into(), name: "Drive Fast".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true, speed: None },
+                crate::pickers::Model { key: "drive:simulated".into(), id: "simulated".into(), provider: "drive".into(), group: "Drive".into(), name: "Drive Simulated".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true },
+                crate::pickers::Model { key: "drive:fast".into(), id: "fast".into(), provider: "drive".into(), group: "Drive".into(), name: "Drive Fast".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true },
             ]);
         }
         super::preview_step(s, "drive", Step::Models);
@@ -461,8 +460,8 @@ mod scenes {
             ],
         );
         s.composer_ext.pickers.catalog.models.extend([
-            crate::pickers::Model { key: "ws-openai:gpt-5".into(), id: "gpt-5".into(), provider: "ws-openai".into(), group: "Acme / OpenAI".into(), name: "GPT-5".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true, speed: None },
-            crate::pickers::Model { key: "ws-anthropic:claude-sonnet".into(), id: "claude-sonnet".into(), provider: "ws-anthropic".into(), group: "Acme / Anthropic".into(), name: "Claude Sonnet".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true, speed: None },
+            crate::pickers::Model { key: "ws-openai:gpt-5".into(), id: "gpt-5".into(), provider: "ws-openai".into(), group: "Acme / OpenAI".into(), name: "GPT-5".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true },
+            crate::pickers::Model { key: "ws-anthropic:claude-sonnet".into(), id: "claude-sonnet".into(), provider: "ws-anthropic".into(), group: "Acme / Anthropic".into(), name: "Claude Sonnet".into(), variants: vec![], hidden: false, free: false, latest: false, inputs: vec![], tools: true },
         ]);
         super::preview_step(s, "opencode", Step::Models);
     }
@@ -593,7 +592,6 @@ mod scenes {
                     latest: true,
                     inputs: Default::default(),
                     tools: true,
-                    speed: None,
                 },
                 crate::pickers::Model {
                     key: "opencode:minimax-free".into(),
@@ -607,7 +605,6 @@ mod scenes {
                     latest: false,
                     inputs: Default::default(),
                     tools: true,
-                    speed: None,
                 },
             ];
             super::unpaid::preview(s);
