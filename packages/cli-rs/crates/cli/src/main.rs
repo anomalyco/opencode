@@ -22,6 +22,8 @@ use parse::Outcome;
 
 fn main() -> ExitCode {
     env::apply_no_proxy();
+    // The TUI does not report a resume command yet; until it does, the token is only kept from children.
+    let _resume_token = env::take_resume_token();
     // OpenSSH runs this binary as its askpass helper; that mode skips the CLI and its logs.
     if let Some(port) = askpass::port() {
         return ExitCode::from(askpass::run(&port));
