@@ -34,6 +34,7 @@ import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
+import type { CopilotRequestProvenance } from "../github-copilot/request-provenance.js"
 import { Instructions } from "../instructions/index.js"
 import { Mime } from "../mime.js"
 import { Permission } from "../permission.js"
@@ -77,6 +78,7 @@ export interface Prepared<Event = SessionRequest> {
   readonly event: Event
   readonly request: LLMRequest
   readonly options: StreamOptions
+  readonly copilotResponse?: () => CopilotRequestProvenance.Attribution | undefined
   readonly retry: (event: PluginHooks.Domains["session"]["retry"]) => Effect.Effect<void>
   /** Runs a tool call against the tools this request advertised. */
   readonly executeTool: (

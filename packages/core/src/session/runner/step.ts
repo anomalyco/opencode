@@ -12,6 +12,7 @@ import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
+import { Database } from "../../database/database.js"
 import { Permission } from "../../permission.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
@@ -19,6 +20,7 @@ import { ToolOutput } from "../../tool-output.js"
 import { QuestionTool } from "../../tool/plugin/question.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
+import { SessionHistory } from "../history.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
@@ -78,6 +80,7 @@ const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not
 /** Captures Location-scoped dependencies without introducing another service or execution loop. */
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
+  const db = (yield* Database.Service).db
   const llm = yield* AI.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
@@ -368,7 +371,10 @@ export const make = Effect.gen(function* () {
               : undefined
           const usage = record.finish ? SessionUsage.record(record.finish.usage, input.model.cost) : undefined
           if (usage) yield* Effect.annotateCurrentSpan("opencode.usage.cost_usd", usage.cost)
-          if (record.failure) yield* publisher.publishStepFailure({ ...usage, snapshot, files })
+          const connection = record.outputStarted ? input.prepared.copilotResponse?.() : undefined
+          const proof =
+            connection && SessionHistory.commitCopilotConnection(db, input.sessionID, input.assistantMessageID, connection)
+          if (record.failure) yield* publisher.publishStepFailure({ ...usage, snapshot, files }, proof)
           if (record.finish && usage && !record.failure)
             yield* bus.publish(SessionEvent.Step.Ended, {
               sessionID: input.sessionID,
@@ -379,7 +385,7 @@ export const make = Effect.gen(function* () {
               ...usage,
               snapshot,
               files,
-            })
+            }, proof)
         }
 
         if (llmError && retry?.retry && tools.declines.length === 0 && !tools.interrupted)

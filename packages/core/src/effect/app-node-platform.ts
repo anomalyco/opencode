@@ -7,15 +7,19 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { ClientTls } from "#client-tls"
 import { WebSocketConstructor } from "./websocket-constructor.js"
+import { CopilotRequestProvenance } from "../github-copilot/request-provenance.js"
 
 // Bun's fetch ends a request after five quiet minutes, before provider routes' own header and chunk timeouts.
 const withoutBunTimeout = Layer.effect(
   HttpClient.HttpClient,
   Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
-    return HttpClient.transformResponse(
-      client,
-      Effect.provideService(FetchHttpClient.RequestInit, { timeout: false } as BunFetchRequestInit),
+    return HttpClient.transformResponse(client, (effect) =>
+      Effect.gen(function* () {
+        const noRedirect = yield* CopilotRequestProvenance.NoRedirect
+        const init: BunFetchRequestInit = { timeout: false, ...(noRedirect ? { redirect: "error" } : {}) }
+        return yield* effect.pipe(Effect.provideService(FetchHttpClient.RequestInit, init))
+      }),
     )
   }),
 )
