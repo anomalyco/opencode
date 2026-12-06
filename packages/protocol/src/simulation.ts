@@ -67,7 +67,8 @@ export class SimulationRequestError extends Schema.TaggedError<SimulationRequest
   data: Schema.optionalKey(Schema.Json),
 }) {}
 
-const request = <
+/** One simulation RPC: every request fails with `SimulationRequestError`. Surface modules build their groups with it. */
+export const request = <
   const Tag extends string,
   Payload extends Schema.Top | Schema.Struct.Fields = typeof Schema.Void,
   Success extends Schema.Top = typeof Schema.Void,
@@ -88,6 +89,18 @@ export namespace Handshake {
 
   export const EndpointRole = Schema.Literals(["ui", "backend"])
   export type EndpointRole = Schema.Schema.Type<typeof EndpointRole>
+
+  /**
+   * What a `ui` endpoint draws, declared in its handshake response. Each surface has a schema module next to
+   * this one (`simulation/terminal`, `simulation/image`) with its own capabilities and RPC group; a new surface
+   * adds a module. Absent means `DefaultSurface`, so endpoints from before surfaces keep working.
+   */
+  export const Surface = Schema.NonEmptyString
+  export type Surface = Schema.Schema.Type<typeof Surface>
+  export const DefaultSurface = "terminal" satisfies Surface
+
+  /** The surface a handshake response declares. */
+  export const surfaceOf = (response: { readonly surface?: Surface }): Surface => response.surface ?? DefaultSurface
 
   export const Identity = Schema.Struct({
     name: Schema.NonEmptyString,
@@ -112,6 +125,7 @@ export namespace Handshake {
     role: EndpointRole,
     server: Identity,
     capabilities: Schema.Array(Capability).check(Schema.isUnique()),
+    surface: Schema.optionalKey(Surface),
   })
   export interface Response extends Schema.Schema.Type<typeof Response> {}
 
@@ -126,6 +140,7 @@ export namespace Handshake {
     readonly role: EndpointRole
     readonly server: Identity
     readonly capabilities: ReadonlyArray<Capability>
+    readonly surface?: Surface
   }
 
   export class RoleMismatchError extends Schema.TaggedError<RoleMismatchError>()(
@@ -189,11 +204,17 @@ export namespace Handshake {
         role: action.role,
         server: action.server,
         capabilities: Array.from(installed),
+        ...(action.surface === undefined ? {} : { surface: action.surface }),
       } satisfies Response
     })
   }
 }
 
+/**
+ * The core frontend protocol: methods that mean the same on every surface. Coordinates and sizes (`ui.mouse`,
+ * `ui.click`, `ui.resize`, `Element`) are in the surface's units: cells for a terminal, logical points for an
+ * image. Surface-specific methods (frame capture, recording) live in that surface's module.
+ */
 export namespace Frontend {
   export const Capabilities = [
     "ui.type",
@@ -204,13 +225,10 @@ export namespace Frontend {
     "ui.click",
     "ui.click.semantic",
     "ui.mouse",
-    "ui.recording.pointer",
     "ui.resize",
     "ui.matches",
     "ui.state",
     "ui.snapshot",
-    "ui.capture",
-    "ui.recording.finish",
   ] as const satisfies ReadonlyArray<Handshake.Capability>
   export type Capability = (typeof Capabilities)[number]
 
@@ -337,44 +355,6 @@ export namespace Frontend {
   })
   export interface SemanticSnapshot extends Schema.Schema.Type<typeof SemanticSnapshot> {}
 
-  export const Color = Schema.Tuple([Schema.Number, Schema.Number, Schema.Number, Schema.Number])
-  export type Color = Schema.Schema.Type<typeof Color>
-
-  export const CapturedImage = Schema.Struct({
-    x: Schema.Number,
-    y: Schema.Number,
-    width: Schema.Number,
-    height: Schema.Number,
-    pixelWidth: Schema.Number,
-    pixelHeight: Schema.Number,
-    rgba: Schema.String.check(Schema.isBase64()),
-  })
-  export interface CapturedImage extends Schema.Schema.Type<typeof CapturedImage> {}
-
-  export const CapturedFrame = Schema.Struct({
-    cols: Schema.Number,
-    rows: Schema.Number,
-    cursor: Schema.Tuple([Schema.Number, Schema.Number]),
-    lines: Schema.Array(
-      Schema.Struct({
-        spans: Schema.Array(
-          Schema.Struct({
-            text: Schema.String,
-            fg: Color,
-            bg: Color,
-            attributes: Schema.Number,
-            width: Schema.Number,
-          }),
-        ),
-      }),
-    ),
-    images: Schema.optionalKey(Schema.Array(CapturedImage)),
-  })
-  export interface CapturedFrame extends Schema.Schema.Type<typeof CapturedFrame> {}
-
-  export const RecordingFinish = Schema.String
-  export type RecordingFinish = Schema.Schema.Type<typeof RecordingFinish>
-
   export const Matches = Schema.Boolean
   export type Matches = Schema.Schema.Type<typeof Matches>
 
@@ -421,9 +401,8 @@ export namespace Frontend {
     Schema.Struct({ ...JsonRpc.RequestFields, method: Schema.Literal("ui.matches"), params: MatchesParams }),
     Schema.Struct({
       ...JsonRpc.RequestFields,
-      method: Schema.Literals(["ui.enter", "ui.state", "ui.snapshot", "ui.recording.finish"]),
+      method: Schema.Literals(["ui.enter", "ui.state", "ui.snapshot"]),
     }),
-    Schema.Struct({ ...JsonRpc.RequestFields, method: Schema.Literal("ui.capture") }),
   ])
   export type Request = Schema.Schema.Type<typeof Request>
   export const decodeRequest = Schema.decodeUnknownSync(Request)
@@ -660,13 +639,12 @@ export namespace Backend {
   export const decodeNotificationEffect = Schema.decodeUnknownEffect(Schema.fromJsonString(Notification))
 }
 
+/** The core frontend RPCs. A client merges the group of the surface it drives (`Terminal.Rpcs`, `Image.Rpcs`). */
 export const UiRpcs = RpcGroup.make(
   request("simulation.handshake", { payload: Handshake.Params, success: Handshake.Response }),
   request("ui.state", { success: Frontend.State }),
   request("ui.snapshot", { success: Frontend.SemanticSnapshot }),
-  request("ui.capture", { success: Frontend.CapturedFrame }),
   request("ui.matches", { payload: Frontend.MatchesParams, success: Frontend.Matches }),
-  request("ui.recording.finish", { success: Frontend.RecordingFinish }),
   request("ui.type", { payload: Frontend.TypeParams, success: Frontend.State }),
   request("ui.press", { payload: Frontend.PressParams, success: Frontend.State }),
   request("ui.enter", { success: Frontend.State }),

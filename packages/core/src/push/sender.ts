@@ -10,14 +10,18 @@ import { PushCrypto } from "./crypto.js"
 import { PushList } from "./list.js"
 
 export interface Notification {
-  /** What a later `clear` names: the permission request, the form, or the session for a finished turn. */
+  /** What a later `clear` names: the permission request, the form, the session for a finished turn, or a plugin's id. */
   readonly id: string
-  readonly type: "session.idle" | "question" | "permission"
+  readonly type: "turn" | "form" | "permission" | "plugin"
+  /** The session to open: the top-level one, or the one a plugin named. And the folder it works in. */
   readonly sessionID: string
+  readonly directory: string
+  /** When the event happened, in ms since the epoch. */
+  readonly time: number
   readonly title: string
   readonly body: string
-  readonly data: Record<string, string>
-  /** True when the notification needs the person, so phones at level `attention` get it. */
+  readonly data: Push.Data
+  /** True when the notification needs the person. Phones at the `attention` level get only these. */
   readonly attention: boolean
 }
 
@@ -25,14 +29,15 @@ export interface Interface {
   /** Sends to every phone that wants it, in the background. */
   readonly send: (notification: Notification) => Effect.Effect<void>
   /** Removes the notifications sent under these ids from the phones that got them, in the background. */
-  readonly clear: (ids: ReadonlyArray<string>) => Effect.Effect<void>
-  /** Removes every notification sent for this top-level session, for when the session is deleted. */
-  readonly clearSession: (sessionID: string) => Effect.Effect<void>
+  readonly clear: (ids: ReadonlyArray<string>, time: number) => Effect.Effect<void>
+  /** Removes every notification sent for this session, for when the session is deleted. */
+  readonly clearSession: (sessionID: string, time: number) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/PushSender") {}
 
 const maxMessageBytes = 2600
+const maxBodyChars = 200
 const attempts = 3
 // Which phones were sent a notification, so a clear goes only to them.
 const Sent = Schema.Struct({ sessionID: Schema.String, devices: Schema.Array(Schema.String) })
@@ -40,34 +45,112 @@ const decodeSent = Schema.decodeUnknownOption(Sent)
 const sentKey = (id: string) => `push:sent:${id}`
 const sentPrefix = "push:sent:"
 
-/** Drops characters from the end of `text` until its JSON is at least `bytes` shorter, then adds "…". */
+/**
+ * Drops characters from the end of `text` until its JSON is at least `bytes` shorter, then adds "…". Undefined when
+ * nothing is left.
+ */
 const shorten = (text: string, bytes: number) => {
   const chars = Array.from(text)
   let dropped = 0
   while (chars.length > 0 && dropped < bytes + 3) {
     dropped += Buffer.byteLength(JSON.stringify(chars.pop()), "utf8") - 2
   }
+  if (chars.length === 0) return undefined
   return chars.join("") + "…"
 }
 
+type Over = (data: Push.Data) => number
+/** One cut, applied while the message is still too big. */
+type Step = (data: Push.Data, over: Over) => Push.Data
+
+/** Keeps resources in order while they fit. The first that doesn't is shortened if that fits, and the rest are dropped. */
+const cutResources: Step = (data, over) => {
+  const all = data.resources
+  if (!all) return data
+  const cut = (kept: ReadonlyArray<string>): Push.Data => ({
+    ...data,
+    resources: kept,
+    ...(kept.length < all.length && { resourceCount: all.length }),
+    truncated: true,
+  })
+  const kept: string[] = []
+  for (const item of all) {
+    const bytes = over(cut([...kept, item]))
+    if (bytes > 0) {
+      const short = shorten(item, bytes)
+      return cut(short === undefined ? kept : [...kept, short])
+    }
+    kept.push(item)
+  }
+  return cut(kept)
+}
+
+/** A cut to the form's field. `change` returns undefined when it has nothing to cut. */
+const cutField =
+  (change: (field: Push.Field, over: (field: Push.Field) => number) => Push.Field | undefined): Step =>
+  (data, over) => {
+    const [field] = data.fields ?? []
+    const cut = (field: Push.Field): Push.Data => ({ ...data, fields: [field], truncated: true })
+    const next = field && change(field, (field) => over(cut(field)))
+    return next ? cut(next) : data
+  }
+
+// In the order of specs/v2/push.md: bulk goes before small facts.
+const steps: ReadonlyArray<Step> = [
+  (data) => (data.inlineReply ? { ...data, inlineReply: undefined, truncated: true } : data),
+  (data) => (data.text === undefined ? data : { ...data, text: undefined, truncated: true }),
+  (data, over) => {
+    if (data.error?.message === undefined) return data
+    const marked: Push.Data = { ...data, truncated: true }
+    return { ...marked, error: { ...data.error, message: shorten(data.error.message, over(marked)) } }
+  },
+  cutResources,
+  cutField((field) =>
+    field.options?.some((option) => option.description !== undefined)
+      ? { ...field, options: field.options.map((option) => ({ label: option.label, value: option.value })) }
+      : undefined,
+  ),
+  cutField((field, over) =>
+    field.description === undefined ? undefined : { ...field, description: shorten(field.description, over(field)) },
+  ),
+]
+
 /**
- * The JSON the phone decrypts, with the body shortened so the box stays within the relay's limit. Only the body can be
- * long: a question's text is free-form, while titles are short and `data` holds ids and names.
+ * The JSON the phone decrypts, cut so the box stays within the relay's limit. Anything cut or left out of `data` sets
+ * `truncated: true`. Ids, the title and the body are never cut. The format is described in specs/v2/push.md.
  */
 export const message = (notification: Notification) => {
-  const make = (body: string) =>
+  const chars = Array.from(notification.body)
+  const body = chars.length > maxBodyChars ? chars.slice(0, maxBodyChars - 1).join("") + "…" : notification.body
+  const make = (data: Push.Data, directory?: string) =>
     JSON.stringify({
       v: 1,
-      id: notification.id,
       type: notification.type,
+      id: notification.id,
+      time: notification.time,
       sessionID: notification.sessionID,
+      directory,
+      ...(notification.attention && { attention: true }),
       title: notification.title,
       body,
-      data: notification.data,
+      data,
     })
-  const over = Buffer.byteLength(make(notification.body), "utf8") - maxMessageBytes
-  if (over <= 0) return make(notification.body)
-  return make(shorten(notification.body, over))
+  const over: Over = (data) => Buffer.byteLength(make(data, notification.directory), "utf8") - maxMessageBytes
+  const data = steps.reduce((data, step) => (over(data) > 0 ? step(data, over) : data), notification.data)
+  if (over(data) <= 0) return make(data, notification.directory)
+  return make({
+    requestID: data.requestID,
+    formID: data.formID,
+    replySessionID: data.replySessionID,
+    kind: data.kind,
+    fieldCount: data.fieldCount,
+    decisions: data.decisions,
+    outcome: data.outcome,
+    messageID: data.messageID,
+    idleMessageID: data.idleMessageID,
+    background: data.background,
+    truncated: true,
+  })
 }
 
 export const level = (device: PushList.Stored, sessions: Record<string, Push.Bell>, sessionID: string) =>
@@ -137,7 +220,7 @@ const layer = Layer.effect(
       )
     })
 
-    const clear = Effect.fn("PushSender.clear")(function* (ids: ReadonlyArray<string>) {
+    const clear = Effect.fn("PushSender.clear")(function* (ids: ReadonlyArray<string>, time: number) {
       const cleared: (typeof Sent.Type & { id: string })[] = []
       for (const id of ids) {
         const sent = yield* getSent(id)
@@ -150,34 +233,25 @@ const layer = Layer.effect(
         cleared.flatMap((item) =>
           targets.devices
             .filter((device) => item.devices.includes(device.id))
-            .map((device) =>
-              push(device, JSON.stringify({ v: 1, id: item.id, type: "clear", sessionID: item.sessionID }), true),
-            ),
+            .map((device) => push(device, JSON.stringify({ v: 1, type: "clear", ids: [item.id], time }), true)),
         ),
         Effect.ignoreCause({ log: "Warn", message: "Failed to clear a push notification" }),
         { concurrency: "unbounded", discard: true },
       )
     })
 
-    const clearSession = Effect.fn("PushSender.clearSession")(function* (sessionID: string) {
-      const ids: string[] = []
-      let after: string | undefined
-      while (true) {
-        const page = yield* kv.scan({ prefix: sentPrefix, after, limit: 1000 })
-        for (const entry of page.entries) {
-          const sent = decodeSent(entry.value)
-          if (Option.isSome(sent) && sent.value.sessionID === sessionID) ids.push(entry.key.slice(sentPrefix.length))
-        }
-        if (!page.next) break
-        after = page.next
-      }
-      yield* clear(ids)
+    const clearSession = Effect.fn("PushSender.clearSession")(function* (sessionID: string, time: number) {
+      const ids = (yield* KV.scanAll(kv, sentPrefix, 1000)).flatMap((entry) => {
+        const sent = decodeSent(entry.value)
+        return Option.isSome(sent) && sent.value.sessionID === sessionID ? [entry.key.slice(sentPrefix.length)] : []
+      })
+      yield* clear(ids, time)
     })
 
     return Service.of({
       send: (notification) => deliver(notification).pipe(Effect.forkIn(scope), Effect.asVoid),
-      clear: (ids) => clear(ids).pipe(Effect.forkIn(scope), Effect.asVoid),
-      clearSession: (sessionID) => clearSession(sessionID).pipe(Effect.forkIn(scope), Effect.asVoid),
+      clear: (ids, time) => clear(ids, time).pipe(Effect.forkIn(scope), Effect.asVoid),
+      clearSession: (sessionID, time) => clearSession(sessionID, time).pipe(Effect.forkIn(scope), Effect.asVoid),
     })
   }),
 )

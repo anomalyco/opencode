@@ -1,21 +1,26 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, type LanguageModel, LLMResponse, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { AmazonBedrock, Anthropic, Google, OpenAI, XAI } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, type LanguageModel, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { LLMResponse } from "../../src/schema/index.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { Google } from "../../src/providers/google.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { XAI } from "../../src/providers/xai.js"
 import { tool } from "../../src/tool.js"
 import { runTools } from "../lib/tool-runtime.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const CODE = "ORCHID-7391"
 const PDF =
   "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA1IDAgUiA+PiA+PiAvQ29udGVudHMgNCAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA3NSA+PgpzdHJlYW0KQlQKL0YxIDE4IFRmCjcyIDcyMCBUZAooUERGIGNhc3NldHRlIHZlcmlmaWNhdGlvbiBjb2RlOiBPUkNISUQtNzM5MSkgVGoKRVQKZW5kc3RyZWFtCmVuZG9iago1IDAgb2JqCjw8IC9UeXBlIC9Gb250IC9TdWJ0eXBlIC9UeXBlMSAvQmFzZUZvbnQgL0hlbHZldGljYSA+PgplbmRvYmoKeHJlZgowIDYKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAwMDAwMDExNSAwMDAwMCBuIAowMDAwMDAwMjQxIDAwMDAwIG4gCjAwMDAwMDAzNjUgMDAwMDAgbiAKdHJhaWxlcgo8PCAvU2l6ZSA2IC9Sb290IDEgMCBSID4+CnN0YXJ0eHJlZgo0MzUKJSVFT0YK"
 
-const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" })
-const anthropic = Anthropic.configure({ apiKey: process.env.ANTHROPIC_API_KEY ?? "fixture" })
-const google = Google.configure({ apiKey: process.env.GOOGLE_API_KEY ?? "fixture" })
-const xai = XAI.configure({ apiKey: process.env.XAI_API_KEY ?? "fixture" })
-const bedrock = AmazonBedrock.configure({
+const openai = OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" })
+const anthropic = Anthropic.anthropic({ apiKey: process.env.ANTHROPIC_API_KEY ?? "fixture" })
+const google = Google.google({ apiKey: process.env.GOOGLE_API_KEY ?? "fixture" })
+const xai = XAI.xai({ apiKey: process.env.XAI_API_KEY ?? "fixture" })
+const bedrock = AmazonBedrock.amazonBedrock({
   apiKey: process.env.AWS_BEDROCK_API_KEY ?? "fixture",
   region: process.env.AWS_REGION ?? "us-east-1",
 })
@@ -38,7 +43,7 @@ const targets: ReadonlyArray<{
     requires: "OPENAI_API_KEY",
     filename: "verification.pdf",
     maxTokens: 40,
-    model: openai.responses("gpt-4o-mini"),
+    model: openai.model("gpt-4o-mini"),
   },
   {
     id: "anthropic",
@@ -68,7 +73,7 @@ const targets: ReadonlyArray<{
     requires: "XAI_API_KEY",
     filename: "verification.pdf",
     maxTokens: 40,
-    model: xai.responses("grok-4.5"),
+    model: xai.model("grok-4.5", { api: "responses" }),
   },
   {
     id: "bedrock",
@@ -93,7 +98,7 @@ const readPdfRuntime = tool({
   name: "read_pdf",
   description: readPdf.description,
   input: Schema.Struct({ path: Schema.String }),
-  success: Schema.String,
+  output: Schema.String,
   execute: () => Effect.succeed("PDF read successfully"),
   toModelOutput: () => [
     { type: "text", text: "PDF read successfully" },
@@ -107,7 +112,7 @@ const readPdfRuntime = tool({
 })
 
 const expectCode = (response: LLMResponse) => {
-  expect(response.finishReason.normalized).toBe("stop")
+  expect(response.finish.reason).toBe("stop")
   expect(response.text.toUpperCase()).toContain(CODE)
 }
 
@@ -124,9 +129,8 @@ describe("PDF recorded", () => {
       },
       Effect.gen(function* () {
         expectCode(
-          yield* LLMClient.generate(
+          yield* generateResponse(
             ai.request({
-              id: `recorded_pdf_${target.id}_user_input`,
               model: target.model,
               cache: "none",
               maxTokens: target.maxTokens,
@@ -157,7 +161,6 @@ describe("PDF recorded", () => {
           const events = Array.from(
             yield* runTools({
               request: ai.request({
-                id: "recorded_pdf_gemini_tool_result",
                 model: target.model,
                 system:
                   "Call read_pdf exactly once with path verification.pdf, then reply only with the verification code from its PDF.",
@@ -169,15 +172,14 @@ describe("PDF recorded", () => {
               tools: [readPdfRuntime],
             }).pipe(Stream.runCollect),
           )
-          expect(events.at(-1)).toMatchObject({ type: "finish", reason: { normalized: "stop" } })
+          expect(events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
           expect(LLMResponse.text({ events }).toUpperCase()).toContain(CODE)
           return
         }
 
         expectCode(
-          yield* LLMClient.generate(
+          yield* generateResponse(
             ai.request({
-              id: `recorded_pdf_${target.id}_tool_result`,
               model: target.model,
               system: "Read the PDF returned by the tool and follow the user's response format exactly.",
               cache: "none",

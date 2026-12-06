@@ -95,6 +95,9 @@ export function normalizePastedFilepath(value: string, platform: string) {
   const url = decodeFileURL(raw, platform)
   if (url) return url
   if (platform === "win32") return raw
+  // WSL mounts Windows drives under /mnt/<drive>, and Windows tools paste their own paths.
+  const drive = raw.match(/^([A-Za-z]):[\\/]/)
+  if (drive) return `/mnt/${drive[1].toLowerCase()}/${raw.slice(3).replaceAll("\\", "/")}`
   return raw.replace(/\\(.)/g, "$1")
 }
 

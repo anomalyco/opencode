@@ -11,6 +11,8 @@ use opencode_ui::select::{Choice, Detail, select};
 use opencode_ui::theme::ModeSetting;
 use serde_json::Map;
 
+use super::scroll_config;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Lit {
     Bool(bool),
@@ -228,6 +230,24 @@ pub const SETTINGS: &[Setting] = &[
         true,
         &["tokens per second", "throughput"],
     ),
+    toggle(
+        "Session cost",
+        "Session",
+        &["session", "footer_cost"],
+        "Whether the session's cost is shown in the footer (Quiet chrome)",
+        false,
+        &["spend", "cost", "price", "footer", "money"],
+    ),
+    choice(
+        "Context ring",
+        "Session",
+        &["session", "context_ring"],
+        "How the footer's context ring is drawn (Quiet chrome); slices need a Nerd Font, pixels kitty graphics",
+        S("quarters"),
+        &[S("quarters"), S("slices"), S("pixels")],
+        &[],
+        &["pie", "context", "footer", "nerd font", "graphics"],
+    ),
     choice(
         "New session location",
         "Session",
@@ -367,6 +387,14 @@ pub const SETTINGS: &[Setting] = &[
         "Whether attached images are previewed in the prompt",
         false,
         &["attachments", "clipboard", "images", "prompt"],
+    ),
+    toggle(
+        "Shortcut hints",
+        "Input",
+        &["prompt", "hints"],
+        "Whether agent and command shortcuts are shown under the prompt",
+        true,
+        &["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
     ),
     number(
         "Leader timeout",
@@ -613,6 +641,7 @@ fn apply(tui: &Tui, info: Info) {
         tui.theme_changed();
     }
     opencode_ui::motion::set_running(&tui.app, opencode_ui::motion::enabled(info.animations));
+    tui.dialogs.set_scroll(scroll_config(&info));
     let leader = tui.settings.config().leader_timeout;
     tui.keymap.set_leader_timeout(leader);
     let keybinds = tui.settings.config().keybinds();

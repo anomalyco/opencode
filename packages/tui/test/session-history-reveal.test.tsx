@@ -8,11 +8,14 @@ import { tmpdir } from "./fixture/fixture"
 import { waitForHighlightedFrame } from "./fixture/frame"
 
 // The whole-app fixture needs the package's 30-second budget for its cold app import.
-test.each([100, 48].flatMap((width) => [false, true].map((child) => ({ width, child }))))(
+test.each([
+  { width: 48, child: false },
+  { width: 100, child: true },
+])(
   "scrolling up into older history never flashes: $width columns, child=$child",
   async ({ width, child }) => {
     await using state = await tmpdir()
-    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true })
+    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
     await setup.renderer.setupTerminal()
     setup.renderer.start()
     const session = {

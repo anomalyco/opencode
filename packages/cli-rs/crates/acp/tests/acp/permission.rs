@@ -45,7 +45,7 @@ async fn forwards_allow_once_and_allow_always_selections_to_the_server() {
                             session,
                             "perm_once",
                             json!({
-                                "action": "shell", "metadata": { "command": "printf hello" },
+                                "action": "shell", "save": ["printf *"], "metadata": { "command": "printf hello" },
                                 "source": { "type": "tool", "messageID": "msg_allow", "id": "call_once" },
                             }),
                         ),
@@ -53,7 +53,7 @@ async fn forwards_allow_once_and_allow_always_selections_to_the_server() {
                             session,
                             "perm_always",
                             json!({
-                                "action": "read", "metadata": { "path": "/workspace/file.ts" },
+                                "action": "read", "save": ["*"], "metadata": { "path": "/workspace/file.ts" },
                                 "source": { "type": "tool", "messageID": "msg_allow", "id": "call_always" },
                             }),
                         ),
@@ -110,6 +110,14 @@ async fn forwards_allow_once_and_allow_always_selections_to_the_server() {
                 "locations": [{ "path": "/workspace/file.ts" }], "rawInput": { "path": "/workspace/file.ts" },
             },
         }),
+    );
+    // Nothing to save, so no "Always allow".
+    assert_eq!(
+        permissions[2]["options"],
+        json!([
+            { "optionId": "once", "kind": "allow_once", "name": "Allow once" },
+            { "optionId": "reject", "kind": "reject_once", "name": "Reject" },
+        ])
     );
     assert_eq!(
         decisions(&acp),
@@ -307,7 +315,11 @@ async fn previews_added_files_as_new_and_deleted_files_as_empty() {
                 session,
                 "call_add",
                 "patch",
-                json!({ "patchText": patch(&["*** Add File: added.ts", "+one"]) }),
+                json!({ "patchText": patch(&[
+                    "*** Add File: added.ts", "+one",
+                    "*** Add File: notes.md", "+# Title", "+",
+                    "*** Add File: blank.txt", "+",
+                ]) }),
                 json!({}),
             ));
             events.push(permission_asked(
@@ -359,7 +371,11 @@ async fn previews_added_files_as_new_and_deleted_files_as_empty() {
             json!([diff("file.ts", json!("one\r\ntwo\r\n"), "one\r\nthree\r\n")]),
             json!([diff("first.ts", json!("one\n"), "two\n"), diff("second.ts", json!("alpha\n"), "beta\n"),]),
             json!([diff("written.ts", Value::Null, "two\n")]),
-            json!([diff("added.ts", Value::Null, "one\n")]),
+            json!([
+                diff("added.ts", Value::Null, "one\n"),
+                diff("notes.md", Value::Null, "# Title\n\n"),
+                diff("blank.txt", Value::Null, "\n"),
+            ]),
             json!([diff("gone.ts", json!("gone\n"), "")]),
             Value::Null,
             Value::Null,

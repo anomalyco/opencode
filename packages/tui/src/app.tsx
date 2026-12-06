@@ -63,7 +63,7 @@ import { SessionTabsProvider, useSessionTabs } from "./context/session-tabs"
 import { LocationProvider, useLocation } from "./context/location"
 import { LocalProvider, useLocal } from "./context/local"
 import { PermissionProvider } from "./context/permission"
-import { DialogModel } from "./component/dialog-model"
+import { DialogModel, openAfterSignIn } from "./component/dialog-model"
 import { useConnected } from "./component/use-connected"
 import { DialogMcp } from "./component/dialog-mcp"
 import { DialogUsage } from "./component/usage"
@@ -211,6 +211,7 @@ export type TuiInput = {
       }
     | undefined
   >
+  reconnectDelay?: number
   log?: LogSink
 }
 
@@ -411,6 +412,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                               url={input.server.endpoint.url}
                                               headers={headers}
                                               service={service}
+                                              reconnectDelay={input.reconnectDelay}
                                             >
                                               <PermissionProvider>
                                                 <DataProvider directory={directory}>
@@ -681,7 +683,8 @@ function App() {
   })
 
   const args = useArgs()
-  const startupPrompt = args.prompt ? { text: args.prompt, files: [], agents: [], pasted: [] } : undefined
+  const startupText = args.sessionID || args.continue ? args.takePrompt() : undefined
+  const startupPrompt = startupText ? { text: startupText, files: [], agents: [], pasted: [] } : undefined
   onMount(() => {
     batch(() => {
       if (args.agent) local.agent.set(args.agent)
@@ -1064,9 +1067,7 @@ function App() {
         slash: { name: "connect", aliases: ["login", "auth"] },
         run: () => {
           dialog.replace(() => (
-            <DialogIntegration
-              onConnected={(integrationID) => dialog.replace(() => <DialogModel integrationID={integrationID} />)}
-            />
+            <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
           ))
         },
         category: "Integration",

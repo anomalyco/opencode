@@ -10,7 +10,7 @@ import { tmpdir } from "./fixture/fixture"
 // after scrolling to the top) must still toggle when its disclosure is clicked.
 test("clicking a backfilled thought group toggles it", async () => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width: 112, height: 34, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 112, height: 34, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const session = {

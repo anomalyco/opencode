@@ -7,7 +7,7 @@ use opencode_api::generated::*;
 
 use crate::forms::{Form, FormRead};
 use crate::location::{Catalog, Loaded, Location};
-use crate::messages::Page;
+use crate::messages::{HeadPages, Page, StreamPart};
 use crate::reads::ReadKey;
 use crate::sessions::{Outcome, SessionKey};
 use crate::state::{Error, State};
@@ -41,7 +41,7 @@ pub(crate) enum Completion {
     Active(u64, Result<SessionActiveOutput, Error>),
     /// A follow-up read found the session missing.
     Missing(SessionID),
-    Messages(Head, Result<SessionMessagesResponse, Error>),
+    Messages(Head, Result<HeadPages, Error>),
     Message {
         session: SessionID,
         incarnation: u64,
@@ -122,6 +122,7 @@ pub(crate) struct Info {
 }
 
 /// A read of the newest transcript page, in the transcript window `incarnation`.
+#[derive(Clone)]
 pub(crate) struct Head {
     pub(crate) ticket: Ticket,
     pub(crate) session: SessionID,
@@ -233,8 +234,7 @@ pub(crate) enum Effect {
 /// head read replays them.
 #[derive(Clone, Copy)]
 pub(crate) enum Delta<'a> {
-    Text { session: &'a str, message: &'a str, delta: &'a str },
-    Reasoning { session: &'a str, message: &'a str, delta: &'a str },
+    Fragment { session: &'a str, message: &'a str, part: StreamPart, delta: &'a str },
     ToolInput { session: &'a str, message: &'a str, tool: &'a str, delta: &'a str },
     Compaction { session: &'a str, text: &'a str },
 }
@@ -245,7 +245,8 @@ impl<'a> Delta<'a> {
         Some(match event {
             V2Event::SessionTextDelta(event) => {
                 let data = &event.data;
-                Delta::Text {
+                Delta::Fragment {
+                    part: StreamPart::Text(data.ordinal),
                     session: data.session_id.as_str(),
                     message: data.assistant_message_id.as_str(),
                     delta: &data.delta,
@@ -253,7 +254,8 @@ impl<'a> Delta<'a> {
             }
             V2Event::SessionReasoningDelta(event) => {
                 let data = &event.data;
-                Delta::Reasoning {
+                Delta::Fragment {
+                    part: StreamPart::Reasoning(data.ordinal),
                     session: data.session_id.as_str(),
                     message: data.assistant_message_id.as_str(),
                     delta: &data.delta,
@@ -392,6 +394,9 @@ impl State {
                 // coalesced (`resync`, a queue-full drop): what the old stream left cached is
                 // stale, and every view must look again.
                 if self.connected {
+                    for session in self.sessions.iter_mut() {
+                        session.seal_anchor();
+                    }
                     self.invalidate_all();
                 } else {
                     // The first stream opens after the route reads, and the server does not replay what it sent
@@ -473,6 +478,7 @@ impl State {
             V2Event::SessionToolInputStarted(event) => self.on_tool_input_started(event),
             V2Event::SessionToolInputEnded(event) => self.on_tool_input_ended(&event.data),
             V2Event::SessionToolCalled(event) => self.on_tool_called(event),
+            V2Event::SessionToolDurable(event) => self.on_tool_durable(&event.data),
             V2Event::SessionToolProgress(event) => self.on_tool_progress(&event.data),
             V2Event::SessionToolSuccess(event) => self.on_tool_success(event),
             V2Event::SessionToolFailed(event) => self.on_tool_failed(event),

@@ -39,7 +39,7 @@ ${tools.join("\n")}`
 
 // An update names what changed for the model: namespaces and tools that came or went, and signatures it was shown
 // that changed, even if they are no longer shown. Shown tools shifting because other namespaces came or went is left
-// out. New signatures share a fixed budget while the catalog is partial, and the rest are counted.
+// out. Signatures for tools added to existing namespaces share a fixed budget while the catalog is partial, and the rest are counted.
 export function update(
   previous: CodeModeCatalog.Summary,
   current: CodeModeCatalog.Summary,
@@ -75,24 +75,20 @@ ${render(current)}`
       const listing = lookup(entry.path)
       return listing === undefined || listing.line === entry.line ? [] : [listing]
     })
-  const budget = complete(current) ? Infinity : UPDATE_BUDGET / (restated.length + (added.length > 0 ? 1 : 0) || 1)
-
   const parts = ["The Code Mode tool catalog has changed."]
   if (restated.length > 0) {
     parts.push(
       [
         "New tools are available:",
-        ...restated.map((namespace) => {
-          const shown = fit(namespace.tools, lookup, budget)
-          return [CodeModeCatalog.namespaceLine(namespace, shown.length), ...shown.map((entry) => entry.line)].join(
-            "\n",
-          )
-        }),
+        ...restated.flatMap((namespace) => [
+          CodeModeCatalog.namespaceLine(namespace),
+          ...namespace.entries.map((entry) => entry.line),
+        ]),
       ].join("\n"),
     )
   }
   if (added.length > 0) {
-    const shown = fit(added, lookup, budget)
+    const shown = fit(added, lookup, complete(current) ? Infinity : UPDATE_BUDGET)
     const rest = added.length - shown.length
     parts.push(
       [
