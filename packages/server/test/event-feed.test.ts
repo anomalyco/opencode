@@ -4,7 +4,8 @@ import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/schema/credential"
 import { Event } from "@opencode/schema/event"
 import { IntegrationID } from "@opencode/schema/integration-id"
-import { Deferred, Effect, Exit, Fiber, Option, Schema, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Option, Schema, Scope, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { it } from "../../core/test/lib/effect"
 import { EventFeed } from "../src/event-feed"
 
@@ -196,6 +197,202 @@ describe("EventFeed", () => {
       if (Exit.isSuccess(exit)) return
       expect(Option.getOrUndefined(Exit.findErrorOption(exit))).toBeInstanceOf(EventFeed.EncodingError)
       expect(Array.from(yield* Fiber.join(received))).toEqual(["evt_good"])
+    }),
+  )
+
+  it.effect("evicts only subscribers whose queued UTF-8 bytes exceed maxBytes", () =>
+    Effect.gen(function* () {
+      const source = makeSource()
+      const feed = yield* EventFeed.make(source.observe, {
+        maxBytes: 12,
+        encode: (event) => event.id, // "evt_one" = 7 bytes; two queued = 14 > 12
+      })
+      const slow = (yield* feed.subscribe()).events
+      const fast = (yield* feed.subscribe()).events
+      const first = yield* Deferred.make<void>()
+      const second = yield* Deferred.make<void>()
+      const received = new Array<string>()
+      const fastFiber = yield* fast.pipe(
+        Stream.take(3),
+        Stream.runForEach((frame) =>
+          Effect.sync(() => received.push(frame)).pipe(
+            Effect.andThen(
+              frame === "evt_one"
+                ? Deferred.succeed(first, undefined)
+                : frame === "evt_two"
+                  ? Deferred.succeed(second, undefined)
+                  : Effect.void,
+            ),
+          ),
+        ),
+        Effect.forkScoped,
+      )
+
+      yield* source.publish(event("one"))
+      yield* Deferred.await(first)
+      yield* source.publish(event("two"))
+      yield* Deferred.await(second)
+      yield* source.publish(event("six"))
+
+      yield* Fiber.join(fastFiber)
+      const result = yield* slow.pipe(Stream.runCollect, Effect.exit)
+      expect(received).toEqual(["evt_one", "evt_two", "evt_six"])
+      expect(Exit.isFailure(result)).toBeTrue()
+      if (Exit.isSuccess(result)) return
+      expect(Option.getOrUndefined(Exit.findErrorOption(result))).toBeInstanceOf(EventFeed.SubscriberOverflowError)
+    }),
+  )
+
+  it.effect("allows a single oversized frame on an empty queue and evicts if another arrives before drain", () =>
+    Effect.gen(function* () {
+      const source = makeSource()
+      const feed = yield* EventFeed.make(source.observe, {
+        maxBytes: 4,
+        encode: (payload) => payload.id,
+      })
+      const slow = (yield* feed.subscribe()).events
+      const fast = (yield* feed.subscribe()).events
+      const firstDrained = yield* Deferred.make<void>()
+      const received = new Array<string>()
+      const fastFiber = yield* fast.pipe(
+        Stream.take(2),
+        Stream.runForEach((frame) =>
+          Effect.sync(() => received.push(frame)).pipe(
+            Effect.andThen(frame === "evt_oversized" ? Deferred.succeed(firstDrained, undefined) : Effect.void),
+          ),
+        ),
+        Effect.forkScoped,
+      )
+
+      yield* source.publish(event("oversized"))
+      yield* Deferred.await(firstDrained)
+      yield* source.publish(event("oversized_two"))
+
+      yield* Fiber.join(fastFiber)
+      expect(received).toEqual(["evt_oversized", "evt_oversized_two"])
+
+      const slowResult = yield* slow.pipe(Stream.runCollect, Effect.exit)
+      expect(Exit.isFailure(slowResult)).toBeTrue()
+      if (Exit.isSuccess(slowResult)) return
+      expect(Option.getOrUndefined(Exit.findErrorOption(slowResult))).toBeInstanceOf(EventFeed.SubscriberOverflowError)
+    }),
+  )
+
+  it.effect("delivers a 5 x 1 MB synchronous burst to an active reader while evicting a stalled reader", () =>
+    Effect.gen(function* () {
+      const oneMb = "x".repeat(1024 * 1024)
+      const source = makeSource()
+      const feed = yield* EventFeed.make(source.observe, {
+        encode: (payload) => `${payload.id}:${oneMb}`,
+      })
+      const stalled = (yield* feed.subscribe()).events
+      const active = (yield* feed.subscribe()).events
+      const activeFiber = yield* active.pipe(
+        Stream.take(5),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      const ids = ["one", "two", "three", "four", "five"]
+      yield* Effect.forEach(ids, (id) => source.publish(event(id)), { discard: true })
+
+      const received = Array.from(yield* Fiber.join(activeFiber))
+      expect(received.map((frame) => frame.slice(0, frame.indexOf(":")))).toEqual(ids.map((id) => `evt_${id}`))
+
+      const stalledResult = yield* stalled.pipe(Stream.runCollect, Effect.exit)
+      expect(Exit.isFailure(stalledResult)).toBeTrue()
+      if (Exit.isSuccess(stalledResult)) return
+      const error = Option.getOrUndefined(Exit.findErrorOption(stalledResult))
+      expect(error).toBeInstanceOf(EventFeed.SubscriberOverflowError)
+      if (!(error instanceof EventFeed.SubscriberOverflowError)) return
+      expect(error.maxBytes).toBe(EventFeed.SubscriberMaxBytes)
+      expect(error.message).toContain(`${EventFeed.SubscriberMaxBytes} bytes`)
+    }),
+  )
+
+  it.effect("shares a single pre-encoded Uint8Array frame across subscribeBytes consumers", () =>
+    Effect.gen(function* () {
+      let encodes = 0
+      const source = makeSource()
+      const feed = yield* EventFeed.make(source.observe, {
+        encode: (payload) => {
+          encodes += 1
+          return EventFeed.frame(payload)
+        },
+      })
+      const first = (yield* feed.subscribeBytes()).events
+      const second = (yield* feed.subscribeBytes()).events
+      const left = yield* first.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+      const right = yield* second.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+
+      const payload = event("shared")
+      yield* source.publish(payload)
+
+      const leftFrames = Array.from(yield* Fiber.join(left))
+      const rightFrames = Array.from(yield* Fiber.join(right))
+      expect(encodes).toBe(1)
+      expect(leftFrames[0]).toBe(rightFrames[0])
+      expect(new TextDecoder().decode(leftFrames[0])).toBe(EventFeed.frame(payload))
+    }),
+  )
+
+  it.effect("deduplicates repeated event types and skips encoding when no subscriber matches", () =>
+    Effect.gen(function* () {
+      let encodes = 0
+      const source = makeSource()
+      const feed = yield* EventFeed.make(source.observe, {
+        encode: (payload) => {
+          encodes += 1
+          return payload.id
+        },
+      })
+      const filtered = (yield* feed.subscribe([Agent.Event.Updated.type, Agent.Event.Updated.type])).events
+      const received = yield* filtered.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+
+      yield* source.publish({
+        id: Event.ID.create(),
+        created: Date.now(),
+        type: Credential.Event.Switched.type,
+        data: {
+          credentialID: Credential.ID.make("cred_unused"),
+          integrationID: IntegrationID.make("openai"),
+        },
+      })
+      expect(encodes).toBe(0)
+
+      yield* source.publish(event("once"))
+      expect(Array.from(yield* Fiber.join(received))).toEqual(["evt_once"])
+      expect(encodes).toBe(1)
+    }),
+  )
+
+  it.effect("shares one heartbeat timer and pre-encoded buffer across opted-in streams", () =>
+    Effect.gen(function* () {
+      const source = makeSource()
+      const feed = yield* EventFeed.make(source.observe, { heartbeatInterval: "15 seconds" })
+      const plain = (yield* feed.subscribeBytes()).events
+      const scopeA = yield* Scope.make()
+      const scopeB = yield* Scope.make()
+      const subA = (yield* feed.subscribeBytes(undefined, { heartbeat: true }).pipe(Scope.provide(scopeA))).events
+      const subB = (yield* feed.subscribeBytes(undefined, { heartbeat: true }).pipe(Scope.provide(scopeB))).events
+
+      const takeA = yield* subA.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+      const takeB = yield* subB.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+      const takePlain = yield* plain.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
+
+      yield* TestClock.adjust("15 seconds")
+      const framesA = Array.from(yield* Fiber.join(takeA))
+      const framesB = Array.from(yield* Fiber.join(takeB))
+      expect(framesA[0]).toBe(framesB[0])
+      expect(new TextDecoder().decode(framesA[0])).toBe(": heartbeat\n\n")
+
+      yield* Scope.close(scopeA, Exit.void)
+      yield* Scope.close(scopeB, Exit.void)
+
+      // Plain subscriber never received a heartbeat; next frame is the published event.
+      yield* source.publish(event("after-heartbeat"))
+      const plainFrames = Array.from(yield* Fiber.join(takePlain))
+      expect(new TextDecoder().decode(plainFrames[0])).toContain("evt_after-heartbeat")
     }),
   )
 })
