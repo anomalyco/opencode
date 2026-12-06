@@ -1,50 +1,50 @@
 import { describe, expect, test } from "bun:test"
+import { filterList } from "./picker-list"
 import {
-  createFontPickerState,
-  filterFontOptions,
+  createFilterablePickerState,
   selectActiveKey,
   selectNavSource,
   selectPopoverOpen,
   selectQuery,
-  transitionFontPicker,
-  type FontPickerEvent,
-  type FontPickerState,
-  type FontPickerTransition,
-} from "./font-picker-machine"
+  transitionFilterablePicker,
+  type FilterablePickerEvent,
+  type FilterablePickerState,
+  type FilterablePickerTransition,
+} from "./filterable-picker-machine"
 
 const FONTS = ["Consolas", "JetBrains Mono", "Ubuntu", "Ubuntu Mono", "Inter"] as const
 
-function run(state: FontPickerState, ...events: FontPickerEvent[]) {
-  const steps: FontPickerTransition[] = []
-  events.forEach((event) => steps.push(transitionFontPicker(steps.at(-1)?.state ?? state, event)))
+function run(state: FilterablePickerState, ...events: FilterablePickerEvent[]) {
+  const steps: FilterablePickerTransition[] = []
+  events.forEach((event) => steps.push(transitionFilterablePicker(steps.at(-1)?.state ?? state, event)))
 
   return steps
 }
 
-const open = (currentKey = "Inter"): FontPickerEvent => ({ type: "popover.opened", currentKey })
+const open = (currentKey = "Inter"): FilterablePickerEvent => ({ type: "popover.opened", currentKey })
 
-describe("filterFontOptions", () => {
+describe("filterList", () => {
   const match = (font: string, query: string) => font.toLowerCase().includes(query.toLowerCase())
 
   test("preserves order when query is empty or whitespace", () => {
-    expect(filterFontOptions(["Consolas", "Ubuntu", "Inter"], "   ", match)).toEqual(["Consolas", "Ubuntu", "Inter"])
+    expect(filterList(["Consolas", "Ubuntu", "Inter"], "   ", match)).toEqual(["Consolas", "Ubuntu", "Inter"])
   })
 
   test("filters fonts with a trimmed, case-insensitive query", () => {
-    expect(filterFontOptions(FONTS, "  ubun  ", match)).toEqual(["Ubuntu", "Ubuntu Mono"])
+    expect(filterList(FONTS, "  ubun  ", match)).toEqual(["Ubuntu", "Ubuntu Mono"])
   })
 })
 
 describe("font picker state machine", () => {
   test("starts closed and ignores non-open events while closed", () => {
-    const closed = createFontPickerState()
+    const closed = createFilterablePickerState()
 
     expect(selectPopoverOpen(closed)).toBe(false)
     expect(selectQuery(closed)).toBe("")
     expect(selectActiveKey(closed)).toBe("")
     expect(selectNavSource(closed)).toBe("init")
 
-    const ignored: FontPickerEvent[] = [
+    const ignored: FilterablePickerEvent[] = [
       { type: "popover.closed", restoreFocus: true },
       { type: "disposed" },
       { type: "query.changed", query: "u", filteredKeys: ["Ubuntu"] },
@@ -53,14 +53,14 @@ describe("font picker state machine", () => {
     ]
 
     for (const event of ignored) {
-      const next = transitionFontPicker(closed, event)
+      const next = transitionFilterablePicker(closed, event)
       expect(next.state).toBe(closed)
       expect(next.effects).toEqual([])
     }
   })
 
   test("popover.opened initializes state and focuses the search input", () => {
-    const next = transitionFontPicker(createFontPickerState(), open("Consolas"))
+    const next = transitionFilterablePicker(createFilterablePickerState(), open("Consolas"))
 
     expect(next.state).toEqual({ status: "open", query: "", activeKey: "Consolas", navSource: "init" })
     expect(next.effects).toEqual([{ type: "focus.input" }])
@@ -70,7 +70,7 @@ describe("font picker state machine", () => {
 
   test("keyboard.nav wraps and supports first/last", () => {
     const steps = run(
-      createFontPickerState(),
+      createFilterablePickerState(),
       open("Inter"),
       { type: "keyboard.nav", direction: "next", filteredKeys: ["Inter", "Consolas", "Ubuntu"] },
       { type: "keyboard.nav", direction: "next", filteredKeys: ["Inter", "Consolas", "Ubuntu"] },
@@ -88,15 +88,15 @@ describe("font picker state machine", () => {
   })
 
   test("keyboard.nav with no matches is a no-op", () => {
-    const opened = transitionFontPicker(createFontPickerState(), open("Consolas")).state
-    const next = transitionFontPicker(opened, { type: "keyboard.nav", direction: "next", filteredKeys: [] })
+    const opened = transitionFilterablePicker(createFilterablePickerState(), open("Consolas")).state
+    const next = transitionFilterablePicker(opened, { type: "keyboard.nav", direction: "next", filteredKeys: [] })
 
     expect(next.state).toBe(opened)
     expect(next.effects).toEqual([])
   })
 
   test("query.changed filtering out the active key moves to the top match", () => {
-    const steps = run(createFontPickerState(), open("Inter"), {
+    const steps = run(createFilterablePickerState(), open("Inter"), {
       type: "query.changed",
       query: "ubun",
       filteredKeys: ["Ubuntu", "Ubuntu Mono"],
@@ -107,7 +107,7 @@ describe("font picker state machine", () => {
   })
 
   test("option.selected commits, closes, and restores trigger focus", () => {
-    const steps = run(createFontPickerState(), open("Inter"), {
+    const steps = run(createFilterablePickerState(), open("Inter"), {
       type: "option.selected",
       key: "Consolas",
     })
@@ -120,11 +120,11 @@ describe("font picker state machine", () => {
   })
 
   test("popover.closed restores trigger focus only when asked", () => {
-    const withFocus = run(createFontPickerState(), open("Inter"), { type: "popover.closed", restoreFocus: true })
+    const withFocus = run(createFilterablePickerState(), open("Inter"), { type: "popover.closed", restoreFocus: true })
     expect(withFocus[1]!.state).toEqual({ status: "closed" })
     expect(withFocus[1]!.effects).toEqual([{ type: "focus.trigger" }])
 
-    const withoutFocus = run(createFontPickerState(), open("Inter"), { type: "popover.closed" })
+    const withoutFocus = run(createFilterablePickerState(), open("Inter"), { type: "popover.closed" })
     expect(withoutFocus[1]!.state).toEqual({ status: "closed" })
     expect(withoutFocus[1]!.effects).toEqual([])
   })

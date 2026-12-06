@@ -1,63 +1,61 @@
-export type FontPickerNavSource = "init" | "keyboard" | "pointer"
+import { resolveListTarget } from "./picker-list"
 
-export type FontPickerNavDirection = "next" | "prev" | "first" | "last"
+export type FilterablePickerNavSource = "init" | "keyboard" | "pointer"
 
-export type FontPickerState =
+export type FilterablePickerNavDirection = "next" | "prev" | "first" | "last"
+
+export type FilterablePickerState =
   | { readonly status: "closed" }
   | {
       readonly status: "open"
       readonly query: string
       readonly activeKey: string
-      readonly navSource: FontPickerNavSource
+      readonly navSource: FilterablePickerNavSource
     }
 
-export type FontPickerEvent =
+export type FilterablePickerEvent =
   | { readonly type: "popover.opened"; readonly currentKey: string }
   | { readonly type: "popover.closed"; readonly restoreFocus?: boolean }
   | { readonly type: "query.changed"; readonly query: string; readonly filteredKeys: readonly string[] }
   | {
       readonly type: "keyboard.nav"
-      readonly direction: FontPickerNavDirection
+      readonly direction: FilterablePickerNavDirection
       readonly filteredKeys: readonly string[]
     }
   | { readonly type: "pointer.moved"; readonly key: string }
   | { readonly type: "option.selected"; readonly key: string }
   | { readonly type: "disposed" }
+  // Timer-driven; pickers without a hover preview (the font picker) ignore it through the transition fallback.
+  | { readonly type: "warmup.elapsed"; readonly attempt: number }
 
-export type FontPickerEffect =
+export type FilterablePickerEffect =
   | { readonly type: "focus.input" }
   | { readonly type: "focus.trigger" }
   | { readonly type: "commit"; readonly key: string }
 
-export type FontPickerTransition = {
-  readonly state: FontPickerState
-  readonly effects: readonly FontPickerEffect[]
+export type FilterablePickerTransition = {
+  readonly state: FilterablePickerState
+  readonly effects: readonly FilterablePickerEffect[]
 }
 
-type OpenFontPickerState = Extract<FontPickerState, { readonly status: "open" }>
+type OpenFilterablePickerState = Extract<FilterablePickerState, { readonly status: "open" }>
 
-const CLOSED: FontPickerState = Object.freeze({ status: "closed" })
+const CLOSED: FilterablePickerState = Object.freeze({ status: "closed" })
 
-const NONE: readonly FontPickerEffect[] = Object.freeze([])
+const NONE: readonly FilterablePickerEffect[] = Object.freeze([])
 
-const FOCUS_INPUT: readonly FontPickerEffect[] = Object.freeze([{ type: "focus.input" }])
+const FOCUS_INPUT: readonly FilterablePickerEffect[] = Object.freeze([{ type: "focus.input" }])
 
-const FOCUS_TRIGGER: readonly FontPickerEffect[] = Object.freeze([{ type: "focus.trigger" }])
+const FOCUS_TRIGGER: readonly FilterablePickerEffect[] = Object.freeze([{ type: "focus.trigger" }])
 
-export function createFontPickerState(): FontPickerState {
+export function createFilterablePickerState(): FilterablePickerState {
   return CLOSED
 }
 
-/** Filters options by a trimmed query, matching through the caller's own `match`. */
-export function filterFontOptions<O>(options: readonly O[], query: string, match: (option: O, query: string) => boolean): O[] {
-  const trimmed = query.trim()
-
-  if (trimmed.length === 0) return [...options]
-
-  return options.filter((option) => match(option, trimmed))
-}
-
-export function transitionFontPicker(state: FontPickerState, event: FontPickerEvent): FontPickerTransition {
+export function transitionFilterablePicker(
+  state: FilterablePickerState,
+  event: FilterablePickerEvent,
+): FilterablePickerTransition {
   if (event.type === "popover.opened") return popoverOpened(event.currentKey)
 
   if (event.type === "option.selected") return optionSelected(state, event.key)
@@ -81,38 +79,38 @@ export function transitionFontPicker(state: FontPickerState, event: FontPickerEv
   return { state, effects: NONE }
 }
 
-export function selectPopoverOpen(state: FontPickerState): boolean {
+export function selectPopoverOpen(state: FilterablePickerState): boolean {
   return state.status === "open"
 }
 
-export function selectQuery(state: FontPickerState): string {
+export function selectQuery(state: FilterablePickerState): string {
   return state.status === "open" ? state.query : ""
 }
 
-export function selectActiveKey(state: FontPickerState): string {
+export function selectActiveKey(state: FilterablePickerState): string {
   return state.status === "open" ? state.activeKey : ""
 }
 
-export function selectNavSource(state: FontPickerState): FontPickerNavSource {
+export function selectNavSource(state: FilterablePickerState): FilterablePickerNavSource {
   return state.status === "open" ? state.navSource : "init"
 }
 
-function popoverOpened(currentKey: string): FontPickerTransition {
+function popoverOpened(currentKey: string): FilterablePickerTransition {
   return {
     state: { status: "open", query: "", activeKey: currentKey, navSource: "init" },
     effects: FOCUS_INPUT,
   }
 }
 
-function optionSelected(state: FontPickerState, key: string): FontPickerTransition {
-  const effects: FontPickerEffect[] = [{ type: "commit", key }]
+function optionSelected(state: FilterablePickerState, key: string): FilterablePickerTransition {
+  const effects: FilterablePickerEffect[] = [{ type: "commit", key }]
 
   if (state.status === "open") effects.push({ type: "focus.trigger" })
 
   return { state: CLOSED, effects }
 }
 
-function queryChanged(state: OpenFontPickerState, query: string, filteredKeys: readonly string[]): FontPickerTransition {
+function queryChanged(state: OpenFilterablePickerState, query: string, filteredKeys: readonly string[]): FilterablePickerTransition {
   const activeKey = filteredKeys.includes(state.activeKey) ? state.activeKey : (filteredKeys[0] ?? "")
 
   if (state.query === query && state.activeKey === activeKey) return { state, effects: NONE }
@@ -121,35 +119,15 @@ function queryChanged(state: OpenFontPickerState, query: string, filteredKeys: r
 }
 
 function keyboardNav(
-  state: OpenFontPickerState,
-  direction: FontPickerNavDirection,
+  state: OpenFilterablePickerState,
+  direction: FilterablePickerNavDirection,
   filteredKeys: readonly string[],
-): FontPickerTransition {
+): FilterablePickerTransition {
   if (filteredKeys.length === 0) return { state, effects: NONE }
 
-  const activeKey = resolveKeyboardTarget(direction, state.activeKey, filteredKeys)
+  const activeKey = resolveListTarget(direction, state.activeKey, filteredKeys)
 
   if (state.activeKey === activeKey && state.navSource === "keyboard") return { state, effects: NONE }
 
   return { state: { ...state, activeKey, navSource: "keyboard" }, effects: NONE }
-}
-
-function resolveKeyboardTarget(
-  direction: FontPickerNavDirection,
-  activeKey: string,
-  filteredKeys: readonly string[],
-): string {
-  const length = filteredKeys.length
-
-  if (direction === "first") return filteredKeys[0]!
-
-  if (direction === "last") return filteredKeys[length - 1]!
-
-  const index = filteredKeys.indexOf(activeKey)
-
-  if (index === -1) return direction === "next" ? filteredKeys[0]! : filteredKeys[length - 1]!
-
-  const offset = direction === "next" ? 1 : -1
-
-  return filteredKeys[(index + offset + length) % length]!
 }
