@@ -13,6 +13,7 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -126,6 +127,7 @@ const subagentPluginSupervisor = makeLocationNode({
   deps: [
     Agent.node,
     Config.node,
+    Flag.node,
     Model.node,
     Permission.node,
     Session.node,
@@ -340,6 +342,70 @@ describe("SubagentTool", () => {
             status: "error",
             error: { type: "tool.execution", message: "Agent primary cannot run as a subagent" },
           })
+        }),
+      ),
+    ),
+  )
+
+  productionIt.live("lets Orchestrator delegate to Build-based workers that can launch General and Explore", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { orchestrator: true } })),
+          )
+          const sessions = yield* Session.Service
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const root = yield* sessions.create({ location, agent: Agent.ID.make("orchestrator"), model: parentModel })
+          const build = yield* sessions.create({ location, agent: Agent.defaultID, model: parentModel })
+          const locations = yield* LocationServiceMap.Service
+          const services = locations.get(root.location)
+          yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+          const registry = yield* Tool.Service.pipe(Effect.provide(services))
+          const agents = yield* Agent.Service.pipe(Effect.provide(services))
+          const primary = yield* agents.get(Agent.ID.make("orchestrator"))
+          const original = yield* agents.get(Agent.defaultID)
+          if (!original) return yield* Effect.die("Build agent missing")
+          expect(primary).toMatchObject({ mode: "primary", hidden: false })
+          expect(primary?.permissions).toEqual(original.permissions)
+          const delegate = (parent: typeof root, target: string) =>
+            executeTool(registry, {
+              sessionID: parent.id,
+              messageID: toolIdentity.messageID,
+              agent: parent.agent ?? Agent.defaultID,
+              call: {
+                type: "tool-call",
+                id: `call-${target}`,
+                name: SubagentTool.name,
+                input: { agent: target, description: target, prompt: "Report back" },
+              },
+            })
+
+          expect((yield* delegate(build, "auditor")).status).toBe("error")
+          expect((yield* sessions.list({ parentID: build.id })).data).toHaveLength(0)
+
+          const children = yield* Effect.forEach(["auditor", "patcher", "env-builder"], (target) =>
+            Effect.gen(function* () {
+              const agent = yield* agents.resolve(target)
+              expect(agent).toMatchObject({ mode: "subagent", hidden: true })
+              expect(agent?.permissions.filter((rule) => rule.action !== "subagent")).toEqual([...original.permissions])
+              const result = yield* delegate(root, target)
+              expect(result.status).toBe("completed")
+              const child = yield* sessions.get(outputSessionID(result.metadata))
+              expect(child).toMatchObject({ agent: target, parentID: root.id })
+              return child
+            }),
+          )
+
+          const auditor = children[0]
+          expect((yield* delegate(auditor, "patcher")).status).toBe("error")
+          for (const target of ["general", "explore"]) {
+            const result = yield* delegate(auditor, target)
+            expect(result.status).toBe("completed")
+            const helper = yield* sessions.get(outputSessionID(result.metadata))
+            expect(helper).toMatchObject({ agent: target, parentID: auditor.id })
+            expect((yield* delegate(helper, "general")).status).toBe("error")
+          }
         }),
       ),
     ),
