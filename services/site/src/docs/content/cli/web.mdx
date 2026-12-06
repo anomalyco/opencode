@@ -32,24 +32,24 @@ and open the printed link locally:
 $ ssh -L 49374:127.0.0.1:49374 my-server
 ```
 
-By default the server listens only on localhost. Its port depends on the
-platform:
+By default the server listens only on localhost. When no port is configured,
+the managed service picks a stable automatic port for your OS user and
+registers the address it bound, which is where clients find it. Several
+users on one machine can therefore run OpenCode at the same time without
+choosing ports by hand. If the assigned port is already in use, the service
+tries the next automatic candidate. The choice stays clear of the port
+ranges platforms reserve for outgoing connections.
 
-| Platform              | Default port |
-| --------------------- | ------------ |
-| macOS, Linux, and WSL | 49374        |
-| Windows               | 28894        |
-
-Windows reserves ports from 49152 up, and WSL mirrored networking reserves
-another block below that. Print the current address with
-`opencode service status`:
+Print the current address with `opencode service status`:
 
 ```bash
 $ opencode service status
 http://127.0.0.1:49374
 ```
 
-You can change this config with the `opencode service` command.
+Pin a fixed port with `opencode service set port <port>` when you need a
+specific one. A saved port is kept across restarts and takes precedence over
+the automatic choice.
 
 ### Remote access
 
@@ -83,7 +83,7 @@ Set any option with `opencode service set`:
 # Listen on every network interface
 $ opencode service set hostname 0.0.0.0
 
-# Use a fixed port instead of the channel default
+# Pin a fixed port instead of the automatic per-user port
 $ opencode service set port 49374
 
 # Replace the generated password

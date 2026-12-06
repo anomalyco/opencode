@@ -70,12 +70,17 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const registrationFile = options.mode === "service" ? yield* ServiceConfig.registrationFile() : undefined
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
-      const port = options.port ?? config.port ?? (options.mode === "service" ? ServiceConfig.defaultPort() : undefined)
-      const findIncumbent =
-        registrationFile !== undefined && port !== undefined
-          ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
-          : undefined
-      if (findIncumbent !== undefined && (yield* findIncumbent) !== undefined) return
+      const configuredPort = options.port ?? config.port
+      // An explicitly configured port (flag or `service set port`) is used exactly as before. With
+      // none configured, the managed service derives per-user candidates instead of one shared port.
+      const automatic = options.mode === "service" && configuredPort === undefined
+      const candidates = automatic ? ServiceConfig.portCandidates() : undefined
+      const port = configuredPort ?? (options.mode === "service" ? ServiceConfig.defaultPort() : undefined)
+      const incumbentAt = (candidate: number) =>
+        registrationFile === undefined
+          ? Effect.succeed(undefined)
+          : Service.incumbent({ file: registrationFile, url: serviceURL(hostname, candidate) })
+      if (!automatic && port !== undefined && (yield* incumbentAt(port)) !== undefined) return
       // Desktop can launch the service directly without injecting its saved environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
       // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
@@ -98,100 +103,139 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const instanceID = randomUUID()
       const transform = yield* WebUi.handler()
       const remote = { urls: [] as ReadonlyArray<string> }
-      const launch = start(
-        {
-          app: {
-            name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
-            version: OPENCODE_VERSION,
-            channel: OPENCODE_CHANNEL,
-          },
-          hostname,
-          port,
-          cors: options.cors ?? config.cors,
-          password,
-          pty: { handoff },
-          simulation: truthy(process.env.OPENCODE_SIMULATE),
-          database: {
-            path: databasePath(global.data),
-          },
-          models: {
-            url: process.env.OPENCODE_MODELS_URL,
-            file: process.env.OPENCODE_MODELS_PATH,
-            fetch: !truthy(process.env.OPENCODE_DISABLE_MODELS_FETCH),
-          },
-          config: {
-            directory: process.env.OPENCODE_CONFIG_DIR,
-            project: !truthy(
-              process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG,
-            ),
-            // Config reads .claude only for skills; CLAUDE.md is gated under instructions.
-            claude: !(
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)
-            ),
-            file: process.env.OPENCODE_CONFIG,
-            content: process.env.OPENCODE_CONFIG_CONTENT,
-          },
-          instructions: {
-            claude: !(
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
-              truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT)
-            ),
-          },
-          windows: {
-            gitbash: process.env.OPENCODE_GIT_BASH_PATH,
-          },
-          fs: {
-            filewatcher: !truthy(process.env.OPENCODE_FILEWATCHER_DISABLE ?? process.env.OPENCODE_DISABLE_FILEWATCHER),
-            fff:
-              process.env.OPENCODE_DISABLE_FFF === undefined
-                ? process.platform !== "win32"
-                : !truthy(process.env.OPENCODE_DISABLE_FFF),
-          },
-        },
-        registrationFile === undefined
-          ? undefined
-          : {
-              onListen: (address, shutdown) =>
-                Effect.gen(function* () {
-                  if (!config.password) yield* ServiceConfig.password(password)
-                  return yield* ServiceRegistration.register({
-                    address,
-                    password,
-                    id: instanceID,
-                    file: registrationFile,
-                    shutdown,
-                  })
-                }),
+      const launch = (candidate: number | undefined) =>
+        start(
+          {
+            app: {
+              name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
+              version: OPENCODE_VERSION,
+              channel: OPENCODE_CHANNEL,
             },
-        transform,
-        () => remote.urls,
-      )
-      const server = yield* launch.pipe(
-        Effect.catch((error) => {
-          if (findIncumbent === undefined || !addressInUse(error)) return Effect.fail(error)
-          return Effect.gen(function* () {
-            const deadline = Date.now() + 15_000
-            while (Date.now() < deadline) {
-              const found = yield* findIncumbent.pipe(Effect.timeoutOption(deadline - Date.now()))
-              if (Option.isSome(found) && found.value !== undefined) return
-              yield* Effect.sleep("100 millis")
-              if (Date.now() >= deadline) break
-              // Failed binds close their scope; a successful bind may take longer than this window to boot.
-              const server = yield* launch.pipe(Effect.catchIf(addressInUse, () => Effect.void))
-              if (server !== undefined) return server
-            }
-            const owner = port === undefined ? undefined : yield* PortOwner.describe(port, hostname)
-            return yield* Effect.fail(
-              new Error(
-                `Managed service port ${port} on ${hostname} is already in use by ${owner ?? "another process"}. ` +
-                  "Configure another port with `opencode service set port <port>` and start the service again.",
-                { cause: error },
+            hostname,
+            port: candidate,
+            cors: options.cors ?? config.cors,
+            password,
+            pty: { handoff },
+            simulation: truthy(process.env.OPENCODE_SIMULATE),
+            database: {
+              path: databasePath(global.data),
+            },
+            models: {
+              url: process.env.OPENCODE_MODELS_URL,
+              file: process.env.OPENCODE_MODELS_PATH,
+              fetch: !truthy(process.env.OPENCODE_DISABLE_MODELS_FETCH),
+            },
+            config: {
+              directory: process.env.OPENCODE_CONFIG_DIR,
+              project: !truthy(
+                process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG,
               ),
+              // Config reads .claude only for skills; CLAUDE.md is gated under instructions.
+              claude: !(
+                truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
+                truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS)
+              ),
+              file: process.env.OPENCODE_CONFIG,
+              content: process.env.OPENCODE_CONFIG_CONTENT,
+            },
+            instructions: {
+              claude: !(
+                truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE) ||
+                truthy(process.env.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT)
+              ),
+            },
+            windows: {
+              gitbash: process.env.OPENCODE_GIT_BASH_PATH,
+            },
+            fs: {
+              filewatcher: !truthy(
+                process.env.OPENCODE_FILEWATCHER_DISABLE ?? process.env.OPENCODE_DISABLE_FILEWATCHER,
+              ),
+              fff:
+                process.env.OPENCODE_DISABLE_FFF === undefined
+                  ? process.platform !== "win32"
+                  : !truthy(process.env.OPENCODE_DISABLE_FFF),
+            },
+          },
+          registrationFile === undefined
+            ? undefined
+            : {
+                onListen: (address, shutdown) =>
+                  Effect.gen(function* () {
+                    if (!config.password) yield* ServiceConfig.password(password)
+                    return yield* ServiceRegistration.register({
+                      address,
+                      password,
+                      id: instanceID,
+                      file: registrationFile,
+                      shutdown,
+                    })
+                  }),
+              },
+          transform,
+          () => remote.urls,
+        )
+      // With no configured port, walk this user's deterministic candidates. A failed bind is the
+      // authoritative signal that a candidate is taken (by another user or a foreign process), so
+      // startup moves on to the next one and registers the port that actually bound. A same-user
+      // incumbent recognized at any candidate ends startup quietly instead of duplicating it.
+      const startAutomatic = Effect.gen(function* () {
+        const ports = candidates ?? []
+        let lastError: unknown
+        for (const candidate of ports) {
+          if ((yield* incumbentAt(candidate)) !== undefined) return undefined
+          const attempted = yield* launch(candidate).pipe(
+            Effect.catchIf(addressInUse, (error) =>
+              Effect.sync(() => {
+                lastError = error
+              }).pipe(Effect.as(undefined)),
+            ),
+          )
+          if (attempted !== undefined) return attempted
+          const deadline = Date.now() + automaticIncumbentGrace
+          while (Date.now() < deadline) {
+            if ((yield* incumbentAt(candidate)) !== undefined) return undefined
+            yield* Effect.sleep("100 millis")
+          }
+        }
+        return yield* Effect.fail(
+          new Error(
+            `Managed service could not bind any automatic port (tried ${ports.join(", ")} on ${hostname}). ` +
+              "Configure a fixed port with `opencode service set port <port>` and start the service again.",
+            { cause: lastError },
+          ),
+        )
+      })
+      const server =
+        candidates === undefined
+          ? yield* launch(port).pipe(
+              Effect.catch((error) => {
+                if (registrationFile === undefined || port === undefined || !addressInUse(error))
+                  return Effect.fail(error)
+                const findIncumbent = incumbentAt(port)
+                return Effect.gen(function* () {
+                  const deadline = Date.now() + 15_000
+                  while (Date.now() < deadline) {
+                    const found = yield* findIncumbent.pipe(Effect.timeoutOption(deadline - Date.now()))
+                    if (Option.isSome(found) && found.value !== undefined) return
+                    yield* Effect.sleep("100 millis")
+                    if (Date.now() >= deadline) break
+                    // Failed binds close their scope; a successful bind may take longer than this window to boot.
+                    const server = yield* launch(port).pipe(Effect.catchIf(addressInUse, () => Effect.void))
+                    if (server !== undefined) return server
+                  }
+                  const owner = port === undefined ? undefined : yield* PortOwner.describe(port, hostname)
+                  return yield* Effect.fail(
+                    new Error(
+                      `Managed service port ${port} on ${hostname} is already in use by ${owner ?? "another process"}. ` +
+                        "Configure another port with `opencode service set port <port>` and start the service again.",
+                      { cause: error },
+                    ),
+                  )
+                })
+              }),
             )
-          })
-        }),
-      )
+          : yield* startAutomatic
       if (server === undefined) return
       if (registrationFile !== undefined && config.remote !== undefined && NetAddress.isInetAddress(server.address)) {
         const bound = NetAddress.formatIp(server.address.address)
@@ -221,6 +265,12 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
     }).pipe(Effect.annotateLogs({ role: "server" })),
   )
 })
+
+// How long a failed automatic bind waits for a same-user incumbent to appear in the registration
+// file before trying the next candidate. Registration follows the bind immediately, so a short
+// grace covers the simultaneous-launch race without delaying the common collision with another
+// user's service; the registration watch remains the backstop against a transient duplicate.
+const automaticIncumbentGrace = 1_000
 
 function serviceURL(hostname: string, port: number) {
   return `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port}`

@@ -4,6 +4,7 @@ import { Hash } from "@opencode/util/hash"
 import { Service } from "@opencode/client/effect/service"
 import { Effect, FileSystem, Option, Result, Schedule, Schema } from "effect"
 import { randomBytes } from "crypto"
+import os from "node:os"
 import path from "path"
 import { selfCommand } from "../util/process"
 import { RemoteTunnel } from "./remote-tunnel"
@@ -66,6 +67,47 @@ function channelPort(channel: string) {
   if (channel === "latest" || channel === "dev" || channel === "beta" || channel === "next") return 0xc0de
   if (channel === "local") return 0xc0df
   return 10_000 + (Number.parseInt(Hash.fast(channel).slice(0, 8), 16) % 50_000)
+}
+
+// Automatic managed-service ports, used when no port is configured. The primary candidate hashes the
+// channel group and the OS user into a platform-safe pool, so different users on one host land on
+// different ports while the same user keeps the same port across invocations. A hash can still
+// collide, so startup treats the bind as authoritative: `portCandidates` walks deterministic
+// successors until one binds, and the registration file advertises the port that actually bound.
+export function automaticPort(channel = OPENCODE_CHANNEL, platform = process.platform, user?: string | number) {
+  return portCandidates(channel, platform, user, 1)[0]
+}
+
+export function portCandidates(
+  channel = OPENCODE_CHANNEL,
+  platform = process.platform,
+  user?: string | number,
+  count = 16,
+) {
+  // Windows reserves ports at or above 0x8000 (see `defaultPort`), so its pool stops below that
+  // range. Both pools stay clear of the privileged range.
+  const start = 10_000
+  const size = (platform === "win32" ? 0x7fff : 65_535) - start + 1
+  const key = user === undefined || user === "" ? currentUserKey() : String(user)
+  const group =
+    channel === "latest" || channel === "dev" || channel === "beta" || channel === "next" ? "latest" : channel
+  const first = Number.parseInt(Hash.fast(`${group}:${key}`).slice(0, 8), 16) % size
+  const attempts = Math.max(1, Math.min(Math.floor(count), size))
+  return Array.from({ length: attempts }, (_, index) => start + ((first + index) % size))
+}
+
+function currentUserKey() {
+  if (typeof process.getuid === "function") {
+    const uid = process.getuid()
+    if (Number.isInteger(uid) && uid >= 0) return `uid:${uid}`
+  }
+  try {
+    const username = os.userInfo().username
+    if (username) return `user:${username}`
+  } catch {
+    // Fall through to the home directory, which is still scoped to one OS user.
+  }
+  return `home:${os.homedir()}`
 }
 
 export function legacyFilename(channel = OPENCODE_CHANNEL) {
