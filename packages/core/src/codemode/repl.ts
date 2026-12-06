@@ -37,15 +37,6 @@ function currentBuildId(): string {
   return cachedBuildId
 }
 
-function readBuildId(compressed: Uint8Array): string | undefined {
-  try {
-    const parsed = CodeMode.fromBytes(decompress(compressed)) as { readonly header?: { readonly build?: unknown } }
-    return typeof parsed?.header?.build === "string" ? parsed.header.build : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /** Stable identifier for the Code Mode REPL extension profile. */
 export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}`
 const compress = (bytes: Uint8Array) => zstdCompressSync(bytes, zstdOptions)
@@ -160,13 +151,13 @@ export const isEmpty = Effect.fnUntraced(function* (
   if (lock !== undefined && (lock.activeRunID !== undefined || lock.waiters > 0)) return false
   if (warm.get(sessionID)?.modeKey === expectedModeKey) return false
   const row = yield* db
-    .select({ mode_key: CodeModeReplSessionTable.mode_key, root_blob: CodeModeReplSessionTable.root_blob })
+    .select({ metadata: CodeModeReplSessionTable.metadata })
     .from(CodeModeReplSessionTable)
     .where(eq(CodeModeReplSessionTable.session_id, sessionID))
     .get()
     .pipe(Effect.orDie)
   if (row === undefined) return true
-  if (row.mode_key !== expectedModeKey || readBuildId(row.root_blob) !== currentBuildId()) {
+  if (row.metadata?.mode !== expectedModeKey || row.metadata?.build !== currentBuildId()) {
     forget(sessionID)
     yield* deletePersisted(db, sessionID)
     return true
@@ -307,11 +298,10 @@ export const fork = Effect.fnUntraced(function* (
     .onConflictDoUpdate({
       target: CodeModeReplSessionTable.session_id,
       set: {
-        mode_key: row.mode_key,
         visible_seq: row.visible_seq,
         root_blob: row.root_blob,
         bytes: row.bytes,
-        binding_names: row.binding_names,
+        metadata: row.metadata,
         time_updated: row.time_updated,
       },
     })
@@ -337,6 +327,7 @@ const saveRow = Effect.fnUntraced(function* (
   input: {
     readonly sessionID: SessionSchema.ID
     readonly modeKey: string
+    readonly build: string
     readonly visibleSeq: number
     readonly raw: Uint8Array
     readonly bindings: ReadonlyArray<CodeMode.SessionBinding>
@@ -344,7 +335,7 @@ const saveRow = Effect.fnUntraced(function* (
   },
 ) {
   const compressed = compress(input.raw)
-  const bindingNames = input.bindings.map((item) => item.name)
+  const metadata = { mode: input.modeKey, build: input.build }
   const nextKeys = new Set(input.bindings.flatMap((item) => (item.storeKey === undefined ? [] : [item.storeKey])))
   const stagedBlobs: Array<{ readonly hash: string; readonly bytes: number; readonly data: Buffer }> = []
   for (const [hash, blob] of input.store.pending) {
@@ -367,21 +358,19 @@ const saveRow = Effect.fnUntraced(function* (
           .insert(CodeModeReplSessionTable)
           .values({
             session_id: input.sessionID,
-            mode_key: input.modeKey,
             visible_seq: input.visibleSeq,
             root_blob: compressed,
             bytes: input.raw.byteLength,
-            binding_names: bindingNames,
+            metadata,
             time_updated: now,
           })
           .onConflictDoUpdate({
             target: CodeModeReplSessionTable.session_id,
             set: {
-              mode_key: input.modeKey,
               visible_seq: input.visibleSeq,
               root_blob: compressed,
               bytes: input.raw.byteLength,
-              binding_names: bindingNames,
+              metadata,
               time_updated: now,
             },
           })
@@ -526,6 +515,7 @@ const commitEntry = Effect.fnUntraced(function* (input: {
       input.entry.bytes = yield* saveRow(input.db, {
         sessionID: input.sessionID,
         modeKey: input.modeKey,
+        build: snapshot.value.header.build,
         visibleSeq: message?.seq ?? 0,
         raw,
         bindings: input.entry.session.bindings(),
@@ -731,7 +721,9 @@ export function program<R>(input: {
               const tracked = makeStore(input.db, undefined)
               const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
               const restored =
-                raw._tag === "Some" && row.mode_key === input.modeKey
+                raw._tag === "Some" &&
+                row.metadata?.mode === input.modeKey &&
+                row.metadata?.build === currentBuildId()
                   ? yield* input.runtime.experimental
                       .restore(raw.value, { extensions: input.extensions, store: tracked.store })
                       .pipe(Effect.option)
