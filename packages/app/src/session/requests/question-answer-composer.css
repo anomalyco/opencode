@@ -349,6 +349,11 @@
     }
   }
 
+  /* Desktop controls keep the default cursor, so it doesn't flicker between the dashes and their gaps either. */
+  [data-slot="question-progress-segment"]:not(:disabled) {
+    cursor: default;
+  }
+
   [data-slot="question-fold-swap"]:has([data-slot="question-fold-toggle"]:focus-visible)
     [data-slot="question-progress"] {
     opacity: 0;
@@ -369,6 +374,20 @@
      padding above, and below it that padding plus the 4px gap to the hidden answers. */
   [data-slot="question-header"]::before {
     inset-block: -2px -6px;
+  }
+
+  /* Folded, the dashes only show progress: the fold button spans them, with its chevron where it sits when open, so the
+     pointer reaching it never meets a dash. */
+  [data-slot="question-progress"] {
+    pointer-events: none;
+  }
+
+  [data-slot="question-fold-toggle"] {
+    justify-self: stretch;
+    justify-content: end;
+    inline-size: auto;
+    min-inline-size: 24px;
+    padding-inline-end: 4px;
   }
 }
 
