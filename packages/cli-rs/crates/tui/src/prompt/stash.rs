@@ -28,7 +28,10 @@ impl Stash {
         let (send, receive) = oneshot::channel();
         let file = state.clone();
         writer.run(move || {
-            let _ = send.send(jsonl::Stash::load(&file).list().to_vec());
+            let entries = jsonl::Stash::load(&file).list().to_vec();
+            // The kept videos no entry names go once both files are read and rewritten.
+            super::media::prune_prompt_media(&file, std::time::SystemTime::now());
+            let _ = send.send(entries);
         });
         let stash = Self { entries: Rc::default(), file: Some((state, writer)) };
         let entries = stash.entries.clone();
@@ -61,7 +64,26 @@ impl Stash {
             let excess = entries.len().saturating_sub(MAX_STASH_ENTRIES);
             entries.drain(..excess);
         }
-        if let Some(saved) = self.write(move |state| jsonl::save_stash(state, &entry)) {
+        // The written entry keeps its videos as files (`persistablePrompt`), and replaces the one in memory.
+        let server = super::media::prompt_server(tui.data.client().base_url());
+        let (send, persisted) = oneshot::channel();
+        let written = entry.clone();
+        let saved = self.write(move |state| {
+            let prompt = super::media::persistable(&written["prompt"], state, &server);
+            let mut persisted = written.clone();
+            persisted["prompt"] = prompt;
+            let result = jsonl::save_stash(state, &persisted);
+            let _ = send.send(persisted);
+            result
+        });
+        let entries = self.entries.clone();
+        tui.app.spawn(async move { persisted.await.ok() }, move |_, persisted| {
+            let Some(persisted) = persisted.filter(|persisted| *persisted != entry) else { return };
+            if let Some(found) = entries.borrow_mut().iter_mut().rev().find(|known| **known == entry) {
+                *found = persisted;
+            }
+        });
+        if let Some(saved) = saved {
             tui.request(async move { saved.await.unwrap_or(Ok(())) }, |_, ()| {});
         }
     }

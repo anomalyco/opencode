@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
-import type { JSX } from "solid-js"
+import FastCheck from "fast-check"
+import { createSignal, type JSX } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
-import { addDefaultParsers, type TextRenderable } from "@opentui/core"
+import { addDefaultParsers, TextRenderable } from "@opentui/core"
 import parsers from "../../../src/parsers-config"
 import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
 import { ConfigProvider } from "../../../src/config"
@@ -11,7 +12,9 @@ import { SessionGroupView } from "../../../src/routes/session/group-view"
 import { createTimelineAnchors, groupID, type AnchorTarget } from "../../../src/routes/session/anchors"
 import { context } from "../../../src/routes/session/render-context"
 import type { SessionEntry, SessionGroup } from "../../../src/routes/session/grouping/session"
+import { reduceSessionRows } from "../../../src/routes/session/rows"
 import { emptyThemeSource } from "../../fixture/fixture"
+import { descendants } from "../../fixture/media"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 
@@ -300,6 +303,70 @@ test("failed low activity uses a disclosure icon and keeps details expandable", 
   }
 })
 
+// With rich media, a collapsed activity group shows its tools' media in one strip; dev shows none there.
+test("each tool's media shows once, in its group's strip or under the tool, however groups expand", async () => {
+  // A permission blocks only a running tool.
+  const tool = FastCheck.record({
+    name: FastCheck.constantFrom("shell", "read", "grep"),
+    state: FastCheck.constantFrom("done", "running", "blocked"),
+  })
+  await FastCheck.assert(
+    FastCheck.asyncProperty(
+      FastCheck.array(tool, { minLength: 1, maxLength: 6 }),
+      FastCheck.boolean(),
+      FastCheck.func(FastCheck.boolean()),
+      async (tools, rich, expanded) => {
+        const message = (done: boolean): SessionMessageAssistant => ({
+          ...{ id: "a", type: "assistant", agent: "build", model: { providerID: "fixture", id: "fixture" } },
+          time: { created: 0 },
+          content: tools.map((tool, index) => ({
+            ...{ type: "tool", id: `t${index}`, name: tool.name, time: { created: 0 } },
+            state:
+              done || tool.state === "done"
+                ? { status: "completed", input: {}, content: [{ type: "text", text: "done" }] }
+                : { status: "running", input: {}, metadata: {} },
+          })),
+        })
+        const [current, setCurrent] = createSignal(message(false))
+        const group = reduceSessionRows([current()], new Set(), false, "low").find((row) => row.type === "group")
+        if (group?.kind !== "activity") throw new Error("Missing activity group")
+        const pending = tools.flatMap((tool, index) => (tool.state === "blocked" ? [`a/t${index}`] : []))
+        const row = { ...group, pending: pending.map((ref) => ({ messageID: "a", partID: ref.slice(2) })) }
+        const app = await mount({
+          ...{ row, expanded, setExpanded: () => {}, message: () => current(), anchors: createTimelineAnchors() },
+          config: createTuiResolvedConfig({ animations: false, experimental: { rich_media: rich } }),
+          // An entry that shows its own media lists it as a strip does.
+          entry: (entry, images) => (
+            <text>{entry.type === "part" && images !== false ? `Image previews a/${entry.ref.partID}` : ""}</text>
+          ),
+        })
+        const texts = () => descendants(app.renderer.root).filter((node) => node instanceof TextRenderable)
+        const strips = () => texts().filter((node) => node.plainText.startsWith("Image"))
+        const shown = () =>
+          strips()
+            .flatMap((node) => node.plainText.trim().split(" ").slice(2))
+            .toSorted()
+        const hidden = !rich && !expanded(groupID(row, 0)!, row.kind)
+        const expected = tools.map((_, index) => `a/t${index}`).filter((ref) => !hidden || pending.includes(ref))
+        try {
+          await app.renderOnce()
+          expect(shown()).toEqual(expected)
+
+          // Finishing the tools keeps each strip shown, the same strip.
+          const before = strips()
+          setCurrent(message(true))
+          await app.renderOnce()
+          expect(shown()).toEqual(expected)
+          expect(before.filter((node) => !strips().includes(node))).toEqual([])
+        } finally {
+          app.renderer.destroy()
+        }
+      },
+    ),
+    { numRuns: 20 },
+  )
+})
+
 function mount(input: {
   row: SessionGroup
   anchors: ReturnType<typeof createTimelineAnchors>
@@ -307,7 +374,7 @@ function mount(input: {
   expanded: (id: string) => boolean
   setExpanded: (id: string, value: boolean) => void
   message: (id: string) => SessionMessageInfo | undefined
-  entry: (entry: SessionEntry) => JSX.Element
+  entry: (entry: SessionEntry, images?: boolean) => JSX.Element
 }) {
   return testRender(
     () => (
@@ -339,7 +406,14 @@ function mount(input: {
                 <SessionGroupView
                   row={input.row}
                   message={input.message}
-                  images={() => <text>Image previews</text>}
+                  images={(tools) => (
+                    <text>
+                      Image previews{" "}
+                      {tools()
+                        .map((tool) => `${tool.messageID}/${tool.part.id}`)
+                        .join(" ")}
+                    </text>
+                  )}
                   entry={input.entry}
                 />
               </box>
