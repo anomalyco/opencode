@@ -19,6 +19,15 @@ describe("ConfigMarkdown.parse", () => {
     expect(parsed.data.tools).toEqual(["read", "edit"])
   })
 
+  test("repairs values under hyphenated and dotted keys", () => {
+    const parsed = ConfigMarkdown.parse(
+      "---\nname: git-review\nargument-hint: [file:line] target\ntools.read: Read files. Scope: src\n---\nbody",
+    )
+    expect(parsed.data["argument-hint"]).toBe("[file:line] target")
+    expect(parsed.data["tools.read"]).toBe("Read files. Scope: src")
+    expect(parsed.content.trim()).toBe("body")
+  })
+
   test("preserves flow mappings and flow sequences when repairing another field", () => {
     const parsed = ConfigMarkdown.parse(`---
 description: Review changes. Keywords: review, audit
