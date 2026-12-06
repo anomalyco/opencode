@@ -280,18 +280,10 @@ export const Plugin = {
           )
 
       // A failed attempt retries the task in the same child while retries remain, counting attempts already recorded
-      // in its history so a resume never starts the count over.
+      // in its history so a resume never starts the count over. A schema miss is a failed attempt too.
       const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if (error.limit || (yield* taskPrompts()) > retries) return yield* error
-          yield* sessions.prompt({ sessionID: childID, text: task })
-          return yield* attempt()
-        })
-
-      // A schema miss is a failed attempt too: run the task again while retries remain.
-      const schemaMiss = (): Effect.Effect<unknown, unknown> =>
-        Effect.gen(function* () {
-          if ((yield* taskPrompts()) > retries) return yield* fail(schemaMissError(childID))
           yield* sessions.prompt({ sessionID: childID, text: task })
           return yield* attempt()
         })
@@ -314,7 +306,8 @@ export const Plugin = {
           // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
           // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
           const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
-          if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT) return yield* schemaMiss()
+          if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT)
+            return yield* failed(new CodeModeAgents.CallError({ message: schemaMissError(childID), limit: false }))
           yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
@@ -324,7 +317,7 @@ export const Plugin = {
             if (lastReminder?.error !== undefined) return yield* failed(assistantCallError(childID, lastReminder.error))
             return yield* Effect.fail(reminder.failure)
           }
-          return yield* schemaMiss()
+          return yield* failed(new CodeModeAgents.CallError({ message: schemaMissError(childID), limit: false }))
         })
       // Close and tear down the child on success or terminal failure, never when interrupted (e.g. program.suspend()).
       // Real aborts run cancelAgent below.
