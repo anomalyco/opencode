@@ -8,11 +8,11 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { showToast } from "@opencode/ui/toast"
 import { createCopyFeedback } from "@opencode/session-ui/copy"
 import { Markdown } from "@opencode/session-ui/markdown"
-import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
+import { usePlugin, type SessionRef } from "@opencode/plugin/gui"
 import type { BtwFailure } from "./machine"
 import type { BtwModel } from "./model"
 
-export default function SessionBtwPanel(props: { btw: BtwModel; session: MountedSession; id: string }) {
+export default function SessionBtwPanel(props: { btw: BtwModel; session: SessionRef; id: string }) {
   const ctx = usePlugin()
   const i18n = useI18n()
   const view = createMemo(() => props.btw.view(props.session, props.id))
@@ -60,8 +60,7 @@ export default function SessionBtwPanel(props: { btw: BtwModel; session: Mounted
     const model = chat()?.model
 
     if (!model) return ""
-    const ref = props.session.directory ? { directory: props.session.directory } : undefined
-    const models = props.session.server.data.location.model.list(ref)
+    const models = props.session.server.data.location.model.list(props.session.location)
 
     const found = models?.findLast(
       (item) => item.providerID === model.providerID && item.id === model.id && item.status !== "deprecated",
