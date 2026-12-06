@@ -51,7 +51,7 @@ import {
   type HomeSessionsTimer,
 } from "./load-machine"
 import type { HomeController } from "../model"
-import { buildHomeSessionRecords, homeProjectForSession, homeSessionLocation, type HomeSessionRecord } from "./records"
+import { buildHomeSessionRecords, homeSessionLocation, type HomeSessionRecord } from "./records"
 
 export type { HomeSessionRecord } from "./records"
 
@@ -493,15 +493,17 @@ export function createHomeSessionsController(home: HomeController) {
       },
       create: home.project.openNewSession,
       open: (session: SessionInfo, options?: OpenSessionOptions) => {
-        const project = homeProjectForSession(session, home.project.list())
         const conn = home.server.focused()
 
         if (!conn) return
         const connKey = ServerConnection.key(conn)
-        const directory = project?.worktree ?? session.location.directory
         const ctx = home.server.focusedContext()
 
         if (!ctx) return
+        // Resolve like the row badge: a linked-worktree session maps to its canonical project,
+        // so touch() can resolve the project without a loaded worktree inventory.
+        const project = ctx.projects.forSession(session)
+        const directory = project?.worktree ?? session.location.directory
 
         if (!options?.background) void ctx.data.session.message.sync(session.id).catch(() => undefined)
         // Commit cache/project changes with navigation instead of rebuilding
