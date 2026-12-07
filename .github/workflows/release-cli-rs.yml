@@ -1,9 +1,8 @@
 name: cli-rs release
 
-# Builds opencode-native (packages/cli-rs) and the TypeScript opencode server (packages/cli) from the same commit,
-# natively on each runner below, signs the macOS and Windows ones, and publishes the five archives as the GitHub
-# prerelease cli-rs-v<version>. It never becomes Latest: the monorepo's Latest release drives OpenCode's own update
-# paths.
+# Builds opencode-native (packages/cli-rs) natively on each runner below, signs the macOS and Windows ones, and publishes
+# each beside the published opencode for its target, which keeps OpenCode's own signature, as the GitHub prerelease
+# cli-rs-v<version>. It never becomes Latest: that release drives OpenCode's own update paths.
 #
 #   gh workflow run release-cli-rs.yml --ref dev -f version=0.1.0-preview.1
 #     A rehearsal: signs and notarizes for real, keeps the archives as artifacts, publishes nothing.
@@ -25,6 +24,11 @@ on:
         description: "Version, such as 0.1.0-preview.1"
         required: true
         type: string
+      opencode:
+        description: "Published opencode version to include"
+        required: false
+        type: string
+        default: latest
       publish:
         description: "Publish the release; otherwise only build and sign"
         required: false
@@ -52,6 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.plan.outputs.version }}
+      opencode: ${{ steps.plan.outputs.opencode }}
       dry_run: ${{ steps.plan.outputs.dry_run }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
@@ -64,98 +69,16 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - id: plan
-        name: Plan
         run: bash .github/release/plan-native.sh
         env:
           GH_TOKEN: ${{ github.token }} # reads whether the tag exists
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_OPENCODE: ${{ inputs.opencode }}
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
 
-  # rg.exe and opencode-pty.exe, which opencode.exe embeds: signed before its build, as in release.yml.
-  build-windows-helpers:
-    needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      digest: ${{ steps.upload.outputs.digest }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun packages/cli/script/stage-windows-helpers.ts --outdir="$RUNNER_TEMP/windows-helpers"
-      - id: upload
-        uses: ./.github/release/upload
-        with:
-          name: build-windows-helpers
-          path: ${{ runner.temp }}/windows-helpers
-
-  sign-windows-helpers:
-    needs: [plan, build-windows-helpers]
-    runs-on: windows-2025
-    timeout-minutes: 30
-    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
-    permissions: &sign-permissions
-      contents: read
-      id-token: write
-    env: &env
-      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
-      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
-    outputs:
-      digest: ${{ steps.upload.outputs.digest }}
-    steps:
-      - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
-        with:
-          pattern: build-windows-helpers
-          digests: build-windows-helpers=${{ needs.build-windows-helpers.outputs.digest }}
-          require-digests: "true"
-      - name: Stage
-        run: bash .github/release/stage-windows-helpers.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/work"
-      - &azure-login
-        name: Log in to Azure
-        if: needs.plan.outputs.dry_run != 'true'
-        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - &azure-sign
-        name: Sign
-        if: needs.plan.outputs.dry_run != 'true'
-        uses: azure/artifact-signing-action@b443cf8ea4124818d2ea9f043cba29fc3ec47b16 # v1.2.0
-        with:
-          cache-dependencies: false
-          endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
-          certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
-          files-folder: ${{ runner.temp }}\work
-          files-folder-filter: exe
-          files-folder-recurse: true
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
-      - &verify-windows
-        name: Verify signatures
-        run: bash .github/release/verify-signatures-windows.sh "$RUNNER_TEMP/work"
-      - id: upload
-        name: Upload
-        uses: ./.github/release/upload
-        with:
-          name: sign-windows-helpers
-          path: ${{ runner.temp }}/work
-
   build:
-    needs: [plan, sign-windows-helpers]
+    needs: plan
     # Each target's job sets only its own.
     outputs:
       x86_64-unknown-linux-gnu: ${{ steps.digest.outputs.x86_64-unknown-linux-gnu }}
@@ -170,17 +93,17 @@ jobs:
           # Zig links Linux against glibc 2.17, OpenTUI's floor. zig_sha is the archive's, from ziglang.org.
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            ts: linux-x64-baseline
+            npm: linux-x64-baseline
             zig: x86_64-linux-gnu.2.17
             zig_sha: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            ts: linux-arm64
+            npm: linux-arm64
             zig: aarch64-linux-gnu.2.17
             zig_sha: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
-          - { runner: macos-15-intel, target: x86_64-apple-darwin, ts: darwin-x64-baseline }
-          - { runner: macos-15, target: aarch64-apple-darwin, ts: darwin-arm64 }
-          - { runner: windows-2025, target: x86_64-pc-windows-msvc, ts: windows-x64-baseline, exe: .exe }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, npm: darwin-x64-baseline }
+          - { runner: macos-15, target: aarch64-apple-darwin, npm: darwin-arm64 }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, npm: windows-x64-baseline, exe: .exe }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
@@ -188,8 +111,8 @@ jobs:
         shell: bash
         working-directory: packages/cli-rs
     env:
-      # What opencode-native and opencode --version print.
       OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_SERVER_VERSION: ${{ needs.plan.outputs.opencode }}
       OPENCODE_NATIVE_COMMIT: ${{ github.sha }}
       CARGO_PROFILE_DIST_STRIP: symbols
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -222,35 +145,23 @@ jobs:
             echo "CXX_${triple,,}=$PWD/zig-c++"; echo "CXXSTDLIB_${triple,,}=c++"; } >> "$GITHUB_ENV"
       # rustup reads rust-toolchain.toml; `bun run cargo` first fetches OpenTUI's native library from its release.
       - run: rustup toolchain install
+      # The published server, with the version file the client reads. npm checks the package against the registry's hash.
+      - run: |
+          mkdir server
+          npm pack "@opencode/cli-${{ matrix.npm }}@$OPENCODE_SERVER_VERSION"
+          tar -xzf opencode-cli-*.tgz -C server --strip-components=2 "package/bin/opencode${{ matrix.exe }}"
+          echo "$OPENCODE_SERVER_VERSION" > server/opencode.version
       # Before the long build: it fails when a linked crate has no licence text.
       - run: bun run script/notices.ts ${{ matrix.target }} target/notices
       - run: bun run cargo build --locked --profile dist --bin opencode-native
       - name: Check glibc 2.17 and no libstdc++
         if: matrix.zig
         run: "! readelf -dV target/dist/opencode-native | grep -E 'GLIBC_2\\.(1[89]|[2-9][0-9])|libstdc\\+\\+'"
-      - name: Download signed Windows helpers
-        if: matrix.exe
-        uses: ./.github/release/download
-        with:
-          pattern: sign-windows-helpers
-          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }}
-          require-digests: "true"
-      # The TypeScript opencode server at the same version, built for this runner's target only. Channel `latest`
-      # matches the client's default so both share service.json.
-      - name: Build TypeScript server
-        working-directory: packages/cli
-        env:
-          OPENCODE_TARGET: ${{ matrix.ts }}
-          OPENCODE_CHANNEL: latest
-          OPENCODE_SIGNED_HELPERS_DIR: ${{ matrix.exe && format('{0}/in/sign-windows-helpers', runner.temp) || '' }}
-          GH_TOKEN: ${{ github.token }} # read-only; raises the rate limit for Bun release downloads
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: BUN_COMPILE_RELEASE="bun-v$(bun --version | tr -d '\r')" bun run build --skip-install
       - name: Package
         run: |
           name=opencode-native-$OPENCODE_VERSION-${{ matrix.target }}
           mkdir -p "dist/$name" out
-          cp "target/dist/opencode-native${{ matrix.exe }}" "../cli/dist/cli-${{ matrix.ts }}/bin/opencode${{ matrix.exe }}" "dist/$name/"
+          cp "target/dist/opencode-native${{ matrix.exe }}" server/* "dist/$name/"
           # Our licence, the linked crates' and Rust's, and OpenTUI's (FFmpeg's among them) from its native release zip.
           cp ../../LICENSE target/notices/* "dist/$name/"
           cp -r .opentui/*/host/licenses "dist/$name/"
@@ -269,14 +180,18 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
-    permissions: *sign-permissions
-    env: *env
+    permissions: &sign-permissions
+      contents: read
+      id-token: write
+    env: &env
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_SERVER_VERSION: ${{ needs.plan.outputs.opencode }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:
       - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
+      - uses: ./.github/release/download
         with:
           pattern: build-*-apple-darwin
           digests: >-
@@ -296,22 +211,18 @@ jobs:
       - name: Import certificate
         if: needs.plan.outputs.dry_run != 'true'
         run: bash .github/release/with-secrets.sh APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE -- bash .github/release/import-certificate.sh
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
-      - name: Sign and notarize
-        run: |
-          bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-native-macos.sh \
-            "$RUNNER_TEMP/out" "$RUNNER_TEMP"/in/build-*/*.tar.gz
-        env:
+        env: &signing
           AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+      - name: Sign and notarize
+        run: |
+          bash .github/release/with-secrets.sh APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY -- bash .github/release/sign-native-macos.sh \
+            "$RUNNER_TEMP/out" "$RUNNER_TEMP"/in/build-*/*.tar.gz
+        env: *signing
       - id: upload
-        name: Upload
         uses: ./.github/release/upload
         with:
           name: sign-macos
@@ -333,47 +244,102 @@ jobs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:
       - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
+      - uses: ./.github/release/download
         with:
           pattern: build-x86_64-pc-windows-msvc
           digests: build-x86_64-pc-windows-msvc=${{ needs.build.outputs.x86_64-pc-windows-msvc }}
           require-digests: "true"
+      # Only opencode-native.exe goes into work, the folder that is signed; the published opencode.exe must be already.
       - name: Unpack
         run: |
           temp=$(cygpath -u "$RUNNER_TEMP")
-          mkdir "$temp/work"
-          tar -xzf "$temp"/in/build-*/*.tar.gz -C "$temp/work"
-          ls "$temp"/work/*/opencode-native.exe "$temp"/work/*/opencode.exe
-      - *azure-login
-      - *azure-sign
-      - *verify-windows
+          mkdir "$temp/tree" "$temp/work"
+          tar -xzf "$temp"/in/build-*/*.tar.gz -C "$temp/tree"
+          mv "$temp"/tree/*/opencode-native.exe "$temp/work/"
+          OPENCODE_DRY_RUN=false bash .github/release/verify-signatures-windows.sh "$temp/tree"
+      - name: Log in to Azure
+        if: needs.plan.outputs.dry_run != 'true'
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign
+        if: needs.plan.outputs.dry_run != 'true'
+        uses: azure/artifact-signing-action@b443cf8ea4124818d2ea9f043cba29fc3ec47b16 # v1.2.0
+        with:
+          cache-dependencies: false
+          endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+          files-folder: ${{ runner.temp }}\work
+          files-folder-filter: exe
+          files-folder-recurse: true
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify signature
+        run: bash .github/release/verify-signatures-windows.sh "$RUNNER_TEMP/work"
       - name: Repack
         run: |
           temp=$(cygpath -u "$RUNNER_TEMP")
+          name=opencode-native-$OPENCODE_VERSION-x86_64-pc-windows-msvc
           mkdir "$temp/out"
-          tar -czf "$temp/out/opencode-native-$OPENCODE_VERSION-x86_64-pc-windows-msvc.tar.gz" -C "$temp/work" "opencode-native-$OPENCODE_VERSION-x86_64-pc-windows-msvc"
+          mv "$temp/work/opencode-native.exe" "$temp/tree/$name/"
+          tar -czf "$temp/out/$name.tar.gz" -C "$temp/tree" "$name"
       - id: upload
-        name: Upload
         uses: ./.github/release/upload
         with:
           name: sign-windows
           path: ${{ runner.temp }}/out
 
+  # Hardened runtime can stop a validly signed program from starting, so each signed one runs here, without secrets.
+  verify:
+    needs: [plan, sign-macos, sign-windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, from: sign-macos }
+          - { runner: macos-15, target: aarch64-apple-darwin, from: sign-macos }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, from: sign-windows }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env: *env
+    steps:
+      - *checkout-release
+      - uses: ./.github/release/download
+        with:
+          pattern: ${{ matrix.from }}
+          digests: ${{ matrix.from }}=${{ needs[matrix.from].outputs.digest }}
+          require-digests: "true"
+      - run: |
+          name=opencode-native-$OPENCODE_VERSION-${{ matrix.target }}
+          cd "$RUNNER_TEMP/in/${{ matrix.from }}"
+          tar -xzf "$name.tar.gz"
+          diff <("$name/opencode-native" --version; "$name/opencode" --version) <(printf 'opencode-native v%s\nopencode v%s\n' "$OPENCODE_VERSION" "$OPENCODE_SERVER_VERSION")
+
   # Without publish it checks that the five archives are there and prints their checksums.
   publish:
-    needs: [plan, build, sign-macos, sign-windows]
+    needs: [plan, build, sign-macos, sign-windows, verify]
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.publish == 'true' && 'release' || '' }}
     permissions:
       contents: write
     env:
       OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_SERVER_VERSION: ${{ needs.plan.outputs.opencode }}
       OPENCODE_DRY_RUN: ${{ needs.plan.outputs.publish != 'true' }}
     steps:
       - *checkout-release
-      - name: Download
-        uses: ./.github/release/download
+      - uses: ./.github/release/download
         with:
           pattern: "{build-*-linux-gnu,sign-macos,sign-windows}"
           digests: >-
@@ -381,8 +347,7 @@ jobs:
             build-aarch64-unknown-linux-gnu=${{ needs.build.outputs.aarch64-unknown-linux-gnu }}
             sign-macos=${{ needs.sign-macos.outputs.digest }} sign-windows=${{ needs.sign-windows.outputs.digest }}
           require-digests: "true"
-      - name: Publish
-        run: bash .github/release/publish-native.sh "$RUNNER_TEMP"/in/*
+      - run: bash .github/release/publish-native.sh "$RUNNER_TEMP"/in/*
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

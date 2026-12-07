@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # plan-native.sh: decides what release-cli-rs.yml does, from the event, ref and dispatch inputs (INPUT_VERSION,
-# INPUT_PUBLISH) only, and writes it to $GITHUB_OUTPUT.
+# INPUT_PUBLISH) only, and writes it to $GITHUB_OUTPUT. INPUT_OPENCODE names the published opencode to include, by
+# default npm's latest.
 #
 #   pull_request                        -> 0.0.0-<commit>  signs ad-hoc, publishes nothing
 #   dispatch on dev                     -> INPUT_VERSION   signs for real, publishes nothing (a rehearsal)
@@ -24,8 +25,16 @@ if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
   if [ "$publish" = true ] && [ -z "${INPUT_RELEASE_NOTES//[[:space:]]/}" ]; then die "Publishing needs release notes"; fi
 fi
 
+opencode=${INPUT_OPENCODE:-latest}
+if [ "$opencode" = latest ]; then
+  opencode=$(curl -fsS https://registry.npmjs.org/-/package/@opencode%2fcli/dist-tags | jq -r .latest)
+fi
+[[ "$opencode" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Not a stable opencode release: $opencode"
+echo "opencode-native $version with opencode $opencode" >> "$GITHUB_STEP_SUMMARY"
+
 {
   echo "version=$version"
+  echo "opencode=$opencode"
   echo "dry_run=$dry_run"
   echo "publish=$publish"
 } | tee -a "$GITHUB_OUTPUT"
