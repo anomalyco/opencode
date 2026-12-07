@@ -102,7 +102,7 @@ describe("row layout", () => {
   test("sets a form, returning the same layout when it is already set", () => {
     const layout = base()
 
-    expect(setForm(layout, "branch", "icon").forms).toEqual({ branch: "icon", server: "name" })
+    expect(setForm(layout, "branch", "icon").forms).toEqual({ branch: "icon", worktree: "icon", server: "name" })
     expect(setForm(layout, "branch", "name")).toBe(layout)
     expect(layout.forms.branch).toBe("name")
   })
@@ -125,7 +125,7 @@ describe("row layout", () => {
     expect(next.line1).toEqual(["time", "title"])
     expect(next.line2).toEqual(["branch"])
     expect(next.hidden).toEqual(["projectIcon", "projectName", "worktree", "server", "subagents"])
-    expect(next.forms).toEqual({ branch: "icon", server: "name" })
+    expect(next.forms).toEqual({ branch: "icon", worktree: "icon", server: "name" })
     expect([...items(next)].sort()).toEqual([...ROW_ITEMS].sort())
   })
 
