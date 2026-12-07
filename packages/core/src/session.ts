@@ -2,7 +2,7 @@ export * as Session from "./session.js"
 export * from "./session/schema.js"
 
 import { AI } from "@opencode/ai/effect"
-import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
+import { Cause, DateTime, Effect, Layer, Context, Option, Stream } from "effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
 import { Project } from "./project.js"
@@ -24,11 +24,13 @@ import { RelativePath } from "./schema.js"
 import { Agent } from "@opencode/schema/agent"
 import type { Permission } from "@opencode/schema/permission"
 import { App } from "./app.js"
+import { Flag } from "./flag.js"
 import { Slug } from "./util/slug.js"
 import path from "path"
 import { SessionRunner } from "./session/runner/index.js"
 import { SessionStore } from "./session/store.js"
 import { SessionExecution } from "./session/execution.js"
+import { SessionStopTree } from "./session/stop-tree.js"
 import {
   AttachmentError,
   BusyError,
@@ -105,6 +107,18 @@ type CreateInput = CreateBaseInput &
   ({ location: Location.Ref; parentID?: never } | { parentID: SessionSchema.ID; location?: never })
 
 type CompactInput = Parameters<Session.Handle["compact"]>[0] & { sessionID: SessionSchema.ID }
+
+/**
+ * Options for `Session.interrupt`.
+ *
+ * `cascade` also stops the work this Session started — its subagents' executions and the jobs running in its tree —
+ * so a task the user stopped stays stopped across a service restart. It defaults to the `interrupt_cascade` flag as
+ * the Session's own location configures it.
+ */
+export type InterruptOptions = {
+  readonly resume?: boolean
+  readonly cascade?: boolean
+}
 
 type ForkInput = {
   sessionID: SessionSchema.ID
@@ -261,7 +275,7 @@ export interface Interface {
   readonly resume: (
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
-  readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
+  readonly interrupt: (sessionID: SessionSchema.ID, options?: InterruptOptions) => Effect.Effect<boolean>
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>
@@ -304,6 +318,44 @@ const layer = Layer.effect(
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
+
+    // An experimental flag as `session`'s own location configures it. A location that can't boot or load its
+    // config surfaces as defects too, so a broken location never fails the caller.
+    const locationFlag = (session: SessionSchema.Info, key: Flag.Key) =>
+      Flag.enabled(key).pipe(
+        instances.provide(session),
+        Effect.catchCause((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.failCause(Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)))
+            : Effect.logWarning(`could not resolve experimental.${key}`, { sessionID: session.id, cause }).pipe(
+                Effect.as(false),
+              ),
+        ),
+      )
+
+    /** Cascade unless the caller says otherwise; the Session's own location decides when it isn't stated. */
+    const cascadeEnabled = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, options?: InterruptOptions) {
+      if (options?.cascade !== undefined) return options.cascade
+      const session = yield* store.get(sessionID)
+      if (!session) return false
+      return yield* locationFlag(session, "interrupt_cascade")
+    })
+
+    /**
+     * The one tree walk every kind of stop shares — bound to this service so the `cancel` tool, Code Mode worker
+     * teardown and `Session.interrupt` all stop the same tree the same way. Late-bound like `SessionExecution`'s
+     * coordinator holder: the walk interrupts a Session through `Session.interrupt`, which is one of the methods being
+     * constructed below.
+     */
+    const tree: {
+      stop?: (sessionID: SessionSchema.ID, options?: SessionStopTree.StopOptions) => Effect.Effect<boolean>
+    } = {}
+
+    /** Stops a Session and everything it started, then settles the whole tree. */
+    const cascade = (sessionID: SessionSchema.ID, resume: boolean) =>
+      tree.stop
+        ? tree.stop(sessionID, { resume })
+        : Effect.die(new Error("Session stop tree is not bound to its own service"))
 
     const result = Service.of({
       create: Effect.fn("Session.create")(function* (input) {
@@ -573,7 +625,17 @@ const layer = Layer.effect(
       }),
       resume: (sessionID) => sessions.forSession(sessionID).resume(),
       synthetic: (input) => sessions.forSession(input.sessionID).synthetic(input),
-      interrupt: (sessionID, options) => sessions.forSession(sessionID).interrupt(options),
+      interrupt: Effect.fn("Session.interrupt")(function* (sessionID, options) {
+        if (!(yield* cascadeEnabled(sessionID, options)))
+          return yield* sessions.forSession(sessionID).interrupt({ resume: options?.resume })
+        // The walk settles the whole tree before returning, so a stopped Session ends up idle and reports nothing
+        // back. The user's own queued input is left pending by the walk and resumed here, after the tree has released
+        // its marks: resuming while the root is still marked would drop the reports of subagents the resumed turn
+        // starts, and would refuse the user's next message outright.
+        const stopped = yield* cascade(sessionID, options?.resume === true)
+        if (options?.resume) yield* sessions.forSession(sessionID).interrupt({ resume: true })
+        return stopped
+      }),
       revert: {
         stage: (input) =>
           Effect.gen(function* () {
@@ -585,6 +647,8 @@ const layer = Layer.effect(
         commit: (sessionID) => sessions.forSession(sessionID).revert.commit(),
       },
     })
+
+    tree.stop = SessionStopTree.make(result, jobs).stopTree
 
     return result
   }),

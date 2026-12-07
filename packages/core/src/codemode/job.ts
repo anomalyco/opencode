@@ -6,6 +6,7 @@ import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
+import { SessionStopping } from "../session/stopping.js"
 import { CodeModeRepl } from "./repl.js"
 import { CodeModeTool } from "./tool.js"
 import { BackgroundResult } from "../session/background-result.js"
@@ -156,7 +157,7 @@ const deliver = (input: {
     if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
     const closed =
       input.closed === undefined ? input.worker && !CodeModeAgents.isOpenWorker(input.sessionID) : yield* input.closed
-    if (CodeModeAgents.isStopping(input.sessionID) || closed) {
+    if (SessionStopping.isStopping(input.sessionID) || closed) {
       yield* input.jobs.completeBackground(input.notificationID)
       return
     }

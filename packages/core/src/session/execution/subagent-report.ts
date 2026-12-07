@@ -2,6 +2,7 @@ export * as SubagentReport from "./subagent-report.js"
 
 import { Automation } from "@opencode/schema/automation"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { SessionStopping } from "../stopping.js"
 import { Effect, Result } from "effect"
 import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
@@ -78,7 +79,7 @@ export const make = (deps: Deps) => {
     let current: SessionSchema.ID | undefined = sessionID
     while (current !== undefined && !seen.has(current)) {
       seen.add(current)
-      if (CodeModeAgents.isStopping(current)) return true
+      if (SessionStopping.isStopping(current)) return true
       const session: SessionSchema.Info | undefined = yield* deps.store.get(current)
       if (!session) return false
       if (CodeModeAgents.isClosedWorker(session.id, session.metadata)) return true
@@ -91,7 +92,7 @@ export const make = (deps: Deps) => {
     const parentID = report.recovery.parentSessionID
     if (
       !(yield* deps.store.get(parentID)) ||
-      CodeModeAgents.isStopping(report.recovery.childSessionID) ||
+      SessionStopping.isStopping(report.recovery.childSessionID) ||
       (yield* hasInactiveWorkerAncestor(parentID))
     ) {
       yield* deps.jobs.completeBackground(report.notificationID)
@@ -184,7 +185,7 @@ export const make = (deps: Deps) => {
         if (
           !child?.parentID ||
           !parent ||
-          CodeModeAgents.isStopping(sessionID) ||
+          SessionStopping.isStopping(sessionID) ||
           (yield* hasInactiveWorkerAncestor(parent.id))
         ) {
           if (jobState.mode === "background") {

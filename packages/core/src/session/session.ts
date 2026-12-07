@@ -58,8 +58,10 @@ export const make = Effect.fn("Session.make")(function* () {
     if (!session) return yield* new NotFoundError({ sessionID })
     return session
   })
+  // Only the durable marker refuses work. A Session someone stopped mid-turn is marked stopping for reporting, but the
+  // user may resume it — that mark must not turn their next message into `Session is closed and read-only`.
   const requireOpen = (session: SessionSchema.Info) =>
-    CodeModeAgents.isClosedWorker(session.id, session.metadata) || CodeModeAgents.isStopping(session.id)
+    CodeModeAgents.isClosedWorker(session.id, session.metadata)
       ? Effect.fail(new ClosedError({ sessionID: session.id }))
       : Effect.void
   const message = Effect.fn("Session.message")(function* (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) {

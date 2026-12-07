@@ -404,7 +404,9 @@ export const Plugin = {
                 .resume(child.id)
                 .pipe(
                   Effect.onInterrupt(() =>
-                    sessions.interrupt(child.id).pipe(Effect.andThen(sessions.wait(child.id).pipe(Effect.ignore))),
+                    sessions
+                      .interrupt(child.id, { cascade: false })
+                      .pipe(Effect.andThen(sessions.wait(child.id).pipe(Effect.ignore))),
                   ),
                 )
               const [last] = yield* sessions.messages({
