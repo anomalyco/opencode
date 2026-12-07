@@ -207,3 +207,8 @@
 [data-titlebar-tab-list][data-group-rail="detailed"]::before {
   inset-block-end: 8px;
 }
+
+/* Groups folded down to their headings sit 6px apart, half the gap between sections, so they read as one list. */
+[data-kind="group"][data-collapsed] + [data-kind="group"] {
+  margin-block-start: -6px;
+}

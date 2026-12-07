@@ -723,12 +723,16 @@ export function Toolbar(props: { changes: number; text: string; onRestart: () =>
   )
 }
 
-/** The group "A group you made" seeds: two sessions in Checkout launch. */
+/** The groups "A group you made" seeds: two sessions in Checkout launch, one in Icon refresh. */
 export const GROUPS: NavigationGroups = {
-  groups: [{ id: "launch", name: "Checkout launch", color: "blue" }],
+  groups: [
+    { id: "launch", name: "Checkout launch", color: "blue" },
+    { id: "icons", name: "Icon refresh", color: "green" },
+  ],
   membership: {
     [navigationKey(local, "ses_approval")]: "launch",
     [navigationKey(local, "ses_landing")]: "launch",
+    [navigationKey(local, "ses_icons")]: "icons",
   },
   order: [],
 }

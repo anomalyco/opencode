@@ -443,6 +443,7 @@ function SectionView(props: {
       role="group"
       data-section={props.section.id}
       data-kind={props.section.kind}
+      data-collapsed={props.section.collapsed && props.section.rows.length === 0 ? "" : undefined}
       aria-label={label() === undefined ? language.t("sidebar.sessions") : undefined}
       aria-labelledby={label() === undefined ? undefined : headerId}
       class="flex shrink-0 flex-col"
