@@ -849,7 +849,7 @@
   padding-inline-start: 24px;
 }
 
-[data-component="settings-row"][data-nested="child"]::before {
+[data-component="settings-row"][data-nested="child"]::after {
   content: "";
   position: absolute;
   inset-block-start: -10px;
