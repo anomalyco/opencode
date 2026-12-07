@@ -250,6 +250,9 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
 
   const syncFolders = (container: HTMLElement) => {
     folders.clear()
+
+    // Mentions are not read then, and a Markdown image is always read as written.
+    if (options.placement === "none") return
     Array.from(container.querySelectorAll<HTMLElement>("code")).reduce<string | undefined>((folder, code) => {
       if (code.closest("pre")) return folder
 

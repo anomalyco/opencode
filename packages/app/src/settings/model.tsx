@@ -146,6 +146,8 @@ const generalSchema = Persistence.struct({
   wrapCodeBlocks: Schema.Boolean,
   // The question dock that answers from the composer. Only local and dev builds offer it, on by default there.
   questionComposer: Persistence.optional(Schema.Boolean),
+  // Media a reply names in inline code shows in the timeline.
+  transcriptMedia: Persistence.optional(Schema.Boolean),
   // The redesigned session timeline, off until it ships.
   newTimeline: Persistence.optional(Schema.Boolean),
   // Flatten Code Mode scripts into native rows in the New timeline, off until it ships.
@@ -439,7 +441,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
   name: "Settings",
   gate: false,
   init: () => {
-    const [store, setStore, , ready] = persisted({ key: "settings.v3", sync: true }, settingsPersistence, defaultSettings)
+    const [store, setStore, , ready] = persisted(
+      { key: "settings.v3", sync: true },
+      settingsPersistence,
+      defaultSettings,
+    )
 
     const prototypes = recentSessionsAvailable(usePlatform().platform, import.meta.env.VITE_OPENCODE_CHANNEL)
 
@@ -562,6 +568,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         sharedSidePanel: withFallback(() => store.general?.sharedSidePanel, false),
         setSharedSidePanel(value: boolean) {
           setStore("general", "sharedSidePanel", value)
+        },
+        transcriptMedia: withFallback(() => store.general?.transcriptMedia, false),
+        setTranscriptMedia(value: boolean) {
+          setStore("general", "transcriptMedia", value)
         },
         questionComposer: withFallback(() => store.general?.questionComposer, true),
         setQuestionComposer(value: boolean) {

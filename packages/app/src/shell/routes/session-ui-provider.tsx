@@ -11,7 +11,7 @@ import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError, isSessionNotFoundError } from "@/runtime/server/errors"
 import { findSessionTab, useTabs } from "@/shell/tabs/tabs"
 import { readLocalImage } from "@/runtime/server/image"
-import { mediaExperiment } from "@opencode/session-ui/media/experiment"
+import { mediaExperiment, setMediaExperimentEnabled } from "@opencode/session-ui/media/experiment"
 import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import { SessionExportProvider } from "@/session/commands/export-session"
@@ -46,6 +46,8 @@ export function SessionUIProvider(
   const language = useLanguage()
   const settings = useSettings()
   const directory = () => props.directory
+
+  createEffect(() => setMediaExperimentEnabled(settings.general.transcriptMedia()))
 
   const readImage = createMemo<ReadMarkdownImage>(() => {
     const dir = directory()

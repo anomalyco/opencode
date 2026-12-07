@@ -7,6 +7,7 @@ import { preloadMarkdown } from "../src/components/markdown-cache"
 import { MarkdownProvider, type MarkdownLocalFileExists } from "../src/context/markdown"
 import { OpenCode } from "@opencode/client/promise"
 import { motionTuning } from "@opencode/ui/motion-tuning"
+import { setMediaExperimentEnabled } from "../src/media/experiment"
 import { readLocalImage } from "../../app/src/runtime/server/image"
 import type { MediaLimit, MediaPlacement } from "../src/media/experiment"
 import { TurnMediaGallery } from "../src/media/turn-gallery"
@@ -49,7 +50,7 @@ export async function mountMarkdown(options: {
 
   motionTuning.set(knob("media.limit"), options.mediaLimit ?? "all")
 
-  motionTuning.set(knob("media.enabled"), !!options.media)
+  setMediaExperimentEnabled(!!options.media)
 
   if (options.cached) await preloadMarkdown(options.text, "markdown-test")
   const host = document.createElement("div")

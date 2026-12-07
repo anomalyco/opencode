@@ -1011,6 +1011,9 @@ export const dict = {
   "settings.experimental.row.newCodeModeTimeline.title": "New Code Mode timeline",
   "settings.experimental.row.newCodeModeTimeline.description":
     "Flatten Code Mode scripts into native timeline rows when New timeline is enabled",
+  "settings.experimental.row.transcriptMedia.title": "Media in the timeline",
+  "settings.experimental.row.transcriptMedia.description":
+    "Show the images, video and audio a reply names, under the line that names them",
   "settings.experimental.row.questionComposer.title": "New question UI",
   "settings.experimental.row.questionComposer.description": "Answer with a click, a number key or by typing",
   "settings.experimental.row.tabGroups.title": "Tab groups",

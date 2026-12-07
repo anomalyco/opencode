@@ -1,4 +1,5 @@
 import { motionTuning } from "@opencode/ui/motion-tuning"
+import { createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
 
 export type MediaPlacement = "line" | "reply"
@@ -9,15 +10,8 @@ export type MediaStrip = "small" | "large" | "named"
 
 export type MediaLimit = "2" | "3" | "4" | "6" | "all"
 
-const enabled = motionTuning.toggle("media.enabled", {
-  label: "Enabled",
-  group: "Experiments",
-  subsection: "Media",
-  description: "Images, video and audio a reply names in inline code",
-  target: "[data-markdown-gallery]",
-  experiment: true,
-  value: false,
-})
+// Switched on in the app's settings, under Experimental. The knobs below tune it while it is on.
+const [enabled, setEnabled] = createSignal(false)
 
 const placement = motionTuning.choice<MediaPlacement>("media.placement", {
   label: "Placement",
@@ -115,6 +109,12 @@ const read = () => ({
 const [state, setState] = createStore(read())
 
 motionTuning.subscribe(() => setState(read()))
+
+/** Turns the experiment on or off, from the setting that owns it. */
+export function setMediaExperimentEnabled(value: boolean) {
+  setEnabled(value)
+  setState(read())
+}
 
 /**
  * Experiment: the media files a reply names in inline code show in the timeline, in the reply where `placement` says
