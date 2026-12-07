@@ -6,6 +6,7 @@ import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
 import { App } from "./app.js"
+import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "./bus.js"
@@ -573,11 +574,17 @@ const DateCondition = Schema.Struct({
 type DateRange = typeof DateCondition.Type
 const decodeDate = Schema.decodeUnknownOption(DateCondition)
 
-export type DateCost = {
-  readonly providerID: string
-  readonly modelID: string
-  readonly cases: readonly { readonly date?: DateRange; readonly cost: Model.Info["cost"] }[]
-}
+const DateCostSchema = Schema.Struct({
+  providerID: Schema.String,
+  modelID: Schema.String,
+  cases: Schema.Array(
+    Schema.Struct({
+      date: Schema.optional(DateCondition),
+      cost: Schema.Array(Model.Cost),
+    }),
+  ),
+})
+export type DateCost = typeof DateCostSchema.Type
 
 export type CompiledSnapshot = {
   /** Base64-encoded gzipped JSON of normalized snapshots. */
@@ -689,14 +696,21 @@ const CacheMeta = Schema.Struct({
   updatedAt: Schema.Number,
   digest: Schema.optional(Schema.String),
   etag: Schema.optional(Schema.String),
+  version: Schema.optional(Schema.String),
 })
-const Cache = Schema.Struct({ ...CacheMeta.fields, body: CatalogJson })
+const Cache = Schema.Struct({
+  ...CacheMeta.fields,
+  version: Schema.String,
+  base: Schema.String,
+  dateCosts: Schema.Array(DateCostSchema),
+})
 const defaultSource = "https://models.opencode.ai"
 
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
 export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
 
-export const decodeSnapshot = (text: string) => decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog)))
+export const decodeSnapshot = (text: string) =>
+  decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog)))
 
 export const decodeSnapshotForCompile = (text: string) =>
   decodeCatalog(text).pipe(
@@ -707,15 +721,33 @@ export const decodeSnapshotForCompile = (text: string) =>
   )
 
 function decodeBase64(input: string) {
-  const binary = atob(input)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes
+  return Buffer.from(input, "base64")
+}
+
+async function gzipJson(value: unknown): Promise<string> {
+  const stream = new Blob([JSON.stringify(value)]).stream().pipeThrough(new CompressionStream("gzip"))
+  return bytesToBase64(new Uint8Array(await new Response(stream).arrayBuffer()))
 }
 
 async function gunzipJson(input: string): Promise<unknown> {
   const stream = new Blob([decodeBase64(input)]).stream().pipeThrough(new DecompressionStream("gzip"))
   return new Response(stream).json()
+}
+
+function isSnapshotArray(value: unknown): value is readonly Snapshot[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item) => {
+      if (typeof item !== "object" || item === null || !("info" in item) || !("models" in item)) return false
+      return (
+        typeof item.info === "object" &&
+        item.info !== null &&
+        "id" in item.info &&
+        typeof item.info.id === "string" &&
+        Array.isArray(item.models)
+      )
+    })
+  )
 }
 
 function applyDateCosts(snapshots: readonly Snapshot[], overrides: readonly DateCost[], today: string) {
@@ -765,15 +797,16 @@ const bundledSnapshot = Effect.suspend(() => {
   return load.pipe(Effect.tap((snapshot) => Effect.sync(() => (bundledCache.value = snapshot))))
 })
 
-// Versioned so an entry cached for another catalog query is never read: v1 was the v1 API, v2 had no realtime models,
-// v3 no embedding or transcription models.
+// Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
+// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v4:catalog" : `models-dev:v4:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v5:catalog" : `models-dev:v5:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
-const metaEntry = (updatedAt: number, digest?: string, etag?: string): typeof CacheMeta.Type => ({
+const metaEntry = (updatedAt: number, version: string, digest?: string, etag?: string): typeof CacheMeta.Type => ({
   updatedAt,
+  version,
   ...(digest ? { digest } : {}),
   ...(etag ? { etag } : {}),
 })
@@ -805,26 +838,49 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["models-dev:", "models-dev:v2:", "models-dev:v3:"].map((prefix) => key.replace("models-dev:v4:", prefix)),
+        ["models-dev:", "models-dev:v2:", "models-dev:v3:", "models-dev:v4:"].map((prefix) =>
+          key.replace("models-dev:v5:", prefix),
+        ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },
       )
 
-      // Hand a refreshed catalog straight to populate() without rereading KV, and
-      // keep working when KV rejects the payload (e.g. DO SQLite row limits).
+      // Hand a refreshed catalog straight to populate() without rereading KV or re-normalizing,
+      // and keep working when KV rejects the payload (e.g. DO SQLite row limits).
       const memory: {
-        pending?: Record<string, unknown>
+        pending?: {
+          readonly snapshots: readonly Snapshot[]
+          readonly dateCosts: readonly DateCost[]
+        }
         meta?: typeof CacheMeta.Type
       } = {}
+
+      const consumePending = () => {
+        const pending = memory.pending
+        if (!pending) return
+        memory.pending = undefined
+        return applyDateCosts(pending.snapshots, pending.dateCosts, utcDay())
+      }
+
+      const evictCache = () => Effect.andThen(kv.remove(key), kv.remove(metaKey))
 
       const loadFromCache = Effect.fnUntraced(function* () {
         if (!useKV) return
         const value = yield* kv.get(key)
-        const cached = Schema.decodeUnknownOption(Cache)(value)
-        if (Option.isSome(cached)) return cached.value.body
         if (value === undefined) return
-        yield* kv.remove(key)
-        yield* kv.remove(metaKey)
+        const cached = Schema.decodeUnknownOption(Cache)(value)
+        if (Option.isNone(cached) || cached.value.version !== app.version) {
+          yield* evictCache()
+          return
+        }
+        const parsed = yield* Effect.tryPromise(() => gunzipJson(cached.value.base)).pipe(
+          Effect.orElseSucceed(() => undefined),
+        )
+        if (!isSnapshotArray(parsed)) {
+          yield* evictCache()
+          return
+        }
+        return applyDateCosts(parsed, cached.value.dateCosts, utcDay())
       })
 
       const fetchApi = Effect.fn("ModelsDev.fetchApi")(function* (etag?: string) {
@@ -852,7 +908,7 @@ export const layer = (options?: Options) =>
         )
       })
 
-      const tryKV = <A>(message: string, effect: Effect.Effect<A>) =>
+      const tryKV = <A, E>(message: string, effect: Effect.Effect<A, E>) =>
         effect.pipe(
           Effect.as(true),
           Effect.catchCauseIf(
@@ -865,14 +921,20 @@ export const layer = (options?: Options) =>
       // (Durable Object SQLite caps values below the full catalog size); a boot
       // without a cache hit just refetches.
       const writeCache = Effect.fn("ModelsDev.writeCache")(function* (
-        text: string,
+        snapshots: readonly Snapshot[],
+        dateCosts: readonly DateCost[],
         etag: string | undefined,
-        digest = bodyDigest(text),
+        digest: string,
       ) {
-        const entry = metaEntry(yield* Clock.currentTimeMillis, digest, etag)
+        const entry = metaEntry(yield* Clock.currentTimeMillis, app.version, digest, etag)
         const ok = yield* tryKV(
           "Failed to cache models.dev catalog",
-          kv.set(key, { updatedAt: entry.updatedAt, digest, body: text }).pipe(Effect.andThen(kv.set(metaKey, entry))),
+          Effect.tryPromise(() => gzipJson(snapshots)).pipe(
+            Effect.flatMap((base) =>
+              kv.set(key, { updatedAt: entry.updatedAt, digest, version: app.version, base, dateCosts }),
+            ),
+            Effect.andThen(kv.set(metaKey, entry)),
+          ),
         )
         memory.meta = ok ? undefined : entry
       })
@@ -885,29 +947,27 @@ export const layer = (options?: Options) =>
             )
           : undefined
         if (fromFile) return yield* normalize(fromFile)
-        if (useKV && memory.pending) {
-          const pending = memory.pending
-          memory.pending = undefined
-          return yield* normalize(pending)
-        }
+        const pending = useKV ? consumePending() : undefined
+        if (pending) return pending
         const cached = yield* loadFromCache()
-        if (cached) return yield* normalize(cached)
+        if (cached) return cached
         const bundled = options?.snapshot === false ? undefined : yield* bundledSnapshot
         if (bundled) return bundled
         if (!fetch) return []
-        const catalog = yield* lock.withPermit(
+        return yield* lock.withPermit(
           Effect.gen(function* () {
-            const stored = (useKV ? memory.pending : undefined) ?? (yield* loadFromCache())
+            const stored = (useKV ? consumePending() : undefined) ?? (yield* loadFromCache())
             if (stored) return stored
             const response = yield* fetchApi()
-            if (!response) return {}
-            const decoded = yield* decodeCatalog(response.text)
-            if (Object.keys(decoded).length === 0) return {}
-            yield* writeCache(response.text, response.etag)
-            return decoded
+            if (!response) return []
+            const catalog = yield* decodeCatalog(response.text)
+            if (Object.keys(catalog).length === 0) return []
+            const dateCosts: DateCost[] = []
+            const snapshots = yield* normalize(catalog, dateCosts)
+            yield* writeCache(snapshots, dateCosts, response.etag, bodyDigest(response.text))
+            return applyDateCosts(snapshots, dateCosts, utcDay())
           }),
         )
-        return yield* normalize(catalog)
       }, Effect.orDie)
 
       const [cached, invalidate] = yield* Effect.cachedInvalidateWithTTL(populate(), Duration.infinity)
@@ -917,20 +977,26 @@ export const layer = (options?: Options) =>
         yield* lock
           .withPermit(
             Effect.gen(function* () {
-              const stored =
-                memory.meta ??
-                Option.getOrUndefined(
-                  Schema.decodeUnknownOption(CacheMeta)((yield* kv.get(metaKey)) ?? (yield* kv.get(key))),
-                )
+              const kvMeta = memory.meta
+                ? undefined
+                : Option.getOrUndefined(
+                    Schema.decodeUnknownOption(CacheMeta)((yield* kv.get(metaKey)) ?? (yield* kv.get(key))),
+                  )
+              const stored = memory.meta ?? (kvMeta?.version === app.version ? kvMeta : undefined)
               if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl))
                 return
               // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
               const response = yield* fetchApi(!force && stored?.digest ? stored.etag : undefined)
-              const digest = response && bodyDigest(response.text)
+              const digest = response ? bodyDigest(response.text) : undefined
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
               if (!force && stored && (!response || stored.digest === digest)) {
                 memory.pending = undefined
-                const entry = metaEntry(yield* Clock.currentTimeMillis, stored.digest, response?.etag ?? stored.etag)
+                const entry = metaEntry(
+                  yield* Clock.currentTimeMillis,
+                  app.version,
+                  stored.digest,
+                  response?.etag ?? stored.etag,
+                )
                 if (memory.meta) {
                   memory.meta = entry
                   return
@@ -938,14 +1004,16 @@ export const layer = (options?: Options) =>
                 yield* tryKV("Failed to cache models.dev metadata", kv.set(metaKey, entry))
                 return
               }
-              if (!response) return
+              if (!response || !digest) return
               const catalog = yield* decodeCatalog(response.text)
               if (Object.keys(catalog).length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
-              yield* writeCache(response.text, response.etag, digest)
-              memory.pending = catalog
+              const dateCosts: DateCost[] = []
+              const snapshots = yield* normalize(catalog, dateCosts)
+              yield* writeCache(snapshots, dateCosts, response.etag, digest)
+              memory.pending = { snapshots, dateCosts }
               yield* invalidate
               yield* bus.publish(ModelsDev.Event.Refreshed, {}, { global: true })
             }),

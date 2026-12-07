@@ -75,9 +75,9 @@ color is a theme token path (`text.muted`), a scale step (`categorical.3.300`), 
 `#rrggbbaa`), so plugins follow the theme; `Read::color(token)` resolves one. Rows do not wrap.
 
 **Fence renders** return `Fenced::{Code, Keep, Lines { lines, fg, drag }}`. `Fence::key` names the block across
-renders, and `Fence::width` is the terminal's columns. `fg` colors spans without one. `Lines` scrolls sideways on a
-horizontal wheel, as LaTeX does; with `drag` it also scrolls under a left drag and swallows the horizontal wheel, as
-Mermaid does.
+renders, and `Fence::width` is the columns the block has: the fence renders again when they change. `fg` colors spans
+without one. `Lines` scrolls sideways on a horizontal wheel, as LaTeX does; with `drag` it also scrolls under a left
+drag and swallows the horizontal wheel, as Mermaid does.
 
 **Slot and route renders** return `Render::{Keep, Hide, Show(Node)}`. A `Node` is a `Box` (a column or row, with
 gap, padding, justification, alignment, background, border, wrapping and overflow), a `Text` (spans, with wrapping,

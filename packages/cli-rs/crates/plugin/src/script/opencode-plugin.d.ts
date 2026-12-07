@@ -1077,11 +1077,13 @@ declare module "opencode:plugin" {
     type: "busy"
   }
 
-  export type ArtifactCapability = "static" | "server-code" | "sqlite" | "durable-objects"
+  export type ArtifactCapability = "static" | "spa" | "server-code" | "sqlite" | "kv" | "blob" | "cron" | "durable-objects"
 
   export type ArtifactContent = {
     info: ArtifactInfo
     files: Record<string, string>
+    omitted: Record<string, number>
+    source: "live" | "snapshot"
   }
 
   export type ArtifactID = string
@@ -1093,6 +1095,7 @@ declare module "opencode:plugin" {
     title: string
     entry: string
     url: string
+    visibility?: ArtifactVisibility
     time: ArtifactTime
   }
 
@@ -1100,6 +1103,8 @@ declare module "opencode:plugin" {
     id: ArtifactProviderIDEncoded
     name: string
     capabilities: ArtifactCapability[]
+    audiences: ArtifactVisibility[]
+    defaultAudience: ArtifactVisibility
     default: boolean
   }
 
@@ -1111,6 +1116,8 @@ declare module "opencode:plugin" {
   }
 
   export type ArtifactUpdated = _Event1<"artifact.updated", unknown>
+
+  export type ArtifactVisibility = "local" | "private" | "public"
 
   export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
@@ -1187,9 +1194,11 @@ declare module "opencode:plugin" {
   export type AutomationTarget = {
     session: SessionID
     subagent?: unknown
+    model?: unknown
   } | {
     subagent: AgentID
     session?: unknown
+    model?: string
   }
 
   /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery. */
@@ -4617,6 +4626,7 @@ declare module "opencode:plugin" {
           files: Record<string, string>
           entry?: string
           provider?: string
+          visibility?: ArtifactVisibility
           sessionID?: SessionID
         }) => Promise<{
           location: LocationPublicRef

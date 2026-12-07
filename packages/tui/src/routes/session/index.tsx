@@ -277,6 +277,9 @@ export function Session(props: {
   const disabled = createMemo(() => promptedPermissions().length > 0 || forms().length > 0)
 
   const renderer = useRenderer()
+  // Registered before useTerminalDimensions, so off-screen rows unmount before anything reads the new size.
+  renderer.on("resize", windowTranscript)
+  onCleanup(() => renderer.off("resize", windowTranscript))
   const dimensions = useTerminalDimensions()
   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
@@ -548,6 +551,33 @@ export function Session(props: {
       if (ensureAllRowsPending === pending) ensureAllRowsPending = undefined
       pending.forEach((continuation) => continuation())
       updateAwayFromBottom()
+    })
+  }
+
+  /**
+   * A resize re-wraps and re-lays out every mounted row. Backfill and message navigation can leave the
+   * whole transcript mounted, so a reader away from the bottom keeps only the rows around the viewport,
+   * the same window a restored scroll position mounts. At the bottom only the tail is mounted already.
+   */
+  function windowTranscript() {
+    if (!scroll || scroll.isDestroyed || !isAwayFromBottom()) return
+    if (revealingOlderRows || revealingNewerRows || ensureAllRowsPending || firstJump()) return
+    // Find counts matches in every mounted part, and unmounting a selected row would drop the selection.
+    if (findActivePattern() || renderer.getSelection()) return
+    const offset = scroll.getChildren().findIndex((node) => node.height > 0 && node.y + node.height > scroll.viewport.y)
+    if (offset === -1 || offset >= visibleRows().length) return
+    const index = hidden() + offset
+    const start = Math.max(hidden(), rowsBefore(weights(), index, TRANSCRIPT_BACKFILL_CHUNK))
+    // Every entry is at least a line tall, so the rows below fill the viewport at any new height.
+    const end = Math.min(
+      visibleEnd(),
+      rowsAfter(weights(), index, TRANSCRIPT_BACKFILL_CHUNK + Math.max(renderer.height, scroll.viewport.height)),
+    )
+    if (start === hidden() && end === visibleEnd()) return
+    pinAbove()
+    batch(() => {
+      setHiddenRows(start)
+      setVisibleRowsEnd(end === rows.length ? undefined : end)
     })
   }
 

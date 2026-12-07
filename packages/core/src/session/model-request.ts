@@ -3,7 +3,6 @@ export * as SessionModelRequest from "./model-request.js"
 import {
   ai,
   AssistantMessage,
-  type ContentPart,
   GenerationOptions,
   type GenerationOptionsFields,
   LanguageModel,
@@ -36,6 +35,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
 import { Instructions } from "../instructions/index.js"
 import { Mime } from "../mime.js"
+import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
@@ -157,6 +157,7 @@ const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
 const unsupportedMedia = (
   input: string,
   name: string | undefined,
+  data: () => Uint8Array | undefined,
   capabilities: Model.Capabilities,
   provider: string | undefined,
   api: string | undefined,
@@ -172,8 +173,12 @@ const unsupportedMedia = (
       : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
         ? mime
         : undefined
-  if (!unsupported) return
-  return `ERROR: Cannot read ${name ? `"${name}"` : modality} (this model does not support ${unsupported} input). Inform the user.`
+  if (unsupported)
+    return `ERROR: Cannot read ${name ? `"${name}"` : modality} (this model does not support ${unsupported} input). Inform the user.`
+  // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
+  const bytes = modality === "pdf" ? data() : undefined
+  if (bytes && Pdf.needsPassword(bytes))
+    return `ERROR: Cannot read ${name ? `"${name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`
 }
 
 // The inline budget counts base64 characters, which are ASCII, so a string's length is its size without scanning it.
@@ -184,68 +189,136 @@ export const mediaBytes = (media: Media.Asset) => {
   return 0
 }
 
+const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyArray<T> => {
+  let out: Array<T> | undefined
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!
+    const next = map(item)
+    if (out) {
+      out.push(next)
+      continue
+    }
+    if (next === item) continue
+    out = items.slice(0, i)
+    out.push(next)
+  }
+  return out ?? items
+}
+
 /** Replaces media with the returned text; messages without replacements are returned unchanged. */
 const replaceMedia = (
   messages: LLMRequest["messages"],
-  replace: (media: { mime: string; name: string | undefined; bytes: () => number }) => string | undefined,
+  replace: (media: {
+    mime: string
+    name: string | undefined
+    bytes: () => number
+    data: () => Uint8Array | undefined
+  }) => string | undefined,
 ) => {
   const media = (part: MediaPart) => {
-    const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
+    const source = part.media.source
+    const text = replace({
+      mime: part.media.mediaType,
+      name: part.filename,
+      bytes: () => mediaBytes(part.media),
+      data: () =>
+        source.type === "bytes"
+          ? source.data
+          : source.type === "base64"
+            ? Buffer.from(source.data, "base64")
+            : undefined,
+    })
     return text === undefined ? part : TextPart.make(text)
   }
   const toolResult = (part: ToolResultPart) => {
     if (part.result.type !== "content") return part
     const result = part.result
-    const value = result.value.map((item): Content => {
+    const value = mapChanged(result.value, (item): Content => {
       if (item.type !== "file") return item
-      const text = replace({ mime: item.mime, name: item.name, bytes: () => item.uri.length })
+      const text = replace({
+        mime: item.mime,
+        name: item.name,
+        bytes: () => item.uri.length,
+        data: () =>
+          /^data:[^,]*;base64,/i.test(item.uri)
+            ? Buffer.from(item.uri.slice(item.uri.indexOf(",") + 1), "base64")
+            : undefined,
+      })
       return text === undefined ? item : { type: "text", text }
     })
-    return value.every((item, index) => item === result.value[index]) ? part : { ...part, result: { ...result, value } }
+    return value === result.value ? part : { ...part, result: { ...result, value } }
   }
-  return messages.map((message) => {
+  return mapChanged(messages, (message) => {
     switch (message.role) {
       case "system":
         return message
       case "user": {
-        const content = message.content.map((part) => (part.type === "media" ? media(part) : part))
-        return sameParts(content, message.content) ? message : new UserMessage({ ...message, content })
+        const content = mapChanged(message.content, (part) => (part.type === "media" ? media(part) : part))
+        return content === message.content ? message : new UserMessage({ ...message, content })
       }
       case "assistant": {
-        const content = message.content.map((part) => {
+        const content = mapChanged(message.content, (part) => {
           if (part.type === "media") return media(part)
           return part.type === "tool-result" ? toolResult(part) : part
         })
-        return sameParts(content, message.content) ? message : new AssistantMessage({ ...message, content })
+        return content === message.content ? message : new AssistantMessage({ ...message, content })
       }
       case "tool": {
-        const content = message.content.map(toolResult)
-        return sameParts(content, message.content) ? message : new ToolMessage({ ...message, content })
+        const content = mapChanged(message.content, toolResult)
+        return content === message.content ? message : new ToolMessage({ ...message, content })
       }
     }
   })
 }
-
-const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<ContentPart>) =>
-  next.every((part, index) => part === previous[index])
 
 export const unsupportedParts = (
   messages: LLMRequest["messages"],
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider, api))
+) =>
+  replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, media.data, capabilities, provider, api))
 
 /** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"]) =>
-  bound(
-    bound(messages, isImage, { bytes: IMAGE_BYTES_TRIGGER }, { bytes: IMAGE_BYTES_TARGET }, () => IMAGE_REMOVED),
+export const boundMedia = (messages: LLMRequest["messages"]) => {
+  const imageSizes: Array<number> = []
+  const avSizes: Array<number> = []
+  const push = (mime: string, size: number) => {
+    if (isImage(mime)) {
+      imageSizes.push(size)
+      return
+    }
+    if (isAudioVideo(mime)) avSizes.push(size)
+  }
+  for (const message of messages) {
+    for (const part of message.content) {
+      if (part.type === "media") {
+        push(part.media.mediaType, mediaBytes(part.media))
+        continue
+      }
+      if (part.type !== "tool-result" || part.result.type !== "content") continue
+      for (const item of part.result.value) {
+        if (item.type === "file") push(item.mime, item.uri.length)
+      }
+    }
+  }
+  return bound(
+    bound(
+      messages,
+      imageSizes,
+      isImage,
+      { bytes: IMAGE_BYTES_TRIGGER },
+      { bytes: IMAGE_BYTES_TARGET },
+      () => IMAGE_REMOVED,
+    ),
+    avSizes,
     isAudioVideo,
     AUDIO_VIDEO_TRIGGER,
     AUDIO_VIDEO_TARGET,
     (media) =>
       `[This ${media.mime.startsWith("audio/") ? "audio" : "video"} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`,
   )
+}
 
 const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
 const isAudioVideo = (mime: string) => /^(audio|video)\//i.test(mime)
@@ -254,27 +327,20 @@ type Budget = { readonly bytes: number; readonly count?: number }
 
 const bound = (
   messages: LLMRequest["messages"],
+  sizes: ReadonlyArray<number>,
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
   removed: (media: { mime: string; name: string | undefined }) => string,
 ) => {
-  const sizes = messages.flatMap((message) =>
-    message.content.flatMap((part) => {
-      if (part.type === "media") return matches(part.media.mediaType) ? [mediaBytes(part.media)] : []
-      if (part.type !== "tool-result" || part.result.type !== "content") return []
-      return part.result.value.flatMap((item: Content) =>
-        item.type === "file" && matches(item.mime) ? [item.uri.length] : [],
-      )
-    }),
-  )
+  if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
   // and with it the provider's prompt cache, stays the same between cuts.
   let cut = 0
   let kept = 0
-  for (const [index, size] of sizes.entries()) {
-    kept += size
+  for (let index = 0; index < sizes.length; index++) {
+    kept += sizes[index]!
     if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) continue
     while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) kept -= sizes[cut++]!
   }

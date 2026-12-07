@@ -42,6 +42,8 @@ pub struct Launch {
     /// Kept alive while the TUI runs: dropping a standalone connection stops its server.
     pub keep: Box<dyn std::any::Any>,
     pub plugins: Option<crate::plugins::host::External>,
+    /// The terminal's OSC 7577 token ([`crate::features::program_resume`]).
+    pub resume_token: Option<String>,
 }
 
 /// The shared context. Held as `Rc<Tui>`; widget callbacks keep a [`Weak`].
@@ -68,6 +70,8 @@ pub struct Tui {
     pub(crate) location: crate::features::location::LocationState,
     pub(crate) overlays: crate::features::overlays::Overlays,
     pub(crate) title: crate::features::title::Title,
+    /// The resume command the terminal has ([`crate::features::program_resume`]); empty for none.
+    pub(crate) resume: RefCell<Vec<String>>,
     /// The one pending release of the terminal to another program.
     pub(crate) foreground: crate::features::foreground::Foreground,
     /// The custom-theme scans asked for so far; only the last one's result applies ([`discover_themes`]).
@@ -299,6 +303,7 @@ impl Tui {
         crate::features::title::route_changed(self);
         crate::features::devtools::route_changed(self);
         crate::features::attention::program_status::sync(self);
+        crate::features::program_resume::sync(self);
         self.app.request_redraw();
     }
 
@@ -595,6 +600,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         location: Default::default(),
         overlays: Default::default(),
         title: Default::default(),
+        resume: Default::default(),
         foreground: Default::default(),
         theme_scans: Cell::new(0),
         theme_selected: RefCell::default(),
@@ -689,13 +695,17 @@ pub fn options() -> AppOptions {
 }
 
 /// Runs the TUI on the terminal until it quits.
-pub fn run(launch: Launch) -> opentui::Result<()> {
+pub fn run(mut launch: Launch) -> opentui::Result<()> {
     let mut options = options();
     options.host.terminal.mouse = crate::features::system_commands::mouse_tracking(&launch.deps.config);
     if let Some(manifest) = crate::features::drive::manifest() {
         return crate::features::drive::run(manifest?, options, launch);
     }
     let app = App::new(options)?;
+    // Before the first route mounts: OpenTUI drops a report made without the token.
+    if let Some(token) = launch.resume_token.take() {
+        app.set_program_resume_token(token);
+    }
     // Around the hook `App::new` installed, which restores the terminal: a plugin's panic its catch stops is not the
     // end of the app.
     opencode_plugin::contain::filter_panics();
@@ -811,6 +821,7 @@ fn install_keys(tui: &Rc<Tui>) {
         command("app.exit", |tui| {
             crate::features::title::clear(tui);
             crate::features::attention::program_status::clear(tui);
+            crate::features::program_resume::clear(tui);
             tui.app.quit();
         })
         .title("Exit the app")

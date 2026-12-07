@@ -93,6 +93,15 @@ impl Fences {
         self.more(text);
     }
 
+    /// [`Fences::answer`] with nothing going to the JS host until every part mounted: the queue fills, however fast the
+    /// JS host reads.
+    fn answer_backed_up(&self, text: &str) {
+        let scripts = self.pipe.scripts();
+        scripts.hold_input(true);
+        self.answer(text);
+        scripts.hold_input(false);
+    }
+
     fn more(&self, text: &str) {
         self.emit("session.text.delta", json!({ "ordinal": 0, "delta": text }));
     }
@@ -219,7 +228,7 @@ fn three_hundred_fences_mounted_at_once_all_fill_in() {
     let fences = Fences::open(config, None);
     let before = opencode_plugin::pipe::crossed();
     let text: String = (0..300).map(|index| format!("```probe\nfence {index}\n```\n\n")).collect();
-    fences.answer(&text);
+    fences.answer_backed_up(&text);
     fences.settled();
     let shown = mounted();
     assert_eq!((shown.len(), drawn()), (300, 300), "{shown:?}");
@@ -235,7 +244,7 @@ fn a_part_another_plugin_held_back_is_offered_once_the_queue_drained() {
     let fences = Fences::open_with(config, None, true);
     let before = opencode_plugin::pipe::crossed();
     let text: String = (0..300).map(|index| format!("```probe\nfence {index}\n```\n\n")).collect();
-    fences.answer(&format!("{text}```other\nlast\n```\n\nAfter.\n"));
+    fences.answer_backed_up(&format!("{text}```other\nlast\n```\n\nAfter.\n"));
     fences.settled();
     let other: Vec<_> = mounted().into_iter().filter(|shown| shown.id.surface == "other").collect();
     assert!(other.len() == 1 && other[0].shows, "the other plugin's part never drew: {other:?}");

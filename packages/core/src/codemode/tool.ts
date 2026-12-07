@@ -25,6 +25,7 @@ import {
 } from "@opencode/schema/tool"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { App } from "../app.js"
+import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
 import { Environment } from "../environment/index.js"
@@ -145,7 +146,12 @@ export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeT
  * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
  * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
  */
-export type Mode = { readonly full: boolean; readonly agents: boolean; readonly repl?: boolean }
+export type Mode = {
+  readonly full: boolean
+  readonly agents: boolean
+  readonly repl?: boolean
+  readonly subagent?: boolean
+}
 
 export const plain: Mode = { full: false, agents: false }
 
@@ -266,12 +272,13 @@ type Settled = { output: typeof ExecuteOutput.Type; content: Array<Content>; met
  */
 type LiveRun = {
   readonly status: "live"
-  readonly sessionID: string
+  readonly sessionID: SessionSchema.ID
   /** Whether this run has full Code Mode, the only mode a planned handoff saves. */
   readonly full: boolean
   /** Cancels this run through the execute call's own path, after it leaves this process. */
   readonly cancel: Effect.Effect<void>
   readonly program: CodeMode.Program<RunServices, unknown>
+  readonly repl?: CodeModeRepl.Interface
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
   readonly state: () => RunState
@@ -282,7 +289,7 @@ type LiveRun = {
 /** A run whose snapshot was written for the next server, kept so a failed handoff can still cancel it. */
 type SavedRun = {
   readonly status: "saved"
-  readonly sessionID: string
+  readonly sessionID: SessionSchema.ID
   /** Discards it: stops the work its calls still had in flight and removes its snapshot. */
   readonly cancel: Effect.Effect<void>
   /** A job waiting for a failed handoff to release it; see `parkSaved`. */
@@ -431,8 +438,12 @@ export const discard = (input: {
   readonly tools?: ReadonlyMap<string, Info>
   /** The registry's runner for durable tools, which cancels the saved calls. */
   readonly durable?: Durable
+  /** Scoped REPL service when discarding a REPL run. */
+  readonly repl?: CodeModeRepl.Interface
 }): Effect.Effect<void> =>
   Effect.gen(function* () {
+    const repl = input.repl ?? Option.getOrUndefined(yield* Effect.serviceOption(CodeModeRepl.Service))
+    if (repl !== undefined) yield* repl.dropResumed(input.context.sessionID, input.runID)
     const live = runs.get(input.runID)
     if (live?.status === "live") {
       if (live.sessionID !== input.context.sessionID) return
@@ -454,6 +465,9 @@ export const discard = (input: {
     // another build may still know the tool: this is best effort.
     if (snapshot.value.header.runID !== input.runID || snapshot.value.header.sessionID !== input.context.sessionID)
       return
+    if (repl !== undefined && CodeModeRepl.isSuspendedSession(snapshot.value.bytes)) {
+      yield* repl.dropResumed(input.context.sessionID, input.runID, snapshot.value.bytes)
+    }
     const state = decodeRunState(snapshot.value.header.state)
     if (Option.isSome(state) && input.tools !== undefined)
       yield* cancelWork({
@@ -472,6 +486,16 @@ export const discard = (input: {
  * reports false: nothing was saved, so its call cancels it like any other unsaved run. False when the run isn't in this
  * process or already ended.
  */
+const checkLiveFetchResponses = (activeRunIDs: ReadonlyArray<string>): Effect.Effect<void, CodeMode.SuspendError> =>
+  activeRunIDs.some((id) => CodeModeFetch.holdsLiveResponse(id))
+    ? Effect.fail(
+        new CodeMode.SuspendError({
+          message: "The run can't be suspended while it holds a fetch response whose body is still live.",
+          running: [],
+        }),
+      )
+    : Effect.void
+
 export const suspend: (
   runID: string,
 ) => Effect.Effect<
@@ -484,7 +508,14 @@ export const suspend: (
   const program = run.program
   // A response's methods and body cannot be snapshot; a run holding one that could still deliver data would resume
   // without them, so it ends interrupted at the restart instead.
-  if (CodeModeFetch.holdsLiveResponse(runID))
+  const siblingIDs = run.repl?.activeRuns(run.sessionID, runID) ?? []
+  const group: Array<readonly [string, LiveRun]> = [[runID, run]]
+  for (const id of siblingIDs) {
+    if (id === runID) continue
+    const sibling = runs.get(id)
+    if (sibling?.status === "live" && sibling.saving === undefined) group.push([id, sibling])
+  }
+  if (group.some(([id]) => CodeModeFetch.holdsLiveResponse(id)))
     return yield* Effect.fail(
       new CodeMode.SuspendError({
         message: "The run can't be suspended while it holds a fetch response whose body is still live.",
@@ -497,32 +528,54 @@ export const suspend: (
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
     Effect.gen(function* () {
-      // Set before the run stops, so its waiter learns whether it was saved.
-      run.saving = saving
+      // Set on every live sibling sharing this REPL entry before the run stops so join() never discards one early.
+      for (const [, entry] of group) entry.saving = saving
       const outcome = yield* program.suspend()
       if (outcome.ok !== "suspended") return false
-      const written = yield* Effect.exit(
-        store.write(
-          runID,
-          {
-            fingerprint: version,
-            runID,
-            sessionID: run.sessionID,
-            state: Schema.encodeSync(RunState)(run.state()) as Schema.Json,
-          },
-          CodeMode.toBytes(outcome.state),
-        ),
-      )
-      const saved = Exit.isSuccess(written)
-      if (saved) runs.set(runID, { status: "saved", sessionID: run.sessionID, cancel: run.cancel })
-      forget(runID, run)
+      const bytes = CodeMode.toBytes(outcome.state)
+      const isReplGroup = group.length > 1 && CodeModeRepl.isSuspendedSession(bytes)
+      const targets = isReplGroup ? group.filter(([id]) => CodeModeRepl.snapshotContainsRun(outcome.state, id)) : group
+      const writtenRuns: Array<readonly [string, LiveRun]> = []
+      let failed = false
+      for (const [id, entry] of targets) {
+        const written = yield* Effect.exit(
+          store.write(
+            id,
+            {
+              fingerprint: version,
+              runID: id,
+              sessionID: entry.sessionID,
+              state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,
+            },
+            bytes,
+          ),
+        )
+        if (Exit.isSuccess(written)) {
+          writtenRuns.push([id, entry])
+          continue
+        }
+        failed = true
+        break
+      }
+      if (failed) {
+        for (const [id] of writtenRuns) yield* store.remove(id).pipe(Effect.ignoreCause)
+        for (const [id, entry] of targets) forget(id, entry)
+        yield* Deferred.succeed(saving, undefined)
+        return false
+      }
+      let primarySaved = false
+      for (const [id, entry] of writtenRuns) {
+        runs.set(id, { status: "saved", sessionID: entry.sessionID, cancel: entry.cancel })
+        forget(id, entry)
+        if (id === runID) primarySaved = true
+      }
       yield* Deferred.succeed(saving, undefined)
-      return saved
+      return primarySaved
     }).pipe(
       // However the save ends, nothing is left blocked on it.
       Effect.ensuring(
         Effect.suspend(() => {
-          if (run.saving === saving) run.saving = undefined
+          for (const [, entry] of group) if (entry.saving === saving) entry.saving = undefined
           return Deferred.succeed(saving, undefined)
         }),
       ),
@@ -604,19 +657,22 @@ export const create = (
   handoff?: ServerHandoff.Interface,
   /** Database for persisting session REPL state when `mode.repl` is enabled. */
   db?: Database.Interface["db"],
+  /** Scoped REPL service when `mode.repl` is enabled. */
+  repl?: CodeModeRepl.Interface,
 ) => {
+  const locationInfo =
+    (services && Option.getOrUndefined(Context.getOption(services, Location.Service))) ??
+    (api && Option.getOrUndefined(Context.getOption(api, Location.Service)))
+  const location = locationInfo
+    ? { directory: locationInfo.directory, workspaceID: locationInfo.workspaceID }
+    : undefined
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
   const cancelSaved = (state: RunState, context: ToolContext) =>
     cancelWork({ state, context, tools: inventory.tools, durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
-  const launch = <E>(
-    runID: string,
-    context: ToolContext,
-    run: CodeMode.Program<RunServices, E>,
-    restored?: RunState,
-  ) =>
+  const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
     Effect.gen(function* () {
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
       const files = yield* Ref.make<Array<CollectedFiles>>(
@@ -822,8 +878,9 @@ export const create = (
         status: "live",
         sessionID: context.sessionID,
         full: mode.full,
-        cancel: discard({ runID, context, tools: inventory.tools, durable }),
+        cancel: discard({ runID, context, tools: inventory.tools, durable, repl }),
         program: run,
+        repl,
         fiber: yield* Effect.forkDetach(settled),
         state,
       }
@@ -881,8 +938,8 @@ export const create = (
       const launched = yield* launch(
         runID,
         context,
-        CodeModeRepl.isSuspendedSession(bytes)
-          ? CodeModeRepl.resume({
+        repl !== undefined && CodeModeRepl.isSuspendedSession(bytes)
+          ? repl.resume({
               db,
               sessionID: context.sessionID,
               messageID: context.messageID,
@@ -890,7 +947,10 @@ export const create = (
               runtime: runtime(inventory),
               extensions: selected,
               modeKey: CodeModeRepl.modeKey(mode.agents),
+              location,
+              subagent: mode.subagent,
               state: bytes,
+              onBeforeSuspend: checkLiveFetchResponses,
             })
           : runtime(inventory).resume(bytes, { extensions: selected }),
         saved.value.state,
@@ -905,7 +965,7 @@ export const create = (
   const cancelRun = (data: RunData, context: ToolContext) =>
     data.failed !== undefined || detached.delete(data)
       ? Effect.void
-      : discard({ runID: data.runID, context, tools: inventory.tools, durable })
+      : discard({ runID: data.runID, context, tools: inventory.tools, durable, repl })
 
   // Start runs the program in this process; wait settles it, or resumes it from its snapshot in a fresh process.
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
@@ -919,19 +979,13 @@ export const create = (
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
-        if (mode.full && mode.repl === true) {
-          const busy = CodeModeRepl.backgroundRun(context.sessionID)
-          if (busy !== undefined && busy !== runID) {
-            return yield* new ToolError({
-              message: `The session REPL is busy running background job ${busy}. Wait for it to finish or cancel it before running another script.`,
-            })
-          }
+        if (mode.full && mode.repl === true && repl !== undefined) {
           const blocks = CodeModeInputBlocks.parse(code)
           if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
           yield* launch(
             runID,
             context,
-            CodeModeRepl.program({
+            repl.program({
               db,
               sessionID: context.sessionID,
               messageID: context.messageID,
@@ -939,9 +993,12 @@ export const create = (
               runtime: runtime(inventory),
               extensions: runExtensions(mode),
               modeKey: CodeModeRepl.modeKey(mode.agents),
+              location,
+              subagent: mode.subagent,
               code: blocks.code,
               bindings: blocks.inputs && { inputs: blocks.inputs },
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
+              onBeforeSuspend: checkLiveFetchResponses,
             }),
           )
           return { runID }

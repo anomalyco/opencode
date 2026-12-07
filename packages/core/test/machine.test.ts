@@ -1037,6 +1037,25 @@ describe("machine stdio", () => {
     }),
   )
 
+  it.effect("closes remote stdin on piped input stream failure when endOnDone is not false", () =>
+    Effect.gen(function* () {
+      const { worker, environment } = yield* ready
+      const writer = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>()
+      const failing = Stream.concat(
+        Stream.make(bytes("head")),
+        Stream.fail(
+          PlatformError.systemError({ _tag: "Unknown", module: "test", method: "stdin", description: "boom" }),
+        ),
+      ).pipe(Stream.onStart(Effect.withFiber((fiber) => Deferred.succeed(writer, fiber))))
+      const handle = yield* environment.spawner.spawn(ChildProcess.make("cat", { cwd: "/work", stdin: failing }))
+      yield* Fiber.await(yield* Deferred.await(writer))
+      expect(worker.runs[0].input).toEqual([bytes("head")])
+      expect(worker.runs[0].inputClosed).toBe(true)
+      yield* worker.runs[0].exit(0)
+      expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+    }),
+  )
+
   it.effect("fails offline and unacknowledged input without resending after reconnect", () =>
     Effect.gen(function* () {
       const { worker, environment } = yield* ready

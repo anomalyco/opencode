@@ -1402,11 +1402,24 @@ test("lists slash commands in their built-in order", async ({ page }) => {
     "/terminal",
     "/mcp",
     "/model",
+    "/usage",
     "/connect",
     "/reload",
     "/agent",
     "/btw",
   ])
+})
+
+test("/usage opens the Usage dialog", async ({ page }) => {
+  const { editor } = await openSession(page, { name: "ComposerUsage", provider: NO_PROVIDER })
+
+  await editor.fill("/usage")
+  await expect(page.locator('[data-suggestion-id="usage.view"]')).toHaveAttribute("data-active", "")
+  await editor.press("Enter")
+  // The mock server reports no Console sign-in, so the dialog says so.
+  const usage = page.getByRole("dialog", { name: "Usage", exact: true })
+  await expect(usage.getByText("Not signed in to OpenCode Console", { exact: true })).toBeVisible()
+  await expect(editor).toBeEmpty()
 })
 
 test("/reload reloads the server's configuration once and reports it", async ({ page }) => {

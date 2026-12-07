@@ -376,6 +376,99 @@ describe("generate_video", () => {
       ])
     }),
   )
+
+  it.effect("reads media inputs in bounded chunks via readAhead and handles symlinks and size changes", () =>
+    Effect.gen(function* () {
+      yield* configure(undefined, true)
+      yield* videoModel("test", "director")
+      const machines = yield* Machines.Service
+      const id = yield* machines.add("gpu")
+      const overrides: { statSize?: number; readSize?: number } = {}
+      const calls = new Map<number, string>()
+      const worker = yield* makeWorker({
+        connect: (connection) =>
+          machines.connect(id, {
+            ...connection,
+            send: (message) => {
+              if (message.type === "fs") calls.set(message.req, message.call)
+              connection.send(message)
+            },
+            messages: connection.messages.pipe(
+              Stream.map((message) => {
+                if (message.type !== "fs" || !message.ok) return message
+                const call = calls.get(message.req)
+                if (call === "stat" && overrides.statSize !== undefined && message.result && "size" in message.result)
+                  return { ...message, result: { ...message.result, size: overrides.statSize } }
+                if (call === "read" && overrides.readSize !== undefined && message.result && "info" in message.result)
+                  return {
+                    ...message,
+                    result: { ...message.result, info: { ...message.result.info, size: overrides.readSize } },
+                  }
+                return message
+              }),
+            ),
+          }),
+      })
+      yield* worker.restore
+      const machineFiles = Environment.makeFiles(worker.files)
+      const { run } = yield* setup()
+
+      // 1.5 MiB valid MP4 payload: requires multiple chunks (256 KiB, 512 KiB, 1 MiB) and never calls un-ranged read.
+      const large = new Uint8Array(1536 * 1024)
+      large.set(MP4, 0)
+      for (let i = MP4.length; i < large.length; i++) large[i] = i & 0xff
+      yield* machineFiles.write("/home/worker/clip.mp4", large)
+      yield* worker.files.symlink("clip.mp4", "/home/worker/clip-link.mp4")
+
+      const okResult = yield* run({ prompt: "animate", references: ["gpu:/home/worker/clip.mp4"] })
+      expect(okResult).toMatchObject({ status: "completed" })
+      const readCalls = worker.received.filter(
+        (message): message is Extract<typeof message, { type: "fs"; call: "read" }> =>
+          message.type === "fs" && message.call === "read",
+      )
+      expect(readCalls.length).toBeGreaterThanOrEqual(3)
+      expect(readCalls.every((call) => call.range !== undefined && call.range.length <= 1024 * 1024)).toBe(true)
+      const ref = fixture.starts[0]?.references?.[0]
+      expect(ref?.source.type).toBe("bytes")
+      if (ref?.source.type === "bytes") expect(ref.source.data).toEqual(large)
+
+      // Symlink to multi-chunk file follows target size instead of truncating to symlink name length.
+      fixture.starts.length = 0
+      const linkResult = yield* run({ prompt: "animate", references: ["gpu:/home/worker/clip-link.mp4"] })
+      expect(linkResult).toMatchObject({ status: "completed" })
+      const linkRef = fixture.starts[0]?.references?.[0]
+      expect(linkRef?.source.type).toBe("bytes")
+      if (linkRef?.source.type === "bytes") expect(linkRef.source.data).toEqual(large)
+
+      // File growing past MAX_INPUT_BYTES after stat is rejected cleanly.
+      fixture.starts.length = 0
+      overrides.statSize = 1024
+      overrides.readSize = VideoGenerateTool.MAX_INPUT_BYTES + 1
+      const grewTooBig = yield* run({ prompt: "animate", references: ["gpu:/home/worker/clip.mp4"] })
+      expect(grewTooBig.status).toBe("error")
+      expect(grewTooBig.error?.message).toContain("is larger than 100 MiB.")
+      expect(fixture.starts).toEqual([])
+
+      // File growing within MAX_INPUT_BYTES after stat still reads all bytes.
+      overrides.readSize = undefined
+      const grewOk = yield* run({ prompt: "animate", references: ["gpu:/home/worker/clip.mp4"] })
+      expect(grewOk).toMatchObject({ status: "completed" })
+      const grewRef = fixture.starts[0]?.references?.[0]
+      expect(grewRef?.source.type).toBe("bytes")
+      if (grewRef?.source.type === "bytes") expect(grewRef.source.data).toEqual(large)
+
+      // File truncated after stat returns exact truncated bytes.
+      fixture.starts.length = 0
+      const truncated = large.slice(0, 300 * 1024)
+      yield* machineFiles.write("/home/worker/shrunk.mp4", truncated)
+      overrides.statSize = large.length
+      const shrunkOk = yield* run({ prompt: "animate", references: ["gpu:/home/worker/shrunk.mp4"] })
+      expect(shrunkOk).toMatchObject({ status: "completed" })
+      const shrunkRef = fixture.starts[0]?.references?.[0]
+      expect(shrunkRef?.source.type).toBe("bytes")
+      if (shrunkRef?.source.type === "bytes") expect(shrunkRef.source.data).toEqual(truncated)
+    }),
+  )
 })
 
 describe("classify", () => {

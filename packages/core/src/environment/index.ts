@@ -134,7 +134,7 @@ export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"
 /** A workspace sandbox environment; runs ripgrep through its own spawner and uses POSIX path rules and `sh`. */
 export const workspace = (id: Workspace.ID, driver: Driver) =>
   make(ID.make(id), driver, {
-    ...(driver.options && "shell" in driver.options ? {} : { shell: "sh" }),
+    shell: driver.options?.shell ?? "sh",
     ...(driver.options && "rg" in driver.options ? {} : { rg: Effect.succeed("rg") }),
   })
 

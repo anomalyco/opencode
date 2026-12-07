@@ -190,7 +190,11 @@ const layer = Layer.effect(
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
       const full = fullCodeMode && Tool.codeModeAvailable(policy)
-      const mode = { full, agents: codeModeAgents, ...(full && replFlag ? { repl: true } : {}) }
+      const mode = {
+        full,
+        agents: codeModeAgents,
+        ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
+      }
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,

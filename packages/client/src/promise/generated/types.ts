@@ -373,7 +373,17 @@ export type AutomationStatus = "active" | "paused" | "done"
 
 export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
-export type ArtifactCapability = "static" | "server-code" | "sqlite" | "durable-objects"
+export type ArtifactCapability =
+  | "static"
+  | "spa"
+  | "server-code"
+  | "sqlite"
+  | "kv"
+  | "blob"
+  | "cron"
+  | "durable-objects"
+
+export type ArtifactVisibility = "local" | "private" | "public"
 
 export type ArtifactID = string
 
@@ -475,7 +485,9 @@ export type PermissionRule = { action: string; resource: string; effect: Permiss
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
 
-export type AutomationTarget = { session: SessionID; subagent?: never } | { subagent: AgentID; session?: never }
+export type AutomationTarget =
+  | { session: SessionID; subagent?: never; model?: never }
+  | { subagent: AgentID; session?: never; model?: string }
 
 export type SessionForkBoundary =
   | { type: "before"; messageID: SessionMessageID }
@@ -1119,7 +1131,14 @@ export type SpaceEntry = { key: SpaceKey; value: SpaceValue }
 
 export type AutomationTriggerEvery = { type: "every"; every: AutomationDuration; tz?: string }
 
-export type ArtifactProvider = { id: string; name: string; capabilities: Array<ArtifactCapability>; default: boolean }
+export type ArtifactProvider = {
+  id: string
+  name: string
+  capabilities: Array<ArtifactCapability>
+  audiences: Array<ArtifactVisibility>
+  defaultAudience: ArtifactVisibility
+  default: boolean
+}
 
 export type ArtifactInfo = {
   id: ArtifactID
@@ -1128,6 +1147,7 @@ export type ArtifactInfo = {
   title: string
   entry: string
   url: string
+  visibility?: ArtifactVisibility
   time: ArtifactTime
 }
 
@@ -2521,7 +2541,12 @@ export type AutomationTrigger =
   | AutomationTriggerCron
   | AutomationTriggerEvent
 
-export type ArtifactContent = { info: ArtifactInfo; files: { [x: string]: string } }
+export type ArtifactContent = {
+  info: ArtifactInfo
+  files: { [x: string]: string }
+  omitted: { [x: string]: number }
+  source: "live" | "snapshot"
+}
 
 export type MachineInfo = { id: string; status: MachineStatus }
 
@@ -5044,8 +5069,8 @@ export type ExperimentalAutomationCreateInput = {
         readonly type: "prompt"
         readonly prompt: string
         readonly to?:
-          | { readonly session: string; readonly subagent?: never }
-          | { readonly subagent: string; readonly session?: never }
+          | { readonly session: string; readonly subagent?: never; readonly model?: never }
+          | { readonly subagent: string; readonly session?: never; readonly model?: string }
       }
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }
@@ -5101,6 +5126,7 @@ export type ExperimentalArtifactsCreateInput = {
   readonly files: { readonly [x: string]: string }
   readonly entry?: string | undefined
   readonly provider?: string | undefined
+  readonly visibility?: ("local" | "private" | "public") | undefined
   readonly sessionID?: string | undefined
 }
 

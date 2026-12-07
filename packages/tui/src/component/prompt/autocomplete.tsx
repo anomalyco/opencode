@@ -484,11 +484,14 @@ export function Autocomplete(props: {
     const results: AutocompleteOption[] = keymapCommands().flatMap((command) => {
       const slash = command.slash
       if (!slash) return []
-      return [slash.name, ...(slash.aliases ?? [])].map((name) => ({
-        display: `/${name}`,
-        description: command.description ?? command.title,
-        onSelect: slash.arguments ? () => insertSlash(name) : command.run,
-      }))
+      return [
+        {
+          display: `/${slash.name}`,
+          aliases: slash.aliases,
+          description: command.description ?? command.title,
+          onSelect: slash.arguments ? () => insertSlash(slash.name) : command.run,
+        },
+      ]
     })
     const commandNames = new Set<string>()
 
@@ -504,7 +507,11 @@ export function Autocomplete(props: {
 
     results.sort((a, b) => a.display.localeCompare(b.display))
 
-    const max = firstBy(results, [(x) => x.display.length, "desc"])?.display.length
+    // Pad for aliases too, since a row shows the alias the search matched.
+    const max = firstBy(
+      results.flatMap((x) => [x.display, ...(x.aliases ?? []).map((alias) => `/${alias}`)]),
+      [(x) => x.length, "desc"],
+    )?.length
     if (!max) return results
     return results.map((item) => ({
       ...item,
@@ -572,14 +579,20 @@ export function Autocomplete(props: {
           const displayResult = objResults[0]
           let score = objResults.score
           const prefix = store.visible === "reference" ? "@" : store.visible === "command" ? "/" : ""
-          if (displayResult && displayResult.target.startsWith(prefix + searchValue)) {
+          if (
+            (displayResult && displayResult.target.startsWith(prefix + searchValue)) ||
+            matchedAlias(objResults.obj, searchValue)
+          ) {
             score *= 2
           }
           const frecencyScore = objResults.obj.path ? frecency.getFrecency(objResults.obj.path) : 0
           return score * (1 + frecencyScore)
         },
       })
-      .map((arr) => arr.obj)
+      .map((arr) => {
+        const alias = matchedAlias(arr.obj, searchValue)
+        return alias ? { ...arr.obj, display: `/${alias}`.padEnd(arr.obj.display.length) } : arr.obj
+      })
 
     return [...fuzziedNonFiles, ...fileOptions].slice(0, 10)
   })
@@ -1002,4 +1015,11 @@ function AutocompleteRail(props: { enabled: boolean; color?: RGBA; children: JSX
       </box>
     </Show>
   )
+}
+
+// Slash commands list one row per command. When the search names an alias rather than the command,
+// the row shows that alias so typing /quit lists /quit, not /exit.
+function matchedAlias(option: AutocompleteOption, search: string) {
+  if (!option.aliases || option.display.startsWith(`/${search}`)) return
+  return option.aliases.find((alias) => alias === search) ?? option.aliases.find((alias) => alias.startsWith(search))
 }

@@ -68,6 +68,7 @@ const layer = Layer.effect(
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
     const handoff = yield* ServerHandoff.Service
+    const repl = yield* CodeModeRepl.Service
     const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
@@ -251,7 +252,7 @@ const layer = Layer.effect(
     const loadContext = Effect.fn("SessionRunner.loadContext")(function* (selected: SessionContext.Selection) {
       const loaded = yield* context.load(selected)
       if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
-        if (yield* CodeModeRepl.isEmpty(db, selected.session.id, selected.replModeKey)) {
+        if (yield* repl.isEmpty(db, selected.session.id, selected.replModeKey)) {
           yield* bus.publish(SessionEvent.Synthetic, {
             sessionID: selected.session.id,
             text: CodeModeRepl.EMPTY_NOTICE,
@@ -535,6 +536,7 @@ export const node = makeLocationNode({
     Snapshot.node,
     PersistentPty.node,
     ServerHandoff.node,
+    CodeModeRepl.node,
     ToolOutput.node,
     Database.node,
   ],

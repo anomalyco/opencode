@@ -13,9 +13,12 @@ import { AbsolutePath } from "../src/schema"
 import { location } from "./fixture/location"
 import { Ripgrep } from "../src/ripgrep"
 import { RipgrepBinary } from "../src/ripgrep/binary"
+import { ProviderError } from "@opencode/schema/workspace"
+import { Link } from "../src/machine/link"
 import { Workspace } from "../src/workspace"
 import {
   Environment,
+  EnvironmentDriver,
   execDefaults,
   execSpawnToFile,
   Failed,
@@ -235,11 +238,12 @@ describe("no execution plane", () => {
       expect(wrkCustom.shell).toBe("/bin/dash")
       expect(wrkCustom.rg).toBeUndefined()
 
-      const wrkHostShell = Environment.workspace(Workspace.ID.make("wrk_host_shell"), {
+      // `{ shell: undefined }` must never fall back to the host user's shell inside a sandbox.
+      const wrkDefaultShell = Environment.workspace(Workspace.ID.make("wrk_default_shell"), {
         ...makeMemoryDriver(),
         options: { shell: undefined },
       })
-      expect(wrkHostShell.shell).toBeUndefined()
+      expect(wrkDefaultShell.shell).toBe("sh")
 
       const gone = Environment.unavailable(Environment.ID.make("gone"), new Error("gone"))
       expect(gone.available).toBe(false)
@@ -336,6 +340,34 @@ describe("ripgrep environment", () => {
         rg.grep({ environment: remote, cwd: "/workspace", pattern: "needle", limit: 10 }),
       ).pipe(Effect.provide(layer), Effect.flip)
       expect(error.message).toBe("Search is not available on wrk_no_rg yet.")
+    }),
+  )
+
+})
+
+describe("EnvironmentDriver.isTransientLinkFailure", () => {
+  it.effect("classifies direct and wrapped transient link failures recursively", () =>
+    Effect.sync(() => {
+      const closed = new Link.Closed()
+      const wrapped = new ProviderError({ message: "dropped", cause: closed })
+      const nested = new ProviderError({ message: "outer", cause: wrapped })
+      const transientFailed = new Failed({ path: "/a", cause: closed, transient: true })
+      const wrappedTransientFailed = new ProviderError({ message: "outer", cause: transientFailed })
+      const nonTransientFailed = new Failed({ path: "/a", cause: new Error("EACCES") })
+      const nonTransientProvider = new ProviderError({
+        message: "auth",
+        cause: new Error("invalid token"),
+      })
+
+      expect(EnvironmentDriver.isTransientLinkFailure(closed)).toBe(true)
+      expect(EnvironmentDriver.isTransientLinkFailure(wrapped)).toBe(true)
+      expect(EnvironmentDriver.isTransientLinkFailure(nested)).toBe(true)
+      expect(EnvironmentDriver.isTransientLinkFailure(transientFailed)).toBe(true)
+      expect(EnvironmentDriver.isTransientLinkFailure(wrappedTransientFailed)).toBe(true)
+      expect(EnvironmentDriver.isTransientLinkFailure(nonTransientFailed)).toBe(false)
+      expect(EnvironmentDriver.isTransientLinkFailure(nonTransientProvider)).toBe(false)
+      expect(EnvironmentDriver.isTransientLinkFailure(new Error("boom"))).toBe(false)
+      expect(EnvironmentDriver.isTransientLinkFailure(null)).toBe(false)
     }),
   )
 })

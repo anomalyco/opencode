@@ -75,11 +75,7 @@
   gap: 16px;
 }
 
-.settings-nav-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.settings-nav > .settings-back {
   margin-block-end: 28px;
 }
 
@@ -1041,7 +1037,7 @@
     height: auto;
   }
 
-  .settings-nav > .settings-nav-header,
+  .settings-nav > .settings-back,
   .settings-sidebar .settings-nav-groups[data-slot="tabs-v2-list"] {
     display: none;
   }
