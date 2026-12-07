@@ -351,9 +351,6 @@ describe("SubagentTool", () => {
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
-          yield* Effect.promise(() =>
-            Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { orchestrator: true } })),
-          )
           const sessions = yield* Session.Service
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
           const root = yield* sessions.create({ location, agent: Agent.ID.make("orchestrator"), model: parentModel })
