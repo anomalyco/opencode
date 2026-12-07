@@ -19,6 +19,11 @@ type DB = Database.Interface["db"]
 
 /** Unload top-level bindings untouched for more than this many cells so live RAM stays bounded. */
 export const UNLOAD_AFTER_CELLS = 5
+/**
+ * Unload top-level bindings whose shallow `sizeHint` reaches this threshold immediately after each cell
+ * (code units for strings, bytes for `ArrayBuffer`/`DataView`/typed arrays, item count for arrays/maps/sets/objects).
+ */
+export const UNLOAD_IMMEDIATE_SIZE_HINT = 512 * 1024
 /** Maximum number of live session interpreters kept warm in memory across the process. */
 export const MAX_WARM_SESSIONS = 64
 /** Soft byte budget (estimated interpreter baseline plus latest root snapshot size) for warm live interpreters. */
@@ -383,9 +388,15 @@ const unloadCold = (entry: WarmEntry) =>
   Effect.gen(function* () {
     const items = entry.session.bindings()
     entry.cellCounter = Math.max(entry.cellCounter + 1, maxLastCell(items))
-    if (entry.cellCounter <= UNLOAD_AFTER_CELLS) return
     const cutoff = entry.cellCounter - UNLOAD_AFTER_CELLS
-    const stale = items.filter((item) => item.loaded && item.lastCell <= cutoff).map((item) => item.name)
+    const stale = items
+      .filter(
+        (item) =>
+          item.loaded &&
+          (item.sizeHint >= UNLOAD_IMMEDIATE_SIZE_HINT ||
+            (entry.cellCounter > UNLOAD_AFTER_CELLS && item.lastCell <= cutoff)),
+      )
+      .map((item) => item.name)
     if (stale.length === 0) return
     yield* entry.session.unload(stale).pipe(Effect.ignore)
   })

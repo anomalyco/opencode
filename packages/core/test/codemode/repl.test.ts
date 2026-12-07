@@ -1,3 +1,4 @@
+import { zstdDecompressSync } from "node:zlib"
 import { describe, expect } from "bun:test"
 import { TestClock } from "effect/testing"
 import { CodeMode, Tool } from "@opencode/codemode"
@@ -756,5 +757,108 @@ describe("CodeModeRepl", () => {
         repl.forget(sid)
       }
     }).pipe(Effect.scoped),
+  )
+
+  it.live(
+    "spills oversized bindings immediately on cell 1 while keeping small bindings hot until UNLOAD_AFTER_CELLS",
+    () =>
+      Effect.gen(function* () {
+        const { db, insertSession, insertMessage, repl } = yield* setupDb
+        const sid = Session.ID.make("ses_repl_immediate_spill")
+        const mid = SessionMessage.ID.make("msg_spill_1")
+        yield* insertSession(sid)
+        yield* insertMessage(sid, mid, 1)
+        const rt = CodeMode.make({})
+        const size = CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT
+
+        const run = (runID: string, code: string) =>
+          repl
+            .program({
+              db,
+              sessionID: sid,
+              messageID: mid,
+              runID,
+              runtime: rt,
+              extensions: [],
+              modeKey: "full:plain",
+              code,
+              bindings: undefined,
+            })
+            .run()
+
+        const savedBindings = Effect.gen(function* () {
+          const row = yield* db
+            .select()
+            .from(CodeModeReplSessionTable)
+            .where(eq(CodeModeReplSessionTable.session_id, sid))
+            .get()
+            .pipe(Effect.orDie)
+          expect(row).toBeDefined()
+          const restored = yield* rt.experimental.restore(zstdDecompressSync(row!.root_blob), {
+            extensions: [],
+            store: {
+              put: () => {
+                throw new Error("unexpected put")
+              },
+              get: () => {
+                throw new Error("unexpected get")
+              },
+            },
+          })
+          return { row: row!, bindings: new Map(restored.bindings().map((item) => [item.name, item])) }
+        })
+
+        try {
+          // Cell 1 declares an oversized string alongside a small string.
+          const c1 = yield* run(
+            "r1",
+            `const big = "a" + "x".repeat(${size - 2}) + "z"; const small = "warm"; big.length`,
+          )
+          expect(c1).toMatchObject({ ok: true, value: size })
+
+          const after1 = yield* savedBindings
+          expect(after1.bindings.get("big")?.loaded).toBe(false)
+          expect(after1.bindings.get("big")?.storeKey).toBeDefined()
+          expect(after1.bindings.get("small")?.loaded).toBe(true)
+          expect(after1.row.bytes).toBeLessThan(size)
+
+          const blobs1 = yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
+          const refs1 = yield* db
+            .select()
+            .from(CodeModeReplBlobRefTable)
+            .where(eq(CodeModeReplBlobRefTable.session_id, sid))
+            .all()
+            .pipe(Effect.orDie)
+          expect(blobs1.length).toBe(1)
+          expect(refs1.map((ref) => ref.hash)).toEqual([after1.bindings.get("big")!.storeKey!])
+
+          // Cell 2 faults the spilled huge binding back in with its exact value; re-spilling deduplicates the blob.
+          const c2 = yield* run("r2", `big === ("a" + "x".repeat(${size - 2}) + "z")`)
+          expect(c2).toMatchObject({ ok: true, value: true })
+
+          const after2 = yield* savedBindings
+          expect(after2.bindings.get("big")?.loaded).toBe(false)
+          expect(after2.bindings.get("big")?.storeKey).toBe(after1.bindings.get("big")?.storeKey)
+          expect(after2.bindings.get("small")?.loaded).toBe(true)
+
+          const blobs2 = yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
+          expect(blobs2.length).toBe(1)
+
+          // Small binding stays hot through cell UNLOAD_AFTER_CELLS, then spills on the next cell.
+          for (let i = 3; i <= CodeModeRepl.UNLOAD_AFTER_CELLS; i++) {
+            expect(yield* run(`r${i}`, `const v${i} = ${i}; v${i}`)).toMatchObject({ ok: true, value: i })
+          }
+          expect((yield* savedBindings).bindings.get("small")?.loaded).toBe(true)
+
+          const spillCell = CodeModeRepl.UNLOAD_AFTER_CELLS + 1
+          expect(yield* run(`r${spillCell}`, `const v${spillCell} = ${spillCell}; v${spillCell}`)).toMatchObject({
+            ok: true,
+            value: spillCell,
+          })
+          expect((yield* savedBindings).bindings.get("small")?.loaded).toBe(false)
+        } finally {
+          repl.forget(sid)
+        }
+      }).pipe(Effect.scoped),
   )
 })
