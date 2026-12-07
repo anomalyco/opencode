@@ -53,7 +53,7 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 ## api/location.md
 
 - GET /api/location: Get location
-- POST /api/location/reload: Reload configuration
+- POST /api/location/reload: Rebuild every loaded location
 
 ## api/model.md
 

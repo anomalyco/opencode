@@ -8,7 +8,7 @@ Returns: `Location.PublicInfo`
 
 ## POST /api/location/reload
 
-Shut down and rebuild every loaded location. Pending permissions and forms are cancelled; running sessions continue with fresh services at the next step boundary. Emits location.shutdown for client recovery and responds once all replacement builds settle.
+Config file changes already apply live; this is not needed to pick them up. Shut down and rebuild every loaded location. Pending forms are cancelled and pending permission requests move to the rebuilt location; running sessions continue with fresh services at the next step boundary. Emits location.shutdown for client recovery and responds once all replacement builds settle.
 
 Returns: nothing
 

@@ -10,6 +10,7 @@ import { Bus } from "./bus.js"
 import { Config } from "./config.js"
 import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
+import { LocationServiceMap } from "./location-service-map.js"
 import { Machines } from "./machine/machines.js"
 import { ManagedPolicy } from "./managed-policy.js"
 import { Agent } from "./agent.js"
@@ -74,6 +75,9 @@ export const Unattended = Context.Reference<Permission.Ruleset | undefined>("@op
 })
 
 export class DeclinedError extends Schema.TaggedError<DeclinedError>()("Permission.DeclinedError", {}) {}
+
+/** A pending request whose Location shut down; its waiter asks the Location that replaced it. */
+class RelocatedError extends Schema.TaggedError<RelocatedError>()("Permission.RelocatedError", {}) {}
 
 export class CorrectedError extends Schema.TaggedError<CorrectedError>()("Permission.CorrectedError", {
   feedback: Schema.String,
@@ -181,7 +185,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Pe
 interface Pending {
   readonly request: Request
   readonly agent?: Agent.ID
-  readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
+  readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError | RelocatedError>
 }
 
 const layer = Layer.effect(
@@ -195,9 +199,26 @@ const layer = Layer.effect(
     const saved = yield* PermissionSaved.Service
     const hooks = yield* PluginHooks.Service
     const options = yield* evaluateOptions
+    const locations = Option.getOrUndefined(yield* Effect.serviceOption(LocationServiceMap.Service))
+    const self = Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID })
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
     let closed = false
+
+    // A reload shuts this Location down while running steps still borrow it. Their checks go to the Location that
+    // replaced it, once its plugins have settled the agents, so a reload never fails a call it had no reason to stop.
+    const successor = <A, E>(use: (next: Interface) => Effect.Effect<A, E>): Effect.Effect<A, E> =>
+      locations
+        ? Effect.scoped(
+            Effect.gen(function* () {
+              // Plugin depends on this module, so it loads here, on the rare path that needs it.
+              const { Plugin } = yield* Effect.promise(() => import("./plugin.js"))
+              const context = yield* locations.contextEffect(self).pipe(Effect.orDie)
+              yield* Context.get(context, Plugin.Service).awaitActivation
+              return yield* use(Context.get(context, Service))
+            }),
+          )
+        : Effect.die(new DeclinedError())
 
     const close = Effect.gen(function* () {
       closed = true
@@ -208,7 +229,7 @@ const layer = Layer.effect(
             requestID: item.request.id,
             reply: "reject",
           })
-          .pipe(Effect.ensuring(Deferred.fail(item.deferred, new DeclinedError()))),
+          .pipe(Effect.ensuring(Deferred.fail(item.deferred, locations ? new RelocatedError() : new DeclinedError()))),
       )
       pending.clear()
     }).pipe(Effect.uninterruptible)
@@ -325,10 +346,10 @@ const layer = Layer.effect(
     const create = (request: Request, agent?: Agent.ID) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
-          const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
+          const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError | RelocatedError>()
           const item = { request, agent, deferred }
           if (closed) {
-            yield* Deferred.fail(deferred, new DeclinedError())
+            yield* Deferred.fail(deferred, locations ? new RelocatedError() : new DeclinedError())
             return item
           }
           if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
@@ -341,7 +362,7 @@ const layer = Layer.effect(
       )
 
     const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
-      if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
+      if (closed) return yield* successor((next) => next.ask({ ...input, source: row(input.source) }))
       const result = yield* evaluateInput(input)
       const value = request(input, result)
       if (result.effect === "ask") yield* create(value, input.agent)
@@ -350,7 +371,7 @@ const layer = Layer.effect(
 
     const assert = Effect.fn("Permission.assert")((input: AssertInput) =>
       Effect.gen(function* () {
-        if (closed) return yield* Effect.die(new DeclinedError())
+        if (closed) return yield* successor((next) => next.assert({ ...input, source: row(input.source) }))
         const result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
@@ -361,6 +382,9 @@ const layer = Layer.effect(
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
             )
             return yield* restore(Deferred.await(item.deferred)).pipe(
+              Effect.catchTag("Permission.RelocatedError", () =>
+                restore(successor((next) => next.assert({ ...input, source: item.request.source }))),
+              ),
               // Deliberate defect tunnel: leaves wrap execution in blanket `mapError`, which
               // must not convert a user's decline into model-facing tool output. The decline
               // resurfaces as a typed failure at SessionModelRequest.executeTool. A decline
@@ -385,7 +409,7 @@ const layer = Layer.effect(
     })
 
     const allows = Effect.fn("Permission.allows")(function* (input: AssertInput) {
-      if (closed) return false
+      if (closed) return yield* successor((next) => next.allows({ ...input, source: row(input.source) }))
       return (yield* evaluateInput(input)).effect === "allow"
     })
 

@@ -31,6 +31,7 @@ import { LocationLifecycle } from "@opencode/core/location-lifecycle"
 import { Config } from "@opencode/core/config"
 import { LocationWatcher } from "@opencode/core/filesystem/location-watcher"
 import { Plugin } from "@opencode/core/plugin"
+import { Permission } from "@opencode/core/permission"
 import { Model } from "@opencode/core/model"
 import { Project } from "@opencode/core/project"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -46,6 +47,7 @@ import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { toolDefinitions } from "./lib/tool"
 import { Database } from "../src/database/database"
+import { SessionTable } from "../src/session/sql"
 import { Bus } from "../src/bus"
 import { Reference } from "../src/reference"
 import { Tool } from "../src/tool"
@@ -349,6 +351,73 @@ describe("LocationServiceMap", () => {
         }).pipe(Effect.provide(Logger.layer([logger])))
       },
     )
+
+  it.live("keeps a running call's permission checks working after a reload, its pending ask included", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            fs.writeFile(
+              path.join(dir.path, "opencode.json"),
+              JSON.stringify({
+                permissions: [
+                  { action: "read", resource: "*", effect: "allow" },
+                  { action: "probe", resource: "*", effect: "ask" },
+                ],
+              }),
+            ),
+          )
+          const ref = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const locations = yield* LocationServiceMap.Service
+          // A running step borrows its Location's graph until its next boundary.
+          const borrow = yield* Scope.make()
+          const old = yield* locations.contextEffect(ref).pipe(Scope.provide(borrow))
+          const sessionID = Session.ID.make("ses_reload_permission")
+          yield* Effect.gen(function* () {
+            yield* (yield* Plugin.Service).awaitActivation
+            const location = yield* Location.Service
+            const { db } = yield* Database.Service
+            yield* db
+              .insert(SessionTable)
+              .values({
+                id: sessionID,
+                project_id: location.project.id,
+                slug: "reload",
+                directory: dir.path,
+                title: "reload",
+                version: "test",
+                agent: Agent.ID.make("build"),
+              })
+              .run()
+              .pipe(Effect.orDie)
+          }).pipe(Effect.provideContext(old))
+          const permission = Context.get(old, Permission.Service)
+          const check = (action: string) => ({ sessionID, action, resources: ["README.md"] })
+          const asked = yield* permission.assert(check("probe")).pipe(Effect.forkScoped)
+          yield* Effect.gen(function* () {
+            while ((yield* permission.list()).length === 0) yield* Effect.sleep("5 millis")
+          }).pipe(Effect.timeout("5 seconds"))
+
+          yield* locations.reload
+
+          expect(yield* permission.assert(check("read")).pipe(Effect.exit)).toEqual(Exit.void)
+          const current = yield* locations.contextEffect(ref).pipe(Scope.provide(yield* Scope.make()))
+          const replacement = Context.get(current, Permission.Service)
+          const moved = yield* Effect.gen(function* () {
+            while (true) {
+              const [request] = yield* replacement.list()
+              if (request) return request
+              yield* Effect.sleep("5 millis")
+            }
+          }).pipe(Effect.timeout("5 seconds"))
+          expect(moved.action).toBe("probe")
+          yield* replacement.reply({ requestID: moved.id, reply: "once" })
+          expect(yield* Fiber.await(asked)).toEqual(Exit.void)
+          yield* Scope.close(borrow, Exit.void)
+        }),
+      ),
+    ),
+  )
 
   it.live("keeps a workspace location admitted when its directory does not exist locally", () =>
     tmpdirScoped().pipe(
