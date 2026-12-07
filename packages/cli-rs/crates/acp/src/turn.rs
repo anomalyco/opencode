@@ -374,7 +374,10 @@ impl Turns {
                     return Prompt { turn: next, background: Arc::new(Mutex::new(Some(turn))) };
                 }
             }
-            state = inherit(&lock(&previous.state));
+            let inherited = lock(&previous.state);
+            state = inherit(&inherited);
+            // `inherit` predates reports; carry them like the other background work.
+            state.reports = inherited.reports.clone();
         }
         let scope = self.scope.child_token();
         let id = self.serial.fetch_add(1, Ordering::Relaxed);
@@ -860,6 +863,10 @@ impl Turns {
                 permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
                 self.connection.session_update(&turn.ctx.session_id, &update)
             }
+            Output::SessionUpdateTo { session, mut update, diff } => {
+                permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
+                self.connection.session_update(&session, &update)
+            }
             Output::SubagentUpdate { session, update } => self.connection.session_update(&session, &update),
             Output::ChildUpdate { mut update, diff } => {
                 if let child::Event::Update(update) = &mut update.event {
@@ -997,7 +1004,7 @@ fn inherit(state: &TurnState) -> TurnState {
 fn background_turn(turn: &Turn) -> Turn {
     Turn {
         ctx: Arc::new(TurnContext { start: None, ..(*turn.ctx).clone() }),
-        state: Arc::new(Mutex::new(TurnState { started: false, ..lock(&turn.state).clone() })),
+        state: Arc::new(Mutex::new(TurnState { started: false, report_turn: false, ..lock(&turn.state).clone() })),
         subscription: turn.subscription.clone(),
         cancelled: CancellationToken::new(),
     }
