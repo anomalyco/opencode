@@ -921,3 +921,95 @@ it.effect("prioritizes control and small fs messages ahead of queued bulk fs wri
     }),
   ),
 )
+
+it.effect("reassembles multi-piece frames into an exact plain Uint8Array", () =>
+  Effect.gen(function* () {
+    const carrier = yield* wires()
+    const payload = new Uint8Array(randomBytes(PIECE * 3 + 123))
+    yield* Frames.write(carrier.home, plain.send, payload)
+    expect(carrier.sent.byHome).toHaveLength(4)
+    expect(carrier.sent.byHome.map((frame) => frame[0])).toEqual([1, 1, 1, 0])
+    const decoded = yield* Frames.read(carrier.worker, plain.receive)
+    expect(decoded).toEqual(payload)
+    expect(decoded instanceof Uint8Array).toBe(true)
+    expect(Buffer.isBuffer(decoded)).toBe(false)
+  }),
+)
+
+it.effect("logs warnings on mid-link decrypt, frame, and decode failures but stays silent on Link.Closed", () =>
+  Effect.gen(function* () {
+    const capture = (
+      run: Effect.Effect<void, never, Scope.Scope>,
+    ): Effect.Effect<ReadonlyArray<{ readonly level: string; readonly message: unknown }>> =>
+      Effect.gen(function* () {
+        const entries: Array<{ readonly level: string; readonly message: unknown }> = []
+        yield* Effect.scoped(run).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ logLevel, message }) => {
+                entries.push({ level: logLevel, message })
+              }),
+            ]),
+          ),
+        )
+        return entries
+      })
+
+    // Normal carrier close produces no warning.
+    const closedLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, strings)
+        yield* carrier.hangUp
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(closedLogs).toEqual([])
+
+    // Bad frame tag logs a warning.
+    const badFrameLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, strings)
+        yield* carrier.worker.send(Uint8Array.of(2, 65))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(badFrameLogs).toHaveLength(1)
+    expect(badFrameLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(badFrameLogs[0]?.message)).toContain("BadFrame")
+
+    // Mid-link codec decode failure logs a warning.
+    const decodeLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, {
+          ...strings,
+          decode: () => Effect.fail("malformed-payload"),
+        })
+        yield* carrier.worker.send(final("hello"))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(decodeLogs).toHaveLength(1)
+    expect(decodeLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(decodeLogs[0]?.message)).toContain("malformed-payload")
+
+    // Noise decrypt failure logs a warning.
+    const decryptLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const failing: Frames.Ciphers = {
+          send: plain.send,
+          receive: { decrypt: () => Result.fail("BadMessage") },
+        }
+        const link = yield* Frames.open(carrier.home, failing, strings)
+        yield* carrier.worker.send(final("corrupt"))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(decryptLogs).toHaveLength(1)
+    expect(decryptLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(decryptLogs[0]?.message)).toContain("BadMessage")
+  }),
+)
