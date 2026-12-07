@@ -788,8 +788,8 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     assert!(screen.contains("clip.mp4"), "{screen}");
 }
 
-/// A finished reply's text shows the server videos it names, once a listing finds them, and `session.media.view` opens
-/// the viewer over the session's media at its last item.
+/// A finished reply's text shows the server videos it names, once a listing finds them, and `<leader>i` opens the
+/// viewer over the session's media at its last item, or over the draft's attachments once it has some.
 #[test]
 fn a_reply_shows_the_videos_it_names_and_the_viewer_lists_them() {
     let reply = json!({
@@ -824,9 +824,15 @@ fn a_reply_shows_the_videos_it_names_and_the_viewer_lists_them() {
     let h = support::mount(100, 30, deps);
     let screen = h.wait_for("video · clip.mp4");
     assert!(!screen.contains("missing.mp4 ") && screen.contains("Rendered"), "{screen}");
-    h.dispatch("session.media.view");
+    h.leader("i");
     let screen = h.wait_for("1 of 1");
     assert!(screen.contains("clip.mp4"), "{screen}");
+    h.app.press("escape");
+    h.app.paste(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tui/test/fixture/media/image.png"));
+    h.wait("no attachment", || h.text().contains("[Image 1]"));
+    h.leader("i");
+    let screen = h.wait_for("1 of 1");
+    assert!(screen.contains("image.png"), "{screen}");
 }
 
 /// The PiP is a third of the width within 24 to 48 cells and at least two video rows, and wherever it is dragged, it

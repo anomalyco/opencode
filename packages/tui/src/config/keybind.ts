@@ -120,7 +120,7 @@ export const Definitions = {
   "session.tab.reopen": keybind("ctrl+shift+t", "Reopen last closed session tab"),
   "session.timeline": keybind("<leader>g", "Show session timeline"),
   "session.find": keybind("<leader>f,super+f", "Find in session"),
-  "session.media.view": keybind("<leader>v", "View session media"),
+  "session.media.view": keybind("<leader>i", "View session media"),
   "session.fork": keybind("none", "Fork session from message"),
   "session.rename": keybind("ctrl+r", "Rename session"),
   "session.delete": keybind("ctrl+d", "Delete session"),

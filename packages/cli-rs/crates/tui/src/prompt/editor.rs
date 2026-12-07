@@ -1166,12 +1166,12 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             autocomplete::cd::command(inner.this.clone()),
         ]),
         super::stash::layer(inner),
-        KeymapLayer::default().priority(1).bindings(["prompt.queue"]),
+        // `prompt.images.view` shares its default key with `session.media.view`; the draft's attachments come first.
+        KeymapLayer::default().priority(1).bindings(["prompt.queue", "prompt.images.view"]),
         KeymapLayer::default().bindings([
             "prompt.submit",
             "prompt.editor",
             "prompt.editor_context.clear",
-            "prompt.images.view",
             "prompt.stash",
             "prompt.stash.pop",
             "prompt.stash.list",
