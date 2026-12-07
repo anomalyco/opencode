@@ -31,7 +31,15 @@ const layer = (overrides: string, list: () => Machines.Info[], environment?: Env
     flag(overrides),
     environment ? Environment.node.replace(Layer.succeed(Environment.Service, environment)) : localLocation,
     Machines.node.replace(
-      Layer.mock(Machines.Service, { list: () => Effect.succeed(list()), caseInsensitive: () => undefined }),
+      Layer.mock(Machines.Service, {
+        list: () => Effect.succeed(list()),
+        caseInsensitive: () => undefined,
+        configureRelays: () => {},
+        transferPolicy: () => ({
+          chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+          gateWrite: (effect) => effect,
+        }),
+      }),
     ),
   ])
 

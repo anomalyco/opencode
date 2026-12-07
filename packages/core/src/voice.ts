@@ -11,10 +11,9 @@ import {
 } from "@opencode/ai/experimental"
 import { RequestExecutor } from "@opencode/ai/internal"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
+import { Context, Effect, Layer, Redacted, Schema } from "effect"
 import { Credential } from "./credential.js"
 import { requestExecutor } from "./effect/app-node-platform.js"
-import { Flag } from "./flag.js"
 import { Integration } from "./integration.js"
 import { Model } from "./model.js"
 import { ModelsDev } from "./models-dev.js"
@@ -64,7 +63,6 @@ export const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const modelService = yield* Model.Service
     const modelsDev = yield* ModelsDev.Service
-    const flags = yield* Effect.serviceOption(Flag.Service)
 
     // Integration lists the active credential first, then newer stored credentials, then non-empty env vars.
     const findConnection = (provider: string, methods: readonly string[] = ["key"]) =>
@@ -88,7 +86,7 @@ export const layer = Layer.effect(
     // offers the realtime models its config leaves on, at the URL config gives them; one without lists models.dev's,
     // unavailable. models.dev says which voice API each model speaks.
     const offered = Effect.fnUntraced(function* () {
-      const catalog = yield* modelsDev.get(Option.isSome(flags) && flags.value.current().model_speeds.enabled)
+      const catalog = yield* modelsDev.get()
       const realtime = yield* modelService.available(["realtime"])
       const lists = yield* Effect.forEach(Realtime.engines, (engine) =>
         source(engine).pipe(
@@ -168,7 +166,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, Model.node, ModelsDev.node, Flag.node, requestExecutor],
+  deps: [Integration.node, Model.node, ModelsDev.node, requestExecutor],
 })
 
 /** OpenCode hosts GPT-Live on its OpenAI account, billed to the workspace whose credential starts a session. */

@@ -14,6 +14,7 @@ import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
 import { SessionContext } from "../context.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
@@ -219,7 +220,7 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* context.load(selected) }
+                  return { _tag: "Ready" as const, context: yield* loadContext(selected) }
                 }),
               )
               if (ready) return ready
@@ -247,6 +248,22 @@ const layer = Layer.effect(
       return selected
     })
 
+    const loadContext = Effect.fn("SessionRunner.loadContext")(function* (selected: SessionContext.Selection) {
+      const loaded = yield* context.load(selected)
+      if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
+        if (yield* CodeModeRepl.isEmpty(db, selected.session.id, selected.replModeKey)) {
+          yield* bus.publish(SessionEvent.Synthetic, {
+            sessionID: selected.session.id,
+            text: CodeModeRepl.EMPTY_NOTICE,
+            description: "Code Mode REPL reset",
+            metadata: { notice: CodeModeRepl.NOTICE_KIND },
+          })
+          return yield* context.load(selected)
+        }
+      }
+      return loaded
+    })
+
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
@@ -264,7 +281,11 @@ const layer = Layer.effect(
       let retryAttempt: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
-        const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
+        const loaded =
+          initial ??
+          (yield* prepareContext(sessionID).pipe(
+            Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+          ))
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })

@@ -1,5 +1,5 @@
 import { Location } from "@opencode/core/location"
-import { LocationServiceMap } from "@opencode/core/location-services"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Voice } from "@opencode/core/voice"
 import { InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"

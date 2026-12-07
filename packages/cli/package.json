@@ -21,7 +21,7 @@
     "pack": "bun run script/pack.ts",
     "pack:docker": "chmod +x dist/cli-linux-*-musl/bin/opencode && mkdir -p ../../dist/docker && docker buildx build --platform linux/amd64,linux/arm64 --output type=oci,dest=../../dist/docker/opencode-image.tar .",
     "dev": "bun run src/index.ts",
-    "test": "bun test --timeout 30000 --only-failures",
+    "test": "bun test --timeout 30000 --only-failures --parallel=2 --no-isolate",
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b"
   },
@@ -39,7 +39,7 @@
     "@opencode/util": "workspace:*",
     "@opentui/core": "catalog:",
     "@opentui/solid": "catalog:",
-    "@opentunnel/client": "0.6.1",
+    "@opentunnel/client": "0.6.2",
     "@parcel/watcher": "2.5.1",
     "@silvia-odwyer/photon-node": "0.3.4",
     "diff": "catalog:",

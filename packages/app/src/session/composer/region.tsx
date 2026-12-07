@@ -6,7 +6,7 @@ import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@opencode/ui/scrol
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
 import { Match } from "effect"
-import { createEffect, createMemo, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
+import { createEffect, createMemo, mapArray, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
 import { Composer } from "@/composer/composer"
 import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
@@ -40,7 +40,12 @@ import { createSessionComposerController, type SessionComposerController } from 
 import { SessionQueuePanel } from "./queue-panel"
 import { SessionGoLimitTray } from "./go-limit-tray"
 import { SessionFreeLimitPanel, useFreeLimit } from "./free-limit-panel"
-import { reuseActivityItems, SessionActivityChips, type SessionActivityItem } from "./activity-chips"
+import {
+  reuseActivityItems,
+  SessionActivityChips,
+  type SessionActivityItem,
+  type SessionActivityModel,
+} from "./activity-chips"
 import { SessionComposerLane, useComposerLaneAlignment } from "./composer-lane"
 import { SessionTodoPill } from "./todo-pill"
 import { sessionTodos, todoFinished } from "./todos"
@@ -48,6 +53,7 @@ import { useOpenSessionRoute } from "../session-identity-header"
 import { resolveSessionComposerSelection } from "./selection"
 import { composerModelLabelKey, composerModelLabels, composerProviderName } from "@/composer/model-label"
 import { useProviders } from "@/providers/catalog/providers"
+import { providerIconID } from "@/providers/provider-icon"
 import { SubagentBar } from "./subagent-bar"
 import { createSessionRequestModel } from "../requests/model"
 import type { Region } from "@/runtime/plugin/panels"
@@ -461,20 +467,57 @@ export function ActiveSessionComposerRegion(props: {
     },
   )
 
-  const subagents = createMemo<SessionActivityItem[]>((previous = []) =>
-    reuseActivityItems(
-      previous,
-      props.model.region.state.background
-        .tasks()
-        .filter((task) => task.type === "subagent")
-        .map((task) => ({
-          ...task,
-          agent: task.agent ?? data.session.get(task.sessionID)?.agent,
-          key: task.id,
-          target: task.id,
-        })),
+  const providers = useProviders(() => props.session.data.info()?.location.directory)
+
+  const modelLabels = createMemo(() =>
+    composerModelLabels(
+      providers.all(),
+      providers.connected().map((provider) => provider.id),
     ),
   )
+
+  const activityModel = (sessionID: string): SessionActivityModel | undefined => {
+    const ref =
+      data.session.get(sessionID)?.model ??
+      data.session.message.list(sessionID).findLast((message) => message.type === "assistant")?.model
+
+    if (!ref) return
+    const provider = providers.all().get(ref.providerID)
+    const catalogModel = provider?.models?.[ref.id]
+    const label = modelLabels().get(composerModelLabelKey(ref.providerID, ref.id))
+
+    return {
+      providerIcon: providerIconID({ id: ref.providerID, canonical: provider?.canonical }, ref.id),
+      name: label?.model ?? catalogModel?.name ?? ref.id,
+      variant: ref.variant,
+    }
+  }
+
+  const subagentTasks = createMemo(() =>
+    props.model.region.state.background.tasks().filter((task) => task.type === "subagent"),
+  )
+
+  // The tasks are listed again on every update to the parent or to any child, so each child resolves its model in a
+  // memo of its own, which runs again only when that child's session or messages change.
+  const subagentModels = mapArray(
+    () => subagentTasks().map((task) => task.sessionID),
+    (sessionID) => createMemo(() => activityModel(sessionID)),
+  )
+
+  const subagents = createMemo<SessionActivityItem[]>((previous = []) => {
+    const models = subagentModels()
+
+    return reuseActivityItems(
+      previous,
+      subagentTasks().map((task, index) => ({
+        ...task,
+        agent: task.agent ?? data.session.get(task.sessionID)?.agent,
+        model: models[index](),
+        key: task.id,
+        target: task.id,
+      })),
+    )
+  })
 
   const shells = createMemo<SessionActivityItem[]>((previous = []) =>
     reuseActivityItems(
@@ -562,15 +605,6 @@ export function ActiveSessionComposerRegion(props: {
         () => undefined,
       ),
   }
-
-  const providers = useProviders(() => props.session.data.info()?.location.directory)
-
-  const modelLabels = createMemo(() =>
-    composerModelLabels(
-      providers.all(),
-      providers.connected().map((provider) => provider.id),
-    ),
-  )
 
   const subagentModel = () => {
     const ref =

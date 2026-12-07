@@ -10,7 +10,7 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const xai = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" })
-const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
+const model = xai.video("grok-imagine-video-1.5", { api: "xai-video" })
 const done = { status: "done", video: { url: "https://vidgen.x.ai/out.mp4" } }
 
 // ---------------------------------------------------------------------------
@@ -241,7 +241,7 @@ describe("ai.video.status / result / cancel", () => {
         mediaType: "video/mp4",
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 10 })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         xai: { requestId: "req_1", model: "grok-imagine-video-1.5", respectModeration: true },
       })
     }).pipe(
@@ -321,7 +321,7 @@ describe("ai.video.status / result / cancel", () => {
             ),
           ),
         )
-      expect(flagged.providerMetadata).toEqual({ xai: { requestId: "req_1", respectModeration: false } })
+      expect(flagged.native).toEqual({ xai: { requestId: "req_1", respectModeration: false } })
       const withheld = yield* ai.video
         .result(model, "req_1")
         .pipe(

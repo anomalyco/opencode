@@ -82,8 +82,6 @@ const credentialFromSecret = (secret: Secret, source: string) => {
   )
 }
 
-export const value = (secret: string, source = "value") => credentialFromSecret(secret, source)
-
 export const optional = (secret: Secret | undefined, source = "optional value") =>
   secret === undefined
     ? credential(Effect.fail(new MissingCredentialError(source)))
@@ -102,14 +100,9 @@ export const effect = (load: Effect.Effect<Redacted.Redacted, CredentialError>) 
 
 export const none = auth((input) => Effect.succeed(input.headers))
 
-export const headers = (input: Headers.Input) =>
-  auth((inputAuth) => Effect.succeed(Headers.setAll(inputAuth.headers, input)))
-
 export const remove = (name: string) => auth((input) => Effect.succeed(Headers.remove(input.headers, name)))
 
 export const custom = (apply: (input: AuthInput) => Effect.Effect<Headers.Headers, AIError>) => auth(apply)
-
-export const passthrough = none
 
 const credentialInput = (source: Secret | Credential) =>
   typeof source === "string" || Redacted.isRedacted(source) || Config.isConfig(source)
@@ -128,15 +121,6 @@ export function header(name: string, source?: Secret | Credential) {
     return (next: Secret | Credential) => credentialInput(next).header(name)
   }
   return credentialInput(source).header(name)
-}
-
-export function bearerHeader(name: string): (source: Secret | Credential) => Definition
-export function bearerHeader(name: string, source: Secret | Credential): Definition
-export function bearerHeader(name: string, source?: Secret | Credential) {
-  const render = (input: Secret | Credential) =>
-    fromCredential(credentialInput(input), (secret) => ({ [name]: `Bearer ${secret}` }))
-  if (source === undefined) return render
-  return render(source)
 }
 
 /**

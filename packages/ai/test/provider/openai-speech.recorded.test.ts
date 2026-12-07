@@ -7,7 +7,7 @@ import { TEXT, collectSpeech } from "./speech-recording.js"
 
 const model = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
-}).model("gpt-4o-mini-tts", { api: "openai-speech" })
+}).speech("gpt-4o-mini-tts", { api: "openai-speech" })
 
 const recorded = recordedTests({
   prefix: "openai-speech",

@@ -4,7 +4,7 @@ import { Info, type InviteReach, Name, Status } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { createHash, randomBytes } from "node:crypto"
 import { eq } from "drizzle-orm"
-import { Cause, Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { Cause, Clock, Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { Database } from "../database/database.js"
 import { isUniqueViolation } from "../database/errors.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -81,6 +81,31 @@ export interface Port {
   readonly port: number
 }
 
+export type RelayMode = "public" | "custom"
+
+export interface RelayPolicy {
+  readonly chunkBytes: number
+  readonly permits: number | undefined
+}
+
+export interface TransferPolicy {
+  readonly chunkBytes: () => number
+  readonly gateWrite: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+}
+
+/**
+ * Throughput and concurrency policy for chunked transfers routed through this home:
+ * - Direct Iroh and WebSocket links stay unthrottled at 4 MiB chunks.
+ * - Default n0 public relays (~95 KB/s) use 64 KiB chunks (64 KiB * 4/3 base64 ≈ 85 KB ≈ 0.9s, saturating 95 KB/s
+ *   up to ~690ms RTT while keeping control messages interleavable) and 1 home-global bulk write permit.
+ * - Custom Iroh relays use 256 KiB chunks and 4 home-global bulk write permits.
+ */
+export const relayPolicy = (relayed: boolean, mode: RelayMode): RelayPolicy => {
+  if (!relayed) return { chunkBytes: 4 * 1024 * 1024, permits: undefined }
+  if (mode === "custom") return { chunkBytes: 256 * 1024, permits: 4 }
+  return { chunkBytes: 64 * 1024, permits: 1 }
+}
+
 export type PeerError = NotFound | Machine.PeerFailed | Machine.NotSent | Machine.Unknown
 
 export type UpdateError =
@@ -104,6 +129,16 @@ export interface Interface {
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
   /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
   readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
+  /** Records whether this home's Iroh endpoint uses n0's public relays or custom relay servers. */
+  readonly configureRelays: (mode: RelayMode) => void
+  /**
+   * Chunk sizing and home-global bulk write gating for a transfer involving `source` and/or `target`.
+   * Both methods re-evaluate live path state and relay mode on every call so mid-transfer route changes take effect.
+   */
+  readonly transferPolicy: (input: {
+    readonly source?: Environment.ID
+    readonly target?: Environment.ID
+  }) => TransferPolicy
   /**
    * Serves one worker's connection as the machine `id` until it is lost or replaced. `id` is the one the link's handshake
    * proved, never one the worker named, and a connection that proved a key the machine no longer wears is refused.
@@ -226,10 +261,30 @@ const layer = Layer.effect(
     // A restart or a wake starts with none, so a live link it never ended is left alone when its worker reconnects.
     const endedLinks = new Map<Machine.Interface, Set<Machine.PeerLink>>()
     const linking = KeyedMutex.makeUnsafe<string>()
+    // Home-global gates for relayed bulk writes so parallel home->worker uploads over the shared relay pipe
+    // do not stack bufferbloat onto idle bystander workers.
+    const makeBulkGate = (mode: RelayMode) => {
+      const permits = relayPolicy(true, mode).permits
+      return permits === undefined ? undefined : Semaphore.makeUnsafe(permits)
+    }
+    const relayBulkGates: Record<RelayMode, Semaphore.Semaphore | undefined> = {
+      public: makeBulkGate("public"),
+      custom: makeBulkGate("custom"),
+    }
+    let relayMode: RelayMode = "public"
     const forwards = new Map<
       string,
       { readonly from: Machine.Interface; readonly to: Machine.Interface; readonly token: string }
     >()
+
+    const isRelayed = (id: Environment.ID) => {
+      const current = instances.get(id)?.status()
+      return (
+        current?._tag === "Connected" &&
+        current.connection?.type === "iroh" &&
+        current.connection.route?.path === "relayed"
+      )
+    }
 
     const status = (id: Environment.ID, current: Machine.Status): Status => {
       if (current._tag === "Connected") {
@@ -268,7 +323,10 @@ const layer = Layer.effect(
     const changed = (shared: SharedLink) => {
       const missing = [shared.fromID, shared.toID].find((id) => !instances.has(id))
       if (missing) return new NotFound({ machine: missing })
-      const repaired = keys.get(shared.fromID) !== shared.fromKey ? shared.fromID : shared.toID
+      const repaired =
+        instances.get(shared.fromID) !== shared.from || keys.get(shared.fromID) !== shared.fromKey
+          ? shared.fromID
+          : shared.toID
       return new Machine.PeerFailed({ machine: repaired, reason: "the machine was paired again while linking" })
     }
 
@@ -315,6 +373,19 @@ const layer = Layer.effect(
           { concurrency: "unbounded", discard: true },
         )
       }).pipe(Effect.uninterruptible)
+
+    const endPair = (ends: Pick<SharedLink, "fromID" | "toID" | "from" | "to">, link: Machine.PeerLink) =>
+      endLinks([
+        { id: ends.fromID, machine: ends.from, link },
+        { id: ends.toID, machine: ends.to, link },
+      ])
+
+    const forgetForwards = (machine: Machine.Interface | undefined) => {
+      if (!machine) return
+      forwards.forEach((forward, key) => {
+        if (forward.from === machine || forward.to === machine) forwards.delete(key)
+      })
+    }
 
     /** The links `id` had, each with the machine that stays on it, taken out of the map so none is reused meanwhile. */
     const takeLinks = (id: Environment.ID) =>
@@ -373,11 +444,7 @@ const layer = Layer.effect(
             const current = links.get(pair)
             if (current && from.machine.links().has(current) && to.machine.links().has(current))
               return { ...ends, id: current } satisfies SharedLink
-            if (current)
-              yield* endLinks([
-                { id: fromID, machine: from.machine, link: current },
-                { id: toID, machine: to.machine, link: current },
-              ])
+            if (current) yield* endPair(ends, current)
             links.delete(pair)
             const next = Machine.PeerLink.make(crypto.randomUUID())
             yield* Effect.all(
@@ -386,22 +453,12 @@ const layer = Layer.effect(
                 from.machine.peer({ type: "peer-connect", link: next, key: to.key }),
               ],
               { concurrency: "unbounded" },
-            ).pipe(
-              Effect.onError(() =>
-                endLinks([
-                  { id: fromID, machine: from.machine, link: next },
-                  { id: toID, machine: to.machine, link: next },
-                ]),
-              ),
-            )
+            ).pipe(Effect.onError(() => endPair(ends, next)))
             const shared: SharedLink = { ...ends, id: next }
             // A removal or re-pair while the workers were being linked leaves a link nothing tracks: close it on
             // whichever of them is still there instead of keeping a zombie for a worker that no longer belongs here.
             if (!unchanged(shared)) {
-              yield* endLinks([
-                { id: fromID, machine: from.machine, link: next },
-                { id: toID, machine: to.machine, link: next },
-              ])
+              yield* endPair(shared, next)
               return yield* changed(shared)
             }
             links.set(pair, next)
@@ -446,9 +503,7 @@ const layer = Layer.effect(
               endedLinks.delete(machine)
               machine.close(new NotFound({ machine: id }))
               yield* inviteLocks.withLock(id)(kv.remove(inviteKey(id)))
-              forwards.forEach((forward, key) => {
-                if (forward.from === machine || forward.to === machine) forwards.delete(key)
-              })
+              forgetForwards(machine)
               // Record before leaving the uninterruptible block so an interrupt cannot drop revocation of peer links.
               closing.push(...recordEndedLinks(takeLinks(id)))
               return true
@@ -471,6 +526,24 @@ const layer = Layer.effect(
         return machine.environment
       }),
       caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
+      configureRelays: (mode) => {
+        relayMode = mode
+      },
+      transferPolicy: (input) => ({
+        chunkBytes: () => {
+          const relayed = [input.source, input.target].some((id) => id !== undefined && isRelayed(id))
+          return relayPolicy(relayed, relayMode).chunkBytes
+        },
+        gateWrite: (effect) =>
+          Effect.suspend(() => {
+            // Home->worker uploads share one home upload pipe; worker->home reads are per-worker, so gate only relayed targets.
+            const relayed = input.target !== undefined && isRelayed(input.target)
+            if (relayPolicy(relayed, relayMode).permits === undefined) return effect
+            const gate = relayBulkGates[relayMode]
+            if (!gate) return effect
+            return gate.withPermits(1)(effect).pipe(Effect.tap(() => Effect.yieldNow))
+          }),
+      }),
       connect: Effect.fn("Machines.connect")(function* (id, connection) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })
@@ -555,9 +628,7 @@ const layer = Layer.effect(
               if (previous === undefined || previous === key) return
               const machine = instances.get(id)
               machine?.disconnect(new Machine.Unknown({ machine: id }))
-              forwards.forEach((forward, forwardID) => {
-                if (forward.from === machine || forward.to === machine) forwards.delete(forwardID)
-              })
+              forgetForwards(machine)
               // Record before leaving the uninterruptible block so an interrupt cannot drop revocation of peer links.
               closing.push(...recordEndedLinks(takeLinks(id)))
             }).pipe(Effect.uninterruptible),
@@ -610,10 +681,7 @@ const layer = Layer.effect(
             [shared.to, shared.from].map((machine) => revoke(machine, grant)),
             { concurrency: "unbounded", discard: true },
           )
-          yield* endLinks([
-            { id: shared.fromID, machine: shared.from, link: shared.id },
-            { id: shared.toID, machine: shared.to, link: shared.id },
-          ])
+          yield* endPair(shared, shared.id)
           return yield* changed(shared)
         }
         const id = crypto.randomUUID()

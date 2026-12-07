@@ -75,9 +75,9 @@ color is a theme token path (`text.muted`), a scale step (`categorical.3.300`), 
 `#rrggbbaa`), so plugins follow the theme; `Read::color(token)` resolves one. Rows do not wrap.
 
 **Fence renders** return `Fenced::{Code, Keep, Lines { lines, fg, drag }}`. `Fence::key` names the block across
-renders, and `Fence::width` is the terminal's columns. `fg` colors spans without one. `Lines` scrolls sideways on a
-horizontal wheel, as LaTeX does; with `drag` it also scrolls under a left drag and swallows the horizontal wheel, as
-Mermaid does.
+renders, and `Fence::width` is the columns the block has: the fence renders again when they change. `fg` colors spans
+without one. `Lines` scrolls sideways on a horizontal wheel, as LaTeX does; with `drag` it also scrolls under a left
+drag and swallows the horizontal wheel, as Mermaid does.
 
 **Slot and route renders** return `Render::{Keep, Hide, Show(Node)}`. A `Node` is a `Box` (a column or row, with
 gap, padding, justification, alignment, background, border, wrapping and overflow), a `Text` (spans, with wrapping,
@@ -444,7 +444,12 @@ anchors, a key layer, an overlay menu and host dialogs. It also uses:
 
 - **Settings.** `Read::setting` and `Host::set_setting` read and save the host's named settings (`abi::SETTINGS`: the
   `diffs.*` keys of the TUI config). A value the setting does not take is not saved. Over the ABI: `setting` and
-  `set-setting`.
+  `set-setting`. `Read::setting` also answers `experimental.<id>` (whether the host's experiment `id` is on) and
+  `session.footer_cost` (whether the quiet footer shows the session's cost); `set_setting` refuses both. For the
+  built-in footer it also answers `session.context_ring` (how this terminal can draw the context ring) and
+  `session.context_ring.image.<percent>.<#rrggbbaa>` (the id of a ring image it has sent to the terminal, answered to
+  the built-in footer only; reading it sends the image, a stopgap until an image node can ask the host for a one-cell
+  placeholder).
 - **Bytes.** With `Fetch::bytes` the reply is the body's bytes in base64 (`abi::base64`).
 - **Image sizes.** `Read::image_size(bytes)` is the size the host's decoder gets, bounds included, or none where an
   image node would show nothing. `abi::image_size` reads only the header. Over the ABI: `image-size`, with base64.

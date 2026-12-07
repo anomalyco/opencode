@@ -1,0 +1,412 @@
+//! The quiet footer's context ring as a pixel image in one cell, for the setting `session.context_ring: pixels`.
+//!
+//! Where the terminal has shown it draws kitty graphics Unicode placeholders and OpenTUI sends the cell as plain
+//! text, the ring is text: the host sends each image once with a virtual placement, and the footer writes U+10EEEE
+//! with row and column diacritics in a foreground colour that carries the image's id. That holds in Ghostty, and
+//! inside tmux when tmux passes the images through to kitty or Ghostty. Elsewhere with kitty graphics, kitty among
+//! them, the footer shows the image through OpenTUI's direct placement, and without them it draws glyphs.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use base64::Engine;
+use opencode_local::cli_config::ContextRing;
+use opencode_plugin::abi;
+use opentui::native::{CapabilityFlags, Multiplexer};
+
+use crate::prelude::*;
+
+/// The images sent to the terminal for placeholders, and what the footer was last told.
+#[derive(Default)]
+pub(crate) struct Images {
+    /// The cell size the images were drawn at.
+    cell: Cell<Option<(u16, u16)>>,
+    /// The id of each image sent, by its percent and colour.
+    sent: RefCell<HashMap<(u8, abi::Rgba), u32>>,
+    next: Cell<u32>,
+    /// Inside tmux: whether it passes the images to a terminal that draws placeholders, once asked.
+    tmux: Cell<Option<bool>>,
+    asking: Cell<bool>,
+    /// The answer the footer last read, so a cell size or capability the terminal reports later shows without
+    /// another change.
+    told: RefCell<Option<Value>>,
+    watching: Cell<bool>,
+}
+
+/// How the footer draws its context ring: the setting `session.context_ring`, `"quarters"` by default and wherever
+/// the chosen way cannot show. `pixels` answers `{ "placeholders": [w, h] }` or `{ "pixels": [w, h] }` with the
+/// cell's size in pixels.
+pub(crate) fn context_ring(tui: &Tui) -> Value {
+    let answer = answer(tui);
+    *tui.frame.ring.told.borrow_mut() = Some(answer.clone());
+    answer
+}
+
+fn answer(tui: &Tui) -> Value {
+    let chosen = tui.config().info.session.as_ref().and_then(|session| session.context_ring);
+    match chosen.unwrap_or(ContextRing::Quarters) {
+        ContextRing::Slices => json!("slices"),
+        ContextRing::Quarters => json!("quarters"),
+        ContextRing::Pixels => {
+            watch(tui);
+            if dimmed(tui) { Way::Glyphs.answer() } else { way(tui).answer() }
+        }
+    }
+}
+
+/// Whether a translucent layer dims the footer: a dialog's backdrop, the lost connection's, or the sidebar over the
+/// transcript. No image dims with the cells around it: OpenTUI keeps a placeholder's foreground, which is its image's
+/// id, and cuts a directly placed image out of the cells such a layer covers. A glyph dims as the text beside it does.
+fn dimmed(tui: &Tui) -> bool {
+    tui.dialogs.is_open() || crate::features::overlays::reconnecting_shown(tui) || tui.frame.sidebar_floats()
+}
+
+/// A layer that may dim the footer showed or went: before the next frame, has the footer read the setting again if its
+/// answer changed.
+pub(crate) fn layered(tui: &Tui) {
+    tui.app.defer(bind!(tui, |tui, _| {
+        retell(&tui);
+    }));
+}
+
+/// Has the footer read the setting again if its answer changed; whether it did.
+fn retell(tui: &Tui) -> bool {
+    let told = tui.frame.ring.told.borrow().clone();
+    let changed = told.is_some_and(|told| told != answer(tui));
+    if changed {
+        tell(tui);
+    }
+    changed
+}
+
+/// The id of the ring image at `percent` in `color`, sent to the terminal first if it has not been; `None` where
+/// placeholders do not show or the terminal's queue refused the image.
+pub(crate) fn image(tui: &Tui, percent: u8, color: abi::Rgba) -> Option<u32> {
+    let Way::Placeholders(cell, tmux) = way(tui) else { return None };
+    let images = &tui.frame.ring;
+    if images.cell.get() != Some(cell) {
+        forget(tui, tmux);
+        images.cell.set(Some(cell));
+    }
+    if let Some(id) = images.sent.borrow().get(&(percent, color)) {
+        return Some(*id);
+    }
+    // Themes switched back and forth: start over rather than keep every colour.
+    if images.sent.borrow().len() >= 256 {
+        forget(tui, tmux);
+    }
+    let id = image_id(std::process::id(), images.next.get());
+    images.next.set(images.next.get() + 1);
+    let rgba = crate::plugins::prompt_footer::ring_arc(cell.0, cell.1, color, percent.into());
+    let payload = base64::engine::general_purpose::STANDARD.encode(rgba);
+    let chunks: Vec<&[u8]> = payload.as_bytes().chunks(4096).collect();
+    let mut bytes = Vec::with_capacity(payload.len() + 256);
+    for (index, chunk) in chunks.iter().enumerate() {
+        let more = u8::from(index + 1 < chunks.len());
+        let control = match index {
+            0 => format!("a=t,q=2,f=32,s={},v={},i={id},m={more}", cell.0, cell.1),
+            _ => format!("m={more}"),
+        };
+        command(&mut bytes, &control, chunk, tmux);
+    }
+    // The virtual placement the placeholders show: one cell.
+    command(&mut bytes, &format!("a=p,U=1,i={id},c=1,r=1,q=2"), b"", tmux);
+    tui.app.session().write(&bytes).ok()?;
+    images.sent.borrow_mut().insert((percent, color), id);
+    Some(id)
+}
+
+/// The id of this process's `count`th image: 24 bits, which the placeholder's foreground carries whole, never 0. The
+/// process id keeps two clients in one terminal (tmux panes share it) apart.
+pub(crate) fn image_id(process: u32, count: u32) -> u32 {
+    0x40_0000 | ((process & 0x3ff) << 12) | (count & 0xfff)
+}
+
+/// A program had the terminal: the images went with the alternate screen it left, except inside tmux, where the outer
+/// terminal keeps them. Deletes them and has the footer ask again.
+pub(crate) fn lost(tui: &Tui) {
+    forget(tui, matches!(way(tui), Way::Placeholders(_, true)));
+    tell(tui);
+}
+
+/// How the ring can show here.
+enum Way {
+    /// Unicode placeholders in a cell this size, through tmux when true.
+    Placeholders((u16, u16), bool),
+    /// OpenTUI's direct placement.
+    Direct((u16, u16)),
+    Glyphs,
+}
+
+impl Way {
+    fn answer(&self) -> Value {
+        match self {
+            Way::Placeholders((width, height), _) => json!({ "placeholders": [width, height] }),
+            Way::Direct((width, height)) => json!({ "pixels": [width, height] }),
+            Way::Glyphs => json!("quarters"),
+        }
+    }
+}
+
+fn way(tui: &Tui) -> Way {
+    let Ok(capabilities) = tui.app.session().capabilities() else { return Way::Glyphs };
+    let tmux = tui.frame.ring.tmux.get();
+    if tmux.is_none() && capabilities.multiplexer == Multiplexer::Tmux {
+        ask_tmux(tui);
+    }
+    let flags = capabilities.flags;
+    let told = Told {
+        multiplexer: capabilities.multiplexer,
+        graphics: flags.contains(CapabilityFlags::KITTY_GRAPHICS),
+        explicit_width: flags.contains(CapabilityFlags::EXPLICIT_WIDTH),
+        true_colour: flags.contains(CapabilityFlags::RGB),
+        named: capabilities
+            .from_xtversion
+            .then_some((capabilities.terminal_name.as_str(), capabilities.terminal_version.as_str())),
+    };
+    decide(&told, cell(tui), tmux)
+}
+
+/// What the terminal has told about itself, from OpenTUI's capabilities.
+struct Told<'a> {
+    multiplexer: Multiplexer,
+    /// It answered the kitty graphics query.
+    graphics: bool,
+    /// OpenTUI writes text to it with an explicit width (OSC 66).
+    explicit_width: bool,
+    /// OpenTUI writes colours to it in 24 bits.
+    true_colour: bool,
+    /// Its name and version, from its XTVERSION reply.
+    named: Option<(&'a str, &'a str)>,
+}
+
+/// How the ring can show, from what the terminal `told`, the cell's size in pixels, and, inside tmux, whether tmux
+/// passes images to a terminal that draws placeholders (`None` until asked). A placeholder's image id is its
+/// foreground's 24-bit colour, so a placeholder needs true colour.
+fn decide(told: &Told<'_>, cell: Option<(u16, u16)>, tmux: Option<bool>) -> Way {
+    let Some(cell) = cell else { return Way::Glyphs };
+    match told.multiplexer {
+        // The terminal answered the graphics query and named itself in XTVERSION as one that draws placeholders.
+        // WezTerm and Konsole answer the query but draw no placeholders. Where OpenTUI sends text with an explicit
+        // width (OSC 66: kitty since 0.40) it wraps every cell that is not ASCII in it, and inside it kitty draws no
+        // image, so the image takes OpenTUI's direct placement there.
+        Multiplexer::None if told.graphics => {
+            match told.true_colour
+                && !told.explicit_width
+                && told.named.is_some_and(|(name, version)| placeholders(name, version))
+            {
+                true => Way::Placeholders(cell, false),
+                false => Way::Direct(cell),
+            }
+        }
+        // Only tmux directly around the client, as its own XTVERSION reply says: a multiplexer inside tmux would hide
+        // it.
+        Multiplexer::Tmux
+            if told.true_colour
+                && told.named.is_some_and(|(name, _)| name.eq_ignore_ascii_case("tmux"))
+                && tmux == Some(true) =>
+        {
+            Way::Placeholders(cell, true)
+        }
+        _ => Way::Glyphs,
+    }
+}
+
+/// Whether the terminal `name` at `version`, from its XTVERSION reply, draws Unicode placeholders: kitty since 0.28,
+/// and every public Ghostty (its nightly builds say `0.0.0-<date>`).
+fn placeholders(name: &str, version: &str) -> bool {
+    let number = |part: Option<&str>| part.and_then(|part| part.parse::<u32>().ok()).unwrap_or(0);
+    let mut parts = version.split(['.', '-', '+', ' ']);
+    match name.to_ascii_lowercase().as_str() {
+        "kitty" => (number(parts.next()), number(parts.next())) >= (0, 28),
+        "ghostty" => true,
+        _ => false,
+    }
+}
+
+/// The cell's size in pixels, as the terminal last reported it. After a resize OpenTUI forgets it until the terminal
+/// answers again; the images' cell holds until then.
+fn cell(tui: &Tui) -> Option<(u16, u16)> {
+    let (columns, rows) = tui.app.size();
+    let measured = tui
+        .app
+        .session()
+        .resolution()
+        .filter(|_| columns > 0 && rows > 0)
+        .map(|(width, height)| (width / u32::from(columns), height / u32::from(rows)))
+        .filter(|(width, height)| (1..=256).contains(width) && (1..=256).contains(height))
+        .map(|(width, height)| (width as u16, height as u16));
+    measured.or(tui.frame.ring.cell.get())
+}
+
+/// Asks tmux, once, which terminal its client runs in and whether it passes the images through. tmux answers the
+/// graphics query for no pane, so the outer terminal's own XTVERSION reply, which tmux keeps as `client_termtype`,
+/// has to name kitty or Ghostty; tmux has to pass escape sequences through (`allow-passthrough`) and give the client
+/// true colour (`RGB`), which carries the image id.
+fn ask_tmux(tui: &Tui) {
+    if tui.frame.ring.asking.replace(true) {
+        return;
+    }
+    let pane = std::env::var("TMUX_PANE").unwrap_or_default();
+    // A tmux that cannot be asked passes nothing; that is no error to show.
+    let ask = async move {
+        let tmux = |args: &[&str]| tokio::process::Command::new("tmux").args(args).output();
+        let client = tmux(&["display-message", "-p", "-t", &pane, "#{client_termtype}\t#{client_termfeatures}"]).await;
+        let passthrough = tmux(&["show-options", "-Apv", "-t", &pane, "allow-passthrough"]).await;
+        Ok::<_, std::convert::Infallible>(match (client, passthrough) {
+            (Ok(client), Ok(passthrough)) => {
+                passes(&String::from_utf8_lossy(&client.stdout), &String::from_utf8_lossy(&passthrough.stdout))
+            }
+            _ => false,
+        })
+    };
+    tui.request(ask, |tui, through| {
+        tui.frame.ring.tmux.set(Some(through));
+        if through {
+            tell(tui);
+        }
+    });
+}
+
+/// Whether tmux's answers qualify: `client` is `#{client_termtype}\t#{client_termfeatures}`, such as
+/// `kitty(0.49.2)\tRGB,sync` or `ghostty 1.2.3\tRGB`, and `passthrough` the value of `allow-passthrough`.
+fn passes(client: &str, passthrough: &str) -> bool {
+    let (termtype, features) = client.trim_end().split_once('\t').unwrap_or_default();
+    let (name, version) = termtype.split_once(['(', ' ']).unwrap_or((termtype, ""));
+    placeholders(name, version.trim_end_matches(')'))
+        && features.split(',').any(|feature| feature == "RGB")
+        && matches!(passthrough.lines().last().unwrap_or_default().trim(), "on" | "all")
+}
+
+/// Deletes the images sent, with their data.
+fn forget(tui: &Tui, tmux: bool) {
+    let mut bytes = Vec::new();
+    for id in tui.frame.ring.sent.borrow_mut().drain().map(|(_, id)| id) {
+        command(&mut bytes, &format!("a=d,d=I,i={id},q=2"), b"", tmux);
+    }
+    if !bytes.is_empty() {
+        let _ = tui.app.session().write(&bytes);
+    }
+}
+
+/// Appends a kitty graphics command, inside tmux's passthrough when `tmux`.
+fn command(bytes: &mut Vec<u8>, control: &str, payload: &[u8], tmux: bool) {
+    let inner = [b"\x1b_G".as_slice(), control.as_bytes(), b";", payload, b"\x1b\\"].concat();
+    if !tmux {
+        bytes.extend(inner);
+        return;
+    }
+    bytes.extend(b"\x1bPtmux;");
+    for byte in inner {
+        if byte == 0x1b {
+            bytes.push(0x1b);
+        }
+        bytes.push(byte);
+    }
+    bytes.extend(b"\x1b\\");
+}
+
+/// Once at start and after each resize, waits a while for the terminal to report its cell size and capabilities,
+/// which OpenTUI reports as no event, and has the footer read the setting again when its answer changed.
+fn watch(tui: &Tui) {
+    if tui.frame.ring.watching.replace(true) {
+        return;
+    }
+    poll(tui, 20);
+    tui.app.on_resize(bind!(tui, |tui, _, _, _| poll(&tui, 10)));
+}
+
+fn poll(tui: &Tui, left: u8) {
+    tui.app.set_timeout(
+        Duration::from_millis(150),
+        bind!(tui, |tui, _| {
+            if !retell(&tui) && left > 1 {
+                poll(&tui, left - 1);
+            }
+        }),
+    );
+}
+
+/// Has the footer read the setting again.
+fn tell(tui: &Tui) {
+    crate::plugins::host::tell_size(tui);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A placeholder cell goes only to a terminal that qualified, over every combination of what it tells: its
+    /// XTVERSION name and version, the graphics answer, explicit width, true colour, the multiplexer, the cell size,
+    /// and inside tmux what tmux says of its client and passthrough.
+    #[test]
+    fn placeholders_show_only_where_the_terminal_qualified() {
+        let terminals = [
+            ("kitty", "0.49.2"),
+            ("kitty", "0.27.0"),
+            ("ghostty", "1.2.3"),
+            ("ghostty", "0.0.0-20261116.r18851"),
+            ("WezTerm", "20240203-110809-5046fc22"),
+            ("tmux", "3.8"),
+            ("foot", "1.28.0"),
+        ];
+        let draws = ["kitty 0.49.2", "ghostty 1.2.3", "ghostty 0.0.0-20261116.r18851"];
+        let clients = [
+            "kitty(0.49.2)\tRGB,sync",
+            "kitty(0.27.0)\tRGB",
+            "ghostty 1.2.3\tsync,RGB",
+            "ghostty 1.2.3\tsync",
+            "WezTerm 20240203\tRGB",
+            "\t",
+        ];
+        let answers: Vec<Option<bool>> = clients
+            .iter()
+            .flat_map(|client| ["on\n", "all\n", "off\n", ""].map(|passthrough| Some(passes(client, passthrough))))
+            .chain([None])
+            .collect();
+        let multiplexers =
+            [Multiplexer::None, Multiplexer::Tmux, Multiplexer::Zellij, Multiplexer::Screen, Multiplexer::Unknown];
+        let (mut outside, mut through) = (0, 0);
+        for named in terminals.map(Some).into_iter().chain([None]) {
+            for multiplexer in multiplexers {
+                for bits in 0..8 {
+                    let told = Told {
+                        multiplexer,
+                        graphics: bits & 1 != 0,
+                        explicit_width: bits & 2 != 0,
+                        true_colour: bits & 4 != 0,
+                        named,
+                    };
+                    for (tmux, cell) in answers.iter().flat_map(|tmux| [(*tmux, None), (*tmux, Some((19, 40)))]) {
+                        let qualified = cell.is_some()
+                            && told.true_colour
+                            && match (multiplexer, named) {
+                                (Multiplexer::None, Some((name, version))) => {
+                                    told.graphics
+                                        && !told.explicit_width
+                                        && draws.contains(&format!("{name} {version}").as_str())
+                                }
+                                (Multiplexer::Tmux, Some((name, _))) => name == "tmux" && tmux == Some(true),
+                                _ => false,
+                            };
+                        match decide(&told, cell, tmux) {
+                            Way::Placeholders(_, inside) => {
+                                assert!(qualified, "{named:?} {multiplexer:?} {bits} {cell:?} {tmux:?}");
+                                assert_eq!(inside, multiplexer == Multiplexer::Tmux);
+                                outside += usize::from(!inside);
+                                through += usize::from(inside);
+                            }
+                            Way::Direct(_) => assert!(multiplexer == Multiplexer::None && told.graphics),
+                            Way::Glyphs => {}
+                        }
+                    }
+                }
+            }
+        }
+        // The terminals that do qualify get them: Ghostty, and kitty or Ghostty through tmux with passthrough.
+        assert!(outside > 0 && through > 0, "{outside} {through}");
+        for client in ["kitty(0.49.2)\tRGB,sync", "ghostty 1.2.3\tsync,RGB"] {
+            assert!(passes(client, "on\n") && passes(client, "all\n") && !passes(client, "off\n"));
+        }
+    }
+}

@@ -8,12 +8,14 @@ import { Frames } from "@opencode/core/machine/frames"
 import { MachineTable } from "@opencode/core/machine/sql"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
-import loadBinding from "@opencode/core/machine/iroh-binding"
+import loadBinding, { type Binding } from "@opencode/core/machine/iroh-binding"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import { Machine } from "@opencode/schema/machine"
 import { Global } from "@opencode/util/global"
-import { Context, Deferred, Effect, Exit, Layer, Option, Scope, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { HttpRouter, HttpServer, type HttpServerRequest, type HttpServerResponse } from "effect/http"
 import { randomBytes } from "node:crypto"
 import { createServer } from "node:http"
@@ -90,7 +92,16 @@ it.effect("reassembles an Iroh message split across two reads after an earlier m
 type Endpoint = Effect.Success<ReturnType<typeof Iroh.listen>>
 
 /** The server's routes on a port of their own, counting every import of the Iroh binding. */
-const home = Effect.fnUntraced(function* (machines: boolean) {
+const home = Effect.fnUntraced(function* (
+  machines: boolean,
+  extra?: {
+    readonly relays?: ReadonlyArray<string> | false
+    readonly testing?: {
+      readonly offline?: boolean
+      readonly load?: typeof loadBinding
+    }
+  },
+) {
   const directory = (yield* tmpdirScoped("opencode-machine-iroh-")).path
   const server = createServer()
   const http = yield* NodeHttpServer.make(() => server, { port: 0, host: "127.0.0.1" })
@@ -115,22 +126,27 @@ const home = Effect.fnUntraced(function* (machines: boolean) {
     ),
   ]
   const state = { loads: 0, endpoint: undefined as Endpoint | undefined }
+  const experimental = {
+    machines,
+    ...(extra?.relays !== undefined ? { machine_relays: extra.relays } : {}),
+  }
   const options = {
     password: "secret",
     app: { version: "test-version" },
     database: { path: ":memory:" },
     models: { fetch: false },
-    config: { directory, project: false, content: JSON.stringify({ experimental: { machines } }) },
+    config: { directory, project: false, content: JSON.stringify({ experimental }) },
     fs: { filewatcher: false },
   }
+  const loader = extra?.testing?.load ?? loadBinding
   const context = yield* Layer.build(
     createRoutes(options, () => [], overrides).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
   ).pipe(
     Effect.provideService(Iroh.Testing, {
-      offline: true,
+      offline: extra?.testing?.offline ?? true,
       load: () => {
         state.loads++
-        return loadBinding()
+        return loader()
       },
       watch: (endpoint) => {
         state.endpoint = endpoint
@@ -194,7 +210,7 @@ it.live("pairs a worker over Iroh, carries its frames, and refuses a bad join wi
     expect(server.state.loads).toBe(1)
     const join = Option.getOrThrow(Join.decode(added.join))
     expect(join.reach).toEqual([{ type: "iroh" }])
-    expect(added.reach).toEqual(join.reach)
+    expect(added.reach).toEqual([{ type: "iroh" }])
     const dial = yield* workerEndpoint(server.state.endpoint!)
 
     // A stranger with a wrong secret: refused, and the home closes the connection with 1008.
@@ -312,7 +328,7 @@ it.live("rejects oversized reach URLs with 400 before mutating MachineTable or K
     const db = Context.get(server.context, Database.Service).db
     const kv = Context.get(server.context, KV.Service)
 
-    // Both a huge URL and a borderline URL pushed past Join.MAX_LENGTH by the prepended { type: 'iroh' } entry fail cleanly.
+    // Both a huge URL and a borderline URL pushed past Join.MAX_LENGTH by the appended { type: 'iroh' } entry fail cleanly.
     for (const [repeat, expectedLoads] of [
       [4_000, 0],
       [2_875, 1],
@@ -362,4 +378,232 @@ it.live(
       })
       expect(yield* worker.carrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
     }),
+)
+
+const recordingBinding = (calls: string[]): Binding => {
+  const endpoint = {
+    acceptNext: () => new Promise<null>(() => {}),
+    close: async () => {},
+  }
+  const builder = {
+    applyMinimal: () => void calls.push("applyMinimal"),
+    applyN0: () => void calls.push("applyN0"),
+    applyN0DisableRelay: () => void calls.push("applyN0DisableRelay"),
+    bindAddr: (addr: string) => void calls.push(`bindAddr:${addr}`),
+    relayMode: (mode: unknown) => void calls.push(`relayMode:${String(mode)}`),
+    secretKey: () => void calls.push("secretKey"),
+    alpns: () => void calls.push("alpns"),
+    bind: async () => {
+      calls.push("bind")
+      return endpoint
+    },
+  }
+  return {
+    Endpoint: { builder: () => builder } as unknown as Binding["Endpoint"],
+    EndpointAddr: {} as unknown as Binding["EndpointAddr"],
+    EndpointId: {} as unknown as Binding["EndpointId"],
+    RelayMode: {
+      customFromUrls: (urls: string[]) => {
+        calls.push(`customFromUrls:${urls.join(",")}`)
+        return `custom(${urls.join(",")})`
+      },
+    } as unknown as Binding["RelayMode"],
+  }
+}
+
+it.live("configures Iroh.listen relay modes in the required preset order", () =>
+  Effect.gen(function* () {
+    const server = yield* home(true)
+    const run = (relays?: ReadonlyArray<string> | false) =>
+      Effect.gen(function* () {
+        const calls: string[] = []
+        yield* Effect.scoped(
+          Iroh.listen(Effect.succeed(true), relays === undefined ? undefined : { relays }).pipe(
+            Effect.provide(server.context),
+            Effect.provideService(Iroh.Testing, {
+              offline: false,
+              load: async () => recordingBinding(calls),
+              watch: () => {},
+            }),
+          ),
+        )
+        return calls
+      })
+
+    expect(yield* run(undefined)).toEqual(["applyN0", "secretKey", "alpns", "bind"])
+    expect(yield* run(false)).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
+    expect(yield* run([])).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
+    expect(yield* run(["https://relay-a.example", "http://127.0.0.1:3340"])).toEqual([
+      "applyN0",
+      "customFromUrls:https://relay-a.example,http://127.0.0.1:3340",
+      "relayMode:custom(https://relay-a.example,http://127.0.0.1:3340)",
+      "secretKey",
+      "alpns",
+      "bind",
+    ])
+  }),
+)
+
+const relayedChunkBytes = (machines: Machines.Interface, id: Environment.ID) =>
+  Effect.gen(function* () {
+    const fake = yield* makeWorker({
+      connect: (connection) =>
+        machines.connect(id, {
+          ...connection,
+          describe: () => ({ type: "iroh", route: { path: "relayed", rtt: 40 } }),
+        }),
+    })
+    yield* fake.restore
+    yield* until(Effect.match(machines.ready(id), { onFailure: () => false, onSuccess: () => true }))
+    return machines.transferPolicy({ target: id }).chunkBytes()
+  })
+
+it.live("wires experimental.machine_relays into Iroh.listen and appends iroh after URLs in invites", () =>
+  Effect.gen(function* () {
+    const calls: string[] = []
+    const relays = ["https://relay.example.com"]
+    const server = yield* home(true, {
+      relays,
+      testing: { offline: false, load: async () => recordingBinding(calls) },
+    })
+    const urlReach = [{ type: "url" as const, url: "wss://home.example/api/experimental/machine/link" }]
+    const added = yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach: urlReach }))
+    const decoded = Option.getOrThrow(Join.decode(added.join))
+    expect(added.reach).toEqual([...urlReach, { type: "iroh", relays }])
+    expect(decoded.reach).toEqual([...urlReach, { type: "iroh", relays }])
+    expect(yield* relayedChunkBytes(server.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "custom").chunkBytes,
+    )
+    expect(calls).toEqual([
+      "applyN0",
+      "customFromUrls:https://relay.example.com",
+      "relayMode:custom(https://relay.example.com)",
+      "secretKey",
+      "alpns",
+      "bind",
+    ])
+
+    // Disabling relays calls applyN0DisableRelay and omits `relays` from the invite reach entry.
+    const disabledCalls: string[] = []
+    const disabled = yield* home(true, {
+      relays: false,
+      testing: { offline: false, load: async () => recordingBinding(disabledCalls) },
+    })
+    const addedDisabled = yield* Effect.promise(() =>
+      disabled.api.experimental.machine.add({ name: "gpu", reach: urlReach }),
+    )
+    expect(addedDisabled.reach).toEqual([...urlReach, { type: "iroh" }])
+    expect(yield* relayedChunkBytes(disabled.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "public").chunkBytes,
+    )
+    expect(disabledCalls).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
+  }),
+)
+
+it.live("catches synchronous RelayMode.customFromUrls throws in Iroh.listen and falls back to WebSockets", () =>
+  Effect.gen(function* () {
+    const throwingBinding = (): Binding => ({
+      ...recordingBinding([]),
+      RelayMode: {
+        customFromUrls: () => {
+          throw new Error("invalid relay URL")
+        },
+      } as unknown as Binding["RelayMode"],
+    })
+
+    const server = yield* home(true)
+    const exit = yield* Effect.exit(
+      Effect.scoped(
+        Iroh.listen(Effect.succeed(true), { relays: ["https://relay.example"] }).pipe(
+          Effect.provide(server.context),
+          Effect.provideService(Iroh.Testing, {
+            offline: false,
+            load: async () => throwingBinding(),
+            watch: () => {},
+          }),
+        ),
+      ),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      expect(Cause.hasDies(exit.cause)).toBe(false)
+      expect(Option.isSome(Cause.findErrorOption(exit.cause))).toBe(true)
+    }
+
+    // End-to-end: machine.add catches the typed failure and returns a WebSocket-only invite instead of 500.
+    const fallback = yield* home(true, {
+      relays: ["https://relay.example"],
+      testing: { offline: false, load: async () => throwingBinding() },
+    })
+    const urlReach = [{ type: "url" as const, url: "wss://home.example/api/experimental/machine/link" }]
+    const added = yield* Effect.promise(() => fallback.api.experimental.machine.add({ name: "gpu", reach: urlReach }))
+    expect(added.reach).toEqual(urlReach)
+    expect(yield* relayedChunkBytes(fallback.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "public").chunkBytes,
+    )
+  }),
+)
+
+it.effect("validates experimental.machine_relays and Machine.InviteReach relay URLs", () =>
+  Effect.sync(() => {
+    const decodeConfig = Schema.decodeUnknownOption(ConfigExperimental.Info)
+    const decodeReach = Schema.decodeUnknownOption(Machine.InviteReach)
+    expect(Option.isSome(decodeConfig({}))).toBe(true)
+    expect(Option.isSome(decodeConfig({ machine_relays: false }))).toBe(true)
+    expect(Option.isSome(decodeConfig({ machine_relays: [] }))).toBe(true)
+    const valid = [
+      "https://relay.example",
+      "https://relay.example.",
+      "https://a.0xzz",
+      `https://${"a".repeat(63)}.com`,
+      `https://${`${"a".repeat(63)}.`.repeat(3)}${"a".repeat(57)}.com`,
+      "http://127.0.0.1:3340/",
+      "http://[::1]:3340",
+    ]
+    expect(Option.isSome(decodeConfig({ machine_relays: valid }))).toBe(true)
+    expect(Option.isSome(decodeReach({ type: "iroh", relays: valid }))).toBe(true)
+    expect(Option.isNone(decodeConfig({ machine_relays: true }))).toBe(true)
+    for (const url of [
+      "wss://relay.example",
+      "ftp://relay.example",
+      "relay.example",
+      "https://",
+      "https://relay.example:abc",
+      "https://%zz",
+      "https://?x",
+      " https://relay.example",
+      "https://relay.example ",
+      "https://relay.example/a b",
+      "HTTPS://relay.example",
+      "https:relay.example",
+      "https:\\\\relay.example",
+      "https://relay.example:0",
+      "https://u@relay.example",
+      "https://relay.example/\u0001",
+      "https://@relay.example",
+      "https://:@relay.example",
+      "https://relay.example:",
+      "https://relay.example:65536",
+      "https://a..b",
+      "https://.example",
+      "https://.",
+      "https://-bad.example",
+      "https://bad-.example",
+      "https://a_b.example",
+      "https://münchen.de",
+      "https://a%41.com",
+      "https://1.2.3",
+      "http://0x7f.1",
+      "https://a.0x7f",
+      "https://a.0x",
+      `https://${"a".repeat(64)}.com`,
+      `https://${`${"a".repeat(63)}.`.repeat(3)}${"a".repeat(58)}.com`,
+      "http://[::g]",
+      "http://[::1]x",
+      "http://[::1]:",
+    ]) {
+      expect(Option.isNone(decodeConfig({ machine_relays: [url] }))).toBe(true)
+      expect(Option.isNone(decodeReach({ type: "iroh", relays: [url] }))).toBe(true)
+    }
+  }),
 )

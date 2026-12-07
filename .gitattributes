@@ -23,6 +23,7 @@ packages/cli-rs/crates/ui/src/keymap/generated.rs linguist-generated
 packages/cli-rs/crates/ui/src/theme/generated/** linguist-generated
 packages/cli-rs/crates/util/fixtures/time.tsv linguist-generated
 packages/core/src/**/*.txt text eol=lf
+packages/core/test/fixtures/pdf/*.pdf binary
 # test/opencode-api-skill.test.ts compares the generated API reference byte for byte, so Windows checkouts keep LF.
 packages/core/src/plugin/skill/opencode/** text eol=lf
 packages/httpapi-codegen/test/generated/*.ts text eol=lf
