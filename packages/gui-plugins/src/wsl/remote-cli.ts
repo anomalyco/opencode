@@ -11,9 +11,23 @@ function requireVersion(version: string) {
   return version
 }
 
+// The managed install wins; otherwise the distro's PATH, skipping the Windows drives WSL interop
+// appends (a Windows npm shim there is not a Linux CLI), so package-manager installs are found.
 export function discoverScript() {
   return `cli=""
-if [ -z "$cli" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then cli="$HOME/.opencode/bin/opencode"; fi
+if [ -x "$HOME/.opencode/bin/opencode" ]; then cli="$HOME/.opencode/bin/opencode"; fi
+if [ -z "$cli" ]; then
+  set -f
+  old_ifs="$IFS"
+  IFS=:
+  for dir in $PATH; do
+    case "$dir" in /*) ;; *) continue ;; esac
+    case "$dir" in /mnt/[a-zA-Z] | /mnt/[a-zA-Z]/*) continue ;; esac
+    if [ -f "$dir/opencode" ] && [ -x "$dir/opencode" ]; then cli="$dir/opencode"; break; fi
+  done
+  IFS="$old_ifs"
+  set +f
+fi
 if [ -n "$cli" ]; then printf '%s\\n' "$cli"; fi
 `
 }
