@@ -19,7 +19,7 @@ pub use cache::running_subagents;
 use std::collections::HashSet;
 
 use opencode_kit::model::{SessionInfo, Transcript};
-use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, row, text};
+use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, el, icon, row, text};
 use rune_knobs::{Knob, Knobs};
 use session_view::focus::FocusExt;
 use session_view::inline::InlineSwap;
@@ -52,11 +52,12 @@ pub struct Running {
     pub started: i64,
 }
 
-/// Display labels for a subagent's model in `SubagentBar`
-/// (`packages/app/src/session/composer/subagent-bar.tsx:16`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Display labels and provider logo for a subagent's model in `SubagentBar` and activity rows
+/// (`subagent-bar.tsx:16`, `activity-chips.tsx:22`, `opencode#68460`).
+#[derive(Clone, Debug)]
 pub struct SubagentModel {
     pub provider: Option<String>,
+    pub provider_icon: Option<&'static rune::Icon>,
     pub name: String,
     pub variant: Option<String>,
 }
@@ -463,15 +464,19 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         let (parent, child, title, agent) = (id.to_owned(), it.session.clone(), it.label.clone(), it.agent.clone());
         let (visible, hover, stop_key) = (child.clone(), child.clone(), child.clone());
         let name = subagent_name(it);
+        let model = host.subagent_model(&it.session);
         let ms = (it.started > 0).then(|| clock - it.started);
         let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, layout.time_w);
         list = list.child(
-            build_subagent_row_shell(p, it, name, end_el)
+            build_subagent_row_shell(p, it, name, model.as_ref(), end_el)
                 .on_visible(move |s: &mut H, on, tx: &mut Tx| prefetch_on_visible(s, &visible, on, tx))
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| prefetch_on_hover(s, &hover, inside, tx))
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| open_child_instant(s, &parent, &child, &title, &agent, tx))
                 .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| shells_view::stop_on_delete(s, &stop_key, activity::Kind::Subagent, ev, tx)),
         );
+    }
+    if !layout.items.is_empty() && (!layout.scripts.is_empty() || !layout.shell_items.is_empty()) {
+        list = list.child(el().key("activity-sep").w_full().py(4.0).child(session_view::popover::divider(p, "rule")));
     }
     for sc in &layout.scripts {
         list = list.child(shells_view::script_row(host, p, sc, layout.time_w));
@@ -526,7 +531,8 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     // A list with shells opens as wide as a shell's panel, so drilling into one doesn't jump.
     let width = if shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
     let n = items.len() + scripts.len() + shell_items.len();
-    let h = (n as f32 * panel_row() + 2.0 * PANEL_PAD).min(PANEL_MAX_H);
+    let sep_h = if !items.is_empty() && (!scripts.is_empty() || !shell_items.is_empty()) { 9.0 } else { 0.0 };
+    let h = (n as f32 * panel_row() + sep_h + 2.0 * PANEL_PAD).min(PANEL_MAX_H);
     let label = activity::summary(items.len(), scripts.len(), shell_items.len()).label;
     Some(PanelLayout { items, scripts, shell_items, time_w, width, h, label })
 }
@@ -536,8 +542,14 @@ fn subagent_name(it: &Running) -> String {
     session_view::activity::events::agent_name(Some(&it.agent)).unwrap_or_default()
 }
 
-fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, end_el: El) -> El {
-    row()
+fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&SubagentModel>, end_el: El) -> El {
+    // Leading 16x16 glyph: the subagent model's provider logo when known, else the activity ring
+    // (`activity-chips.tsx:373-387`, `opencode#68460`).
+    let leading = match model.and_then(|m| m.provider_icon) {
+        Some(logo) => el().key("model-icon").size(16.0, 16.0).center().child(icon(logo, 16.0).color(p.icon_muted)),
+        None => activity_ring_sized(p, 16.0),
+    };
+    let mut r = row()
         .key(format!("sub-{}", it.session))
         .role("menuitem")
         .label(if name.is_empty() { it.label.clone() } else { format!("{name} {}", it.label) })
@@ -551,12 +563,21 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, end_el: El) -> 
         .hover(p.row_active)
         .hover_motion(INSTANT, INSTANT)
         .hover_group_focus()
-        .child(activity_ring_sized(p, 16.0))
-        // A `general` row's task sits right after the spinner; a named agent's compact badge comes
-        // before its task.
+        .child(leading)
+        // A `general` row's task sits right after the leading glyph; a named agent's compact badge
+        // comes before its task.
         .children((!name.is_empty()).then(|| session_view::popover::badge(p, &name).key("agent")))
         .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade().grow(1.0).shrink().min_w(0.0))
-        .child(end_el)
+        .child(end_el);
+    if let Some(m) = model {
+        let tip = match &m.variant {
+            Some(v) => format!("{} {}", m.name, opencode_kit::model::capitalize(v)),
+            None => m.name.clone(),
+        };
+        let side = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { rune::Side::Right } else { rune::Side::Left };
+        r = r.help(tip).help_side(side);
+    }
+    r
 }
 
 fn build_panel_frame(knobs: &Knobs, p: &Pal, width: f32, label: String, rows: El) -> El {

@@ -105,9 +105,11 @@ impl SubagentsHost for App {
             })?
         };
         let provider = self.composer_ext.pickers.provider_label(&m);
+        let canonical = self.composer_ext.pickers.catalog.provider_integrations.get(&m.provider).map(String::as_str);
+        let provider_icon = session_view::pickers::mark::icon_for(&m.provider, canonical, Some(&m.id));
         let name = self.composer_ext.pickers.model_name(&m);
         let variant = (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone());
-        Some(SubagentModel { provider, name, variant })
+        Some(SubagentModel { provider, provider_icon, name, variant })
     }
 
     fn is_shell_console_open(&self, call: &session_view::tools::Call<'_>) -> bool {

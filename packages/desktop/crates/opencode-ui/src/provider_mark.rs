@@ -14,6 +14,28 @@ pub static GOOGLE_AI_PLAN: Icon = Icon {
     body: r#"<path d="M37 20.034C27.8809 20.5837 20.5808 27.8809 20.0326 37H19.966C19.4163 27.8809 12.1177 20.5837 3 20.034V19.9674C12.1191 19.4163 19.4163 12.1191 19.966 3H20.0326C20.5822 12.1191 27.8809 19.4163 37 19.9674V20.034Z" fill="currentColor"/>"#,
 };
 
+/// Resolves the provider logo to show for `provider_id`, or `None` when it has none of its own
+/// (`packages/app/src/providers/provider-icon.ts` `providerIconID`, `opencode#68460`).
+/// Tries a `model_id` vendor prefix first (`anthropic/claude-opus-4` on a gateway shows Anthropic's),
+/// then `canonical`, then `canonical` without `-token-plan`, then `provider_id` without `console-`.
+pub fn icon_for(provider_id: &str, canonical: Option<&str>, model_id: Option<&str>) -> Option<&'static Icon> {
+    let vendor = model_id.and_then(|m| m.split_once('/').map(|(v, _)| v));
+    let canonical_base = canonical.and_then(|c| c.strip_suffix("-token-plan"));
+    let bare = provider_id.strip_prefix("console-").unwrap_or(provider_id);
+    [vendor, canonical, canonical_base, Some(bare)]
+        .into_iter()
+        .flatten()
+        // Desktop never draws its `synthetic` mark for a provider (`provider-icon.ts:15`).
+        .filter(|id| !id.is_empty() && *id != "synthetic")
+        .find_map(|id| {
+            if id == "google-ai-plan" {
+                Some(&GOOGLE_AI_PLAN)
+            } else {
+                provider_icons::named(id)
+            }
+        })
+}
+
 pub fn mark(key: &str) -> &'static Icon {
     let id = key.split(':').next().unwrap_or("");
     let bare = id.strip_prefix("console-").unwrap_or(id);
