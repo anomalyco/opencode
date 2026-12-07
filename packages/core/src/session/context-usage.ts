@@ -612,7 +612,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
   const merged = new Map<string, MutItem>()
   const steps: SCU.Step[] = []
   const pending = new Map<SCU.BucketID, number>()
-  let pendingEvs: WireEvent[] = []
+  let pendingEvs: WireItem[] = []
   const dims: SCU.MediaDim[] = []
   let top = { tok: -1, label: "" }
   let prevPrompt: number | undefined
@@ -625,7 +625,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
   let mediaBytes = 0
   let seq = 0
 
-  const commit = (ev: WireEvent, tokens: number) => {
+  const commit = (ev: WireItem, tokens: number) => {
     if (tokens <= 0) return
     const { category, title, chars, ref } = ev.part
     const b = getB(category)
@@ -831,7 +831,8 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
     (header.model ? toModelRef(header.model) : undefined)
   const sameModel = (m: Model.Ref | undefined) => !model || (m?.providerID === model.providerID && m.id === model.id)
   const canReplay = (m: SessionMessage.MediaInfo) =>
-    !isNative(m) || (sameModel(m.model) && Option.isSome(decodeNativeWindow(m.native.messages)))
+    !(m.type === "compaction" && SessionHistory.isNativeCompaction(m)) ||
+    (sameModel(m.model) && Option.isSome(decodeNativeWindow(m.native.messages)))
   const bounds = [
     ...compRows
       .filter((r) => !r.isNative || sameModel(r.model ? Option.getOrUndefined(decodeModelJson(r.model)) : undefined))
