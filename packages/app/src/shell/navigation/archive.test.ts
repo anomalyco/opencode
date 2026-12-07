@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test"
 import { ServerConnection } from "@/runtime/server/registry"
 import {
   DEFAULT_NAVIGATION,
-  EMPTY_FILTERS,
   EMPTY_NAVIGATION_GROUPS,
   draftKey,
   navigationKey,
@@ -139,7 +138,7 @@ const view = (sessions: NavSession[], settings: Partial<NavigationSettings> = {}
       now: NOW,
       servers: [{ key: LOCAL, name: "Local" }],
       projects: [],
-      view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: {} },
+      view: { collapsed: {}, expanded: {} },
     },
     { ...DEFAULT_NAVIGATION, show: "all", ...settings },
   )

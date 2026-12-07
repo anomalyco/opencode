@@ -1,24 +1,11 @@
-import type { SessionInfo } from "@opencode/client/promise"
-import { createMemoryHistory, MemoryRouter, Route, useNavigate } from "@solidjs/router"
+import { useNavigate } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js"
-import {
-  createLabFetch,
-  createMemoryStorage,
-  DialogLabRuntime,
-  LAB_DIRECTORY,
-  LAB_PROJECTS,
-  LAB_SERVER,
-} from "@/lab/dialog-runtime"
+import { LAB_DIRECTORY } from "@/lab/dialog-runtime"
 import type { LabArgs } from "@/lab/catalog"
-import type { ProjectAvatarVariant } from "@opencode/ui/project-avatar"
-import type { Platform } from "@/runtime/platform/platform"
-import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useSettings } from "@/settings/model"
 import { useSettingsCommand } from "@/settings/command"
-import { SettingsSurfaceProvider } from "@/settings/surface"
 import { useLayout } from "@/shell/state/layout"
-import { macTrafficLightsTopClearance, macVerticalTrafficLights, SidebarToggle } from "@/shell/sidebar-toggle"
 import { tabHref, useTabs, type Tab } from "@/shell/tabs/tabs"
 import { PinsProvider } from "@/shell/titlebar/pinned-area"
 import { createRouteTabSync } from "@/shell/titlebar/route-sync"
@@ -33,504 +20,57 @@ import {
   GROUP_BYS,
   ITEM_FORMS,
   LANES,
-  navigationKey,
   ROW_ACTIONS,
   ROW_DETAILS,
   ROW_ITEMS,
   SHOW_COUNTS,
   type GroupBy,
-  type NavigationGroups,
   type NavigationSettings,
   type RowDetails,
   type RowLayout,
-  type Status,
 } from "./model"
+import {
+  arg,
+  changedKnobs,
+  choiceArg,
+  FIXTURES,
+  flag,
+  knobArgs,
+  knobArgTypes,
+  knobCss,
+  knobReport,
+  local,
+  pick,
+  PlaygroundWindow,
+  PREVIEW_ARG_TYPES,
+  PREVIEW_ARGS,
+  PROJECT_COLOR_KEYS,
+  PROJECT_COLOR_LABELS,
+  readFrame,
+  SCOPE,
+  SELECTED,
+  SIDEBAR_KNOBS,
+  SidebarFrame,
+  SUBAGENT_COUNTS,
+  Toolbar,
+  withSubagents,
+  withWorktrees,
+  WORKTREE_KEYS,
+  WORKTREE_LABELS,
+  type Frame,
+  type Knob,
+  type ProjectColors,
+  type Worktrees,
+} from "./playground-kit"
 import { laneOf, moveItem, sameLayout, setForm } from "./row-layout"
 import { createNavigationGroupsPrune, createNavigationWindow, NavigationAnnouncer, NavigationSessions } from "./sidebar"
 
 /*
- * A workbench for the New navigation sidebar. Each preview is its own app runtime (settings, tabs, pins, groups and
- * servers) rendering the production sidebar: the shell's sidebar markup, its header and actions, and
+ * A workbench for the New navigation sidebar in Sessions mode. Each preview is its own app runtime (settings, tabs,
+ * pins, groups and servers) rendering the production sidebar: the shell's sidebar markup, its header and actions, and
  * `NavigationSessions` over the real source, Inbox index and view. Only the servers are fixtures, answered by a
- * mocked fetch. Knobs left at their default add no CSS, so an untouched preview is the shipped sidebar.
- * "Copy for agent" writes what changed, with where each value lives.
+ * mocked fetch (see `playground-kit.tsx`). "Copy for agent" writes what changed, with where each value lives.
  */
-
-const SCOPE = '[data-slot="navigation-playground-pane"]'
-
-const started = Date.now()
-
-const minute = 60_000
-
-const local = ServerConnection.key(LAB_SERVER)
-
-const BUILD_SERVER: ServerConnection.Http = {
-  type: "http",
-  displayName: "Build server",
-  http: { url: "http://build.lab:4096" },
-}
-
-const WORKTREE = LAB_PROJECTS[0].sandboxes[0]
-
-/** How many subagents "Landing page spacing" has: the two fixtures, then idle ones a few minutes apart. */
-const SUBAGENT_COUNTS = ["2", "3", "5", "8"] as const
-
-const SUBAGENT_TITLES = [
-  "Check the hero layout",
-  "Measure the nav",
-  "Review spacing tokens",
-  "Audit footer",
-  "Update screenshots",
-  "Lint styles",
-]
-
-function withSubagents(fixtures: Fixture[], count: number): Fixture[] {
-  const extra = SUBAGENT_TITLES.slice(0, Math.max(0, count - 2)).map(
-    (title, index): Fixture => ({
-      id: `landing${index + 1}`,
-      title,
-      project: "prj_website",
-      status: index < 4 ? "working" : "idle",
-      ago: 4 + index * 3,
-      parent: "landing",
-    }),
-  )
-
-  return [...fixtures, ...extra]
-}
-
-/** Which sessions run in a worktree rather than their project's folder, newest roots first. */
-const WORKTREES = {
-  none: [],
-  one: ["sync"],
-  two: ["sync", "landing"],
-  some: ["sync", "landing", "guide", "icons", "examples"],
-  all: undefined,
-} satisfies Record<string, string[] | undefined>
-
-type Worktrees = keyof typeof WORKTREES
-
-const WORKTREE_KEYS: Worktrees[] = ["none", "one", "two", "some", "all"]
-
-const WORKTREE_LABELS = { none: "None", one: "One", two: "Two", some: "Some", all: "All sessions" }
-
-/** A session's worktree folder: the opencode sandbox the Lab's projects list, else one beside the project. */
-function worktreeOf(fixture: Fixture) {
-  if (fixture.project === "prj_opencode" && fixture.id === "sync") return WORKTREE
-
-  const project = LAB_PROJECTS.find((item) => item.id === fixture.project)?.worktree ?? "/Users/alex/work/scratch"
-
-  return `${project}-${fixture.parent ?? fixture.id}`
-}
-
-function withWorktrees(fixtures: Fixture[], worktrees: Worktrees): Fixture[] {
-  const chosen: readonly string[] | undefined = WORKTREES[worktrees]
-
-  // A subagent works where its parent does.
-  const inWorktree = (fixture: Fixture) => !chosen || chosen.includes(fixture.parent ?? fixture.id)
-
-  return fixtures.map((fixture) => (inWorktree(fixture) ? { ...fixture, directory: worktreeOf(fixture) } : fixture))
-}
-
-/** Branches by directory, as `/api/vcs` reports them. */
-const BRANCHES = new Map([
-  [LAB_DIRECTORY, "dev"],
-  [WORKTREE, "sync-worktrees"],
-  ["/Users/alex/work/website", "landing-spacing"],
-  ["/Users/alex/work/docs", "main"],
-])
-
-type Fixture = {
-  id: string
-  title: string
-  project: string | undefined
-  status: Status
-  /** Minutes since the last activity. */
-  ago: number
-  build?: boolean
-  parent?: string
-  archived?: boolean
-  muted?: boolean
-  directory?: string
-}
-
-const FIXTURES: Fixture[] = [
-  { id: "restore", title: "Restore workspace tabs", project: "prj_opencode", status: "idle", ago: 5 },
-  { id: "approval", title: "Fix the flaky sidebar e2e test", project: "prj_opencode", status: "approval", ago: 2 },
-  { id: "landing", title: "Landing page spacing", project: "prj_website", status: "working", ago: 1 },
-  { id: "explore", title: "Explore sidebar CSS", project: "prj_website", status: "working", ago: 1, parent: "landing" },
-  { id: "tests", title: "Run the unit tests", project: "prj_website", status: "approval", ago: 3, parent: "landing" },
-  {
-    id: "sync",
-    title: "Investigate synchronization across distributed sessions and remote worktrees",
-    project: "prj_opencode",
-    status: "question",
-    ago: 8,
-    build: true,
-  },
-  { id: "guide", title: "Review the keyboard navigation guide", project: "prj_docs", status: "unread", ago: 20 },
-  { id: "redirects", title: "Audit redirects", project: "prj_website", status: "failed", ago: 180 },
-  { id: "release", title: "Draft the 1.4 release notes", project: "prj_docs", status: "idle", ago: 240, build: true },
-  { id: "search", title: "Search index refresh", project: "prj_docs", status: "unread", ago: 1500, muted: true },
-  { id: "icons", title: "Project icons", project: "prj_opencode", status: "idle", ago: 2900 },
-  { id: "examples", title: "Update examples", project: "prj_docs", status: "idle", ago: 4400, build: true },
-  { id: "footer", title: "Footer links", project: "prj_website", status: "idle", ago: 6000 },
-  { id: "theme", title: "Dark theme contrast", project: "prj_website", status: "idle", ago: 8000 },
-  { id: "perf", title: "Profile startup", project: "prj_opencode", status: "idle", ago: 9000, build: true },
-  { id: "readme", title: "Tidy the README", project: "prj_docs", status: "idle", ago: 12_000 },
-  {
-    id: "migrate",
-    title: "Migrate the settings store",
-    project: "prj_opencode",
-    status: "idle",
-    ago: 20_000,
-    archived: true,
-  },
-  { id: "logo", title: "Logo variants", project: "prj_website", status: "idle", ago: 30_000, archived: true },
-]
-
-/** The session each preview opens on. */
-const SELECTED: Tab = { type: "session", server: local, sessionId: "ses_guide" }
-
-const RUNNING: Status[] = ["working", "approval", "question"]
-
-function sessionInfo(fixture: Fixture): SessionInfo {
-  const at = started - fixture.ago * minute
-
-  const running = RUNNING.includes(fixture.status)
-
-  return {
-    id: `ses_${fixture.id}`,
-    title: fixture.title,
-    projectID: fixture.project ?? "global",
-    parentID: fixture.parent && `ses_${fixture.parent}`,
-    location: {
-      directory:
-        fixture.directory ?? LAB_PROJECTS.find((project) => project.id === fixture.project)?.worktree ?? "/Users/alex",
-    },
-    outcome: fixture.status === "failed" ? "failed" : undefined,
-    time: {
-      created: at - 60 * minute,
-      updated: at,
-      busy: running ? at : undefined,
-      idle: running ? undefined : at,
-      viewed: fixture.status === "idle" ? at : undefined,
-      archived: fixture.archived ? at : undefined,
-    },
-    cost: 0,
-    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-  }
-}
-
-/** The two servers' sessions, requests and branches, over the Lab's other fixtures. */
-/** The colour a project's owner can pick in its settings (`icon.color`), per fixture project. Without one, it is gray. */
-const PROJECT_COLORS = {
-  none: {},
-  distinct: { prj_opencode: "blue", prj_docs: "green", prj_website: "orange" },
-  warm: { prj_opencode: "orange", prj_docs: "red", prj_website: "yellow" },
-  cool: { prj_opencode: "cyan", prj_docs: "purple", prj_website: "blue" },
-  same: { prj_opencode: "purple", prj_docs: "purple", prj_website: "purple" },
-} satisfies Record<string, Partial<Record<(typeof LAB_PROJECTS)[number]["id"], ProjectAvatarVariant>>>
-
-type ProjectColors = keyof typeof PROJECT_COLORS
-
-const PROJECT_COLOR_KEYS: ProjectColors[] = ["none", "distinct", "warm", "cool", "same"]
-
-const PROJECT_COLOR_LABELS = {
-  none: "No colour",
-  distinct: "Blue, green, orange",
-  warm: "Warm",
-  cool: "Cool",
-  same: "All the same",
-}
-
-function playgroundFetch(fixtures: Fixture[], colors: ProjectColors): typeof fetch {
-  const fallback = createLabFetch()
-
-  const palette: Partial<Record<string, ProjectAvatarVariant>> = PROJECT_COLORS[colors]
-
-  const projects = LAB_PROJECTS.map((project) => {
-    const color = palette[project.id]
-
-    return color ? { ...project, icon: { color } } : project
-  })
-
-  const records = fixtures.map((fixture) => ({ fixture, info: sessionInfo(fixture) }))
-
-  const encoder = new TextEncoder()
-
-  // Each server's open event streams, which hear what its sessions' writes would broadcast.
-  const streams = new Map<boolean, Set<ReadableStreamDefaultController<Uint8Array>>>([
-    [false, new Set()],
-    [true, new Set()],
-  ])
-
-  let sequence = 0
-
-  const emit = (onBuild: boolean, type: string, info: SessionInfo, data: { title?: string } = {}) => {
-    sequence += 1
-
-    const event = {
-      id: `evt_playground_${sequence}`,
-      created: Date.now(),
-      type,
-      durable: { aggregateID: info.id, seq: sequence, version: 1 },
-      location: info.location,
-      data: { sessionID: info.id, ...data },
-    }
-
-    streams
-      .get(onBuild)
-      ?.forEach((controller) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)))
-  }
-
-  const handler = async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init)
-
-    const url = new URL(request.url)
-
-    const onBuild = url.origin === new URL(BUILD_SERVER.http.url).origin
-
-    const mine = records.filter((record) => !!record.fixture.build === onBuild)
-
-    if (url.pathname === "/api/event") {
-      const open = streams.get(onBuild)
-
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          open?.add(controller)
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ id: "evt_playground_0", type: "server.connected", data: {} })}\n\n`,
-            ),
-          )
-          request.signal.addEventListener(
-            "abort",
-            () => {
-              open?.delete(controller)
-              controller.error(request.signal.reason)
-            },
-            { once: true },
-          )
-        },
-      })
-
-      return new Response(stream, { headers: { "cache-control": "no-cache", "content-type": "text/event-stream" } })
-    }
-
-    if (url.pathname === "/api/session") {
-      const parent = url.searchParams.get("parentID")
-
-      const archived = url.searchParams.get("archived") === "true"
-
-      const data = mine.flatMap((record) => {
-        const info = record.info
-
-        if (parent && parent !== "null") return info.parentID === parent ? [info] : []
-
-        return !info.parentID && (info.time.archived !== undefined) === archived ? [info] : []
-      })
-
-      return Response.json({ data, cursor: {} })
-    }
-
-    if (url.pathname === "/api/session/active")
-      return Response.json({
-        data: Object.fromEntries(
-          mine.flatMap((record) =>
-            RUNNING.includes(record.fixture.status) ? [[record.info.id, { type: "running" }]] : [],
-          ),
-        ),
-      })
-
-    if (url.pathname === "/api/project") return Response.json(projects)
-
-    if (url.pathname === "/api/vcs") {
-      const directory = url.searchParams.get("location[directory]") ?? LAB_DIRECTORY
-
-      return Response.json({
-        location: { directory },
-        data: {
-          branch: { current: BRANCHES.get(directory) ?? directory.match(/-([a-z]+)$/)?.[1] ?? "dev", default: "dev" },
-        },
-      })
-    }
-
-    const match = /^\/api\/session\/(ses_[^/]+)(?:\/(\w+))?$/.exec(url.pathname)
-
-    if (!match) return fallback(input, init)
-
-    const record = mine.find((item) => item.info.id === match[1])
-
-    if (!record) return new Response(null, { status: 404 })
-
-    if (match[2] === "permission")
-      return Response.json({
-        data:
-          record.fixture.status === "approval"
-            ? [
-                {
-                  id: `per_${record.fixture.id}`,
-                  sessionID: record.info.id,
-                  action: "bash",
-                  resources: ["rm -rf dist"],
-                },
-              ]
-            : [],
-      })
-
-    if (match[2] === "form")
-      return Response.json({
-        data:
-          record.fixture.status === "question"
-            ? [
-                {
-                  id: `frm_${record.fixture.id}`,
-                  sessionID: record.info.id,
-                  title: "Which port should the dev server use?",
-                  metadata: { kind: "question" },
-                  fields: [{ key: "port", type: "string" }],
-                },
-              ]
-            : [],
-      })
-
-    if (match[2] === "message") return Response.json({ data: [], cursor: {} })
-
-    if (match[2] === "view") record.info.time.viewed = record.info.time.idle
-
-    if (request.method === "DELETE") {
-      records.splice(records.indexOf(record), 1)
-      emit(onBuild, "session.deleted", record.info)
-
-      return new Response(null, { status: 204 })
-    }
-
-    if (request.method === "PATCH") {
-      const body: { title?: string; archived?: boolean } = await request.json()
-
-      if (body.title !== undefined) {
-        record.info.title = body.title
-        emit(onBuild, "session.renamed", record.info, { title: body.title })
-      }
-
-      if (body.archived !== undefined) {
-        record.info.time.archived = body.archived ? Date.now() : undefined
-        emit(onBuild, body.archived ? "session.archived" : "session.unarchived", record.info)
-      }
-
-      return new Response(null, { status: 204 })
-    }
-
-    if (request.method !== "GET") return new Response(null, { status: 204 })
-
-    return Response.json({ data: match[2] ? [] : record.info })
-  }
-
-  return Object.assign(handler, { preconnect: fallback.preconnect })
-}
-
-/** Tailwind's spacing steps (`--spacing` is 4px): `p-2` is step 2, 8px. */
-const SPACE_STEPS = ["0", "0.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "5", "6", "7", "8", "9", "10", "12"] as const
-
-const FONT_SIZES = new Map([
-  ["sm", { token: "--font-size-small", px: 13 }],
-  ["base", { token: "--font-size-base", px: 14 }],
-  ["lg", { token: "--font-size-large", px: 16 }],
-  ["xl", { token: "--font-size-x-large", px: 20 }],
-])
-
-const WEIGHTS = new Map([
-  ["regular", "--font-weight-regular"],
-  ["medium", "--font-weight-medium"],
-])
-
-const COLORS = ["base", "muted", "faint", "accent"] as const
-
-const RADII = new Map([
-  ["xs", 2],
-  ["sm", 4],
-  ["md", 6],
-  ["lg", 8],
-  ["xl", 10],
-])
-
-type Scale = "space" | "font" | "weight" | "color" | "radius"
-
-/** A token on its scale, or a px value the code uses outside the scale (`text-[13px]`, `gap-[3px]`). */
-function tokenOptions(scale: Scale, ships: string) {
-  const tokens = (() => {
-    if (scale === "space") return [...SPACE_STEPS]
-
-    if (scale === "font") return [...FONT_SIZES.keys()]
-
-    if (scale === "weight") return [...WEIGHTS.keys()]
-
-    if (scale === "color") return [...COLORS]
-
-    return [...RADII.keys()]
-  })()
-
-  return tokens.includes(ships) ? tokens : [ships, ...tokens]
-}
-
-function tokenLabel(scale: Scale, option: string) {
-  if (option.endsWith("px")) return `${option} · custom`
-
-  if (scale === "space") return `${option} · ${Number(option) * 4}px`
-
-  if (scale === "font") return `${option} · ${FONT_SIZES.get(option)?.px}px`
-
-  if (scale === "radius") return `${option} · ${RADII.get(option)}px`
-
-  return option
-}
-
-function tokenCss(scale: Scale, option: string) {
-  if (option.endsWith("px")) return option
-
-  if (scale === "space") return option === "0" ? "0px" : `calc(var(--spacing) * ${option})`
-
-  if (scale === "font") return `var(${FONT_SIZES.get(option)?.token})`
-
-  if (scale === "weight") return `var(${WEIGHTS.get(option)})`
-
-  if (scale === "color") return `var(--v2-text-text-${option})`
-
-  return `var(--radius-${option})`
-}
-
-/** How the token reads in code, for the agent. */
-function tokenCode(scale: Scale, option: string) {
-  if (option.endsWith("px")) return `${option} (arbitrary)`
-
-  if (scale === "space") return `spacing ${option} (${Number(option) * 4}px, Tailwind step ${option})`
-
-  if (scale === "font") return `${FONT_SIZES.get(option)?.token} (\`text-${option}\`)`
-
-  if (scale === "weight") return `${WEIGHTS.get(option)} (\`font-${option}\`)`
-
-  if (scale === "color") return `--v2-text-text-${option} (\`text-v2-text-text-${option}\`)`
-
-  return `--radius-${option} (\`rounded-${option}\`)`
-}
-
-type Knob = {
-  id: string
-  group: string
-  label: string
-  scale: Scale
-  /** The value that ships: a token, or a px value outside the scale. */
-  ships: string
-  /**
-   * Where the shipped value lives, for whoever applies the change: file names, then each name or class in backticks as
-   * it appears in one of them, which `navigation-playground.test.ts` checks.
-   */
-  source: string
-  /** `&` is the preview itself. */
-  selectors: string[]
-  declare: (value: string) => Record<string, string>
-}
 
 const TITLE = ['[data-slot="navigation-row"] [data-slot="tab-link"]', '[data-slot="navigation-row-title"]']
 
@@ -541,66 +81,7 @@ const META = ['[data-slot="navigation-row-line"] ~ [data-slot="navigation-row-li
 const ACTION = ['[data-component="navigation-list"] [data-titlebar-tab-action]']
 
 export const KNOBS: Knob[] = [
-  {
-    id: "sidebarTop",
-    group: "Sidebar",
-    label: "Padding top",
-    scale: "space",
-    ships: "2",
-    source: "shell.tsx `vertical-tabs-mount` `pt-[var(--shell-top-inset,8px)]`",
-    selectors: ['[data-slot="vertical-tabs-mount"]'],
-    declare: (v) => ({ "padding-block-start": v }),
-  },
-  {
-    id: "sidebarStart",
-    group: "Sidebar",
-    label: "Padding start",
-    scale: "space",
-    ships: "11px",
-    source: 'shell.tsx `"--sidebar-inset-start": "11px"`',
-    selectors: ["&"],
-    declare: (v) => ({ "--sidebar-inset-start": v }),
-  },
-  {
-    id: "sidebarEnd",
-    group: "Sidebar",
-    label: "Padding end",
-    scale: "space",
-    ships: "3px",
-    source: 'shell.tsx `"--sidebar-inset-end": "3px"`',
-    selectors: ["&"],
-    declare: (v) => ({ "--sidebar-inset-end": v }),
-  },
-  {
-    id: "sidebarBottom",
-    group: "Sidebar",
-    label: "Padding bottom",
-    scale: "space",
-    ships: "2.5",
-    source: 'shell.tsx `vertical-tabs-mount` `"padding-bottom": "max(10px,`',
-    selectors: ['[data-slot="vertical-tabs-mount"]'],
-    declare: (v) => ({ "padding-bottom": v }),
-  },
-  {
-    id: "headerTop",
-    group: "Sidebar",
-    label: "Header padding top",
-    scale: "space",
-    ships: "2.5",
-    source: "titlebar.tsx `sidebar-header` `pt-2.5` (web; macOS windows use `h-12 items-center`)",
-    selectors: ['[data-slot="sidebar-header"][data-has-action]'],
-    declare: (v) => ({ "padding-block-start": v }),
-  },
-  {
-    id: "headerBottom",
-    group: "Sidebar",
-    label: "Header padding bottom",
-    scale: "space",
-    ships: "3px",
-    source: "titlebar.tsx `sidebar-header` `pb-[3px]`",
-    selectors: ['[data-slot="sidebar-header"][data-has-action]'],
-    declare: (v) => ({ "padding-block-end": v }),
-  },
+  ...SIDEBAR_KNOBS,
   {
     id: "actionHeight",
     group: "Top actions",
@@ -782,6 +263,19 @@ export const KNOBS: Knob[] = [
     declare: (v) => ({ "font-weight": v }),
   },
   {
+    id: "selectedTitleWeight",
+    group: "Rows",
+    label: "Current session title weight",
+    scale: "weight",
+    ships: "medium",
+    source: 'navigation.css `[data-slot="navigation-row"][data-selected]` `font-weight: var(--font-weight-medium)`',
+    selectors: [
+      '[data-slot="navigation-row"][data-selected] [data-slot="tab-link"]',
+      '[data-slot="navigation-row"][data-selected] [data-slot="navigation-row-title"]',
+    ],
+    declare: (v) => ({ "font-weight": v }),
+  },
+  {
     id: "titleColor",
     group: "Rows",
     label: "Title color",
@@ -947,6 +441,12 @@ export const KNOBS: Knob[] = [
   },
 ]
 
+/** Without the rail, a group's sessions sit flush with the rest, as before. */
+const NO_GROUP_RAIL = `${SCOPE} [data-titlebar-tab-list][data-group-rail] { padding-inline-start: 0 !important; }
+${SCOPE} [data-titlebar-tab-list][data-group-rail]::before { display: none !important; }`
+
+const groupRail = (args: LabArgs) => args.groupRail !== false
+
 const COMPARES = {
   single: "One",
   details: "Row details",
@@ -957,16 +457,6 @@ const COMPARES = {
 type Compare = keyof typeof COMPARES
 
 const COMPARE_KEYS: Compare[] = ["single", "details", "groupBy", "grid"]
-
-const HEADERS = { web: "Web", mac: "macOS window" } as const
-
-type Header = keyof typeof HEADERS
-
-const HEADER_KEYS: Header[] = ["web", "mac"]
-
-const WIDTHS = ["200", "240", "280", "320", "360"] as const
-
-const HEIGHTS = ["560", "680", "760", "900"] as const
 
 const GROUP_BY_LABELS: Record<GroupBy, string> = {
   none: "Don't group",
@@ -999,28 +489,6 @@ type ListSettings = Pick<
   "groupBy" | "rowDetails" | "show" | "rowActions" | "subagents" | "archived" | "runningAtBottom"
 > & { rowLayout: RowLayout }
 
-/** What a preview shows around the sidebar. */
-type Frame = { width: number; height: number; header: Header; hints: boolean; branches: boolean }
-
-const shipsLabel = (labels: Record<string, string>, ships: string) =>
-  Object.fromEntries(Object.entries(labels).map(([key, label]) => [key, key === ships ? `${label} (ships)` : label]))
-
-type ArgExtra = {
-  options?: readonly string[]
-  control?: { type: "select"; labels: Record<string, string> }
-  description?: string
-}
-
-const arg = (category: string, name: string, extra: ArgExtra = {}) => ({ name, table: { category }, ...extra })
-
-const choiceArg = <T extends string>(
-  category: string,
-  name: string,
-  options: readonly T[],
-  labels: Record<string, string>,
-  ships?: T,
-) => arg(category, name, { options, control: { type: "select", labels: ships ? shipsLabel(labels, ships) : labels } })
-
 const layoutArgs = () => {
   const lanes = Object.fromEntries(
     ROW_ITEMS.map((item) => [
@@ -1051,18 +519,66 @@ const layoutArgs = () => {
   return { ...lanes, ...forms }
 }
 
+function readSettings(args: LabArgs): ListSettings {
+  const layout = ROW_ITEMS.reduce(
+    // Items stay where the default puts them unless their line changes, which appends them to the new one.
+    (current, item) => {
+      const lane = pick(args[`lane.${item}`], LANES, laneOf(DEFAULT_CUSTOM_LAYOUT, item))
+
+      return lane === laneOf(current, item) ? current : moveItem(current, item, lane)
+    },
+    structuredClone(DEFAULT_CUSTOM_LAYOUT),
+  )
+
+  return {
+    groupBy: pick(args.groupBy, GROUP_BYS, DEFAULT_NAVIGATION.groupBy),
+    rowDetails: pick(args.rowDetails, ROW_DETAILS, DEFAULT_NAVIGATION.rowDetails),
+    show: pick(args.show, SHOW_COUNTS, DEFAULT_NAVIGATION.show),
+    rowActions: ROW_ACTIONS.filter((action) => flag(args[`action.${action}`])),
+    subagents: flag(args.subagents),
+    archived: flag(args.archived),
+    runningAtBottom: flag(args.runningAtBottom),
+    rowLayout: FORM_ITEMS.reduce(
+      (current, item) =>
+        setForm(current, item, pick(args[`form.${item}`], ITEM_FORMS, DEFAULT_CUSTOM_LAYOUT.forms[item])),
+      layout,
+    ),
+  }
+}
+
+const SETTING_KEYS = [
+  "groupBy",
+  "rowDetails",
+  "show",
+  "rowActions",
+  "subagents",
+  "archived",
+  "runningAtBottom",
+] as const
+
+const display = (value: string | boolean | readonly string[]) =>
+  Array.isArray(value) ? `[${value.join(", ")}]` : String(value)
+
+function changedSettings(settings: ListSettings) {
+  const lines = SETTING_KEYS.flatMap((key) => {
+    const before = display(DEFAULT_NAVIGATION[key])
+
+    const after = display(settings[key])
+
+    return before === after ? [] : [`- \`${key}\`: ${before} → ${after}`]
+  })
+
+  if (sameLayout(settings.rowLayout, DEFAULT_CUSTOM_LAYOUT)) return lines
+
+  return [
+    ...lines,
+    `- \`rowLayout\`: line1 [${settings.rowLayout.line1.join(", ")}], line2 [${settings.rowLayout.line2.join(", ")}], forms branch ${settings.rowLayout.forms.branch}, worktree ${settings.rowLayout.forms.worktree}, server ${settings.rowLayout.forms.server}`,
+  ]
+}
+
 const ARG_TYPES = {
   compare: choiceArg("Previews", "Compare", COMPARE_KEYS, COMPARES),
-  width: choiceArg(
-    "Previews",
-    "Sidebar width",
-    WIDTHS,
-    Object.fromEntries(WIDTHS.map((width) => [width, `${width}px`])),
-    "240",
-  ),
-  height: choiceArg("Previews", "Window height", HEIGHTS, Object.fromEntries(HEIGHTS.map((h) => [h, `${h}px`]))),
-  header: choiceArg("Previews", "Header", HEADER_KEYS, HEADERS),
-  hints: arg("Previews", "Hold ⌘ (shortcut numbers)"),
+  ...PREVIEW_ARG_TYPES,
   servers: arg("Data", "Two servers"),
   drafts: arg("Data", "Draft"),
   pins: arg("Data", "Pinned session"),
@@ -1096,30 +612,15 @@ const ARG_TYPES = {
   archived: arg("Settings", "Show archived"),
   runningAtBottom: arg("Settings", "Running at the bottom"),
   ...layoutArgs(),
-  ...Object.fromEntries(
-    KNOBS.map((knob) => {
-      const options = tokenOptions(knob.scale, knob.ships)
-
-      return [
-        `style.${knob.id}`,
-        choiceArg(
-          knob.group,
-          knob.label,
-          options,
-          Object.fromEntries(options.map((option) => [option, tokenLabel(knob.scale, option)])),
-          knob.ships,
-        ),
-      ]
-    }),
-  ),
+  groupRail: arg("Sections", "Rail under groups (ships)", {
+    description: "A group's sessions indent under its marker, with a line like the one under subagents.",
+  }),
+  ...knobArgTypes(KNOBS),
 }
 
 const ARGS: LabArgs = {
   compare: "details",
-  width: "240",
-  height: "760",
-  header: "web",
-  hints: false,
+  ...PREVIEW_ARGS,
   servers: true,
   drafts: true,
   pins: true,
@@ -1139,113 +640,24 @@ const ARGS: LabArgs = {
   runningAtBottom: DEFAULT_NAVIGATION.runningAtBottom,
   ...Object.fromEntries(ROW_ITEMS.map((item) => [`lane.${item}`, laneOf(DEFAULT_CUSTOM_LAYOUT, item)])),
   ...Object.fromEntries(FORM_ITEMS.map((item) => [`form.${item}`, DEFAULT_CUSTOM_LAYOUT.forms[item]])),
-  ...Object.fromEntries(KNOBS.map((knob) => [`style.${knob.id}`, knob.ships])),
-}
-
-/** An arg as one of its options, or the fallback when the Lab hands over something else. */
-function pick<T extends string>(value: LabArgs[string], options: readonly T[], fallback: T): T {
-  return options.find((option) => option === value) ?? fallback
-}
-
-const flag = (value: LabArgs[string]) => value === true
-
-function readSettings(args: LabArgs): ListSettings {
-  const layout = ROW_ITEMS.reduce(
-    // Items stay where the default puts them unless their line changes, which appends them to the new one.
-    (current, item) => {
-      const lane = pick(args[`lane.${item}`], LANES, laneOf(DEFAULT_CUSTOM_LAYOUT, item))
-
-      return lane === laneOf(current, item) ? current : moveItem(current, item, lane)
-    },
-    structuredClone(DEFAULT_CUSTOM_LAYOUT),
-  )
-
-  return {
-    groupBy: pick(args.groupBy, GROUP_BYS, DEFAULT_NAVIGATION.groupBy),
-    rowDetails: pick(args.rowDetails, ROW_DETAILS, DEFAULT_NAVIGATION.rowDetails),
-    show: pick(args.show, SHOW_COUNTS, DEFAULT_NAVIGATION.show),
-    rowActions: ROW_ACTIONS.filter((action) => flag(args[`action.${action}`])),
-    subagents: flag(args.subagents),
-    archived: flag(args.archived),
-    runningAtBottom: flag(args.runningAtBottom),
-    rowLayout: FORM_ITEMS.reduce(
-      (current, item) =>
-        setForm(current, item, pick(args[`form.${item}`], ITEM_FORMS, DEFAULT_CUSTOM_LAYOUT.forms[item])),
-      layout,
-    ),
-  }
-}
-
-const styleValue = (args: LabArgs, knob: Knob) => {
-  return pick(args[`style.${knob.id}`], tokenOptions(knob.scale, knob.ships), knob.ships)
-}
-
-const changedKnobs = (args: LabArgs) => KNOBS.filter((knob) => styleValue(args, knob) !== knob.ships)
-
-function knobCss(args: LabArgs, important: boolean) {
-  return changedKnobs(args)
-    .map((knob) => {
-      const body = Object.entries(knob.declare(tokenCss(knob.scale, styleValue(args, knob))))
-        .map(([property, value]) => `  ${property}: ${value}${important ? " !important" : ""};`)
-        .join("\n")
-
-      return `${knob.selectors.map((selector) => (selector === "&" ? SCOPE : `${SCOPE} ${selector}`)).join(",\n")} {\n${body}\n}`
-    })
-    .join("\n\n")
-}
-
-const SETTING_KEYS = [
-  "groupBy",
-  "rowDetails",
-  "show",
-  "rowActions",
-  "subagents",
-  "archived",
-  "runningAtBottom",
-] as const
-
-const display = (value: string | boolean | readonly string[]) =>
-  Array.isArray(value) ? `[${value.join(", ")}]` : String(value)
-
-function changedSettings(settings: ListSettings) {
-  const lines = SETTING_KEYS.flatMap((key) => {
-    const before = display(DEFAULT_NAVIGATION[key])
-
-    const after = display(settings[key])
-
-    return before === after ? [] : [`- \`${key}\`: ${before} → ${after}`]
-  })
-
-  if (sameLayout(settings.rowLayout, DEFAULT_CUSTOM_LAYOUT)) return lines
-
-  return [
-    ...lines,
-    `- \`rowLayout\`: line1 [${settings.rowLayout.line1.join(", ")}], line2 [${settings.rowLayout.line2.join(", ")}], forms branch ${settings.rowLayout.forms.branch}, server ${settings.rowLayout.forms.server}`,
-  ]
+  groupRail: true,
+  ...knobArgs(KNOBS),
 }
 
 function report(args: LabArgs) {
-  const knobs = changedKnobs(args)
+  const knobs = knobReport(KNOBS, args)
 
   const settings = changedSettings(readSettings(args))
 
-  if (knobs.length === 0 && settings.length === 0) return ""
+  const rail = groupRail(args)
+
+  if (!knobs && settings.length === 0 && rail) return ""
 
   return [
     "New navigation sidebar changes from the Lab playground (App/Navigation/Sidebar playground).",
-    knobs.length > 0 &&
-      [
-        "Spacing and type (shipped → new). Use the token named on the right, not a px value:",
-        ...knobs.map(
-          (knob) =>
-            `- ${knob.group} / ${knob.label}: ${tokenCode(knob.scale, knob.ships)} → ${tokenCode(knob.scale, styleValue(args, knob))}. In ${knob.source}`,
-        ),
-        "",
-        "The playground applied them with this CSS; put each value in the source above rather than adding the CSS:",
-        "```css",
-        knobCss(args, false),
-        "```",
-      ].join("\n"),
+    knobs,
+    !rail &&
+      "Group rail: on → off. Remove `data-group-rail` from the group's rows in list.tsx and its rules in navigation.css.",
     settings.length > 0 &&
       ["Settings used, compared with `DEFAULT_NAVIGATION` / `DEFAULT_CUSTOM_LAYOUT` in model.ts:", ...settings].join(
         "\n",
@@ -1255,34 +667,20 @@ function report(args: LabArgs) {
     .join("\n\n")
 }
 
+/** The sidebar around the previews, plus whether branches have loaded, which only Sessions rows show. */
+type Preview = Frame & { branches: boolean }
+
 function Workbench(props: { args: LabArgs }) {
   const [seed, setSeed] = createSignal(0)
 
-  const [copied, setCopied] = createSignal(false)
-
   const settings = createMemo(() => readSettings(props.args))
 
-  const changes = () => changedKnobs(props.args).length + changedSettings(settings()).length
-
-  const text = createMemo(() => report(props.args))
-
-  const copy = async () => {
-    await navigator.clipboard.writeText(text())
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
-  }
+  const changes = () =>
+    changedKnobs(KNOBS, props.args).length + changedSettings(settings()).length + (groupRail(props.args) ? 0 : 1)
 
   const compare = () => pick(props.args.compare, COMPARE_KEYS, "details")
 
-  const frame = createMemo(
-    (): Frame => ({
-      width: Number(pick(props.args.width, WIDTHS, "240")),
-      height: Number(pick(props.args.height, HEIGHTS, "760")),
-      header: pick(props.args.header, HEADER_KEYS, "web"),
-      hints: flag(props.args.hints),
-      branches: flag(props.args.branches),
-    }),
-  )
+  const frame = createMemo((): Preview => ({ ...readFrame(props.args), branches: flag(props.args.branches) }))
 
   // What each preview's runtime is seeded with; changing it starts the previews over.
   const world = createMemo(
@@ -1323,26 +721,9 @@ function Workbench(props: { args: LabArgs }) {
 
   return (
     <div class="flex size-full min-h-0 flex-col overflow-auto bg-v2-background-bg-base text-[12px] leading-4 text-v2-text-text-muted">
-      <style>{knobCss(props.args, true)}</style>
-      <div class="sticky top-0 z-20 flex shrink-0 flex-wrap items-center gap-3 border-b border-v2-border-border-muted bg-v2-background-bg-base px-6 py-3">
-        <span class="whitespace-nowrap text-[13px] font-medium text-v2-text-text-base">
-          {changes() === 0 ? "No changes from what ships" : `${changes()} changed from what ships`}
-        </span>
-        <button type="button" class={BUTTON} disabled={changes() === 0} onClick={() => void copy()}>
-          {copied() ? "Copied" : "Copy for agent"}
-        </button>
-        <button type="button" class={BUTTON} onClick={() => setSeed((value) => value + 1)}>
-          Start the previews over
-        </button>
-      </div>
-      <Show when={text()}>
-        <details class="shrink-0 border-b border-v2-border-border-muted px-6 py-3">
-          <summary class="cursor-pointer text-v2-text-text-base">What Copy for agent writes</summary>
-          <pre class="mt-2 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] leading-4 text-v2-text-text-muted">
-            {text()}
-          </pre>
-        </details>
-      </Show>
+      <style>{knobCss(KNOBS, props.args, true)}</style>
+      <style>{groupRail(props.args) ? "" : NO_GROUP_RAIL}</style>
+      <Toolbar changes={changes()} text={report(props.args)} onRestart={() => setSeed((value) => value + 1)} />
       <Show when={world()} keyed>
         {(seeded) => (
           <div class="flex flex-wrap items-start gap-6 p-6">
@@ -1364,9 +745,6 @@ function Workbench(props: { args: LabArgs }) {
   )
 }
 
-const BUTTON =
-  "h-7 shrink-0 whitespace-nowrap rounded-[6px] border border-v2-border-border-base px-2.5 text-[12px] text-v2-text-text-base hover:bg-v2-overlay-simple-overlay-hover disabled:opacity-40"
-
 type World = {
   seed: number
   servers: boolean
@@ -1379,7 +757,7 @@ type World = {
 }
 
 /** One preview: its own window, as the app would open it, seeded from `world`. */
-function Pane(props: { id: string; label: string; frame: Frame; world: World; settings: ListSettings }) {
+function Pane(props: { id: string; label: string; frame: Preview; world: World; settings: ListSettings }) {
   const fixtures = withWorktrees(
     withSubagents(
       FIXTURES.filter((fixture) => props.world.servers || !fixture.build),
@@ -1388,74 +766,22 @@ function Pane(props: { id: string; label: string; frame: Frame; world: World; se
     props.world.worktrees,
   )
 
-  const key = (id: string) => navigationKey(local, `ses_${id}`)
-
-  const windowID = `navigation-playground-${props.id}`
-
-  const storage = createMemoryStorage()
-
-  const groups: NavigationGroups = {
-    groups: [{ id: "launch", name: "Checkout launch", color: "blue" }],
-    membership: { [key("approval")]: "launch", [key("landing")]: "launch" },
-    order: [],
-  }
-
-  storage().setItem("settings.v3", JSON.stringify({ navigation: navigationSettings(props.settings) }))
-  storage(`opencode.window.${windowID}.dat`).setItem("tabs", JSON.stringify([SELECTED]))
-  storage("opencode.global.dat").setItem(
-    "navigation.pins",
-    JSON.stringify({
-      items: props.world.pins ? [{ type: "session", server: local, sessionId: "ses_restore" }] : [],
-      collapsed: {},
-    }),
-  )
-  storage("opencode.global.dat").setItem(
-    "navigation.groups",
-    JSON.stringify(props.world.groups ? groups : { groups: [], membership: {}, order: [] }),
-  )
-  storage("opencode.global.dat").setItem(
-    "session.preferences",
-    JSON.stringify({
-      hidden: [],
-      muted: fixtures.flatMap((fixture) => (fixture.muted ? [key(fixture.id)] : [])),
-      hiddenUntilReply: {},
-    }),
-  )
-
-  const platform: Platform = {
-    platform: "desktop",
-    windowID,
-    openDirectoryPickerDialog: async () => null,
-    openExternal() {},
-    notify: async () => {},
-    restart: async () => {},
-    storage,
-    fetch: playgroundFetch(fixtures, props.world.colors),
-  }
-
-  const history = createMemoryHistory()
-
-  history.set({ value: tabHref(SELECTED), replace: true, scroll: false })
-
   return (
-    <section class="flex shrink-0 flex-col gap-2">
-      <span class="text-[12px] font-medium text-v2-text-text-base">{props.label}</span>
-      <MemoryRouter history={history}>
-        <Route
-          path="*all"
-          component={() => (
-            <DialogLabRuntime
-              platform={platform}
-              servers={props.world.servers ? [LAB_SERVER, BUILD_SERVER] : [LAB_SERVER]}
-            >
-              <SettingsSurfaceProvider>
-                <PaneWindow frame={props.frame} world={props.world} settings={props.settings} />
-              </SettingsSurfaceProvider>
-            </DialogLabRuntime>
-          )}
-        />
-      </MemoryRouter>
-    </section>
+    <PlaygroundWindow
+      label={props.label}
+      servers={props.world.servers}
+      colors={props.world.colors}
+      seed={{
+        windowID: `navigation-playground-${props.id}`,
+        navigation: navigationSettings(props.settings),
+        tabs: [SELECTED],
+        pins: props.world.pins,
+        groups: props.world.groups,
+        fixtures,
+      }}
+    >
+      {() => <PaneWindow frame={props.frame} world={props.world} settings={props.settings} />}
+    </PlaygroundWindow>
   )
 }
 
@@ -1467,7 +793,7 @@ const navigationSettings = (settings: ListSettings): NavigationSettings => ({
   ...settings,
 })
 
-function PaneWindow(props: { frame: Frame; world: World; settings: ListSettings }) {
+function PaneWindow(props: { frame: Preview; world: World; settings: ListSettings }) {
   const route = createRouteTabSync()
 
   const settings = useSettings()
@@ -1482,7 +808,7 @@ function PaneWindow(props: { frame: Frame; world: World; settings: ListSettings 
 }
 
 /** The shell's sidebar markup (`shell.tsx` and `titlebar.tsx`) around `NavigationSessions`, in Sessions mode. */
-function PaneSidebar(props: { frame: Frame; world: World; currentTab: Tab | undefined }) {
+function PaneSidebar(props: { frame: Preview; world: World; currentTab: Tab | undefined }) {
   const tabs = useTabs()
 
   const layout = useLayout()
@@ -1502,8 +828,6 @@ function PaneSidebar(props: { frame: Frame; world: World; currentTab: Tab | unde
 
   const navigate = useNavigate()
 
-  const mac = () => props.frame.header === "mac"
-
   // A draft with text, as one left behind. Opening it moves the route, so the selected session comes back after.
   onMount(() => {
     if (!props.world.drafts) return
@@ -1522,101 +846,48 @@ function PaneSidebar(props: { frame: Frame; world: World; currentTab: Tab | unde
   })
 
   return (
-    <div
-      data-slot="navigation-playground-pane"
-      data-shortcut-hints={props.frame.hints ? "" : undefined}
-      class="relative flex bg-v2-background-bg-deep select-none"
-      style={{
-        height: `${props.frame.height}px`,
-        "--shell-inline-inset": "8px",
-        "--sidebar-inset-start": "11px",
-        "--sidebar-inset-end": "3px",
-      }}
-    >
-      <aside
-        data-slot="vertical-tabs-sidebar"
-        data-state="open"
-        class="relative z-10 h-full min-h-0 shrink-0"
-        style={{ width: `${props.frame.width}px`, "--sidebar-peek-width": `${props.frame.width}px` }}
-      >
-        <div
-          data-slot="vertical-tabs-panel"
-          class="absolute inset-0 overflow-clip [contain:layout_style_paint] [overflow-clip-margin:var(--sidebar-divider-bleed,0px)]"
-        >
-          <div
-            data-slot="vertical-tabs-mount"
-            class="absolute inset-y-0 end-0 contain-strict [overflow-clip-margin:var(--sidebar-divider-bleed,0px)] flex min-h-0 flex-col bg-v2-background-bg-deep ps-[var(--sidebar-inset-start)] pe-[var(--sidebar-inset-end)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]"
-            style={{
-              width: "var(--sidebar-peek-width)",
-              "padding-bottom": "max(10px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",
-            }}
-          >
-            <div class="flex size-full min-h-0 flex-col">
-              <div
-                data-slot="sidebar-header"
-                data-has-action={mac() ? undefined : ""}
-                class="flex w-full shrink-0 gap-2"
-                classList={{ "items-start pt-2.5 pb-[3px]": !mac(), "mb-0.5 h-12 items-center": mac() }}
-                style={{ "min-height": mac() ? `${macTrafficLightsTopClearance}px` : undefined }}
-              >
-                <Show when={mac()}>
-                  <div
-                    class="shrink-0"
-                    style={{ width: `calc(${macVerticalTrafficLights(1).width}px - var(--sidebar-inset-start))` }}
-                    aria-hidden="true"
-                  />
-                </Show>
-                <div class="flex-1" />
-                <SidebarToggle handoff="out" />
-              </div>
-              <div class="flex min-h-0 flex-1 flex-col gap-1">
-                <NavigationSessions
-                  navigation={navigation}
-                  groups={groups}
-                  onNewSession={() => void tabs.newDraft({ server: local, directory: LAB_DIRECTORY })}
-                  actions={
-                    <>
-                      <SidebarAction
-                        action="vertical-tabs-home"
-                        icon="sessions-stack"
-                        label={homeLabel()}
-                        keybind={command.keybindParts("home.toggle")}
-                        pressed={layout.route().type === "home"}
-                        onClick={() =>
-                          tabs.toggleHome({ home: layout.route().type === "home", current: props.currentTab })
-                        }
-                      />
-                      <SidebarAction
-                        action="vertical-tabs-automations"
-                        icon="clock"
-                        label={language.t("automations.title")}
-                        keybind={command.keybindParts("automations.open")}
-                        pressed={layout.route().type === "automations"}
-                        onClick={() =>
-                          tabs.toggleAutomations({
-                            automations: layout.route().type === "automations",
-                            current: props.currentTab,
-                          })
-                        }
-                      />
-                      <SidebarAction
-                        action="vertical-tabs-settings"
-                        icon="settings-gear"
-                        label={language.t("sidebar.settings")}
-                        keybind={command.keybindParts("settings.open")}
-                        current={layout.route().type === "settings"}
-                        onClick={showSettings}
-                      />
-                    </>
-                  }
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </aside>
-      <NavigationAnnouncer navigation={navigation} />
-    </div>
+    <SidebarFrame frame={props.frame} after={<NavigationAnnouncer navigation={navigation} />}>
+      <div class="flex min-h-0 flex-1 flex-col gap-1">
+        <NavigationSessions
+          navigation={navigation}
+          groups={groups}
+          onNewSession={() => void tabs.newDraft({ server: local, directory: LAB_DIRECTORY })}
+          actions={
+            <>
+              <SidebarAction
+                action="vertical-tabs-home"
+                icon="sessions-stack"
+                label={homeLabel()}
+                keybind={command.keybindParts("home.toggle")}
+                pressed={layout.route().type === "home"}
+                onClick={() => tabs.toggleHome({ home: layout.route().type === "home", current: props.currentTab })}
+              />
+              <SidebarAction
+                action="vertical-tabs-automations"
+                icon="clock"
+                label={language.t("automations.title")}
+                keybind={command.keybindParts("automations.open")}
+                pressed={layout.route().type === "automations"}
+                onClick={() =>
+                  tabs.toggleAutomations({
+                    automations: layout.route().type === "automations",
+                    current: props.currentTab,
+                  })
+                }
+              />
+              <SidebarAction
+                action="vertical-tabs-settings"
+                icon="settings-gear"
+                label={language.t("sidebar.settings")}
+                keybind={command.keybindParts("settings.open")}
+                current={layout.route().type === "settings"}
+                onClick={showSettings}
+              />
+            </>
+          }
+        />
+      </div>
+    </SidebarFrame>
   )
 }
 
