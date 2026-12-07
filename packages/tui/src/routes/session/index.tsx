@@ -278,6 +278,7 @@ export function Session(props: {
   const disabled = createMemo(() => promptedPermissions().length > 0 || forms().length > 0)
 
   const renderer = useRenderer()
+  const keymap = Keymap.use()
   // Prepended so off-screen rows unmount before the shared terminal dimensions, and anything reading them, update.
   renderer.prependListener("resize", windowTranscript)
   onCleanup(() => renderer.off("resize", windowTranscript))
@@ -1054,7 +1055,7 @@ export function Session(props: {
       { defer: true },
     ),
   )
-  // The prompt refocuses itself once it is visible again.
+  // The prompt refocuses itself once it is visible again; forms and permissions remount from drafts.
   const closeFind = () => {
     findSeek = undefined
     batch(() => {
@@ -1064,12 +1065,9 @@ export function Session(props: {
       setFindShown(reconcile({}))
     })
   }
-  // Find lives in the prompt's place, so a permission, form or composer that replaces the prompt closes it.
-  createEffect(
-    on(prompt, (ref) => {
-      if (!ref && findOpen()) closeFind()
-    }),
-  )
+  createEffect(() => {
+    if ((!session() || !findEnabled()) && findOpen()) closeFind()
+  })
 
   function toBottom() {
     clearMessageNavigation()
@@ -1257,7 +1255,7 @@ export function Session(props: {
       title: "Find in session",
       id: "session.find",
       group: "Session",
-      enabled: findEnabled() && !!prompt(),
+      enabled: findEnabled() && !!session(),
       slash: { name: "find" },
       run: () => {
         dialog.clear()
@@ -1667,7 +1665,15 @@ export function Session(props: {
   }))
 
   Keymap.createLayer(() => ({
-    bindings: [...baseAndUnfocusedCommands, ...baseCommands()].map((command) => command.id),
+    mode: "global",
+    enabled: () => keymap.mode.current() !== "modal",
+    bindings: ["session.find"],
+  }))
+
+  Keymap.createLayer(() => ({
+    bindings: [...baseAndUnfocusedCommands, ...baseCommands()]
+      .map((command) => command.id)
+      .filter((id) => id !== "session.find"),
   }))
 
   createEffect(
@@ -1676,6 +1682,7 @@ export function Session(props: {
       () => {
         setComposer("open", false)
         clearMessageNavigation()
+        if (findOpen()) closeFind()
       },
     ),
   )
@@ -1828,9 +1835,20 @@ export function Session(props: {
                 <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
               </Show>
               <Slot path="session.composer.top" input={{ sessionID: route.sessionID }} />
+              <Show when={findOpen()}>
+                <FindBar
+                  query={findQuery()}
+                  index={findIndex()}
+                  count={findList().length}
+                  focus={findFocus()}
+                  onInput={searchFind}
+                  onMove={moveFind}
+                  onClose={closeFind}
+                />
+              </Show>
               <Composer
                 sessionID={route.sessionID}
-                open={composerVisible()}
+                open={composerVisible() && !findOpen()}
                 defaultTab={composer.tab ?? (session()?.parentID ? "subagents" : undefined)}
                 onClose={() => {
                   const parent = session()?.parentID
@@ -1846,7 +1864,7 @@ export function Session(props: {
               <Switch>
                 <Match when={composerVisible()}>{null}</Match>
                 <Match when={promptedPermissions().length > 0}>
-                  <Show when={promptedPermission()?.id} keyed>
+                  <Show when={!findOpen() ? promptedPermission()?.id : undefined} keyed>
                     {(_) => {
                       const request = promptedPermission()
                       return request ? (
@@ -1856,7 +1874,7 @@ export function Session(props: {
                   </Show>
                 </Match>
                 <Match when={forms().length > 0}>
-                  <Show when={forms()[0]?.id} keyed>
+                  <Show when={!findOpen() ? forms()[0]?.id : undefined} keyed>
                     {(_) => {
                       const form = forms()[0]
                       return form ? <FormPrompt form={form} /> : null
@@ -1869,24 +1887,15 @@ export function Session(props: {
                     currentLocation.error?.location.directory === session()!.location.directory
                   }
                 >
-                  <SessionLocationMissing
-                    directory={session()!.location.directory}
-                    projectID={session()!.projectID}
-                    sessionID={route.sessionID}
-                  />
-                </Match>
-                <Match when={!disabled()}>
-                  <Show when={findOpen()}>
-                    <FindBar
-                      query={findQuery()}
-                      index={findIndex()}
-                      count={findList().length}
-                      focus={findFocus()}
-                      onInput={searchFind}
-                      onMove={moveFind}
-                      onClose={closeFind}
+                  <Show when={!findOpen()}>
+                    <SessionLocationMissing
+                      directory={session()!.location.directory}
+                      projectID={session()!.projectID}
+                      sessionID={route.sessionID}
                     />
                   </Show>
+                </Match>
+                <Match when={!disabled()}>
                   {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
                   <Prompt
                     visible={!findOpen()}
