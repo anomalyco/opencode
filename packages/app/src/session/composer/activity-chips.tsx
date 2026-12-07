@@ -227,6 +227,10 @@ export function SessionActivityChips(props: {
     onCleanup(() => clearInterval(timer))
   })
 
+  // A row's model tooltip sits beside the row on its leading side, so it covers no other row. Without room
+  // there or on the far side, it goes above the row as a last resort.
+  const rtl = () => language.direction() === "rtl"
+
   // Whether the keyboard moved the highlight last, so a row it highlights shows its model tooltip.
   const [keyboard, setKeyboard] = createSignal(false)
   makeEventListener(window, "keydown", () => setKeyboard(true), { capture: true })
@@ -348,7 +352,9 @@ export function SessionActivityChips(props: {
                           <Tooltip
                             inactive={!model()}
                             forceOpen={focused() && keyboard() ? true : undefined}
-                            placement="top-start"
+                            placement={rtl() ? "right" : "left"}
+                            flip={`${rtl() ? "left" : "right"} top-start bottom-start`}
+                            gutter={9}
                             value={
                               <span data-slot="session-activity-model-tooltip">
                                 <bdi dir="auto">{model()?.name}</bdi>

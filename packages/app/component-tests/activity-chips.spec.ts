@@ -94,3 +94,41 @@ test("leads each subagent with its provider logo and names the exact model and e
   await page.keyboard.press("ArrowDown")
   await expect(tooltip).toHaveText("GPT-5.4 xhigh")
 })
+
+test("puts a subagent's model tooltip beside its row, clear of the other rows, and above it in a narrow window", async ({
+  mount,
+  page,
+}) => {
+  for (const viewport of [
+    { width: 1280, side: "left" },
+    { width: 720, side: "right" },
+    { width: 420, side: "above" },
+  ]) {
+    await page.setViewportSize({ width: viewport.width, height: 720 })
+    await mount("session-activity-chips--two-subagents", { args: { stage: "2", subagents: "3", shells: "0" } })
+    await page.locator('[data-slot="session-activity-chip"]').click()
+
+    const panel = page.locator('[data-slot="session-activity-panel"]')
+    const row = panel.getByRole("menuitem").nth(1)
+    await row.getByText("Audit the timeline projection").hover()
+
+    const tooltip = page.locator('[data-component="tooltip-v2"][data-expanded]')
+    await expect(tooltip).toBeVisible()
+
+    const tip = (await tooltip.boundingBox())!
+    const box = (await panel.boundingBox())!
+    const line = (await row.boundingBox())!
+    const side = tip.x + tip.width <= box.x ? "left" : tip.x >= box.x + box.width ? "right" : "above"
+
+    expect(side, `at ${viewport.width}px`).toBe(viewport.side)
+
+    // Beside the row, it stays within the row's height, so it covers neither neighbour; above it, it clears the row.
+    const top = side === "above" ? 0 : line.y
+    const bottom = side === "above" ? line.y : line.y + line.height
+
+    expect(tip.y).toBeGreaterThanOrEqual(top)
+    expect(tip.y + tip.height).toBeLessThanOrEqual(bottom)
+    expect(tip.x).toBeGreaterThanOrEqual(0)
+    expect(tip.x + tip.width).toBeLessThanOrEqual(viewport.width)
+  }
+})
