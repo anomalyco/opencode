@@ -41,10 +41,10 @@ export interface FileShared {
     get(session: string, path: string): LineRange | null | undefined
     set(session: string, files: Record<string, LineRange | null>): void
   }
-  /** Carries an explicit line jump until the target file view can take it. */
+  /** Reveals a selected line range on a mounted file view when a link action targets it. */
   readonly reveal: {
-    get(session: string, path: string): LineRange | undefined
-    clear(session: string, path: string): void
+    register(session: string, path: string, run: () => void): () => void
+    run(session: string, path: string): void
   }
   /** The tab is the session's selected side tab. */
   active(session: MountedSession, id: string): boolean

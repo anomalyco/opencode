@@ -46,7 +46,7 @@ export type FileScrollEvent =
   | { readonly type: "context.synced"; readonly context: FileScrollContext }
   /** The file finished rendering or updating its rows. */
   | { readonly type: "restore.requested" }
-  /** A link is moving the view to a line, even after the user scrolled. */
+  /** A link stored a line range's offset for this file; the view scrolls there even after the user scrolled. */
   | { readonly type: "reveal.requested" }
   /** The restore frame scheduled for `attempt` ran. */
   | { readonly type: "restore.stepped"; readonly attempt: number }
@@ -117,7 +117,7 @@ export function transitionFileScroll(state: FileScrollState, event: FileScrollEv
       ? restore(state.context, state.attempt + 1, NONE)
       : unchanged(state)
 
-  // The reveal owns the next offset; drop any pending save from before it.
+  // The reveal's offset is already stored; an unsaved user offset must not overwrite it.
   if (event.type === "reveal.requested") {
     const cancel = framed(state) ? CANCEL : NONE
 

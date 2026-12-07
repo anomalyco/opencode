@@ -98,6 +98,8 @@ const TABPANEL = "session-side-panel-file-browser-tabpanel"
 
 const HANDOFF_SESSIONS = 40
 
+const DEFAULT_LINE_HEIGHT = 24
+
 type Handoff = { sessions: Record<string, Record<string, LineRange | null>> }
 
 type StyleLoad = { loaded?: Promise<void> }
@@ -131,7 +133,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
 
   const [machines, setMachines] = createStore({ linkOpen: createLinkOpenState(), picker: createPickerState() })
 
-  const [reveals, setReveals] = createStore<Record<string, LineRange | undefined>>({})
+  const revealListeners = new Map<string, Set<() => void>>()
   const linkAttempts = new Map<number, LinkAttempt>()
   const focusTimer: FocusTimer = {}
 
@@ -157,7 +159,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
   const key = (files: Files, path: string) => `file:${fileTabId(files, path)}`
   const [unseen, setUnseen] = createStore<Record<string, boolean | undefined>>({})
 
-  // Drops the marks and pending jumps of sessions whose shell tab closed.
+  // Drops the marks of sessions whose shell tab closed.
   createKeyed(
     () => [...sessions.list().map((session) => session.key), sessions.current()?.key].join("\u0000"),
     () => {
@@ -166,10 +168,6 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
       Object.keys(unseen)
         .filter((id) => !keep.some((session) => session !== undefined && id.startsWith(`${session}\n`)))
         .forEach((id) => setUnseen(id, undefined))
-
-      Object.keys(reveals)
-        .filter((id) => !keep.some((session) => session !== undefined && id.startsWith(`${session}\n`)))
-        .forEach((id) => setReveals(id, undefined))
     },
   )
 
@@ -321,11 +319,17 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
   }
 
   const applySelection = (session: MountedSession, files: Files, path: string, selection: LineRange | undefined) => {
-    if (!selection || artifactKind(path) !== "text" || files.get(path)?.content?.type !== "text") return
+    if (!selection || artifactKind(path) !== "text") return
+
+    const tabKey = key(files, path)
+    const existing = layout.scroll.get(session, tabKey)
 
     files.selection.set(path, selection)
-    // Replace the request even when the same link is clicked again.
-    setReveals(produce((draft) => void (draft[`${session.key}\n${path}`] = selection)))
+    layout.scroll.set(session, tabKey, {
+      x: existing?.x ?? 0,
+      y: Math.max(0, (selection.start - 4) * DEFAULT_LINE_HEIGHT),
+    })
+    shared.reveal.run(session.key, path)
   }
 
   // Reuses the selected launcher; otherwise wide screens add another one beside the open tabs, so several can stay
@@ -391,8 +395,21 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
         }),
     },
     reveal: {
-      get: (session, path) => reveals[`${session}\n${path}`],
-      clear: (session, path) => setReveals(`${session}\n${path}`, undefined),
+      register(session, path, run) {
+        const targetKey = `${session}\n${path}`
+        const set = revealListeners.get(targetKey) ?? new Set()
+        set.add(run)
+        revealListeners.set(targetKey, set)
+
+        return () => {
+          set.delete(run)
+
+          if (set.size === 0) revealListeners.delete(targetKey)
+        }
+      },
+      run(session, path) {
+        revealListeners.get(`${session}\n${path}`)?.forEach((fn) => fn())
+      },
     },
     active,
     open,
@@ -520,12 +537,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
       if (isLauncher(input.tab.id))
         dispatchPicker({ type: "launcher.closed", sessionKey: input.session.key, tabId: input.tab.id })
 
-      if (isFileTab(input.tab.id)) {
-        const path = fileTabPath(input.screen.file, input.tab.id)
-
-        shared.reveal.clear(input.session.key, path)
-        input.screen.file.unwatch(path)
-      }
+      if (isFileTab(input.tab.id)) input.screen.file.unwatch(fileTabPath(input.screen.file, input.tab.id))
     },
     render: (props) => {
       const panel = usePanel()

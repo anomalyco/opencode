@@ -86,7 +86,6 @@ export type ViewerRenderEvent =
   | { readonly type: "settle.frame"; readonly attempt: number }
   | { readonly type: "annotations.synced"; readonly count: number }
   | { readonly type: "reveal.requested"; readonly range: SelectedLineRange | undefined }
-  | { readonly type: "reveal.layout" }
   | { readonly type: "reveal.completed" }
   | { readonly type: "disposed" }
 
@@ -206,12 +205,6 @@ export function transitionViewerRender(state: ViewerRenderState, event: ViewerRe
       effects: event.range && selectMounted(state) ? [{ type: "try-reveal", range: event.range }] : NO_RENDER_EFFECTS,
     }
   }
-
-  if (event.type === "reveal.layout")
-    return {
-      state,
-      effects: state.reveal && selectMounted(state) ? [{ type: "try-reveal", range: state.reveal }] : NO_RENDER_EFFECTS,
-    }
 
   if (state.reveal === undefined) return { state, effects: NO_RENDER_EFFECTS }
 

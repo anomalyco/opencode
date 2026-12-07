@@ -107,10 +107,6 @@ export type TextFileProps<T = {}> = FileOptions<T, undefined> &
     file: FileContents
     annotations?: LineAnnotation<T>[]
     preloadedDiff?: PreloadMultiFileDiffResult<T, undefined>
-    /** A one-shot navigation request, independent of the highlighted lines. */
-    revealLines?: SelectedLineRange
-    /** Reports the scroller's position once the requested row has been measured and revealed. */
-    onLineRevealed?: (top: number) => void
   }
 
 type DiffPreload<T> = PreloadMultiFileDiffResult<T, undefined> | PreloadFileDiffResult<T, undefined>
@@ -156,7 +152,7 @@ const sharedKeys = [
   "preloadedDiff",
 ] as const
 
-const textKeys = ["file", "revealLines", "onLineRevealed", ...sharedKeys] as const
+const textKeys = ["file", ...sharedKeys] as const
 
 const diffKeys = ["fileDiff", "before", "after", "virtualize", ...sharedKeys] as const
 
@@ -423,7 +419,6 @@ type ViewerRenderConfig<I extends RenderTarget, O> = {
 type ViewerRender<I> = {
   instance: () => I | undefined
   requestReveal: (range: SelectedLineRange | undefined) => void
-  revealAfterLayout: () => void
 }
 
 function useViewerRender<I extends RenderTarget, O>(config: ViewerRenderConfig<I, O>): ViewerRender<I> {
@@ -435,7 +430,6 @@ function useViewerRender<I extends RenderTarget, O>(config: ViewerRenderConfig<I
   let rowsTimer: ReturnType<typeof setTimeout> | undefined
   let settleFrame: number | undefined
   let findFrame: number | undefined
-  let revealFrame: number | undefined
   let releaseHeight: VoidFunction | undefined
   const [revision, setRevision] = createSignal(selectRevision(state))
 
@@ -448,10 +442,7 @@ function useViewerRender<I extends RenderTarget, O>(config: ViewerRenderConfig<I
     rowsTimer = undefined
 
     if (settleFrame !== undefined) cancelAnimationFrame(settleFrame)
-
-    if (revealFrame !== undefined) cancelAnimationFrame(revealFrame)
     settleFrame = undefined
-    revealFrame = undefined
   }
 
   const watchRows = (attempt: number) => {
@@ -654,15 +645,6 @@ function useViewerRender<I extends RenderTarget, O>(config: ViewerRenderConfig<I
   return {
     instance: () => instance,
     requestReveal: (range) => dispatch({ type: "reveal.requested", range }),
-    revealAfterLayout: () => {
-      if (state.status === "disposed" || !state.reveal || revealFrame !== undefined) return
-
-      // Pierre can adjust the scroll anchor after its post-render callback.
-      revealFrame = requestAnimationFrame(() => {
-        revealFrame = undefined
-        dispatch({ type: "reveal.layout" })
-      })
-    },
   }
 }
 
@@ -1024,17 +1006,10 @@ function TextViewer<T>(props: TextFileProps<T>) {
     applySelection,
   })
 
-  const options = createMemo<FileOptions<T, undefined>>(() => ({
+  const options = createMemo(() => ({
     ...createDefaultOptions<T>("unified"),
     ...others,
     ...viewer.lineCallbacks,
-    onPostRender: local.onLineRevealed
-      ? (node, file, phase) => {
-          others.onPostRender?.(node, file, phase)
-
-          if (phase !== "unmount") render.revealAfterLayout()
-        }
-      : others.onPostRender,
   }))
 
   useSearchHandle({
@@ -1091,43 +1066,8 @@ function TextViewer<T>(props: TextFileProps<T>) {
     },
     commentedLines: () => local.commentedLines ?? [],
     markCommented: markCommentedFileLines,
-    reveal: (instance, spec, range) => {
-      const scroller = scrollParent(viewer.wrapper)
-      const root = viewer.getRoot()
-
-      if (!scroller?.clientHeight || !root) return false
-
-      const line = Math.min(range.start, lineCount())
-      const row = root.querySelector(`[data-line="${line}"]:not([data-column-number])`)
-      const margin = 3 * codeMetrics.lineHeight
-
-      if (row) {
-        scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - margin
-        local.onLineRevealed?.(scroller.scrollTop)
-
-        return true
-      }
-
-      const virtualizer = spec.virtualizer
-
-      if (!(instance instanceof VirtualizedFile) || !virtualizer) return false
-
-      const position = instance.getLinePosition(line)
-
-      if (!position) return false
-
-      const top = virtualizer.getOffsetInScrollContainer(viewer.container) + position.top - margin
-      const clamped = Math.max(0, Math.min(top, scroller.scrollHeight - scroller.clientHeight))
-
-      if (Math.abs(scroller.scrollTop - clamped) >= 1) virtualizer.scrollTo({ top: clamped })
-
-      // The estimate brought the target into the render window. Finish only after the row mounts.
-      return false
-    },
     onRendered: () => local.onRendered?.(),
   })
-
-  if (local.onLineRevealed) createEffect(on(() => local.revealLines, render.requestReveal))
 
   return (
     <ViewerShell
