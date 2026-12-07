@@ -159,7 +159,7 @@ impl RpcHoldManager {
             }
             // While a session turn is busy, hold only its active `agent_tab_id` awake (not
             // every historical `agent_driven` tab opened earlier in the session).
-            if app.session_busy(&att.session_id)
+            if super::reconcile::session_busy_on(app, &att.server_key, &att.session_id)
                 && let Some(wire_id) = att.agent_tab_id.as_deref()
                 && let Some(&hid) = att.wire_to_host.get(wire_id)
             {

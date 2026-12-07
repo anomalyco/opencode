@@ -127,18 +127,27 @@ pub fn hold_start_gate(app: &mut App, session_id: &str, directory: &str, release
 }
 
 pub(super) fn drain_start_waiters(app: &mut App) {
-    let active_server = crate::servers::runtime::active(app).clone();
-    let srv_base = live_server_clone(app).map(|s| s.base);
-    let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-    if st.start_waiters.is_empty() {
+    if app.kernel.slots.untracked(&BROWSER_RPC).start_waiters.is_empty() {
         return;
     }
+    let bases: Vec<Option<String>> = app
+        .kernel
+        .slots
+        .untracked(&BROWSER_RPC)
+        .start_waiters
+        .iter()
+        .map(|w| super::reconcile::resolve_server(app, &w.server_key).map(|s| s.base))
+        .collect();
+    let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+    let mut idx = 0usize;
     st.start_waiters.retain(|w| {
-        if w.server_key != active_server {
+        let base = bases.get(idx).and_then(Option::as_deref);
+        idx += 1;
+        let Some(base) = base else {
             return false;
-        }
+        };
         let sse_ready = st.sse_connected.get(&w.server_key).copied().unwrap_or(false)
-            || srv_base.as_deref().is_some_and(is_base_connected);
+            || is_base_connected(base);
         if !sse_ready {
             return false;
         }

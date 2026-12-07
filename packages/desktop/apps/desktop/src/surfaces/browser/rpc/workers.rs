@@ -4,24 +4,32 @@
 //! command fetches (`experimental.browser/command`).
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 static CONNECTED_BASES: LazyLock<Mutex<BTreeSet<String>>> =
     LazyLock::new(|| Mutex::new(BTreeSet::new()));
+static CONNECTED_BASES_VER: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn mark_base_connected(base: &str) {
-    CONNECTED_BASES
+    if CONNECTED_BASES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(base.to_owned());
+        .insert(base.to_owned())
+    {
+        CONNECTED_BASES_VER.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub(super) fn clear_base_connected(base: &str) {
-    CONNECTED_BASES
+    if CONNECTED_BASES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(base);
+        .remove(base)
+    {
+        CONNECTED_BASES_VER.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub(super) fn is_base_connected(base: &str) -> bool {
@@ -29,6 +37,10 @@ pub(super) fn is_base_connected(base: &str) -> bool {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .contains(base)
+}
+
+pub(super) fn connected_bases_version() -> u64 {
+    CONNECTED_BASES_VER.load(Ordering::Relaxed)
 }
 
 use opencode_kit::browser_rpc::AbortHandle;

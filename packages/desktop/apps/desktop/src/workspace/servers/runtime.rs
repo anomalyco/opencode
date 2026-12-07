@@ -397,6 +397,29 @@ pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<Server> {
         })
 }
 
+/// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn with_parked_session_data<R>(
+    s: &App,
+    key: &ServerKey,
+    f: impl FnOnce(&[opencode_kit::model::SessionInfo], &std::collections::HashSet<String>) -> R,
+) -> Option<R> {
+    s.checkout
+        .slot
+        .parked
+        .iter()
+        .find(|(k, ..)| k == key)
+        .and_then(|(_, _, half)| Tracked::untracked(&half.store).with_server_data(f))
+}
+
+/// True when any server half other than `except` still targets `base`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn other_server_uses_base(s: &App, except: &ServerKey, base: &str) -> bool {
+    let slot = &s.checkout.slot;
+    (slot.active != *except && slot.meta.base == base)
+        || slot.parked.iter().any(|(k, meta, _)| k != except && meta.base == base)
+}
+
 impl App {
     /// The server the window works against, when it isn't the app's own (a plugin's `<plugin>:<id>`,
     /// an added server's address): what plugins see as the current server.

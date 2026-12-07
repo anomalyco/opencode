@@ -10,6 +10,7 @@ pub mod express;
 mod frames;
 mod hold;
 mod pending_previews;
+mod reconcile;
 mod session;
 mod stamp;
 mod start_gate;
@@ -23,8 +24,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::browser_rpc::{
-    AttachEffect, AttachEvent, AttachOutcome, Command, LocationRef, Outcome,
-    RpcCallError, decode_control, failure_code,
+    AttachEffect, AttachEvent, AttachOutcome, Command, Outcome, RpcCallError, decode_control,
+    failure_code,
 };
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
@@ -33,12 +34,14 @@ use serde_json::Value;
 
 pub use self::comes_back::{on_location_shutdown, person_came};
 pub use self::exec::wake::{is_tab_or_session_busy, on_tab_hibernated};
+use self::reconcile::{reconcile_sessions, resolve_server, same_handle, session_running_on};
+pub use self::reconcile::{dispose_all, on_server_replaced};
 use self::session::SessionAttachment;
 pub use self::tunnel::grant_remote_navigation;
+pub use self::start_gate::hold_start_gate;
 use self::start_gate::{StartWaiter, drain_start_waiters};
-pub use self::start_gate::{hold_start_gate, release_start_waiters};
 use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};
-use crate::{App, Route, Source};
+use crate::{App, Source};
 
 pub static BROWSER_RPC: Slot<BrowserRpcState> = Slot::new();
 
@@ -200,7 +203,9 @@ use self::workers::{clear_base_connected, is_base_connected, mark_base_connected
 /// Called when `/api/event` drops (`Incoming::StreamDown`) so stale connected bases and remote
 /// tunnels are cleared immediately.
 pub fn on_sse_disconnected(app: &mut App, server_key: &ServerKey) {
-    if let Some(srv) = live_server_clone(app) {
+    if let Some(srv) = resolve_server(app, server_key)
+        && !crate::servers::runtime::other_server_uses_base(app, server_key, &srv.base)
+    {
         clear_base_connected(&srv.base);
     }
     app.kernel
@@ -214,7 +219,7 @@ pub fn on_sse_disconnected(app: &mut App, server_key: &ServerKey) {
 
 /// Called when `/api/event` opens or reconnects (`Incoming::Opened` / `Incoming::Reconnected`).
 pub fn on_sse_connected(app: &mut App, server_key: &ServerKey) {
-    let srv = live_server_clone(app);
+    let srv = resolve_server(app, server_key);
     if let Some(s) = &srv {
         mark_base_connected(&s.base);
     }
@@ -233,7 +238,9 @@ pub fn on_sse_connected(app: &mut App, server_key: &ServerKey) {
             st.server_verdicts.remove(server_key);
         }
         for ((k, sid), att) in &mut st.sessions {
-            if k == server_key {
+            if k == server_key
+                && srv.as_ref().is_none_or(|s| same_handle(&att.server, s))
+            {
                 let effs = att.attach.step(AttachEvent::ServerConnected, now);
                 if !effs.is_empty() {
                     pending_effects.push(((k.clone(), sid.clone()), effs));
@@ -392,7 +399,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     apply_batch_effects(app, pending_effects, None);
 
-    // 2. Reconcile open sessions against the active live server.
+    // 2. Reconcile open sessions across all live servers (active and parked).
     changed |= reconcile_sessions(app, now);
 
     // 3. Route CDP events into diagnostics, frames, and active trace/heap buffers.
@@ -555,9 +562,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
 
+    let active_server = crate::servers::runtime::active(app).clone();
     let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
-    session::prune_idle_captures(&mut sessions, |sid| {
-        active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
+    session::prune_idle_captures(&mut sessions, |srv, sid| {
+        if *srv == active_server {
+            active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
+        } else {
+            session_running_on(app, srv, sid)
+        }
     });
     if let Some(w) = holds.sync(app, &mut sessions, now) { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
     {
@@ -573,123 +585,6 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut wake = st.wake.get();
     if let Some(delay) = wake.step(now, earliest_wake) { tx.wake_after(delay); }
     st.wake.set(wake);
-    changed
-}
-
-fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
-    if !app.live() || app.browser_unsupported() {
-        app.kernel.slots.untracked(&BROWSER_RPC).reconcile_stamp.set(None);
-        return false;
-    }
-    {
-        let Source::Live { server, .. } = rune::Tracked::untracked(&app.source) else { return false };
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        if st.reconcile_stamp.get() == Some(stamp::reconcile_stamp(app, st, &server.base)) { return false; }
-    }
-    let Some(server) = live_server_clone(app) else { return false };
-    let active_server = crate::servers::runtime::active(app).clone();
-    // Skip new-session starts until `POST /api/session` returns (`created_starts`).
-    let created_starts = {
-        let stale = app.kernel.slots.untracked(&BROWSER_RPC).created_starts.iter().any(|(_, sid)| !app.queue.starts.has(sid));
-        if stale { app.kernel.slots.get_mut(&BROWSER_RPC).created_starts.retain(|(_, sid)| app.queue.starts.has(sid)); }
-        app.kernel.slots.untracked(&BROWSER_RPC).created_starts.clone()
-    };
-    let pending_create = |sid: &str| {
-        app.queue.starts.has(sid) && !created_starts.contains(&(active_server.clone(), sid.to_owned()))
-    };
-    let mut open_dirs: BTreeMap<(ServerKey, String), String> = BTreeMap::new();
-    for t in &app.tabs {
-        if !t.is_draft() && t.server == active_server && !pending_create(&t.id) {
-            let dir = session_directory(app, &t.id, &t.directory);
-            if !dir.is_empty() {
-                open_dirs.insert((active_server.clone(), t.id.clone()), dir);
-            }
-        }
-    }
-    let mut routed_now: Option<(ServerKey, String)> = None;
-    if let Route::Session { server: rk, id } = &*app.route
-        && *rk == active_server
-        && !pending_create(id)
-    {
-        let key = (active_server.clone(), id.clone());
-        let dir = session_directory(app, id, "");
-        if !dir.is_empty() {
-            open_dirs.insert(key.clone(), dir);
-            routed_now = Some(key);
-        } else if open_dirs.contains_key(&key) {
-            routed_now = Some(key);
-        }
-    }
-
-    comes_back::keep_subagents(app, &active_server, &mut open_dirs);
-    let (unopened, released) = (comes_back::unopened(app, &open_dirs), comes_back::released(app));
-    let engine_known = app.workspace_panes.browser.host.engine_caps_known();
-    let engine_remote_proxy = app.workspace_panes.browser.host.engine_remote_proxy();
-    let mut changed = false;
-    let mut pending_effects = Vec::new();
-    let mut disposed = Vec::new();
-    {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        let came = comes_back::came_on_screen(st, routed_now.as_ref());
-        st.routed_sessions.extend(routed_now.into_iter().chain(unopened));
-        st.routed_sessions
-            .retain(|k| k.0 != active_server || open_dirs.contains_key(k));
-        let wanted: BTreeMap<(ServerKey, String), String> = open_dirs
-            .into_iter()
-            .filter(|(k, _)| st.routed_sessions.contains(k))
-            .collect();
-        let sse_ready = st.sse_connected.get(&active_server).copied().unwrap_or(false)
-            || is_base_connected(&server.base);
-        let existing_keys: BTreeSet<(ServerKey, String)> = st.sessions.keys().cloned().collect();
-        for key in existing_keys {
-            if !wanted.contains_key(&key)
-                && let Some(mut old) = st.sessions.remove(&key)
-            {
-                let _ = old.attach.step(AttachEvent::Dispose, now);
-                disposed.push(old);
-                changed = true;
-            }
-        }
-        for (key, dir) in wanted {
-            let same_machine = key.0.is_sidecar() && server.is_local();
-            let next_scope = &mut st.next_diag_scope;
-            let att = st.sessions.entry(key.clone()).or_insert_with(|| {
-                changed = true;
-                *next_scope = next_scope.saturating_add(1);
-                SessionAttachment::new(key.0.clone(), key.1.clone(), LocationRef::new(dir.clone(), None), server.clone(), *next_scope)
-            });
-            if att.location.directory != dir {
-                att.location.directory = dir;
-                let effs = att.attach.step(AttachEvent::SessionMoved, now);
-                if !effs.is_empty() {
-                    pending_effects.push((key.clone(), effs));
-                }
-            }
-            if !same_machine && engine_known && !engine_remote_proxy {
-                // Fail-closed security rule: never attach to remote servers when the running
-                // engine lacks `Ready.remote_proxy` confinement.
-                let effs = att.attach.step(AttachEvent::RequireRemoteProxy, now);
-                if !effs.is_empty() {
-                    pending_effects.push((key, effs));
-                }
-            } else if sse_ready {
-                let effs = comes_back::wake(&mut att.attach, came.as_ref() == Some(&key), released.contains(&key), now);
-                if !effs.is_empty() {
-                    pending_effects.push((key, effs));
-                }
-            }
-        }
-    }
-    for mut old in disposed {
-        old.dispose_cleanup(app);
-    }
-    apply_batch_effects(app, pending_effects, None);
-    maybe_start_capability_probe(app);
-    sync_mcp_suppression(app);
-    tunnel::sync_remote_tunnels(app);
-    drain_start_waiters(app);
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
-    st.reconcile_stamp.set(Some(stamp::reconcile_stamp(app, st, &server.base)));
     changed
 }
 

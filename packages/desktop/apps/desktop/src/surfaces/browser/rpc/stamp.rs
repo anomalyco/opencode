@@ -4,7 +4,9 @@
 use rune::Tracked;
 use rune::time::Instant;
 
-use super::{BROWSER_RPC, BrowserRpcState, is_base_connected};
+use super::reconcile::session_busy_on;
+use super::workers::connected_bases_version;
+use super::{BROWSER_RPC, BrowserRpcState};
 use crate::App;
 
 /// Matches `session::captures::MAX_GLOBAL_IDLE_CAPTURE_BYTES`.
@@ -32,6 +34,9 @@ pub(super) struct ReconcileStamp {
     rune_mcp_ver: u64,
     default_dir_ver: u64,
     browser_remote_ver: u64,
+    connected_bases_ver: u64,
+    server_runtime_ver: u64,
+    parked_stamp: u64,
     flags: u8,
 }
 
@@ -87,14 +92,13 @@ pub(super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bool, had_ti
     st.tabs_sync_stamp.set(settled.then(|| tabs_sync_stamp(app, post_rpc_ver)));
 }
 
-pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState, server_base: &str) -> ReconcileStamp {
+pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp {
     let host = &Tracked::untracked(&app.workspace_panes.browser).host;
     let any_remote = st.sessions.iter().any(|((k, _), att)| !(k.is_sidecar() && att.server.is_local()));
     let flags = u8::from(host.engine_caps_known())
         | (u8::from(host.engine_remote_proxy()) << 1)
         | (u8::from(host.message_waker().is_some()) << 2)
-        | (u8::from(is_base_connected(server_base)) << 3)
-        | (u8::from(app.persists()) << 4);
+        | (u8::from(app.persists()) << 3);
     ReconcileStamp {
         rpc_ver: app.kernel.slots.version(&BROWSER_RPC),
         source: cell(&app.source),
@@ -108,6 +112,9 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState, server_base: &str
         rune_mcp_ver: app.kernel.slots.version(&crate::rune_mcp::RUNE_MCP),
         default_dir_ver: Tracked::version(&app.default_dir),
         browser_remote_ver: if any_remote { Tracked::version(&app.workspace_panes.browser) } else { 0 },
+        connected_bases_ver: connected_bases_version(),
+        server_runtime_ver: crate::servers::runtime::version(),
+        parked_stamp: app.checkout.parked_browser_rpc_stamp(),
         flags,
     }
 }
@@ -145,7 +152,7 @@ pub(super) fn step4_quiet(app: &App, st: &BrowserRpcState, now: Instant, tabs_st
             || att.trace_recording.as_ref().is_some_and(|r| r.auto_stopped.is_none())
             || att.cpu_started.values().any(|r| r.auto_stopped.is_none())
             || (att.attach.is_attached() && !tabs_synced)
-            || (att.agent_tab_id.is_some() && app.session_busy(&att.session_id))
+            || (att.agent_tab_id.is_some() && session_busy_on(app, &att.server_key, &att.session_id))
         {
             return None;
         }

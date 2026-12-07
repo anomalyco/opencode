@@ -1,0 +1,377 @@
+//! Multi-server reconciliation and lifecycle disposal for `experimental.browser` v4 attachments
+//! (`packages/app/src/runtime/plugin/host-apis.tsx` `sessions`,
+//! `packages/gui-plugins/src/browser/model.ts` `session.presence`).
+//!
+//! Keeps attachments alive for every open session tab, active route, and routed subagent across
+//! both the checked-out server and every parked server in the window, binding each attachment to
+//! its own [`Server`] handle (never substituting `active_server`'s handle for a parked server).
+
+use std::collections::BTreeMap;
+
+use opencode_kit::browser_rpc::{AttachEvent, LocationRef};
+use opencode_kit::client::Server;
+use opencode_kit::model::BrowserGrant;
+use opencode_kit::servers::ServerKey;
+use rune::Tracked;
+use rune::time::Instant;
+
+use super::session::SessionAttachment;
+use super::start_gate::{drain_start_waiters, release_start_waiters};
+use super::suppression::{maybe_start_capability_probe, sync_mcp_suppression};
+use super::workers::{clear_base_connected, is_base_connected};
+use super::{BROWSER_RPC, apply_batch_effects, comes_back, stamp, tunnel};
+use crate::{App, Route};
+
+pub(super) type Key = (ServerKey, String);
+
+/// True when two [`Server`] handles share the same base URL, auth header, and locality flag.
+#[inline]
+pub(super) fn same_handle(a: &Server, b: &Server) -> bool {
+    a.same_target(b) && a.is_local() == b.is_local()
+}
+
+/// Resolves `key`'s own live [`Server`] handle across checked-out and parked halves (never
+/// substituting `active_server`). Returns `None` when signed out, removed, in fixture mode, or
+/// when a non-sidecar server is `Phase::Unlisted` (offline `.invalid` placeholder).
+pub(super) fn resolve_server(app: &App, key: &ServerKey) -> Option<Server> {
+    if !key.is_sidecar()
+        && matches!(
+            Tracked::untracked(&app.launch).phase(key.as_str()),
+            Some(crate::launch::Phase::Unlisted)
+        )
+    {
+        return None;
+    }
+    crate::servers::runtime::live_server_for_key(app, key)
+}
+
+/// Resolves `sid`'s known workspace directory on `server_key` (active or parked), falling back to
+/// `fallback` so we never attach under `$HOME` before `Incoming::Sessions` arrives.
+pub(super) fn session_directory_for(app: &App, server_key: &ServerKey, sid: &str, fallback: &str) -> String {
+    if *server_key == *crate::servers::runtime::active(app) {
+        if let Some(info) = app.session(sid)
+            && !info.directory.is_empty()
+        {
+            return info.directory.clone();
+        }
+        return fallback.to_owned();
+    }
+    crate::servers::runtime::with_parked_session_data(app, server_key, |sessions, _| {
+        sessions
+            .iter()
+            .find(|info| info.id == sid && !info.directory.is_empty())
+            .map(|info| info.directory.clone())
+    })
+    .flatten()
+    .unwrap_or_else(|| fallback.to_owned())
+}
+
+/// Whether `sid` is currently in `server_key`'s `running` set (active or parked).
+pub(super) fn session_running_on(app: &App, server_key: &ServerKey, sid: &str) -> bool {
+    if *server_key == *crate::servers::runtime::active(app) {
+        app.running.contains(sid)
+    } else {
+        crate::servers::runtime::with_parked_session_data(app, server_key, |_, running| running.contains(sid))
+            .unwrap_or(false)
+    }
+}
+
+/// Whether `sid` on `server_key` is currently busy (full `App::session_busy` on the checked-out
+/// server; parked server's `running` set otherwise).
+pub(super) fn session_busy_on(app: &App, server_key: &ServerKey, sid: &str) -> bool {
+    if *server_key == *crate::servers::runtime::active(app) {
+        app.session_busy(sid)
+    } else {
+        session_running_on(app, server_key, sid)
+    }
+}
+
+/// Returns `sid`'s server-reported [`BrowserGrant`] on `server_key` (active or parked).
+pub(super) fn session_browser_grant_on(app: &App, server_key: &ServerKey, sid: &str) -> Option<BrowserGrant> {
+    if *server_key == *crate::servers::runtime::active(app) {
+        app.session(sid).map(|info| info.browser)
+    } else {
+        crate::servers::runtime::with_parked_session_data(app, server_key, |sessions, _| {
+            sessions.iter().find(|info| info.id == sid).map(|info| info.browser)
+        })
+        .flatten()
+    }
+}
+
+/// Root session ID for `sid` on `server_key` when that root has an open non-draft tab on
+/// `server_key` (mirrors `App::panel_root` for both checked-out and parked servers).
+pub(super) fn session_root_on(app: &App, server_key: &ServerKey, sid: &str) -> String {
+    if *server_key == *crate::servers::runtime::active(app) {
+        return app.panel_root(sid).to_owned();
+    }
+    let has_tab = |id: &str| app.tabs.iter().any(|t| !t.is_draft() && t.server == *server_key && t.id == id);
+    if has_tab(sid) {
+        return sid.to_owned();
+    }
+    let root = crate::servers::runtime::with_parked_session_data(app, server_key, |sessions, _| {
+        let mut cur = sid;
+        for _ in 0..64 {
+            let Some(parent) = sessions
+                .iter()
+                .find(|s| s.id == cur)
+                .and_then(|s| s.parent.as_deref())
+                .filter(|p| !p.is_empty() && *p != cur)
+            else {
+                break;
+            };
+            cur = parent;
+        }
+        cur.to_owned()
+    });
+    match root {
+        Some(r) if r != sid && has_tab(&r) => r,
+        _ => sid.to_owned(),
+    }
+}
+
+/// Reconciles `BROWSER_RPC.sessions` against open session tabs and the active route across ALL
+/// live servers (active and parked), preserving parked attachments across cross-server switches
+/// while cleanly disposing closed tabs, signed-out/removed servers, and replaced server handles.
+pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
+    if !app.live() || app.browser_unsupported() {
+        app.kernel.slots.untracked(&BROWSER_RPC).reconcile_stamp.set(None);
+        return false;
+    }
+    {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        if st.reconcile_stamp.get() == Some(stamp::reconcile_stamp(app, st)) {
+            return false;
+        }
+    }
+    // Skip new-session starts until `POST /api/session` returns (`created_starts`).
+    let created_starts = {
+        let stale = app
+            .kernel
+            .slots
+            .untracked(&BROWSER_RPC)
+            .created_starts
+            .iter()
+            .any(|(_, sid)| !app.queue.starts.has(sid));
+        if stale {
+            app.kernel
+                .slots
+                .get_mut(&BROWSER_RPC)
+                .created_starts
+                .retain(|(_, sid)| app.queue.starts.has(sid));
+        }
+        app.kernel.slots.untracked(&BROWSER_RPC).created_starts.clone()
+    };
+    let pending_create = |srv: &ServerKey, sid: &str| {
+        app.queue.starts.has(sid) && !created_starts.contains(&(srv.clone(), sid.to_owned()))
+    };
+    let prev_dir = |key: &Key| -> &str {
+        app.kernel
+            .slots
+            .untracked(&BROWSER_RPC)
+            .sessions
+            .get(key)
+            .map_or("", |att| att.location.directory.as_str())
+    };
+    let mut open_dirs: BTreeMap<Key, String> = BTreeMap::new();
+    for t in &app.tabs {
+        if !t.is_draft() && !pending_create(&t.server, &t.id) {
+            let key = (t.server.clone(), t.id.clone());
+            let fallback = if !t.directory.is_empty() { t.directory.as_str() } else { prev_dir(&key) };
+            let dir = session_directory_for(app, &t.server, &t.id, fallback);
+            if !dir.is_empty() {
+                open_dirs.insert(key, dir);
+            }
+        }
+    }
+    let mut routed_now: Option<Key> = None;
+    if let Route::Session { server: rk, id } = &*app.route
+        && !pending_create(rk, id)
+    {
+        let key = (rk.clone(), id.clone());
+        let dir = session_directory_for(app, rk, id, prev_dir(&key));
+        if !dir.is_empty() {
+            open_dirs.insert(key.clone(), dir);
+            routed_now = Some(key);
+        } else if open_dirs.contains_key(&key) {
+            routed_now = Some(key);
+        }
+    }
+
+    comes_back::keep_subagents(app, &mut open_dirs);
+    let (unopened, released) = (comes_back::unopened(app, &open_dirs), comes_back::released(app));
+    let mut resolved_servers: BTreeMap<ServerKey, Option<Server>> = BTreeMap::new();
+    for (srv_key, _) in open_dirs.keys() {
+        resolved_servers
+            .entry(srv_key.clone())
+            .or_insert_with(|| resolve_server(app, srv_key));
+    }
+    let open_tab_keys: BTreeMap<Key, ()> = app
+        .tabs
+        .iter()
+        .filter(|t| !t.is_draft())
+        .map(|t| ((t.server.clone(), t.id.clone()), ()))
+        .collect();
+    let engine_known = app.workspace_panes.browser.host.engine_caps_known();
+    let engine_remote_proxy = app.workspace_panes.browser.host.engine_remote_proxy();
+    let mut changed = false;
+    let mut pending_effects = Vec::new();
+    let mut disposed = Vec::new();
+    {
+        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        let came = comes_back::came_on_screen(st, routed_now.as_ref());
+        st.routed_sessions.extend(routed_now.into_iter().chain(unopened));
+        st.routed_sessions
+            .retain(|k| open_dirs.contains_key(k) || open_tab_keys.contains_key(k));
+        let wanted: BTreeMap<Key, (String, Server)> = open_dirs
+            .into_iter()
+            .filter(|(k, _)| st.routed_sessions.contains(k))
+            .filter_map(|(k, dir)| {
+                let srv = resolved_servers.get(&k.0)?.clone()?;
+                Some((k, (dir, srv)))
+            })
+            .collect();
+        let existing_keys: Vec<Key> = st.sessions.keys().cloned().collect();
+        for key in existing_keys {
+            let keep = wanted
+                .get(&key)
+                .is_some_and(|(_, srv)| st.sessions.get(&key).is_some_and(|att| same_handle(&att.server, srv)));
+            if !keep
+                && let Some(mut old) = st.sessions.remove(&key)
+            {
+                if let Some((_, next_srv)) = wanted.get(&key)
+                    && !same_handle(&old.server, next_srv)
+                {
+                    st.probe_gen = st.probe_gen.saturating_add(1);
+                    st.server_verdicts.remove(&key.0);
+                }
+                let _ = old.attach.step(AttachEvent::Dispose, now);
+                disposed.push(old);
+                changed = true;
+            }
+        }
+        for (key, (dir, srv)) in wanted {
+            let same_machine = key.0.is_sidecar() && srv.is_local();
+            let sse_ready = st.sse_connected.get(&key.0).copied().unwrap_or(false)
+                || is_base_connected(&srv.base);
+            let next_scope = &mut st.next_diag_scope;
+            let att = st.sessions.entry(key.clone()).or_insert_with(|| {
+                changed = true;
+                *next_scope = next_scope.saturating_add(1);
+                SessionAttachment::new(
+                    key.0.clone(),
+                    key.1.clone(),
+                    LocationRef::new(dir.clone(), None),
+                    srv.clone(),
+                    *next_scope,
+                )
+            });
+            if att.location.directory != dir {
+                att.location.directory = dir;
+                let effs = att.attach.step(AttachEvent::SessionMoved, now);
+                if !effs.is_empty() {
+                    pending_effects.push((key.clone(), effs));
+                }
+            }
+            if !same_machine && engine_known && !engine_remote_proxy {
+                // Fail-closed security rule: never attach to remote servers when the running
+                // engine lacks `Ready.remote_proxy` confinement.
+                let effs = att.attach.step(AttachEvent::RequireRemoteProxy, now);
+                if !effs.is_empty() {
+                    pending_effects.push((key, effs));
+                }
+            } else if sse_ready {
+                let effs = comes_back::wake(
+                    &mut att.attach,
+                    came.as_ref() == Some(&key),
+                    released.contains(&key),
+                    now,
+                );
+                if !effs.is_empty() {
+                    pending_effects.push((key, effs));
+                }
+            }
+        }
+    }
+    for mut old in disposed {
+        old.dispose_cleanup(app);
+    }
+    apply_batch_effects(app, pending_effects, None);
+    maybe_start_capability_probe(app);
+    sync_mcp_suppression(app);
+    tunnel::sync_remote_tunnels(app);
+    drain_start_waiters(app);
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    st.reconcile_stamp.set(Some(stamp::reconcile_stamp(app, st)));
+    changed
+}
+
+/// Disposes all browser RPC attachments, cached capability verdict, SSE readiness, and remote
+/// tunnel for `server_key` when `servers::runtime::refit` removes, signs out, or replaces its
+/// connection (URL, auth, or controller attempt change). Preserves `routed_sessions` so open tabs
+/// re-attach against the new handle once the server comes back.
+pub fn on_server_replaced(app: &mut App, server_key: &ServerKey, old_base: &str) {
+    if !old_base.is_empty() && !crate::servers::runtime::other_server_uses_base(app, server_key, old_base) {
+        clear_base_connected(old_base);
+    }
+    let has_state = {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        st.sessions.keys().any(|(k, _)| k == server_key)
+            || st.sse_connected.contains_key(server_key)
+            || st.server_verdicts.contains_key(server_key)
+            || st.mcp_suppressed.contains_key(server_key)
+            || st.tunnels.has_server(server_key)
+            || !st.start_waiters.is_empty()
+    };
+    if !has_state {
+        app.kernel.slots.untracked(&BROWSER_RPC).reconcile_stamp.set(None);
+        return;
+    }
+    let now = Instant::now();
+    let mut disposed = Vec::new();
+    {
+        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        st.sse_connected.remove(server_key);
+        if st.server_verdicts.remove(server_key).is_some() {
+            st.probe_gen = st.probe_gen.saturating_add(1);
+        }
+        let drop_keys: Vec<Key> = st.sessions.keys().filter(|(k, _)| k == server_key).cloned().collect();
+        for key in drop_keys {
+            if let Some(mut old) = st.sessions.remove(&key) {
+                let _ = old.attach.step(AttachEvent::Dispose, now);
+                disposed.push(old);
+            }
+        }
+        st.reconcile_stamp.set(None);
+    }
+    for mut old in disposed {
+        old.dispose_cleanup(app);
+    }
+    sync_mcp_suppression(app);
+    tunnel::sync_remote_tunnels(app);
+    drain_start_waiters(app);
+}
+
+/// Disposes every attachment (active and parked), releases prompt-gate waiters, closes remote
+/// tunnels, and clears MCP suppression when the window closes.
+pub fn dispose_all(app: &mut App) {
+    release_start_waiters(app);
+    let now = Instant::now();
+    let mut disposed = Vec::new();
+    {
+        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        st.routed_sessions.clear();
+        st.on_screen = None;
+        st.created_starts.clear();
+        for (_, mut old) in std::mem::take(&mut st.sessions) {
+            let _ = old.attach.step(AttachEvent::Dispose, now);
+            disposed.push(old);
+        }
+        st.reconcile_stamp.set(None);
+        st.tabs_sync_stamp.set(None);
+    }
+    for mut old in disposed {
+        old.dispose_cleanup(app);
+    }
+    sync_mcp_suppression(app);
+    tunnel::sync_remote_tunnels(app);
+}

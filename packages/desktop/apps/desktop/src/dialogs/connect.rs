@@ -309,6 +309,8 @@ impl App {
             crate::terminal::invalidate_terminal_shell(self, Some(old_base));
         }
         crate::session::meta::flags::connection_replaced(self, key);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::surfaces::browser::rpc::on_server_replaced(self, key, old_base);
     }
 }
 

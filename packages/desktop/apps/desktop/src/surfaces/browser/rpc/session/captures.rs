@@ -16,7 +16,7 @@ pub(in super::super) const MAX_GLOBAL_IDLE_CAPTURE_BYTES: usize = 64 * 1024 * 10
 /// active commands or recordings.
 pub(in super::super) fn prune_idle_captures(
     sessions: &mut BTreeMap<(ServerKey, String), SessionAttachment>,
-    mut is_protected: impl FnMut(&str) -> bool,
+    mut is_protected: impl FnMut(&ServerKey, &str) -> bool,
 ) {
     let mut total: usize = sessions
         .values()
@@ -31,13 +31,13 @@ pub(in super::super) fn prune_idle_captures(
     while total > MAX_GLOBAL_IDLE_CAPTURE_BYTES {
         let victim_key = sessions
             .iter()
-            .filter(|((_, sid), att)| {
+            .filter(|((srv, sid), att)| {
                 att.active_commands.is_empty()
                     && att.trace_recording.is_none()
                     && att.cpu_started.is_empty()
                     && att.heap_chunks.is_empty()
                     && att.captures.values().any(|v| !v.is_empty())
-                    && !is_protected(sid)
+                    && !is_protected(srv, sid)
             })
             .min_by_key(|(_, att)| att.last_activity)
             .map(|(k, _)| k.clone());

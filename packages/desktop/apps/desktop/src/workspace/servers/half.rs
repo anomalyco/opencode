@@ -265,4 +265,27 @@ impl Checkout {
         }
         xor
     }
+
+    /// Order-independent untracked stamp of every parked server's handle, listing, `sessions`, and
+    /// `running` versions (`0` when no parked servers exist). Zero allocations on idle frames.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn parked_browser_rpc_stamp(&self) -> u64 {
+        if self.slot.parked.is_empty() { return 0; }
+        use std::hash::{Hash, Hasher};
+        let mut xor = 0u64;
+        for (key, meta, half) in &self.slot.parked {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                key,
+                &meta.base,
+                &meta.auth,
+                Tracked::id(&half.source),
+                Tracked::version(&half.source),
+                Tracked::untracked(&half.store).browser_rpc_stamp(),
+            )
+                .hash(&mut h);
+            xor ^= h.finish();
+        }
+        xor
+    }
 }

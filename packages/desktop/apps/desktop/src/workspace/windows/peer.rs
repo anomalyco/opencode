@@ -337,12 +337,48 @@ impl Link {
     /// Whether this server's known session list contains `sid`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_session(&self, sid: &str) -> bool {
+        self.with_server_data(|sessions, _| sessions.iter().any(|s| s.id == sid)).unwrap_or(false)
+    }
+
+    /// Reads this parked server's `sessions` and `running` without swapping or subscribing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_server_data<R>(&self, f: impl FnOnce(&[SessionInfo], &HashSet<String>) -> R) -> Option<R> {
         match &self.peer {
             Some(peer) => {
                 let vault = peer.vault.borrow();
-                vault.at == At::Home && vault.data.sessions.iter().any(|s| s.id == sid)
+                (vault.at == At::Home).then(|| {
+                    f(Tracked::untracked(&vault.data.sessions), Tracked::untracked(&vault.data.running))
+                })
             }
-            None => self.local.borrow().sessions.iter().any(|s| s.id == sid),
+            None => {
+                let local = self.local.borrow();
+                Some(f(Tracked::untracked(&local.sessions), Tracked::untracked(&local.running)))
+            }
+        }
+    }
+
+    /// O(1) untracked version stamp of `sessions` and `running` for parked `browser_rpc` reconcile
+    /// (omits `transcripts` so streaming deltas never invalidate the stamp).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn browser_rpc_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let hash_data = |d: &ServerData| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                Tracked::id(&d.sessions),
+                Tracked::version(&d.sessions),
+                Tracked::id(&d.running),
+                Tracked::version(&d.running),
+            )
+                .hash(&mut h);
+            h.finish()
+        };
+        match &self.peer {
+            Some(peer) => {
+                let v = peer.vault.borrow();
+                if v.at == At::Home { hash_data(&v.data) } else { 0 }
+            }
+            None => hash_data(&self.local.borrow()),
         }
     }
 

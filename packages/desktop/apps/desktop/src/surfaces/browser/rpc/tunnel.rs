@@ -36,6 +36,12 @@ pub(super) struct RemoteTunnelManager {
     tunnels: BTreeMap<ServerKey, ActiveTunnel>,
 }
 
+impl RemoteTunnelManager {
+    pub(super) fn has_server(&self, key: &ServerKey) -> bool {
+        self.tunnels.contains_key(key)
+    }
+}
+
 struct DesiredTunnel {
     server: Server,
     location: LocationRef,

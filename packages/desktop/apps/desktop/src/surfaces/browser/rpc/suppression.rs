@@ -28,9 +28,7 @@ pub(super) fn session_suppressed(
     {
         return true;
     }
-    if crate::servers::runtime::active(app) == server_key
-        && app.session(session_id).is_some_and(|info| info.browser == BrowserGrant::Held)
-    {
+    if super::reconcile::session_browser_grant_on(app, server_key, session_id) == Some(BrowserGrant::Held) {
         return true;
     }
     false

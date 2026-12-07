@@ -9,19 +9,39 @@ use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 
-use super::{BROWSER_RPC, BrowserRpcState, apply_batch_effects, session_directory};
+use super::reconcile::{session_browser_grant_on, session_directory_for, session_root_on, session_running_on};
+use super::{BROWSER_RPC, BrowserRpcState, apply_batch_effects};
 use crate::App;
 
 type Key = (ServerKey, String);
 
-/// A subagent routed before stays attached while its root's tab does: official keeps a tab's
-/// refs, the routed child's too, until the tab closes (`host-apis.tsx` `sessions`).
-pub(super) fn keep_subagents(app: &App, active_server: &ServerKey, open_dirs: &mut BTreeMap<Key, String>) {
-    let kept: Vec<Key> = app.kernel.slots.get(&BROWSER_RPC).routed_sessions.iter().filter(|k| k.0 == *active_server && !open_dirs.contains_key(*k)).cloned().collect();
+/// A subagent routed before stays attached while its root's tab does across both active and parked
+/// servers: official keeps a tab's refs, the routed child's too, until the tab closes
+/// (`host-apis.tsx` `sessions`).
+pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
+    let kept: Vec<Key> = app
+        .kernel
+        .slots
+        .get(&BROWSER_RPC)
+        .routed_sessions
+        .iter()
+        .filter(|k| !open_dirs.contains_key(*k))
+        .cloned()
+        .collect();
     for key in kept {
-        let root = app.panel_root(&key.1);
-        if root != key.1 && open_dirs.contains_key(&(active_server.clone(), root.to_owned())) && let Some(dir) = Some(session_directory(app, &key.1, "")).filter(|d| !d.is_empty()) {
-            open_dirs.insert(key, dir);
+        let root = session_root_on(app, &key.0, &key.1);
+        if root != key.1 && open_dirs.contains_key(&(key.0.clone(), root)) {
+            let fallback = app
+                .kernel
+                .slots
+                .untracked(&BROWSER_RPC)
+                .sessions
+                .get(&key)
+                .map_or("", |att| att.location.directory.as_str());
+            let dir = session_directory_for(app, &key.0, &key.1, fallback);
+            if !dir.is_empty() {
+                open_dirs.insert(key, dir);
+            }
         }
     }
 }
@@ -36,7 +56,10 @@ pub(super) fn keep_subagents(app: &App, active_server: &ServerKey, open_dirs: &m
 pub(super) fn unopened(app: &App, open_dirs: &BTreeMap<Key, String>) -> Vec<Key> {
     open_dirs
         .keys()
-        .filter(|k| app.running.contains(&k.1) && app.session(&k.1).is_some_and(|info| info.browser == BrowserGrant::Free))
+        .filter(|k| {
+            session_running_on(app, &k.0, &k.1)
+                && session_browser_grant_on(app, &k.0, &k.1) == Some(BrowserGrant::Free)
+        })
         .cloned()
         .collect()
 }
@@ -50,7 +73,7 @@ pub(super) fn released(app: &App) -> Vec<Key> {
         .sessions
         .iter()
         .filter(|(_, att)| matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced }))
-        .filter(|(k, _)| app.session(&k.1).is_some_and(|info| info.browser == BrowserGrant::Free))
+        .filter(|(k, _)| session_browser_grant_on(app, &k.0, &k.1) == Some(BrowserGrant::Free))
         .map(|(k, _)| k.clone())
         .collect()
 }
@@ -85,8 +108,16 @@ pub(super) fn came_on_screen(st: &mut BrowserRpcState, routed_now: Option<&Key>)
 /// `ready`, `open`). Never called for focus, a press, a key or an agent's action.
 pub fn person_came(app: &mut App, session_id: &str) {
     let now = Instant::now();
+    let active = crate::servers::runtime::active(app).clone();
     let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-    let Some((key, att)) = st.sessions.iter_mut().find(|(k, _)| k.1 == session_id) else { return };
+    let target = (active, session_id.to_owned());
+    let found = if st.sessions.contains_key(&target) {
+        Some(target)
+    } else {
+        st.sessions.keys().find(|(_, sid)| sid == session_id).cloned()
+    };
+    let Some(key) = found else { return };
+    let Some(att) = st.sessions.get_mut(&key) else { return };
     let effects = att.attach.step(AttachEvent::Take, now);
     if !effects.is_empty() {
         let batch = vec![(key.clone(), effects)];
