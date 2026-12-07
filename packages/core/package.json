@@ -77,10 +77,6 @@
       "node": "./src/effect/websocket-constructor/websocket-constructor.node.ts",
       "default": "./src/effect/websocket-constructor/websocket-constructor.node.ts"
     },
-    "#collect-garbage": {
-      "bun": "./src/codemode/collect-garbage.bun.ts",
-      "default": "./src/codemode/collect-garbage.noop.ts"
-    },
     "#x25519": {
       "workerd": "./src/machine/x25519.workerd.ts",
       "default": "./src/machine/x25519.ts"
