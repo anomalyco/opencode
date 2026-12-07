@@ -19,11 +19,11 @@ import { Heap } from "./heap"
 import { CpuProfile } from "./cpu-profile"
 import { ShutdownDeadline } from "./shutdown-deadline"
 
-// Keep requests to the local service off any proxy. Bun reads lowercase `no_proxy` alone whenever it is set, so both
-// spellings get the same merged list.
+// Keep requests to the local service off any proxy. Bun reads lowercase `no_proxy` alone whenever it is set, and
+// matches bracketed IPv6 hostnames literally, so both spellings get the same merged list including `[::1]`.
 const noProxy = [
   ...new Set(
-    [process.env.NO_PROXY, process.env.no_proxy, "127.0.0.1,localhost,::1"].flatMap((value) =>
+    [process.env.NO_PROXY, process.env.no_proxy, "127.0.0.1,localhost,::1,[::1]"].flatMap((value) =>
       (value ?? "").split(",").flatMap((entry) => entry.trim() || []),
     ),
   ),

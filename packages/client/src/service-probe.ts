@@ -49,14 +49,28 @@ export function same(left: Info, right: Info) {
   return left.id === right.id && left.version === right.version && left.url === right.url && left.pid === right.pid
 }
 
+/** Rewrite wildcard bind addresses to loopback so local clients can dial them and bypass HTTP proxies. */
+export function localUrl(raw: string) {
+  const url = URL.parse(raw)
+  if (url === null) return raw
+  const loopback = url.hostname === "0.0.0.0" ? "127.0.0.1" : url.hostname === "[::]" ? "[::1]" : undefined
+  if (loopback === undefined) return raw
+  url.hostname = loopback
+  if (url.pathname === "/" && !url.search && !url.hash && !raw.endsWith("/")) return url.origin
+  return url.href
+}
+
 /** Ask a registered owner for its health and classify the answer. */
 export async function probeResult(info: Info, timeout = defaultEnsureTiming.requestTimeout) {
+  const url = localUrl(info.url)
+  const target = URL.parse("/api/info", url)
+  if (target === null) return { service: undefined, timedOut: false }
   const endpoint = {
-    url: info.url,
+    url,
     auth: info.password === undefined ? undefined : { type: "basic", username: "opencode", password: info.password },
   } satisfies Endpoint
   const signal = AbortSignal.timeout(timeout)
-  const result = await fetch(new URL("/api/info", info.url), { headers: headers(endpoint), signal })
+  const result = await fetch(target, { headers: headers(endpoint), signal })
     .then(async (response) => ({
       response,
       body: response.status === 404 ? undefined : ((await response.json()) as unknown),

@@ -132,11 +132,12 @@ const loadSystemCertificates = Effect.try({
   catch: (error) => error,
 }).pipe(Effect.catch((error) => Effect.logWarning("failed to load system certificates", { error })))
 
-// Bun reads lowercase `no_proxy` alone whenever it is set, so both spellings get the same merged list.
+// Bun reads lowercase `no_proxy` alone whenever it is set and matches bracketed IPv6 hostnames literally,
+// so both spellings get the same merged list including `[::1]`.
 function ensureLoopbackNoProxy() {
   const noProxy = [
     ...new Set(
-      [process.env.NO_PROXY, process.env.no_proxy, "127.0.0.1,localhost,::1"].flatMap((value) =>
+      [process.env.NO_PROXY, process.env.no_proxy, "127.0.0.1,localhost,::1,[::1]"].flatMap((value) =>
         (value ?? "").split(",").flatMap((entry) => entry.trim() || []),
       ),
     ),
