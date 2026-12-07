@@ -221,6 +221,21 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const advance = Effect.fnUntraced(function* (turn: Turn) {
     const event = yield* take(turn.subscription)
+    if (event.type === "session.tool.progress") {
+      const current = yield* Ref.get(turn.state)
+      const childID = ACPTranslate.resumedChildID(current, event, turn.ctx)
+      if (childID) {
+        const session = yield* ACPClient.decodeSessionID(childID).pipe(
+          Effect.flatMap((sessionID) => input.client.session.get({ sessionID })),
+          Effect.option,
+        )
+        if (Option.isSome(session)) {
+          yield* Ref.update(turn.state, (state) =>
+            ACPTranslate.restoreChild(state, turn.ctx, session.value, event.data.sessionID),
+          )
+        }
+      }
+    }
     const folded = yield* Ref.modify(turn.state, (current) => {
       const next = ACPTranslate.fold(current, event, turn.ctx)
       return [next, next.state]
