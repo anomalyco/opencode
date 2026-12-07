@@ -27,8 +27,9 @@ export default Runtime.handler(
     }
     const endpoint = yield* Service.ensure(yield* ServiceConfig.options())
     const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+    // Before waiting for the tunnel, so a policy that turns off remote access fails here with its message.
+    const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
     const urls = yield* pairingURLs(client, input)
-    const pairing = yield* Effect.tryPromise(() => client.server.pair())
     const links = urls.map((url) => new URL(`/auth/connect/${pairing.code}`, url).href)
     // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
     const remote = urls.filter((url) => !isLoopback(new URL(url).hostname))
