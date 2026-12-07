@@ -564,7 +564,7 @@ export const layer = Layer.effect(
         compaction: runtimeInfo.settings?.compaction,
         cache: runtimeInfo.settings?.cache,
         // The WebSocket transport can't present a client certificate, so `tls` keeps the model on HTTP.
-        transport: Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,
+        transport: Provider.tls(provider?.settings ?? {}) ? "http" : runtimeInfo.settings?.transport,
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
       }
     })

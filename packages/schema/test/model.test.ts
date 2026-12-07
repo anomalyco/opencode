@@ -103,4 +103,11 @@ describe("Model.Settings", () => {
       providerOption: true,
     })
   })
+
+  test("accepts a transport override", () => {
+    const decode = Schema.decodeUnknownSync(Model.Settings)
+
+    for (const transport of ["http", "websocket"] as const) expect(decode({ transport })).toEqual({ transport })
+    expect(() => decode({ transport: "sse" })).toThrow()
+  })
 })
