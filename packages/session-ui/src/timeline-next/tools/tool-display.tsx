@@ -14,6 +14,7 @@ import {
   ToolRegistry,
   type ToolProps,
 } from "../../tools/tool-renderer"
+import { ToolMcpApp } from "../../tools/mcp-app-view"
 import { ToolResultImages, type ToolImage } from "../../tools/tool-result-images"
 import { CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, repeatCountOf, splitToolNamespace } from "../codemode"
 import { CodeModeLlmTool, CodeModeSearchTool, McpTool, RepeatBadge, RepeatedReadTool } from "./codemode-tools"
@@ -177,6 +178,7 @@ export function ToolDisplay(
             <Dynamic component={render()} {...toolProps} action={codeAction()} />
           </Match>
         </Switch>
+        <ToolMcpApp {...toolProps} />
         <ToolResultImages images={toolProps.images ?? []} onContentRendered={toolProps.onContentRendered} />
       </div>
     </Show>

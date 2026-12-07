@@ -189,12 +189,13 @@ const tools = (a: Place, b: Place) =>
       "roots",
       "typed",
     ])
-    expect(
-      yield* b.mcp.callTool({ server: "fixture", name: "echo", args: { text: "hi" }, sessionID: SESSION }),
-    ).toEqual({
+    const echoed = yield* b.mcp.callTool({ server: "fixture", name: "echo", args: { text: "hi" }, sessionID: SESSION })
+    // Modern servers name themselves in every result's `_meta`, which the result keeps for MCP Apps.
+    expect({ ...echoed, meta: undefined }).toEqual({
       isError: false,
       content: [{ type: "text", text: "hi" }],
       structured: { args: { text: "hi" }, sessionID: SESSION, progress: true },
+      meta: undefined,
     })
   })
 
