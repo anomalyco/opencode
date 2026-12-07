@@ -148,12 +148,12 @@ api! {
     gbm_bo_destroy: "gbm_bo_destroy" => fn(Bo);
 }
 
-/// One dmabuf plane; `modifier` None for the producer's implicit layout.
+/// One dmabuf plane with an explicit DRM format modifier.
 pub struct Plane {
     pub fd: i32,
     pub stride: u32,
     pub offset: u32,
-    pub modifier: Option<u64>,
+    pub modifier: u64,
 }
 
 /// An EGL context with no surface on one render node, through GBM.
@@ -298,14 +298,13 @@ impl Egl {
         ) else {
             return std::ptr::null_mut();
         };
-        let mut attribs = vec![
+        let attribs = [
             WIDTH, w, HEIGHT, h, LINUX_DRM_FOURCC, fourcc as i32,
             DMA_BUF_PLANE0_FD, fd, DMA_BUF_PLANE0_OFFSET, off, DMA_BUF_PLANE0_PITCH, pitch,
+            DMA_BUF_PLANE0_MODIFIER_LO, modifier as u32 as i32,
+            DMA_BUF_PLANE0_MODIFIER_HI, (modifier >> 32) as u32 as i32,
+            NONE,
         ];
-        if let Some(m) = modifier {
-            attribs.extend([DMA_BUF_PLANE0_MODIFIER_LO, m as u32 as i32, DMA_BUF_PLANE0_MODIFIER_HI, (m >> 32) as u32 as i32]);
-        }
-        attribs.push(NONE);
         // SAFETY: `fd` is a dmabuf the caller holds open for this call; EGL dups what it keeps.
         unsafe { (self.api.create_image)(self.display, std::ptr::null_mut(), LINUX_DMA_BUF, std::ptr::null_mut(), attribs.as_ptr()) }
     }

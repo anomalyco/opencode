@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-pane/src/device.rs
-revision 37
+revision 38
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -20,8 +20,8 @@ dcc95c6b7d896b01064b2124481851b2f900ecde apps/browser-engine/src/clipboard_gate.
 2f3d48333f108c96ddcfde466b15b766af74226a apps/browser-engine/src/cookies.rs
 5de9b6e2ff2fc9f8f3b38301354e3f68e2898a69 apps/browser-engine/src/d3d_frames.rs
 28ee51e2c48eb44b7a02101aa0c1c8550891a537 apps/browser-engine/src/diagnostics.rs
-ff348dd972aae8faa8d5d12fdbab6d278ac015af apps/browser-engine/src/dmabuf_frames/egl.rs
-3b5363ffd3cbcb41b0020d8a444aeba5b3e09e7c apps/browser-engine/src/dmabuf_frames/mod.rs
+cf714d8b629bd0d56698c56af9797a056083bf05 apps/browser-engine/src/dmabuf_frames/egl.rs
+fdda0bb65ba9b3d610e74673b465fe38a25325cc apps/browser-engine/src/dmabuf_frames/mod.rs
 0b1c30c450bd4fd68e7abe66c816747b118fb77d apps/browser-engine/src/dmabuf_frames/sync.rs
 5416edb556eae9902acfeeabd3972d5e9dd284fd apps/browser-engine/src/dmabuf_frames/trace.rs
 7f0007b384bb5b2b616d3210a4359b93579c8cfd apps/browser-engine/src/downloads.rs

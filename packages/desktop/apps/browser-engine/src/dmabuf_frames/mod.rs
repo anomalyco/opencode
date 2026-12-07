@@ -164,15 +164,17 @@ impl<'a> Source<'a> {
                 return Err(format!("CEF linear dmabuf plane size {} can't hold {min_bytes} bytes", p.size));
             }
         }
-        let modifier = (info.modifier != MOD_INVALID).then_some(info.modifier);
-        if let Some(m) = modifier {
-            gpu.check_modifier(fourcc, m)?;
+        // Reject implicit modifiers so cross-API Vulkan -> EGL import never guesses tiling
+        // from BO metadata (#1681, #2640); `ProducerFailed` reopens tabs in direct CEF BGRA.
+        if info.modifier == MOD_INVALID {
+            return Err(format!("CEF gave implicit dmabuf modifier {MOD_INVALID:#018x} for {} ({}x{} stride={} off={offset})", trace::format_label(fourcc), size.0, size.1, p.stride));
         }
+        gpu.check_modifier(fourcc, info.modifier)?;
         if !gpu.egl.make_current() {
             return Err("couldn't use the EGL context".into());
         }
         let sync = acquire(p.fd)?;
-        let plane = egl::Plane { fd: p.fd, stride: p.stride, offset, modifier };
+        let plane = egl::Plane { fd: p.fd, stride: p.stride, offset, modifier: info.modifier };
         let image = gpu.egl.import(plane, size.0, size.1, fourcc);
         if image.is_null() {
             let egl_err = gpu.egl.last_error();
@@ -348,12 +350,8 @@ impl Slot {
             unsafe { (api.gbm_bo_destroy)(bo) };
             return Err(format!("GBM linear buffer layout exceeds EGLint bounds ({width}x{height} stride={stride} off={offset})"));
         }
-        let image = egl.import(
-            egl::Plane { fd: fd.as_raw_fd(), stride, offset, modifier: Some(MOD_LINEAR) },
-            width,
-            height,
-            ARGB8888,
-        );
+        let plane = egl::Plane { fd: fd.as_raw_fd(), stride, offset, modifier: MOD_LINEAR };
+        let image = egl.import(plane, width, height, ARGB8888);
         let egl_err = image.is_null().then(|| egl.last_error());
         let (mut texture, mut framebuffer) = (0, 0);
         // SAFETY: GL calls on the current context over the image made above.
