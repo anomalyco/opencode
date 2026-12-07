@@ -259,6 +259,17 @@ function entryBusy(entry: WarmEntry | undefined): boolean {
   )
 }
 
+const GLOBAL_THIS = "globalThis"
+
+const isUntouchedGlobalThis = (item: CodeMode.SessionBinding) =>
+  item.name === GLOBAL_THIS && item.cellId === "cell-1" && item.lastCell === 1 && item.sizeHint === 0
+
+// Seed an empty per-session `globalThis` bag as a real binding so cell-1 writes persist and cold values unload cleanly.
+const seedGlobalThis = (session: CodeMode.Session<never>) =>
+  session.bindings().some((item) => item.name === GLOBAL_THIS)
+    ? Effect.void
+    : session.eval(`const ${GLOBAL_THIS} = {}`).pipe(Effect.ignore)
+
 function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
   let max = 0
   for (const item of bindings) if (item.lastCell > max) max = item.lastCell
@@ -393,6 +404,7 @@ const unloadCold = (entry: WarmEntry) =>
       .filter(
         (item) =>
           item.loaded &&
+          !isUntouchedGlobalThis(item) &&
           (item.sizeHint >= UNLOAD_IMMEDIATE_SIZE_HINT ||
             (entry.cellCounter > UNLOAD_AFTER_CELLS && item.lastCell <= cutoff)),
       )
@@ -770,7 +782,9 @@ export const make = Effect.gen(function* () {
       input.lock.epoch === entry.epoch && warm.get(input.sessionID) === entry && !isSuspended(entry)
     if (!isCurrent()) return
     const initialBindings = entry.session.bindings()
-    if (!entry.persisted && entry.cellCounter === 0 && initialBindings.length === 0) {
+    const hasNoUserBindings =
+      initialBindings.length === 0 || (initialBindings.length === 1 && isUntouchedGlobalThis(initialBindings[0]!))
+    if (!entry.persisted && entry.cellCounter === 0 && hasNoUserBindings) {
       entry.dirty = false
       entry.pendingMessageIDs.clear()
       if (isCurrent()) touchWarm(input.sessionID, entry)
@@ -1316,6 +1330,7 @@ export const make = Effect.gen(function* () {
                     : { _tag: "None" as const }
                 if (restored._tag === "Some") {
                   const session = restored.value as unknown as CodeMode.Session<never>
+                  yield* seedGlobalThis(session)
                   const next = makeWarmEntry({
                     session,
                     runtime: input.runtime,
@@ -1339,12 +1354,14 @@ export const make = Effect.gen(function* () {
 
             // When older-epoch rows may still remain in SQLite, pass undefined so the next save queries and prunes them.
             const tracked = makeStore(input.db, clearedState === "cleared" ? new Set() : undefined)
+            const session = input.runtime.experimental.session(undefined, {
+              extensions: input.extensions,
+              runId: input.runID,
+              store: tracked.store,
+            }) as unknown as CodeMode.Session<never>
+            yield* seedGlobalThis(session)
             const fresh = makeWarmEntry({
-              session: input.runtime.experimental.session(undefined, {
-                extensions: input.extensions,
-                runId: input.runID,
-                store: tracked.store,
-              }) as unknown as CodeMode.Session<never>,
+              session,
               runtime: input.runtime,
               modeKey: input.modeKey,
               store: tracked,

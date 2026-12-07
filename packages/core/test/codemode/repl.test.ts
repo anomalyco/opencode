@@ -1,5 +1,6 @@
 import { zstdDecompressSync } from "node:zlib"
 import { describe, expect } from "bun:test"
+import { zstdCompressSync } from "node:zlib"
 import { TestClock } from "effect/testing"
 import { CodeMode, Tool } from "@opencode/codemode"
 import { Context, Effect, Fiber, Layer, Schema } from "effect"
@@ -860,5 +861,242 @@ describe("CodeModeRepl", () => {
           repl.forget(sid)
         }
       }).pipe(Effect.scoped),
+  )
+
+  it.live("provides an isolated empty globalThis per REPL session that persists across cells and SQLite restore", () =>
+    Effect.gen(function* () {
+      const setup = yield* setupDb
+      const sidA = Session.ID.make("ses_gt_a")
+      const sidB = Session.ID.make("ses_gt_b")
+      const sidEmpty = Session.ID.make("ses_gt_empty")
+      yield* Effect.all([setup.insertSession(sidA), setup.insertSession(sidB), setup.insertSession(sidEmpty)])
+      const rt = CodeMode.make({})
+      const run = (sessionID: Session.ID, runID: string, code: string) =>
+        setup.repl
+          .program({
+            db: setup.db,
+            sessionID,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+
+      try {
+        // Untouched 1-shot cell still skips empty-cell-1 persistence.
+        expect(yield* run(sidEmpty, "e1", "return 1 + 1")).toMatchObject({ ok: true, value: 2 })
+        const emptyRow = yield* setup.db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sidEmpty))
+          .get()
+          .pipe(Effect.orDie)
+        expect(emptyRow).toBeUndefined()
+        setup.repl.forget(sidEmpty)
+        expect(yield* setup.repl.isEmpty(setup.db, sidEmpty, "full:plain")).toBe(true)
+
+        // Cell 1 with only globalThis mutations (no top-level declarations) still persists.
+        expect(yield* run(sidA, "a1", "const initial = Object.keys(globalThis); return initial")).toMatchObject({
+          ok: true,
+          value: [],
+        })
+        expect(
+          yield* run(sidB, "b1", "globalThis.x = 42; globalThis.fn = (n) => n * 2; return globalThis.x"),
+        ).toMatchObject({ ok: true, value: 42 })
+        const bRow = yield* setup.db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sidB))
+          .get()
+          .pipe(Effect.orDie)
+        expect(bRow).toBeDefined()
+
+        // Isolated across sessions and does not leak bare identifiers.
+        expect(yield* run(sidA, "a2", "Object.keys(globalThis)")).toMatchObject({ ok: true, value: [] })
+        expect(
+          yield* run(sidB, "b2", "[globalThis.x, globalThis.fn(21), Object.keys(globalThis), typeof x]"),
+        ).toMatchObject({ ok: true, value: [42, 42, ["x", "fn"], "undefined"] })
+
+        // Warm eviction + SQLite restore preserves both data and guest closures.
+        setup.repl.forget(sidB)
+        expect(setup.repl.isWarm(sidB)).toBe(false)
+        expect(yield* setup.repl.isEmpty(setup.db, sidB, "full:plain")).toBe(false)
+        expect(yield* run(sidB, "b3", "[globalThis.x, globalThis.fn(10), Object.keys(globalThis)]")).toMatchObject({
+          ok: true,
+          value: [42, 20, ["x", "fn"]],
+        })
+
+        // Cold globalThis spills to blob store after UNLOAD_AFTER_CELLS untouched cells and faults back in.
+        for (let i = 1; i <= CodeModeRepl.UNLOAD_AFTER_CELLS + 1; i++) {
+          expect(yield* run(sidB, `b_idle_${i}`, `const k${i} = ${i}; k${i}`)).toMatchObject({ ok: true, value: i })
+        }
+        const blobs = yield* setup.db
+          .select()
+          .from(CodeModeReplBlobRefTable)
+          .where(eq(CodeModeReplBlobRefTable.session_id, sidB))
+          .all()
+          .pipe(Effect.orDie)
+        expect(blobs.length).toBeGreaterThan(0)
+        setup.repl.forget(sidB)
+        expect(yield* run(sidB, "b_fault", "[globalThis.x, globalThis.fn(5)]")).toMatchObject({
+          ok: true,
+          value: [42, 10],
+        })
+      } finally {
+        setup.repl.forget(sidA)
+        setup.repl.forget(sidB)
+        setup.repl.forget(sidEmpty)
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("persists globalThis values and closures across suspend and resume", () =>
+    Effect.gen(function* () {
+      const setup = yield* setupDb
+      const sid = Session.ID.make("ses_gt_suspend")
+      yield* setup.insertSession(sid)
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<number>()
+      const makeSuspendRuntime = () =>
+        CodeMode.make({
+          tools: {
+            waitNum: Tool.make({
+              description: "wait",
+              input: Schema.Struct({}),
+              output: Schema.Number,
+              execute: Tool.idempotent(() =>
+                Effect.promise(async () => {
+                  entered.resolve()
+                  return await gate.promise
+                }),
+              ),
+            }),
+          },
+        })
+
+      try {
+        const rt1 = makeSuspendRuntime()
+        expect(
+          yield* setup.repl
+            .program({
+              db: setup.db,
+              sessionID: sid,
+              messageID: undefined,
+              runID: "gt_seed",
+              runtime: rt1,
+              extensions: [],
+              modeKey: "full:plain",
+              code: "globalThis.x = 42; globalThis.fn = (n) => n * 2",
+              bindings: undefined,
+            })
+            .run(),
+        ).toMatchObject({ ok: true })
+
+        const prog = setup.repl.program({
+          db: setup.db,
+          sessionID: sid,
+          messageID: undefined,
+          runID: "gt_mid",
+          runtime: rt1,
+          extensions: [],
+          modeKey: "full:plain",
+          code: "globalThis.mid = await tools.waitNum({}); return [globalThis.x, globalThis.fn(globalThis.mid)]",
+          bindings: undefined,
+        })
+        const fiber = yield* prog.run().pipe(Effect.forkChild)
+        yield* Effect.promise(() => entered.promise)
+        const suspended = yield* prog.suspend()
+        expect(suspended.ok).toBe("suspended")
+        if (suspended.ok !== "suspended") return
+        yield* Fiber.join(fiber)
+
+        setup.repl.forget(sid)
+        gate.resolve(7)
+        const rt2 = makeSuspendRuntime()
+        expect(
+          yield* setup.repl
+            .resume({
+              db: setup.db,
+              sessionID: sid,
+              messageID: undefined,
+              runID: "gt_mid",
+              runtime: rt2,
+              extensions: [],
+              modeKey: "full:plain",
+              state: CodeMode.toBytes(suspended.state),
+            })
+            .run(),
+        ).toMatchObject({ ok: true, value: [42, 14] })
+
+        expect(
+          yield* setup.repl
+            .program({
+              db: setup.db,
+              sessionID: sid,
+              messageID: undefined,
+              runID: "gt_after",
+              runtime: rt2,
+              extensions: [],
+              modeKey: "full:plain",
+              code: "Object.keys(globalThis)",
+              bindings: undefined,
+            })
+            .run(),
+        ).toMatchObject({ ok: true, value: ["x", "fn", "mid"] })
+      } finally {
+        gate.resolve(0)
+        setup.repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("seeds globalThis when restoring a persisted snapshot created without it", () =>
+    Effect.gen(function* () {
+      const setup = yield* setupDb
+      const sid = Session.ID.make("ses_gt_legacy")
+      yield* setup.insertSession(sid)
+      const rt = CodeMode.make({})
+      const legacy = rt.experimental.session()
+      yield* legacy.eval("const prior = 9")
+      const snap = yield* legacy.save()
+      const raw = CodeMode.toBytes(snap)
+
+      yield* setup.db
+        .insert(CodeModeReplSessionTable)
+        .values({
+          session_id: sid,
+          visible_seq: 1,
+          root_blob: zstdCompressSync(raw),
+          bytes: raw.byteLength,
+          metadata: { mode: "full:plain", build: snap.header.build },
+          time_updated: NOW,
+        })
+        .run()
+        .pipe(Effect.orDie)
+
+      try {
+        expect(
+          yield* setup.repl
+            .program({
+              db: setup.db,
+              sessionID: sid,
+              messageID: undefined,
+              runID: "legacy_1",
+              runtime: rt,
+              extensions: [],
+              modeKey: "full:plain",
+              code: "globalThis.added = prior + 1; [prior, globalThis.added, Object.keys(globalThis)]",
+              bindings: undefined,
+            })
+            .run(),
+        ).toMatchObject({ ok: true, value: [9, 10, ["added"]] })
+      } finally {
+        setup.repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
   )
 })
