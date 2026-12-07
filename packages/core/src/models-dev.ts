@@ -854,7 +854,6 @@ export const layer = (options?: Options) =>
         pending?: {
           readonly snapshots: readonly Snapshot[]
           readonly dateCosts: readonly DateCost[]
-          readonly day: string
         }
         meta?: typeof CacheMeta.Type
       } = {}
@@ -863,8 +862,7 @@ export const layer = (options?: Options) =>
         const pending = memory.pending
         if (!pending) return
         memory.pending = undefined
-        const today = utcDay()
-        return pending.day === today ? pending.snapshots : applyDateCosts(pending.snapshots, pending.dateCosts, today)
+        return applyDateCosts(pending.snapshots, pending.dateCosts, utcDay())
       }
 
       const evictCache = () => Effect.andThen(kv.remove(key), kv.remove(metaKey))
@@ -1015,11 +1013,10 @@ export const layer = (options?: Options) =>
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
-              const day = utcDay()
               const dateCosts: DateCost[] = []
               const snapshots = yield* normalize(catalog, dateCosts)
               yield* writeCache(snapshots, dateCosts, response.etag, digest)
-              memory.pending = { snapshots: applyDateCosts(snapshots, dateCosts, day), dateCosts, day }
+              memory.pending = { snapshots, dateCosts }
               yield* invalidate
               yield* bus.publish(ModelsDev.Event.Refreshed, {}, { global: true })
             }),
