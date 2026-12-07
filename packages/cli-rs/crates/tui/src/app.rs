@@ -42,6 +42,8 @@ pub struct Launch {
     /// Kept alive while the TUI runs: dropping a standalone connection stops its server.
     pub keep: Box<dyn std::any::Any>,
     pub plugins: Option<crate::plugins::host::External>,
+    /// The terminal's OSC 7577 token ([`crate::features::program_resume`]).
+    pub resume_token: Option<String>,
 }
 
 /// The shared context. Held as `Rc<Tui>`; widget callbacks keep a [`Weak`].
@@ -68,6 +70,8 @@ pub struct Tui {
     pub(crate) location: crate::features::location::LocationState,
     pub(crate) overlays: crate::features::overlays::Overlays,
     pub(crate) title: crate::features::title::Title,
+    /// The resume command the terminal has ([`crate::features::program_resume`]); empty for none.
+    pub(crate) resume: RefCell<Vec<String>>,
     /// The one pending release of the terminal to another program.
     pub(crate) foreground: crate::features::foreground::Foreground,
     /// The custom-theme scans asked for so far; only the last one's result applies ([`discover_themes`]).
@@ -83,6 +87,13 @@ pub struct Tui {
     pub terminals: crate::terminal::Terminals,
     pub client_mcp: crate::client_mcp::ClientMcp,
     pub composer: crate::composer::Memory,
+    /// Rich media: the viewer and the players of inline tiles.
+    pub media: crate::media::Media,
+    /// The channel feature flags resolve with: the TUI storage channel, or `test` without roots, as TypeScript's test
+    /// fixtures name it.
+    flag_channel: String,
+    /// `OPENCODE_FLAGS` when the TUI started.
+    flag_overrides: Option<String>,
     /// Inbox items with a pending action in flight ([`crate::routes::session::queued::mutate`]).
     pub(crate) pending_actions: RefCell<std::collections::HashSet<String>>,
     files: Option<Files>,
@@ -125,6 +136,26 @@ struct StoreMail;
 struct StatusChanged(events::State);
 
 impl Tui {
+    /// `useRichMedia`: the `rich_media` feature flag, resolved from this TUI's config, channel and `OPENCODE_FLAGS`.
+    pub fn rich_media(&self) -> bool {
+        crate::media::rich_media(&self.settings.config().info, self.flag_channel(), self.flag_overrides())
+    }
+
+    /// The channel feature flags resolve with (`app.channel`).
+    pub fn flag_channel(&self) -> &str {
+        &self.flag_channel
+    }
+
+    /// `OPENCODE_FLAGS`, read once at startup (`Args::flags`).
+    pub fn flag_overrides(&self) -> Option<&str> {
+        self.flag_overrides.as_deref()
+    }
+
+    /// `useTranscriptMedia`: whether the transcript shows images and the files tools return.
+    pub fn transcript_media(&self) -> bool {
+        crate::media::transcript_media(&self.settings.config().info, self.rich_media())
+    }
+
     /// The route on screen. Shared, so reading it every frame copies nothing.
     pub fn route(&self) -> Rc<Route> {
         self.route.borrow().clone()
@@ -272,6 +303,7 @@ impl Tui {
         crate::features::title::route_changed(self);
         crate::features::devtools::route_changed(self);
         crate::features::attention::program_status::sync(self);
+        crate::features::program_resume::sync(self);
         self.app.request_redraw();
     }
 
@@ -437,7 +469,7 @@ impl Tui {
         let prompt = self.textarea.borrow().as_ref().is_some_and(|textarea| is_focused(&self.app, textarea));
         self.navigate(Route::clone(&self.route()));
         let textarea = self.textarea.borrow().clone();
-        if let Some(textarea) = textarea.filter(|_| prompt && !self.dialogs.is_open()) {
+        if let Some(textarea) = textarea.filter(|_| prompt && !self.dialogs.is_open() && !self.media.viewer_open()) {
             self.app.focus(&textarea);
         }
     }
@@ -467,11 +499,14 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     let runtime = app.runtime();
     let _guard = runtime.enter();
     let proxy = app.proxy();
+    let flag_channel = deps.roots.as_ref().map_or_else(|| "test".to_owned(), |roots| roots.storage_channel.clone());
+    let flag_overrides = args.flags.clone();
+    let rich_media = crate::media::rich_media(&deps.config.info, &flag_channel, flag_overrides.as_deref());
     let data = Data::new(
         deps.client.clone(),
         Options {
             directory: deps.directory.clone(),
-            omit_tool_file_data: !crate::features::system_commands::image_preview(&deps.config.info),
+            omit_tool_file_data: !crate::media::transcript_media(&deps.config.info, rich_media),
             ..Options::default()
         },
         runtime.clone(),
@@ -490,6 +525,11 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         cache: roots.paths.cache.clone(),
     });
     let theme = ThemeState::new(theme_options(app, &deps.config.info, files.as_ref()));
+    // Video files copied out of refs and data URIs for playback; without roots, as in tests, a private directory.
+    let media_directory = files.as_ref().map_or_else(
+        || std::env::temp_dir().join(format!("opencode-media-{}", std::process::id())),
+        |files| files.cache.join("media"),
+    );
 
     let textarea: Rc<RefCell<Option<Textarea>>> = Rc::default();
     let keybinds = Keybinds::resolve(&deps.config.keybinds(), !cfg!(windows)).unwrap_or_else(|error| {
@@ -560,6 +600,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         location: Default::default(),
         overlays: Default::default(),
         title: Default::default(),
+        resume: Default::default(),
         foreground: Default::default(),
         theme_scans: Cell::new(0),
         theme_selected: RefCell::default(),
@@ -572,6 +613,9 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         terminals: Default::default(),
         client_mcp: Default::default(),
         composer: Default::default(),
+        media: crate::media::Media::new(media_directory),
+        flag_channel,
+        flag_overrides,
         pending_actions: RefCell::default(),
         files,
         route: RefCell::new(Rc::new(Route::Home)),
@@ -627,6 +671,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     }
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
+    crate::media::install(&tui);
     crate::features::startup::run(&tui, deps.continue_);
     tui
 }
@@ -650,13 +695,17 @@ pub fn options() -> AppOptions {
 }
 
 /// Runs the TUI on the terminal until it quits.
-pub fn run(launch: Launch) -> opentui::Result<()> {
+pub fn run(mut launch: Launch) -> opentui::Result<()> {
     let mut options = options();
     options.host.terminal.mouse = crate::features::system_commands::mouse_tracking(&launch.deps.config);
     if let Some(manifest) = crate::features::drive::manifest() {
         return crate::features::drive::run(manifest?, options, launch);
     }
     let app = App::new(options)?;
+    // Before the first route mounts: OpenTUI drops a report made without the token.
+    if let Some(token) = launch.resume_token.take() {
+        app.set_program_resume_token(token);
+    }
     // Around the hook `App::new` installed, which restores the terminal: a plugin's panic its catch stops is not the
     // end of the app.
     opencode_plugin::contain::filter_panics();
@@ -772,6 +821,7 @@ fn install_keys(tui: &Rc<Tui>) {
         command("app.exit", |tui| {
             crate::features::title::clear(tui);
             crate::features::attention::program_status::clear(tui);
+            crate::features::program_resume::clear(tui);
             tui.app.quit();
         })
         .title("Exit the app")
@@ -800,6 +850,12 @@ fn install_keys(tui: &Rc<Tui>) {
             .group("Session")
             .palette()
             .slash(slash("open", &["projects", "project"])),
+        command("automations.list", crate::dialogs::automations::show)
+            .title("Automations")
+            .group("System")
+            .palette()
+            .enabled(Condition::when(bind!(tui, |tui| tui.settings.experiment("automations"))))
+            .slash(slash("automations", &[])),
         command(COMMAND_PALETTE_COMMAND, crate::dialogs::palette::show),
     ]);
     let exit = KeymapLayer::default()
@@ -856,8 +912,6 @@ fn app_commands() -> Vec<String> {
             "agent.cycle",
             "variant.cycle",
             "variant.list",
-            "speed.cycle",
-            "speed.list",
             "agent.cycle.reverse",
             "provider.connect",
             "opencode.highlights",

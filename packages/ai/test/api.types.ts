@@ -7,8 +7,9 @@ import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIDecisions } from "../src/protocols/openai-decisions.js"
 import { OpenAIEmbeddings } from "../src/protocols/openai-embeddings.js"
 import { OpenAIImages, type OpenAIImageOptions } from "../src/protocols/openai-images.js"
-import type { LanguageModel } from "../src/schema/index.js"
+import { ModelID, ProviderID, type LanguageModel } from "../src/schema/index.js"
 import { Provider } from "../src/provider.js"
+import { OpenAIImages as OpenAIImagesApi } from "../src/apis.js"
 
 const kind: Api.Kind = OpenAIChat.api.kind
 const language: "language" = OpenAIChat.api.kind
@@ -36,7 +37,15 @@ const both = {
 Api.http(both)
 
 const imageKind: "image" = OpenAIImages.api.kind
-const image: ImageModel<OpenAIImageOptions> = Api.bind(OpenAIImages.api, "p").model({ id: "gpt-image-1" })
+const image: ImageModel<OpenAIImageOptions> = {
+  kind: "image",
+  id: ModelID.make("gpt-image-1"),
+  provider: ProviderID.make("p"),
+  api: OpenAIImagesApi,
+  auth: { type: "none" },
+}
+// @ts-expect-error a model's kind is its API's
+const misfiled: ImageModel = { ...image, kind: "video" }
 
 const provider = Provider.make({
   id: "p",
@@ -48,9 +57,9 @@ const provider = Provider.make({
   },
 })()
 const chat: LanguageModel = provider.model("m")
-const providerImage: ImageModel<OpenAIImageOptions> = provider.model("m", { api: "openai-images" })
-const decision: DecisionModel = provider.model("m", { api: "openai-decisions" })
-const embedding: EmbeddingModel = provider.model("m", { api: "openai-embeddings" })
+const providerImage: ImageModel<OpenAIImageOptions> = provider.image("m", { api: "openai-images" })
+const decision: DecisionModel = provider.decision("m", { api: "openai-decisions" })
+const embedding: EmbeddingModel = provider.embedding("m", { api: "openai-embeddings" })
 
 // @ts-expect-error an image protocol is not a speech API
 Api.http({ name: "bad", kind: "speech", protocol: OpenAIImages.protocol, path: "/" })

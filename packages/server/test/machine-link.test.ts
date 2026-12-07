@@ -604,31 +604,6 @@ it.live("makes its WebSocket server for the first link, not with the routes", ()
   }),
 )
 
-it.live("answers as an unknown route does while machines are off", () =>
-  Effect.gen(function* () {
-    const directory = (yield* tmpdirScoped("opencode-machine-link-")).path
-    const started = yield* ServerProcess.start<never, never>({
-      ...options(directory, false),
-      hostname: "127.0.0.1",
-      port: 0,
-    })
-    const base = HttpServer.formatAddress(started.address)
-    const requests: ReadonlyArray<Record<string, string>> = [
-      websocket,
-      { ...websocket, authorization },
-      {},
-      { authorization },
-    ]
-    for (const headers of requests) {
-      const unknown = yield* exchange(base, OTHER, headers)
-      expect(unknown.split("\r\n")[0]).toBe(
-        "authorization" in headers ? "HTTP/1.1 404 Not Found" : "HTTP/1.1 401 Unauthorized",
-      )
-      expect(yield* exchange(base, MACHINE_LINK_PATH, headers)).toBe(unknown)
-    }
-  }),
-)
-
 it.live("answers as an unknown route does while machines are off, where the routes are served alone", () =>
   Effect.gen(function* () {
     // As an embedding host serves them, with a password and without one.

@@ -342,6 +342,8 @@ impl Child {
     /// stays queued, so the host's overflow cannot drain behind a test that needs it full.
     #[doc(hidden)]
     pub fn hold_input(&self, held: bool) {
+        // Under the lock: a writer between its check and its wait would miss the release.
+        let _out = lock(&self.shared.out);
         self.shared.input_held.store(held, Ordering::Release);
         self.shared.out_ready.notify_all();
     }

@@ -49,12 +49,12 @@ export const ROW_ITEMS = [
 
 export type RowItem = (typeof ROW_ITEMS)[number]
 
-export const LANES = ["line1", "line2", "hidden"] as const
+export const LANES = ["line1", "line2", "line3", "hidden"] as const
 
 export type Lane = (typeof LANES)[number]
 
 /** Items that can show as an icon alone or as an icon and a name. Below 200 px they always show as icons. */
-export const FORM_ITEMS = ["branch", "server"] as const
+export const FORM_ITEMS = ["branch", "worktree", "server"] as const
 
 export type FormItem = (typeof FORM_ITEMS)[number]
 
@@ -65,6 +65,8 @@ export type ItemForm = (typeof ITEM_FORMS)[number]
 export type RowLayout = {
   line1: RowItem[]
   line2: RowItem[]
+  /** Empty by default; only a Custom layout puts items here. */
+  line3: RowItem[]
   hidden: RowItem[]
   forms: Record<FormItem, ItemForm>
 }
@@ -72,9 +74,16 @@ export type RowLayout = {
 /** Detailed rows: the Inbox card's two lines. */
 export const DEFAULT_ROW_LAYOUT: RowLayout = {
   line1: ["projectIcon", "title", "time"],
-  line2: ["projectName", "branch", "server"],
-  hidden: ["worktree", "subagents"],
-  forms: { branch: "name", server: "name" },
+  line2: ["projectName", "worktree", "branch", "server"],
+  line3: [],
+  hidden: ["subagents"],
+  forms: { branch: "name", worktree: "icon", server: "name" },
+}
+
+/** A Custom layout before you change it: Detailed's lines, with the branch as an icon whose name is its tooltip. */
+export const DEFAULT_CUSTOM_LAYOUT: RowLayout = {
+  ...DEFAULT_ROW_LAYOUT,
+  forms: { ...DEFAULT_ROW_LAYOUT.forms, branch: "icon" },
 }
 
 /** Persisted under `settings.v3` → `navigation`. Read with `settings.navigation.get()`, write with `.set(partial)`. */
@@ -197,14 +206,8 @@ export type NavigationGroups = {
 
 export const EMPTY_NAVIGATION_GROUPS: NavigationGroups = { groups: [], membership: {}, order: [] }
 
-/** Temporary, from the Customize menu only; never saved. Project ids are `navigationKey(server, projectID)` or "none". */
-export type NavigationFilters = { query: string; status: Status[]; project: string[]; server: ServerConnection.Key[] }
-
-export const EMPTY_FILTERS: NavigationFilters = { query: "", status: [], project: [], server: [] }
-
 /** Window-local view state the list owns (not persisted settings). */
 export type NavigationViewState = {
-  filters: NavigationFilters
   /** Collapsed section ids. */
   collapsed: Record<string, boolean>
   /** Extra rows revealed per section id by Show more. */
@@ -251,6 +254,11 @@ export type SessionRow = {
   archived: boolean
   /** Running sessions among its descendants, for the "Running subagents" row item; undefined reads as 0. */
   runningChildren?: number
+  /**
+   * On the last row shown below a parent with more than `SUBAGENT_LIMIT` subagents: a View all row for it, at the
+   * subagents' depth, follows this one. Several when parents above end on the same row.
+   */
+  more?: { parent: NavigationKey; count: number; depth: number }[]
 }
 
 export type DraftRow = { kind: "draft"; key: DraftKey; draft: NavDraft; open: boolean; selected: boolean }
@@ -299,10 +307,8 @@ export type ListView = {
   sections: Section[]
   /** Every rendered row key in display order: keyboard navigation and ⌘1–9 follow it. */
   order: RowKey[]
-  /** No session at all (before filters). */
+  /** No session at all. */
   empty: boolean
-  /** Sessions exist but filters hide them all. */
-  filteredOut: boolean
 }
 
 /** The current layout, read once on first enable. Values as the settings accessors return them. */
@@ -338,6 +344,12 @@ export type ArchiveKeep = {
  * server times. Stored under `session.preferences` → `hiddenUntilReply`.
  */
 export type HiddenUntilReply = Record<NavigationKey, number>
+
+/**
+ * The most subagents a parent shows in the list. Only ones running, waiting on you or selected list; View all opens
+ * the parent for every one. Ones that need you show past the limit.
+ */
+export const SUBAGENT_LIMIT = 3
 
 /** Selects the next row that needs you, wrapping. Unlike `session.next.unseen`, it skips unread rows. */
 export const NEXT_ATTENTION_COMMAND = { id: "session.next.attention", keybind: "alt+j" }

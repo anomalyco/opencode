@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test"
 import { ServerConnection } from "@/runtime/server/registry"
 import {
   DEFAULT_NAVIGATION,
-  EMPTY_FILTERS,
   EMPTY_NAVIGATION_GROUPS,
   draftKey,
   navigationKey,
@@ -81,7 +80,7 @@ const input = (patch: Partial<ViewInput> = {}): ViewInput => ({
     { server: LOCAL, id: "app", name: "App" },
     { server: REMOTE, id: "web", name: "Website" },
   ],
-  view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: {} },
+  view: { collapsed: {}, expanded: {} },
   ...patch,
 })
 
@@ -120,7 +119,7 @@ describe("navigationView", () => {
     expect(keys(section(week.sections, "main"))).not.toContain(key("loose"))
     expect(section(week.sections, "main")?.more).toBe(1)
 
-    const expanded = view({ view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: { main: 10 } } }, { show: "week" })
+    const expanded = view({ view: { collapsed: {}, expanded: { main: 10 } } }, { show: "week" })
 
     expect(keys(section(expanded.sections, "main"))).toContain(key("loose"))
   })
@@ -185,7 +184,7 @@ describe("navigationView", () => {
 
   test("Show more adds Show's step to a group and to the ungrouped list", () => {
     const result = view(
-      { view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: { [`project:${key("app")}`]: 5 } } },
+      { view: { collapsed: {}, expanded: { [`project:${key("app")}`]: 5 } } },
       { groupBy: "project", show: "5" },
     )
 
@@ -285,7 +284,7 @@ describe("navigationView", () => {
     const sessions = [
       ...SESSIONS,
       session("child", { parentID: "app-0", status: "approval", requestSince: NOW - 5 * minute, activity: NOW }),
-      session("grandchild", { parentID: "child", activity: NOW - 20 * day }),
+      session("grandchild", { parentID: "child", status: "working", activity: NOW - 20 * day }),
     ]
 
     const result = view({ sessions }, { subagents: true, show: "10" })
@@ -296,6 +295,42 @@ describe("navigationView", () => {
     expect(main?.rows.slice(0, 3).map((row) => (row.kind === "session" ? row.depth : -1))).toEqual([0, 1, 2])
     expect(main?.rows[0]).toMatchObject({ status: "idle", request: undefined })
     expect(main?.rows[1]).toMatchObject({ status: "approval" })
+  })
+
+  test("a parent shows its three newest running subagents and any that need you, then View all", () => {
+    const sessions = [
+      ...SESSIONS,
+      ...[1, 2, 3, 4, 5].map((index) =>
+        session(`sub-${index}`, { parentID: "app-0", status: "working", activity: NOW - index * minute }),
+      ),
+      session("done", { parentID: "app-0", activity: NOW }),
+      session("waiting", { parentID: "app-0", status: "approval", requestSince: NOW - day, activity: NOW - day }),
+    ]
+
+    const main = section(view({ sessions }, { subagents: true, show: "30" }).sections, "main")
+
+    expect(keys(main)?.slice(0, 5)).toEqual([key("app-0"), key("sub-1"), key("sub-2"), key("waiting"), key("app-1")])
+    expect(main?.rows[3]).toMatchObject({ more: [{ parent: key("app-0"), count: 7, depth: 1 }] })
+    expect(main?.rows[2]).not.toHaveProperty("more")
+  })
+
+  test("an idle subagent stays while a subagent below it waits on you or is selected", () => {
+    const sessions = [
+      ...SESSIONS,
+      session("idle-child", { parentID: "app-0", activity: NOW }),
+      session("waiting", { parentID: "idle-child", status: "approval", requestSince: NOW - minute, activity: NOW }),
+      session("idle-other", { parentID: "app-1", activity: NOW }),
+      session("picked", { parentID: "idle-other", activity: NOW }),
+    ]
+
+    const result = view({ sessions, selected: key("picked") }, { subagents: true, show: "30" })
+
+    const shown = keys(section(result.sections, "main"))
+
+    expect(shown).toContain(key("waiting"))
+    expect(shown?.slice(0, 3)).toEqual([key("app-0"), key("idle-child"), key("waiting")])
+    expect(shown).toContain(key("picked"))
+    expect(result.order).toContain(key("picked"))
   })
 
   test("a child that needs you keeps its parents past the limit", () => {
@@ -358,10 +393,7 @@ describe("navigationView", () => {
 
     const collapsed = { [`project:${key("app")}`]: true, [`project:${key("web", REMOTE)}`]: true }
 
-    const result = view(
-      { sessions, selected: key("app-8"), view: { filters: EMPTY_FILTERS, collapsed, expanded: {} } },
-      { groupBy: "project" },
-    )
+    const result = view({ sessions, selected: key("app-8"), view: { collapsed, expanded: {} } }, { groupBy: "project" })
 
     const app = section(result.sections, `project:${key("app")}`)
 
@@ -370,35 +402,10 @@ describe("navigationView", () => {
     expect(section(result.sections, `project:${key("web", REMOTE)}`)?.hiddenMark).toBe("attention")
   })
 
-  test("filters and search narrow sessions and drafts; filteredOut when nothing matches", () => {
-    const filters = { ...EMPTY_FILTERS, query: "WEB-", server: [REMOTE], project: [key("web", REMOTE)] }
-
-    const result = view({ drafts: [draft("d")], view: { filters, collapsed: {}, expanded: {} } }, { show: "all" })
-
-    expect(result.order).toHaveLength(8)
-    expect(result.filteredOut).toBe(false)
-
-    const none = view({
-      drafts: [draft("d")],
-      view: { filters: { ...EMPTY_FILTERS, status: ["failed"] }, collapsed: {}, expanded: {} },
-    })
-
-    expect(none.sections).toEqual([])
-    expect(none.filteredOut).toBe(true)
-    expect(none.empty).toBe(false)
-
-    const loose = view(
-      { view: { filters: { ...EMPTY_FILTERS, project: ["none"] }, collapsed: {}, expanded: {} } },
-      { show: "all" },
-    )
-
-    expect(loose.order).toEqual([key("loose")])
-  })
-
   test("empty when there is no session or draft", () => {
     const result = view({ sessions: [] })
 
-    expect(result).toEqual({ sections: [], order: [], empty: true, filteredOut: false })
+    expect(result).toEqual({ sections: [], order: [], empty: true })
   })
 
   test("rows know whether they are open, pinned and selected", () => {
@@ -450,7 +457,7 @@ describe("runningDescendants", () => {
         now: NOW,
         servers: [{ key: LOCAL, name: "Local" }],
         projects: [],
-        view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: {} },
+        view: { collapsed: {}, expanded: {} },
       },
       DEFAULT_NAVIGATION,
     )

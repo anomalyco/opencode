@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "xai-video", name: "xAI Video", provider: "xai" })
@@ -184,7 +184,7 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
     ],
     // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds.
     usage: ProviderShared.xaiUsage(decoded.usage),
-    providerMetadata: {
+    native: {
       xai: {
         requestId: context.token,
         model: decoded.model ?? undefined,

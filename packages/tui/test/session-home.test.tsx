@@ -27,7 +27,7 @@ test.each([
   "prepend-failure",
 ])("Home loads a stable, bounded beginning (%s)", async (mode) => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const session = {
@@ -62,6 +62,7 @@ test.each([
   const finish = Promise.withResolvers<void>()
   const prior = Promise.withResolvers<void>()
   const aborted = Promise.withResolvers<void>()
+  const ready = Promise.withResolvers<void>()
   const events = createEventStream()
   const calls = createFetch(async (url, request) => {
     if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
@@ -106,12 +107,14 @@ test.each([
         update: async () => ({}),
       },
       packages: { prepare: async () => ({ directory: "" }) },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       args: { sessionID: "ses_test" },
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    // Frame passes count from the app's first frame; before it, run() is still fetching the location and scanning plugins.
+    await Promise.race([ready.promise, task])
     await waitForHighlightedFrame(setup, (frame) => frame.includes("History message 0399"))
     const findScrollBox = (root: Renderable): ScrollBoxRenderable | undefined =>
       root instanceof ScrollBoxRenderable && root.getRenderable("message-399")

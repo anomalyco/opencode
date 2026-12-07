@@ -3,10 +3,12 @@ import type { PromptAttachment, SessionInboxInfo } from "@opencode/client/promis
 import type { ComposerDelivery } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ContextItem, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
+import { extractPromptFromMessage } from "@/composer/prompt"
 import { appendPrompt, clonePrompt, isAttachment, promptLength } from "@/composer/prompt-parts"
+import { deduplicateAttached } from "@opencode/session-ui/message-file"
 import { readPromptPresentation } from "@/composer/comment-note"
 import type { NoteComment, QuoteComment } from "@/composer/schema"
-import { type BlobReference, createLegacyBlobReference } from "@/runtime/persistence/drafts"
+import type { BlobReference } from "@/runtime/persistence/drafts"
 
 export type QueuedPrompt = Extract<SessionInboxInfo, { type: "user" }>
 
@@ -457,8 +459,8 @@ function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "ed
   const current = editOf(state)
 
   if (current?.id === event.id) return unchanged(state)
-  const text = queuedPromptText(item)
-  const attachments = queuedPromptAttachments(item)
+  const prompt = queuedPrompt(item)
+  const attachments = prompt.filter(isAttachment)
   const edit = { id: item.id, item, pin: state.seq + 1, stash: current?.stash ?? event.draft }
 
   // The edit cancels the original once its replacement is admitted, so the draft takes local copies of the queued
@@ -466,8 +468,8 @@ function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "ed
   const effects: QueueEffect[] = [
     {
       type: "draft.load",
-      prompt: [{ type: "text", content: text, start: 0, end: text.length }, ...attachments],
-      cursor: text.length,
+      prompt,
+      cursor: promptLength(prompt),
     },
     ...(attachments.length ? [{ type: "media.pin" as const, attempt: edit.pin, attachments }] : []),
   ]
@@ -873,7 +875,7 @@ export function queuedPromptRows(
         quotes: quotes.length - (preview ? 1 : 0),
         attachments: edit
           ? edit.attachments
-          : (item.payload.files?.length ?? 0) + (presentation?.attachments.length ?? 0),
+          : deduplicateAttached(queuedPromptFiles(item)).length + (presentation?.attachments.length ?? 0),
         pending: moves.some(([old, next]) => old === item.id || next === item.id) ? true : undefined,
       },
     ]
@@ -899,13 +901,21 @@ function queuePreview(comments: readonly (NoteComment | QuoteComment)[]): QueueP
 
 // Whether the composer still holds the queued prompt exactly as it was loaded.
 export function isPristine(item: QueuedPrompt, prompt: Prompt) {
+  const loaded = queuedPrompt(item)
   const attachments = prompt.filter(isAttachment)
-  const original = queuedPromptAttachments(item)
+  const originalAttachments = loaded.filter(isAttachment)
+  const pills = prompt.filter((part) => part.type === "attachment")
+  const originalPills = loaded.filter((part) => part.type === "attachment")
 
   return (
     promptText(prompt).trim() === queuedPromptText(item) &&
-    attachments.length === original.length &&
-    attachments.every((attachment, index) => attachment.id === original[index].id)
+    attachments.length === originalAttachments.length &&
+    attachments.every((attachment, index) => attachment.id === originalAttachments[index].id) &&
+    pills.length === originalPills.length &&
+    pills.every(
+      (part, index) =>
+        part.attachmentID === originalPills[index]!.attachmentID && part.content === originalPills[index]!.content,
+    )
   )
 }
 
@@ -928,40 +938,39 @@ export function queuedPromptText(item: QueuedPrompt) {
 }
 
 // Inline attachments are the files the composer added itself, so they return
-// to it as image parts that an edit can remove or extend, and path references
-// return as path parts. Mentions and `file://` context stay in the payload; see
-// editedPromptInput.
-export function queuedPromptAttachments(item: QueuedPrompt): (ImageAttachmentPart | PathAttachmentPart)[] {
+// to it as image parts (with their inline mention pills) that an edit can
+// remove or extend, and path references return as path parts. Non-composer
+// `file://` mentions, agents, and skills stay in the payload; see editedPromptInput.
+export function queuedPromptFiles(item: QueuedPrompt): readonly PromptAttachment[] {
   // Opted-in reads leave stored files as `media:` refs, which the generated inbox type does not describe.
-  const files: readonly PromptAttachment[] = item.payload.files ?? []
-  const inline = files.filter((file) => isComposerAttachment(file))
+  return item.payload.files ?? []
+}
 
-  return [
-    ...inline.map(
-      (file, index): ImageAttachmentPart => ({
-        type: "image",
-        id: `${item.id}:file:${index}`,
-        filename: file.name ?? "attachment",
-        mime: file.mime,
-        blob: createLegacyBlobReference("uri" in file ? file.uri : `data:${file.mime};base64,${file.data}`),
-      }),
-    ),
-    ...(readPromptPresentation(item.payload.metadata)?.attachments ?? []).map(
-      (file, index): PathAttachmentPart => ({
-        type: "path",
-        id: `${item.id}:path:${index}`,
-        filename: file.name,
-        mime: file.mime,
-        path: file.path,
-      }),
-    ),
-  ]
+export function queuedPrompt(item: QueuedPrompt): Prompt {
+  const text = queuedPromptText(item)
+  const presentation = readPromptPresentation(item.payload.metadata)
+
+  return extractPromptFromMessage({
+    id: item.id,
+    text,
+    files: queuedPromptFiles(item).filter(isComposerAttachment),
+    metadata: presentation ? { displayText: text, comments: [], attachments: presentation.attachments } : undefined,
+  })
+}
+
+export function queuedPromptAttachments(item: QueuedPrompt): (ImageAttachmentPart | PathAttachmentPart)[] {
+  return queuedPrompt(item).filter(isAttachment)
 }
 
 export function isComposerAttachment(file: PromptAttachment) {
   const source = file.source
+  const inline = !source || source.type === "inline"
 
-  return !file.mention && (!source || source.type === "inline")
+  if (!inline) return false
+
+  if (!file.mention) return true
+
+  return file.mime.startsWith("image/") || file.mime === "application/pdf"
 }
 
 function promptText(prompt: Prompt) {

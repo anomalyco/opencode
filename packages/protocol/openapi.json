@@ -14140,11 +14140,14 @@
             }
           },
           "404": {
-            "description": "ArtifactNotFoundError | LocationNotFoundError",
+            "description": "ProviderNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
                     {
                       "$ref": "#/components/schemas/ArtifactNotFoundErrorEncoded"
                     },
@@ -14374,11 +14377,14 @@
             }
           },
           "404": {
-            "description": "ArtifactNotFoundError | LocationNotFoundError",
+            "description": "ProviderNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
                     {
                       "$ref": "#/components/schemas/ArtifactNotFoundErrorEncoded"
                     },
@@ -18794,7 +18800,7 @@
       },
       "Artifact.Capability": {
         "type": "string",
-        "enum": ["static", "server-code", "sqlite", "durable-objects"]
+        "enum": ["static", "spa", "server-code", "sqlite", "kv", "blob", "cron", "durable-objects"]
       },
       "Artifact.Content": {
         "type": "object",
@@ -18807,9 +18813,19 @@
             "additionalProperties": {
               "type": "string"
             }
+          },
+          "omitted": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "source": {
+            "type": "string",
+            "enum": ["live", "snapshot"]
           }
         },
-        "required": ["info", "files"],
+        "required": ["info", "files", "omitted", "source"],
         "additionalProperties": false
       },
       "Artifact.CreateInput": {
@@ -18829,6 +18845,9 @@
           },
           "provider": {
             "type": "string"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/Artifact.Visibility"
           },
           "sessionID": {
             "$ref": "#/components/schemas/Session.ID"
@@ -18862,6 +18881,9 @@
           "url": {
             "type": "string"
           },
+          "visibility": {
+            "$ref": "#/components/schemas/Artifact.Visibility"
+          },
           "time": {
             "$ref": "#/components/schemas/Artifact.Time"
           }
@@ -18884,11 +18906,20 @@
               "$ref": "#/components/schemas/Artifact.Capability"
             }
           },
+          "audiences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Artifact.Visibility"
+            }
+          },
+          "defaultAudience": {
+            "$ref": "#/components/schemas/Artifact.Visibility"
+          },
           "default": {
             "type": "boolean"
           }
         },
-        "required": ["id", "name", "capabilities", "default"],
+        "required": ["id", "name", "capabilities", "audiences", "defaultAudience", "default"],
         "additionalProperties": false
       },
       "Artifact.ProviderIDEncoded": {
@@ -18928,6 +18959,10 @@
         },
         "required": ["files"],
         "additionalProperties": false
+      },
+      "Artifact.Visibility": {
+        "type": "string",
+        "enum": ["local", "private", "public"]
       },
       "ArtifactNotFoundErrorEncoded": {
         "type": "object",
@@ -19122,6 +19157,9 @@
           },
           "lastOutput": {
             "type": "string"
+          },
+          "running": {
+            "type": "boolean"
           },
           "state": {},
           "time": {
@@ -20389,10 +20427,10 @@
               "console_watches": {
                 "type": "boolean"
               },
-              "model_speeds": {
+              "full_codemode": {
                 "type": "boolean"
               },
-              "full_codemode": {
+              "codemode_repl": {
                 "type": "boolean"
               },
               "codemode_agents": {
@@ -20423,6 +20461,9 @@
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
+                "type": "boolean"
+              },
+              "rich_media": {
                 "type": "boolean"
               },
               "video_generate": {
@@ -20515,6 +20556,20 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
+              "machine_relays": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   },
                   {
                     "type": "boolean",
@@ -24316,6 +24371,12 @@
                     "type": {
                       "type": "string",
                       "enum": ["iroh"]
+                    },
+                    "relays": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": ["type"],
@@ -25082,15 +25143,6 @@
               "$ref": "#/components/schemas/Model.Variant"
             }
           },
-          "experimental": {
-            "type": "object",
-            "properties": {
-              "speed": {
-                "$ref": "#/components/schemas/Model.Speed"
-              }
-            },
-            "additionalProperties": false
-          },
           "time": {
             "type": "object",
             "properties": {
@@ -25206,22 +25258,6 @@
             "additionalProperties": {}
           }
         ]
-      },
-      "Model.Speed": {
-        "type": "object",
-        "properties": {
-          "base": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "faster": {
-            "type": "boolean"
-          }
-        },
-        "required": ["base", "id", "faster"],
-        "additionalProperties": false
       },
       "Model.Type": {
         "anyOf": [

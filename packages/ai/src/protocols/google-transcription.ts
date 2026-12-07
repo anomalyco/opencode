@@ -4,7 +4,7 @@ import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
-  TranscriptionModel,
+  type TranscriptionModel,
   TranscriptionSegmentEvent,
   TranscriptionTextDeltaEvent,
   type TranscriptionRequest,
@@ -172,7 +172,7 @@ const finish = (state: State) => {
       segments: state.segments.length === 0 ? undefined : state.segments,
       words: state.words.length === 0 ? undefined : state.words,
       usage: GeminiGenerateContent.usage(state.usage),
-      providerMetadata: GeminiGenerateContent.providerMetadata(state),
+      native: GeminiGenerateContent.nativeMetadata(state),
     }),
   ])
 }

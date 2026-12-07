@@ -7,7 +7,7 @@ import { TEXT, collectSpeech } from "./speech-recording.js"
 
 const model = Deepgram.deepgram({
   apiKey: process.env.DEEPGRAM_API_KEY ?? "fixture",
-}).model("aura-2-thalia-en", { api: "deepgram-speech" })
+}).speech("aura-2-thalia-en", { api: "deepgram-speech" })
 
 const recorded = recordedTests({
   prefix: "deepgram-speech",
