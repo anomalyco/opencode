@@ -1,7 +1,6 @@
 export * as CodeModeTool from "./tool.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { collectGarbage } from "#collect-garbage"
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
 import { CodeMode, Namespace, Tool } from "@opencode/codemode"
 import type {
@@ -483,16 +482,6 @@ export const discard = (input: {
  * reports false: nothing was saved, so its call cancels it like any other unsaved run. False when the run isn't in this
  * process or already ended.
  */
-const checkLiveFetchResponses = (activeRunIDs: ReadonlyArray<string>): Effect.Effect<void, CodeMode.SuspendError> =>
-  activeRunIDs.some((id) => CodeModeFetch.holdsLiveResponse(id))
-    ? Effect.fail(
-        new CodeMode.SuspendError({
-          message: "The run can't be suspended while it holds a fetch response whose body is still live.",
-          running: [],
-        }),
-      )
-    : Effect.void
-
 export const suspend: (
   runID: string,
 ) => Effect.Effect<
@@ -503,8 +492,8 @@ export const suspend: (
   const run = runs.get(runID)
   if (run?.status !== "live" || run.saving !== undefined) return false
   const program = run.program
-  // A response's methods and body cannot be snapshot; a run holding one that could still deliver data would resume
-  // without them, so it ends interrupted at the restart instead.
+  // A run whose state still reaches a fetch response with a live body fails in program.suspend, since it would resume
+  // without the body; it ends interrupted at the restart instead.
   const siblingIDs = run.repl?.activeRuns(run.sessionID, runID) ?? []
   const group: Array<readonly [string, LiveRun]> = [[runID, run]]
   for (const id of siblingIDs) {
@@ -512,13 +501,6 @@ export const suspend: (
     const sibling = runs.get(id)
     if (sibling?.status === "live" && sibling.saving === undefined) group.push([id, sibling])
   }
-  if (group.some(([id]) => CodeModeFetch.holdsLiveResponse(id)))
-    return yield* Effect.fail(
-      new CodeMode.SuspendError({
-        message: "The run can't be suspended while it holds a fetch response whose body is still live.",
-        running: [],
-      }),
-    )
   const store = yield* CodeModeSnapshots.Service
   const version = yield* fingerprint
   const saving = yield* Deferred.make<void>()
@@ -594,9 +576,6 @@ export const suspendAll: Effect.Effect<boolean> = Effect.gen(function* () {
   const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
   if (Option.isNone(store)) return false
   const candidates = Array.from(runs).filter(([, run]) => run.status === "live" && run.full)
-  // A response the script dropped is only known to be gone after a collection, and nothing else runs one before a
-  // handoff. Collect once here, so a dead response can't block every save or depend on a collection that never ran.
-  if (candidates.length > 0 && CodeModeFetch.hasWatchedResponse()) yield* Effect.sync(collectGarbage)
   yield* Effect.forEach(
     candidates,
     ([runID]) => Effect.exit(suspend(runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store.value))),
@@ -971,7 +950,6 @@ export const create = (options: {
               location,
               subagent: options.mode.subagent,
               state: bytes,
-              onBeforeSuspend: checkLiveFetchResponses,
             })
           : runtime(options.inventory).resume(bytes, { extensions: selected }),
         saved.value.state,
@@ -1025,7 +1003,6 @@ export const create = (options: {
               code: blocks.code,
               bindings: blocks.inputs && { inputs: blocks.inputs },
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
-              onBeforeSuspend: checkLiveFetchResponses,
             }),
           )
           return { runID }

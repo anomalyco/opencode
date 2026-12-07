@@ -186,7 +186,6 @@ export interface ProgramInput<R> {
   readonly code: string
   readonly bindings: Readonly<Record<string, CodeMode.DataValue>> | undefined
   readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
-  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
 }
 
 export interface ResumeInput<R> {
@@ -200,7 +199,6 @@ export interface ResumeInput<R> {
   readonly location?: Location.Ref | undefined
   readonly subagent?: boolean | undefined
   readonly state: CodeMode.Snapshot | Uint8Array
-  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
 }
 
 export interface Interface {
@@ -879,7 +877,6 @@ export const make = Effect.gen(function* () {
     sessionID: SessionSchema.ID,
     entry: WarmEntry,
     options: CodeMode.SuspendOptions | undefined,
-    onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>,
   ): Effect.Effect<CodeMode.Suspended, CodeMode.SuspendError> => {
     if (entry.suspendState._tag === "Suspending") return entry.suspendState.shared
     if (entry.suspendState._tag === "Suspended" && entry.suspendState.shared !== undefined) {
@@ -890,18 +887,11 @@ export const make = Effect.gen(function* () {
     entry.suspendState = { _tag: "Suspending", shared }
     const wasWarm = warm.get(sessionID) === entry
     return Effect.suspend(() => {
-      const precheck = onBeforeSuspend === undefined ? Effect.void : onBeforeSuspend([...entry.runs.keys()])
-      return precheck.pipe(
-        Effect.andThen(
-          Effect.suspend(() => {
-            // Detach from warm before session.suspend() starts so concurrent program() calls cannot pick it up.
-            if (warm.get(sessionID) === entry) warm.delete(sessionID)
-            return entry.session.suspend(options)
-          }),
-        ),
-        Effect.tap(() => flushSuspendedOnce(sessionID, entry)),
-      )
+      // Detach from warm before session.suspend() starts so concurrent program() calls cannot pick it up.
+      if (warm.get(sessionID) === entry) warm.delete(sessionID)
+      return entry.session.suspend(options)
     }).pipe(
+      Effect.tap(() => flushSuspendedOnce(sessionID, entry)),
       Effect.onExit((exit) =>
         Effect.suspend(() => {
           if (Exit.isSuccess(exit)) {
@@ -1045,7 +1035,6 @@ export const make = Effect.gen(function* () {
     readonly runID: string
     readonly modeKey: string
     readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
-    readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
     readonly prepare: (lock: SessionLock, startEpoch: number) => Effect.Effect<ActiveCell<R>, CodeMode.SnapshotError>
   }): CodeMode.Program<R, CodeMode.SnapshotError> => {
     const started = Deferred.makeUnsafe<ActiveCell<R>, CodeMode.SuspendError>()
@@ -1223,7 +1212,7 @@ export const make = Effect.gen(function* () {
             }
             return formatOutcome(outcome)
           }
-          const suspended = yield* suspendEntryOnce(input.sessionID, active.entry, options, input.onBeforeSuspend)
+          const suspended = yield* suspendEntryOnce(input.sessionID, active.entry, options)
           const settled = currentOutcome()
           if (settled !== undefined && settled.ok !== "suspended") return settled
           if (!snapshotContainsRun(suspended.state, input.runID)) {
@@ -1243,7 +1232,6 @@ export const make = Effect.gen(function* () {
       runID: input.runID,
       modeKey: input.modeKey,
       onParseError: input.onParseError,
-      onBeforeSuspend: input.onBeforeSuspend,
       prepare: (lock, initialEpoch) =>
         Effect.gen(function* () {
           let epoch = initialEpoch
@@ -1377,7 +1365,6 @@ export const make = Effect.gen(function* () {
       messageID: input.messageID,
       runID: input.runID,
       modeKey: input.modeKey,
-      onBeforeSuspend: input.onBeforeSuspend,
       prepare: (lock, initialEpoch) =>
         Effect.gen(function* () {
           const loc = input.location === undefined ? undefined : locationKey(input.location)

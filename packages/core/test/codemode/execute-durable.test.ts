@@ -963,8 +963,6 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
-      // A held response stays rooted by the script through a collection, unlike one it dropped.
-      Bun.gc(true)
       const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
       expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
         "body is still live",
@@ -1048,7 +1046,7 @@ describe("execute as a durable tool", () => {
     }
   })
 
-  test("a body reader the script still holds blocks a suspend after a collection", async () => {
+  test("a body reader the script still holds blocks a suspend", async () => {
     const store = CodeModeSnapshots.memory()
     const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
     const first = slow()
@@ -1066,8 +1064,7 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
-      // The script holds only the reader, so its proxy chain is the only thing that can keep the response tracked.
-      Bun.gc(true)
+      // The script holds only the reader, which still reaches the response's live body.
       const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
       expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
         "body is still live",
@@ -1128,7 +1125,6 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
-      Bun.gc(true)
       const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
       expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
         "body is still live",
