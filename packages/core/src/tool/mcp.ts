@@ -2,7 +2,19 @@ export * as McpTool from "./mcp.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import { McpEvent } from "@opencode/schema/mcp-event"
-import { Context, Effect, Fiber, type JsonSchema, Layer, Option, PubSub, Schema, Semaphore, Stream } from "effect"
+import {
+  Clock,
+  Context,
+  Effect,
+  Fiber,
+  type JsonSchema,
+  Layer,
+  Option,
+  PubSub,
+  Schema,
+  Semaphore,
+  Stream,
+} from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
@@ -59,7 +71,20 @@ export interface Interface {
     readonly name: string
     readonly args: Record<string, unknown>
   }) => Effect.Effect<Mcp.AppCallResult, AppRefusedError | SessionErrors.NotFoundError>
+  /**
+   * Experimental: a client that draws MCP Apps shows these Sessions. Each stays viewed for a minute, so the client renews
+   * it while the Session is open.
+   */
+  readonly viewing: (sessionIDs: ReadonlyArray<Session.ID>) => Effect.Effect<void>
+  /**
+   * Experimental: the tools with a view to hide from a model working in a Session, given the Session and its ancestors.
+   * A view only shows in a client that draws it, so a Session no such client shows, as in the TUI, does without them.
+   */
+  readonly viewless: (sessionIDs: ReadonlyArray<Session.ID>) => Effect.Effect<ReadonlySet<string>>
 }
+
+/** How long a Session counts as viewed after its client last said so. */
+export const VIEWING_LEASE_MS = 60_000
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/McpTool") {}
 
@@ -210,6 +235,8 @@ export const layer = Layer.effect(
         }),
       )
     const enabled = apps ? Effect.void : Effect.fail(refuse("MCP Apps are not enabled"))
+    // When each viewed Session's lease ends, by Session ID. Process-local: a restart forgets them, and clients renew.
+    const leases = new Map<string, number>()
 
     return Service.of({
       appResource: Effect.fn("McpTool.appResource")(function* (input) {
@@ -257,6 +284,24 @@ export const layer = Layer.effect(
               Effect.succeed({ isError: true, content: [{ type: "text", text: error.message }] }),
             ),
           )
+      }),
+      viewing: Effect.fn("McpTool.viewing")(function* (sessionIDs) {
+        if (!apps) return
+        const now = yield* Clock.currentTimeMillis
+        for (const [sessionID, until] of leases) if (until <= now) leases.delete(sessionID)
+        for (const sessionID of sessionIDs) leases.set(sessionID, now + VIEWING_LEASE_MS)
+      }),
+      viewless: Effect.fn("McpTool.viewless")(function* (sessionIDs) {
+        if (!apps) return new Set<string>()
+        const now = yield* Clock.currentTimeMillis
+        if (sessionIDs.some((sessionID) => (leases.get(sessionID) ?? 0) > now)) return new Set<string>()
+        return new Set(
+          discovered.flatMap((tool) => {
+            const view = appView(tool)
+            // App-only tools never reach the model's list in the first place.
+            return view.resourceUri && view.visibility.includes("model") ? [name(tool.server, tool.name)] : []
+          }),
+        )
       }),
       flush: Effect.gen(function* () {
         yield* Fiber.await(initial)

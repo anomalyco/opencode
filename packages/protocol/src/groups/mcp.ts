@@ -163,6 +163,24 @@ export const makeMcpGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
         ),
     )
     .add(
+      HttpApiEndpoint.post("mcp.app.viewing", "/api/experimental/mcp/app/viewing", {
+        query: LocationQuery,
+        payload: Schema.Struct({
+          sessionIDs: Schema.Array(Session.ID).annotateKey({ description: "Sessions the client shows." }),
+        }),
+        success: HttpApiSchema.NoContent,
+      })
+        .annotateMerge(locationQueryOpenApi)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "experimental.mcp.app.viewing",
+            summary: "Report Sessions shown with MCP Apps",
+            description:
+              "Tell the server a client that draws MCP App views shows these Sessions. For a minute after each report, their models (and their subagents') are offered MCP tools that have a view; a Session no such client shows does without them. Clients renew it while the Session is open. Requires the mcp_apps flag. Experimental: may change without compatibility guarantees.",
+          }),
+        ),
+    )
+    .add(
       HttpApiEndpoint.post("mcp.clientToken", `${MCP_CLIENT_PATH}/token`, {
         query: McpClientQuery,
         headers: Schema.Struct({

@@ -259,6 +259,48 @@ export function SessionUIProvider(
         }
       : undefined
 
+  // The desktop draws MCP App views, so it tells the server which Sessions its tabs show: their models are offered the
+  // MCP tools that have a view, which a Session shown only where views can't draw (the TUI) does without.
+  const viewed = createMemo(() => {
+    if (platform.platform !== "desktop") return ""
+
+    const shown = tabs.store.flatMap((tab) =>
+      tab.type === "session" && tab.server === props.server ? [tab.sessionId, tab.routeSessionId ?? tab.sessionId] : [],
+    )
+
+    return [...new Set(shown)]
+      .flatMap((sessionID) => {
+        const directory = data.session.get(sessionID)?.location.directory
+
+        return directory && data.location.flags.list({ directory })?.mcp_apps ? [`${directory}\n${sessionID}`] : []
+      })
+      .toSorted()
+      .join("\t")
+  }, "")
+
+  createEffect(
+    on(viewed, (key) => {
+      if (!key) return
+
+      const byDirectory = Map.groupBy(
+        key.split("\t").map((entry) => entry.split("\n")),
+        ([directory]) => directory,
+      )
+
+      const renew = () =>
+        byDirectory.forEach((entries, directory) => {
+          void serverSDK.api.experimental.mcp.app
+            .viewing({ sessionIDs: entries.map(([, sessionID]) => sessionID), location: { directory } })
+            .catch(() => undefined)
+        })
+
+      renew()
+      // The server forgets a Session a minute after its last report.
+      const timer = setInterval(renew, 20_000)
+      onCleanup(() => clearInterval(timer))
+    }),
+  )
+
   const sessionUIData = createMemo(() => ({
     provider: providers.ready()
       ? { all: providers.all(), default: providers.default(), connected: providers.connected().map((item) => item.id) }

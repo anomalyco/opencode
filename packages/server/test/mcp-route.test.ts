@@ -38,3 +38,22 @@ it.live("refuses an MCP App's call of a tool its server does not offer it", () =
     expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "ForbiddenError" })
   }),
 )
+
+it.live("takes a client's report of the Sessions it shows with MCP Apps", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped("opencode-mcp-app-viewing-")
+    const server = yield* startServer(tmp.path)
+    const url = new URL("/api/experimental/mcp/app/viewing", server.base)
+    url.searchParams.set("location[directory]", tmp.path)
+
+    const response = yield* Effect.promise(() =>
+      fetch(url, {
+        method: "POST",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ sessionIDs: ["ses_app"] }),
+      }),
+    )
+
+    expect(response.status).toBe(204)
+  }),
+)

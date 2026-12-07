@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
 import { McpTool } from "@opencode/core/tool/mcp"
-import { Effect, Layer } from "effect"
+import { Clock, Effect, Layer } from "effect"
 import { testEffect } from "../lib/effect"
 import { permissionLayer } from "../lib/permission"
 import { executeTool, toolIdentity } from "../lib/tool"
@@ -140,12 +140,50 @@ describe("MCP Apps", () => {
     }),
   )
 
+  it.live("offer tools with a view only to Sessions a client that draws views shows", () =>
+    Effect.gen(function* () {
+      const { place } = yield* setup()
+      const CHILD = Session.ID.make("ses_mcp_app_child")
+      const hidden = yield* place.mcpTool.viewless([SESSION])
+      expect([...hidden]).toEqual(["charts_chart"])
+      // The names are the registry's own, so the model's tool list loses exactly these.
+      const listed = (yield* place.tools.snapshot(undefined, { tools: { hidden } })).definitions.map(
+        (tool) => tool.name,
+      )
+      expect(listed).not.toContain("charts_chart")
+      expect(listed).toContain("charts_echo")
+
+      yield* place.mcpTool.viewing([SESSION])
+      expect([...(yield* place.mcpTool.viewless([SESSION]))]).toEqual([])
+      // A subagent's Session shows inside its parent's.
+      expect([...(yield* place.mcpTool.viewless([CHILD, SESSION]))]).toEqual([])
+      expect([...(yield* place.mcpTool.viewless([CHILD]))]).toEqual(["charts_chart"])
+
+      // Once the client stops reporting, the lease runs out.
+      const live = Clock.Clock.defaultValue()
+      const skip = McpTool.VIEWING_LEASE_MS + 1
+      const later: Clock.Clock = {
+        currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe() + skip,
+        currentTimeMillis: Effect.sync(() => live.currentTimeMillisUnsafe() + skip),
+        currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe() + BigInt(skip) * 1_000_000n,
+        currentTimeNanos: Effect.sync(() => live.currentTimeNanosUnsafe() + BigInt(skip) * 1_000_000n),
+        monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: live.monotonicTimeNanos,
+        sleep: (duration) => live.sleep(duration),
+      }
+      expect([...(yield* place.mcpTool.viewless([SESSION]).pipe(Effect.provideService(Clock.Clock, later)))]).toEqual([
+        "charts_chart",
+      ])
+    }),
+  )
+
   it.live("leave tools and calls as they were while the flag is off", () =>
     Effect.gen(function* () {
       const { place, initialized, call } = yield* setup("mcp_skills")
       expect(JSON.stringify(initialized)).not.toContain("io.modelcontextprotocol/ui")
       expect((yield* place.tools.snapshot()).definitions.map((tool) => tool.name)).toContain("charts_refresh")
       expect((yield* call("charts_chart")).metadata).toBeUndefined()
+      expect([...(yield* place.mcpTool.viewless([SESSION]))]).toEqual([])
       const error = yield* place.mcpTool
         .appCall({ sessionID: SESSION, server: "charts", name: "chart", args: {} })
         .pipe(Effect.flip)
