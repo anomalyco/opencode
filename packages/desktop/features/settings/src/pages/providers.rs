@@ -471,6 +471,7 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
             .pr(12.0)
             .group_opacity(0.0, 1.0)
     };
+    let go_usage = (pi.id == "opencode-go").then(|| super::go_usage::trigger(s, p)).flatten();
     row()
         .key(format!("settings-provider-{}", pi.id))
         .w_full()
@@ -480,6 +481,7 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
         .center_y()
         .hover_group_focus()
         .child(lead)
+        .children(go_usage)
         .child(trailing)
 }
 

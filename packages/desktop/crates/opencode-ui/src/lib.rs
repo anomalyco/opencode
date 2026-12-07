@@ -12,6 +12,7 @@ pub mod dialog;
 pub mod drum;
 pub mod find_bar;
 pub mod focus;
+pub mod go_meter;
 pub mod inline;
 pub mod keycap;
 pub mod keymap;

@@ -342,7 +342,8 @@ module.exports = plugin.defineWindow((ctx) => {
             title: I18n.T("command.usage.view"),
             description: I18n.T("command.usage.view.description"),
             order: PALETTE_ORDER,
-            enabled: () => Composer.Active(),
+            slash: { name: "usage" },
+            enabled: () => Composer.Active() || Server.IsLive(),
             run: () => {
                 openDialog();
             },

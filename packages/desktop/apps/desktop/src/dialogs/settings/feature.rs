@@ -3,7 +3,7 @@
 
 use super::{SETTINGS_PAGES, SETTINGS_SCREEN};
 use opencode_feature_settings::{
-    ABOUT_NOTICES_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
+    ABOUT_NOTICES_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
     THEME_PICKER_OVERLAY_ID, WORKTREE_DELETE_OVERLAY_ID, back_to_app, change_settings, close_settings, open_settings,
     open_settings_at, pages, search, set_fold_user, set_scheme, set_show_agent, settings_key,
     toggle_settings,
@@ -249,6 +249,18 @@ impl Feature<App> for SettingsFeature {
                 // key handler runs last in `key_band::LOW`, after both switchers.
                 .with_key_in(crate::overlays::key_band::LOW, |s, ev, tx| s.settings_key(ev, tx))
                 .with_dismiss(|s, tx| back_to_app(s, tx)),
+        );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(GO_USAGE_OVERLAY_ID)
+                .with_render(crate::overlays::layer::CHROME_POPUP, |s, cx| {
+                    let p = crate::palette::pal(s.dark(cx));
+                    pages::go_usage::overlay(s, p, cx)
+                })
+                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| pages::go_usage::key(s, ev, tx))
+                .with_dismiss(|s, tx| {
+                    tx.instant();
+                    pages::go_usage::close(s);
+                }),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(THEME_PICKER_OVERLAY_ID)
