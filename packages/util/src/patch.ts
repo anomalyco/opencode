@@ -127,14 +127,22 @@ export function parse(patchText: string): Result.Result<ReadonlyArray<Hunk>, Par
 
 export function derive(path: string, chunks: ReadonlyArray<UpdateFileChunk>, original: string): FileUpdate {
   const source = Bom.split(original)
-  const lines = source.text.split("\n")
-  if (lines.at(-1) === "") lines.pop()
+  const eol = lineEnding(source.text)
+  const raw = source.text.split("\n")
+  // The split removed the file's terminating newline, so restore exactly one and keep any trailing blank line.
+  // Popping before the CRLF strip keeps a trailing bare `\r` line, which the strip would turn into a blank one.
+  if (raw.at(-1) === "") raw.pop()
+  const lines = eol === "\r\n" ? raw.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)) : raw
   const replacements = computeReplacements(lines, path, chunks)
   for (const [start, remove, insert] of replacements.reverse()) lines.splice(start, remove, ...insert)
-  // The split removed the file's terminating newline, so restore exactly one and keep any trailing blank line.
   lines.push("")
-  const next = Bom.split(lines.join("\n"))
+  const next = Bom.split(lines.join(eol))
   return { content: next.text, bom: source.bom || next.bom }
+}
+
+/** The file's line ending when its newlines are all CRLF; mixed files keep the existing LF behavior. */
+function lineEnding(text: string) {
+  return text.includes("\r\n") && !/(^|[^\r])\n/.test(text) ? "\r\n" : "\n"
 }
 
 export function joinBom(text: string, bom: boolean) {
