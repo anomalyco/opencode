@@ -45,12 +45,20 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
         let gate = s.working_state().fades.launch(local);
         tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     } else {
-        // Re-attach follow immediately alongside the instant jump so a same-tick settle cannot
-        // snap back to the old scrolled-up anchor (`interaction.ts:183-199`). The cut is one
-        // instant change, so nothing (the status line's match) flies across it.
-        tx.instant();
+        // Re-attach follow immediately alongside the instant scroll jump so a same-tick settle
+        // cannot snap back to the old scrolled-up anchor (`interaction.ts:183-199`), while keeping
+        // the commit animated so a multi-line composer shrinks smoothly on `SLIDE` and
+        // `Fades::cut` keeps `working-status` from flying across the scroll cut.
         s.ends_mut().set_at_end(session, true);
         tx.scroll_to_bottom_instant(format!("scroll-{session}"));
+        if s.smooth_timeline() && !s.reduced_motion() {
+            s.working_state().fades.cut();
+            tx.animated();
+            tx.motion(opencode_ui::roll::SLIDE);
+            tx.follow_edge();
+        } else {
+            tx.instant();
+        }
     }
 }
 
@@ -65,6 +73,12 @@ pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, fro
         tx.follow_edge();
         let gate = s.working_state().fades.launch(local);
         tx.launch_gated(from, format!("u-{local}/bubble"), gate);
+    } else if s.smooth_timeline() && !s.reduced_motion() {
+        s.working_state().fades.cut();
+        tx.animated();
+        tx.motion(opencode_ui::roll::SLIDE);
+    } else {
+        tx.instant();
     }
 }
 

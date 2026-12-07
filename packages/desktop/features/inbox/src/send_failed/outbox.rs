@@ -150,6 +150,11 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
                 Some(at) => inbox.items.insert(at, item),
                 None => inbox.upsert(item),
             }
+            opencode_kit::model::set_user_files(&s.id, s.files.clone());
+            opencode_kit::mention::set_user_path_attachments(&s.id, s.paths.clone());
+            if let Some(p) = &s.prompt {
+                opencode_kit::model::set_user_comments(&s.id, p.comments.clone());
+            }
             continue;
         }
         let t = host

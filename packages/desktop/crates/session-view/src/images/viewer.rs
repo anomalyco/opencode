@@ -121,8 +121,8 @@ impl GalleryStrip {
 /// The key of the empty box that holds the viewed image's place: one shows at a time.
 pub(crate) const HELD: &str = "image-viewer-held";
 
-/// Desktop flies on a 0.3 s spring launched with a push, as a spring from rest starts slowly;
-/// from rest, 0.25 s lands on the same shape (the Timeline knob's default).
+/// Critically damped 0.20 s spring (`bounce = 0.0`, the Timeline knob's default) for flying an
+/// image out of its thumbnail into the viewer and back.
 pub(crate) fn flight<S: TimelineHost>(s: &S) -> Spring {
     Spring::new(s.knobs().get(&crate::knobs::IMAGE_FLIGHT), 0.0)
 }
@@ -130,6 +130,9 @@ pub(crate) fn flight<S: TimelineHost>(s: &S) -> Spring {
 /// Opens the viewer on `v`, fitted, with focus on its close button (`image-preview.tsx:710-714`).
 pub(crate) fn open<S: TimelineHost>(s: &mut S, v: Viewing, tx: &mut Tx) {
     show(s, v);
+    if !s.reduced_motion() {
+        tx.animated();
+    }
     tx.focus(rune_kit::image_zoom::CLOSE_KEY, false);
 }
 
@@ -379,7 +382,7 @@ fn viewing<S: TimelineHost>(s: &S, strip: GalleryStrip) -> Option<Viewing> {
 /// (`packages/ui/src/components/image-preview.tsx`, `opencode#68452`). Zoomed in, the arrows
 /// leave the current image alone. The viewer takes every bare arrow, so none moves the timeline's
 /// focus behind it.
-fn arrow<S: TimelineHost>(s: &mut S, ev: &KeyEvent, _: &mut Tx) -> bool {
+fn arrow<S: TimelineHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
     if m.cmd || m.ctrl || m.alt || m.logo || m.shift || !matches!(ev.key, Key::Left | Key::Right) {
         return false;
@@ -396,6 +399,9 @@ fn arrow<S: TimelineHost>(s: &mut S, ev: &KeyEvent, _: &mut Tx) -> bool {
         (strip.at + 1..strip.items.len()).find_map(at)
     };
     if let Some(v) = next {
+        // Swap in place as official Desktop does (`image-preview.tsx:59-60`) rather than
+        // cross-flying outgoing and incoming thumbnails across the screen.
+        tx.instant();
         show(s, v);
     }
     true
@@ -413,27 +419,51 @@ pub fn shown(size: Option<[u32; 2]>, w: f32, h: f32) -> [f32; 4] {
     [(w - sw) / 2.0, (h - sh) / 2.0, sw, sh]
 }
 
+fn natural_of(v: &Viewing) -> Option<[u32; 2]> {
+    match &v.resolution {
+        Resolution::Decoding { fallback, .. } => v.natural.or_else(|| fallback.size()),
+        Resolution::Ready(img) => img.size().or(v.natural),
+    }
+}
+
 /// Rebuilds changed clip controls and steps the open image's zoom glide.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     // Touch the tracked host store only when a clip changes, a full-res lightbox decode lands,
     // or a zoom glide is running.
     let clips = s.media_store().videos.poll(s.active_session_id(), tx);
     if clips { let _ = s.media_store_mut(); }
-    let promoted = matches!(s.media_store().viewing.as_ref().map(|v| &v.resolution), Some(Resolution::Decoding { full, .. }) if full.is_ready())
-        && s.media_store_mut().viewing.as_mut().is_some_and(|v| v.resolution.poll());
+    let ready = matches!(s.media_store().viewing.as_ref().map(|v| &v.resolution), Some(Resolution::Decoding { full, .. }) if full.is_ready());
+    let mut size_changed = false;
+    let promoted = ready && s.media_store_mut().viewing.as_mut().is_some_and(|v| {
+        let before = natural_of(v);
+        let did = v.resolution.poll();
+        size_changed = did && natural_of(v) != before;
+        did
+    });
+    if size_changed && !s.reduced_motion() {
+        tx.animated();
+    }
     clips | promoted | (s.media_store().zoom.gliding() && s.media_store_mut().zoom.poll(now, tx))
 }
 
-fn close<S: TimelineHost>(s: &mut S, _: &mut Tx) {
+fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
     s.media_store_mut().viewing = None;
+    if !s.reduced_motion() {
+        tx.animated();
+    }
 }
 
-/// Whether the image's place shows whole in the timeline. Then it flies home over the header
-/// and composer, as it flew out; a place scrolled under them takes it home inside the
-/// timeline's clip, so it slides under the edge instead of landing unseen.
+/// Whether the image's place shows whole in the timeline (or the composer's attachment strip).
+/// Then it flies home over the header and composer, as it flew out; a place scrolled under them
+/// takes it home inside its clip, so it slides under the edge instead of landing unseen.
 fn home_in_view<S: TimelineHost>(s: &S, cx: &Cx<S>) -> bool {
-    let Some(session) = s.active_session_id() else { return false };
-    let (Some(home), Some(port)) = (cx.window_layout(HELD), cx.window_layout(&format!("scroll-{session}"))) else { return false };
+    let Some(home) = cx.window_layout(HELD) else { return false };
+    let port = if s.media_store().viewing.as_ref().is_some_and(|v| v.id.starts_with("composer:")) {
+        cx.window_layout("attachments-scroll")
+    } else {
+        s.active_session_id().and_then(|id| cx.window_layout(&format!("scroll-{id}")))
+    };
+    let Some(port) = port else { return false };
     home[0] >= port[0] - 0.5 && home[1] >= port[1] - 0.5 && home[0] + home[2] <= port[0] + port[2] + 0.5 && home[1] + home[3] <= port[1] + port[3] + 0.5
 }
 
@@ -452,22 +482,29 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     let fade = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0));
     let scrim = el().key("image-viewer-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::opacity().springs(fade));
     let shown = v.resolution.shown();
-    let natural = match &v.resolution {
-        Resolution::Decoding { fallback, .. } => v.natural.or_else(|| fallback.size()),
-        Resolution::Ready(img) => img.size().or(v.natural),
-    }
-    .map_or([1.0, 1.0], |[w, h]| [w as f32, h as f32]);
-    // With its place off screen there's nothing to fly from: it fades and grows in instead.
+    let natural = natural_of(v).map_or([1.0, 1.0], |[w, h]| [w as f32, h as f32]);
+    let store = s.media_store();
+    let kit = crate::palette::kit(p);
+    // `PreviewCore::build` sets `.instant_changes()` on `self.image` for zoom glides, which would
+    // otherwise abort airborne matched flights on unprompted `poll` commits. Isolate `.matched` on
+    // `image-viewer-picture` with `.animated_changes()` while not gliding.
     let arrive = Transition::scale(0.96).springs(fade);
-    let image = super::menu::on_image::<S>(el(), v.dragged.clone(), None)
-        .key("image-viewer")
-        .role("img")
-        .label(v.name.clone())
+    let picture = el()
+        .key("image-viewer-picture")
+        .w_full()
+        .h_full()
+        .radius(kit.radius.md * store.zoom.view().scale)
         .matched(v.id.clone())
         .token_motion(flight(s))
         .pixels_fit(shown.pixels(), SurfaceFit::Fill)
         .transition(arrive);
-    let store = s.media_store();
+    let picture = if store.zoom.gliding() { picture } else { picture.animated_changes() };
+    let image = super::menu::on_image::<S>(el(), v.dragged.clone(), None)
+        .key("image-viewer")
+        .role("img")
+        .label(v.name.clone())
+        .transition(Transition::none())
+        .child(picture);
     let unclipped = home_in_view(s, cx);
     let preview = Preview::new(zoom::<S>, natural, image)
         .icons(&rune_theme_opencode::icons::MINUS, &rune_theme_opencode::icons::PLUS)

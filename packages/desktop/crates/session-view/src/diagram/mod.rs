@@ -129,7 +129,8 @@ impl Diagrams {
 pub fn open<S: TimelineHost>(s: &mut S, id: u64, tx: &mut Tx) -> bool {
     let Some(seen) = s.diagrams().seen.get(&id).cloned() else { return false };
     tx.instant();
-    s.diagrams_mut().open = Some(Open { id, seen, phase: Phase::Opening, zoom: 1.0, pan: [0.0, 0.0], gesture: Gesture::Idle });
+    let phase = if s.reduced_motion() { Phase::Open } else { Phase::Opening };
+    s.diagrams_mut().open = Some(Open { id, seen, phase, zoom: 1.0, pan: [0.0, 0.0], gesture: Gesture::Idle });
     true
 }
 
@@ -141,6 +142,13 @@ pub fn open_source<S: TimelineHost>(s: &mut S, source: &str, tx: &mut Tx) -> boo
 
 /// Shrinks the open diagram back into its card.
 pub fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+    if s.reduced_motion() {
+        if s.diagrams().open.is_some() {
+            s.diagrams_mut().open = None;
+            tx.instant();
+        }
+        return;
+    }
     if let Some(left) = close_later(s) {
         tx.animated();
         tx.wake_after(std::time::Duration::from_secs_f64(left));

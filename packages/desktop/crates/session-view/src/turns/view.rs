@@ -200,9 +200,13 @@ pub fn group<S: TimelineHost>(
         }
         let at: std::rc::Rc<[Loc]> = at.into();
         let flatten = s.flatten_code_mode();
-        let version = (key, &*keys, flat, flatten);
+        let has_md_media = steps.iter().any(|st| matches!(st, Step::Text { body } if body.contains("![")));
+        let has_diagram = steps.iter().any(|st| matches!(st, Step::Text { body } | Step::Thought { body, .. } if body.contains("mermaid")));
+        let media_ver = has_md_media.then(|| (s.media_store().markdown.version(), s.media_store().viewing.as_ref().map(|v| v.id.as_str())));
+        let diagram_ver = has_diagram.then(crate::diagram::shown_id);
+        let version = (key, &*keys, flat, flatten, media_ver, diagram_ver);
         let (count, session, p, group_key) = (items.len(), session.to_owned(), *p, key.to_owned());
-        let (row_keys, span) = (keys.clone(), turn);
+        let (row_keys, span, step_keys) = (keys.clone(), turn, keys.clone());
         let list = col().key("rows").w_full().transition(rune::Transition::none()).growth(rune::GrowthSpec { spring: fold, edge })
             .virtual_rows(count, 36.0, move |_: &S, j| row_keys[j].clone().into(), move |s: &S, j| {
                 // Rows build after the group's row returns, maybe beside another timeline's.
@@ -223,7 +227,7 @@ pub fn group<S: TimelineHost>(
                     } else {
                         fade
                     };
-                    Some((step_item(s, &p, cx, &group_key, &steps, live, step_fade, &after_ids, &output_after), closing_step(s, &group_key, &steps, &output_after)))
+                    Some((step_item(s, &p, cx, &group_key, &step_keys[j], &steps, live, step_fade, &after_ids, &output_after), closing_step(s, &group_key, &steps, &output_after)))
                 }).flatten().unwrap_or_else(|| (col(), false));
                 // The gap is the row's own, so the list holds rows alone. Each step is the
                 // innermost owner of the row it opens, so it feathers its own moving edge, and
@@ -523,6 +527,7 @@ fn step_item<S: TimelineHost>(
     p: &Pal,
     cx: crate::tools::Ctx,
     group: &str,
+    row_key: &str,
     steps: &[Step],
     live: bool,
     fade: f32,
@@ -556,7 +561,16 @@ fn step_item<S: TimelineHost>(
         // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
         Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::notice(s, p, n, crate::compaction::Run::default())),
         // Commentary is keyed by its place among the group's steps, as it has no id.
-        Step::Text { body } => col().w_full().child(crate::timeline::markdown_view::<S>(p, body, if live { fade } else { 0.0 }, false)),
+        Step::Text { body } => col().w_full().child(crate::timeline::markdown_view_find(
+            s,
+            p,
+            &format!("{group}:{row_key}"),
+            body,
+            if live { fade } else { 0.0 },
+            false,
+            None,
+            None,
+        )),
         st if grouped_read(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
             col().key(format!("reads-{}", calls[0].id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)))

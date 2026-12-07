@@ -116,11 +116,19 @@ fn pan_by<S: TimelineHost>(s: &mut S, dx: f32, dy: f32) {
     }
 }
 
+fn step_tx<S: TimelineHost>(s: &S, tx: &mut Tx) {
+    if s.reduced_motion() {
+        tx.instant();
+    } else {
+        tx.animated();
+    }
+}
+
 /// ⌘+ and ⌘−: `by` times as big about the middle of the window, on the flight's spring.
 pub(super) fn zoom_step<S: TimelineHost>(s: &mut S, by: f32, tx: &mut Tx) {
     let [w, h] = s.diagrams().fit.get().win;
     zoom_about(s, by, w / 2.0, h / 2.0);
-    tx.animated();
+    step_tx(s, tx);
 }
 
 /// ⌘0: fitted and centred again.
@@ -129,7 +137,7 @@ pub(super) fn fit<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
         o.zoom = 1.0;
         o.pan = [0.0, 0.0];
     }
-    tx.animated();
+    step_tx(s, tx);
 }
 
 /// Smart magnify and a double-click on the card: fitted goes to twice as big about the
@@ -137,10 +145,10 @@ pub(super) fn fit<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
 fn toggle<S: TimelineHost>(s: &mut S, x: f32, y: f32, tx: &mut Tx) {
     if s.diagrams().open.as_ref().is_some_and(|o| (o.zoom - 1.0).abs() < 0.01 && o.pan == [0.0, 0.0]) {
         zoom_about(s, 2.0, x, y);
+        step_tx(s, tx);
     } else {
         fit(s, tx);
     }
-    tx.animated();
 }
 
 fn drag<S: TimelineHost>(s: &mut S, d: &mut Drag, tx: &mut Tx) {
@@ -213,17 +221,17 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
                 .child(drawing.el),
         );
     let fade = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0));
-    let open = !matches!(o.phase, Phase::Closing { .. });
+    let interactive = !matches!(o.phase, Phase::Closing { .. });
     let mut stage = el()
         .key("diagram-stage")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .transition(Transition::none())
-        .modal(false, |s: &mut S| {
-            super::close_later(s);
+        .modal_tx(false, |s: &mut S, tx: &mut Tx| {
+            super::close(s, tx);
         });
-    if open {
+    if interactive {
         stage = stage
             // Desktop's `diagram-preview.tsx`: Cmd or Ctrl + wheel scales by `wheelZoomFactor` of
             // the browser's `deltaY`, which a macOS pinch is `-100 ln(1 + delta)` of.
@@ -246,8 +254,17 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
                 tx.instant();
                 true
             })
-            .on_drag(drag::<S>)
-            .child(el().key("diagram-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::opacity().springs(fade)));
+            .on_drag(drag::<S>);
+    }
+    if o.phase == Phase::Open {
+        stage = stage.child(
+            el().key("diagram-scrim")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(p.scrim)
+                .transition(Transition::opacity().springs(fade)),
+        );
     }
     vec![stage.child(body)]
 }

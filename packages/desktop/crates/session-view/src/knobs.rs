@@ -32,7 +32,7 @@ pub const JUMP_IN: Knob = Knob::new("Jump in", 0.05, 0.5, 0.15).about("Seconds J
 pub const JUMP_OUT: Knob = Knob::new("Jump out", 0.05, 0.5, 0.11).about("Seconds Jump to latest takes to hide");
 pub const JUMP_RISE: Knob = Knob::new("Jump rise", 0.0, 12.0, 4.0).step(1.0).about("Points Jump to latest rises on enter");
 /// An image flying out of its thumbnail into the viewer and back, as a spring.
-pub const IMAGE_FLIGHT: Knob = Knob::new("Image flight", 0.1, 0.8, 0.25).about("Spring duration for opening image viewer");
+pub const IMAGE_FLIGHT: Knob = Knob::new("Image flight", 0.1, 0.8, 0.20).about("Spring duration for opening image viewer");
 
 /// Desktop's Sources experiment (`sources/experiment.ts`, Knobs › Experiments › Sources): a
 /// "N sources" chip under a reply that searched the web, opening the turn's searches in a tab.

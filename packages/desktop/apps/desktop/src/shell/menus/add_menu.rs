@@ -329,7 +329,13 @@ impl App {
                 return;
             }
         }
-        tx.instant();
+        if session_view::TimelineHost::smooth_timeline(self) {
+            tx.animated();
+            tx.motion(opencode_ui::roll::SLIDE);
+            tx.follow_edge();
+        } else {
+            tx.instant();
+        }
         self.composer.clear();
         self.composer_ext.attach.files.clear();
     }
@@ -354,7 +360,13 @@ impl App {
         }
         let w = Write::Shell { session: id, id: Some(opencode_kit::client::message_id()), command };
         if self.write(w) {
-            tx.instant();
+            if session_view::TimelineHost::smooth_timeline(self) {
+                tx.animated();
+                tx.motion(opencode_ui::roll::SLIDE);
+                tx.follow_edge();
+            } else {
+                tx.instant();
+            }
             self.composer.clear();
             self.exit_shell();
         }

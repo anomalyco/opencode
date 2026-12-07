@@ -100,6 +100,14 @@ impl Fades {
     pub fn launched(&self, prompt: &str) -> bool {
         self.launched.borrow().prompt == prompt
     }
+    /// Bumps the status-line match epoch without holding [`Self::pending_gate`]: for a
+    /// scrolled-up submit that cuts the timeline straight to the bottom while the composer
+    /// shrinks smoothly.
+    pub fn cut(&self) {
+        let mut l = self.launched.borrow_mut();
+        l.count += 1;
+        l.prompt.clear();
+    }
     /// How many bubbles have launched, which keys the status line's match.
     pub fn launches(&self) -> u64 {
         self.launched.borrow().count

@@ -576,6 +576,8 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
             }
         } else if let Step::Change { msg, script, index, .. } = st {
             s.tool_row_action_version(&crate::tools::script::change_id(msg, script, *index)).hash(&mut h);
+        } else if let Step::Text { body } = st {
+            has_images |= body.contains("![");
         }
     }
     if has_images {

@@ -609,17 +609,17 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
                 *n - 1
             };
             let id = format!("md-image:{place}:{nth}");
-            if m.viewing.as_deref() == Some(id.as_str()) {
-                return el().w_full().child(img.key(viewer::HELD).opacity(0.0));
-            }
-            let name = if f.alt.is_empty() { opencode_i18n::t!("ui.imagePreview.alt").to_owned() } else { f.alt.to_owned() };
-            let fallback = f.image.clone();
             let dir = m.directory.as_deref().map(str::to_owned);
             let src = f.src.to_owned();
             let img = match m.store.natural_size(dir.as_deref(), &src) {
                 Some([natural_w, _]) if natural_w > 0 => img.max_w(natural_w as f32),
                 _ => img,
             };
+            if m.viewing.as_deref() == Some(id.as_str()) {
+                return el().w_full().child(img.key(viewer::HELD).opacity(0.0));
+            }
+            let name = if f.alt.is_empty() { opencode_i18n::t!("ui.imagePreview.alt").to_owned() } else { f.alt.to_owned() };
+            let fallback = f.image.clone();
             let dragged = Dragged::Markdown { directory: dir.clone(), src: src.clone() };
             let img = menu::on_image::<S>(draggable::<S>(img, dragged.clone()), dragged.clone(), m.message.as_deref());
             el().w_full().child(
