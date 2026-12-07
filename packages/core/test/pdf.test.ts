@@ -14,9 +14,12 @@ describe("Pdf.needsPassword", () => {
     },
   )
 
-  test.each(["user-rc4", "user-aes128", "user-aes256-r5", "user-aes256"])("needs a password for %s", async (name) => {
-    expect(Pdf.needsPassword(await fixture(name))).toBe(true)
-  })
+  test.each(["user-rc40", "user-rc4", "user-aes128", "user-aes256-r5", "user-aes256"])(
+    "needs a password for %s",
+    async (name) => {
+      expect(Pdf.needsPassword(await fixture(name))).toBe(true)
+    },
+  )
 
   test("reads the password hashes from literal strings", async () => {
     // Rewrite the hex /O and /U strings as literal strings with escapes, as other writers store them.
