@@ -382,6 +382,9 @@ export function createData(config: CreateDataInput) {
       return
     }
     if (isMessageNotFoundError(error)) return
+    // A connection owner surfaces lost networks itself. A request that never reached the server can fail before the
+    // event stream notices the drop (for example while routes settle after a laptop wakes), so it is not reported.
+    if (config.connection && error instanceof ClientError && error.reason === "Transport") return
     if (config.onError) return config.onError(error)
     console.error("Failed to refresh client data", error)
   }

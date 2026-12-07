@@ -118,6 +118,69 @@ test("event refreshes report failures, remain retryable, and preserve explicit r
   }
 })
 
+test("connected owners do not report transport failures before the stream notices the drop", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const errors: unknown[] = []
+  const state = { mode: "offline" as "offline" | "broken", requests: 0 }
+  const reported = Promise.withResolvers<unknown>()
+  const session: SessionInfo = {
+    id: "ses_refresh_transport",
+    projectID: "project",
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 0, updated: 0, idle: 2 },
+    location: { directory: "/project" },
+  }
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () => {
+      state.requests++
+      if (state.mode === "offline") throw new TypeError("Failed to fetch")
+      return new Response("broken", { status: 500 })
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+      connection: { status: () => "connected" },
+      onError(error) {
+        errors.push(error)
+        reported.resolve(error)
+      },
+    }),
+    dispose,
+  }))
+  const event: OpenCodeEvent = {
+    id: "evt_refresh_transport",
+    created: 2,
+    type: "session.viewed",
+    durable: { aggregateID: session.id, seq: 1, version: 1 },
+    data: { sessionID: session.id, idle: 2 },
+  }
+  try {
+    setup.data.session.remember(session)
+    setup.data.session.invalidate(session.id)
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(state.requests).toBe(1)
+    expect(errors).toEqual([])
+    state.mode = "broken"
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
+    expect(String(await reported.promise)).not.toContain("Transport")
+    expect(errors).toHaveLength(1)
+  } finally {
+    setup.dispose()
+  }
+})
+
 test.each(["reconnecting", "disposed"] as const)("background reads respect %s owners", async (mode) => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const pending = Promise.withResolvers<Response>()
