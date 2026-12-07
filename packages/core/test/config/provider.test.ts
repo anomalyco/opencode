@@ -266,7 +266,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
     }),
   )
 
-  it.effect("keeps the provider websocket policy out of model settings", () =>
+  it.effect("inherits provider transport in model settings with model overrides", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
       const models = yield* Model.Service
