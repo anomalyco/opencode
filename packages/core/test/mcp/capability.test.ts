@@ -20,7 +20,8 @@ const it = testEffect(Layer.empty)
 type Path = {
   readonly transport: "Http" | "Stdio"
   readonly era: Era
-  readonly pool: boolean
+  /** Unset leaves the config's default. */
+  readonly pool: boolean | undefined
   /** One connection serves both Locations. */
   readonly shared: boolean
   readonly events: boolean
@@ -28,11 +29,16 @@ type Path = {
 const paths: ReadonlyArray<Path> = [
   { transport: "Http", era: "modern", pool: false, shared: false, events: true },
   { transport: "Http", era: "modern", pool: true, shared: true, events: true },
+  // Remote servers share by default.
+  { transport: "Http", era: "modern", pool: undefined, shared: true, events: true },
   { transport: "Http", era: "legacy", pool: false, shared: false, events: false },
   // A legacy server is never shared: each Location falls back to its own connection.
   { transport: "Http", era: "legacy", pool: true, shared: false, events: false },
+  { transport: "Http", era: "legacy", pool: undefined, shared: false, events: false },
   { transport: "Stdio", era: "modern", pool: false, shared: false, events: false },
   { transport: "Stdio", era: "modern", pool: true, shared: true, events: false },
+  // Local servers share only when they opt in.
+  { transport: "Stdio", era: "modern", pool: undefined, shared: false, events: false },
   { transport: "Stdio", era: "legacy", pool: false, shared: false, events: false },
 ]
 
@@ -40,7 +46,7 @@ const SESSION = Session.ID.make("ses_contract")
 
 describe("MCP capability contract", () => {
   for (const row of paths)
-    it.live(`${row.transport} ${row.era} ${row.pool ? "pooled" : "direct"}`, () =>
+    it.live(`${row.transport} ${row.era} ${row.pool === undefined ? "default" : row.pool ? "pooled" : "direct"}`, () =>
       Effect.gen(function* () {
         const server = yield* fixture(row)
         const places = yield* world
