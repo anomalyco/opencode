@@ -44,6 +44,7 @@ const rel = (file) => relative(out, file).split(sep).join("/")
 const shell = [
   "",
   "app.js",
+  "check.js",
   "app_bg.wasm",
   "manifest.webmanifest",
   ...files(join(out, "snippets")).map(rel).filter((f) => f.endsWith(".js")),
