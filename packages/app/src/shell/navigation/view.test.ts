@@ -315,6 +315,25 @@ describe("navigationView", () => {
     expect(main?.rows[2]).not.toHaveProperty("more")
   })
 
+  test("an idle subagent stays while a subagent below it waits on you or is selected", () => {
+    const sessions = [
+      ...SESSIONS,
+      session("idle-child", { parentID: "app-0", activity: NOW }),
+      session("waiting", { parentID: "idle-child", status: "approval", requestSince: NOW - minute, activity: NOW }),
+      session("idle-other", { parentID: "app-1", activity: NOW }),
+      session("picked", { parentID: "idle-other", activity: NOW }),
+    ]
+
+    const result = view({ sessions, selected: key("picked") }, { subagents: true, show: "30" })
+
+    const shown = keys(section(result.sections, "main"))
+
+    expect(shown).toContain(key("waiting"))
+    expect(shown?.slice(0, 3)).toEqual([key("app-0"), key("idle-child"), key("waiting")])
+    expect(shown).toContain(key("picked"))
+    expect(result.order).toContain(key("picked"))
+  })
+
   test("a child that needs you keeps its parents past the limit", () => {
     const sessions = [
       ...SESSIONS,

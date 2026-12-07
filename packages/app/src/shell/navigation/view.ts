@@ -101,17 +101,20 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     runningChildren: running.get(session.key),
   })
 
+  // A subagent must show while it, or one below it, needs you or is selected, so the way down to it stays.
+  const mustShow = (session: NavSession): boolean =>
+    needsYou(session) || session.key === input.selected || (children.get(session.key) ?? []).some(mustShow)
+
+  // Subagents list while they or one below them run, besides those that must show.
+  const listedBelow = (session: NavSession) =>
+    mustShow(session) || status(session) === "working" || running.has(session.key)
+
   const flatten = (session: NavSession, depth: number): Entry[] => {
     const own = { row: row(session, depth), parent: depth > 0 ? parentOf(session) : undefined }
 
     const all = (children.get(session.key) ?? []).toSorted(compare)
 
-    const active = all.filter(
-      (child) =>
-        needsYou(child) || child.key === input.selected || status(child) === "working" || running.has(child.key),
-    )
-
-    const kept = capChildren(active, (child) => needsYou(child) || child.key === input.selected)
+    const kept = capChildren(all.filter(listedBelow), mustShow)
 
     const below = kept.flatMap((child) => flatten(child, depth + 1))
 
