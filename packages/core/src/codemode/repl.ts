@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { CodeMode, type Extension } from "@opencode/codemode"
 import { and, eq, inArray, notExists, sql } from "drizzle-orm"
-import { Deferred, Effect, Exit, Semaphore } from "effect"
+import { Deferred, Effect, Semaphore } from "effect"
 import { DatabaseBatch } from "../database/batch.js"
 import type { Database } from "../database/database.js"
 import type { SessionMessage } from "../session/message.js"
@@ -430,7 +430,7 @@ const unloadCold = (entry: WarmEntry) =>
     yield* entry.session.unload(stale).pipe(Effect.ignore)
   })
 
-function evictIfNeeded(keep: SessionSchema.ID) {
+function evictIfNeeded(keep?: SessionSchema.ID) {
   let totalBytes = 0
   for (const entry of warm.values()) totalBytes += entry.bytes
   for (const [id, entry] of [...warm.entries()]) {
@@ -571,7 +571,6 @@ function managedProgram<R>(input: {
       Effect.suspend(() => {
         const lock = lockFor(input.sessionID)
         lock.waiters++
-        let activeEntry: WarmEntry | undefined
         return lock.semaphore
           .withPermit(
             Effect.gen(function* () {
@@ -585,7 +584,6 @@ function managedProgram<R>(input: {
                   ),
                 ),
               )
-              activeEntry = active.entry
               yield* Deferred.succeed(started, active)
 
               let blobFailed = false
@@ -625,18 +623,7 @@ function managedProgram<R>(input: {
               }
               active.entry.store.pending.clear()
               return outcome
-            }).pipe(
-              // Drop uncommitted interpreter state and staged blobs on interruption or defect so cancelled
-              // cells neither leak past MAX_WARM_SESSIONS nor pin their SessionLock indefinitely.
-              Effect.onExit((exit) =>
-                Effect.sync(() => {
-                  const entry = activeEntry
-                  if (!Exit.isFailure(exit) || entry === undefined || flushEffect !== undefined) return
-                  if (warm.get(input.sessionID) === entry) warm.delete(input.sessionID)
-                  entry.store.pending.clear()
-                }),
-              ),
-            ),
+            }),
           )
           .pipe(
             Effect.ensuring(
@@ -650,6 +637,7 @@ function managedProgram<R>(input: {
                     if (lock.activeRunID === input.runID) lock.activeRunID = undefined
                     if (lock.backgroundRunID === input.runID) lock.backgroundRunID = undefined
                     dropLockIfIdle(input.sessionID, lock)
+                    evictIfNeeded()
                   }),
                 ),
               ),
