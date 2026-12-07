@@ -319,6 +319,17 @@ const decisions: ReadonlyArray<Case<DecisionModel>> = [
     provider: "google",
   },
   {
+    name: "openai",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/openai/decisions")
+      return model("gpt-6-luna", { ...shared, apiKey: "openai-key", organization: "org-1" })
+    },
+    url: "https://api.openai.com/v1/decisions",
+    auth: ["authorization", "Bearer openai-key"],
+    headers: { "openai-organization": "org-1" },
+    provider: "openai",
+  },
+  {
     name: "vercel-ai-gateway",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/vercel-ai-gateway/decisions")

@@ -300,6 +300,11 @@ describe("image and decision generation", () => {
       package: "@opencode/ai/providers/openai/responses",
     }),
     Info.make({
+      ...Info.default(Provider.ID.openai, ID.make("gpt-6-luna")),
+      type: "decision",
+      package: "@opencode/ai/providers/openai/decisions",
+    }),
+    Info.make({
       ...Info.default(Provider.ID.make("openrouter"), ID.make("typesafe/jev-1.13")),
       type: "decision",
       package: "@opencode/ai/providers/openrouter/decisions",
@@ -418,6 +423,15 @@ describe("image and decision generation", () => {
           return HttpClientResponse.fromWeb(
             request,
             Response.json({ model: "clef", answers: { photo: { type: "noul", noul: 0.9 } } }),
+          )
+        if (request.url === "https://api.openai.com/v1/decisions")
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              model: "gpt-6-luna",
+              answers: [{ type: "predicate", name: "photo", probability: 0.75 }],
+              usage: { input_tokens: 10, output_tokens: 1 },
+            }),
           )
         if (request.url === "https://gemini.test/v1beta/decisions")
           return HttpClientResponse.fromWeb(
@@ -643,6 +657,24 @@ describe("image and decision generation", () => {
       })
       expect(result.answers).toEqual([{ type: "predicate", name: "photo", probability: 0.8 }])
       expect(result.tokens).toEqual({ input: 12, output: 0 })
+    }),
+  )
+
+  mediaIt.effect("decides through the openai provider's decisions entrypoint with the provider key", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const result = yield* generate.decisions({
+        model: ref("openai", "gpt-6-luna"),
+        input: [{ type: "text", text: "Is this a photo?" }],
+        questions: [{ type: "predicate", name: "photo", instructions: "Is this a photo?" }],
+      })
+      expect(requests[0]).toMatchObject({
+        url: "https://api.openai.com/v1/decisions",
+        headers: { authorization: "Bearer openai-key" },
+        body: { model: "gpt-6-luna" },
+      })
+      expect(result.answers).toEqual([{ type: "predicate", name: "photo", probability: 0.75 }])
     }),
   )
 
