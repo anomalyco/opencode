@@ -168,5 +168,5 @@ codegen-units = 64
 
 [profile.dist]
 inherits = "release"
-lto = "fat"
+lto = "thin"
 codegen-units = 1
