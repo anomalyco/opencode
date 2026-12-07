@@ -77,7 +77,7 @@ describe("provider error classification", () => {
     )
   })
 
-  test("classifies HTTP 400 request byte limits as payload-too-large and Groq 413 TPM limits as rate-limit", () => {
+  test("classifies HTTP 400 request byte limits and oversized 413 TPM requests as payload-too-large", () => {
     const byteFailures = [
       classifyProviderFailure({
         message: "Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes",
@@ -105,13 +105,14 @@ describe("provider error classification", () => {
       byteFailures.map(() => expect.objectContaining({ _tag: "InvalidRequest", classification: "payload-too-large" })),
     )
 
+    // Single-request Groq 413 TPM ("Requested > Limit") cannot succeed by waiting; keep as payload-too-large so compaction recovers.
     expect(
       classifyProviderFailure({
         message:
           "Request too large for model `qwen/qwen3.8-27b` on input tokens per minute (ITPM): Limit 7000, Requested 7362, please reduce your message size and try again.",
         status: 413,
       }),
-    ).toMatchObject({ _tag: "RateLimit" })
+    ).toMatchObject({ _tag: "InvalidRequest", classification: "payload-too-large" })
   })
 
   test("classifies media count limit rejections without matching single-file or generation limits", () => {
@@ -128,6 +129,8 @@ describe("provider error classification", () => {
       "Upstream request failed: [bad_request] This turn adds 111 images; this model takes at most 4 new images per turn.",
       "Upstream request failed: [invalid_request_error] Too many PDFs in request: 6 > 3",
       "Upstream request failed: [too_many_videos] A request may include one video, earlier messages included.",
+      "Too much media: 0 document pages + 102 images > 100",
+      "too many images and documents: 104 + 1 > 100",
       "too much media",
     ]
     for (const message of mediaFailures) {
@@ -144,6 +147,8 @@ describe("provider error classification", () => {
       "messages.12.content.1.image.source.base64: image exceeds 10 MB maximum",
       "Image exceeds the maximum image size of 5MB",
       "image exceeds the maximum allowed image dimensions of 8000x8000 pixels",
+      "The number of image tokens (9000) exceeds the maximum allowed",
+      "too many PDF pages: max 100",
       "You've reached your image generation limit.",
       "Model supports at most 8192 output tokens",
     ]

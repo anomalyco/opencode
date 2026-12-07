@@ -75,20 +75,17 @@ const payloadPatterns = [
 const MEDIA_LIMIT_CODES = new Set(["too_many_images", "too_many_videos", "too_many_pdfs", "too_many_audios"])
 
 const mediaLimitPatterns = [
-  /\btoo many (?:images?|pdfs?|videos?|audios?|media files?)\b/i,
+  /\btoo many (?:images?|pdfs?|videos?|audios?|media files?)\b(?!\s*(?:pages?|tokens?|pixels?|px|bytes?))/i,
   /\btoo much media\b/i,
   /\b(?:image|pdf|video|audio) count exceeds (?:the )?(?:max(?:imum)?|limit)\b/i,
   /\brequest contains \d+ (?:images?|pdfs?|videos?|audios?),?\s*exceeding (?:the )?(?:max(?:imum)?|limit)\b/i,
-  /\b(?:total )?number of (?:the )?(?:input )?(?:images?|pdfs?|videos?|audios?)\b.{0,20}\bexceeds?\b.{0,25}\b(?:max(?:imum)?|limit)\b/i,
-  /\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:(?:number|count) of (?:images?|pdfs?|videos?|audios?)|(?:images|pdfs|videos|audios)\b(?!\s*(?:size|dimensions?|resolution|pixels?|width|height|length|area|patches|pages|file|data|duration)))/i,
-  /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?))/i,
+  /\b(?:total )?number of (?:the )?(?:input )?(?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pages?|tokens?|pixels?|px|bytes?)).{0,20}\bexceeds?\b.{0,25}\b(?:max(?:imum)?|limit)\b/i,
+  /\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:(?:number|count) of (?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pages?|tokens?|pixels?|px|bytes?))|(?:images|pdfs|videos|audios)\b(?!\s*(?:size|dimensions?|resolution|pixels?|px|width|height|length|area|patches|pages?|tokens?|file|data|duration)))/i,
+  /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?))/i,
   /\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b/i,
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
-  /\blimit of \d+ (?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?))/i,
+  /\blimit of \d+ (?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?))/i,
 ]
-
-// Groq reports per-minute token caps as HTTP 413 ("Request too large ... on input tokens per minute (ITPM)").
-const TPM_LIMIT_TEXT = /\b(?:input |output )?tokens per minute\b|\((?:i|o)?tpm\)/i
 
 const exclusions = [
   /^(throttling error|service unavailable):/i,
@@ -107,8 +104,7 @@ export const isContextOverflowMessage = (message: string) =>
   !exclusions.some((pattern) => pattern.test(message)) &&
   (patterns.some((pattern) => pattern.test(message)) || /^4(?:00|13)\s*(status code)?\s*\(no body\)/i.test(message))
 
-const isPayloadTooLarge = (message: string) =>
-  !TPM_LIMIT_TEXT.test(message) && payloadPatterns.some((pattern) => pattern.test(message))
+const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
 
 const isMediaLimit = (message: string) => mediaLimitPatterns.some((pattern) => pattern.test(message))
 
@@ -260,12 +256,6 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   const text = [input.message, body].filter((value) => value.length > 0).join("\n")
   const clientScoped = input.status === undefined || (input.status >= 400 && input.status < 500)
 
-  if (input.status === 413 && TPM_LIMIT_TEXT.test(text))
-    return new RateLimitError({
-      ...details,
-      retryAfterMs: input.retryAfterMs,
-      rateLimit: input.rateLimit,
-    })
   if (
     clientScoped &&
     input.status !== 429 &&

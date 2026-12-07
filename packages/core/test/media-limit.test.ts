@@ -11,7 +11,11 @@ describe("MediaLimit.parseMediaCountLimit", () => {
     const cases: ReadonlyArray<readonly [string, ReadonlyArray<MediaLimit.MediaKind>, number | undefined]> = [
       ["Invalid data for image - reason too many images in request (max 32)", ["image"], 32],
       ["Too many images in request: 35 > 30", ["image"], 30],
-      ["[invalid_request_error] request contains 52 images, exceeding the maximum of 50 allowed per request", ["image"], 50],
+      [
+        "[invalid_request_error] request contains 52 images, exceeding the maximum of 50 allowed per request",
+        ["image"],
+        50,
+      ],
       ["Total number of images exceeds the maximum allowed of 20.", ["image"], 20],
       ["At most 8 image(s) may be provided in one prompt.", ["image"], 8],
       ["[invalid_parameter] Image count exceeds limit: 101 (max: 100)", ["image"], 100],
@@ -22,6 +26,10 @@ describe("MediaLimit.parseMediaCountLimit", () => {
       ["At most 8 images per request (MAX_IMAGES).", ["image"], 8],
       ["Too many PDFs in request: 6 > 3", ["pdf"], 3],
       ["[too_many_videos] A request may include one video, earlier messages included.", ["video"], 1],
+      ["Too much media: 0 document pages + 102 images > 100", ["pdf", "image"], 100],
+      ["too many images and documents: 104 + 1 > 100", ["pdf", "image"], 100],
+      ["Too many images in request. Max is 10.", ["image"], 10],
+      ["Too many images<h1>413</h1>", ["image"], undefined],
       ["Request contains too many images", ["image"], undefined],
       ["too much media", ["image", "pdf", "video", "audio"], undefined],
     ]
@@ -33,8 +41,7 @@ describe("MediaLimit.parseMediaCountLimit", () => {
   test("applies count hysteresis so following turns keep a stable trimmed prefix", () => {
     const img = (n: number) =>
       Message.user({ type: "media", media: Media.base64("AAAA", "image/png"), filename: `${n}.png` })
-    const removed = (msgs: ReturnType<typeof boundMedia>) =>
-      msgs.filter((m) => m.content[0]?.type === "text").length
+    const removed = (msgs: ReturnType<typeof boundMedia>) => msgs.filter((m) => m.content[0]?.type === "text").length
     const overrides: MediaLimit.Bounds = { counts: { image: { trigger: 4, target: 3 } } }
 
     const five = Array.from({ length: 5 }, (_, i) => img(i))
@@ -53,8 +60,16 @@ describe("MediaLimit.parseMediaCountLimit", () => {
   })
 
   test("totalBytes drops a single oversized file while keeping a smaller follow-up file", () => {
-    const huge = Message.user({ type: "media", media: Media.base64("a".repeat(1000), "application/pdf"), filename: "big.pdf" })
-    const small = Message.user({ type: "media", media: Media.base64("a".repeat(100), "image/png"), filename: "small.png" })
+    const huge = Message.user({
+      type: "media",
+      media: Media.base64("a".repeat(1000), "application/pdf"),
+      filename: "big.pdf",
+    })
+    const small = Message.user({
+      type: "media",
+      media: Media.base64("a".repeat(100), "image/png"),
+      filename: "small.png",
+    })
     const overrides: MediaLimit.Bounds = { totalBytes: { trigger: 999, target: 499 } }
 
     const first = boundMedia([huge], overrides)
@@ -79,23 +94,75 @@ describe("MediaLimit.parseMediaCountLimit", () => {
       Effect.gen(function* () {
         const limits = yield* MediaLimit.Service
         // Unnumbered rejection halves only for s1 and clears on compaction.
-        expect(limits.recordCountFailure(s1, resolved, "Request contains too many images", { image: 10, pdf: 0, video: 0, audio: 0 })).toBe(true)
+        expect(
+          limits.recordCountFailure(s1, resolved, "Request contains too many images", {
+            image: 10,
+            pdf: 0,
+            video: 0,
+            audio: 0,
+          }),
+        ).toBe(true)
         expect(limits.bounds(s1, resolved)?.counts?.image).toEqual({ trigger: 5, target: 3 })
         expect(limits.bounds(s2, resolved)).toBeUndefined()
 
         // Explicit per-turn cap also stays scoped to s1.
-        expect(limits.recordCountFailure(s1, resolved, "this model takes at most 4 new images per turn", { image: 5, pdf: 0, video: 0, audio: 0 })).toBe(true)
+        expect(
+          limits.recordCountFailure(s1, resolved, "this model takes at most 4 new images per turn", {
+            image: 5,
+            pdf: 0,
+            video: 0,
+            audio: 0,
+          }),
+        ).toBe(true)
         expect(limits.bounds(s1, resolved)?.counts?.image).toEqual({ trigger: 4, target: 3 })
         expect(limits.bounds(s2, resolved)).toBeUndefined()
 
         limits.clearSession(s1)
         expect(limits.bounds(s1, resolved)).toBeUndefined()
 
-        // Explicit per-request cap is shared across both sessions on the route.
-        expect(limits.recordCountFailure(s1, resolved, "too many images in request (max 32)", { image: 33, pdf: 0, video: 0, audio: 0 })).toBe(true)
+        // Explicit per-message cap stays scoped to (session, route) and does not leak across models.
+        const otherModel = {
+          ref: { providerID: "other", id: "vision-2" },
+          model: { api: { baseURL: "https://other.test/v1" } },
+        } as unknown as SessionRunnerModel.Resolved
+        expect(
+          limits.recordCountFailure(s1, resolved, "at most 2 images per message", {
+            image: 3,
+            pdf: 0,
+            video: 0,
+            audio: 0,
+          }),
+        ).toBe(true)
+        expect(limits.bounds(s1, resolved)?.counts?.image).toEqual({ trigger: 2, target: 1 })
+        expect(limits.bounds(s1, otherModel)).toBeUndefined()
+        limits.clearSession(s1)
+
+        // Explicit per-request cap is shared across both sessions on the route; an in-flight second session
+        // that sent 33 images retries against 32 instead of double-halving to 16.
+        expect(
+          limits.recordCountFailure(s1, resolved, "too many images in request (max 32)", {
+            image: 33,
+            pdf: 0,
+            video: 0,
+            audio: 0,
+          }),
+        ).toBe(true)
+        expect(
+          limits.recordCountFailure(s2, resolved, "too many images in request (max 32)", {
+            image: 33,
+            pdf: 0,
+            video: 0,
+            audio: 0,
+          }),
+        ).toBe(true)
         expect(limits.bounds(s2, resolved)?.counts?.image).toEqual({ trigger: 32, target: 24 })
         limits.clearSession(s1)
         expect(limits.bounds(s1, resolved)?.counts?.image).toEqual({ trigger: 32, target: 24 })
+
+        // Session payload byte caps are also scoped per route so switching models clears them immediately.
+        expect(limits.recordPayloadFailure(s1, resolved, 1000)).toBe(true)
+        expect(limits.bounds(s1, resolved)?.totalBytes).toEqual({ trigger: 999, target: 499 })
+        expect(limits.bounds(s1, otherModel)).toBeUndefined()
       }).pipe(Effect.provide(MediaLimit.layer)),
     )
   })

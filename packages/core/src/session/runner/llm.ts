@@ -383,7 +383,9 @@ const layer = Layer.effect(
               Effect.sync(() => {
                 if (mediaRecoveries <= 0) return false
                 if (failure.details.kind === "media-limit") {
-                  const detail = [failure.message, failure.reason.body].filter((v): v is string => Boolean(v)).join("\n")
+                  const detail = [failure.message, failure.reason.body]
+                    .filter((v): v is string => Boolean(v))
+                    .join("\n")
                   return mediaLimits.recordCountFailure(
                     sessionID,
                     loaded.model,
@@ -391,7 +393,11 @@ const layer = Layer.effect(
                     SessionModelRequest.countMedia(request.messages),
                   )
                 }
-                return mediaLimits.recordPayloadFailure(sessionID, SessionModelRequest.totalMediaBytes(request.messages))
+                return mediaLimits.recordPayloadFailure(
+                  sessionID,
+                  loaded.model,
+                  SessionModelRequest.totalMediaBytes(request.messages),
+                )
               }),
             recoverSignature: Effect.sync(() => {
               if (!recoverSignature) return false

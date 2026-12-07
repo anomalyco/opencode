@@ -4133,10 +4133,7 @@ describe("SessionRunnerLLM", () => {
   scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {
     const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     const countImages = (request: LLMRequest) =>
-      request.messages.reduce(
-        (sum, message) => sum + message.content.filter((part) => part.type === "media").length,
-        0,
-      )
+      request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("cf-capped-images", { context: 200_000, output: 8_000 })
     yield* s.llm.push(
       TestLLM.text("Answer 1", "a1"),
@@ -4203,10 +4200,7 @@ describe("SessionRunnerLLM", () => {
   scenario("trims older media on payload-too-large and falls back to compaction when no media remains", function* (s) {
     const img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     const countImages = (request: LLMRequest) =>
-      request.messages.reduce(
-        (sum, message) => sum + message.content.filter((part) => part.type === "media").length,
-        0,
-      )
+      request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("byte-capped", { context: 200_000, output: 8_000 })
     yield* s.llm.push(
       TestLLM.text("Answer 1", "a1"),
