@@ -1,4 +1,5 @@
 import type { SessionStatsInfo } from "@opencode/client"
+import { TokenUsage } from "@opencode/schema/token-usage"
 import { Plugin } from "@opencode/plugin/tui"
 import { activityCalendar } from "@opencode/util/activity-calendar"
 import { TextAttributes } from "@opentui/core"
@@ -53,9 +54,7 @@ export function StatsPoster(props: { stats: SessionStatsInfo }) {
   )
   const shades = createMemo(() => [
     theme.text.muted,
-    ...[0.3, 0.5, 0.75, 1].map((alpha) =>
-      tint(theme.background.base, theme.categorical[0][200], alpha),
-    ),
+    ...[0.3, 0.5, 0.75, 1].map((alpha) => tint(theme.background.base, theme.categorical[0][200], alpha)),
   ])
 
   return (
@@ -130,6 +129,23 @@ export function StatsPoster(props: { stats: SessionStatsInfo }) {
           )}
         </For>
       </box>
+      <Show when={props.stats.models.length > 0}>
+        <box width="100%" flexDirection="column">
+          <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
+            Tokens by model
+          </text>
+          <For each={props.stats.models.slice(0, 8)}>
+            {(model) => (
+              <box width="100%" flexDirection="row" justifyContent="space-between">
+                <text fg={theme.text.muted}>
+                  {model.model.providerID} / {model.model.id}
+                </text>
+                <text fg={theme.text.base}>{statsNumber(TokenUsage.total(model.tokens))}</text>
+              </box>
+            )}
+          </For>
+        </box>
+      </Show>
       <box width="100%" flexDirection="row" justifyContent="flex-end">
         <text fg={theme.text.base}>opencode.ai</text>
       </box>
@@ -166,9 +182,7 @@ function StatsPage(props: { context: Plugin.Context; onClose: () => void }) {
       >
         <Show
           when={!result.error}
-          fallback={
-            <text fg={theme.text.feedback.error.base}>Could not load stats. Reopen /stats to try again.</text>
-          }
+          fallback={<text fg={theme.text.feedback.error.base}>Could not load stats. Reopen /stats to try again.</text>}
         >
           <Show when={result()} fallback={<text fg={theme.text.muted}>Gathering your stats…</text>}>
             {(value) => <StatsPoster stats={value()} />}
