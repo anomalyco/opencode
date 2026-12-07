@@ -20,6 +20,8 @@ export interface Sources {
   readonly global?: AbsolutePath
   readonly explicit?: AbsolutePath
   readonly direct: readonly AbsolutePath[]
+  /** Subset of discovered candidate paths known absent from their parent directory listing. */
+  readonly missing?: ReadonlySet<AbsolutePath>
   readonly project: readonly { readonly path: AbsolutePath; readonly present: boolean }[]
   readonly claude: readonly AbsolutePath[]
   readonly agents: readonly AbsolutePath[]
@@ -140,6 +142,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
       : !globalRoots.some((root) => entry.resolved === root || entry.resolved.startsWith(root + path.sep)),
   )
   const visible = visibleEntries.map((entry) => entry.item)
+  const missing = new Set(visibleEntries.filter((entry) => entry.missing).map((entry) => entry.item))
 
   // A custom system directory replaces platform discovery, so it also skips host MDM preferences.
   const preferences =
@@ -147,6 +150,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
       ? (yield* Effect.filter(
           preferencePaths(yield* Effect.try(() => os.userInfo().username).pipe(Effect.orElseSucceed(() => "user"))),
           fs.isFile,
+          { concurrency: "unbounded" },
         )).at(0)
       : undefined
 
@@ -156,6 +160,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     global: globalEnabled ? globalDirectory : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
     direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
+    missing,
     project: yield* Effect.forEach(
       visibleEntries.filter((entry) => path.basename(entry.item) === ".opencode").toReversed(),
       (entry) =>

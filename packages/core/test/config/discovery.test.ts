@@ -92,6 +92,8 @@ describe("ConfigDiscovery.discover", () => {
           const wsDirect = sources.direct.filter((item) => inFixture(ws, item))
           expect(wsDirect).toContain(AbsolutePath.make(path.join(nested, "opencode.jsonc")))
           expect(wsDirect).toContain(AbsolutePath.make(path.join(nested, "opencode.json")))
+          expect(sources.missing?.has(AbsolutePath.make(path.join(nested, "opencode.jsonc")))).toBe(true)
+          expect(sources.missing?.has(AbsolutePath.make(path.join(nested, "opencode.json")))).toBe(false)
           const wsProject = sources.project.filter((entry) => inFixture(ws, entry.path))
           expect(wsProject).toContainEqual({ path: AbsolutePath.make(path.join(ancestor, ".opencode")), present: true })
           expect(wsProject).toContainEqual({ path: AbsolutePath.make(path.join(nested, ".opencode")), present: false })

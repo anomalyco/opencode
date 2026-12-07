@@ -36,6 +36,7 @@ import { location } from "../fixture/location"
 import { tmpdir, withTempDir } from "../fixture/tmpdir"
 import { advance, trackSleeps } from "../lib/clock"
 import { testEffect } from "../lib/effect"
+import { waitUntil } from "../lib/eventually"
 
 const it = testEffect(Layer.empty)
 const itWithPermissions = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
@@ -841,27 +842,17 @@ describe("Config", () => {
 
   const countReloads = () => {
     const counter = { reloads: 0 }
-    let finished = () => {}
-    const first = new Promise<void>((resolve) => (finished = resolve))
     const tracer = Tracer.make({
       span: (options) => {
         const span = Tracer.nativeTracer.span(options)
-        if (options.name !== "Config.reload") return span
-        counter.reloads++
-        const end = span.end.bind(span)
-        span.end = (time, exit) => {
-          end(time, exit)
-          finished()
-        }
+        if (options.name === "Config.reload") counter.reloads++
         return span
       },
     })
-    // The watches' readiness reload; later counts only see what the test triggers.
-    const settled = Effect.promise(() => first).pipe(Effect.timeout("3 seconds"))
-    return { counter, tracer, settled }
+    return { counter, tracer }
   }
 
-  it.live("does not reload when an unrelated file under a config root changes", () =>
+  it.live("does not reload on unchanged boot or when an unrelated file under a config root changes", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
@@ -873,15 +864,20 @@ describe("Config", () => {
             await fs.mkdir(project, { recursive: true })
             await fs.writeFile(file, JSON.stringify({ shell: "one" }))
           })
-          const { counter, tracer, settled } = countReloads()
+          const { counter, tracer } = countReloads()
           return yield* Effect.gen(function* () {
             const config = yield* Config.Service
             const watcher = yield* Watcher.Test
+            // Wait for the global watch's onReady callback to complete before editing disk.
+            const readyProbe = yield* config
+              .changes()
+              .pipe(Stream.take(1), Stream.runDrain, Effect.forkScoped({ startImmediately: true }))
+            yield* watcher.emit({ type: "update", path: path.join(global, ".ready-probe") })
+            yield* Fiber.join(readyProbe).pipe(Effect.timeout("3 seconds"))
+
             const changes = yield* config
               .changes()
               .pipe(Stream.take(2), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
-            yield* settled
-            const before = counter.reloads
 
             // The config file changed on disk, but only unrelated paths report updates.
             yield* Effect.promise(() => fs.writeFile(file, JSON.stringify({ shell: "two" })))
@@ -893,7 +889,7 @@ describe("Config", () => {
             ])
             // Outlasts the 5 ms reload debounce; proving no reload needs a wait.
             yield* Effect.sleep("50 millis")
-            expect(counter.reloads).toBe(before)
+            expect(counter.reloads).toBe(0)
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
           }).pipe(
             Effect.provide(testLayer(project, global, project, undefined, Watcher.testLayer)),
@@ -930,11 +926,15 @@ describe("Config", () => {
             ),
           ),
         ).pipe(Layer.provideMerge(Watcher.testLayer))
-        const { tracer, settled } = countReloads()
         return yield* Effect.gen(function* () {
           const config = yield* Config.Service
           const watcher = yield* Watcher.Test
-          yield* settled
+          const readyProbe = yield* config
+            .changes()
+            .pipe(Stream.take(1), Stream.runDrain, Effect.forkScoped({ startImmediately: true }))
+          yield* watcher.emit({ type: "update", path: path.join(real, ".ready-probe") })
+          yield* Fiber.join(readyProbe).pipe(Effect.timeout("3 seconds"))
+
           const created = yield* nextUpdate
           yield* Effect.promise(() => fs.writeFile(file, JSON.stringify({ shell: "one" })))
           yield* watcher.emit({ type: "create", path: file })
@@ -946,7 +946,7 @@ describe("Config", () => {
           yield* watcher.emit({ type: "delete", path: real })
           yield* Fiber.join(deleted).pipe(Effect.timeout("3 seconds"))
           expect(Config.latest(yield* config.entries(), "shell")).toBeUndefined()
-        }).pipe(Effect.provide(testLayer(tmp.path, link, tmp.path, undefined, canonical)), Effect.withTracer(tracer))
+        }).pipe(Effect.provide(testLayer(tmp.path, link, tmp.path, undefined, canonical)))
       }),
     ),
   )
@@ -970,11 +970,15 @@ describe("Config", () => {
               : {
                   content: JSON.stringify({ shell: "{file:alias/work.json}" }),
                 }
-          const { tracer, settled } = countReloads()
           return yield* Effect.gen(function* () {
             const config = yield* Config.Service
             const watcher = yield* Watcher.Test
-            yield* settled
+            const readyProbe = yield* config
+              .changes()
+              .pipe(Stream.take(1), Stream.runDrain, Effect.forkScoped({ startImmediately: true }))
+            yield* watcher.emit({ type: "update", path: path.join(global, ".ready-probe") })
+            yield* Fiber.join(readyProbe).pipe(Effect.timeout("3 seconds"))
+
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
             const changed = yield* nextUpdate
             yield* Effect.promise(() => write("two"))
@@ -983,7 +987,6 @@ describe("Config", () => {
             expect(Config.latest(yield* config.entries(), "shell")).toBe("two")
           }).pipe(
             Effect.provide(testLayer(tmp.path, global, tmp.path, undefined, undefined, undefined, undefined, options)),
-            Effect.withTracer(tracer),
           )
         }),
       ),
@@ -1387,6 +1390,111 @@ describe("Config", () => {
       }),
     ).pipe(Effect.provide(Logger.layer([logger])))
   })
+
+  it.live("deduplicates identical normalization diagnostics across reloads until content changes", () => {
+    const output: Array<Record<string, unknown>> = []
+    const logger = Logger.map(Logger.formatStructured, (entry) => {
+      if (!Array.isArray(entry.message) || entry.message[0] !== "configuration normalization diagnostic") return
+      const details = entry.message[1]
+      if (typeof details === "object" && details !== null) output.push(details as Record<string, unknown>)
+    })
+    return withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        const globalFile = path.join(global, "opencode.json")
+        const projectFile = path.join(project, "opencode.json")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(global, { recursive: true })
+          await fs.mkdir(project, { recursive: true })
+          await fs.writeFile(globalFile, JSON.stringify({ experimental: { automations: true } }))
+          await fs.writeFile(projectFile, JSON.stringify({ shell: "one" }))
+        })
+        return yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          const watcher = yield* Watcher.Test
+          expect(output.filter((item) => item.source === globalFile)).toHaveLength(1)
+
+          const first = yield* nextUpdate
+          yield* Effect.promise(() => fs.writeFile(projectFile, JSON.stringify({ shell: "two" })))
+          yield* watcher.emit({ type: "update", path: projectFile })
+          yield* Fiber.join(first).pipe(Effect.timeout("3 seconds"))
+          expect(Config.latest(yield* config.entries(), "shell")).toBe("two")
+          expect(output.filter((item) => item.source === globalFile)).toHaveLength(1)
+
+          const second = yield* nextUpdate
+          yield* Effect.promise(() =>
+            fs.writeFile(globalFile, JSON.stringify({ shell: "g", experimental: { automations: false } })),
+          )
+          yield* watcher.emit({ type: "update", path: globalFile })
+          yield* Fiber.join(second).pipe(Effect.timeout("3 seconds"))
+          expect(output.filter((item) => item.source === globalFile)).toHaveLength(2)
+        }).pipe(Effect.provide(testLayer(project, global, project, undefined, Watcher.testLayer)))
+      }),
+    ).pipe(Effect.provide(Logger.layer([logger])))
+  })
+
+  it.live("reloads when a nested project overlay is created before the global directory watch is ready", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        const projectID = Project.ID.make("nested-overlay")
+        const overlayFile = path.join(global, "project", projectID, "opencode.json")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(global, { recursive: true })
+          await fs.mkdir(project, { recursive: true })
+          await fs.writeFile(
+            path.join(global, "opencode.json"),
+            JSON.stringify({ shell: "base", experimental: { project_overlay: true } }),
+          )
+        })
+        let written = false
+        const racingWatcher = Layer.effect(
+          Watcher.Service,
+          Watcher.Test.use((watcher) =>
+            Effect.succeed(
+              Watcher.Service.of({
+                subscribe: (target, ready) =>
+                  Effect.gen(function* () {
+                    if (!written && target.type === "directory" && target.path === global) {
+                      written = true
+                      // Write before onReady without emitting an event so only targetChanged detects the overlay.
+                      yield* Effect.promise(async () => {
+                        await fs.mkdir(path.dirname(overlayFile), { recursive: true })
+                        await fs.writeFile(overlayFile, JSON.stringify({ shell: "overlay" }))
+                      })
+                    }
+                    return yield* watcher.subscribe(target, ready)
+                  }),
+              }),
+            ),
+          ),
+        ).pipe(Layer.provideMerge(Watcher.testLayer))
+        const projectPath = AbsolutePath.make(project)
+        const layer = AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
+          Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5) })),
+          Location.node.replace(
+            Layer.succeed(Location.Service, {
+              directory: projectPath,
+              workspaceID: undefined,
+              project: { id: projectID, directory: projectPath, canonical: projectPath },
+              vcs: undefined,
+            }),
+          ),
+          Global.node.replace(Global.layerWith({ config: global, home: path.join(global, "home") })),
+          Credential.node.replace(emptyCredentialNode),
+          WellKnown.node.replace(emptyWellknownNode),
+          Watcher.node.replace(racingWatcher),
+        ])
+        return yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          yield* waitUntil(config.entries().pipe(Effect.map((entries) => Config.latest(entries, "shell") === "overlay")))
+          expect(Config.latest(yield* config.entries(), "shell")).toBe("overlay")
+        }).pipe(Effect.provide(layer))
+      }),
+    ),
+  )
 
   test("migrates arbitrary v1 configuration into valid v2 configuration", () => {
     const json = Schema.fromJsonString(Schema.toCodecJson(ConfigV1.Info))
