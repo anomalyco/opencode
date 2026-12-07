@@ -10,6 +10,7 @@ import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
+import { Location } from "../../location.js"
 import { Environments } from "../../environments.js"
 import { Agent } from "../../agent.js"
 import { FileAccess } from "../../file-access.js"
@@ -339,12 +340,16 @@ const layer = Layer.effect(
                   if (model && backend) {
                     // Forced recovery can settle an interrupted transcript, but only new user
                     // input may dispatch an external agent that can have performed side effects.
-                    if (!promoted) return DrainResult.Complete()
+                    if (!promoted) {
+                      if (at._tag !== "Continue") return DrainResult.Complete()
+                      at = { _tag: "Fresh", forced: false }
+                      return undefined
+                    }
                     const messages = transcript(yield* store.context(sessionID, "local"))
                     const batch = splitInput(messages, promoted)
                     if (!batch?.current.some((message) => message.type === "user")) {
                       // A background-only batch cannot dispatch ACP, but queued user input may follow.
-                      if (at._tag !== "BetweenTurns") at = { _tag: "Fresh", forced: false }
+                      at = { _tag: "Fresh", forced: false }
                       return undefined
                     }
                     const target = yield* resolveAcp(selected, sessionID, model, backend, "primary")
@@ -385,6 +390,7 @@ const layer = Layer.effect(
                         cwd: target.cwd,
                         onContextLimit: target.onContextLimit,
                         instructions: acpInstructions,
+                        agentSystem: selected.agent.info.system,
                         ...batch,
                         unavailable: target.unavailable,
                       },
@@ -770,6 +776,7 @@ export const node = makeLocationNode({
     Agent.node,
     Flag.node,
     LocationLifecycle.node,
+    Location.node,
     Environments.node,
     aiClient,
     SessionContext.node,

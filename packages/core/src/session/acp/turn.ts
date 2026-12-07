@@ -27,6 +27,11 @@ import { checkpoint, content, fingerprint } from "./history.js"
 import { Mapping, mappingKey } from "./mapping.js"
 import { cancelled, output } from "./output.js"
 import { SessionAcpPermission } from "./permission.js"
+import { Location } from "../../location.js"
+import { LocationServiceMap } from "../../location-service-map.js"
+import { generateTitle } from "./title.js"
+
+export { generateTitle } from "./title.js"
 
 type Input = {
   readonly backend: AcpBackend.Descriptor
@@ -38,6 +43,7 @@ type Input = {
   readonly prior: readonly SessionMessage.Info[]
   readonly current: readonly SessionMessage.Info[]
   readonly instructions?: string
+  readonly agentSystem?: string
   readonly unavailable?: string
   readonly onContextLimit?: (size: number) => Effect.Effect<void>
 }
@@ -103,9 +109,7 @@ type TitleInput = {
   readonly text: string
 }
 
-const TITLE_MS = 30_000
 const TITLE_MAX_LENGTH = 100
-const TITLE_MAX_INPUT = 2_000
 const SETUP_MS = 60_000
 const IDLE_MS = 10 * 60_000
 const COMPACT_MS = 15 * 60_000
@@ -151,6 +155,10 @@ export const make = Effect.gen(function* () {
   const authorize = yield* SessionAcpPermission.make
   const store = yield* SessionStore.Service
   const kv = yield* KV.Service
+  const location = yield* Location.Service
+  const self = LocationServiceMap.canonical(
+    Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
+  )
   const sessions = new Map<
     string,
     {
@@ -269,7 +277,13 @@ export const make = Effect.gen(function* () {
   }
   yield* Effect.addFinalizer(() => Effect.promise(() => Promise.all([...sessions.keys()].map((id) => remove(id)))))
   yield* bus.subscribe([SessionEvent.Deleted, SessionEvent.Moved]).pipe(
-    Stream.runForEach((event) => Effect.promise(() => remove(event.data.sessionID))),
+    Stream.runForEach((event) => {
+      if (event.type === "session.moved") {
+        const destination = LocationServiceMap.canonical(event.data.location)
+        if (destination.directory === self.directory && destination.workspaceID === self.workspaceID) return Effect.void
+      }
+      return Effect.promise(() => remove(event.data.sessionID))
+    }),
     Effect.forkScoped({ startImmediately: true }),
   )
   const run = Effect.fn("SessionAcpTurn.run")(function* (input: Input) {
@@ -425,6 +439,7 @@ export const make = Effect.gen(function* () {
                   const prompt = content(input.prior.slice(offset), input.current, input.model, peer.image, {
                     backendID: input.backend.id,
                     instructions: offset === 0 ? input.instructions : undefined,
+                    agentSystem: input.agentSystem,
                   })
                   if (trace) {
                     const current = prompt.blocks.slice(prompt.currentOffset)
@@ -577,12 +592,6 @@ export const make = Effect.gen(function* () {
       }
       return { status: "failed" as const, error, recoverable: false as const }
     }
-    if (input.reason === "auto") {
-      yield* bus.publish(SessionEvent.Compaction.Started, {
-        sessionID: input.sessionID,
-        reason: "auto",
-      })
-    }
     const mapping = Schema.decodeUnknownOption(Mapping)(yield* kv.get(key))
     const saved = checkpoint(
       input.history,
@@ -602,6 +611,12 @@ export const make = Effect.gen(function* () {
 
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        if (input.reason === "auto") {
+          yield* bus.publish(SessionEvent.Compaction.Started, {
+            sessionID: input.sessionID,
+            reason: "auto",
+          })
+        }
         if (!input.unavailable) yield* kv.set(key, { sessionId: "", cursor: "" })
         const result = yield* restore(
           Effect.tryPromise({
@@ -745,65 +760,4 @@ export const make = Effect.gen(function* () {
   })
 
   return { run, compact, title }
-})
-
-export const generateTitle = Effect.fn("SessionAcpTurn.generateTitle")(function* (
-  input: Omit<TitleInput, "sessionID">,
-) {
-  const trimmed = input.text.trim()
-  if (!trimmed) return
-  const prompt = `Here is the first message of the conversation:\n\n<message>\n${TextBoundary.head(trimmed, TITLE_MAX_INPUT)}\n</message>\n\nDo not invoke any tools. Reply with only a short title.`
-  let task: Promise<string | undefined> | undefined
-  return yield* Effect.tryPromise({
-    try: (signal) => (task = generate(signal)),
-    catch: () => undefined,
-  }).pipe(
-    Effect.onInterrupt(() =>
-      Effect.promise(async () => {
-        await task?.catch(() => undefined)
-      }),
-    ),
-    Effect.timeoutOption(TITLE_MS),
-    Effect.map(Option.getOrUndefined),
-    Effect.orElseSucceed(() => undefined),
-  )
-
-  async function generate(signal: AbortSignal) {
-    let outputText = ""
-    const client: Client = { requestPermission: cancelled, sessionUpdate: () => {} }
-    const peer = await input.backend.connect(
-      input.backend.command,
-      input.cwd,
-      {
-        requestPermission: (request) => client.requestPermission(request),
-        sessionUpdate: (event) => client.sessionUpdate(event),
-      },
-      AbortSignal.any([signal, AbortSignal.timeout(SETUP_MS)]),
-    )
-    client.sessionUpdate = ({ sessionId, update }) => {
-      if (signal.aborted || sessionId !== peer.sessionId) return
-      if (update.sessionUpdate !== "agent_message_chunk") return
-      if (update.content.type === "text" && update.content.text) outputText += update.content.text
-    }
-    const abort = () => void peer.close().catch(() => {})
-    signal.addEventListener("abort", abort, { once: true })
-    try {
-      signal.throwIfAborted()
-      if (input.modelID !== undefined) {
-        if (!peer.select) throw new Error("ACP agent does not provide model selection")
-        await peer.select(input.modelID)
-      }
-      signal.throwIfAborted()
-      await peer.prompt([{ type: "text", text: prompt }])
-      signal.throwIfAborted()
-      return outputText
-        .split("\n")
-        .map((line) => line.trim())
-        .find((line) => line.length > 0)
-    } finally {
-      signal.removeEventListener("abort", abort)
-      client.sessionUpdate = () => {}
-      await peer.close()
-    }
-  }
 })

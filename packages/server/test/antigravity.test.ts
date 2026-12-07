@@ -18,6 +18,7 @@ import { generateTitle, SessionAcpTurn } from "@opencode/core/session/acp/turn"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Location } from "@opencode/schema/location"
 import { SessionStore } from "@opencode/core/session/store"
+import { SessionRunner } from "@opencode/core/session/runner/index"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { storage } from "../../core/src/plugin/host"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -99,6 +100,7 @@ test("switches providers through the session API and preserves ACP context", () 
           path.join(tmp.path, "opencode.json"),
           JSON.stringify({
             experimental: { antigravity: true, machines: true },
+            agents: { "acp-custom": { mode: "primary", system: "ACP_CUSTOM_AGENT_BODY" } },
             providers: {
               [fixedAgent.providerID]: {
                 package: "",
@@ -128,7 +130,7 @@ test("switches providers through the session API and preserves ACP context", () 
         },
         [AcpBackend.node.replace(AcpBackend.layer([...AcpBackend.builtins, fixedAgent]))],
       )
-      const call = <T = unknown>(route: string, payload?: object) =>
+      const call = <T = unknown>(route: string, payload?: object, method = "POST") =>
         Effect.promise(async () => {
           const url = new URL(route, "http://opencode.local")
           url.searchParams.set("location[directory]", tmp.path)
@@ -137,7 +139,7 @@ test("switches providers through the session API and preserves ACP context", () 
             payload === undefined
               ? undefined
               : {
-                  method: "POST",
+                  method,
                   headers: { "content-type": "application/json" },
                   body: JSON.stringify(payload),
                 },
@@ -232,6 +234,25 @@ test("switches providers through the session API and preserves ACP context", () 
       const queued = yield* last()
       expect(queued).toContain("notice before a queued prompt")
       expect(queued).toContain("queued user input")
+      yield* call(`${root}/agent`, { agent: "acp-custom" })
+      yield* call(`${root}/prompt`, { text: "queued before a restart", delivery: "queue", resume: false })
+      const locations = Context.get(server.context, LocationServiceMap.Service)
+      const location = locations.get(Location.Ref.make({ directory: AbsolutePath.make(tmp.path) }))
+      yield* SessionRunner.Service.use((runner) =>
+        runner.drain({ sessionID, at: { _tag: "Continue", step: 1 } }),
+      ).pipe(Effect.provide(location))
+      const resumed = yield* last()
+      expect(resumed).toContain("queued before a restart")
+      expect(resumed).toContain("ACP_CUSTOM_AGENT_BODY")
+      yield* call(`${root}/agent`, { agent: "build" })
+
+      const exportURL = `/api/experimental/session/${session.id}/export`
+      const exported = yield* call<{ messages: SessionMessage.Info[] }>(exportURL)
+      expect(exported.messages.findLast((message) => message.type === "assistant")?.native?.acp).toBeDefined()
+      const sanitized = yield* call<{ messages: SessionMessage.Info[] }>(`${exportURL}?sanitize=true`)
+      expect(sanitized.messages.findLast((message) => message.type === "assistant")?.native).toEqual({
+        acpBackend: "antigravity",
+      })
       yield* send("antigravity", "gemini-two", "ask permission")
       const pendingPermission = () =>
         call<{ id: string; metadata: { input: { fixturePID: number } } }[]>(`${root}/permission`).pipe(
@@ -507,7 +528,7 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(edit).toMatchObject({ action: "edit", metadata: { files: [{ status: "modified" }] } })
       yield* call(`${guardedRoot}/permission/${edit.id}/reply`, { decision: "reject" })
       expect(reply(yield* settled())).toEndWith("permission:false")
-      yield* ask({ toolCallId: "fetch", kind: "fetch", rawInput: { Url: "https://opencode.ai/docs" } })
+      yield* ask({ toolCallId: "fetch", kind: "fetch", rawInput: { Url: " https://opencode.ai/docs#section " } })
       const fetch = yield* guardedPending()
       expect(fetch).toMatchObject({ action: "webfetch", resources: ["https://opencode.ai/docs"] })
       yield* call(`${guardedRoot}/permission/${fetch.id}/reply`, { decision: "always" })
@@ -515,6 +536,8 @@ test("switches providers through the session API and preserves ACP context", () 
       // Saved OpenCode "always" rules auto-approve subsequent ACP requests without prompting again.
       yield* ask({ toolCallId: "fetch-again", kind: "fetch", rawInput: { Url: "https://opencode.ai/docs" } })
       expect(reply(yield* settled())).toEndWith("permission:true")
+      yield* ask({ toolCallId: "fetch-invalid", kind: "fetch", rawInput: { Url: "mailto:example@example.test" } })
+      expect(reply(yield* settled())).toEndWith("permission:false")
       expect(yield* call(`${guardedRoot}/permission`)).toEqual([])
       yield* ask({ toolCallId: "delete", kind: "delete", title: "Delete a.ts", locations: [{ path: "a.ts" }] })
       const unsupported = yield* settled()
@@ -524,10 +547,10 @@ test("switches providers through the session API and preserves ACP context", () 
       yield* ask({
         toolCallId: "external-interrupt",
         kind: "read",
-        locations: [{ path: path.join(outside.path, "a") }],
+        locations: [{ path: outside.path }],
       })
       const interrupted = yield* guardedPending()
-      expect(interrupted.action).toBe("external_directory")
+      expect(interrupted).toMatchObject({ action: "external_directory", resources: [path.join(outside.path, "*")] })
       const replied = yield* bus.subscribe(Permission.Event.Replied).pipe(
         Stream.filter((event) => event.data.requestID === interrupted.id),
         Stream.runHead,
@@ -749,8 +772,17 @@ test("switches providers through the session API and preserves ACP context", () 
         Effect.retry({ schedule: Schedule.spaced("25 millis"), times: 100 }),
       )
       expect(titled.title).toBe("ACP Generated Title")
+      yield* call(`/api/session/${compactSession.id}`, { title: "" }, "PATCH")
+      expect(yield* call(`/api/session/${compactSession.id}`)).toMatchObject({ title: "ACP Regenerated Title" })
+      expect(
+        yield* generateTitle({
+          backend: { ...antigravityBackend, command: [executable, "acp"] },
+          cwd: tmp.path,
+          modelID: "gemini-one",
+          text: "refuse-title",
+        }),
+      ).toBeUndefined()
 
-      const locations = Context.get(server.context, LocationServiceMap.Service)
       const compactHistory = yield* messages()
       yield* Effect.promise(() => Bun.write(compactionBehavior, "hang"))
       yield* Effect.gen(function* () {

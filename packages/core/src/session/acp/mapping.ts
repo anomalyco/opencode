@@ -8,11 +8,21 @@ export const Mapping = Schema.Struct({
 })
 export type Mapping = typeof Mapping.Type
 
-// The old provider is the only one with unmarked history and a pre-existing KV key.
+export const Checkpoint = Schema.Struct({
+  sessionId: Schema.String,
+  openCodeSessionID: Schema.String,
+  cwd: Schema.String,
+  legacy: Schema.Boolean,
+  prefix: Schema.String,
+  reply: Schema.String,
+  cursor: Schema.String,
+})
+
 export const backendOf = (message: SessionMessage.Assistant) => {
   const backend = message.native?.acpBackend ?? message.metadata?.acpBackend
   if (typeof backend === "string") return backend
-  if (message.model.providerID === Provider.ID.antigravity) return Provider.ID.antigravity
+  if (message.model.providerID === Provider.ID.antigravity && Schema.is(Checkpoint)(message.native?.acp))
+    return Provider.ID.antigravity
 }
 
 export const mappingPrefix = (sessionID: string) => `acp:${JSON.stringify(sessionID)}:`

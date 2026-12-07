@@ -173,7 +173,17 @@ for await (const line of createInterface({ input: process.stdin })) {
         reply(request.id, { stopReason: "end_turn" })
         break
       }
+      if (input.includes("Reply with only a different title.")) {
+        text("ACP Regenerated Title")
+        reply(request.id, { stopReason: "end_turn" })
+        break
+      }
       if (input.includes("Reply with only a short title.")) {
+        if (input.includes("refuse-title")) {
+          text("I cannot title this session")
+          reply(request.id, { stopReason: "refusal" })
+          break
+        }
         if (input.includes("hang-title")) {
           await Bun.write(".acp-fixture-title-pid", String(process.pid))
           break

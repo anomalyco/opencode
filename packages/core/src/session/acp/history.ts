@@ -6,17 +6,7 @@ import type { Model } from "@opencode/schema/model"
 import type { FileAttachment } from "@opencode/schema/prompt"
 import type { SessionMessage } from "../message.js"
 import { toLLMMessages } from "../runner/to-llm-message.js"
-import { backendOf, type Mapping } from "./mapping.js"
-
-const Checkpoint = Schema.Struct({
-  sessionId: Schema.String,
-  openCodeSessionID: Schema.String,
-  cwd: Schema.String,
-  legacy: Schema.Boolean,
-  prefix: Schema.String,
-  reply: Schema.String,
-  cursor: Schema.String,
-})
+import { backendOf, Checkpoint, type Mapping } from "./mapping.js"
 export type Checkpoint = typeof Checkpoint.Type
 
 export const fingerprint = (messages: readonly unknown[]) =>
@@ -243,7 +233,7 @@ export function content(
   current: readonly SessionMessage.Info[],
   model: Model.Ref,
   image: boolean,
-  options?: { backendID?: string; maxHistoryBytes?: number; instructions?: string },
+  options?: { backendID?: string; maxHistoryBytes?: number; instructions?: string; agentSystem?: string },
 ) {
   const blocks: ContentBlock[] = []
   const userMessageIDs: string[] = []
@@ -254,6 +244,8 @@ export function content(
       `The following OpenCode project instructions and available skills apply to this session. Follow them alongside your own capabilities.\n\n${instructions}`,
     )
   }
+  if (options?.agentSystem?.trim())
+    text(`Follow these OpenCode agent instructions for this request only:\n\n${options.agentSystem}`)
   const entries = history.map((message) => ({
     checkpoint:
       message.type === "compaction" && message.status === "completed" && message.native?.messages === undefined,
@@ -277,6 +269,10 @@ export function content(
   }
   const currentOffset = blocks.length
   for (const message of current) {
+    if (message.type === "skill") {
+      if (message.text !== "") text(message.text)
+      continue
+    }
     if (message.type === "synthetic") {
       text(`OpenCode background context (not a user request):\n${JSON.stringify(message.text)}`)
       continue

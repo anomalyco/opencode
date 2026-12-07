@@ -3,8 +3,10 @@ import { DateTime } from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
+import { Skill } from "@opencode/schema/skill"
 import { SessionMessage } from "../src/session/message.js"
-import { checkpoint, content, fingerprint } from "../src/session/acp/history.js"
+import { checkpoint, content, fingerprint, splitInput } from "../src/session/acp/history.js"
+import { toLLMMessages } from "../src/session/runner/to-llm-message.js"
 
 const model = Model.Ref.make({ providerID: Provider.ID.antigravity, id: Model.ID.make("gemini-4-neon") })
 
@@ -18,6 +20,21 @@ function userMessage(text: string): SessionMessage.Info {
 }
 
 describe("ACP history handoff", () => {
+  test("preserves API message metadata on a model with the Antigravity provider ID", () => {
+    const reply = SessionMessage.Assistant.make({
+      id: SessionMessage.ID.create(),
+      type: "assistant",
+      agent: Agent.ID.make("build"),
+      model,
+      finish: "stop",
+      time: { created: DateTime.makeUnsafe(1) },
+      content: [SessionMessage.AssistantText.make({ type: "text", text: "answer", native: { signature: "kept" } })],
+    })
+    expect(toLLMMessages([reply], model)[0]?.content).toEqual([
+      { type: "text", text: "answer", native: { antigravity: { signature: "kept" } } },
+    ])
+  })
+
   test("restores pre-descriptor Antigravity history without lending its cursor to another backend", () => {
     const prior = [userMessage("remember this")]
     const id = SessionMessage.ID.create()
@@ -239,6 +256,26 @@ describe("ACP history handoff", () => {
       },
       { type: "text", text: 'Attached file: config.json\n\n{"ok":true}' },
     ])
+  })
+
+  test("sends a skill activated after prompt delivery as current input", () => {
+    const user = userMessage("current request")
+    const skill = SessionMessage.Skill.make({
+      id: SessionMessage.ID.create(),
+      type: "skill",
+      skill: Skill.ID.make("review"),
+      name: Skill.Name.make("review"),
+      text: '<skill_content name="review">Review instructions</skill_content>',
+      time: { created: DateTime.makeUnsafe(2) },
+    })
+    const input = splitInput([user, skill], 1)
+    if (!input) throw new Error("Expected a delivered user message")
+    const prompt = content(input.prior, input.current, model, false)
+    expect(prompt.blocks).toEqual([
+      { type: "text", text: "current request" },
+      { type: "text", text: skill.text },
+    ])
+    expect(prompt.userMessageIDs).toEqual([user.id])
   })
 
   test("retains the latest compaction checkpoint when recent messages exceed the remaining budget", () => {

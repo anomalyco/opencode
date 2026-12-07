@@ -19,6 +19,7 @@ import { upsertProject } from "../project/sql.js"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import { Session } from "../session.js"
 import { Slug } from "../util/slug.js"
+import { backendOf } from "./acp/mapping.js"
 import { SessionBlob } from "./blob.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
@@ -322,10 +323,12 @@ function sanitizeMessage(message: SessionMessage.Info): SessionMessage.Info {
         ? { ...message.output, output: redact("shell-output", message.id, message.output.output) }
         : undefined,
     }
-  if (message.type === "assistant")
+  if (message.type === "assistant") {
+    const backend = backendOf(message)
     return {
       ...message,
       metadata: meta,
+      native: backend ? { acpBackend: backend } : message.native?.acp === undefined ? message.native : undefined,
       content: message.content.map((content) => {
         if (content.type === "text")
           return {
@@ -346,6 +349,7 @@ function sanitizeMessage(message: SessionMessage.Info): SessionMessage.Info {
         }
       }),
     }
+  }
   if (message.type === "compaction") {
     if (message.status === "failed")
       return {
