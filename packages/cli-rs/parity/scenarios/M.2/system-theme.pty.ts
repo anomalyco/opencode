@@ -1,6 +1,8 @@
 // The `system` theme under a terminal that reports Tokyo Night's colors: the backgrounds of the footer's rows,
 // idle and after a reply. The footer keeps the terminal's background: Rust once painted OpenTUI's dark app
-// background behind it, a darker panel around the composer.
+// background behind it, a darker panel around the composer. The idle text colors show the accents mini derives from the
+// palette's slots, such as the composer's rail in the agent's color (slot 5). Rust once drew that rail in a muted purple:
+// mini took the TUI's new-designs V1 migration, where TS mini takes `migrateV1`.
 import { definePty } from "../../pty/run"
 import { answer, assistant, leave, opened, server, statusMask, user } from "./fixture"
 
@@ -42,7 +44,7 @@ export default definePty({
     )
   },
   steps: [
-    { ...opened, checkpoint: "idle", backgrounds: "idle:backgrounds" },
+    { ...opened, checkpoint: "idle", backgrounds: "idle:backgrounds", foregrounds: "idle:foregrounds" },
     {
       keys: "hello\r",
       until: { screen: "Read it." },

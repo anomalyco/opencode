@@ -29,7 +29,7 @@
   "dependencies": {
     "acorn": "8.15.0",
     "effect": "catalog:",
-    "psychoscript": "0.11.0"
+    "psychoscript": "0.14.4"
   },
   "devDependencies": {
     "@tsconfig/bun": "catalog:",

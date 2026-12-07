@@ -15,7 +15,7 @@
   "scripts": {
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b",
-    "test": "bun test"
+    "test": "bun run script/test.ts"
   },
   "dependencies": {
     "@betteroffice/docx": "0.4.3",

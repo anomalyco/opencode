@@ -1287,6 +1287,41 @@ it.effect("records no forward whose receiver was removed while it was granted", 
   }),
 )
 
+it.effect("attributes PeerFailed to fromID when fromID is removed, re-added, and re-paired with the same key while linking", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const gpu = yield* pairedWith(machines, "gpu")
+        const pro = yield* pairedWith(machines, "pro")
+        const sender = yield* driven(machines, gpu.id, ["peer-connect"])
+        const receiver = yield* driven(machines, pro.id, ["peer-accept"])
+        const forwarding = yield* Effect.forkChild(
+          machines.forward({ machine: gpu.id, port: 3000 }, { machine: pro.id, port: 8000 }),
+          { startImmediately: true },
+        )
+        yield* waitFor(
+          () =>
+            requestSent(sender.sent, "peer-connect") !== undefined &&
+            requestSent(receiver.sent, "peer-accept") !== undefined,
+        )
+        const connect = requestSent(sender.sent, "peer-connect")!
+        const accept = requestSent(receiver.sent, "peer-accept")!
+        answer(sender.replies, connect)
+        yield* Effect.yieldNow
+        yield* machines.remove(gpu.id)
+        const readded = yield* machines.add("gpu")
+        yield* machines.join({ secret: (yield* invite(machines, readded)).secret, key: gpu.key })
+        answer(receiver.replies, accept)
+        const error = yield* Fiber.join(forwarding).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Machine.PeerFailed)
+        if (error instanceof Machine.PeerFailed) expect(error.machine).toBe(gpu.id)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
 it.effect("revokes the granted listen when the machine forwarding it goes offline", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()

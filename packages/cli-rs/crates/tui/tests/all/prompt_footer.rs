@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_tui::Deps;
+use opencode_tui::dialogs::settings;
+use opentui::prelude::MousePointer;
 use serde_json::{Value, json};
 
 const GET: &str = "/api/rpc/opencode.goal/get";
@@ -132,4 +134,29 @@ fn the_busy_footer_shrinks_on_a_narrow_terminal() {
     let screen = h.wait_for("◎ goal");
     let row = screen.lines().find(|line| line.contains("◎ goal")).unwrap();
     assert!(row.contains("/project") && row.trim_end().chars().count() <= 40, "{screen}");
+}
+
+// An empty text still takes a cell, which must not answer the pointer.
+#[test]
+fn only_the_cells_of_its_label_open_the_working_directory() {
+    let h = mount(&Gated::new(false), 80, false);
+    let started = support::event("ses_a", "session.execution.started", 1, json!({ "sessionID": "ses_a" }));
+    for (running, quiet) in [(false, false), (false, true), (true, false), (true, true)] {
+        h.tui.data.apply(running.then(|| started.clone()));
+        settings::update(&h.tui, move |draft| {
+            settings::set_path(draft, &["experimental", "quiet-chrome"], json!(quiet))
+        });
+        let (screen, (_, y)) = (h.wait_for("commands"), h.find("commands"));
+        let label = support::at(&screen, DIRECTORY).map_or(0..0, |(x, _)| x..x + DIRECTORY.len() as u16);
+        assert_eq!(label.is_empty(), running || quiet, "{screen}");
+        for x in 2..78 {
+            h.app.click(0, 10); // Parts the clicks on neighbours, or they are a double click.
+            h.app.click(x, y);
+            let open = h.tui.dialogs.is_open();
+            h.tui.dialogs.clear();
+            h.app.hover(x, y);
+            let hand = h.app.mouse_pointer() == MousePointer::POINTER;
+            assert_eq!([open, hand], [label.contains(&x); 2], "column {x}:\n{screen}");
+        }
+    }
 }
