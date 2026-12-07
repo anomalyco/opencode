@@ -12,6 +12,20 @@ import { AbsolutePath } from "../src/schema.js"
 import { WebSearch } from "../src/websearch.js"
 
 describe("Config.Entry", () => {
+  test("keeps MCP group names and member order", () => {
+    const input = {
+      mcp: {
+        groups: {
+          design: ["figma", "canva"],
+          work: ["github"],
+        },
+      },
+    } as const
+    const decoded = Schema.decodeUnknownSync(Config.Info)(input)
+    expect(decoded.mcp?.groups).toEqual({ design: ["figma", "canva"], work: ["github"] })
+    expect(Schema.encodeSync(Config.Info)(decoded)).toEqual(input)
+  })
+
   test("round-trips tool.use and rejects unsupported action spellings", () => {
     const input = {
       experimental: {

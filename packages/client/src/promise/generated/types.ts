@@ -2776,6 +2776,7 @@ export type ConfigEntry =
                   pool?: boolean
                 }
           }
+          groups?: { [x: string]: Array<string> }
         }
         compaction?: {
           auto?: boolean

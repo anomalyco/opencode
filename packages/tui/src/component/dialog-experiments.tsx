@@ -42,6 +42,11 @@ export const experiments: Experiment[] = [
     description: "Search the open session's messages with /find or <leader>f",
   },
   {
+    id: "mcp-groups",
+    title: "MCP groups",
+    description: "Group MCP servers in the sidebar and switch a whole group at once",
+  },
+  {
     id: "rich_media",
     title: "Rich media",
     description: "Inline video, a fullscreen media viewer and picture-in-picture",

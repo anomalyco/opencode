@@ -75,6 +75,38 @@ A higher-precedence project config replaces the entire server object with the sa
 }
 ```
 
+## Groups
+
+Group servers that belong to different kinds of work, so the sidebar shows them together and switches a whole group at once. A group only names servers, and every server stays configured on its own.
+
+```jsonc title="opencode.jsonc"
+{
+  "mcp": {
+    "servers": {
+      "figma": { "type": "remote", "url": "https://mcp.figma.com/mcp" },
+      "canva": { "type": "remote", "url": "https://mcp.canva.com/mcp" },
+      "github": { "type": "local", "command": ["github-mcp-server", "stdio"] },
+    },
+    "groups": {
+      "design": ["figma", "canva"],
+      "work": ["github"],
+    },
+  },
+}
+```
+
+Groups appear in the sidebar and are off by default as a preview. Turn them on with the `mcp-groups` experiment:
+
+```jsonc
+{
+  "experimental": {
+    "mcp-groups": true,
+  },
+}
+```
+
+Clicking a group name connects or disconnects all of its servers. Servers a group does not name keep their own row below the groups, and a server named in two groups appears only in the first one.
+
 ## Local
 
 A local server is a command that OpenCode starts over the MCP stdio transport. Add one with a command after `--`:

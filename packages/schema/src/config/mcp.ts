@@ -19,4 +19,9 @@ export type Protocol = Mcp.Protocol
 export class Info extends Schema.Class<Info>("Config.MCP")({
   timeout: Timeout.pipe(optional),
   servers: Schema.Record(Schema.String, Server).pipe(optional),
+  /**
+   * Named sets of server names, in sidebar order. A group only groups the servers it lists; every server stays
+   * configured on its own, so removing a group never changes what connects.
+   */
+  groups: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(optional),
 }) {}
