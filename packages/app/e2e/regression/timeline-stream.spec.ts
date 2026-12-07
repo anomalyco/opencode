@@ -1563,6 +1563,26 @@ test.describe("compaction", () => {
     await expect(page.locator('[data-component="session-working"]')).toBeVisible()
   })
 
+  test("hides the New timeline's Working while a compaction runs", async ({ page }) => {
+    const timeline = await setupTimeline(page, {
+      settings: { timelineDetail: { ...detailed, notices: { placement: "separate" } }, newTimeline: true },
+      sessionMessages: [user, completed],
+      sessionStatus: { [sessionID]: { type: "busy" } },
+    })
+    const working = page.locator('[data-component="timeline-status-lane"] [data-component="session-working"]')
+    await expect(working).toHaveAttribute("aria-label", "Working")
+
+    await timeline.send(compactionStarted({ sessionID, reason: "manual" }))
+    const compaction = page.locator('[data-component="session-compaction-message"]')
+    await expect(compaction.getByText("Session compaction started", { exact: true })).toBeVisible()
+    await expect(compaction.getByRole("status").getByLabel("Compacting", { exact: true })).toBeVisible()
+    await expect(working).toHaveCount(0)
+
+    await timeline.send(compactionEnded({ sessionID, reason: "manual", text: "## Checkpoint\n\nFinal details." }))
+    await expect(compaction.getByText("Session compacted", { exact: true })).toBeVisible()
+    await expect(working).toHaveAttribute("aria-label", "Working")
+  })
+
   test("shows an automatic compaction as one quiet divider", async ({ page }) => {
     const timeline = await setupTimeline(page, {
       sessionMessages: [user, completed],

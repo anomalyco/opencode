@@ -431,10 +431,22 @@ function MessageTimelineView(
     1000,
   )
 
+  // A running compaction shows its own Compacting, which stands in for Working in both timelines.
+  const compacting = createMemo(() => {
+    const active = projection.activeMessageID()
+
+    return projection.rows().some((row) => {
+      if (row.userMessageID !== active || !Predicate.isTagged(row, "Notice")) return false
+      const message = messageByID().get(row.messageID)
+
+      return message?.type === "compaction" && message.status === "running"
+    })
+  })
+
   const showWorking = createMemo(() => {
     const id = sessionID()
 
-    if (!id || sessionStatus().type !== "busy") return false
+    if (!id || sessionStatus().type !== "busy" || compacting()) return false
 
     if (data.session.permission.list(id)?.length || data.session.form.list(id)?.length) return false
     const active = projection.activeMessageID()
@@ -467,12 +479,6 @@ function MessageTimelineView(
 
       if (Predicate.isTagged(row, "Thinking")) return true
 
-      if (Predicate.isTagged(row, "Notice")) {
-        const message = messageByID().get(row.messageID)
-
-        return message?.type === "compaction" && message.status === "running"
-      }
-
       if (!Predicate.isTagged(row, "AssistantPart")) return false
 
       // A live group of only thoughts reads as Thinking and stands in for Working.
@@ -504,7 +510,7 @@ function MessageTimelineView(
     const id = sessionID()
     const active = projection.activeMessageID()
 
-    if (!id || !active || sessionStatus().type !== "busy") return
+    if (!id || !active || sessionStatus().type !== "busy" || compacting()) return
 
     return timelineStatus({
       blocked: data.session.permission.list(id)?.length
