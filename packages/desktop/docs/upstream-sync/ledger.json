@@ -2,26 +2,26 @@
   "generated_at": "2026-12-07",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "c4caf7724f857cb831a226820cc8d38ea1a6e998",
+  "upstream_head": "291e8bdcb81c7bb8c381597c632b06f150e8efc5",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ba2a6cd4a8",
-  "post_1114_commit_count": 1447,
-  "post_1114_in_ledger": 478,
-  "post_1114_skipped": 969,
+  "rune_desktop_head": "7e732b4d45",
+  "post_1114_commit_count": 1468,
+  "post_1114_in_ledger": 481,
+  "post_1114_skipped": 987,
   "post_1114_skipped_breakdown": {
     "test-only": 68,
     "ci-bench-deps": 47,
-    "docs-site-data": 137,
+    "docs-site-data": 143,
     "tui-only": 49,
-    "cli-acp-only": 71,
-    "server-core-ai-codemode-internal": 597
+    "cli-acp-only": 74,
+    "server-core-ai-codemode-internal": 606
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 499,
+  "total_ledger_rows": 502,
   "status_counts": {
-    "have it": 367,
-    "not applicable": 130,
+    "have it": 368,
+    "not applicable": 132,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -13137,6 +13137,83 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Server-side TypeScript/Effect internal refactor in packages/core/src/session/ only; zero wire-protocol or desktop UI behavior change.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-479",
+      "window": "post-1120",
+      "pr": 68559,
+      "sha": "9d013eacd2",
+      "title": "fix(app): fold the New question UI by clicking its header",
+      "merged": "2026-12-07",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/composer/spring-height.tsx",
+        "packages/app/src/session/requests/question-answer-composer.css",
+        "packages/app/src/session/requests/session-question-dock-classic.tsx"
+      ],
+      "summary": "Lets clicking the New question UI header fold and unfold the card, adds a rounded header hover tint that steps back the non-picked active answer highlight, shows an open fold chevron on hover (or keyboard focus when progress dashes exist) and a folded Restore button beside Dismiss, keeps focus on pressed dashes while folded, clamps folded questions to 2 lines, and springs dock height on question switches.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/dock/question/composer_fold.rs",
+        "crates/session-view/src/dock/question/composer.rs",
+        "crates/session-view/src/dock/question/mod.rs",
+        "crates/session-view/src/dock/question/classic.rs"
+      ],
+      "status_evidence": "Ported in #2635 (7e732b4d45): adds header-click fold/unfold (ignoring active text selections and action controls), rounded hover tint stepping back non-picked active option highlights, open fold toggle (hover when single-question, keyboard-focus swap when multi-question), folded Restore button beside Dismiss, 2-line folded clamp and hidden options/footer, preserved dash focus while folded, and docks.morph height spring on tab switches.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-480",
+      "window": "post-1120",
+      "pr": 68842,
+      "sha": "fafbb190e8",
+      "title": "docs(app): bring the dock Lab pages up to date with the New question UI",
+      "merged": "2026-12-07",
+      "packages": [
+        "app",
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/app/src/session/composer/composer-docks.lab.tsx",
+        "packages/session-ui/src/components/dock-prompt.lab.tsx"
+      ],
+      "summary": "Updates the SolidJS dock storybook/Lab pages in packages/app and packages/session-ui to reflect the New question UI.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Official SolidJS *.lab.tsx storybook documentation pages only; zero production desktop UI changes.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-481",
+      "window": "post-1120",
+      "pr": 68827,
+      "sha": "5f8fe0c4cc",
+      "title": "fix(plugin): keep the error of a rejected Promise OAuth authorize or refresh",
+      "merged": "2026-12-07",
+      "packages": [
+        "plugin",
+        "core"
+      ],
+      "main_files": [
+        "packages/plugin/src/promise/adapter.ts",
+        "packages/core/test/plugin.test.ts"
+      ],
+      "summary": "Replaces Effect.promise with Effect.tryPromise on OAuth authorize and refresh callbacks in packages/plugin/src/promise/adapter.ts so rejected Promises surface as Integration.AuthorizationError instead of defects.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "[verified-hunks] Server-side TypeScript/Effect plugin SDK adapter only (fromPromise in packages/plugin/src/promise/adapter.ts:504,526-527 + core unit test); Rune desktop has no Effect fromPromise adapter and consumes OAuth via server HTTP APIs. Independently verified against dev f52088d164.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
