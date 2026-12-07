@@ -24,6 +24,7 @@ use super::{DockHost, knobs, morph};
 
 mod classic;
 mod composer;
+mod composer_fold;
 
 /// Whether the dock is Desktop's Classic one rather than the composer-integrated New question UI
 /// (`general.questionComposer`, `opencode#66825`).
@@ -47,12 +48,19 @@ pub struct Dock {
     pub typed: HashMap<String, TextEdit>,
     /// `form/key`s whose typed answer counts.
     custom: HashSet<String>,
-    /// The Classic dock folded down to its question (the header's chevron).
+    /// The dock folded down to its question header (Classic chevron or composer header fold,
+    /// `opencode#68559`).
     pub minimized: bool,
     /// The dock's last input was a key, so the highlighted answer shows its focus ring.
     keyboard: bool,
     /// Highlighted preset option index in composer mode (`activeOption`, `opencode#66825`).
     active_option: Option<usize>,
+    /// Pointer currently over the composer-mode question header (`opencode#68559`).
+    pub(super) header_hovered: bool,
+    /// Pointer currently over non-fold actions in the composer-mode header (`opencode#68559`).
+    pub(super) header_actions_hovered: bool,
+    /// Keyboard focus currently visible on the composer-mode open fold toggle (`opencode#68559`).
+    pub(super) fold_focused: bool,
     /// Question tab index whose answer failed validation and displays its problem (`opencode#67999`).
     checked: Option<usize>,
     /// Single-slot FIFO permission queue state pinning the active permission request until
@@ -136,6 +144,9 @@ pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
 /// or the first option in Classic mode.
 pub fn initial_focus<S: DockHost>(s: &S) -> String {
     let Some(f) = asking(s) else { return "q-opt-0".to_owned() };
+    if s.dock().minimized {
+        return "q-minimize".to_owned();
+    }
     let (tab, _) = place(s, &f);
     let n = rows(&f.fields[tab]).len();
     if classic(s) {
@@ -306,6 +317,7 @@ fn dock<'a, S: DockHost>(s: &'a mut S, f: &Form) -> &'a mut Dock {
         let d = s.dock_mut();
         (d.form, d.tab, d.focus) = (f.id.clone(), 0, focus);
         (d.minimized, d.keyboard, d.active_option) = (false, false, Some(focus));
+        (d.header_hovered, d.header_actions_hovered, d.fold_focused) = (false, false, false);
     }
     s.dock_mut()
 }
@@ -502,12 +514,18 @@ fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
     }
     stop_typing(s, f, from);
     let focus = pick_focus(s, f, tab);
+    let minimized = s.dock().minimized;
     let d = dock(s, f);
     d.tab = tab;
     d.focus = focus;
     d.active_option = Some(focus);
+    // Switching questions springs height on `docks.morph` (`session-question-dock-classic.tsx`,
+    // `opencode#68559`). Folded, focus stays on the dash that was pressed instead of landing in
+    // hidden answers.
+    tx.animated();
     tx.motion_curve(knobs::morph(s.knobs()));
-    if !classic(s) {
+    tx.follow_edge();
+    if !classic(s) && !minimized {
         composer::land(s, f, tab, tx);
     }
 }

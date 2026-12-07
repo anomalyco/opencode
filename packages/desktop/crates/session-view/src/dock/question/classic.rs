@@ -40,7 +40,7 @@ const TUCK: f32 = 9.0;
 pub(super) const PANE_GAP: f32 = 8.0;
 pub(super) const MIN_H: f32 = 240.0;
 /// The fold's spring (`useSpring`, 0.3 s without bounce).
-const FOLD: Spring = Spring::new(0.3, 0.0);
+pub(super) const FOLD: Spring = Spring::new(0.3, 0.0);
 const MAC: bool = cfg!(target_os = "macos");
 
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {

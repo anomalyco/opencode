@@ -2,10 +2,10 @@
 //! `question-answer-composer.css`, `opencode#66825`): preset answers in a raised card above,
 //! and a composer-styled custom answer field with the single Next/Send icon button 8 pt below.
 
-use rune::{Color, El, Key, KeyEvent, Shadow, Spring, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use rune_theme_opencode::icons as ic;
+use rune::{Color, El, Key, KeyEvent, Shadow, Spring, TextEdit, TextStyle, Tx, col, el, row, text};
 
-use super::classic::{self, DESC, LABEL, MIN_H, PANE_GAP, QUESTION, advance, back, enter_field, progress, shortcut};
+use super::classic::{self, DESC, LABEL, MIN_H, PANE_GAP, QUESTION, advance, back, enter_field, shortcut};
+use super::composer_fold;
 use super::*;
 use crate::dock::{Variant, button, face_transition, flat};
 use crate::focus::FocusExt;
@@ -56,22 +56,24 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let list = rows(field);
     let n = list.len();
     let picks = s.dock().picks.get(&k).cloned().unwrap_or_default();
-    let total = f.fields.len();
+    let minimized = s.dock().minimized;
     let active = active_option(s, &f, tab, n, editing_here);
     let fade = || face_transition(s.knobs());
     let max = s.dock_pane_h().map(|h| (h - PANE_GAP).max(MIN_H));
     let live = !super::busy(s, &f);
+    let header_tint = composer_fold::header_tint(s, live);
 
     let text_of = if field.description.is_empty() { &field.title } else { &field.description };
-    // Render question prompt as Markdown when it contains formatting/paragraphs, keeping single-line
-    // headers crisp (`session-question-dock-classic.tsx:7`, `question-answer-composer.css:48-68`, `opencode#67999`).
-    let has_md = text_of.contains('\n') || text_of.contains('`') || text_of.contains("**") || text_of.contains("- ");
+    // Render question prompt as Markdown when open and containing formatting/paragraphs; folded in
+    // composer mode it clamps to 2 lines (`session-question-dock-classic.tsx:1060`, `opencode#68559`).
+    let has_md = !minimized && (text_of.contains('\n') || text_of.contains('`') || text_of.contains("**") || text_of.contains("- "));
     let question = if has_md {
         readable(p, col().key("q-text").w_full().child(crate::timeline::parts::markdown_view::<S>(p, text_of, 1.0, false)))
     } else {
-        readable(p, text(text_of.clone()).key("q-text").font(QUESTION).color(p.text).wrap_anywhere())
+        let q = text(text_of.clone()).key("q-text").font(QUESTION).color(p.text).wrap_anywhere();
+        readable(p, if minimized { q.max_lines(2) } else { q })
     };
-    let prob = (s.dock().checked == Some(tab)).then(|| problem(s, &f, tab)).flatten().map(|err| {
+    let prob = (!minimized && s.dock().checked == Some(tab)).then(|| problem(s, &f, tab)).flatten().map(|err| {
         let msg = match err {
             Problem::Required => opencode_i18n::t!("session.question.problem.required").to_owned(),
             Problem::Min(n) => opencode_i18n::plural!("session.question.problem.min", n),
@@ -87,51 +89,10 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         None => details,
     };
 
-    // `question-header-top`: shifted 3 pt toward end so `×` aligns over number badges (`question-answer-composer.css:22-27`).
-    let dismiss_label = opencode_i18n::t!("ui.common.dismiss");
-    let dismiss_btn = el()
-        .key("q-dismiss")
-        .role("button")
-        .label(dismiss_label)
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .center()
-        .child(icon(&ic::CLOSE, 16.0).color(p.icon_muted));
-    let dismiss_btn = if live {
-        dismiss_btn
-            .focus_default(p)
-            .help(dismiss_label)
-            .help_keys([opencode_i18n::t!("common.key.esc")])
-            .help_above()
-            .hover(p.hover)
-            .press(p.pressed)
-            .on_press_tx(|s: &mut S, tx: &mut Tx| {
-                if let Some(f) = asking(s) {
-                    dismiss(s, &f, tx);
-                }
-            })
-    } else {
-        dismiss_btn.opacity(0.5).disabled(true).focusable(false)
-    };
-
-    let header = row()
-        .key("q-header")
-        .w_full()
-        .gap(12.0)
-        .items_start()
-        .child(col().key("q-details-wrap").grow(1.0).shrink().min_w(0.0).child(details))
-        .child(
-            row()
-                .key("q-header-actions")
-                .mr(-3.0)
-                .gap(8.0)
-                .center_y()
-                .children((total > 1).then(|| progress(s, p, &f, tab, live)))
-                .child(dismiss_btn),
-        );
+    let header = composer_fold::header(s, p, &f, tab, details, minimized, live);
 
     let first_has_desc = list.first().is_some_and(|(_, _, desc)| !desc.is_empty());
-    let options = (n > 0).then(|| {
+    let options = (!minimized && n > 0).then(|| {
         let mut answers = col()
             .key(format!("q-options-{tab}"))
             .w_full()
@@ -145,7 +106,9 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             let picked = picks.contains(value);
             let prev_picked = i > 0 && picks.contains(&list[i - 1].0);
             let next_picked = i + 1 < n && picks.contains(&list[i + 1].0);
-            let is_active = active == Some(i);
+            // While the header is hovered, the keyboard-highlighted answer steps back unless picked
+            // (`question-answer-composer.css:403-412`, `opencode#68559`).
+            let is_active = active == Some(i) && !(header_tint && !picked);
             let row_el = option_row(p, picked, is_active, prev_picked, next_picked, desc.is_empty())
                 .key(format!("q-opt-{i}"))
                 .role("option")
@@ -201,11 +164,11 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let body = col()
         .key("question")
         .w_full()
-        .pt(10.0)
-        .pb(6.0)
+        .pt(if minimized { 12.0 } else { 10.0 })
+        .pb(if minimized { 12.0 } else { 6.0 })
         .pl(16.0)
         .pr(16.0)
-        .gap(if first_has_desc { 4.0 } else { 2.0 })
+        .gap(if minimized { 0.0 } else if first_has_desc { 4.0 } else { 2.0 })
         .radius(crate::composer::RADIUS)
         .fill(p.bg_base)
         .transition(fade())
@@ -213,9 +176,13 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         .children(options)
         .elevate(p.raised);
     let body = match max {
-        Some(m) => body.max_h((m - FOOTER_H).max(0.0)),
+        Some(m) if !minimized => body.max_h((m - FOOTER_H).max(0.0)),
+        Some(m) => body.max_h(m),
         None => body,
     };
+    if minimized {
+        return Some(vec![body]);
+    }
 
     // Bottom composer card (`question-answer-composer.css:139-171`): raised shadow, no border,
     // 12 pt radius, `bg-layer-01` in dark / `bg-base` in light, 8 pt below the preset card.
@@ -479,7 +446,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         enter_answer(s, &f, tab, tx);
         return true;
     }
-    if editing_here || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || matches!(ev.key, Key::Command(_)) {
+    if s.dock().minimized || editing_here || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || matches!(ev.key, Key::Command(_)) {
         return false;
     }
     let field = &f.fields[tab];
