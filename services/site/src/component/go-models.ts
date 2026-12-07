@@ -45,7 +45,6 @@ export const goModels: GoModel[] = [
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", requests: 3850, allowance: 15, featured: true },
   { id: "qwen3.7-plus", name: "Qwen3.7 Plus", requests: 4300, allowance: 60 },
   { id: "gpt-6-luna", name: "GPT 6 Luna", requests: 4230, allowance: 15, featured: true },
-  { id: "hy3", name: "Hy3", requests: 4300, allowance: 60 },
   { id: "qwen3.8-flash", name: "Qwen3.8 Flash", requests: 5400, allowance: 30, featured: true },
   { id: "glm-5.3-flash", name: "GLM-5.3-Flash", requests: 6320, allowance: 60 },
   {
@@ -126,7 +125,6 @@ const plusLimits: Record<string, [number, number]> = {
   "qwen3.7-plus": [12900, 180],
   "gpt-6-luna": [16920, 60],
   "claude-haiku-5-5": [15380, 60],
-  hy3: [17200, 240],
   "qwen3.8-flash": [16200, 90],
   "glm-5.3-flash": [18960, 180],
   "deepseek-v4.1-flash": [86670, 200],
@@ -161,7 +159,6 @@ const teamsLimits: Record<string, [number, number]> = {
   "qwen3.7-plus": [4658, 65],
   "gpt-6-luna": [5640, 20],
   "claude-haiku-5-5": [5133, 20],
-  hy3: [4658, 65],
   "qwen3.8-flash": [6300, 35],
   "glm-5.3-flash": [6847, 65],
   "deepseek-v4.1-flash": [45500, 105],
