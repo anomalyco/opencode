@@ -315,18 +315,23 @@ function sources(values: readonly string[] | undefined) {
   return (values ?? []).filter((value) => SOURCE.test(value))
 }
 
-/** The extension's CSP for a view: nothing beyond inline code unless the server declared it. */
+/**
+ * The CSP for a view: what MCP Apps' reference host allows. Code may run however the view bundles it (eval, blob: and
+ * data: scripts, blob: workers for WebGL apps), but the network, nested frames, plugins and form submissions stay closed
+ * unless the server declared their origins.
+ */
 export function policy(csp: McpAppCsp) {
   const resources = csp.resourceDomains.join(" ")
   const directive = (name: string, values: string) => `${name} ${values}`.trim()
 
   return [
     "default-src 'none'",
-    directive("script-src", `'self' 'unsafe-inline' ${resources}`),
-    directive("style-src", `'self' 'unsafe-inline' ${resources}`),
-    directive("img-src", `'self' data: ${resources}`),
-    directive("font-src", `'self' ${resources}`),
-    directive("media-src", `'self' data: ${resources}`),
+    directive("script-src", `'self' 'unsafe-inline' 'unsafe-eval' blob: data: ${resources}`),
+    directive("style-src", `'self' 'unsafe-inline' blob: data: ${resources}`),
+    directive("img-src", `'self' data: blob: ${resources}`),
+    directive("font-src", `'self' data: blob: ${resources}`),
+    directive("media-src", `'self' data: blob: ${resources}`),
+    directive("worker-src", `'self' blob: ${resources}`),
     directive("connect-src", csp.connectDomains.join(" ") || "'none'"),
     directive("frame-src", csp.frameDomains.join(" ") || "'none'"),
     "object-src 'none'",

@@ -245,11 +245,12 @@ export const layer = Layer.effect(
           .callTool({ server: tool.server, name: tool.name, args: input.args, sessionID: input.sessionID })
           .pipe(
             Effect.flatMap((result) =>
+              // Absent fields stay absent: the schema's optional keys refuse an explicit undefined.
               decodeAppResult({
                 isError: result.isError,
                 content: result.content.map(toBlock),
-                structuredContent: result.structured,
-                _meta: result.meta,
+                ...(result.structured === undefined ? {} : { structuredContent: result.structured }),
+                ...(result.meta === undefined ? {} : { _meta: result.meta }),
               }),
             ),
             Effect.catch((error) =>

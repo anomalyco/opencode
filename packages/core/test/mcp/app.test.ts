@@ -84,6 +84,19 @@ describe("MCP Apps", () => {
         structuredContent: { points: [1, 2, 3] },
         _meta: { rendered: "refresh" },
       })
+      // A result without `_meta` or structured content, as most servers send.
+      expect(
+        yield* place.mcpTool.appCall({
+          sessionID: SESSION,
+          server: "charts",
+          name: "result",
+          args: { result: { content: [{ type: "text", text: "plain" }] } },
+        }),
+      ).toEqual({ isError: false, content: [{ type: "text", text: "plain" }] })
+      expect(asked.at(-1)).toMatchObject({
+        action: "charts_result",
+      })
+      yield* appCall("refresh")
       expect(asked.at(-1)).toMatchObject({
         action: "charts_refresh",
         metadata: { input: { range: "week" }, app: true },
@@ -107,7 +120,7 @@ describe("MCP Apps", () => {
       expect(yield* refused("chart")).toBe("Charts are off")
       decision.current = Effect.die(new Permission.DeclinedError())
       expect(yield* refused("chart")).toBe("The user declined the request")
-      expect(server.seen.calls).toEqual(["refresh"])
+      expect(server.seen.calls).toEqual(["refresh", "result", "refresh"])
     }),
   )
 

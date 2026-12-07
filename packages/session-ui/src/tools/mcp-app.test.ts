@@ -35,7 +35,7 @@ describe("MCP App documents", () => {
     const document = mcpAppDocument(view(), URI)
 
     expect(document?.html).toStartWith(
-      `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; `,
+      `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; `,
     )
     expect(document?.html).toContain(
       "connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'self'",
@@ -62,7 +62,9 @@ describe("MCP App documents", () => {
     )
 
     expect(document?.html).toContain("connect-src https://api.example.com;")
-    expect(document?.html).toContain("script-src 'self' 'unsafe-inline' https://*.cdn.example.com;")
+    expect(document?.html).toContain(
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: https://*.cdn.example.com;",
+    )
     expect(document?.html).not.toContain("evil.com")
     expect(document?.allow).toBe("clipboard-write")
     expect(document?.permissions).toEqual(["clipboardWrite"])
