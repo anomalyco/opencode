@@ -3,6 +3,33 @@ import { fileDiff, fileNode, openSession } from "../utils/workspace"
 import { openFileLauncher, openReviewLauncher, storedStrips } from "../utils/side-panel"
 import { expectSessionTitle } from "../utils/waits"
 import { base64Encode } from "@opencode/util/encode"
+import { assistantMessage, directory, setupTimeline, textPart, userMessage } from "../utils/timeline"
+
+test("chat references reveal the highlighted line in a long, wrapped file", async ({ page }) => {
+  const path = "src/wrap.ts"
+
+  const contents = Array.from(
+    { length: 1_000 },
+    (_, index) => `// Line ${index + 1}: ${"a wrapped comment ".repeat(24)}`,
+  ).join("\n")
+
+  await setupTimeline(page, {
+    messages: [
+      userMessage(),
+      assistantMessage([textPart("prt_file_line_references", `See \`${path}:465\` and \`${path}:916\`.`)]),
+    ],
+    findFiles: () => [fileNode(directory, path)],
+    fileContent: (name) => (name === path ? contents : ""),
+  })
+
+  const panel = page.locator("#review-panel")
+
+  for (const line of [465, 916, 465]) {
+    await page.getByText(`${path}:${line}`, { exact: true }).click()
+    await expect(panel.getByRole("tab", { name: "wrap.ts" })).toHaveAttribute("aria-selected", "true")
+    await expect(panel.locator(`[data-line="${line}"][data-selected-line]:not([data-column-number])`)).toBeInViewport()
+  }
+})
 
 test("review content stays aligned with the side region in both directions", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 })

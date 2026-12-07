@@ -81,6 +81,7 @@ type ShownSessions = { current: MountedSession; previous?: MountedSession }
 function createScrollSync(input: {
   context: () => Omit<FileScrollContext, "scroller">
   get: () => FileScrollPos | undefined
+  cancelReveal: () => void
   write: (sessionKey: string, scrollKey: string, position: FileScrollPos) => void
 }) {
   const scroller: ScrollTarget = {}
@@ -121,7 +122,10 @@ function createScrollSync(input: {
     })
   }
 
-  const interacted = () => dispatch(FILE_SCROLL_INTERACTED)
+  const interacted = () => {
+    input.cancelReveal()
+    dispatch(FILE_SCROLL_INTERACTED)
+  }
 
   const getCode = () => {
     const el = scroller.element
@@ -259,6 +263,18 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
 
   const path = createMemo(() => fileTabPath(file, props.id))
 
+  const reveal = createMemo(() => {
+    const p = path()
+
+    if (p && active()) return shared.reveal.get(props.session.key, p)
+  })
+
+  const clearReveal = () => {
+    const p = path()
+
+    if (p && reveal()) shared.reveal.clear(props.session.key, p)
+  }
+
   const current = createMemo(() => {
     const p = path()
 
@@ -297,7 +313,8 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
         shown: active(),
       }
     },
-    get: () => layout.scroll.get(props.session, key()),
+    get: () => (reveal() ? undefined : layout.scroll.get(props.session, key())),
+    cancelReveal: clearReveal,
     write: (sessionKey, scrollKey, position) => {
       const session = [props.session, shown.previous].find((item) => item?.key === sessionKey)
 
@@ -480,21 +497,10 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
     },
   )
 
-  createKeyed(
-    () => {
-      const p = path()
-
-      return p ? { session: props.session.key, path: p } : undefined
-    },
-    (target) =>
-      onCleanup(
-        shared.reveal.register(target.session, target.path, () => {
-          commentsUi.clearPassive()
-          scrollSync.reveal()
-        }),
-      ),
-    { equals: (previous, next) => previous?.session === next?.session && previous?.path === next?.path },
-  )
+  createKeyed(reveal, () => {
+    commentsUi.clearPassive()
+    scrollSync.reveal()
+  })
 
   const renderFile = () => (
     <div class="relative overflow-hidden pb-40">
@@ -509,6 +515,12 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
         enableLineSelection
         enableGutterUtility
         selectedLines={commentsUi.selected() ?? selectedLines()}
+        revealLines={reveal()}
+        onLineRevealed={(top: number) => {
+          layout.scroll.set(props.session, key(), { x: layout.scroll.get(props.session, key())?.x ?? 0, y: top })
+          clearReveal()
+          scrollSync.requestRestore()
+        }}
         commentedLines={commentedLines()}
         onRendered={scrollSync.requestRestore}
         annotations={commentsUi.annotations()}
