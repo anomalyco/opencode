@@ -472,9 +472,10 @@ pub(super) fn resize_handle(w: f32) -> El {
         .h_full()
         .cursor(Cursor::ResizeColumn)
         .on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| {
-            tx.instant();
+            let prev_w = *rune::Tracked::untracked(&s.sidebar_w);
+            let prev_drag = *rune::Tracked::untracked(&s.gestures.sidebar_drag);
             let event = match d.phase {
-                Phase::Down => ResizeEvent::Press(*s.sidebar_w),
+                Phase::Down => ResizeEvent::Press(prev_w),
                 Phase::Move => {
                     // Dragging toward the chat widens it: right, or left in a right-to-left window.
                     let dx = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { -d.dx } else { d.dx };
@@ -483,7 +484,19 @@ pub(super) fn resize_handle(w: f32) -> El {
                 Phase::Up if d.cancelled() => ResizeEvent::Cancel,
                 Phase::Up => ResizeEvent::Release,
             };
-            if let Some(width) = resize_step(&mut s.gestures.sidebar_drag, event) { *s.sidebar_w = width; }
+            let mut next_drag = prev_drag;
+            let next_w = resize_step(&mut next_drag, event).filter(|w| w.to_bits() != prev_w.to_bits());
+            let drag_changed = next_drag != prev_drag;
+            if !drag_changed && next_w.is_none() {
+                return tx.live_only();
+            }
+            if drag_changed {
+                *s.gestures.sidebar_drag = next_drag;
+            }
+            if let Some(width) = next_w {
+                *s.sidebar_w = width;
+            }
+            tx.instant();
         })
 }
 

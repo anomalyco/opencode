@@ -379,6 +379,7 @@ pub struct SideState {
     pub strips: Rc<[StripScroll; 3]>,
     /// Chrome-style mouse-close tab width holds per pane (`tab-strip-widths.ts`, `opencode#66887`).
     pub width_holds: [StripWidthHold; 3],
+    pub(crate) tabbar_drag_w: [Cell<Option<f32>>; 3],
     /// One side panel open state shared across sessions while `sharedSidePanel` is on (#64950).
     pub shared_open: Option<bool>,
     /// Sessions that mounted the side region while `shared_open` was true (transient, for smooth close).
@@ -416,7 +417,7 @@ impl Default for SideState {
             closing: Default::default(),
             menu: SideMenu::Closed,
             strips: Rc::default(),
-            width_holds: Default::default(),
+            width_holds: Default::default(), tabbar_drag_w: Default::default(),
             resolved: Default::default(),
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),

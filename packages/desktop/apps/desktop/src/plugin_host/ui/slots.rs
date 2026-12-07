@@ -372,6 +372,8 @@ pub fn new_tab_slot(
         return Vec::new();
     }
     let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let drag_key = format!("slot:{name}:{session}:{pane}");
+    let width = super::panels::held_pane_width(app, &drag_key, width, pane == "bottom");
     let w_bits = hash_f64_bits(f64::from(width));
     let ph = hash_of(&(session, directory, pane, w_bits, focus_token));
     render_ordered(app, p, found, |id| format!("slot:{name}:{id}:{session}:{pane}"), ph, || {

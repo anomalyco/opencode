@@ -422,18 +422,17 @@ fn focus_side_body(host: &mut dyn PanelsHost) {
 }
 
 fn on_split_resize_drag(host: &mut dyn PanelsHost, col_h: f32, split_h: f32, d: &Drag, tx: &mut Tx) {
-    tx.instant();
     let stored = match host.panel_session_id() {
         Some(sid) => host.side().sessions.get(host.panel_root(sid)).and_then(|st| st.split_ratio),
         None if matches!(d.phase, Phase::Up) => None,
-        None => return,
+        None => return tx.live_only(),
     };
     let event = match d.phase {
         Phase::Down => ResizeEvent::Down { size: split_h, stored, clicks: d.clicks },
         Phase::Move => ResizeEvent::Move { by: -d.dy },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
-    step_resize_drag(
+    if step_resize_drag(
         host,
         event,
         |s| s.split_resize,
@@ -441,22 +440,27 @@ fn on_split_resize_drag(host: &mut dyn PanelsHost, col_h: f32, split_h: f32, d: 
         stored,
         |h| (col_h > 1.0).then(|| 1.0 - h.clamp(SPLIT_MIN_H, SPLIT_MIN_H.max(col_h - SPLIT_MIN_H)) / col_h),
         |st, v| st.split_ratio = v,
-    );
+    ) {
+        tx.instant();
+    } else {
+        tx.live_only();
+    }
 }
 
 fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag, tx: &mut Tx) {
     use crate::width::{CompactDrag, CompactDragEffect, CompactDragEvent, active_compact_in_pane, set_panel_compact};
-    tx.instant();
     let mut stored = match host.panel_session_id() {
         Some(sid) => host.side().sessions.get(host.panel_root(sid)).and_then(|st| st.session_width),
         None if matches!(d.phase, Phase::Up) => None,
-        None => return,
+        None => return tx.live_only(),
     };
     let hi_w = max.max(SESSION_MIN_W);
+    let mut mutated = false;
     match d.phase {
         Phase::Down => {
             let active_compact = active_compact_in_pane(host, SessionPane::Side);
             if (active_compact.is_some() && d.clicks <= 1) || !matches!(host.side().compact.chat_drag, CompactDrag::Idle) {
+                mutated = true;
                 host.side_mut().compact.chat_drag.step(CompactDragEvent::Down { active_compact, clicks: d.clicks });
             }
         }
@@ -464,6 +468,7 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             if matches!(host.side().compact.chat_drag, CompactDrag::Armed { .. })
                 && let CompactDragEffect::Promote(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Move)
             {
+                mutated = true;
                 set_panel_compact(host, &ps, &pk, false);
                 // Seed anchor and initial size at the promoted full-mode side minimum (`hi_w`) so
                 // dragging immediately widens the side pane with zero dead zone or 1-frame flash.
@@ -477,10 +482,11 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             }
         }
         Phase::Up => {
-            if !matches!(host.side().compact.chat_drag, CompactDrag::Idle)
-                && let CompactDragEffect::Restore(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Up { cancelled: d.cancelled() })
-            {
-                set_panel_compact(host, &ps, &pk, true);
+            if !matches!(host.side().compact.chat_drag, CompactDrag::Idle) {
+                mutated = true;
+                if let CompactDragEffect::Restore(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Up { cancelled: d.cancelled() }) {
+                    set_panel_compact(host, &ps, &pk, true);
+                }
             }
         }
     }
@@ -492,7 +498,7 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
         },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
-    step_resize_drag(
+    if step_resize_drag(
         host,
         event,
         |s| s.chat_resize,
@@ -500,5 +506,9 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
         stored,
         |w| Some(w.clamp(SESSION_MIN_W, hi_w)),
         |st, v| st.session_width = v,
-    );
+    ) || mutated {
+        tx.instant();
+    } else {
+        tx.live_only();
+    }
 }

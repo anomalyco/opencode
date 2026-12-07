@@ -376,8 +376,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
                 .hash(&mut h)
         }
         Dep::SideWidth => {
-            let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
-            app.side_width(laid_w).to_bits().hash(&mut h);
+            super::ui::panels::side_width_for_plugin(app).to_bits().hash(&mut h);
         }
         Dep::StoredPanels(sid) => {
             let root = app.panel_root(sid);

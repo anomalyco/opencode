@@ -125,8 +125,9 @@ impl SideState {
 }
 
 /// Steps a resize handle without calling `host.side_mut()` on no-op or clamped `Move` frames.
-/// When a state or dimension change is required, performs one `host.side_mut()` borrow and
-/// records it in `SideState::resize_only`.
+/// When a state or dimension change is required, performs one `host.side_mut()` borrow,
+/// records it in `SideState::resize_only`, and returns `true`. Returns `false` on no-op so
+/// callers can invoke `tx.live_only()` and skip a full view commit.
 pub(crate) fn step_resize_drag(
     host: &mut dyn PanelsHost,
     event: ResizeEvent,
@@ -135,7 +136,7 @@ pub(crate) fn step_resize_drag(
     stored: Option<f32>,
     clamp_next: impl FnOnce(f32) -> Option<f32>,
     set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
-) {
+) -> bool {
     let prev = get_resize(host.side());
     let mut next = prev;
     let effect = next.step(event);
@@ -148,14 +149,14 @@ pub(crate) fn step_resize_drag(
         ResizeEffect::None => None,
     };
     if !resize_changed && next_value.is_none() {
-        return;
+        return false;
     }
     let root = next_value
         .is_some()
         .then(|| host.panel_session_id().map(|sid| host.panel_root(sid).to_owned()))
         .flatten();
     if !resize_changed && root.is_none() {
-        return;
+        return false;
     }
     let side = host.side_mut();
     if resize_changed {
@@ -169,4 +170,5 @@ pub(crate) fn step_resize_drag(
         }
     }
     side.resize_only.record(root.as_deref());
+    true
 }

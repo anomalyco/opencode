@@ -583,9 +583,19 @@ fn folds(
     mic: bool,
     dictating: bool,
 ) -> narrow::Toolbar {
-    let room = rune::memo::layout_with(&super::header::scoped(scope, "composer"), |r| r[2] - 16.0);
+    // Pre-measure every toolbar label once so building the 7-entry fold table is pure arithmetic.
+    let shell_w = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell().then(|| {
+        // Exit and its keys (from 640 wide), 6 in and 6 apart, and 10 before Send.
+        let keys = if s.layout.narrow.sm() { 6.0 + narrow::text_w(t!("common.key.esc"), UI_SMALL) + 8.0 } else { 0.0 };
+        narrow::text_w(t!("ui.promptInput.exitShell"), UI_MED) + keys + 12.0 + 10.0
+    });
+    let agent_w = agent.map(|name| narrow::text_w(name, UI));
+    // The slash takes its 6 pt either side, a little more than the spaces measured.
+    let badge_w = badge.map_or(0.0, |b| 4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE));
+    let model_w = narrow::text_w(model.0, UI) + if model.1 { 4.0 } else { 0.0 } + badge_w;
+    let effort_w = effort.map(|e| narrow::text_w(e, UI));
     // A ghost button: 11 in, then the chevron 4 after the label and 7 from the end, or 11.
-    let label = |text: &str, chevron: bool| 11.0 + narrow::text_w(text, UI) + if chevron { 27.0 } else { 11.0 };
+    let chip = |text_w: f32, chevron: bool| 11.0 + text_w + if chevron { 27.0 } else { 11.0 };
     let need = |k: usize| {
         let t = narrow::Toolbar::after(k);
         // The add button and its 2 pt margin, the room, and Send.
@@ -594,29 +604,33 @@ fn folds(
             sum += w;
             count += 1;
         };
-        if s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
-            // Exit and its keys (from 640 wide), 6 in and 6 apart, and 10 before Send.
-            let keys = if s.layout.narrow.sm() { 6.0 + narrow::text_w(t!("common.key.esc"), UI_SMALL) + 8.0 } else { 0.0 };
-            push(narrow::text_w(t!("ui.promptInput.exitShell"), UI_MED) + keys + 12.0 + 10.0);
+        if let Some(w) = shell_w {
+            push(w);
         }
         if mic && (t.mic || dictating) {
             push(28.0);
         }
-        match (agent, t.agent) {
-            (Some(name), Agent::Name) => push(label(name, t.chevrons)),
+        match (agent_w, t.agent) {
+            (Some(w), Agent::Name) => push(chip(w, t.chevrons)),
             (Some(_), Agent::Icon) => push(28.0),
             _ => {}
         }
-        // The slash takes its 6 pt either side, a little more than the spaces measured.
-        let badge_w = badge.map_or(0.0, |b| 4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE));
-        let whole = label(model.0, t.chevrons) + if model.1 { 4.0 } else { 0.0 } + badge_w;
+        let whole = chip(model_w, t.chevrons);
         push(if t.model_whole { whole } else { whole.min(narrow::MODEL_FLOOR) });
-        if let Some(effort) = effort.filter(|_| t.effort) {
-            push(label(effort, t.chevrons));
+        if let Some(w) = effort_w.filter(|_| t.effort) {
+            push(chip(w, t.chevrons));
         }
         sum + 2.0 * (count - 1) as f32
     };
-    narrow::Toolbar::after(narrow::steps(room, narrow::Toolbar::FOLDS, need))
+    // Compare against the 7 fold thresholds inside `layout_with` so continuous pane-resize drags
+    // return an unchanged step `0..=6` instead of a raw width, avoiding per-pixel `composer-dock`
+    // invalidations and extra Rune layout-convergence view passes (`PASSES = 2`).
+    let needs: [f32; narrow::Toolbar::FOLDS + 1] = std::array::from_fn(need);
+    let step = rune::memo::layout_with(&super::header::scoped(scope, "composer"), move |r| {
+        narrow::steps(Some(r[2] - 16.0), narrow::Toolbar::FOLDS, |k| needs[k])
+    })
+    .unwrap_or(0);
+    narrow::Toolbar::after(step)
 }
 
 fn agent_icon(s: &App, p: &Pal, name: &str) -> El {

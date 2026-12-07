@@ -41,7 +41,7 @@ fn ancestors<'a>(s: &'a App, info: &'a SessionInfo) -> Vec<&'a SessionInfo> {
     trail
 }
 
-pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>) -> El {
+pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, toggle_in_strip: bool) -> El {
     let c = super::chrome::chrome();
     let inputs = (
         (p.theme, p.generation, p.dark),
@@ -58,11 +58,11 @@ pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Tr
             let generating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(crate::servers::runtime::active(s), &i.id);
             (i.id.clone(), i.parent.clone(), i.title.clone(), dir.to_owned(), i.project.clone(), trail, crate::plugin_host::services::session_version(s, &i.id), generating)
         }),
-        crate::panels::view::toggle_in_strip(s),
+        toggle_in_strip,
         crate::plugin_host::header_surfaces_version(s),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.header:"]),
     );
-    rune::region_with("session-header", inputs, || header_in(s, p, info, t, ""))
+    rune::region_with("session-header", inputs, || header_in_with_toggle(s, p, info, t, "", toggle_in_strip))
 }
 
 /// The session header (`SessionIdentityHeader`, `SessionHeaderLayout`), keyed `{scope}-header`
@@ -70,8 +70,12 @@ pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Tr
 /// section, then the actions (the Find bar and plugins' `session.header` slots: the context ring,
 /// Session details). In a narrow window the location's worktree name hides, then its project
 /// name, then the actions drop their details; only then does the title truncate.
-pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, _t: Option<&Transcript>, scope: &str) -> El {
-    let reserve_side = !crate::panels::view::toggle_in_strip(s) && s.fixture_run.stage.is_none();
+pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
+    header_in_with_toggle(s, p, info, t, scope, crate::panels::view::toggle_in_strip(s))
+}
+
+fn header_in_with_toggle(s: &App, p: &Pal, info: Option<&SessionInfo>, _t: Option<&Transcript>, scope: &str, toggle_in_strip: bool) -> El {
+    let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
     let proj = dir.map(|d| super::project_or_dir(project, d)).unwrap_or_default();

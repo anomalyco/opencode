@@ -438,8 +438,7 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "SideWidth", |_, _| {
         cx::read(Dep::SideWidth);
         with_app("Layout.SideWidth", |app| {
-            let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
-            Ok(Val::num(f64::from(app.side_width(laid_w))))
+            Ok(Val::num(f64::from(crate::plugin_host::ui::panels::side_width_for_plugin(app))))
         })
     });
     let q = p.clone();

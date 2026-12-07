@@ -165,18 +165,19 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
 
 fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag, tx: &mut Tx) {
     use crate::width::{CompactDrag, CompactDragEffect, CompactDragEvent, active_compact_in_pane, set_panel_compact};
-    tx.instant();
     let mut stored = match host.panel_session_id() {
         Some(sid) => host.side().sessions.get(host.panel_root(sid)).and_then(|st| st.bottom_height),
         None if matches!(d.phase, Phase::Up) => None,
-        None => return,
+        None => return tx.live_only(),
     };
     let min_h = BOTTOM_MIN_H;
     let hi_h = max_h.max(min_h);
+    let mut mutated = false;
     match d.phase {
         Phase::Down => {
             let active_compact = active_compact_in_pane(host, SessionPane::Bottom);
             if (active_compact.is_some() && d.clicks <= 1) || !matches!(host.side().compact.bottom_drag, CompactDrag::Idle) {
+                mutated = true;
                 host.side_mut().compact.bottom_drag.step(CompactDragEvent::Down { active_compact, clicks: d.clicks });
             }
         }
@@ -184,6 +185,7 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
             if matches!(host.side().compact.bottom_drag, CompactDrag::Armed { .. })
                 && let CompactDragEffect::Promote(ps, pk) = host.side_mut().compact.bottom_drag.step(CompactDragEvent::Move)
             {
+                mutated = true;
                 set_panel_compact(host, &ps, &pk, false);
                 // Seed anchor and initial size from the promoted full-mode minimum so there is
                 // zero dead drag zone and zero 1-frame flash while keeping original `stored`.
@@ -198,10 +200,11 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
             }
         }
         Phase::Up => {
-            if !matches!(host.side().compact.bottom_drag, CompactDrag::Idle)
-                && let CompactDragEffect::Restore(ps, pk) = host.side_mut().compact.bottom_drag.step(CompactDragEvent::Up { cancelled: d.cancelled() })
-            {
-                set_panel_compact(host, &ps, &pk, true);
+            if !matches!(host.side().compact.bottom_drag, CompactDrag::Idle) {
+                mutated = true;
+                if let CompactDragEffect::Restore(ps, pk) = host.side_mut().compact.bottom_drag.step(CompactDragEvent::Up { cancelled: d.cancelled() }) {
+                    set_panel_compact(host, &ps, &pk, true);
+                }
             }
         }
     }
@@ -210,7 +213,7 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
         Phase::Move => ResizeEvent::Move { by: -d.dy },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
-    step_resize_drag(
+    if step_resize_drag(
         host,
         event,
         |s| s.bottom_resize,
@@ -218,7 +221,11 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
         stored,
         |next_h| Some(next_h.clamp(min_h, hi_h)),
         |st, v| st.bottom_height = v,
-    );
+    ) || mutated {
+        tx.instant();
+    } else {
+        tx.live_only();
+    }
 }
 
 fn focus_bottom_pane(host: &mut dyn PanelsHost) {
