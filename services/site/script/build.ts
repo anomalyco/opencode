@@ -66,9 +66,16 @@ await cp(output, assets, {
 const shipped = await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: assets, dot: true }))
 // Every opencode.json and V1 TUI config names these as its $schema; /openapi.json is the protocol's.
 // The V2 config names /v2/cli.json, and the docs link /docs/openapi.json.
-const fixed = ["config.json", "tui.json", "openapi.json", "v2/cli.json", "docs/openapi.json"].filter(
-  (file) => !shipped.includes(file),
-)
+// The theme docs name /theme.json, and the GUI plugin docs name /desktop-theme.json.
+const fixed = [
+  "config.json",
+  "tui.json",
+  "theme.json",
+  "desktop-theme.json",
+  "openapi.json",
+  "v2/cli.json",
+  "docs/openapi.json",
+].filter((file) => !shipped.includes(file))
 if (fixed.length) throw new Error(`fixed-URL files missing from Worker assets: ${fixed.join(", ")}`)
 // The stage's headers for the assets the Worker never sees; its own responses get them from src/lib/noindex.ts.
 const headers = Object.entries(stageHeaders(mode)).map(([name, value]) => `  ${name}: ${value}\n`)
