@@ -95,20 +95,54 @@ function hasNonEmptyOutput(update: ToolCallUpdate) {
   return true
 }
 
+const namedTools: Readonly<Record<string, string>> = {
+  run_command: "shell",
+  shell: "shell",
+  bash: "shell",
+  execute_command: "shell",
+  read_file: "read",
+  read: "read",
+  view_file: "read",
+  write_file: "write",
+  write_to_file: "write",
+  write: "write",
+  create_file: "write",
+  edit_file: "edit",
+  edit: "edit",
+  replace_file_content: "edit",
+  multi_replace_file_content: "edit",
+  grep_search: "grep",
+  grep: "grep",
+  search_files: "grep",
+  find_by_name: "glob",
+  glob: "glob",
+  list_dir: "glob",
+  read_url_content: "webfetch",
+  webfetch: "webfetch",
+  fetch_url: "webfetch",
+  search_web: "websearch",
+  websearch: "websearch",
+  update_steps: TodoTool.name,
+  [TodoTool.name]: TodoTool.name,
+}
+const toolsByKind: Readonly<Record<string, string>> = {
+  execute: "shell",
+  read: "read",
+  edit: "edit",
+  search: "grep",
+  fetch: "webfetch",
+}
+
 // Mapped tools keep only the fields of OpenCode's own tool, so stored inputs and renderers match native calls.
 function translateTool(update: ToolCallUpdate): { name: string; input: Record<string, unknown> } {
   const raw = isRecord(update.rawInput) ? update.rawInput : undefined
   const nameLower = (update.name ?? "").toLowerCase()
-  const kind = update.kind
+  const name = Object.hasOwn(namedTools, nameLower) ? namedTools[nameLower] : undefined
+  const kind = update.kind && Object.hasOwn(toolsByKind, update.kind) ? toolsByKind[update.kind] : undefined
+  const mapped = name ?? (passthroughTools.has(nameLower) ? undefined : kind)
   const locationPath = update.locations?.[0]?.path
 
-  if (
-    nameLower === "run_command" ||
-    nameLower === "shell" ||
-    nameLower === "bash" ||
-    nameLower === "execute_command" ||
-    kind === "execute"
-  ) {
+  if (mapped === "shell") {
     const command = firstString(raw, "CommandLine", "command", "cmd") ?? (update.title?.trim() || undefined)
     const description = firstString(raw, "toolSummary", "description")
     const workdir = firstString(raw, "Cwd", "cwd", "workdir")
@@ -120,7 +154,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     }
   }
 
-  if (nameLower === "read_file" || nameLower === "read" || nameLower === "view_file" || kind === "read") {
+  if (mapped === "read") {
     const path = firstString(raw, "Path", "path", "filePath", "file_path", "AbsolutePath") ?? locationPath
     if (path) {
       const offset = firstNumber(raw, "StartLine", "offset", "start_line")
@@ -139,12 +173,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     }
   }
 
-  if (
-    nameLower === "write_file" ||
-    nameLower === "write_to_file" ||
-    nameLower === "write" ||
-    nameLower === "create_file"
-  ) {
+  if (mapped === "write") {
     const path = firstString(raw, "Path", "TargetFile", "path", "filePath", "file_path") ?? locationPath
     if (path) {
       const content = firstDefinedString(raw, "Content", "CodeContent", "content")
@@ -155,13 +184,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     }
   }
 
-  if (
-    nameLower === "edit_file" ||
-    nameLower === "edit" ||
-    nameLower === "replace_file_content" ||
-    nameLower === "multi_replace_file_content" ||
-    kind === "edit"
-  ) {
+  if (mapped === "edit") {
     const path = firstString(raw, "Path", "TargetFile", "path", "filePath", "file_path") ?? locationPath
     if (path) {
       const oldString = firstDefinedString(raw, "Target", "TargetContent", "oldString", "old_string")
@@ -177,7 +200,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     }
   }
 
-  if (nameLower === "grep_search" || nameLower === "grep" || nameLower === "search_files" || kind === "search") {
+  if (mapped === "grep") {
     const pattern = firstString(raw, "Query", "pattern", "query")
     const path = firstString(raw, "SearchPath", "path") ?? locationPath
     if (pattern) {
@@ -188,7 +211,7 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     }
   }
 
-  if (nameLower === "find_by_name" || nameLower === "glob" || nameLower === "list_dir") {
+  if (mapped === "glob") {
     const pattern = firstString(raw, "Pattern", "pattern")
     const path = firstString(raw, "SearchDirectory", "DirectoryPath", "path") ?? locationPath
     if (nameLower === "list_dir" && !pattern && path) {
@@ -205,18 +228,18 @@ function translateTool(update: ToolCallUpdate): { name: string; input: Record<st
     }
   }
 
-  if (nameLower === "read_url_content" || nameLower === "webfetch" || nameLower === "fetch_url" || kind === "fetch") {
+  if (mapped === "webfetch") {
     const url = firstString(raw, "Url", "url")
     if (url) return { name: "webfetch", input: { url } }
   }
 
-  if (nameLower === "search_web" || nameLower === "websearch") {
+  if (mapped === "websearch") {
     const query = firstString(raw, "query", "Query")
     if (query) return { name: "websearch", input: { query } }
   }
 
   const titleLower = update.title?.trim().toLowerCase()
-  if (nameLower === "update_steps" || nameLower === TodoTool.name || titleLower === "update steps") {
+  if (mapped === TodoTool.name || (!mapped && titleLower === "update steps")) {
     const todos = parseTodos(raw?.steps ?? raw?.todos)
     if (todos) return { name: TodoTool.name, input: { todos } }
   }
@@ -306,7 +329,7 @@ function formatResult(
   input: Record<string, unknown>,
   cwd?: string,
 ): { text: string; metadata?: Record<string, unknown> } {
-  if (name === TodoTool.name) {
+  if (name === TodoTool.name && update.status !== "failed") {
     const todos = parseTodos(input.todos)
     if (todos) return { text: TodoTool.summarize(todos), metadata: { todos } }
   }
@@ -324,7 +347,8 @@ function formatResult(
   if (name === "shell") {
     const raw = isRecord(update.rawOutput) ? update.rawOutput : undefined
     const exitCode = firstNumber(raw, "exit_code", "exitCode", "code")
-    const outputText = extractRawText(update.rawOutput) ?? extractText(update.content) ?? ""
+    const rawText = extractRawText(update.rawOutput)
+    const outputText = (rawText?.trim() ? rawText : extractText(update.content)) ?? ""
     const text =
       exitCode !== undefined && exitCode !== 0
         ? outputText

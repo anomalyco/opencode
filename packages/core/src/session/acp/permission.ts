@@ -9,6 +9,7 @@ import { Permission } from "../../permission.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { AbsolutePath } from "../../schema.js"
+import { fetchURL } from "../../tool/plugin/webfetch.js"
 import { SessionStore } from "../store.js"
 import type { ToolPermission } from "./tool.js"
 
@@ -39,11 +40,14 @@ export const make = Effect.gen(function* () {
       permission.assert({ ...input, ...Permission.invocation(context) }, { notifyOnInterrupt: true })
 
     if (request.action === "webfetch") {
+      const url = yield* Effect.try({ try: () => fetchURL(request.url).href, catch: (error) => error })
+      // Respect rules written for either the submitted URL or the parsed request target.
+      const written = request.url.trim().split("#")[0]
       yield* assert({
         action: "webfetch",
-        resources: [request.url],
-        save: Permission.site(request.url),
-        metadata: { ...metadata, url: request.url },
+        resources: written === url ? [url] : [written, url],
+        save: Permission.site(url),
+        metadata: { ...metadata, url },
       })
       return true
     }
@@ -70,7 +74,9 @@ export const make = Effect.gen(function* () {
       return true
     }
 
-    const targets = yield* Effect.forEach(request.paths, (path) => access.resolve({ path, base, kind: "file" }))
+    const targets = yield* Effect.forEach(request.paths, (path) =>
+      access.resolve({ path, base, kind: request.action === "edit" ? "file" : undefined }),
+    )
     yield* access.authorizeExternal(targets, context, metadata, { notifyOnInterrupt: true })
     yield* assert({
       action: request.action,

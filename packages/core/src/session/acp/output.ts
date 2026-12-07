@@ -27,6 +27,7 @@ function mergeUpdate(current: ToolCallUpdate, next: ToolCallUpdate): ToolCallUpd
   for (const [key, value] of Object.entries(next)) {
     if (value !== undefined && value !== null) merged[key] = value
   }
+  if (isRecord(current.rawInput) && isRecord(next.rawInput)) merged.rawInput = { ...current.rawInput, ...next.rawInput }
   return merged as ToolCallUpdate
 }
 
@@ -34,18 +35,19 @@ function fillsMissingTarget(current: ToolCallUpdate, next: ToolCallUpdate) {
   const unchanged = (before: unknown, after: unknown) =>
     before == null || after == null || isDeepStrictEqual(before, after)
   const incoming = next.rawInput
+  const previous = current.rawInput
   const inputMatches =
-    isRecord(current.rawInput) && isRecord(incoming)
-      ? Object.entries(current.rawInput).every(
-          ([key, value]) => key in incoming && isDeepStrictEqual(value, incoming[key]),
+    isRecord(previous) && isRecord(incoming)
+      ? Object.entries(incoming).every(
+          ([key, value]) => !Object.hasOwn(previous, key) || isDeepStrictEqual(previous[key], value),
         )
-      : unchanged(current.rawInput, incoming)
+      : unchanged(previous, incoming)
   const previousDiffs = current.content?.filter((item) => item.type === "diff")
   const diffs = next.content?.filter((item) => item.type === "diff")
   return (
     unchanged(current.kind, next.kind) &&
     unchanged(current.name, next.name) &&
-    unchanged(current.locations, next.locations) &&
+    (!current.locations?.length || unchanged(current.locations, next.locations)) &&
     inputMatches &&
     (!previousDiffs?.length || unchanged(previousDiffs, diffs))
   )
@@ -80,6 +82,8 @@ export function output(
     published: boolean
     conflicting: boolean
     update: ToolCallUpdate
+    review?: { tool: Required<NormalizedTool>; rawInput: unknown }
+    pending?: Promise<boolean>
   }
   const tools = new Map<string, Entry>()
   const unsupported = new Set<string>()
@@ -113,7 +117,10 @@ export function output(
         !translated.permission &&
         (permissionKinds.has(entry.update.kind ?? "") ||
           permissionNames.has(translated.name) ||
-          (entry.update.kind == null && entry.update.name == null && entry.update.rawInput == null))
+          (entry.update.kind == null &&
+            entry.update.name == null &&
+            (entry.update.rawInput == null ||
+              (isRecord(entry.update.rawInput) && Object.keys(entry.update.rawInput).length === 0))))
       if (!terminal && !request && incomplete) return entry
       Object.assign(entry, translated, { published: true })
       emit(StreamEvent.toolCall({ id: entry.id, name: entry.name, providerExecuted: true, input: entry.input }))
@@ -190,46 +197,51 @@ export function output(
       // OpenCode owns persistent permission rules; never hand "always" decisions back to the agent.
       const allow = choices.find((option) => option.kind === "allow_once")
       const reject = choices.find((option) => option.kind === "reject_once")
+      const denied = () =>
+        reject ? { outcome: { outcome: "selected" as const, optionId: reject.optionId } } : cancelled()
       const existing = tools.get(request.toolCall.toolCallId)
       if (existing?.settled) return cancelled()
       const candidate = existing ? mergeUpdate(existing.update, request.toolCall) : request.toolCall
       const translated = adapter.normalize(candidate, options?.cwd)
-      const matches =
-        !existing ||
-        (existing.published
-          ? !existing.conflicting &&
-            translated.name === existing.name &&
-            isDeepStrictEqual(translated.input, existing.input) &&
-            (existing.permission
-              ? samePermissionTarget(existing.permission, translated.permission)
-              : fillsMissingTarget(existing.update, request.toolCall))
-          : !existing.conflicting && fillsMissingTarget(existing.update, request.toolCall))
-      if (!matches || !translated.permission) {
+      const review = existing?.review
+      const matches = () => {
+        if (!existing) return true
+        if (existing.conflicting) return false
+        if (review)
+          return isDeepStrictEqual(translated, review.tool) && isDeepStrictEqual(candidate.rawInput, review.rawInput)
+        if (!fillsMissingTarget(existing.update, request.toolCall)) return false
+        if (!existing.published) return true
+        return (
+          translated.name === existing.name &&
+          Object.entries(existing.input).every(([key, value]) => isDeepStrictEqual(value, translated.input[key])) &&
+          (!existing.permission || samePermissionTarget(existing.permission, translated.permission))
+        )
+      }
+      if (!matches() || !translated.permission) {
         const entry = existing ?? tool(request.toolCall, true)
-        unsupported.add(entry.id)
-        return reject ? { outcome: { outcome: "selected", optionId: reject.optionId } } : cancelled()
+        if (!entry.review) unsupported.add(entry.id)
+        return denied()
       }
       const entry = tool(request.toolCall, true)
-      if (entry.settled) return cancelled()
-      entry.permission = translated.permission
-      if (!allow) return cancelled()
+      if (entry.settled || !allow) return cancelled()
       const approved = {
         name: translated.name,
         input: translated.input,
         permission: translated.permission,
       }
-      const allowed = await ask(translated.permission, entry.update, entry.id, signal)
+      const rawInput = entry.update.rawInput
+      entry.review = { tool: approved, rawInput }
+      entry.input = approved.input
+      entry.permission = approved.permission
+      const pending = (entry.pending ??= ask(approved.permission, entry.update, entry.id, signal))
+      const allowed = await pending.finally(() => {
+        if (entry.pending === pending) entry.pending = undefined
+      })
       if (signal.aborted) return cancelled()
-      if (!allowed) {
-        return reject ? { outcome: { outcome: "selected" as const, optionId: reject.optionId } } : cancelled()
-      }
+      if (!allowed) return denied()
       if (entry.settled) return cancelled()
       const current = adapter.normalize(entry.update, options?.cwd)
-      const unchanged =
-        current.name === approved.name &&
-        isDeepStrictEqual(current.input, approved.input) &&
-        isDeepStrictEqual(current.permission, approved.permission)
-      if (!unchanged) {
+      if (!isDeepStrictEqual(current, approved) || !isDeepStrictEqual(entry.update.rawInput, rawInput)) {
         unsupported.add(entry.id)
         return cancelled()
       }

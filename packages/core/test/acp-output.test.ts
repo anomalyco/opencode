@@ -995,6 +995,82 @@ describe("ACP output translation", () => {
     expect((await request("changed")).outcome).toEqual({ outcome: "selected", optionId: "no" })
   })
 
+  test("fills an edit's missing input once without approving a conflicting request", async () => {
+    const review = Promise.withResolvers<boolean>()
+    const asked: unknown[] = []
+    const turn = output(
+      antigravityTools,
+      () => {},
+      (permission) => {
+        asked.push(permission)
+        return review.promise
+      },
+      () => {},
+      new AbortController().signal,
+      { cwd: "/project" },
+    )
+    const options = [
+      { kind: "allow_once" as const, optionId: "yes", name: "Allow" },
+      { kind: "reject_once" as const, optionId: "no", name: "Reject" },
+    ]
+    const toolCallId = "edit"
+    const rawInput = { Path: "a.ts", Target: "before", Replacement: "after" }
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      kind: "edit",
+      name: "edit_file",
+      title: "Edit",
+      locations: [{ path: "a.ts" }],
+    })
+    const first = turn.permission({ sessionId: "s", options, toolCall: { toolCallId, rawInput } })
+    const second = turn.permission({ sessionId: "s", options, toolCall: { toolCallId, rawInput } })
+    expect(
+      await turn.permission({
+        sessionId: "s",
+        options,
+        toolCall: { toolCallId, rawInput: { ...rawInput, Replacement: "different" } },
+      }),
+    ).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
+    expect(asked).toEqual([{ action: "edit", paths: ["a.ts"], files: [expect.objectContaining({ file: "a.ts" })] }])
+    review.resolve(true)
+    expect(await Promise.all([first, second])).toEqual([
+      { outcome: { outcome: "selected", optionId: "yes" } },
+      { outcome: { outcome: "selected", optionId: "yes" } },
+    ])
+  })
+
+  test("waits for a path when a tool starts with empty placeholders", async () => {
+    const events: StreamEvent[] = []
+    const turn = output(
+      antigravityTools,
+      (event) => events.push(event),
+      async () => true,
+      () => {},
+      new AbortController().signal,
+    )
+    turn.update({ sessionUpdate: "tool_call", toolCallId: "read", title: "Read", rawInput: {}, locations: [] })
+    expect(events).toEqual([])
+    expect(
+      await turn.permission({
+        sessionId: "s",
+        options: [{ kind: "allow_once", optionId: "yes", name: "Allow" }],
+        toolCall: { toolCallId: "read", kind: "read", locations: [{ path: "a.ts" }] },
+      }),
+    ).toEqual({ outcome: { outcome: "selected", optionId: "yes" } })
+    expect(events).toEqual([expect.objectContaining({ type: "tool-call", input: { path: "a.ts" } })])
+  })
+
+  test("does not authorize a known write operation as a read", () => {
+    const tool = antigravityTools.normalize({
+      toolCallId: "write",
+      kind: "read",
+      name: "write_file",
+      rawInput: { Path: "a.ts", Content: "text" },
+    })
+    expect(tool).toMatchObject({ name: "write", permission: undefined })
+  })
+
   test("preserves empty strings for write/edit, formats failed edits as errors, and falls back from blank content", () => {
     const deleteEdit: ToolCallUpdate = {
       toolCallId: "del-1",

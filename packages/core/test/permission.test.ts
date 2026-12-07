@@ -112,7 +112,7 @@ function assertion(input: Partial<Permission.AssertInput> = {}) {
   } satisfies Permission.AssertInput
 }
 
-function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
+function waitForRequest(input: Partial<Permission.AssertInput> = {}, options?: Permission.AssertOptions) {
   return Effect.gen(function* () {
     const value = assertion(input)
     const service = yield* Permission.Service
@@ -124,11 +124,37 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
       return request.id === value.id ? Deferred.succeed(asked, request).pipe(Effect.asVoid) : Effect.void
     })
     yield* Effect.addFinalizer(() => unsubscribe)
-    const fiber = yield* service.assert(value).pipe(Effect.forkScoped)
+    const fiber = yield* service.assert(value, options).pipe(Effect.forkScoped)
     const request = yield* Deferred.await(asked)
     return { service, fiber, request }
   })
 }
+
+it.effect("a reply claims an approval before publishing, so cancelling cannot publish a second decision", () =>
+  Effect.gen(function* () {
+    yield* setup()
+    const { service, fiber, request } = yield* waitForRequest({}, { notifyOnInterrupt: true })
+    const bus = yield* Bus.Service
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const replies: unknown[] = []
+    const unsubscribe = yield* bus.listen((event) => {
+      if (event.type !== Permission.Event.Replied.type) return Effect.void
+      replies.push(event.data)
+      return Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)))
+    })
+    yield* Effect.addFinalizer(() => unsubscribe)
+    const replying = yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+    const pending = yield* service.get(request.id)
+    const cancelling = yield* Fiber.interrupt(fiber).pipe(Effect.forkScoped({ startImmediately: true }))
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(replying)
+    yield* Fiber.join(cancelling)
+    expect(pending).toBeUndefined()
+    expect(replies).toEqual([{ sessionID: request.sessionID, requestID: request.id, reply: "once" }])
+  }),
+)
 
 test("Permission.site saves a web URL's site as written, and only the URL itself when its site isn't plain", () => {
   expect(Permission.site("https://opencode.ai/docs/x?y#z")).toEqual(["https://opencode.ai", "https://opencode.ai/*"])
