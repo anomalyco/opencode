@@ -324,9 +324,11 @@ describe("@opencode/sdk/environment — EnvironmentDriver", () => {
     expect(closeStarted).toBe(1)
   })
 
-  test("kills a late exec process if spawn is interrupted before resolve", async () => {
+  test("kills a late exec process, cancels streams, and suppresses unhandled exitCode rejection on abort", async () => {
     let resolveExec!: (proc: ExecProcess) => void
     const killed = Deferred.makeUnsafe<string | undefined>()
+    let stdoutCancelled = false
+    let stderrCancelled = false
     const handle = EnvironmentDriver.make({
       exec() {
         return new Promise<ExecProcess>((resolve) => {
@@ -345,14 +347,50 @@ describe("@opencode/sdk/environment — EnvironmentDriver", () => {
           yield* Fiber.interrupt(fiber)
           resolveExec({
             pid: 77,
-            stdout: readableFrom([]),
-            stderr: readableFrom([]),
-            exitCode: Promise.resolve({ code: null, signal: "SIGKILL" }),
+            stdout: new ReadableStream<Uint8Array>({
+              cancel() {
+                stdoutCancelled = true
+              },
+            }),
+            stderr: new ReadableStream<Uint8Array>({
+              cancel() {
+                stderrCancelled = true
+              },
+            }),
+            exitCode: Promise.reject(new Error("killed after abort")),
             kill(sig) {
               Deferred.doneUnsafe(killed, Exit.succeed(sig))
             },
           })
           expect(yield* Deferred.await(killed)).toBe("SIGKILL")
+        }),
+      ),
+    )
+
+    expect(stdoutCancelled).toBe(true)
+    expect(stderrCancelled).toBe(true)
+  })
+
+  test("marks file override errors caused by Link.Closed as transient", async () => {
+    const handle = EnvironmentDriver.make({
+      files: {
+        stat: async () => {
+          throw new Link.Closed()
+        },
+      },
+      exec: async () => {
+        throw new Error("unused")
+      },
+    })
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const core = yield* acquireDriver(handle)
+          const files = makeFiles(core)
+          const err = yield* files.stat("/x").pipe(Effect.flip)
+          expect(err._tag).toBe("Environment.Failed")
+          expect(err._tag === "Environment.Failed" && err.transient).toBe(true)
         }),
       ),
     )
