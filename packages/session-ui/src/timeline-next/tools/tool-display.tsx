@@ -49,13 +49,15 @@ export function ToolDisplay(
     stopped?: boolean
     /** Images the call returned. A group of calls shows its calls' images itself. */
     images?: readonly ToolImage[]
+    /** Drawn inside a group, which shows the call's MCP App itself. */
+    grouped?: boolean
     /** Flatten Code Mode scripts into native rows even when `full_codemode` is on. */
     flattenCodeMode?: boolean
     /** Parent `execute` tool that emitted this flattened row, used for the hover-only `</>` button. */
     sourceExecute?: SessionMessageAssistantTool
   },
 ) {
-  const [local, toolProps] = splitProps(props, ["flattenCodeMode", "sourceExecute"])
+  const [local, toolProps] = splitProps(props, ["flattenCodeMode", "sourceExecute", "grouped"])
   const data = useData()
   const i18n = useI18n()
 
@@ -178,7 +180,9 @@ export function ToolDisplay(
             <Dynamic component={render()} {...toolProps} action={codeAction()} />
           </Match>
         </Switch>
-        <ToolMcpApp {...toolProps} />
+        <Show when={!local.grouped}>
+          <ToolMcpApp {...toolProps} />
+        </Show>
         <ToolResultImages images={toolProps.images ?? []} onContentRendered={toolProps.onContentRendered} />
       </div>
     </Show>

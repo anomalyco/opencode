@@ -4,8 +4,10 @@ import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { useTheme } from "@opencode/ui/theme/context"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { Option } from "effect"
-import { createEffect, createMemo, createSignal, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
+import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import { useData, type McpAppSource } from "../context"
+import { currentToolInput, currentToolMetadata, currentToolOutput } from "../message/current-tool-state"
 import {
   createMcpAppBridge,
   decodeMcpAppMessage,
@@ -51,6 +53,29 @@ export function ToolMcpApp(props: ToolProps) {
         </Show>
       )}
     </Show>
+  )
+}
+
+/**
+ * The MCP Apps of a group's calls, under the group, so a view shows whether the group is open or not, as the calls'
+ * images do. Calls drawn inside the group leave their view to it (`grouped`).
+ */
+export function GroupMcpApps(props: { tools: readonly SessionMessageAssistantTool[]; onContentRendered?: () => void }) {
+  const apps = createMemo(() => props.tools.filter((tool) => currentToolMetadata(tool).mcpApp !== undefined))
+
+  return (
+    <For each={apps()}>
+      {(tool) => (
+        <ToolMcpApp
+          tool={tool.name}
+          status={tool.state.status}
+          input={currentToolInput(tool)}
+          metadata={currentToolMetadata(tool)}
+          output={currentToolOutput(tool)}
+          onContentRendered={props.onContentRendered}
+        />
+      )}
+    </For>
   )
 }
 
