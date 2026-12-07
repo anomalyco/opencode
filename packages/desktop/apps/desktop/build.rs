@@ -14,7 +14,10 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(pgo_generate)");
     println!("cargo:rustc-check-cfg=cfg(disk_builtins)");
     // A packaged macOS app carries its fonts and sounds as files in its bundle (`system::bundle`):
-    // `build-app.sh` sets the variable and copies the files.
+    // `build-app.sh` sets the variable and copies the files. On Windows, `OPENCODE_RUNE_BUNDLE_ASSETS=1`
+    // only externalizes non-English locales in `crates/opencode-i18n` (`i18n/` beside the exe); fonts
+    // stay demand-paged inside `opencode-desktop.dll` so Windows neither grows private heap RAM nor
+    // holds open file-mapping locks during updates.
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     if env("OPENCODE_RUNE_BUNDLE_ASSETS").as_deref() == Some("1") && env("CARGO_CFG_TARGET_OS").as_deref() == Some("macos") {

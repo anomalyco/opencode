@@ -1,28 +1,160 @@
-//! A language's messages from the macOS bundle (`Contents/Resources/i18n/<id>.txt` and
-//! `<id>.spans`), for the packaged app, whose exe carries English only (`build.rs`). The files are
-//! the build's own blobs, so there is nothing to parse: they are read once, when the language is
-//! first chosen, and kept for the life of the process.
+//! A language's messages loaded on demand from external files beside the packaged app
+//! (`Contents/Resources/i18n/<id>.{txt,spans}` on macOS; `i18n/<id>.{txt,spans}` beside
+//! `opencode-desktop.exe` on Windows), whose binary embeds English only (`build.rs`).
+//!
+//! Files are the build's own blobs, verified against the build's compiled-in length and 128-bit
+//! FNV-1a manifest before leaking into the catalog. Each chosen locale is read once with bounded
+//! synchronous I/O and its OS handle closes immediately (no persistent Windows file locks during
+//! updates or delta patching, and no `unsafe` memory map).
 
-/// Whether locale `index` (`id`) has its messages: here already, or read from the bundle now.
-/// A bundle without the file leaves the app in the language it shows.
-pub fn load(index: usize, id: &str) -> bool {
+use std::fs::File;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+include!(concat!(env!("OUT_DIR"), "/bundle_manifest.rs"));
+
+/// Result of attempting to load one non-English locale from disk.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadState {
+    Loaded,
+    Unavailable,
+}
+
+fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET_BASIS;
+    for &byte in bytes {
+        hash ^= u128::from(byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    ((hash >> 64) as u64, hash as u64)
+}
+
+/// Directory containing `<id>.txt` and `<id>.spans` for this packaged build, resolved once.
+fn i18n_dir() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        #[cfg(target_os = "macos")]
+        let dir = exe.parent()?.parent()?.join("Resources").join("i18n");
+        #[cfg(target_os = "windows")]
+        // Holds for thin exe + `opencode-desktop.dll`, one-file exe, and portable zips:
+        // `current_exe()` returns the host executable's path beside `i18n/`.
+        let dir = exe.parent()?.join("i18n");
+        dir.is_dir().then_some(dir)
+    })
+    .as_ref()
+}
+
+/// Reads `path` with an upper bound matching `expected_len` and verifies its 128-bit digest.
+/// The file handle is closed before returning.
+fn read_verified(path: &Path, expected_len: usize, expected_h1: u64, expected_h2: u64) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let expected_u64 = u64::try_from(expected_len).map_err(|_| "expected length overflow".to_owned())?;
+    let meta_len = file.metadata().map_err(|e| e.to_string())?.len();
+    if meta_len != expected_u64 {
+        return Err(format!("size mismatch ({meta_len} bytes, expected {expected_len})"));
+    }
+    let mut buf = Vec::with_capacity(expected_len);
+    file.take(expected_u64.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() != expected_len {
+        return Err(format!("read {} bytes, expected {expected_len}", buf.len()));
+    }
+    let (h1, h2) = fnv1a_128(&buf);
+    if (h1, h2) != (expected_h1, expected_h2) {
+        return Err("digest mismatch (stale or corrupt locale file)".to_owned());
+    }
+    Ok(buf)
+}
+
+fn validate_spans(text: &str, spans: &[u8]) -> Result<(), String> {
+    let key_count = crate::CATALOG.keys().len();
+    let Some(expected) = key_count.checked_mul(8) else {
+        return Err("catalog key count overflow".to_owned());
+    };
+    if spans.len() != expected {
+        return Err(format!("span table has {} bytes, expected {expected} ({key_count} keys)", spans.len()));
+    }
+    let (chunks, _) = spans.as_chunks::<8>();
+    for (key, chunk) in chunks.iter().enumerate() {
+        let start = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        let valid = if start == u32::MAX {
+            len == 0
+        } else {
+            start
+                .checked_add(len)
+                .and_then(|end| text.get(start as usize..end as usize))
+                .is_some()
+        };
+        if !valid {
+            return Err(format!("invalid span ({start}, {len}) at key {key}"));
+        }
+    }
+    Ok(())
+}
+
+fn load_once(index: usize, id: &str) -> LoadState {
+    let Ok(entry_idx) = BUNDLE_MANIFEST.binary_search_by_key(&id, |entry| entry.0) else {
+        eprintln!("i18n: {id}: missing from build bundle manifest");
+        return LoadState::Unavailable;
+    };
+    let (_, txt_len, txt_h1, txt_h2, spans_len, spans_h1, spans_h2) = BUNDLE_MANIFEST[entry_idx];
+    let Some(dir) = i18n_dir() else {
+        eprintln!("i18n: locale directory missing beside executable; falling back for {id}");
+        return LoadState::Unavailable;
+    };
+    let txt_bytes = match read_verified(&dir.join(format!("{id}.txt")), txt_len, txt_h1, txt_h2) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("i18n: {id}.txt in {}: {e}", dir.display());
+            return LoadState::Unavailable;
+        }
+    };
+    let text = match String::from_utf8(txt_bytes) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("i18n: {id}.txt is not valid UTF-8: {e}");
+            return LoadState::Unavailable;
+        }
+    };
+    let spans = match read_verified(&dir.join(format!("{id}.spans")), spans_len, spans_h1, spans_h2) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("i18n: {id}.spans in {}: {e}", dir.display());
+            return LoadState::Unavailable;
+        }
+    };
+    if let Err(e) = validate_spans(&text, &spans) {
+        eprintln!("i18n: {id}: {e}");
+        return LoadState::Unavailable;
+    }
+    // The catalog hands out `&'static str`s into the text.
+    match crate::CATALOG.load_blob(index, Box::leak(text.into_boxed_str()), Box::leak(spans.into_boxed_slice())) {
+        Ok(()) => LoadState::Loaded,
+        Err(e) => {
+            eprintln!("i18n: {id}: {e}");
+            LoadState::Unavailable
+        }
+    }
+}
+
+/// Whether locale `index` has its messages: here already, or verified and loaded from disk now.
+/// Missing, oversized, stale, or corrupt files leave the locale unloaded (so lookups fall back
+/// cleanly to embedded English and `set_locale` keeps the active language) without retrying.
+pub(crate) fn load(index: usize) -> bool {
     if crate::CATALOG.present(index) {
         return true;
     }
-    let Some(dir) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources").join("i18n"))) else { return false };
-    let (text, spans) = match (std::fs::read_to_string(dir.join(format!("{id}.txt"))), std::fs::read(dir.join(format!("{id}.spans")))) {
-        (Ok(text), Ok(spans)) => (text, spans),
-        (Err(e), _) | (_, Err(e)) => {
-            eprintln!("i18n: no messages for {id} in {}: {e}", dir.display());
-            return false;
-        }
+    let Some(id) = crate::CATALOG.locales().get(index).map(rune_i18n::LocaleInfo::id) else {
+        return false;
     };
-    // The catalog hands out `&'static str`s into the text.
-    match crate::CATALOG.load_blob(index, Box::leak(text.into_boxed_str()), Box::leak(spans.into_boxed_slice())) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("i18n: {id}: {e}");
-            false
-        }
-    }
+    static STATES: OnceLock<Box<[OnceLock<LoadState>]>> = OnceLock::new();
+    let slots = STATES.get_or_init(|| (0..crate::CATALOG.locales().len()).map(|_| OnceLock::new()).collect());
+    let Some(slot) = slots.get(index) else { return false };
+    *slot.get_or_init(|| load_once(index, id)) == LoadState::Loaded
 }
