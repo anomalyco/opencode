@@ -91,8 +91,10 @@ pub fn quit() {
 /// should draw again.
 pub fn poll(app: &mut dyn OfficeHost, tx: &mut rune::Tx) -> bool {
     let changed = registry::poll() | cjk::poll();
-    for effect in registry::take_ui() {
+    let effects = registry::take_ui();
+    let has_ui = !effects.is_empty();
+    for effect in effects {
         sheet::run(app, effect, tx);
     }
-    changed
+    changed || has_ui
 }

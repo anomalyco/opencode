@@ -11,6 +11,12 @@ use crate::sheet::pointer::PointerEvent;
 use crate::sheet::select::{self, Cell, Selection};
 use crate::sheet::state::{Ask, Grid, UiEffect};
 
+/// Soft pixel ceiling for overscanned sheet frames (~24 MiB RGBA8) so wide sidebars stay buffered
+/// without bloating memory or stdio traffic on 4K displays.
+const MAX_OVERSCAN_PIXELS: f64 = 6_000_000.0;
+/// Maximum rasterized edge dimension, matching the sidecar's ceiling.
+const MAX_OVERSCAN_DIM: f64 = 4096.0;
+
 pub fn set_sheet(id: u64, sheet: usize) {
     REGISTRY.with_borrow_mut(|r| {
         let Some(doc) = r.docs.get_mut(&id) else { return };
@@ -18,7 +24,8 @@ pub fn set_sheet(id: u64, sheet: usize) {
         if open.sheet.index == sheet {
             return;
         }
-        open.sheet = Sheet { index: sheet, ticket: open.sheet.ticket, ratio: open.sheet.ratio, ..Sheet::default() };
+        let ticket = open.sheet.ticket;
+        open.sheet = Sheet { index: sheet, ticket, shown_ticket: ticket, ratio: open.sheet.ratio, ..Sheet::default() };
         engine::send(Request::Layout { doc_id: id, sheet }, Vec::new());
         doc.version += 1;
     });
@@ -28,20 +35,25 @@ pub fn show_sheet(id: u64, viewport: [f64; 4]) {
     REGISTRY.with_borrow_mut(|r| {
         let Some(doc) = r.docs.get_mut(&id) else { return };
         let State::Open(open) = &mut doc.state else { return };
-        let rounded = viewport.map(f64::round);
-        if open.sheet.asked == Some(rounded) || rounded[2] < 1.0 || rounded[3] < 1.0 {
+        let visible = viewport.map(f64::round);
+        if !visible.iter().all(|v| v.is_finite()) || visible[2] < 1.0 || visible[3] < 1.0 {
             return;
         }
-        open.sheet.asked = Some(rounded);
-        open.sheet.ticket += 1;
         let ratio = if open.sheet.ratio > 0.0 { open.sheet.ratio } else { 1.0 };
-        let pw = (rounded[2] * ratio).round().max(1.0) as u32;
-        let ph = (rounded[3] * ratio).round().max(1.0) as u32;
+        let prev_scroll = open.sheet.last_scroll;
+        open.sheet.last_scroll = [visible[0], visible[1]];
+        let Some(target) = buffered_viewport(visible, prev_scroll, open.sheet.asked, open.sheet.layout.as_deref(), ratio) else {
+            return;
+        };
+        open.sheet.asked = Some(target);
+        open.sheet.ticket += 1;
+        let pw = (target[2] * ratio).round().max(1.0) as u32;
+        let ph = (target[3] * ratio).round().max(1.0) as u32;
         engine::send(
             Request::RenderFrame {
                 doc_id: id,
                 sheet: open.sheet.index,
-                viewport: rounded,
+                viewport: target,
                 ratio,
                 pixel_width: pw,
                 pixel_height: ph,
@@ -52,16 +64,138 @@ pub fn show_sheet(id: u64, viewport: [f64; 4]) {
     });
 }
 
+/// Computes a direction-biased overscanned viewport around `visible`, or `None` when `asked`
+/// already covers `visible` with safe hysteresis margin. Frozen axes always keep their origin
+/// pinned to `visible` so frozen headers never drift off-screen.
+fn buffered_viewport(
+    visible: [f64; 4],
+    prev_scroll: [f64; 2],
+    asked: Option<[f64; 4]>,
+    layout: Option<&SheetLayout>,
+    ratio: f64,
+) -> Option<[f64; 4]> {
+    let [vx, vy, vw, vh] = [visible[0].max(0.0), visible[1].max(0.0), visible[2], visible[3]];
+    let exact = [vx, vy, vw, vh];
+    let Some(layout) = layout else {
+        return (asked != Some(exact)).then_some(exact);
+    };
+    let frozen_x = layout.frozen_cols > 0;
+    let frozen_y = layout.frozen_rows > 0;
+    let base_pad_x = if vw >= 64.0 { (vw * 0.45).clamp(128.0, 448.0).min(vw * 0.5).round() } else { 0.0 };
+    let base_pad_y = if vh >= 64.0 { (vh * 0.30).clamp(96.0, 288.0).min(vh * 0.5).round() } else { 0.0 };
+
+    // Keep `lead + trail` constant (`1.3 * pad`) across moving and idle callbacks so the pixel-
+    // budget scaling factor `s` does not oscillate when scroll settles.
+    let split = |pad: f64, delta: f64, frozen: bool| -> (f64, f64) {
+        if pad < 1.0 {
+            (0.0, 0.0)
+        } else if frozen {
+            (0.0, (pad * 0.5).round())
+        } else if delta > 0.0 {
+            ((pad * 0.30).round(), pad)
+        } else if delta < 0.0 {
+            (pad, (pad * 0.30).round())
+        } else {
+            ((pad * 0.45).round(), (pad * 0.85).round())
+        }
+    };
+    let (mut lx, mut tx) = split(base_pad_x, vx - prev_scroll[0], frozen_x);
+    let (mut ly, mut ty) = split(base_pad_y, vy - prev_scroll[1], frozen_y);
+
+    // Clamp overscan to the single-texture dimension and soft pixel budgets.
+    let inv_r = 1.0 / ratio.max(0.1);
+    let max_ex = (MAX_OVERSCAN_DIM * inv_r - vw).max(0.0);
+    let max_ey = (MAX_OVERSCAN_DIM * inv_r - vh).max(0.0);
+    if lx + tx > max_ex && lx + tx > 0.0 {
+        let s = max_ex / (lx + tx);
+        lx = (lx * s).floor();
+        tx = (tx * s).floor();
+    }
+    if ly + ty > max_ey && ly + ty > 0.0 {
+        let s = max_ey / (ly + ty);
+        ly = (ly * s).floor();
+        ty = (ty * s).floor();
+    }
+    let max_css_area = MAX_OVERSCAN_PIXELS * inv_r * inv_r;
+    let base_area = vw * vh;
+    let total_area = (vw + lx + tx) * (vh + ly + ty);
+    if total_area > max_css_area {
+        let s = if base_area >= max_css_area || total_area <= base_area {
+            0.0
+        } else {
+            ((max_css_area - base_area) / (total_area - base_area)).clamp(0.0, 1.0)
+        };
+        lx = (lx * s).floor();
+        tx = (tx * s).floor();
+        ly = (ly * s).floor();
+        ty = (ty * s).floor();
+    }
+    if !frozen_x && lx.min(tx) < 2.0 {
+        (lx, tx) = (0.0, 0.0);
+    }
+    if !frozen_y && ly.min(ty) < 2.0 {
+        (ly, ty) = (0.0, 0.0);
+    }
+
+    let covered = |v: f64, dim: f64, a: f64, adim: f64, lead: f64, trail: f64, base_pad: f64, frozen: bool| -> bool {
+        let size_ok = adim <= dim + base_pad * 1.5 + 64.0;
+        if frozen {
+            return (v - a).abs() < 0.5 && adim + 0.5 >= dim && size_ok;
+        }
+        let min_pad = lead.min(trail);
+        if min_pad < 2.0 {
+            return v >= a && v + dim <= a + adim && size_ok;
+        }
+        // Strictly smaller than `min_pad` so a freshly requested buffer never re-triggers immediately.
+        let trigger = (base_pad * 0.20).min((min_pad * 0.5).floor()).max(0.0);
+        let left_ok = if a <= 0.0 { v >= 0.0 } else { v >= a + trigger };
+        let right_ok = v + dim <= a + adim - trigger;
+        left_ok && right_ok && size_ok
+    };
+
+    if let Some([ax, ay, aw, ah]) = asked
+        && covered(vx, vw, ax, aw, lx, tx, base_pad_x, frozen_x)
+        && covered(vy, vh, ay, ah, ly, ty, base_pad_y, frozen_y)
+    {
+        return None;
+    }
+
+    let x0 = (vx - lx).max(0.0).round();
+    let y0 = (vy - ly).max(0.0).round();
+    let bw = ((vx + vw + tx) - x0).max(vw).round();
+    let bh = ((vy + vh + ty) - y0).max(vh).round();
+    let target = [x0, y0, bw, bh];
+    (asked != Some(target)).then_some(target)
+}
+
 pub fn drawn_at(mark: u32, ratio: f64) {
     REGISTRY.with_borrow_mut(|r| {
         let Some((id, Target::Sheet)) = r.marks.get(&mark).copied() else { return };
         let Some(doc) = r.docs.get_mut(&id) else { return };
         let State::Open(open) = &mut doc.state else { return };
-        if (open.sheet.ratio - ratio).abs() < 0.001 {
+        let css_w = open.sheet.frame.as_ref().map_or(1000.0, |f| f.bitmap.css_width).max(1.0);
+        let tol = (1.0 / css_w).max(0.001);
+        if !ratio.is_finite() || ratio <= 0.0 || (open.sheet.ratio - ratio).abs() < tol {
             return;
         }
         open.sheet.ratio = ratio;
-        let Some(viewport) = open.sheet.asked else { return };
+        let Some(existing) = open.sheet.asked else { return };
+        let view = open.sheet.grid.view;
+        let visible = [
+            f64::from(view.scroll[0]),
+            f64::from(view.scroll[1]),
+            f64::from(view.size[0] - view.header_w),
+            f64::from(view.size[1] - crate::sheet::HEADER_H),
+        ]
+        .map(f64::round);
+        // Re-clamp overscan at the new DPR so a 1x -> HiDPI upgrade cannot exceed texture/pixel budgets.
+        let viewport = if visible.iter().all(|v| v.is_finite()) && visible[2] >= 1.0 && visible[3] >= 1.0 {
+            buffered_viewport(visible, open.sheet.last_scroll, None, open.sheet.layout.as_deref(), ratio)
+                .unwrap_or(existing)
+        } else {
+            existing
+        };
+        open.sheet.asked = Some(viewport);
         open.sheet.ticket += 1;
         let pw = (viewport[2] * ratio).round().max(1.0) as u32;
         let ph = (viewport[3] * ratio).round().max(1.0) as u32;
@@ -157,7 +291,8 @@ fn follow_link(id: u64, cell: Cell, changed: &mut bool) -> Option<UiEffect> {
             send_asks(id, index, asks);
             return None;
         }
-        open.sheet = Sheet { index, ticket: open.sheet.ticket, ratio: open.sheet.ratio, target: Some(target), ..Sheet::default() };
+        let ticket = open.sheet.ticket;
+        open.sheet = Sheet { index, ticket, shown_ticket: ticket, ratio: open.sheet.ratio, target: Some(target), ..Sheet::default() };
         engine::send(Request::Layout { doc_id: id, sheet: index }, Vec::new());
         None
     })

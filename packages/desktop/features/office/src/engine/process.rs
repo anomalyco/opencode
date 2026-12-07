@@ -50,7 +50,7 @@ impl Drop for SpawnGuard {
 }
 
 impl Sidecar {
-    pub(crate) fn spawn(bin: &Path, events: Sender<SidecarEvent>, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, Fault> {
+    pub(crate) fn spawn(bin: &Path, events: Sender<SidecarEvent>) -> Result<Self, Fault> {
         let mut cmd = Command::new(bin);
         cmd.arg("--stdio").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
@@ -115,7 +115,6 @@ impl Sidecar {
                     if events.send(SidecarEvent::Message(Box::new(resp), payload)).is_err() {
                         return;
                     }
-                    wake();
                 }
                 // Release mutex BEFORE calling wait() so quit()/shutdown() can never deadlock.
                 let proc = reader_child.lock().ok().and_then(|mut g| g.take());
@@ -124,7 +123,6 @@ impl Sidecar {
                     p.wait().ok();
                 }
                 events.send(SidecarEvent::Exited { stderr: drain_stderr(&reader_tail) }).ok();
-                wake();
             })
             .map_err(|e| Fault::Launch(e.to_string()))?;
 

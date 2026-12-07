@@ -108,9 +108,21 @@ fn translate_command(
         } => {
             let rect = rectangle(*x, *y, *w, *h, "fill rectangle")?;
             let color = strict_color(color)?;
-            paint_clipped(scene, clip.as_ref(), |scene| {
-                scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &rect);
-            })
+            let drawn = match clip {
+                Some(clip) => {
+                    let Some(clip_rect) = clip_rectangle(*clip)? else {
+                        return Ok(());
+                    };
+                    let clipped = rect.intersect(clip_rect);
+                    if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
+                        return Ok(());
+                    }
+                    clipped
+                }
+                None => rect,
+            };
+            scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &drawn);
+            Ok(())
         }
         DrawCmd::Line {
             x1,
@@ -195,8 +207,6 @@ fn translate_command(
                     *font_size,
                     color,
                     align,
-                    *bold,
-                    *italic,
                     *underline,
                     *strike,
                     highlight.as_deref(),
@@ -214,25 +224,34 @@ fn translate_command(
                 );
                 runs.into_iter().collect::<Result<Vec<_>, _>>()?
             } else if let Some(wrap) = wrap {
-                let lines = xlsx_render::wrap::wrap_lines(text, wrap.width, |line| {
-                    measure_text(&chain, fonts, line, *font_size)
-                });
-                lines
+                let ranges = fonts.wrap_lines(&chain, text, *font_size, wrap.width);
+                ranges
                     .iter()
                     .enumerate()
-                    .map(|(index, line)| {
-                        let y = xlsx_render::wrap::wrapped_line_y(*y, index, lines.len(), wrap);
-                        prepare(*x, y, line, *align)
+                    .map(|(index, &(start, end))| {
+                        let y = xlsx_render::wrap::wrapped_line_y(*y, index, ranges.len(), wrap);
+                        prepare(*x, y, &text[start..end], *align)
                     })
                     .collect::<Result<Vec<_>, _>>()?
             } else {
                 vec![prepare(*x, *y, text, *align)?]
             };
-            paint_clipped(scene, Some(clip), |scene| {
+            let Some(clip_rect) = clip_rectangle(*clip)? else {
+                return Ok(());
+            };
+            if runs.iter().all(|run| run.fits_inside(clip_rect)) {
                 for run in &runs {
                     run.paint(scene);
                 }
-            })
+                Ok(())
+            } else {
+                with_clip_layers(scene, &[(Affine::IDENTITY, clip_rect)], |scene| {
+                    for run in &runs {
+                        run.paint(scene);
+                    }
+                    Ok(())
+                })
+            }
         }
     }
 }

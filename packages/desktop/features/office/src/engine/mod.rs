@@ -14,8 +14,6 @@ mod trust;
 #[cfg(not(target_arch = "wasm32"))]
 mod unpack;
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 
@@ -185,8 +183,7 @@ fn boot_worker(generation: u64) {
 
     set_working(generation, EngineStatus::Starting);
     let (sidecar_tx, sidecar_rx) = mpsc::channel();
-    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(crate::registry::redraw);
-    let sidecar = match process::Sidecar::spawn(&installed.bin, sidecar_tx, wake) {
+    let sidecar = match process::Sidecar::spawn(&installed.bin, sidecar_tx) {
         Ok(s) => s,
         Err(fault) => return fail_boot(generation, fault),
     };
@@ -305,7 +302,7 @@ pub fn check_ready() -> Result<String, String> {
     {
         if let Some(found) = installer::installed() {
             let (tx, _rx) = mpsc::channel();
-            let sidecar = process::Sidecar::spawn(&found.bin, tx, Arc::new(|| {})).map_err(|f| f.to_string())?;
+            let sidecar = process::Sidecar::spawn(&found.bin, tx).map_err(|f| f.to_string())?;
             sidecar.shutdown();
             Ok(format!("installed sidecar verified ({})", found.bin.display()))
         } else if source::configured() {

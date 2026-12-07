@@ -14,6 +14,7 @@ use office_preview::Document;
 use office_preview::fonts::FontPacks;
 use office_protocol::{PROTOCOL_VERSION, Request, Response, read_frame, write_frame};
 
+use raster::RasterJob;
 use worker::{DocHandle, DocJob};
 
 const ENGINE_VERSION: &str = match option_env!("OPENCODE_OFFICE_ENGINE_VERSION") {
@@ -142,6 +143,9 @@ fn run_stdio() -> Result<(), String> {
                 let cjk = cjk_dir.map(PathBuf::from);
                 match worker::spawn(doc_id, kind, payload, cjk, now_serial, raster.clone(), out_tx.clone()) {
                     Some(handle) => {
+                        // Pre-initialize the Vello/wgpu rasterizer in parallel with document parsing
+                        // and formula recalculation so the first rendered frame skips cold init stall.
+                        raster.send(RasterJob::Warmup).ok();
                         docs.insert(doc_id, handle);
                     }
                     None => {
@@ -169,6 +173,7 @@ fn run_stdio() -> Result<(), String> {
             }
             Request::RenderFrame { doc_id, sheet, viewport, ratio, pixel_width, pixel_height, ticket } => {
                 if let Some(doc) = docs.get(&doc_id) {
+                    doc.record_frame_ticket(ticket);
                     let _ = doc.send(DocJob::RenderFrame { sheet, viewport, ratio, pixel_width, pixel_height, ticket });
                 }
             }

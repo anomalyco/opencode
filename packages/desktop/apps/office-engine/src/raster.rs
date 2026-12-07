@@ -20,6 +20,8 @@ use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene,
 const MAX_PIXELS: f64 = 4096.0 * 4096.0;
 
 pub enum RasterJob {
+    /// Lazily initializes `wgpu` + Vello shaders ahead of the first frame while a document parses.
+    Warmup,
     Page {
         doc_id: u64,
         page: usize,
@@ -78,6 +80,7 @@ fn run(jobs: &Receiver<RasterJob>, out: &Sender<(Response, Vec<u8>)>) {
             };
 
             match job {
+                RasterJob::Warmup => continue,
                 RasterJob::Page { doc_id, page, ticket, scene, css_width, css_height, pixel_width, pixel_height } => {
                     let reply = if let Some(reason) = init_err {
                         (Response::PageFailed { doc_id, page, ticket, error: reason }, Vec::new())
@@ -155,12 +158,16 @@ fn coalesce(batch: Vec<RasterJob>) -> Vec<RasterJob> {
         return batch;
     }
     let mut keep = vec![true; batch.len()];
+    let has_render = batch.iter().any(|j| !matches!(j, RasterJob::Warmup));
     for i in 0..batch.len() {
-        let superseded = batch[i + 1..].iter().any(|later| match (&batch[i], later) {
-            (RasterJob::Page { doc_id: d1, page: p1, .. }, RasterJob::Page { doc_id: d2, page: p2, .. }) => d1 == d2 && p1 == p2,
-            (RasterJob::Frame { doc_id: d1, .. }, RasterJob::Frame { doc_id: d2, .. }) => d1 == d2,
-            _ => false,
-        });
+        let superseded = match &batch[i] {
+            RasterJob::Warmup => has_render || i + 1 < batch.len(),
+            job => batch[i + 1..].iter().any(|later| match (job, later) {
+                (RasterJob::Page { doc_id: d1, page: p1, .. }, RasterJob::Page { doc_id: d2, page: p2, .. }) => d1 == d2 && p1 == p2,
+                (RasterJob::Frame { doc_id: d1, .. }, RasterJob::Frame { doc_id: d2, .. }) => d1 == d2,
+                _ => false,
+            }),
+        };
         if superseded {
             keep[i] = false;
         }
@@ -235,13 +242,21 @@ impl Gpu {
                 err_flag.store(true, Ordering::Release);
             }));
 
+            let init_threads = if cfg!(target_os = "macos") {
+                NonZeroUsize::new(1)
+            } else {
+                std::thread::available_parallelism()
+                    .ok()
+                    .and_then(|n| NonZeroUsize::new(n.get().clamp(2, 8)))
+                    .or_else(|| NonZeroUsize::new(2))
+            };
             let make_renderer = |use_cpu: bool| {
                 Renderer::new(
                     &device,
                     RendererOptions {
                         use_cpu,
                         antialiasing_support: AaSupport::area_only(),
-                        num_init_threads: NonZeroUsize::new(2),
+                        num_init_threads: init_threads,
                         pipeline_cache: None,
                     },
                 )
@@ -360,11 +375,16 @@ impl Gpu {
         let _unmap = UnmapGuard(&staging.buffer);
         let mapped = slice.get_mapped_range().map_err(|e| format!("GPU mapped range failed: {e}"))?;
         let byte_count = (unpadded_row as usize).checked_mul(height as usize).ok_or_else(|| "bitmap size overflow".to_owned())?;
-        let mut rgba = Vec::with_capacity(byte_count);
-        for row in 0..height as usize {
-            let start = row * padded_row as usize;
-            rgba.extend_from_slice(&mapped[start..start + unpadded_row as usize]);
-        }
+        let rgba = if padded_row == unpadded_row {
+            mapped[..byte_count].to_vec()
+        } else {
+            let mut rgba = Vec::with_capacity(byte_count);
+            for row in 0..height as usize {
+                let start = row * padded_row as usize;
+                rgba.extend_from_slice(&mapped[start..start + unpadded_row as usize]);
+            }
+            rgba
+        };
         drop(mapped);
         drop(_unmap);
         if self.is_faulted() {
@@ -380,9 +400,14 @@ fn force_cpu_env() -> bool {
 }
 
 async fn request_adapter(instance: &wgpu::Instance, fallback: bool) -> Option<wgpu::Adapter> {
+    // Respect `WGPU_POWER_PREF` when set. On Windows default to `None` so DXGI picks the primary
+    // display adapter instead of forcing a small iGPU over a discrete GPU (e.g. Arc B50); keep
+    // `LowPower` on macOS/Linux so wgpu-core still sorts hardware adapters ahead of `llvmpipe`.
+    let default = if cfg!(windows) { wgpu::PowerPreference::None } else { wgpu::PowerPreference::LowPower };
+    let power_preference = wgpu::PowerPreference::from_env().unwrap_or(default);
     instance
         .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+            power_preference,
             force_fallback_adapter: fallback,
             compatible_surface: None,
             ..Default::default()

@@ -21,6 +21,9 @@ const MARK_TAG: u32 = 0x4F46 << 16;
 
 /// Pages either side of the visible viewport that keep their RGBA bitmaps in host RAM.
 const KEPT_AROUND: usize = 2;
+/// Maximum rasterized page pixels and edge dimension, matching the sidecar's ceiling.
+const MAX_PAGE_DIM: f64 = 4096.0;
+const MAX_PAGE_PIXELS: f64 = MAX_PAGE_DIM * MAX_PAGE_DIM;
 
 thread_local! {
     pub(super) static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
@@ -132,6 +135,10 @@ pub(super) struct Open {
     pages: Vec<PageInfo>,
     bitmaps: HashMap<usize, PageSlot>,
     page_ticket: u64,
+    /// Last reported vertical scroll `(offset_y, viewport_h)` so view rebuilds do not reset to page 0.
+    page_scroll: Option<(f32, f32)>,
+    /// Last device-pixel-per-CSS-px ratio observed by the compositor for page pre-rasterization.
+    page_ratio: f64,
     pub(super) sheet: Sheet,
     pub(super) sheets: Vec<String>,
 }
@@ -150,8 +157,11 @@ pub(super) struct Sheet {
     pub(super) layout: Option<Arc<SheetLayout>>,
     pub(super) frame: Option<Arc<SheetFrame>>,
     pub(super) asked: Option<[f64; 4]>,
+    pub(super) last_scroll: [f64; 2],
     pub(super) ratio: f64,
     ticket: u64,
+    /// Highest frame ticket shown (or invalidated by sheet switch / reopen) for monotonic updates.
+    pub(super) shown_ticket: u64,
     pub(super) grid: Grid,
     pub(super) target: Option<Cell>,
 }
@@ -293,18 +303,20 @@ pub fn poll() -> bool {
     if events.is_empty() {
         return false;
     }
+    let mut changed = false;
     REGISTRY.with_borrow_mut(|r| {
         for event in events {
-            match event {
+            changed |= match event {
                 EngineEvent::StatusChanged(status) => on_engine_status(r, status),
                 EngineEvent::Message(resp, payload) => on_message(r, *resp, payload),
-            }
+            };
         }
     });
-    true
+    changed
 }
 
-fn on_engine_status(r: &mut Registry, status: EngineStatus) {
+fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
+    let mut changed = false;
     match status {
         EngineStatus::Ready => {
             for (id, doc) in r.docs.iter_mut() {
@@ -313,6 +325,7 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) {
                     send_open(*id, doc.kind, &doc.bytes);
                     doc.state = State::Opening { waiters };
                     doc.version += 1;
+                    changed = true;
                 }
             }
         }
@@ -330,11 +343,13 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) {
                         }
                         doc.state = State::WaitingForEngine { waiters: Vec::new() };
                         doc.version += 1;
+                        changed = true;
                     }
                     State::Open(_) => {
                         eprintln!("office: sidecar stopped while viewing doc {id}: {reason}");
                         doc.state = State::WaitingForEngine { waiters: Vec::new() };
                         doc.version += 1;
+                        changed = true;
                     }
                     State::RenderFailed(_) | State::Failed => {}
                 }
@@ -344,15 +359,17 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) {
             for doc in r.docs.values_mut() {
                 if matches!(doc.state, State::WaitingForEngine { .. }) {
                     doc.version += 1;
+                    changed = true;
                 }
             }
         }
     }
+    changed
 }
 
-fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) {
+fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) -> bool {
     let doc_id = match &resp {
-        Response::Hello { .. } => return,
+        Response::Hello { .. } => return false,
         Response::Opened { doc_id, .. }
         | Response::Failed { doc_id, .. }
         | Response::Page { doc_id, .. }
@@ -364,12 +381,15 @@ fn on_message(r: &mut Registry, resp: Response, payload: Vec<u8>) {
         | Response::Copied { doc_id, .. }
         | Response::Position { doc_id, .. } => *doc_id,
     };
-    let Some(doc) = r.docs.get_mut(&doc_id) else { return };
-    doc.version += 1;
-    step_doc(doc_id, doc, resp, payload);
+    let Some(doc) = r.docs.get_mut(&doc_id) else { return false };
+    let changed = step_doc(doc_id, doc, resp, payload);
+    if changed {
+        doc.version += 1;
+    }
+    changed
 }
 
-fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) {
+fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
     match (&mut doc.state, resp) {
         (State::Opening { waiters }, Response::Opened { opened, .. }) => {
             if opened.wants_cjk {
@@ -386,9 +406,12 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) {
                 pages: opened.pages,
                 bitmaps: HashMap::new(),
                 page_ticket: 0,
+                page_scroll: None,
+                page_ratio: 1.0,
                 sheet: Sheet::default(),
                 sheets: opened.sheets,
             }));
+            true
         }
         (State::Opening { waiters }, Response::Failed { error, .. }) => {
             eprintln!("office: {error}");
@@ -400,11 +423,14 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) {
                 }
                 doc.state = State::Failed;
             }
+            true
         }
         (State::Open(open), Response::Opened { opened, .. }) => {
             open.pages = opened.pages;
             open.sheets = opened.sheets;
             open.bitmaps.clear();
+            // Reject any in-flight frame rendered before this reopen (e.g. before CJK fonts arrived).
+            open.sheet.shown_ticket = open.sheet.ticket;
             if doc.kind == Kind::Spreadsheet && !open.sheets.is_empty() {
                 if open.sheet.index >= open.sheets.len() {
                     open.sheet.index = 0;
@@ -437,10 +463,12 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) {
                 open.sheet.frame = None;
                 open.sheet.asked = None;
             }
+            true
         }
         (State::Open(_), Response::Failed { error, .. }) => {
             eprintln!("office: document worker failed: {error}");
             doc.state = State::RenderFailed(error);
+            true
         }
         (State::Open(open), Response::Page { page, ticket, css_width, css_height, pixel_width, pixel_height, .. }) => {
             if let Some(slot) = open.bitmaps.get_mut(&page)
@@ -448,7 +476,9 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) {
             {
                 slot.bitmap = Some(Arc::new(Bitmap { seq: next_bitmap_seq(), css_width, css_height, pixel_width, pixel_height, rgba: payload }));
                 slot.failed = false;
+                return true;
             }
+            false
         }
         (State::Open(open), Response::PageFailed { page, ticket, error, .. }) => {
             eprintln!("office: page {page} failed: {error}");
@@ -456,7 +486,9 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) {
                 && slot.ticket == ticket
             {
                 slot.failed = true;
+                return true;
             }
+            false
         }
         (State::Open(open), Response::Layout { sheet, layout, .. }) if sheet == open.sheet.index => {
             open.sheet.layout = layout.ok().map(Arc::new);
@@ -465,31 +497,46 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) {
                 _ => open.sheet.grid.select(Selection::default()).into_iter().collect(),
             };
             send_asks(id, sheet, asks);
+            true
         }
         (State::Open(open), Response::Cells { sheet, range, ticket, cells, .. }) if sheet == open.sheet.index => {
             open.sheet.grid.cells_read(ticket, range, cells);
+            true
         }
         (State::Open(open), Response::Copied { sheet, ticket, copy, .. }) if sheet == open.sheet.index => {
-            UI.with_borrow_mut(|ui| ui.extend(open.sheet.grid.copied(ticket, copy)));
+            let effect = open.sheet.grid.copied(ticket, copy);
+            let changed = effect.is_some();
+            UI.with_borrow_mut(|ui| ui.extend(effect));
+            changed
         }
         (State::Open(open), Response::Position { sheet, ticket, rect, .. }) if sheet == open.sheet.index => {
-            let Some(layout) = &open.sheet.layout else { return };
-            UI.with_borrow_mut(|ui| ui.extend(open.sheet.grid.positioned(ticket, rect, layout, &super::sheet::scroll_key(id))));
+            let Some(layout) = &open.sheet.layout else { return false };
+            let effect = open.sheet.grid.positioned(ticket, rect, layout, &super::sheet::scroll_key(id));
+            let changed = effect.is_some();
+            UI.with_borrow_mut(|ui| ui.extend(effect));
+            changed
         }
+        // Accept any monotonically newer frame for the active sheet so continuous scrolling paints
+        // intermediate rendered frames progressively instead of staying frozen on the pre-scroll
+        // bitmap until scroll momentum completely stops.
         (State::Open(open), Response::Frame { sheet, ticket, css_width, css_height, pixel_width, pixel_height, grid, links, viewport, .. })
-            if sheet == open.sheet.index && ticket == open.sheet.ticket =>
+            if sheet == open.sheet.index && ticket > open.sheet.shown_ticket && ticket <= open.sheet.ticket =>
         {
+            open.sheet.shown_ticket = ticket;
             open.sheet.frame = Some(Arc::new(SheetFrame {
                 bitmap: Bitmap { seq: next_bitmap_seq(), css_width, css_height, pixel_width, pixel_height, rgba: payload },
                 grid,
                 links,
                 viewport,
             }));
+            true
         }
         (State::Open(open), Response::FrameFailed { sheet, ticket, error, .. }) if sheet == open.sheet.index && ticket == open.sheet.ticket => {
+            open.sheet.asked = None;
             eprintln!("office: sheet frame failed: {error}");
+            false
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -599,6 +646,25 @@ pub fn bitmap(mark: u32) -> Option<PageDraw> {
     })
 }
 
+/// Records the last vertical scroll position `(offset_y, viewport_h)` of a paginated document.
+pub fn set_page_scroll(id: u64, offset_y: f32, viewport_h: f32) {
+    REGISTRY.with_borrow_mut(|r| {
+        if let Some(doc) = r.docs.get_mut(&id)
+            && let State::Open(open) = &mut doc.state
+        {
+            open.page_scroll = Some((offset_y, viewport_h));
+        }
+    });
+}
+
+/// Returns the last recorded vertical scroll position `(offset_y, viewport_h)`, if any.
+pub fn page_scroll(id: u64) -> Option<(f32, f32)> {
+    REGISTRY.with_borrow(|r| match &r.docs.get(&id)?.state {
+        State::Open(open) => open.page_scroll,
+        _ => None,
+    })
+}
+
 /// Called by the compositor when a page slot is on screen at device-pixel size want: triggers a
 /// crisp re-rasterization if the page hasn't yet been rendered at that size.
 pub fn need_size(mark: u32, want: [u32; 2]) {
@@ -606,6 +672,20 @@ pub fn need_size(mark: u32, want: [u32; 2]) {
         let Some((id, Target::Page(page))) = r.marks.get(&mark).copied() else { return };
         let Some(doc) = r.docs.get_mut(&id) else { return };
         let State::Open(open) = &mut doc.state else { return };
+        if doc.width > 0.0
+            && want[0] < MAX_PAGE_DIM as u32
+            && want[1] < MAX_PAGE_DIM as u32
+            && f64::from(want[0]) * f64::from(want[1]) < MAX_PAGE_PIXELS * 0.99
+            && let Some(info) = open.pages.get(page)
+        {
+            let css_w = info.width * f64::from(super::pages::fit(doc.width, doc.zoom, info.width).max(0.1));
+            if css_w >= 1.0 {
+                let ratio = (f64::from(want[0]) / css_w).clamp(0.5, 4.0);
+                if ratio.is_finite() {
+                    open.page_ratio = ratio;
+                }
+            }
+        }
         let slot = open.bitmaps.entry(page).or_insert_with(|| PageSlot {
             bitmap: None,
             asked_size: None,
@@ -626,19 +706,24 @@ pub fn need_size(mark: u32, want: [u32; 2]) {
     });
 }
 
-/// Pages from..to are on screen or near it: pre-requests missing pages at their layout size and
-/// evicts far-away page bitmaps.
+/// Pages from..to are on screen or near it: pre-requests missing pages at their device-pixel size
+/// (learned from the compositor) so HiDPI screens avoid double-rasterizing every page, and evicts
+/// far-away page bitmaps.
 pub fn show_pages(id: u64, from: usize, to: usize) {
     REGISTRY.with_borrow_mut(|r| {
         let Some(doc) = r.docs.get_mut(&id) else { return };
         let State::Open(open) = &mut doc.state else { return };
+        let ratio = if open.page_ratio > 0.0 { open.page_ratio } else { 1.0 };
         let to = to.min(open.pages.len());
         for page in from..to {
             if !open.bitmaps.contains_key(&page) {
                 let info = &open.pages[page];
-                let scale = super::pages::fit(doc.width, doc.zoom, info.width).max(0.1);
-                let pw = (info.width as f32 * scale).round().max(1.0) as u32;
-                let ph = (info.height as f32 * scale).round().max(1.0) as u32;
+                let scale = f64::from(super::pages::fit(doc.width, doc.zoom, info.width).max(0.1));
+                let w = (info.width * scale * ratio).max(1.0);
+                let h = (info.height * scale * ratio).max(1.0);
+                let fit = (MAX_PAGE_PIXELS / (w * h)).sqrt().min(MAX_PAGE_DIM / w.max(h)).min(1.0);
+                let pw = (w * fit).round().max(1.0) as u32;
+                let ph = (h * fit).round().max(1.0) as u32;
                 open.page_ticket += 1;
                 let ticket = open.page_ticket;
                 open.bitmaps.insert(

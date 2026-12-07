@@ -2,10 +2,11 @@
 //! table parser and per-thread measurement font state). Keeps a small cache of translated Vello
 //! scenes per page so zooming re-rasterizes immediately without re-translating display lists.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use office_preview::fonts::FontPacks;
@@ -29,11 +30,16 @@ pub enum DocJob {
 
 pub struct DocHandle {
     jobs: Sender<DocJob>,
+    latest_frame: Arc<AtomicU64>,
 }
 
 impl DocHandle {
     pub fn send(&self, job: DocJob) -> bool {
         self.jobs.send(job).is_ok()
+    }
+
+    pub fn record_frame_ticket(&self, ticket: u64) {
+        self.latest_frame.fetch_max(ticket, Ordering::Release);
     }
 }
 
@@ -47,13 +53,15 @@ pub fn spawn(
     out: Sender<(Response, Vec<u8>)>,
 ) -> Option<DocHandle> {
     let (tx, rx) = mpsc::channel();
+    let latest_frame = Arc::new(AtomicU64::new(0));
+    let worker_latest = Arc::clone(&latest_frame);
     std::thread::Builder::new()
         .name(format!("office-doc-{doc_id}"))
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
             let err_out = out.clone();
             if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(move || {
-                run(doc_id, kind, bytes, cjk_dir, now_serial, &rx, &raster, &out);
+                run(doc_id, kind, bytes, cjk_dir, now_serial, &rx, &worker_latest, &raster, &out);
             })) {
                 let msg = if let Some(s) = payload.downcast_ref::<&str>() {
                     format!("document worker panicked: {s}")
@@ -66,7 +74,7 @@ pub fn spawn(
             }
         })
         .ok()?;
-    Some(DocHandle { jobs: tx })
+    Some(DocHandle { jobs: tx, latest_frame })
 }
 
 struct CachedPage {
@@ -84,6 +92,7 @@ fn run(
     cjk_dir: Option<PathBuf>,
     now_serial: Option<f64>,
     jobs: &Receiver<DocJob>,
+    latest_frame: &AtomicU64,
     raster: &Sender<RasterJob>,
     out: &Sender<(Response, Vec<u8>)>,
 ) {
@@ -97,6 +106,12 @@ fn run(
         let mut batch = vec![first];
         batch.extend(jobs.try_iter());
         let newest_frame = batch.iter().rev().find_map(|j| if let DocJob::RenderFrame { ticket, .. } = j { Some(*ticket) } else { None });
+        let mut newest_pages: HashMap<usize, u64> = HashMap::new();
+        for job in &batch {
+            if let DocJob::RenderPage { page, ticket, .. } = *job {
+                newest_pages.insert(page, ticket);
+            }
+        }
         for job in batch {
             match job {
                 DocJob::Reopen { cjk_dir, now_serial } => {
@@ -106,6 +121,7 @@ fn run(
                         None => return,
                     }
                 }
+                DocJob::RenderPage { page, ticket, .. } if newest_pages.get(&page).copied() != Some(ticket) => {}
                 DocJob::RenderPage { page, pixel_width, pixel_height, ticket } => {
                     let cached = cache.iter().position(|c| c.page == page).and_then(|idx| {
                         let entry = cache.remove(idx)?;
@@ -148,7 +164,8 @@ fn run(
                         return;
                     }
                 }
-                DocJob::RenderFrame { ticket, .. } if Some(ticket) != newest_frame => {}
+                DocJob::RenderFrame { ticket, .. }
+                    if Some(ticket) != newest_frame || ticket < latest_frame.load(Ordering::Acquire) => {}
                 DocJob::RenderFrame { sheet, viewport, ratio, pixel_width, pixel_height, ticket } => {
                     let vp = viewport.map(finite_coord);
                     let r = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };

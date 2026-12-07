@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// (`0.5.1`) and this revision (`0.5.1.1` on disk, `0.5.1-1` in the release index). Bump it when
 /// the desktop requires a newer `apps/office-engine` protocol or behavior; desktop updates with the
 /// same revision reuse the already-installed engine without redownloading.
-pub const OFFICE_ENGINE_REVISION: u32 = 2;
+pub const OFFICE_ENGINE_REVISION: u32 = 3;
 
 #[cfg(target_os = "macos")]
 pub const ENGINE_BUNDLE_NAME: &str = "OpenCode Office Engine.app";
