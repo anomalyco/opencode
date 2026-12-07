@@ -34,7 +34,10 @@ export function resolveOpenTarget(input: string, base?: string) {
   if (URL.canParse(input)) {
     const url = new URL(input)
     if (url.protocol === "http:" || url.protocol === "https:") return url.href
-    // Match desktop: only local file URLs (no host) become filesystem paths.
+    // WSL publishes its distros as local UNC shares, so a link to
+    // file://wsl.localhost/<distro>/... is still a local file on Windows.
+    if (url.protocol === "file:" && isWslHost(url.hostname)) return wslUncPath(url)
+    // Match desktop: other file URLs with a host are remote shares, not local files.
     if (url.protocol === "file:" && !url.hostname) {
       try {
         const target = fileURLToPath(url.href)
@@ -56,6 +59,24 @@ function isRemotePath(value: string) {
   // Windows treats either slash as a separator, so mixed pairs like "/\server" and "\/server"
   // are UNC roots too. A single leading "\" is only drive-rooted, not remote.
   return /^[\\/]{2}/.test(value)
+}
+
+/** WSL exposes installed distros to Windows under these local UNC host names. */
+function isWslHost(hostname: string) {
+  const host = hostname.toLowerCase()
+  return host === "wsl.localhost" || host === "wsl$"
+}
+
+/** Turn file://wsl.localhost/<distro>/<path> into the \\wsl.localhost\<distro>\<path> spelling Windows opens. */
+function wslUncPath(url: URL) {
+  let target: string
+  try {
+    target = decodeURIComponent(url.pathname)
+  } catch {
+    return
+  }
+  if (target.length <= 1) return
+  return `\\\\${url.hostname}${target.replaceAll("/", "\\")}`
 }
 
 function decodeHrefPath(input: string) {

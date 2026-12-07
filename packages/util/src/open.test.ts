@@ -71,8 +71,22 @@ describe("resolveOpenTarget", () => {
     expect(resolveOpenTarget(href)).toBe(file)
   })
 
+  test("maps WSL file URLs to their local UNC paths", () => {
+    expect(resolveOpenTarget("file://wsl.localhost/Ubuntu/tmp/preview.png")).toBe(
+      "\\\\wsl.localhost\\Ubuntu\\tmp\\preview.png",
+    )
+    expect(resolveOpenTarget("file://wsl$/Ubuntu/tmp/preview.png")).toBe("\\\\wsl$\\Ubuntu\\tmp\\preview.png")
+    expect(resolveOpenTarget("file://WSL.LOCALHOST/Ubuntu/tmp/plan%20notes.png#preview")).toBe(
+      "\\\\wsl.localhost\\Ubuntu\\tmp\\plan notes.png",
+    )
+    // The distro root is useful, but a bare host is not a file.
+    expect(resolveOpenTarget("file://wsl.localhost/Ubuntu")).toBe("\\\\wsl.localhost\\Ubuntu")
+    expect(resolveOpenTarget("file://wsl.localhost/")).toBeUndefined()
+  })
+
   test("rejects remote file URLs, anchors, and unsafe schemes", () => {
     expect(resolveOpenTarget("file://example.com/share/index.html")).toBeUndefined()
+    expect(resolveOpenTarget("file://wsl.localhost.evil.com/Ubuntu/tmp/preview.png")).toBeUndefined()
     expect(resolveOpenTarget("javascript:alert(1)")).toBeUndefined()
     expect(resolveOpenTarget("#section", "/repo")).toBeUndefined()
     expect(resolveOpenTarget("packages/tui/src/ui/link.tsx")).toBeUndefined()
