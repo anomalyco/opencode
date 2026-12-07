@@ -536,6 +536,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
     if !has_any {
         return Vec::new();
     }
+    let open_pill = super::titlebar_pill::overlay_owner(plugins);
     let mut out = Vec::new();
     for (i, pl) in plugins.listed() {
         let c = pl.half.contribs.borrow();
@@ -558,14 +559,15 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                 .borrow()
                 .iter()
                 .find(|(k, e)| *k == key && e.vm == vm && e.version == view_stamp(app, &pl.half, script, 0, &e.deps))
-                .map(|(_, e)| e.value.clone());
-            let view = match hit {
+                .map(|(_, e)| (e.value.clone(), e.deps.iter().any(|d| matches!(d, cx::Dep::Popover(..)))));
+            let (view, reads_popover) = match hit {
                 Some(v) => v,
                 None => {
                     let show = pl.half.contribs.borrow().titlebar_items.get(idx).and_then(|t| t.f("show").cloned());
                     let Some(show) = show else { continue };
                     let (raw, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(&show, &[]).ok()));
                     let value: Option<opencode_plugin_spec::TitlebarItemView> = raw.and_then(|d| d.decode().ok());
+                    let reads_popover = deps.iter().any(|d| matches!(d, cx::Dep::Popover(..)));
                     let entry = CachedView { vm, version: view_stamp(app, &pl.half, script, 0, &deps), deps, value: value.clone() };
                     let mut cache = plugins.titlebar_answers.borrow_mut();
                     if let Some(slot) = cache.iter_mut().find(|(k, _)| *k == key) {
@@ -574,7 +576,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                         cache.push((key, entry));
                     }
                     crate::plugin_host::services::timeline::invalidate_reader_cache();
-                    value
+                    (value, reads_popover)
                 }
             };
             let Some(view) = view else { continue };
@@ -583,7 +585,10 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                 .icon
                 .as_deref()
                 .map_or(&super::titlebar_pill::DOWNLOAD, |name| crate::plugin_host::icons::resolve(&pl.manifest.id, name));
-            let pill = super::titlebar_pill::Pill { key, label: view.label, title: view.title, icon, busy: view.busy == Some(true) };
+            let pressed = view.pressed == Some(true);
+            let popover_backed = open_pill == Some(key) || reads_popover || plugins.titlebar_popovers.contains(key);
+            let popover_open = open_pill == Some(key) || (popover_backed && pressed);
+            let pill = super::titlebar_pill::Pill { key, label: view.label, title: view.title, icon, busy: view.busy == Some(true), pressed, popover_backed, popover_open };
             let press = run.map(|run| move |s: &mut App, tx: &mut Tx| commands::spawn(s, i, &run, &[], tx));
             out.push(super::titlebar_pill::view(app, p, vertical, pill, press));
         }

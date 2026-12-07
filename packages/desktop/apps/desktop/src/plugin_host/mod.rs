@@ -149,7 +149,7 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
         crate::files::view::tree_width_generation().hash(&mut h);
     }
     if include_titlebar_hover {
-        (&plugins.titlebar_hover, &plugins.titlebar_drops, &plugins.titlebar_focus).hash(&mut h);
+        (&plugins.titlebar_hover, &plugins.titlebar_drops, &plugins.titlebar_focus, &plugins.titlebar_popovers, ui::titlebar_pill::overlay_owner(plugins)).hash(&mut h);
     }
     let active_sid = app.active_session_id();
     let shown_sid = active_sid.and_then(|id| app.displayed_session(id));
@@ -355,8 +355,10 @@ pub struct PluginHost {
     pub titlebar_hover: Option<&'static str>,
     /// How many times each titlebar item's arrow has dropped in, which keys the arrow it shows.
     pub titlebar_drops: BTreeMap<&'static str, u32>,
-    /// The titlebar item holding keyboard focus, whose pill opens to show its label (`focus-within`).
+    /// The titlebar item holding keyboard focus; non-popover pills open to show their label.
     pub titlebar_focus: Option<String>,
+    /// Titlebar item keys known to back a plugin popover (expanded by popover state, not focus).
+    pub(crate) titlebar_popovers: BTreeSet<&'static str>,
     /// The window lost the system's focus (`ctx.FocusChanged`); a new window has it.
     pub window_blurred: Cell<bool>,
     pub editors: editors::Editors,

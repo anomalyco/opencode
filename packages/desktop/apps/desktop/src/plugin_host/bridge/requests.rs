@@ -241,6 +241,9 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             let back = trigger.or_else(|| tx.focused().map(str::to_owned));
             tx.focus(format!("plugin-popover-{plugin}.{id}"), tx.focus_visible());
             app.plugins.overlay = Overlay::Popover { plugin: plugin.clone(), id, anchor, side, align, gap, data, flyout: Box::default(), back };
+            if let Some(pill_key) = crate::plugin_host::ui::titlebar_pill::overlay_owner(&app.plugins) {
+                app.plugins.titlebar_popovers.insert(pill_key);
+            }
             crate::popover::motion::opening(&app.diag.knobs, tx);
         }
         Request::ClosePopover => close_popover(app, tx),

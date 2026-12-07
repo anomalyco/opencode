@@ -40,7 +40,7 @@ fn busy(s: &App) -> bool {
 }
 
 fn pill(s: &App, p: &Pal, key: &'static str, vertical: bool) -> El {
-    let pill = Pill { key, label: "Update".into(), title: Some("Restart to update".into()), icon: &DOWNLOAD, busy: busy(s) };
+    let pill = Pill { key, label: "Update".into(), title: Some("Restart to update".into()), icon: &DOWNLOAD, busy: busy(s), pressed: false, popover_backed: false, popover_open: false };
     titlebar_pill::view(s, p, vertical, pill, Some(|_: &mut App, _: &mut Tx| {}))
 }
 

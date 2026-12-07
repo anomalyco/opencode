@@ -298,6 +298,7 @@ fn stop(app: &mut App, i: usize, script: Script) {
     services::notifications::reap_window(app, &half.id, None);
     crate::plugin_host::icons::clear_plugin(&half.id);
     app.plugins.overlay.close_for(&half.id);
+    crate::plugin_host::ui::titlebar_pill::clear_plugin(app, &half.id);
     crate::plugin_host::ui::tooltip::clear_plugin(app, &half.id);
     crate::plugin_host::ui::dnd::clear_plugin(app, &half.id);
     crate::plugin_host::ui::split_pane::clear_plugin(app, &half.id);

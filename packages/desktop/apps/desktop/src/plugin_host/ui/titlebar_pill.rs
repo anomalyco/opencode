@@ -13,6 +13,7 @@ use rune_knobs::{Group, Knob};
 
 use crate::App;
 use crate::palette::Pal;
+use crate::plugin_host::{Overlay, PluginHost};
 
 /// Desktop's default titlebar item icon: a download arrow (`titlebar-items.tsx`).
 pub static DOWNLOAD: rune::Icon = rune::Icon { name: "titlebar-download", view: 14.0, body: r#"<path d="M7 11V3M3.5 7.63128L7 11L10.5 7.63128" stroke="currentColor" fill="none"/>"# };
@@ -28,13 +29,65 @@ pub const LAND_BOUNCE: Knob = Knob::new("Arrow bounce", 0.0, 0.5, 0.32).step(0.0
 pub const GROUP: Group = Group::new("Update pill", "window", &[OPEN, BOUNCE, CLOSE, DROP, LAND, LAND_BOUNCE]);
 rune_register::register!(crate::knobs::GROUP_LIST: Group = [GROUP]);
 
-/// What a pill shows: its plugin's `show()` answer.
+/// What a pill shows: its plugin's `show()` answer and popover state.
 pub struct Pill {
     pub key: &'static str,
     pub label: String,
     pub title: Option<String>,
     pub icon: &'static rune::Icon,
     pub busy: bool,
+    pub pressed: bool,
+    pub popover_backed: bool,
+    pub popover_open: bool,
+}
+
+/// Strips a titlebar pill's button (`plugin-titlebar-{key}`) or wrapper
+/// (`plugin-titlebar-wrap-{key}`) prefix, returning its contribution `key`.
+fn key_from_element(element_key: &str) -> Option<&str> {
+    if element_key == "plugin-titlebar-items" || element_key.starts_with("plugin-titlebar-arrow-") {
+        return None;
+    }
+    element_key
+        .strip_prefix("plugin-titlebar-wrap-")
+        .or_else(|| element_key.strip_prefix("plugin-titlebar-"))
+}
+
+fn key_owned_by(key: &str, plugin: &str) -> bool {
+    key.strip_prefix(plugin).is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Contribution `key` of the titlebar pill that owns `plugins.overlay`, when an open plugin
+/// popover is anchored to or returns focus to that pill (or targets the bar container for a
+/// plugin with a single titlebar item).
+pub(crate) fn overlay_owner(plugins: &PluginHost) -> Option<&'static str> {
+    let Overlay::Popover { plugin, anchor, back, .. } = &plugins.overlay else {
+        return None;
+    };
+    let explicit = key_from_element(anchor)
+        .filter(|k| key_owned_by(k, plugin))
+        .or_else(|| back.as_deref().and_then(key_from_element).filter(|k| key_owned_by(k, plugin)));
+    let container = matches!(anchor.as_str(), "plugin-titlebar-items" | "vertical-tabs-footer");
+    if explicit.is_none() && !container {
+        return None;
+    }
+    for (_, pl) in plugins.listed() {
+        if pl.half.id != *plugin {
+            continue;
+        }
+        let c = pl.half.contribs.borrow();
+        if let Some(target) = explicit {
+            return c.titlebar_items.iter().find(|t| t.key == target).map(|t| t.key);
+        }
+        if container && c.titlebar_items.len() == 1 {
+            return Some(c.titlebar_items[0].key);
+        }
+    }
+    None
+}
+
+/// Drops remembered popover-backed titlebar keys for `plugin` on stop or reload.
+pub(crate) fn clear_plugin(app: &mut App, plugin: &str) {
+    app.plugins.titlebar_popovers.retain(|k| !key_owned_by(k, plugin));
 }
 
 /// `color-mix(in srgb, a n%, b)` for opaque `a` and `b`.
@@ -72,10 +125,15 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     let key = pill.key;
     // Read untracked so unrelated `app.plugins` mutations never subscribe the enclosing titlebar
     // or sidebar region; `titlebar_surfaces_version` / `sidebar_surfaces_version` already hash
-    // `titlebar_hover`, `titlebar_focus`, and `titlebar_drops` for the active bar.
+    // `titlebar_hover`, `titlebar_focus`, `titlebar_drops`, `titlebar_popovers`, and the open
+    // popover owner for the active bar.
     let plugins = rune::Tracked::untracked(&app.plugins);
     let hovered = plugins.titlebar_hover == Some(key);
-    let open = hovered || plugins.titlebar_focus.as_deref() == Some(key);
+    let active = pill.popover_open || pill.pressed;
+    // Popover-backed pills follow hover and open state so returning focus on dismissal keeps the
+    // keyboard focus ring (`focus_inset`) without expanding the closed pill.
+    let focused = !pill.popover_backed && plugins.titlebar_focus.as_deref() == Some(key);
+    let open = hovered || active || focused;
     let side = if vertical { 28.0 } else { 20.0 };
     let busy = pill.busy;
     // Opening overshoots a touch past the label's 16 pt of room; closing never dips under the
@@ -117,9 +175,12 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
         .center_y()
         .radius(side / 2.0)
         .focus_inset(p)
-        .fill(if hovered { hover_fill } else { rest_fill })
+        .fill(if hovered || active { hover_fill } else { rest_fill })
         .clip_rounded(side / 2.0)
         .no_window_drag();
+    if pill.popover_backed {
+        button = button.expanded(pill.popover_open);
+    }
     if !open {
         button = button.w(side);
     }
