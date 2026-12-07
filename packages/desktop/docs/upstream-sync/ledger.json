@@ -2,26 +2,26 @@
   "generated_at": "2026-12-08",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "0d7e0e79a0785551109b3820c2de9dfc0102df7d",
+  "upstream_head": "f79e084080110e833ea03d21b9ee65f7f3b1dc77",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "6ef019f995",
-  "post_1114_commit_count": 1497,
-  "post_1114_in_ledger": 490,
-  "post_1114_skipped": 1007,
+  "rune_desktop_head": "6b369b570a",
+  "post_1114_commit_count": 1499,
+  "post_1114_in_ledger": 491,
+  "post_1114_skipped": 1008,
   "post_1114_skipped_breakdown": {
     "test-only": 70,
     "ci-bench-deps": 47,
     "docs-site-data": 146,
     "tui-only": 52,
     "cli-acp-only": 82,
-    "server-core-ai-codemode-internal": 610
+    "server-core-ai-codemode-internal": 611
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 511,
+  "total_ledger_rows": 512,
   "status_counts": {
     "have it": 373,
-    "not applicable": 136,
+    "not applicable": 137,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -13510,6 +13510,37 @@
         "features/settings/src/row_layout.rs"
       ],
       "status_evidence": "Ported in #2664 (06105dfdd9): replaces Filter sessions with NavigationViewMenu (List options) using Menu::submenu_value trailing hints and removes Filters/filtered_out, switches manual group headers to 10x10 group_square with trailing chevron + 18 pt indented 1 pt rail at x=12.5 and 6 pt collapsed-group spacing, adds FormItem::Worktree (defaulting to Icon), and switches unselected titles to UI regular vs UI_MED when selected.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-491",
+      "window": "post-1120",
+      "pr": 68503,
+      "sha": "f79e084080",
+      "title": "feat(core): let automations pick the subagent's model",
+      "merged": "2026-12-07",
+      "packages": [
+        "core",
+        "schema",
+        "protocol",
+        "client",
+        "cli-rs"
+      ],
+      "main_files": [
+        "packages/core/src/automation.ts",
+        "packages/core/src/model.ts",
+        "packages/core/src/tool/plugin/automation.ts",
+        "packages/core/src/tool/plugin/subagent.ts",
+        "packages/schema/src/automation.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Allows prompt and code automation subagent targets to specify an optional model override (providerID/modelID[#variant]) on the server and regenerates OpenAPI / TypeScript / cli-rs API types.",
+      "size": "M",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side automation/subagent model selection and generated API types only; no desktop UI change and crates/opencode-kit/src/model/automation.rs parses AutomationTarget flexibly from JSON.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
