@@ -189,6 +189,7 @@ const deliver = (input: {
     Effect.interruptible,
     Effect.ensuring(
       Effect.sync(() => {
+        CodeModeRepl.unmarkBackground(input.sessionID, input.id)
         active.delete(done)
         if (active.size === 0 && deliveries.get(input.sessionID) === active) deliveries.delete(input.sessionID)
         Deferred.doneUnsafe(done, Exit.void)
@@ -219,6 +220,7 @@ export const resume = Effect.fnUntraced(function* (input: {
   readonly started: Effect.Effect<void>
 }) {
   const result = yield* Deferred.make<Tool.NormalizedResult, Tool.Error>()
+  CodeModeRepl.markBackground(input.sessionID, input.background.id)
   yield* input.jobs.start({
     id: input.background.id,
     type: "codemode",

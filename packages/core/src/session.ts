@@ -577,8 +577,9 @@ const layer = Layer.effect(
       revert: {
         stage: (input) =>
           Effect.gen(function* () {
+            const staged = yield* sessions.operations.revert.stage(input.sessionID, input)
             for (const runID of CodeModeRepl.backgroundRuns(input.sessionID)) yield* jobs.cancel(runID)
-            return yield* sessions.operations.revert.stage(input.sessionID, input)
+            return staged
           }),
         clear: sessions.operations.revert.clear,
         commit: sessions.operations.revert.commit,

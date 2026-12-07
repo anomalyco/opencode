@@ -320,12 +320,13 @@ export const make = Effect.fn("Session.make")(function* () {
   ) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-    CodeModeRepl.forget(sessionID)
-    return yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }).pipe(
+    const staged = yield* SessionRevert.stage({ session, messageID: input.messageID, files: input.files }).pipe(
       Effect.provideService(Instance.Service, instances),
       Effect.provideService(Database.Service, database),
       Effect.provideService(Bus.Service, bus),
     )
+    CodeModeRepl.forget(sessionID)
+    return staged
   })
   const clear = Effect.fn("Session.revert.clear")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)

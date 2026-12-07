@@ -8,6 +8,7 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Cause, Effect, Exit, Result, type Schema, Scope } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
 import { CodeModeJob } from "../../codemode/job.js"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
@@ -132,6 +133,7 @@ export const Plugin = {
             .pipe(Effect.ignore)
         }
         yield* stopTree(childID).pipe(Effect.ignore)
+        CodeModeRepl.forget(childID)
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.

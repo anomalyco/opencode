@@ -461,6 +461,9 @@ export const discard = (input: {
     // another build may still know the tool: this is best effort.
     if (snapshot.value.header.runID !== input.runID || snapshot.value.header.sessionID !== input.context.sessionID)
       return
+    if (CodeModeRepl.isSuspendedSession(snapshot.value.bytes)) {
+      yield* CodeModeRepl.dropResumed(input.context.sessionID, input.runID, snapshot.value.bytes)
+    }
     const state = decodeRunState(snapshot.value.header.state)
     if (Option.isSome(state) && input.tools !== undefined)
       yield* cancelWork({
@@ -526,8 +529,11 @@ export const suspend: (
       const outcome = yield* program.suspend()
       if (outcome.ok !== "suspended") return false
       const bytes = CodeMode.toBytes(outcome.state)
-      let primarySaved = false
-      for (const [id, entry] of group) {
+      const isReplGroup = group.length > 1 && CodeModeRepl.isSuspendedSession(bytes)
+      const targets = isReplGroup ? group.filter(([id]) => CodeModeRepl.snapshotContainsRun(outcome.state, id)) : group
+      const writtenRuns: Array<readonly [string, LiveRun]> = []
+      let failed = false
+      for (const [id, entry] of targets) {
         const written = yield* Effect.exit(
           store.write(
             id,
@@ -540,10 +546,24 @@ export const suspend: (
             bytes,
           ),
         )
-        const ok = Exit.isSuccess(written)
-        if (ok) runs.set(id, { status: "saved", sessionID: entry.sessionID, cancel: entry.cancel })
+        if (Exit.isSuccess(written)) {
+          writtenRuns.push([id, entry])
+          continue
+        }
+        failed = true
+        break
+      }
+      if (failed) {
+        for (const [id] of writtenRuns) yield* store.remove(id).pipe(Effect.ignoreCause)
+        for (const [id, entry] of targets) forget(id, entry)
+        yield* Deferred.succeed(saving, undefined)
+        return false
+      }
+      let primarySaved = false
+      for (const [id, entry] of writtenRuns) {
+        runs.set(id, { status: "saved", sessionID: entry.sessionID, cancel: entry.cancel })
         forget(id, entry)
-        if (id === runID) primarySaved = ok
+        if (id === runID) primarySaved = true
       }
       yield* Deferred.succeed(saving, undefined)
       return primarySaved
