@@ -208,7 +208,9 @@ const layer = Layer.effect(
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
       // Tools with an MCP App view are offered only while a client that draws views shows this Session or its parent.
-      const viewless = yield* mcpTools.viewless(yield* lineage(session))
+      const viewless = (yield* flags.enabled("mcp_apps"))
+        ? yield* mcpTools.viewless(yield* lineage(session))
+        : new Set<string>()
       const allowed = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
       const tools = yield* registry.snapshot(policy, {
         mode,

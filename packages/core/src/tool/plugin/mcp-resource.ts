@@ -74,7 +74,8 @@ export const Plugin = {
                   message: `MCP server "${input.server}" is not connected or does not expose resources`,
                 })
               return {
-                output: resource,
+                // A part's `_meta` is for MCP App hosts, such as a view's CSP, not for the model.
+                output: { ...resource, contents: resource.contents.map(({ _meta: _, ...part }) => part) },
                 content: resource.contents.flatMap((part) =>
                   part.type === "blob" &&
                   part.mimeType !== undefined &&
