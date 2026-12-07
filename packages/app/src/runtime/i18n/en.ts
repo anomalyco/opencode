@@ -456,6 +456,9 @@ export const dict = {
   "prompt.action.attachFile": "Add files",
 
   "prompt.toast.attachmentDuplicate.title": "This file has already been uploaded",
+  "prompt.attachment.remove.title": "Remove {{name}}?",
+  "prompt.attachment.remove.description": "Your message mentions it, so removing it also removes every mention.",
+  "prompt.attachment.remove.confirm": "Remove",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Cancel upload of {{filename}}",
   "prompt.toast.uploadFailed.title": "Upload failed",

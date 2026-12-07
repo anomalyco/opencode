@@ -107,6 +107,8 @@ export function createComposerEditor(input: {
   /** Loads sessions matching `word` into what `searchSessions` reads; settles once they are in. */
   requestSessionSearch?: (word: string, signal: AbortSignal) => Promise<void>
   openAttachment?: (attachment: ComposerAttachment, origin?: HTMLElement) => void
+  /** Asks whether to remove an attachment the prompt mentions, along with its mentions. Without it, it just goes. */
+  confirmAttachmentRemove?: (attachment: ComposerAttachment) => Promise<boolean>
   /** An object URL for the image file at this path, which a path attachment references without its bytes. */
   readImage?: (path: string) => Promise<string | undefined>
   openContext?: (key: string) => void
@@ -714,8 +716,20 @@ export function createComposerEditor(input: {
       return input.readImage?.(attachment.path) ?? Promise.resolve(undefined)
     },
     removeAttachment(id: string) {
-      draft.removeAttachment(id)
-      dispatch(DRAFT_EDITED)
+      const remove = () => {
+        draft.removeAttachment(id)
+        dispatch(DRAFT_EDITED)
+      }
+
+      const prompt = draft.state.prompt
+      const attachment = prompt.find((part): part is ComposerAttachment => isAttachment(part) && part.id === id)
+      const mentioned = prompt.some((part) => part.type === "attachment" && part.attachmentID === id)
+
+      if (!attachment || !mentioned || !input.confirmAttachmentRemove) return remove()
+
+      void input.confirmAttachmentRemove(attachment).then((confirmed) => {
+        if (confirmed) remove()
+      })
     },
     canSubmit() {
       if (input.view.submit.available?.() === false) return false

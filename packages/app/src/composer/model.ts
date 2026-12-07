@@ -1,4 +1,5 @@
 import { ImagePreview } from "@opencode/ui/image-preview"
+import { AttachmentRemoveDialog } from "./attachments/remove-dialog"
 import { useDialog } from "@opencode/ui/context/dialog"
 import type { ReferenceInfo, SessionInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
@@ -518,6 +519,21 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
         if (src) dialog.show(() => createComponent(ImagePreview, { src, alt: attachment.filename, origin }))
       })
     },
+    confirmAttachmentRemove: (attachment) =>
+      new Promise<boolean>((resolve) => {
+        // A dismissed dialog answers no; a settled promise ignores the close that follows an answer.
+        void dialog.show(
+          () =>
+            createComponent(AttachmentRemoveDialog, {
+              filename: attachment.filename,
+              done: (confirmed: boolean) => {
+                resolve(confirmed)
+                dialog.close()
+              },
+            }),
+          () => resolve(false),
+        )
+      }),
     readImage(path) {
       const existing = pathImages.get(path)
 
