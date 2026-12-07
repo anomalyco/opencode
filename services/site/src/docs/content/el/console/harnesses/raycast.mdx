@@ -1,0 +1,40 @@
+---
+title: "Raycast"
+description: "Χρησιμοποιήστε μοντέλα Console και Go στο Raycast AI."
+---
+
+Χρησιμοποιήστε μοντέλα Console και Go στα Raycast AI Chat, Quick AI και AI Commands μέσω της
+[επέκτασης OpenCode](https://www.raycast.com/vimtor/opencode). Τα μοντέλα που παρέχονται από επεκτάσεις απαιτούν
+[Raycast Pro](https://www.raycast.com/pro).
+
+## Διαμόρφωση
+
+Η επέκταση φορτώνει τα μοντέλα που είναι ενεργοποιημένα στον χώρο εργασίας σας και τα χρεώνει σε αυτόν. Επιλέξτε επί πληρωμή ή Go μοντέλα·
+τα δωρεάν μοντέλα συνομιλίας απαιτούν το OpenCode και επιστρέφουν HTTP `403` από το Raycast.
+
+1. Εγκαταστήστε την επέκταση από το Raycast Store.
+2. Δημιουργήστε ένα [προσωπικό κλειδί API](/console/harnesses#get-an-api-key) και επικολλήστε το στην προτίμηση **API Key** της επέκτασης.
+3. Επιτρέψτε στην επέκταση να παρέχει μοντέλα στον επιλογέα μοντέλων του Raycast.
+
+Εκτελέστε **Refresh Models** αφού ενεργοποιήσετε ή απενεργοποιήσετε μοντέλα στην Console.
+
+```text
+Refresh Models
+```
+
+## Go
+
+Χρησιμοποιήστε ένα κλειδί από έναν χώρο εργασίας με συνδρομή [Go](/console/go). Η επέκταση εμφανίζει τότε τα μοντέλα Go στον επιλογέα
+μοντέλων.
+
+## Console MCP
+
+Προσθέστε τον server [Console MCP](/console/harnesses#console-mcp) με την εντολή **Install MCP Server**.
+
+| Πεδίο      | Τιμή                              |
+| ---------- | --------------------------------- |
+| Transport  | HTTP                              |
+| URL        | `https://opencode.ai/console/mcp` |
+| OAuth Type | Dynamic                           |
+
+Το Raycast σάς ζητά να συνδεθείτε την πρώτη φορά που χρησιμοποιεί τον server.

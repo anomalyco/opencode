@@ -1,0 +1,412 @@
+---
+title: "Συντομεύσεις πλήκτρων"
+description: "Προσαρμόστε τις συντομεύσεις πλήκτρων του OpenCode CLI στο cli.json και αναζητήστε το ID και την προεπιλεγμένη συντόμευση κάθε εντολής."
+---
+
+Προσαρμόστε τις συντομεύσεις στο `cli.json`:
+
+```json title="cli.json"
+{
+  "keybinds": {
+    "leader": "ctrl+space",
+    "command.palette.show": "ctrl+k",
+    "app.exit": ["ctrl+c", "ctrl+d"],
+    "app.debug": false
+  },
+  "leader": {
+    "timeout": 1500
+  }
+}
+```
+
+Χρησιμοποιήστε μια συμβολοσειρά για ένα πλήκτρο:
+
+```json
+{
+  "keybinds": {
+    "command.palette.show": "ctrl+k"
+  }
+}
+```
+
+Διαχωρίστε τις εναλλακτικές με κόμματα:
+
+```json
+{
+  "keybinds": {
+    "app.exit": "ctrl+c,ctrl+d"
+  }
+}
+```
+
+Απενεργοποιήστε μια συντόμευση με `"none"` ή `false`:
+
+```json
+{
+  "keybinds": {
+    "app.debug": "none",
+    "help.show": false
+  }
+}
+```
+
+Χρησιμοποιήστε ένα αντικείμενο για συμπεριφορά συμβάντος:
+
+```json
+{
+  "keybinds": {
+    "prompt.paste": {
+      "key": "ctrl+v",
+      "preventDefault": false
+    }
+  }
+}
+```
+
+Το `leader` έχει προεπιλογή `ctrl+x`. Το `<leader>` σε μια άλλη συντόμευση αναφέρεται σε αυτό το πλήκτρο.
+
+```json
+{
+  "keybinds": {
+    "leader": "ctrl+space",
+    "model.list": "<leader>m"
+  },
+  "leader": {
+    "timeout": 2000
+  }
+}
+```
+
+Τα άγνωστα ID εντολών αγνοούνται.
+
+## Εφαρμογή
+
+| ID                         | Προεπιλογή                | Περιγραφή                                         |
+| -------------------------- | ------------------------- | ------------------------------------------------- |
+| `leader`                   | `ctrl+x`                  | Πλήκτρο leader για συνδυασμούς συντομεύσεων       |
+| `app.exit`                 | `ctrl+c,ctrl+d,<leader>q` | Έξοδος από την εφαρμογή                           |
+| `app.debug`                | `none`                    | Εναλλαγή πίνακα εντοπισμού σφαλμάτων (debug)      |
+| `app.console`              | `none`                    | Εναλλαγή κονσόλας                                 |
+| `app.scrap`                | `none`                    | Άνοιγμα οθόνης scrap                              |
+| `app.toggle.animations`    | `none`                    | Εναλλαγή κινήσεων (animations)                    |
+| `app.toggle.file_context`  | `none`                    | Εναλλαγή context αρχείων                          |
+| `app.toggle.diffwrap`      | `none`                    | Εναλλαγή αναδίπλωσης diff                         |
+| `app.toggle.paste_summary` | `none`                    | Εναλλαγή σύνοψης επικόλλησης                      |
+| `command.palette.show`     | `ctrl+p`                  | Λίστα διαθέσιμων εντολών                          |
+| `help.show`                | `none`                    | Άνοιγμα διαλόγου βοήθειας                         |
+| `docs.open`                | `none`                    | Άνοιγμα τεκμηρίωσης                               |
+| `opencode.settings`        | `none`                    | Άνοιγμα ρυθμίσεων                                 |
+| `server.pair`              | `none`                    | Σύζευξη συσκευής                                  |
+| `service.restart`          | `none`                    | Επανεκκίνηση υπηρεσίας                            |
+| `location.reload`          | `none`                    | Επαναφόρτωση διαμόρφωσης                          |
+
+## Mini
+
+Η εντολή `app.clear` λειτουργεί μόνο στο [`opencode mini`](/cli). Πατήστε `ctrl+l` για να καθαρίσετε την ορατή οθόνη και να σχεδιάσετε ξανά το prompt. Το τερματικό διατηρεί το scrollback.
+
+```json title="cli.json"
+{
+  "keybinds": {
+    "app.clear": "ctrl+l"
+  }
+}
+```
+
+| ID          | Προεπιλογή | Περιγραφή         |
+| ----------- | ---------- | ----------------- |
+| `app.clear` | `ctrl+l`   | Καθαρισμός οθόνης |
+
+## Προβολή diff
+
+Πατήστε `d` (`diff.switch_source`) για να επιλέξετε **All**, **Committed**, **Uncommitted** ή **Last turn** (μέσα σε μια συνεδρία), ή επιλέξτε **Base** για να αλλάξετε τον κλάδο σύγκρισης. Οι επιλογές απομνημονεύονται μέχρι να κλείσει το TUI. Ορίστε το αρχικό εύρος με το [`diffs.source` στο `cli.json`](/cli/config#diffs).
+
+Η κύλιση, η αλλαγή σελίδας και οι συντομεύσεις αρχής/τέλους ελέγχουν πάντα το diff. Δεν υπάρχει εναλλαγή εστίασης πληκτρολογίου: κάντε κλικ στα αρχεία για να τα ανοίξετε, κάντε κλικ στους φακέλους για να τους αναπτύξετε ή να τους συμπτύξετε και χρησιμοποιήστε τον τροχό του ποντικιού για κύλιση στο δέντρο αρχείων.
+
+Χρησιμοποιήστε `n` / `p` ή `alt+down` / `alt+up` (Option στο macOS) για να μετακινηθείτε μεταξύ αρχείων. Μέσα στην προβολή diff, οι συντομεύσεις Alt πλοηγούνται στα αρχεία αντί για τις καρτέλες συνεδρίας.
+
+Πατήστε `m` για να επισημάνετε ένα αρχείο ως ελεγμένο και να συμπτύξετε το σώμα του patch του. Στην προβολή όλων των αρχείων, πατήστε ξανά `m` για να αναιρέσετε την επισήμανση και να ανοίξετε ξανά το patch. Η προβολή μεμονωμένου αρχείου προχωρά αυτόματα στο επόμενο αρχείο κατά την επισήμανση ως ελεγμένο, αλλά παραμένει στο τελευταίο αρχείο αντί να επιστρέφει στην αρχή. Η αναίρεση επισήμανσης ενός αρχείου δεν προχωρά ποτέ.
+
+Κάντε δεξί κλικ σε ένα αρχείο στην πλαϊνή μπάρα ή στην επικεφαλίδα του diff για **Mark complete** (ή **Mark incomplete**). Αυτό αλλάζει την ίδια κατάσταση ελέγχου με το `m`. Η ολοκλήρωση ενός διαφορετικού αρχείου από το μενού του δεν το επιλέγει ούτε προχωρά το αρχείο που διαβάζετε εκείνη τη στιγμή.
+
+Οι εναλλακτικές του `diff.help` με Shift υποστηρίζουν τερματικά που αναφέρουν τον τροποποιητή Shift όταν πατάτε `?`.
+
+| ID                       | Προεπιλογή          | Περιγραφή                                                  |
+| ------------------------ | ------------------- | ---------------------------------------------------------- |
+| `diff.open`              | `none`              | Άνοιγμα προβολής diff                                      |
+| `diff.close`             | `escape,q`          | Κλείσιμο προβολής diff                                     |
+| `diff.down`              | `j,down`            | Μετακίνηση προβολής diff προς τα κάτω                      |
+| `diff.up`                | `k,up`              | Μετακίνηση προβολής diff προς τα πάνω                      |
+| `diff.page.down`         | `pagedown,ctrl+f`   | Μετακίνηση προβολής diff μια σελίδα κάτω                  |
+| `diff.page.up`           | `pageup,ctrl+b`     | Μετακίνηση προβολής diff μια σελίδα πάνω                  |
+| `diff.half_page.down`    | `ctrl+d`            | Κύλιση προβολής diff μισή σελίδα κάτω                      |
+| `diff.half_page.up`      | `ctrl+u`            | Κύλιση προβολής diff μισή σελίδα πάνω                      |
+| `diff.first`             | `gg,home`           | Μετάβαση στην αρχή του diff                                |
+| `diff.last`              | `shift+g,end`       | Μετάβαση στο τέλος του diff                                |
+| `diff.next_hunk`         | `]`                 | Μετάβαση στο επόμενο τμήμα (hunk) diff                     |
+| `diff.previous_hunk`     | `[`                 | Μετάβαση στο προηγούμενο τμήμα (hunk) diff                 |
+| `diff.next_file`         | `n,alt+down`        | Μετάβαση στο επόμενο αρχείο diff                           |
+| `diff.previous_file`     | `p,alt+up`          | Μετάβαση στο προηγούμενο αρχείο diff                       |
+| `diff.toggle_file_tree`  | `b`                 | Εναλλαγή δέντρου αρχείων προβολής diff                     |
+| `diff.single_patch`      | `s`                 | Εναλλαγή προβολής μεμονωμένου patch                        |
+| `diff.switch_source`     | `d`                 | Επιλογή εύρους ελέγχου diff                                |
+| `diff.toggle_view`       | `v`                 | Εναλλαγή προβολής diff σε διαχωρισμένη ή ενοποιημένη       |
+| `diff.toggle_fullscreen` | `f`                 | Εναλλαγή πλήρους οθόνης προβολής diff                      |
+| `diff.mark_reviewed`     | `m`                 | Εναλλαγή κατάστασης ελέγχου του επιλεγμένου αρχείου diff   |
+| `diff.help`              | `?,shift+?,shift+/` | Εμφάνιση περισσότερων συντομεύσεων προβολής diff           |
+
+Οι αποσυρμένες καταχωρίσεις διαμόρφωσης `diff.toggle`, `diff.expand`, `diff.expand_all`, `diff.collapse` και `diff.switch_focus` εξακολουθούν να γίνονται δεκτές, αλλά δεν καταχωρούν πλέον συντομεύσεις.
+
+## Εμφάνιση και πλοήγηση
+
+| ID                         | Προεπιλογή      | Περιγραφή                                                  |
+| -------------------------- | --------------- | ---------------------------------------------------------- |
+| `prompt.editor`            | `<leader>e`     | Άνοιγμα εξωτερικού επεξεργαστή κειμένου                    |
+| `theme.switch`             | `none`          | Λίστα διαθέσιμων θεμάτων                                   |
+| `theme.switch_mode`        | `none`          | Εναλλαγή μεταξύ φωτεινής και σκοτεινής λειτουργίας θέματος |
+| `theme.mode.lock`          | `none`          | Κλείδωμα ή ξεκλείδωμα λειτουργίας θέματος                  |
+| `session.sidebar.toggle`   | `<leader>b`     | Εναλλαγή πλαϊνής μπάρας                                    |
+| `pane.focus.left`          | `<leader>left`  | Εστίαση στο παράθυρο συνεδρίας                             |
+| `pane.focus.right`         | `<leader>right` | Εστίαση στο δεξί παράθυρο                                  |
+| `terminal.select`          | `<leader>down`  | Επιλογή τερματικού                                         |
+| `terminal.toggle`          | `<leader>t`     | Εναλλαγή παραθύρου τερματικού                              |
+| `terminal.close`           | `<leader>up`    | Κλείσιμο παραθύρου τερματικού                              |
+| `session.toggle.scrollbar` | `none`          | Εναλλαγή γραμμής κύλισης συνεδρίας                         |
+| `opencode.status`          | `<leader>s`     | Προβολή κατάστασης                                         |
+| `opencode.debug`           | `none`          | Προβολή πληροφοριών εντοπισμού σφαλμάτων (debug)           |
+
+## Συνεδρίες
+
+| ID                                    | Προεπιλογή              | Περιγραφή                                                      |
+| ------------------------------------- | ----------------------- | -------------------------------------------------------------- |
+| `session.export`                      | `<leader>x`             | Εξαγωγή συνεδρίας στον επεξεργαστή κειμένου                    |
+| `session.copy`                        | `none`                  | Αντιγραφή μεταγραφής συνεδρίας                                 |
+| `session.copy.id`                     | `none`                  | Αντιγραφή ID συνεδρίας                                         |
+| `session.move`                        | `none`                  | Μετακίνηση συνεδρίας                                           |
+| `session.new`                         | `<leader>n`             | Δημιουργία νέας συνεδρίας                                      |
+| `session.list`                        | `<leader>l`             | Λίστα όλων των συνεδριών                                       |
+| `open.menu`                           | `ctrl+o`                | Άνοιγμα πρόσφατων συνεδριών και έργων                          |
+| `session.tab.next`                    | `ctrl+tab,alt+down`     | Μετάβαση στην επόμενη ανοιχτή καρτέλα συνεδρίας                |
+| `session.tab.previous`                | `ctrl+shift+tab,alt+up` | Μετάβαση στην προηγούμενη ανοιχτή καρτέλα συνεδρίας            |
+| `session.tab.history.back`            | `none`                  | Μετάβαση πίσω στο ιστορικό καρτελών συνεδρίας                  |
+| `session.tab.history.forward`         | `ctrl+i`                | Μετάβαση μπροστά στο ιστορικό καρτελών συνεδρίας               |
+| `session.tab.next_unread`             | `alt+shift+down`        | Μετάβαση στην επόμενη μη αναγνωσμένη καρτέλα συνεδρίας         |
+| `session.tab.previous_unread`         | `alt+shift+up`          | Μετάβαση στην προηγούμενη μη αναγνωσμένη καρτέλα συνεδρίας     |
+| `session.tab.close`                   | `<leader>w`             | Κλείσιμο τρέχουσας καρτέλας συνεδρίας                          |
+| `session.tab.reopen`                  | `ctrl+shift+t`          | Εκ νέου άνοιγμα τελευταίας κλειστής καρτέλας συνεδρίας         |
+| `session.timeline`                    | `<leader>g`             | Εμφάνιση χρονολογίου συνεδρίας                                 |
+| `session.find`                        | `<leader>f,super+f`     | Εύρεση στη συνεδρία                                            |
+| `session.fork`                        | `none`                  | Διακλάδωση (fork) συνεδρίας από μήνυμα                         |
+| `session.rename`                      | `ctrl+r`                | Μετονομασία συνεδρίας                                          |
+| `session.delete`                      | `ctrl+d`                | Διαγραφή συνεδρίας                                             |
+| `session.interrupt`                   | `escape`                | Διακοπή τρέχουσας συνεδρίας                                    |
+| `session.background`                  | `ctrl+b`                | Μεταφορά αποκλειστικών εργαλείων συνεδρίας στο παρασκήνιο      |
+| `session.compact`                     | `<leader>c`             | Συμπύκνωση (compaction) της συνεδρίας                          |
+| `session.aside`                       | `none`                  | Υποβολή παράπλευρης ερώτησης                                   |
+| `session.cd`                          | `none`                  | Αλλαγή καταλόγου εργασίας                                      |
+| `session.queued_prompts`              | `<leader>q`             | Διαχείριση prompts σε ουρά                                     |
+| `queued_prompt.undo`                  | `ctrl+u`                | Αναίρεση prompt σε ουρά                                        |
+| `queued_prompt.delete`                | `ctrl+d`                | Διαγραφή prompt σε ουρά                                        |
+| `session.toggle.exploration_grouping` | `none`                  | Εναλλαγή ομαδοποίησης σχετικών κλήσεων εργαλείων               |
+| `session.verbosity.cycle`             | `none`                  | Εναλλαγή επιπέδου λεπτομέρειας μεταγραφής                      |
+| `session.child.first`                 | `down`                  | Εναλλαγή επιλογέα subagent                                     |
+| `session.child.next`                  | `right`                 | Μετάβαση στην επόμενη θυγατρική συνεδρία                       |
+| `session.child.previous`              | `left`                  | Μετάβαση στην προηγούμενη θυγατρική συνεδρία                   |
+| `session.parent`                      | `up`                    | Μετάβαση στη γονική συνεδρία                                   |
+| `session.pin.toggle`                  | `ctrl+f`                | Καρφίτσωμα ή ξεκαρφίτσωμα συνεδρίας στη λίστα συνεδριών        |
+| `session.quick_switch.1`              | `<leader>1`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 1                       |
+| `session.quick_switch.2`              | `<leader>2`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 2                       |
+| `session.quick_switch.3`              | `<leader>3`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 3                       |
+| `session.quick_switch.4`              | `<leader>4`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 4                       |
+| `session.quick_switch.5`              | `<leader>5`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 5                       |
+| `session.quick_switch.6`              | `<leader>6`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 6                       |
+| `session.quick_switch.7`              | `<leader>7`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 7                       |
+| `session.quick_switch.8`              | `<leader>8`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 8                       |
+| `session.quick_switch.9`              | `<leader>9`             | Μετάβαση στη συνεδρία στη γρήγορη θέση 9                       |
+| `session.tab.select.1`                | `<leader>1,ctrl+1`      | Μετάβαση στην καρτέλα συνεδρίας 1                              |
+| `session.tab.select.2`                | `<leader>2,ctrl+2`      | Μετάβαση στην καρτέλα συνεδρίας 2                              |
+| `session.tab.select.3`                | `<leader>3,ctrl+3`      | Μετάβαση στην καρτέλα συνεδρίας 3                              |
+| `session.tab.select.4`                | `<leader>4,ctrl+4`      | Μετάβαση στην καρτέλα συνεδρίας 4                              |
+| `session.tab.select.5`                | `<leader>5,ctrl+5`      | Μετάβαση στην καρτέλα συνεδρίας 5                              |
+| `session.tab.select.6`                | `<leader>6,ctrl+6`      | Μετάβαση στην καρτέλα συνεδρίας 6                              |
+| `session.tab.select.7`                | `<leader>7,ctrl+7`      | Μετάβαση στην καρτέλα συνεδρίας 7                              |
+| `session.tab.select.8`                | `<leader>8,ctrl+8`      | Μετάβαση στην καρτέλα συνεδρίας 8                              |
+| `session.tab.select.9`                | `<leader>9,ctrl+9`      | Μετάβαση στην καρτέλα συνεδρίας 9                              |
+| `session.tab.select.10`               | `<leader>0,ctrl+0`      | Μετάβαση στην καρτέλα συνεδρίας 10                             |
+
+## Μοντέλα και agents
+
+| ID                             | Προεπιλογή  | Περιγραφή                                              |
+| ------------------------------ | ----------- | ------------------------------------------------------ |
+| `stash.delete`                 | `ctrl+d`    | Διαγραφή καταχώρισης stash                             |
+| `model.dialog.provider`        | `ctrl+a`    | Άνοιγμα λίστας παρόχων από τον διάλογο μοντέλων        |
+| `model.dialog.favorite`        | `ctrl+f`    | Εναλλαγή κατάστασης αγαπημένου μοντέλου                |
+| `model.dialog.usage`           | `ctrl+u`    | Άνοιγμα ορίων χρήσης από τον διάλογο μοντέλων          |
+| `model.list`                   | `<leader>m` | Λίστα διαθέσιμων μοντέλων                              |
+| `model.cycle_recent`           | `f2`        | Επόμενο πρόσφατα χρησιμοποιημένο μοντέλο               |
+| `model.cycle_recent_reverse`   | `shift+f2`  | Προηγούμενο πρόσφατα χρησιμοποιημένο μοντέλο           |
+| `model.cycle_favorite`         | `none`      | Επόμενο αγαπημένο μοντέλο                              |
+| `model.cycle_favorite_reverse` | `none`      | Προηγούμενο αγαπημένο μοντέλο                          |
+| `mcp.list`                     | `none`      | Λίστα διακομιστών MCP                                  |
+| `usage.show`                   | `none`      | Προβολή ορίων χρήσης                                   |
+| `provider.connect`             | `none`      | Σύνδεση ενσωμάτωσης                                    |
+| `agent.list`                   | `<leader>a` | Λίστα agents                                           |
+| `agent.cycle`                  | `shift+tab` | Επόμενος agent                                         |
+| `agent.cycle.reverse`          | `none`      | Προηγούμενος agent                                     |
+| `variant.cycle`                | `ctrl+t`    | Εναλλαγή παραλλαγών μοντέλου                           |
+| `variant.list`                 | `none`      | Λίστα παραλλαγών μοντέλου                              |
+
+## Πλοήγηση συνεδρίας
+
+| ID                              | Προεπιλογή             | Περιγραφή                                           |
+| ------------------------------- | ---------------------- | --------------------------------------------------- |
+| `session.page.up`               | `pageup,ctrl+alt+b`    | Κύλιση μηνυμάτων πάνω κατά μία σελίδα               |
+| `session.page.down`             | `pagedown,ctrl+alt+f`  | Κύλιση μηνυμάτων κάτω κατά μία σελίδα               |
+| `session.line.up`               | `ctrl+alt+y`           | Κύλιση μηνυμάτων πάνω κατά μία γραμμή               |
+| `session.line.down`             | `ctrl+alt+e`           | Κύλιση μηνυμάτων κάτω κατά μία γραμμή               |
+| `session.half.page.up`          | `ctrl+alt+u`           | Κύλιση μηνυμάτων πάνω κατά μισή σελίδα              |
+| `session.half.page.down`        | `ctrl+alt+d`           | Κύλιση μηνυμάτων κάτω κατά μισή σελίδα              |
+| `session.first`                 | `ctrl+g,home,alt+home` | Πλοήγηση στο πρώτο μήνυμα                           |
+| `session.last`                  | `ctrl+alt+g,end`       | Πλοήγηση στο τελευταίο μήνυμα                       |
+| `session.message.next`          | `none`                 | Πλοήγηση στο επόμενο μήνυμα                         |
+| `session.message.previous`      | `none`                 | Πλοήγηση στο προηγούμενο μήνυμα                     |
+| `session.message.user.next`     | `none`                 | Πλοήγηση στο επόμενο μήνυμα χρήστη                  |
+| `session.message.user.previous` | `none`                 | Πλοήγηση στο προηγούμενο μήνυμα χρήστη              |
+| `session.messages_last_user`    | `alt+end`              | Πλοήγηση στο τελευταίο μήνυμα χρήστη                |
+| `messages.copy`                 | `<leader>y`            | Αντιγραφή μηνύματος                                 |
+| `session.undo`                  | `<leader>u`            | Αναίρεση μηνύματος                                  |
+| `session.redo`                  | `<leader>r`            | Επανάληψη μηνύματος                                 |
+| `session.toggle.thinking`       | `none`                 | Εναλλαγή ορατότητας μπλοκ σκέψης (thinking blocks)  |
+
+## Εντολές prompt
+
+| ID                            | Προεπιλογή       | Περιγραφή                        |
+| ----------------------------- | ---------------- | -------------------------------- |
+| `prompt.submit`               | `none`           | Υποβολή prompt                   |
+| `prompt.queue`                | `<leader>return` | Προσθήκη prompt στην ουρά        |
+| `prompt.editor_context.clear` | `none`           | Καθαρισμός context επεξεργαστή   |
+| `prompt.images.view`          | `<leader>i`      | Προβολή συνημμένων εικόνων       |
+| `prompt.skills`               | `none`           | Άνοιγμα επιλογέα skill           |
+| `prompt.stash`                | `none`           | Αποθήκευση prompt στο stash      |
+| `prompt.stash.pop`            | `none`           | Επαναφορά prompt από το stash    |
+| `prompt.stash.list`           | `none`           | Λίστα αποθηκευμένων prompts      |
+
+## Επεξεργασία εισόδου
+
+| ID                              | Προεπιλογή                                                                    | Περιγραφή                                                  |
+| ------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `prompt.clear`                  | `ctrl+c`                                                                      | Καθαρισμός πεδίου εισόδου                                  |
+| `prompt.paste`                  | `{"key":"ctrl+v","preventDefault":false}` (`ctrl+v`; `preventDefault: false`) | Επικόλληση από το πρόχειρο                                 |
+| `input.submit`                  | `return`                                                                      | Υποβολή εισόδου                                            |
+| `input.newline`                 | `shift+return,ctrl+return,alt+return,ctrl+j`                                  | Εισαγωγή νέας γραμμής στην είσοδο                          |
+| `input.move.left`               | `left,ctrl+b`                                                                 | Μετακίνηση δρομέα αριστερά στην είσοδο                     |
+| `input.move.right`              | `right,ctrl+f`                                                                | Μετακίνηση δρομέα δεξιά στην είσοδο                        |
+| `input.move.up`                 | `up`                                                                          | Μετακίνηση δρομέα πάνω στην είσοδο                         |
+| `input.move.down`               | `down`                                                                        | Μετακίνηση δρομέα κάτω στην είσοδο                         |
+| `input.select.left`             | `shift+left`                                                                  | Επιλογή αριστερά στην είσοδο                               |
+| `input.select.right`            | `shift+right`                                                                 | Επιλογή δεξιά στην είσοδο                                  |
+| `input.select.up`               | `shift+up`                                                                    | Επιλογή πάνω στην είσοδο                                   |
+| `input.select.down`             | `shift+down`                                                                  | Επιλογή κάτω στην είσοδο                                   |
+| `input.line.home`               | `ctrl+a`                                                                      | Μετακίνηση στην αρχή της γραμμής στην είσοδο               |
+| `input.line.end`                | `ctrl+e`                                                                      | Μετακίνηση στο τέλος της γραμμής στην είσοδο               |
+| `input.select.line.home`        | `ctrl+shift+a`                                                                | Επιλογή έως την αρχή της γραμμής στην είσοδο               |
+| `input.select.line.end`         | `ctrl+shift+e`                                                                | Επιλογή έως το τέλος της γραμμής στην είσοδο               |
+| `input.visual.line.home`        | `alt+a`                                                                       | Μετακίνηση στην αρχή της οπτικής γραμμής στην είσοδο       |
+| `input.visual.line.end`         | `alt+e`                                                                       | Μετακίνηση στο τέλος της οπτικής γραμμής στην είσοδο       |
+| `input.select.visual.line.home` | `alt+shift+a`                                                                 | Επιλογή έως την αρχή της οπτικής γραμμής στην είσοδο       |
+| `input.select.visual.line.end`  | `alt+shift+e`                                                                 | Επιλογή έως το τέλος της οπτικής γραμμής στην είσοδο       |
+| `input.buffer.home`             | `none`                                                                        | Μετακίνηση στην αρχή του buffer στην είσοδο                |
+| `input.buffer.end`              | `none`                                                                        | Μετακίνηση στο τέλος του buffer στην είσοδο                |
+| `input.select.buffer.home`      | `shift+home`                                                                  | Επιλογή έως την αρχή του buffer στην είσοδο                |
+| `input.select.buffer.end`       | `shift+end`                                                                   | Επιλογή έως το τέλος του buffer στην είσοδο                |
+| `input.delete.line`             | `ctrl+shift+d`                                                                | Διαγραφή γραμμής στην είσοδο                               |
+| `input.delete.to.line.end`      | `ctrl+k`                                                                      | Διαγραφή έως το τέλος της γραμμής στην είσοδο              |
+| `input.delete.to.line.start`    | `ctrl+u`                                                                      | Διαγραφή έως την αρχή της γραμμής στην είσοδο              |
+| `input.backspace`               | `backspace,shift+backspace`                                                   | Backspace στην είσοδο                                      |
+| `input.delete`                  | `ctrl+d,delete,shift+delete`                                                  | Διαγραφή χαρακτήρα στην είσοδο                             |
+| `input.undo`                    | `ctrl+-,super+z`                                                              | Αναίρεση στην είσοδο                                       |
+| `input.redo`                    | `ctrl+.,super+shift+z`                                                        | Επανάληψη στην είσοδο                                      |
+| `input.word.forward`            | `alt+f,alt+right,ctrl+right`                                                  | Μετακίνηση κατά μία λέξη μπροστά στην είσοδο               |
+| `input.word.backward`           | `alt+b,alt+left,ctrl+left`                                                    | Μετακίνηση κατά μία λέξη πίσω στην είσοδο                  |
+| `input.select.word.forward`     | `alt+shift+f,alt+shift+right`                                                 | Επιλογή λέξης μπροστά στην είσοδο                          |
+| `input.select.word.backward`    | `alt+shift+b,alt+shift+left`                                                  | Επιλογή λέξης πίσω στην είσοδο                             |
+| `input.delete.word.forward`     | `alt+d,alt+delete,ctrl+delete`                                                | Διαγραφή λέξης μπροστά στην είσοδο                         |
+| `input.delete.word.backward`    | `ctrl+w,ctrl+backspace,alt+backspace`                                         | Διαγραφή λέξης πίσω στην είσοδο                            |
+| `input.select.all`              | `super+a`                                                                     | Επιλογή όλων στην είσοδο                                   |
+| `prompt.history.previous`       | `up`                                                                          | Προηγούμενο στοιχείο ιστορικού                             |
+| `prompt.history.next`           | `down`                                                                        | Επόμενο στοιχείο ιστορικού                                 |
+
+## Composer
+
+| ID                            | Προεπιλογή | Περιγραφή             |
+| ----------------------------- | ---------- | --------------------- |
+| `composer.subagent.up`        | `up`       | Προηγούμενος subagent |
+| `composer.subagent.down`      | `down`     | Επόμενος subagent     |
+| `composer.subagent.select`    | `return`   | Πλοήγηση σε subagent  |
+| `composer.subagent.interrupt` | `ctrl+d`   | Διακοπή subagent      |
+| `composer.shell.up`           | `up`       | Προηγούμενο shell     |
+| `composer.shell.down`         | `down`     | Επόμενο shell         |
+| `composer.shell.select`       | `return`   | Προβολή εξόδου shell  |
+| `composer.shell.kill`         | `ctrl+d`   | Τερματισμός εντολής shell |
+| `composer.terminal.up`        | `up,k`     | Προηγούμενο τερματικό |
+| `composer.terminal.down`      | `down,j`   | Επόμενο τερματικό     |
+| `composer.terminal.select`    | `return`   | Επιλογή τερματικού    |
+
+Επιλέξτε μια εκτελούμενη εντολή στην καρτέλα **Shell** και πατήστε **Enter**, ή κάντε κλικ πάνω της, για να δείτε τα καταγεγραμμένα stdout και stderr.
+Χρησιμοποιήστε **↑/↓**, **Page Up/Down** ή **Home** για κύλιση, **End** για παρακολούθηση νέας εξόδου και **Esc** για επιστροφή χωρίς διακοπή της εντολής.
+Η προβολή εμφανίζει την πρόσφατη έξοδο και παραμένει ανοιχτή μετά την έξοδο· η έξοδος που ανακατευθύνεται σε αρχείο δεν περιλαμβάνεται.
+
+## Διάλογοι και αυτόματη συμπλήρωση
+
+| ID                             | Προεπιλογή    | Περιγραφή                                                  |
+| ------------------------------ | ------------- | ---------------------------------------------------------- |
+| `dialog.select.prev`           | `up,ctrl+p`   | Μετακίνηση στο προηγούμενο στοιχείο διαλόγου               |
+| `dialog.select.next`           | `down,ctrl+n` | Μετακίνηση στο επόμενο στοιχείο διαλόγου                   |
+| `dialog.select.page_up`        | `pageup`      | Μετακίνηση μία σελίδα πάνω στον διάλογο                    |
+| `dialog.select.page_down`      | `pagedown`    | Μετακίνηση μία σελίδα κάτω στον διάλογο                    |
+| `dialog.select.home`           | `home`        | Μετακίνηση στο πρώτο στοιχείο διαλόγου                     |
+| `dialog.select.end`            | `end`         | Μετακίνηση στο τελευταίο στοιχείο διαλόγου                 |
+| `dialog.select.submit`         | `return`      | Υποβολή επιλεγμένου στοιχείου διαλόγου                     |
+| `dialog.prompt.submit`         | `return`      | Υποβολή prompt διαλόγου                                    |
+| `dialog.integration.rename`    | `ctrl+r`      | Μετονομασία λογαριασμού ενσωμάτωσης                        |
+| `dialog.integration.delete`    | `ctrl+d`      | Διαγραφή λογαριασμού ενσωμάτωσης                           |
+| `dialog.integration.copy`      | `tab`         | Αντιγραφή συνδέσμου εξουσιοδότησης                         |
+| `dialog.worktree.generate`     | `tab`         | Δημιουργία ονόματος worktree                               |
+| `dialog.move_session.new`      | `ctrl+a`      | Νέο worktree                                               |
+| `dialog.move_session.move`     | `ctrl+m`      | Μετακίνηση συνεδρίας σε worktree                           |
+| `dialog.move_session.delete`   | `ctrl+d`      | Διαγραφή worktree                                          |
+| `dialog.move_session.refresh`  | `ctrl+r`      | Ανανέωση worktrees                                         |
+| `prompt.autocomplete.prev`     | `up,ctrl+p`   | Μετακίνηση στο προηγούμενο στοιχείο αυτόματης συμπλήρωσης  |
+| `prompt.autocomplete.next`     | `down,ctrl+n` | Μετακίνηση στο επόμενο στοιχείο αυτόματης συμπλήρωσης      |
+| `prompt.autocomplete.hide`     | `escape`      | Απόκρυψη αυτόματης συμπλήρωσης                             |
+| `prompt.autocomplete.select`   | `return`      | Επιλογή στοιχείου αυτόματης συμπλήρωσης                    |
+| `prompt.autocomplete.complete` | `tab`         | Ολοκλήρωση στοιχείου αυτόματης συμπλήρωσης                 |
+| `permission.prompt.fullscreen` | `ctrl+f`      | Εναλλαγή πλήρους οθόνης prompt δικαιωμάτων                 |
+| `plugins.toggle`               | `return`      | Εναλλαγή plugin                                            |
+| `dialog.mcp.toggle`            | `space`       | Εναλλαγή διακομιστή MCP                                    |
+| `dialog.plugins.error`         | `space`       | Προβολή σφάλματος plugin                                   |
+| `dialog.plugins.update`        | `ctrl+u`      | Ενημέρωση plugin από τον διάλογο plugins                   |
+| `dialog.plugins.check`         | `ctrl+r`      | Έλεγχος για ενημερώσεις plugin                             |
+
+## Τερματικό και plugins
+
+| ID                      | Προεπιλογή | Περιγραφή                           |
+| ----------------------- | ---------- | ----------------------------------- |
+| `terminal.suspend`      | `ctrl+z`   | Αναστολή τερματικού                 |
+| `terminal.title.toggle` | `none`     | Εναλλαγή τίτλου τερματικού          |
+| `plugins.list`          | `none`     | Άνοιγμα διαλόγου διαχείρισης plugin |
+
+## Which-Key
+
+| ID                         | Προεπιλογή                  | Περιγραφή                                   |
+| -------------------------- | --------------------------- | ------------------------------------------- |
+| `which-key.toggle`         | `ctrl+alt+k`                | Εναλλαγή πίνακα which-key                   |
+| `which-key.layout.toggle`  | `ctrl+alt+shift+k`          | Αλλαγή διάταξης which-key                   |
+| `which-key.pending.toggle` | `ctrl+alt+shift+p`          | Εναλλαγή προεπισκόπησης εκκρεμών which-key  |
+| `which-key.group.previous` | `ctrl+alt+left,ctrl+alt+[`  | Προηγούμενη ομάδα which-key                 |
+| `which-key.group.next`     | `ctrl+alt+right,ctrl+alt+]` | Επόμενη ομάδα which-key                     |
+| `which-key.scroll.up`      | `ctrl+alt+up,ctrl+alt+p`    | Κύλιση which-key πάνω                       |
+| `which-key.scroll.down`    | `ctrl+alt+down,ctrl+alt+n`  | Κύλιση which-key κάτω                       |
+| `which-key.page.up`        | `ctrl+alt+pageup`           | Μετακίνηση which-key μια σελίδα πάνω        |
+| `which-key.page.down`      | `ctrl+alt+pagedown`         | Μετακίνηση which-key μια σελίδα κάτω        |
+| `which-key.home`           | `ctrl+alt+home`             | Μετάβαση στην πρώτη συντόμευση which-key    |
+| `which-key.end`            | `ctrl+alt+end`              | Μετάβαση στην τελευταία συντόμευση which-key|

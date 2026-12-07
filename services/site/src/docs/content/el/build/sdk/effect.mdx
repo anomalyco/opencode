@@ -1,0 +1,102 @@
+---
+title: "Effect SDK"
+description: "Φιλοξενήστε το OpenCode σε ένα πρόγραμμα Effect με το @opencode/sdk/effect, το ενσωματωμένο SDK εγγενές για Effect."
+---
+
+Το `@opencode/sdk/effect` είναι το ενσωματωμένο SDK εγγενές για Effect. Οι λειτουργίες επιστρέφουν τυποποιημένα Effects και Streams, και το κλείσιμο
+του κατόχου Scope απελευθερώνει το router, τις υπηρεσίες Location, τα fibers και τις καταχωρίσεις plugin.
+
+```sh
+bun add @opencode/sdk effect@4.0.1
+```
+
+## Δημιουργία host
+
+Δημιουργήστε το host μέσα στο `Effect.scoped` και, στη συνέχεια, χρησιμοποιήστε τις παραγόμενες ομάδες API ή το ψευδώνυμο `sessions`.
+
+```ts
+import { AbsolutePath, Location, OpenCode } from "@opencode/sdk/effect"
+import { Effect } from "effect"
+
+const program = Effect.scoped(
+  Effect.gen(function* () {
+    const opencode = yield* OpenCode.create()
+    const session = yield* opencode.sessions.create({
+      location: Location.Ref.make({ directory: AbsolutePath.make("/workspace") }),
+    })
+    yield* opencode.sessions.prompt({
+      sessionID: session.id,
+      text: "Review the current changes",
+    })
+    return session
+  }),
+)
+
+const session = await Effect.runPromise(program)
+```
+
+Το ενσωματωμένο host χρησιμοποιεί τις ίδιες τιμές σχήματος, δηλωμένα σφάλματα, επιλογές αιτημάτων και Streams με το
+`@opencode/client/effect`.
+
+```ts
+const info = yield* opencode.server.info()
+const sessions = yield* opencode.sessions.list()
+```
+
+## Ροή συμβάντων
+
+Τα streaming endpoints επιστρέφουν τιμές Effect `Stream`. Κάντε fork τους καταναλωτές στο Scope του host όταν πρέπει να εκτελούνται στο
+παρασκήνιο.
+
+```ts
+import { Effect, Stream } from "effect"
+
+yield* opencode.events.subscribe().pipe(
+  Stream.runForEach((event) => Effect.logInfo("OpenCode event", { type: event.type })),
+  Effect.forkScoped,
+)
+```
+
+## Προσαρμογή
+
+Προσαρμόστε την παρουσία σας του OpenCode καταχωρίζοντας Effect plugins. Χρησιμοποιήστε το ενσωματωμένο
+host για να προσαρμόσετε agents, μοντέλα, εργαλεία και άλλη συμπεριφορά:
+
+```ts
+import { Plugin } from "@opencode/plugin/effect"
+import { Effect } from "effect"
+
+const plugin = Plugin.define({
+  id: "customize-agent",
+  effect: (ctx) =>
+    Effect.gen(function* () {
+      const agent = ctx.agent
+      yield* agent.transform((agents) => {
+        agents.update("build", (agent) => {
+          agent.description = "Builds features and fixes bugs for our team"
+        })
+      })
+    }),
+})
+
+yield* opencode.plugin(plugin)
+```
+
+Δείτε την [πλήρη τεκμηρίωση για Effect plugins](/build/plugins/effect) για plugin
+hooks, transforms, εργαλεία και το πλήρες plugin context.
+
+## Layer
+
+Χρησιμοποιήστε το `OpenCode.layer()` όταν το ενσωματωμένο host πρέπει να είναι υπηρεσία εφαρμογής.
+
+```ts
+import { OpenCode } from "@opencode/sdk/effect"
+import { Effect } from "effect"
+
+const program = Effect.gen(function* () {
+  const opencode = yield* OpenCode.Service
+  return yield* opencode.server.info()
+})
+
+const health = await Effect.runPromise(program.pipe(Effect.provide(OpenCode.layer())))
+```
