@@ -169,7 +169,7 @@ impl ActiveSleep {
 /// Marks plugin `id` as actively used right now (e.g. command, action, or MCP tool dispatch)
 /// without dirtying `Tracked<PluginHost>`.
 pub fn note_in_use(app: &App, id: &str) {
-    let now = *rune::Tracked::untracked(&app.clock);
+    let now = *app.clock;
     rune::Tracked::untracked(&app.plugins).dormant.active.note_in_use(id, now);
 }
 

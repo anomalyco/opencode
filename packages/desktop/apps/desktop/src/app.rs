@@ -133,9 +133,11 @@ pub struct App {
     pub(crate) jobs: jobs::Jobs,
     /// Prompts sent and not yet seen back, for rolling a failed one back (`send_failed.rs`).
     pub unsent: rune::Tracked<send_failed::Log>,
-    /// Wall-clock milliseconds for relative times (fixture: its own fixed "now").
-    pub now_ms: rune::Tracked<i64>,
-    pub(crate) clock: rune::Tracked<f64>,
+    /// Raw clocks never subscribe view regions. Visible ages/countdowns use the minute/second
+    /// slots; animation polls invalidate their own state. Boxes preserve the shared deref API.
+    /// Fixture runs keep their deterministic wall clock.
+    pub now_ms: Box<i64>,
+    pub(crate) clock: Box<f64>,
     pub(crate) waker: rune::Tracked<Option<Waker>>,
     pub(crate) launch: rune::Tracked<launch::Launch>,
     /// The plugins: their panels, commands, menus, settings and MCP tools (`plugin_host`).

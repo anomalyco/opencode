@@ -217,7 +217,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
         State::Active { reset_at } => reset_at,
         _ => None,
     };
-    let description = match formatted_reset(reset_at, *s.now_ms) {
+    let description = match formatted_reset(reset_at, s.now_minute_ms()) {
         Some(time) => t!("session.freeLimit.reset", time = time),
         None => t!("session.freeLimit.noReset").to_owned(),
     };

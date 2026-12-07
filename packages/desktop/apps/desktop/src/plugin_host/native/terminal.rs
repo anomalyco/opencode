@@ -298,7 +298,7 @@ pub fn screen_version(app: &App, session: &str) -> u64 {
     }
     // Untracked clock: `terminal_surface::poll` mutates `TERMINAL` on every bell expiry and
     // 0.5 s cursor blink edge (tracked above), avoiding a 165 Hz `app.clock` subscription.
-    let now = *rune::Tracked::untracked(&app.clock);
+    let now = *app.clock;
     let side = app.kernel.slots.get(&crate::panels::SIDE);
     (
         term.bell.is_ringing(now),

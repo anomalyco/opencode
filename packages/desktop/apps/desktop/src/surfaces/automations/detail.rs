@@ -63,7 +63,7 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, context: &[String]) -> 
                 .flex_wrap()
                 .gap(8.0)
                 .center_y()
-                .child(text(relative_time(at, *s.now_ms)).font(BODY).color(p.muted))
+                .child(text(relative_time(at, s.now_minute_ms())).font(BODY).color(p.muted))
                 .child(text("·").font(BODY).color(p.faint))
                 .child(instant_with_zone(p, format_date(at), at, &info.tz, BODY))
         });
@@ -236,7 +236,7 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
         .center_y()
         .child(text(heading).font(BODY_MED).color(p.danger));
     if let Some(at) = info.last_run_at {
-        title_line = title_line.child(text(format!("· {}", relative_time(at, *s.now_ms))).font(BODY).color(p.muted));
+        title_line = title_line.child(text(format!("· {}", relative_time(at, s.now_minute_ms()))).font(BODY).color(p.muted));
     }
     let mut left = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(title_line);
     if let Some(out) = info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()) {
@@ -314,7 +314,7 @@ fn footer_meta(s: &App, p: &Pal, entry: &Entry) -> El {
             .flex_wrap()
             .gap(4.0)
             .center_y()
-            .child(text(relative_time(at, *s.now_ms)).font(META).color(p.muted))
+            .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
             .child(text("·").font(META).color(p.faint))
             .child(instant_with_zone(p, format_date(at), at, &info.tz, META));
         rows = rows.child(field(p, t!("automations.nextRunLabel"), META, next_val));

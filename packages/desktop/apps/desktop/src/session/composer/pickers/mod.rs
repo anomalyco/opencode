@@ -139,7 +139,7 @@ impl PickerHost for App {
         crate::plugin_host::run_command(self, "usage.view", tx);
     }
     fn picker_now_ms(&self) -> i64 {
-        *self.now_ms
+        self.now_minute_ms()
     }
 
     fn picker_model_actions(&self) -> Vec<ModelAction> {

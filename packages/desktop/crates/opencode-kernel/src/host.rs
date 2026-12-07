@@ -9,6 +9,7 @@ pub trait AppEnv {
         0.0
     }
 
+    /// Raw wall-clock snapshot, without a reactive subscription. Use the coarse clocks for labels.
     fn now_ms(&self) -> i64 {
         0
     }
@@ -17,6 +18,12 @@ pub trait AppEnv {
     /// a separately tracked clock so reading it does not subscribe a view to every frame.
     fn now_minute_ms(&self) -> i64 {
         self.now_ms().div_euclid(60_000) * 60_000
+    }
+
+    /// Second-granularity wall clock for elapsed labels. Reactive hosts override this with a
+    /// separately tracked clock; reading it does not schedule wakes.
+    fn now_second_ms(&self) -> i64 {
+        self.now_ms().div_euclid(1_000) * 1_000
     }
 
     fn zoom(&self) -> f32 {

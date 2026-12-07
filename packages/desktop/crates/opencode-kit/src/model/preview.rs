@@ -21,7 +21,7 @@ use crate::quote::PromptComment;
 pub const VERSION: u8 = 4;
 /// An inline file larger than this keeps its name and kind but not its bytes (the server's
 /// copy fills it in once it answers): a preview stays a few pages of the database.
-const INLINE_MAX: usize = 32 * 1024;
+const INLINE_MAX: usize = 4 * 1024;
 
 fn varint_len(mut v: usize) -> usize {
     let mut n = 1;

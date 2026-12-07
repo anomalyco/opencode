@@ -258,7 +258,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         // per-commit scanning.
         let heights_ver = s
             .transcript_version(&id)
-            .map(|tv| row_height::heights_version(s, &id, tv, &specs, &marks, layout));
+            .map(|_| row_height::heights_version(s, &id, &specs, &marks, layout));
         stack = stack.virtual_rows(
             n,
             80.0,
@@ -298,8 +298,12 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
             // Switching back starts from the heights this tab already drew, rather than
             // mounting a screenful of 80 pt estimates that may each be 2,000 pt replies.
             .virtual_row_heights(move |s: &S, i| s.with_transcript(&height_id, |t| {
+                if i >= height_keys.stable_rows { return None; }
                 let r = height_keys.get(i)?;
-                height_marks.height_for(&r.key, || row_height::shape(s, t, r, layout))
+                height_marks.height_for(&r.key, || {
+                    if height_keys.stable_rows >= height_keys.len() { row_height::shape(s, t, r, layout) }
+                    else { row_height::prefix_shape(s, t, r, layout) }
+                })
             }).flatten());
         if let Some(hv) = heights_ver {
             stack = stack.virtual_row_heights_version(hv);

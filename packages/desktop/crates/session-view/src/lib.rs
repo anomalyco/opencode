@@ -117,9 +117,11 @@ pub trait TimelineHost: Sized + 'static {
     fn display_hz(&self) -> Option<f64> {
         None
     }
+    /// Raw wall-clock snapshot, without a reactive subscription. Labels use the coarse clocks.
     fn now_ms(&self) -> i64 {
         0
     }
+    /// Explicit non-subscribing read, also for hosts whose legacy `now_ms` still tracks reads.
     fn now_ms_untracked(&self) -> i64 {
         self.now_ms()
     }

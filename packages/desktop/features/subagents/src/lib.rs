@@ -201,9 +201,10 @@ pub fn subtree_running(host: &dyn SubagentsHost, id: &str) -> bool {
     host.running_sessions().iter().any(|r| descends(host, r, id))
 }
 
-/// The clock running times count to: the host clock's last whole second.
+/// Subscribe the status bar's region to whole seconds, even while a tool emits no events.
+/// The visible-run poll in `timeline-extras::agent_rows` owns the existing 1 Hz wake.
 pub fn run_clock(host: &dyn SubagentsHost) -> i64 {
-    host.now_ms().div_euclid(1000) * 1000
+    host.now_second_ms()
 }
 
 /// The open activity panel's elapsed-time clock, backed by the host's dedicated clock slot so

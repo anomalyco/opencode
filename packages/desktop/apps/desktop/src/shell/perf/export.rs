@@ -137,7 +137,7 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
     };
     let plugins = rune::Tracked::untracked(&app.plugins);
     let theme = if plugins.dark.get() { "dark" } else { "light" };
-    let now_ms = *rune::Tracked::untracked(&app.now_ms);
+    let now_ms = *app.now_ms;
     let display_hz = app
         .kernel
         .slots
@@ -218,7 +218,7 @@ pub fn start_export(app: &App, done: Completer) {
         done.complete(err_map("No captured frames to export yet"));
         return;
     }
-    let now_ms = *rune::Tracked::untracked(&app.now_ms);
+    let now_ms = *app.now_ms;
     let stem = filename_stem(now_ms);
     let meta = build_meta(app, slot);
     let capture = capture_snapshot(slot, meta);

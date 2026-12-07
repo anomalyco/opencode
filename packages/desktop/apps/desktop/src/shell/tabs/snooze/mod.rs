@@ -378,7 +378,7 @@ pub fn snooze(s: &mut App, uid: &str, until_ms: i64, tx: &mut Tx) {
     *s.gestures.tab_closed_ms = closed_ms;
     let effects = s.kernel.slots.get_mut(&SNOOZE).step(Event::Snoozed(Away { tab, index, until_ms }));
     run(s, effects, tx);
-    let title = opencode_i18n::t!("rune.tabs.snooze.until", time = when(until_ms, *s.now_ms));
+    let title = opencode_i18n::t!("rune.tabs.snooze.until", time = when(until_ms, s.now_minute_ms()));
     crate::undo::offer_now(s, &title, crate::undo::Undoable::Snoozed { uid: uid.to_owned(), shown });
 }
 
@@ -433,7 +433,7 @@ fn when(at_ms: i64, now_ms: i64) -> String {
 /// it back now (`wake:<uid>`).
 fn row(s: &App, away: &Away) -> Item {
     let (title, dir) = title(s, away);
-    Item::new(format!("wake:{}", away.tab.uid()), tab_title(&title)).project(dir).note(when(away.until_ms, *s.now_ms))
+    Item::new(format!("wake:{}", away.tab.uid()), tab_title(&title)).project(dir).note(when(away.until_ms, s.now_minute_ms()))
 }
 
 /// The Snoozed group's rows whose title `keep` keeps, soonest back first.
@@ -468,7 +468,7 @@ pub fn menu_lines(s: &App, uid: &str) -> Vec<Line> {
 
 /// The Snooze submenu itself.
 pub fn submenu(s: &App) -> Menu {
-    let now = *s.now_ms;
+    let now = s.now_minute_ms();
     let mut menu = Menu::new(opencode_i18n::t!("rune.tabs.snooze"))
         .min_width(272.0)
         .items(For::ALL.map(|f| Item::new(f.id(), f.label()).note(when(f.until(now), now))));

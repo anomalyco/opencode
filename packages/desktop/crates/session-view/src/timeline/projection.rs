@@ -50,11 +50,11 @@ pub struct Projection {
     /// Which projection made the rows: a virtual list keeps the keys of the last commit given
     /// the same one (`El::virtual_rows_version`).
     pub generation: u64,
-    /// Monotonic counter incremented on every newly constructed `Projection`, even when
-    /// `same_keys` reuses `generation`, so `El::virtual_row_heights_version` invalidates when
-    /// per-row fields (`live`, `streaming`, `pt`, `under`, `divider`, `above`, `below`, `top`)
-    /// change under identical keys.
-    pub content_generation: u64,
+    /// Revision of the settled prefix, independent of streamed edits in the newest span.
+    pub heights_generation: u64,
+    /// While busy, known heights stop before the newest span (including its preceding seam).
+    /// Those rows are measured normally, never seeded from an obsolete recalled height.
+    pub stable_rows: usize,
 }
 
 impl Projection {
@@ -67,6 +67,7 @@ impl Projection {
         t: &Transcript,
         same: Option<u64>,
         older: bool,
+        heights: (u64, usize),
     ) -> Projection {
         let mut starts = Vec::with_capacity(spans.len());
         let mut len = 0;
@@ -79,9 +80,7 @@ impl Projection {
             GENERATION.set(g);
             g
         });
-        let content_generation = CONTENT_GENERATION.get().wrapping_add(1);
-        CONTENT_GENERATION.set(content_generation);
-        let mut p = Projection { spans, starts, len, seams: Vec::new(), turns, older, generation, content_generation };
+        let mut p = Projection { spans, starts, len, seams: Vec::new(), turns, older, generation, heights_generation: heights.0, stable_rows: heights.1 };
         p.seams = p.space_seams(t, prev);
         // The first row with messages still to land above takes no room over it: the row that
         // lands above it brings the room between them (`rhythm::space_at`), so the first row is
@@ -233,6 +232,7 @@ struct Session {
     /// above it (an older page).
     top: Option<String>,
     rows: Rc<Projection>,
+    heights_generation: u64,
     /// A partial projection's spans above, projected a span a frame and landed at once ([`poll`]).
     fill: Fill,
 }
@@ -300,8 +300,8 @@ thread_local! {
     static SESSIONS: RefCell<SessionLru<OwnedSessionKey, Session, KEPT>> = RefCell::new(SessionLru::new());
     /// Each projection's number; 0 is the empty one.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
-    /// Each constructed projection's content number; 0 is the empty default.
-    static CONTENT_GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// Each settled-prefix revision; 0 is the empty default.
+    static HEIGHTS_GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Moves when a partial projection was filled in, so the timeline's region builds again.
     static WANTED: Cell<u64> = const { Cell::new(0) };
 }
@@ -311,7 +311,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     let whole = |s: &S| {
         let inp = Inputs::read(s, t);
         let out = span::project(s, t, &inp, 0..inp.shown, true);
-        Rc::new(Projection::new(out.chunks, out.turns, None, t, None, s.more_above(&t.session)))
+        Rc::new(Projection::new(out.chunks, out.turns, None, t, None, s.more_above(&t.session), (next_heights_generation(), usize::MAX)))
     };
     let Some(version) = s.transcript_version(&t.session) else { return whole(s) };
     let fold_user = s.fold_user_messages();
@@ -383,7 +383,7 @@ fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, v
     let top = messages.get(top).map(|m| m.id().to_owned());
     let mut newest_shapes = Vec::new();
     refresh_shapes(t, inp, start..inp.shown, 0, &mut newest_shapes);
-    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, rows: Rc::default(), fill: Fill::Idle })
+    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, rows: Rc::default(), heights_generation: next_heights_generation(), fill: Fill::Idle })
 }
 
 /// The transcript or the newest span's inputs changed: the spans above whose messages didn't
@@ -435,6 +435,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         stamps_of(t, inp, &ranges, from, &mut stamps);
         for (sp, stamp) in k.spans.iter_mut().zip(stamps) {
             if sp.stamp != stamp {
+                k.heights_generation = next_heights_generation();
                 sp.out = span::project(s, t, inp, sp.range.clone(), false);
                 sp.stamp = stamp;
             }
@@ -464,6 +465,14 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     k.spans.extend(added);
     let range = start..inp.shown;
     let shifted = moved_rows || k.newest.0.start != start;
+    // A host without an edit range conservatively reports 0. Historical content edits must
+    // invalidate even when they preserve every row key and structural message stamp.
+    if shifted || dirty <= k.newest.0.start || inp.shown < k.newest.0.end
+        || k.tail.older != tail.older || k.tail.busy != tail.busy
+        || (!tail.busy && (k.version != version || k.tail != tail))
+    {
+        k.heights_generation = next_heights_generation();
+    }
     if shifted { k.newest_shapes.clear(); }
     let changed = refresh_shapes(t, inp, range.clone(), if shifted { 0 } else { dirty }, &mut k.newest_shapes);
     // A reasoning word changes what its row draws, not which rows the turn projects. Reuse
@@ -524,6 +533,7 @@ fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) ->
         k.fill = Fill::Climbing { top, spans: climbed };
         return (k, false);
     }
+    k.heights_generation = next_heights_generation();
     climbed.reverse();
     climbed.append(&mut k.spans);
     k.spans = climbed;
@@ -580,7 +590,8 @@ fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session {
     turns.extend_from_slice(&k.newest.1.turns);
     let older = inp.older || k.top() > 0;
     let old = &k.rows.spans;
-    if k.rows.older == older
+    if k.rows.heights_generation == k.heights_generation
+        && k.rows.older == older
         && k.rows.turns == turns
         && old.len() == spans.len()
         && old.iter().zip(&spans).all(|(a, b)| Rc::ptr_eq(a, b))
@@ -590,8 +601,19 @@ fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session {
     let new_len: usize = spans.iter().map(|c| c.len()).sum();
     let same = same_keys(old, k.rows.len, &spans, new_len).then_some(k.rows.generation);
     let prev = Some(&*k.rows);
-    k.rows = Rc::new(Projection::new(spans, turns, prev, t, same, older));
+    let stable_rows = if k.tail.busy {
+        k.spans.iter().flat_map(|sp| &sp.out.chunks).map(|c| c.len()).sum::<usize>().saturating_sub(1)
+    } else {
+        new_len
+    };
+    k.rows = Rc::new(Projection::new(spans, turns, prev, t, same, older, (k.heights_generation, stable_rows)));
     k
+}
+
+fn next_heights_generation() -> u64 {
+    let next = HEIGHTS_GENERATION.get().wrapping_add(1);
+    HEIGHTS_GENERATION.set(next);
+    next
 }
 
 /// Where the newest span starts: the last prompt after `from` a span can start at, else `from`.

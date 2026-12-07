@@ -181,7 +181,7 @@ impl SubagentsHost for App {
 
     fn activity_clock_sec(&self) -> i64 {
         let sec = *self.kernel.slots.get(&ACTIVITY_CLOCK);
-        if sec > 0 { sec } else { rune::Tracked::untracked(&self.now_ms).div_euclid(1000) }
+        if sec > 0 { sec } else { self.now_ms.div_euclid(1000) }
     }
 
     fn set_activity_clock_sec(&mut self, second: i64) {

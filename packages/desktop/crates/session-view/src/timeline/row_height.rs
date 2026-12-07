@@ -148,15 +148,18 @@ fn math_version() -> u64 {
 /// `Marks::height_for`, `layout`, and `shape` so steady-state commits (composer keystrokes,
 /// `plugin:perf` ticks, warm tab returns) skip scanning `0..specs.len()`.
 ///
+/// Tail content and appended row count deliberately do not enter the stamp: the newest span
+/// of a busy turn has no supplied known heights, so Rune measures it while keeping the prefix. Edits
+/// before that span and new turn boundaries advance `Projection::heights_generation`.
+///
 /// `Tracked` cells read by `shape` (`expanded`, `code_wrap_overrides`, `working_state`,
-/// `line_hold`, `diagrams`, `media_store`, `user_status_version`, `user_glow_at`,
+/// `diagrams`, `media_store`, `user_status_version`, `user_glow_at`,
 /// and `MATH_GEN`) are captured per-scan by Rune's `tracked_reads` inside
 /// `sync_known_heights_checked` (including across warm `RecentVirtuals` restores), avoiding both
 /// `timeline-fade` over-invalidation and `O(disclosures)` scans on streaming deltas.
 pub(super) fn heights_version<S: TimelineHost>(
     s: &S,
     session: &str,
-    transcript_ver: u64,
     specs: &super::Projection,
     marks: &crate::recall::Marks,
     layout: u64,
@@ -165,7 +168,7 @@ pub(super) fn heights_version<S: TimelineHost>(
     let media = s.media_store();
     let mut h = DefaultHasher::new();
     (
-        (session, transcript_ver, specs.generation, specs.content_generation, specs.len()),
+        (s.transcript_source_id(), session, specs.heights_generation),
         (layout, marks.resting_stamp(), [crate::style::narrow(), s.fold_user_messages(), s.assistive()]),
         (opencode_kit::model::prompt_extras_generation(), crate::diagram::shown_id()),
         (media.markdown.version(), media.videos.version(), math_version()),
@@ -201,6 +204,16 @@ fn quote_open_stamp(expanded: &crate::disclosure::Disclosures, id: &str) -> Opti
 }
 
 pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
+    shape_inner(s, t, r, layout, false)
+}
+
+/// Prefix edits have their own revision. Reading the active reveal/working cells here would
+/// otherwise subscribe every historical height to each tail token, defeating the suffix cache.
+pub(super) fn prefix_shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
+    shape_inner(s, t, r, layout, true)
+}
+
+fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64, prefix: bool) -> Option<u64> {
     if let RowContent::User { message, above, below, top } = &r.content {
         let Message::User { id, text, .. } = t.messages.get(*message)? else { return None };
         if s.user_glow_at(id).is_some()
@@ -238,11 +251,14 @@ pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout:
     let RowContent::TurnText { message, part, live: false, pt } = &r.content else { return None };
     if r.streaming || crate::disclosure::is_shutting(s, &r.key) { return None; }
     let Message::Assistant(a) = t.messages.get(*message)? else { return None };
-    if s.line_hold().paced(&t.session, &a.id, *part).is_some() { return None; }
-    // The current turn may still be landing after the final token. Older turns keep
-    // their seeds while it does so.
-    if let Some(prompt) = t.messages[..*message].iter().rev().find(|m| matches!(m, Message::User { .. }))
-        && s.working_state().is_settling(&t.session, prompt.id()) { return None; }
+    {
+        let _paused = prefix.then(rune::tracked::Paused::new);
+        if s.line_hold().paced(&t.session, &a.id, *part).is_some() { return None; }
+        // Still refuse a measurement caught mid-motion. The mutable newest span never supplies
+        // known heights; a historical edit advances the prefix revision before it can use one.
+        if let Some(prompt) = t.messages[..*message].iter().rev().find(|m| matches!(m, Message::User { .. }))
+            && s.working_state().is_settling(&t.session, prompt.id()) { return None; }
+    }
     let Part::Text { text: body } = a.parts.get(*part)? else { return None };
     let scan = text_scan(a.part_gen(*part), body, false);
     let mut h = DefaultHasher::new();

@@ -224,7 +224,7 @@ const OFFSET_CACHE_CAP: usize = 1024;
 /// Match `tick.rs`: fixture/story/demo runs use the deterministic `app.now_ms` clock,
 /// while live windows and the `app` half read live integer Unix ms from `wall_ms()`.
 fn current_now_ms() -> i64 {
-    cx::with_app(|app| (!app.live()).then(|| *rune::Tracked::untracked(&app.now_ms)))
+    cx::with_app(|app| (!app.live()).then(|| *app.now_ms))
         .flatten()
         .unwrap_or_else(opencode_platform::wall_ms)
 }
