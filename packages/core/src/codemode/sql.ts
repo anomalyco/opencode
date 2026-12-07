@@ -6,16 +6,20 @@ import { SessionTable } from "../session/sql.js"
  * Latest persisted idle Code Mode REPL root snapshot per session.
  * Unloaded top-level bindings live in `codemode_repl_blob` and are referenced via `codemode_repl_blob_ref`.
  */
+export interface CodeModeReplMetadata {
+  readonly mode?: string
+  readonly build?: string
+}
+
 export const CodeModeReplSessionTable = sqliteTable("codemode_repl_session", {
   session_id: text()
     .$type<SessionSchema.ID>()
     .primaryKey()
     .references(() => SessionTable.id, { onDelete: "cascade" }),
-  mode_key: text().notNull(),
   visible_seq: integer().notNull(),
   root_blob: blob({ mode: "buffer" }).notNull(),
   bytes: integer().notNull(),
-  binding_names: text({ mode: "json" }).notNull().$type<ReadonlyArray<string>>(),
+  metadata: text({ mode: "json" }).$type<CodeModeReplMetadata>(),
   time_updated: integer().notNull(),
 })
 

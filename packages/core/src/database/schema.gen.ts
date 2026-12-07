@@ -97,11 +97,10 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       yield* tx.run(`
         CREATE TABLE \`codemode_repl_session\` (
           \`session_id\` text PRIMARY KEY,
-          \`mode_key\` text NOT NULL,
           \`visible_seq\` integer NOT NULL,
           \`root_blob\` blob NOT NULL,
           \`bytes\` integer NOT NULL,
-          \`binding_names\` text NOT NULL,
+          \`metadata\` text,
           \`time_updated\` integer NOT NULL,
           CONSTRAINT \`fk_codemode_repl_session_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
         );

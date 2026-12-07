@@ -20,9 +20,11 @@ import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { Tool } from "@opencode/core/tool"
 import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
+import { ClassifyTool } from "@opencode/core/tool/plugin/classify"
 import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import type { DecisionRequest } from "@opencode/schema/generate"
 import { Effect, Layer, Schedule, Stream } from "effect"
 import { makeWorker } from "./fixture/machine-worker"
 import { advance } from "./lib/clock"
@@ -36,6 +38,7 @@ const MP4 = Uint8Array.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 
 
 const fixture = {
   starts: [] as Generate.VideoInput[],
+  decisions: [] as DecisionRequest[],
   reads: [] as { model: Model.Ref; id: string }[],
   assertions: [] as Permission.AssertInput[],
   denyAction: undefined as string | undefined,
@@ -68,7 +71,23 @@ const it = testEffect(
       Generate.Service.of({
         text: () => Effect.succeed(""),
         image: () => Effect.die("unused"),
-        decisions: () => Effect.die("unused"),
+        decisions: (input) =>
+          Effect.sync(() => {
+            fixture.decisions.push(input)
+            return {
+              answers: input.questions.map((question) =>
+                question.type === "choice"
+                  ? {
+                      type: "choice" as const,
+                      name: question.name,
+                      choice: question.choices[0].value,
+                      probabilities: [{ value: question.choices[0].value, probability: 1 }],
+                      confidence: 1,
+                    }
+                  : { type: "predicate" as const, name: question.name, probability: 0.9 },
+              ),
+            }
+          }),
         video: {
           start: (input) =>
             Effect.suspend(() => {
@@ -107,6 +126,7 @@ const videoModel = (providerID: string, id: string) =>
 const setup = (providerID = "test") =>
   Effect.gen(function* () {
     fixture.starts.length = 0
+    fixture.decisions.length = 0
     fixture.reads.length = 0
     fixture.assertions.length = 0
     fixture.denyAction = undefined
@@ -354,6 +374,81 @@ describe("generate_video", () => {
         ["take.mp4"],
         ["take-1.mp4"],
       ])
+    }),
+  )
+})
+
+describe("classify", () => {
+  it.live("registers once a decision model is available and returns answers by name", () =>
+    Effect.gen(function* () {
+      const { session } = yield* setup()
+      yield* ClassifyTool.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+      const classify = Tool.Service.use((registry) => registry.list()).pipe(
+        Effect.map((tools) => tools.some((tool) => tool.name === ClassifyTool.name && tool.options?.codemode === true)),
+      )
+      expect(yield* classify).toBe(false)
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((editor) =>
+        editor.models.update(Provider.ID.make("test"), Model.ID.make("judge"), (model) => {
+          model.type = "decision"
+        }),
+      )
+      yield* classify.pipe(
+        Effect.repeat({ until: (value) => value, schedule: Schedule.spaced("5 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+
+      const result = yield* executeTool(yield* Tool.Service, {
+        sessionID: session.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-classify",
+          name: ClassifyTool.name,
+          input: {
+            input: "Sorry about that, refunding you now.",
+            questions: [{ type: "predicate", name: "apology", instructions: "The reply apologizes." }],
+          },
+        },
+      })
+      expect(result.output).toEqual({ apology: { type: "predicate", probability: 0.9 } })
+      expect(result.content).toEqual([{ type: "text", text: "apology: true 0.9" }])
+      expect(result.metadata).toMatchObject({ model: "test/judge" })
+      expect(fixture.decisions).toMatchObject([
+        {
+          model: { providerID: "test", id: "judge" },
+          input: [{ type: "text", text: "Sorry about that, refunding you now." }],
+        },
+      ])
+
+      // Loose input: one object becomes a JSON part, and numeric choices are sent and answered as strings.
+      const call = (input: Record<string, unknown>) =>
+        Tool.Service.use((registry) =>
+          executeTool(registry, {
+            sessionID: session.id,
+            ...toolIdentity,
+            call: { type: "tool-call", id: `call-${JSON.stringify(input)}`, name: ClassifyTool.name, input },
+          }),
+        )
+      const rating = yield* call({
+        input: { stars: 5, text: "Great" },
+        questions: [
+          { type: "choice", name: "rating", instructions: "The rating.", choices: [{ value: 5 }, { value: 1 }] },
+        ],
+      })
+      expect(rating.output).toEqual({
+        rating: { type: "choice", choice: "5", probabilities: [{ value: "5", probability: 1 }], confidence: 1 },
+      })
+      expect(fixture.decisions[1]).toMatchObject({
+        input: [{ type: "json", value: { stars: 5, text: "Great" } }],
+        questions: [{ choices: [{ value: "5" }, { value: "1" }] }],
+      })
+      expect(yield* call({ input: "x", questions: ["Is it a bug?"] })).toMatchObject({
+        status: "error",
+        error: {
+          message: expect.stringContaining('questions[0]: Expected a question object, e.g. { type: "predicate"'),
+        },
+      })
     }),
   )
 })

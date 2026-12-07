@@ -10,7 +10,7 @@ use opencode_service::ts_command::write_script;
 const FAKE: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > "$DELEGATE_DIR/args"
 echo "$$" > "$DELEGATE_DIR/pid"
-echo "print-logs=$OPENCODE_PRINT_LOGS" > "$DELEGATE_DIR/env"
+echo "print-logs=$OPENCODE_PRINT_LOGS token=$OSC7577_TOKEN" > "$DELEGATE_DIR/env"
 cat
 echo "to stderr" >&2
 exit "${DELEGATE_EXIT:-0}"
@@ -36,6 +36,7 @@ impl Fake {
             .env("DELEGATE_DIR", self.dir.path())
             .env("DELEGATE_EXIT", exit.to_string())
             .env_remove("OPENCODE_PRINT_LOGS")
+            .env("OSC7577_TOKEN", "dummy-token-replace-me")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -82,7 +83,8 @@ fn the_child_keeps_the_process_stdio_and_exit_code() {
     assert!(stderr.contains("message=\"cli starting\"") && stderr.ends_with("\nto stderr\n"), "{stderr}");
     // On Unix the TypeScript binary replaces the process, so `serve --service` registers this pid.
     assert_eq!(fake.read("pid").trim(), pid.to_string());
-    assert_eq!(fake.read("env"), "print-logs=1\n");
+    // The pane's OSC 7577 token never reaches a child.
+    assert_eq!(fake.read("env"), "print-logs=1 token=\n");
 }
 
 #[test]

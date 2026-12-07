@@ -31,7 +31,7 @@ describe("title model selection", () => {
         const selection = createTitleModelSelection(
           {
             ready: Object.assign(() => true, { promise: undefined }),
-            listed: () => [],
+            list: () => [],
             find: () => undefined,
             favorite: { list: () => [], toggle() {} },
             setVisibility() {},

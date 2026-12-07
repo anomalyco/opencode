@@ -262,7 +262,12 @@ const locations = makeGlobalNode({
                             )
                           : localEnvironment,
                       ),
-                      Machines.node.mock({ caseInsensitive: () => undefined }),
+                      Machines.node.mock({
+                        caseInsensitive: () => undefined,
+                        isRelayed: () => false,
+                        hasCustomRelays: () => false,
+                        setCustomRelays: () => {},
+                      }),
                       SessionStore.node.replace(Layer.succeed(SessionStore.Service, store)),
                       PermissionSaved.node.replace(Layer.succeed(PermissionSaved.Service, saved)),
                       Location.node.replace(Layer.succeed(Location.Service, { ...ref, project })),

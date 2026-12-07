@@ -18,7 +18,7 @@ session only: the home screen and the prompt box are as with it off. Delete this
 ## No directory and branch at rest
 
 - TypeScript: the prompt footer shows `directory:branch` while the session is idle
-  (`packages/tui/src/component/prompt/index.tsx:1719-1720`).
+  (`packages/tui/src/component/prompt/index.tsx:1786-1807`).
 - Rust, quiet: the label is empty while idle (`crates/tui/src/prompt/editor.rs`, `refresh`). The spinner and
   `esc interrupt` still take its place while a reply runs.
 - Reason: the directory and branch change rarely; the sidebar's footer shows them.

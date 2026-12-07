@@ -1,16 +1,13 @@
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Model } from "@opencode/schema/model"
-import { Clock, Deferred, Effect, Exit, Option, Schema } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
-import type { ServerResponse } from "node:http"
 import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
 import { OauthDPoP } from "../../oauth/dpop.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
-import { OauthCallbackPage } from "../../oauth/page.js"
-import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
@@ -234,80 +231,35 @@ export const GoogleAIPlanPlugin = define({
 const authorize = (http: HttpClient.HttpClient, storage: Context["storage"]) =>
   Effect.gen(function* () {
     const reconsent = (yield* storage.get(reconsentKey)) === true
-    const { verifier, challenge } = yield* OauthLoopback.pkce()
-    const state = random()
-    const nonce = random()
+    const nonce = OauthLoopback.random()
     const key = yield* Effect.promise(OauthDPoP.key)
-    // `response` is the browser's pending callback request; a pasted redirect has none.
-    const callback = yield* Deferred.make<{ code: string; response?: ServerResponse }, Error>()
-    const { port } = yield* OauthLoopback.listenLoopback({
-      port: 0,
-      closeConnections: true,
-      handler: (request, response) => {
-        const url = new URL(request.url ?? "/", "http://127.0.0.1")
-        if (request.method !== "GET" || url.pathname !== "/oauth2callback") {
-          response.writeHead(404).end()
-          return
-        }
-        // A stray request (a stale tab, a prefetch) must not end the sign-in, so only a matching state settles it.
-        if (url.searchParams.get("state") !== state) {
-          response.writeHead(400).end("Invalid OAuth state")
-          return
-        }
-        const error = callbackError(url.searchParams)
-        if (error) {
-          response
-            .writeHead(400, { "Content-Type": "text/html" })
-            .end(
-              url.searchParams.get("error") === "access_denied"
-                ? OauthCallbackPage.cancelled({ provider: name })
-                : OauthCallbackPage.error(error, { provider: name }),
-            )
-          Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
-          return
-        }
-        if (!Deferred.doneUnsafe(callback, Exit.succeed({ code: url.searchParams.get("code") ?? "", response })))
-          response.writeHead(409).end("OAuth callback already received")
-      },
+    const flow = yield* OauthLoopback.codeFlow({
+      provider: name,
+      path: "/oauth2callback",
+      // A stray request (a stale tab, a prefetch) must not end the sign-in, so only a matching state settles it.
+      ignoreStateMismatch: true,
+      error: callbackError,
     })
-    const redirect = `http://127.0.0.1:${port}/oauth2callback`
     return {
       mode: "auto" as const,
       url: `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
         client_id: clientID,
-        redirect_uri: redirect,
+        redirect_uri: flow.redirect,
         response_type: "code",
         scope: `openid email profile ${quotaScope}`,
         access_type: "offline",
-        code_challenge: challenge,
+        code_challenge: flow.challenge,
         code_challenge_method: "S256",
-        state,
+        state: flow.state,
         nonce,
         // Google's guidance: omit prompt, unless the last sign-in came back without a refresh token.
         ...(reconsent ? { prompt: "consent" } : {}),
       }).toString()}`,
       instructions: "Complete Google sign-in in your browser.",
-      callback: Effect.gen(function* () {
-        const request = yield* Deferred.await(callback)
-        const respond = (error?: string) => OauthLoopback.answer(request.response, name, error)
-        return yield* signIn(http, storage, { code: request.code, redirect, verifier, nonce, key }).pipe(
-          Effect.tap(() => respond()),
-          Effect.tapError((error) => respond(error.message)),
-          // Bun's server.closeAllConnections() leaves an unanswered callback response pending.
-          Effect.onInterrupt(() => Effect.sync(() => request.response?.destroy())),
-        )
-      }),
-      // Not `OauthRedirect.submit`: a pasted cancellation gets the same neutral message as the browser's.
-      submit: (pasted: string) =>
-        OauthRedirect.pasted(pasted, state).pipe(
-          Effect.flatMap((result) => {
-            const error = callbackError(result.params)
-            return error
-              ? Deferred.fail(callback, new Error(error))
-              : Deferred.succeed(callback, { code: result.params.get("code") ?? "" })
-          }),
-          Effect.asVoid,
-        ),
+      callback: flow.callback((received) =>
+        signIn(http, storage, { code: received.code, redirect: flow.redirect, verifier: flow.verifier, nonce, key }),
+      ),
+      submit: flow.submit,
     }
   })
 
@@ -376,7 +328,7 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
       key: metadata.dpopKey,
       nonce: metadata.dpopNonce,
     }
-    let result = yield* post(http, form, { ...proof, jti: random(24) })
+    let result = yield* post(http, form, { ...proof, jti: OauthLoopback.random(24) })
     // Two rejections are fixed by retrying once each, in either order. A stale nonce (and none at all after sign-in,
     // since sign-in and refresh use separate nonces) gets `use_dpop_nonce` with a fresh nonce. A clock more than 10s
     // ahead of Google's gets `invalid_dpop_proof`; the retry takes the proof time from the response's `Date` header.
@@ -385,7 +337,7 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
       else if (result.error === "invalid_dpop_proof" && proof.iat === undefined && result.serverTime)
         proof.iat = result.serverTime
       else break
-      result = yield* post(http, form, { ...proof, jti: random(24) })
+      result = yield* post(http, form, { ...proof, jti: OauthLoopback.random(24) })
     }
     if (result.error === "invalid_grant" || result.error === "unauthorized_client")
       return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Sign in with Google again.`))
@@ -501,10 +453,6 @@ function retryIn(message: string) {
 function duration(seconds: number) {
   const total = Math.max(1, Math.round(seconds / 60))
   return total >= 60 ? `${Math.floor(total / 60)}h ${total % 60}m` : `${total}m`
-}
-
-function random(bytes = 32) {
-  return Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString("base64url")
 }
 
 async function sha256(text: string) {

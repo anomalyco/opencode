@@ -670,10 +670,12 @@ it.effect("keeps a message whole when a rekey falls between its frames, in each 
         data: randomBytes(150_000),
       }
       link.served.connection.send(down)
-      link.served.connection.send(release("next"))
       link.worker.send(up)
       link.worker.send(started("next"))
-      expect(yield* collect(Stream.take(link.worker.messages, 2))).toEqual([down, release("next")])
+      // Wait for `down` before sending `release` so priority scheduling cannot deterministically preempt it.
+      expect(yield* collect(Stream.take(link.worker.messages, 1))).toEqual([down])
+      link.served.connection.send(release("next"))
+      expect(yield* collect(Stream.take(link.worker.messages, 1))).toEqual([release("next")])
       expect(yield* collect(Stream.take(link.served.connection.messages, 2))).toEqual([up, started("next")])
       // Past the handshake and the first message: four frames, then one.
       expect(link.carrier.sent.byHome.slice(2).map((frame) => frame.length === 65_535)).toEqual([
@@ -816,4 +818,106 @@ it.effect("returns single-piece Frames.read without copying the decrypted frame 
     expect(read.buffer).toBe(payload.buffer)
     expect(read.byteOffset).toBe(1)
   }),
+)
+
+it.effect("sends prioritized messages ahead of queued normal messages while keeping FIFO within each lane", () =>
+  Effect.gen(function* () {
+    const carrier = yield* wires()
+    const startedFirst = yield* Deferred.make<void>()
+    const unblockFirst = yield* Deferred.make<void>()
+    let firstBlocked = true
+    const gated: Link.Carrier = {
+      send: (message) =>
+        Effect.gen(function* () {
+          if (firstBlocked) {
+            firstBlocked = false
+            yield* Deferred.succeed(startedFirst, undefined)
+            yield* Deferred.await(unblockFirst)
+          }
+          yield* carrier.home.send(message)
+        }),
+      receive: carrier.home.receive,
+    }
+    const link = yield* Frames.open(gated, plain, strings, {
+      prioritize: (message) => message.startsWith("high:"),
+    })
+    link.send("normal:1")
+    yield* Deferred.await(startedFirst)
+    link.send("normal:2")
+    link.send("high:1")
+    link.send("normal:3")
+    link.send("high:2")
+    yield* Deferred.succeed(unblockFirst, undefined)
+    const received = yield* Effect.forEach(
+      Array.from({ length: 5 }),
+      () => Effect.map(Frames.read(carrier.worker, plain.receive), (bytes) => new TextDecoder().decode(bytes)),
+    )
+    expect(received).toEqual(["normal:1", "high:1", "high:2", "normal:2", "normal:3"])
+  }),
+)
+
+it.effect("drops queued high and normal messages cleanly when a prioritized Frames.open scope closes", () =>
+  Effect.gen(function* () {
+    const carrier = yield* wires()
+    const started = yield* Deferred.make<void>()
+    const hold = yield* Deferred.make<void>()
+    const gated: Link.Carrier = {
+      send: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(hold))),
+      receive: carrier.home.receive,
+    }
+    const scope = yield* Scope.make()
+    const link = yield* Frames.open(gated, plain, strings, {
+      prioritize: (message) => message.startsWith("high:"),
+    }).pipe(Scope.provide(scope))
+    link.send("normal:1")
+    yield* Deferred.await(started)
+    link.send("normal:2")
+    link.send("high:1")
+    yield* Scope.close(scope, Exit.void)
+    expect(yield* withinASecond(collect(link.messages))).toEqual(Option.some([]))
+    link.send("high:after")
+    link.send("normal:after")
+    yield* Effect.yieldNow
+    expect(carrier.sent.byHome).toEqual([])
+  }),
+)
+
+it.effect("prioritizes control and small fs messages ahead of queued bulk fs writes on Link.serve", () =>
+  home(
+    Effect.gen(function* () {
+      const paired = yield* enrol("gpu")
+      const carrier = yield* wires()
+      const bulk1: Machine.ToWorker = {
+        type: "fs",
+        req: 1,
+        call: "write",
+        path: "/bulk1",
+        bytes: new Uint8Array(20 * 1024).fill(1),
+      }
+      const bulk2: Machine.ToWorker = {
+        type: "fs",
+        req: 2,
+        call: "append",
+        path: "/bulk2",
+        bytes: new Uint8Array(20 * 1024).fill(2),
+      }
+      const smallWrite: Machine.ToWorker = {
+        type: "fs",
+        req: 3,
+        call: "write",
+        path: "/small",
+        bytes: new Uint8Array(1024).fill(3),
+      }
+      const stat: Machine.ToWorker = { type: "fs", req: 4, call: "stat", path: "/probe" }
+      const control = release("ctrl")
+      const link = yield* linked({ home: paired.home, identity: paired.worker }, { wires: carrier })
+      link.served.connection.send(bulk1)
+      link.served.connection.send(bulk2)
+      link.served.connection.send(smallWrite)
+      link.served.connection.send(stat)
+      link.served.connection.send(control)
+      const delivered = yield* collect(Stream.take(link.worker.messages, 5))
+      expect(delivered).toEqual([smallWrite, stat, control, bulk1, bulk2])
+    }),
+  ),
 )
