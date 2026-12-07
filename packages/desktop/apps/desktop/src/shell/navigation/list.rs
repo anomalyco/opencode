@@ -506,7 +506,7 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         .child(
             icon(&ic::CHEVRON_DOWN, 12.0)
                 .color(p.icon_muted)
-                .rotate(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
                 .mirror_in_rtl(),
         )
         .children(dot)

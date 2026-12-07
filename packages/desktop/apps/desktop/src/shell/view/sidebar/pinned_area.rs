@@ -313,9 +313,9 @@ const CHEVRON: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
 pub(super) fn group_chevron(p: &Pal, open: bool, toggle: &str) -> El {
     let chevron = icon(&ic::FILL_TRIANGLE_DOWN, 14.0)
         .color(p.icon_muted)
-        .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+        .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
         .mirror_in_rtl()
-        .rotate_motion(CHEVRON);
+        .motion(Spring::new(0.15, 0.0));
     if session_view::style::hover_none() {
         return chevron;
     }

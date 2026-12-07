@@ -156,7 +156,7 @@ fn step_button_shell(p: &Pal, up: bool, enabled: bool) -> El {
         ("terminal-find-next", opencode_i18n::t!("ui.fileSearch.nextMatch"), Bind::FindNext)
     };
     let glyph = icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted);
-    let glyph = if up { glyph.rotate(std::f32::consts::PI) } else { glyph };
+    let glyph = if up { glyph.icon_rotation(std::f32::consts::PI) } else { glyph };
     let b = row()
         .key(key)
         .role("button")

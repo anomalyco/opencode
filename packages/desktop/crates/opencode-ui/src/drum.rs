@@ -160,6 +160,33 @@ impl<'a> Drum<'a> {
 
     pub fn build(self) -> El {
         let line = self.font.line_px();
+        if self.reduced {
+            DRUMS.with(|cell| {
+                cell.borrow_mut().drums.remove(&self.key);
+            });
+            let face_el = match self.face {
+                Some(render) => render(&self.text, true),
+                None => {
+                    let t = text(self.text.clone()).key("a").font(self.font).color(self.color);
+                    let t = if self.shrink { t.shrink().min_w(0.0).truncate_fade() } else { t };
+                    let label = row().key("label").min_w(0.0).h(line).center_y().child(t);
+                    if self.shrink { label.shrink() } else { label }
+                }
+            };
+            let lead = if self.text.is_empty() { 0.0 } else { self.lead };
+            let mut slot = row()
+                .key(self.key)
+                .role("text")
+                .label(self.text)
+                .h(line)
+                .pl(lead)
+                .center_y()
+                .child(face_el);
+            if self.shrink {
+                slot = slot.shrink().min_w(0.0);
+            }
+            return slot;
+        }
         // The window is the line with a feather above and below; faces sit a line and a feather
         // apart, so a resting neighbour lies wholly in the clear part outside the window.
         let window = line + 2.0 * WORD_PAD;
@@ -185,7 +212,7 @@ impl<'a> Drum<'a> {
             let mut next = (*previous).clone();
             next.used = tick;
 
-            if !next.seen || self.reduced {
+            if !next.seen {
                 next.seen = true;
                 next.target = 0;
                 next.base = 0;
@@ -218,9 +245,7 @@ impl<'a> Drum<'a> {
             out
         });
 
-        let reel_anim = if self.reduced {
-            Anim::INSTANT
-        } else if self.delay > 0.0 {
+        let reel_anim = if self.delay > 0.0 {
             Anim::from(ROLL).delay(self.delay)
         } else {
             Anim::from(ROLL)

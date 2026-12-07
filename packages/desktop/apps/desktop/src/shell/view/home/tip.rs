@@ -89,7 +89,7 @@ pub(super) fn tip(s: &App, p: &Pal) -> Vec<El> {
                 .key("chevron")
                 .size(24.0, 24.0)
                 .center()
-                .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.faint).group_color(p.muted).rotate(-std::f32::consts::FRAC_PI_2).mirror_in_rtl()),
+                .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.faint).group_color(p.muted).icon_rotation(-std::f32::consts::FRAC_PI_2).mirror_in_rtl()),
         );
     let close = row()
         .key("home-tip-dismiss")

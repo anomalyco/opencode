@@ -112,8 +112,6 @@ pub fn group<S: TimelineHost>(
         .hover_group_focus()
         // The arrow fades in under the pointer (`collapsible.css:26-29`).
         .hover_motion(HOVER_FADE, HOVER_FADE)
-        // A step joining or the label changing crossfades the words while the arrow slides over.
-        .animate_layout()
         .on_press_tx(crate::disclosure::toggle_group_with::<S>(key.to_owned(), steps.len() as f32 * STEP_HINT));
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
@@ -134,8 +132,8 @@ pub fn group<S: TimelineHost>(
         };
     }
     trigger = match named {
-        Some(a) => trigger.child(activity_words(s, p, session, key, &a)),
-        None => trigger.child(used_words(s, p, key, &label(steps))),
+        Some(a) => trigger.child(activity_words(s, p, session, key, &a, live)),
+        None => trigger.child(used_words(s, p, key, &label(steps), live)),
     };
     // The arrow shows while the pointer is over the label, and always while open.
     let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().child(arrow(p, open));
@@ -512,7 +510,7 @@ fn step_item<S: TimelineHost>(
         Step::Text { body } => col().w_full().child(crate::timeline::markdown_view::<S>(p, body, if live { fade } else { 0.0 }, false)),
         st if grouped_read(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
-            crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)).key(format!("reads-{}", calls[0].id))
+            col().key(format!("reads-{}", calls[0].id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)))
         }
         st if file_like(st) => file_runs_owned(s, p, cx, steps, output_after),
         st if named_skill(st) => {
@@ -680,7 +678,7 @@ pub fn calls<S: TimelineHost>(
     let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
     let Some(first) = calls.first() else { return col() };
     match kind {
-        Calls::Reads => crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)).key(format!("reads-{}", first.id)),
+        Calls::Reads => col().key(format!("reads-{}", first.id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls))),
         Calls::Files => col(),
         Calls::One => {
             let files = steps[0].tool_ref().map_or(&[][..], |t| t.files);

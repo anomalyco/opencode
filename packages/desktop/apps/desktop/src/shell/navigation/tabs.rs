@@ -109,7 +109,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
             .child(
                 icon(&ic::CHEVRON_DOWN, 12.0)
                     .color(p.icon_muted)
-                    .rotate(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                    .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
                     .mirror_in_rtl(),
             )
             .child(el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color)))

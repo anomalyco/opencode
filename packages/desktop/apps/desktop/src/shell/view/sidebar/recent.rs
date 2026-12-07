@@ -410,7 +410,7 @@ fn group_header(s: &App, p: &Pal, group_key: &str, g: &GroupHeader) -> El {
         btn.child(if s.settings.navigation_prototype() {
             super::pinned_area::group_chevron(p, !collapsed, &button_key)
         } else {
-            icon(&ic::FILL_TRIANGLE_DOWN, 14.0).color(p.icon_muted).rotate(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl()
+            icon(&ic::FILL_TRIANGLE_DOWN, 14.0).color(p.icon_muted).icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl()
         })
     } else {
         row()

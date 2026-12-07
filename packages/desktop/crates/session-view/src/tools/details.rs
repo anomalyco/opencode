@@ -376,7 +376,7 @@ fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpec<'_>, cont
     let num_ink = if spec.is_error { p.danger } else { p.faint };
     let layout = LineLayout {
         dialog_w: spec.dialog_w, gutter_w: spec.gutter_w, hairline: spec.hairline,
-        rail_bg, rail_rule, num_ink, lead_glyph: spec.lead_glyph,
+        rail_bg, rail_rule, num_ink, lead_glyph: spec.lead_glyph, sticky_gutter: false,
     };
 
     let overflows_y = spec.natural_h - spec.max_h > 0.5;
@@ -471,6 +471,7 @@ struct LineLayout {
     rail_rule: Color,
     num_ink: Color,
     lead_glyph: Option<&'static str>,
+    sticky_gutter: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -524,7 +525,10 @@ fn gutter_cell(layout: LineLayout, mark: GutterMark) -> El {
     };
     let mut cell = row()
         .key("g").w(layout.gutter_w).h(LINE_H).pr(8.0).justify_end().center_y()
-        .fill(layout.rail_bg).sticky_left(0.0);
+        .fill(layout.rail_bg);
+    if layout.sticky_gutter {
+        cell = cell.sticky_left(0.0);
+    }
     if let Some(s) = label_str {
         cell = cell.child(align_baseline(text(s.into_owned()).font(GUTTER_FONT).color(layout.num_ink), CODE_FONT, GUTTER_FONT));
     }
@@ -571,6 +575,8 @@ fn build_lines<S: TimelineHost>(
     let (vrows, max_cols) = expand_visual_rows(raw, layout.lead_glyph);
     let code_ch = rune::text::measure("0", &[], CODE_FONT, None).0;
     let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + code_ch * max_cols as f32 + CODE_PR);
+    let ascii = raw.len() <= 65_536 && raw.is_ascii();
+    let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
 
     if vrows.len() <= VIRTUAL_LINES {
@@ -583,7 +589,7 @@ fn build_lines<S: TimelineHost>(
     }
 
     let (count, raw_rc, vrows, pal) = (vrows.len(), Rc::<str>::from(raw), Rc::new(vrows), *p);
-    let version = (raw.len(), count, pal.theme, pal.generation, pal.dark, ink.is_some());
+    let version = (raw.len(), count, pal.theme, pal.generation, pal.dark, ink.is_some(), layout.sticky_gutter);
     let el = list
         .growth(GrowthSpec::default())
         .virtual_rows(count, LINE_H, move |_: &S, idx| Cow::Owned(format!("l-{idx}")), move |_: &S, idx| {
@@ -620,6 +626,8 @@ fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout)
     }
     let code_ch = rune::text::measure("0", &[], CODE_FONT, None).0;
     let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + code_ch * c1.max(c2).max(1) as f32 + CODE_PR);
+    let ascii = first.len() + last.len() <= 65_536 && first.is_ascii() && last.is_ascii();
+    let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
     let mut idx = 0usize;
     for r in first_rows {

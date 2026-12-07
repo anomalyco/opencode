@@ -300,7 +300,7 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
     let chip = row().key("chip").h(20.0).px(7.5).radius(5.0).fill(ink.bg).border(1.0, ink.border).center_y().shrink().min_w(0.0).child(label_el);
     let count = g.all.len();
     let collapsed = g.collapsed;
-    let chevron = icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted).rotate(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl();
+    let chevron = icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted).icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl();
     let (press_key, drag_key, layout_key) = (g.key.clone(), g.key.clone(), format!("header:{}", g.key));
     let a11y_label = if collapsed && count > 0 { format!("{} ({count})", g.name) } else { g.name.clone() };
     let mut toggle = row()

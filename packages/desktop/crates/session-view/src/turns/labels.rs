@@ -127,16 +127,19 @@ thread_local! {
     static SEEN_GROUPS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
-fn render_clause<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, c: &Clause, comma: bool, animate_tail: bool) -> El {
-    let reduced = !s.smooth_timeline();
+fn render_clause(p: &Pal, group_key: &str, c: &Clause, comma: bool, animate_tail: bool, animate: bool) -> El {
     let (count_el, noun_text) = if let Some(count) = c.count {
         let num_end = c.text.find(char::is_whitespace).unwrap_or(c.text.len());
         let num_str = &c.text[..num_end];
         if num_str.parse::<usize>().is_ok() {
-            let num = if reduced {
-                text(num_str.to_owned()).key("n").font(UI.features("'tnum' 1")).color(p.text)
+            // Settled (!live) or reduced-motion groups render plain text instead of `RollingText`
+            // so their digits carry no `advance_in` or per-digit `clip_fade_linear` layers and
+            // stay `PaintKeep`-reusable across idle frames.
+            let num_key = format!("odo-{group_key}-{}", c.id);
+            let num = if !animate {
+                text(num_str.to_owned()).key(num_key).font(UI.features("'tnum' 1")).color(p.text).transition(Transition::none())
             } else {
-                crate::odometer::odometer(format!("odo-{group_key}-{}", c.id), num_str.to_owned(), count as f64, UI, p.text)
+                crate::odometer::odometer(num_key, num_str.to_owned(), count as f64, UI, p.text)
             };
             (Some(num), &c.text[num_end..])
         } else {
@@ -146,11 +149,10 @@ fn render_clause<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, c: &Clause, c
         (None, c.text.as_str())
     };
 
-    let mut r = row()
-        .key(format!("c-{}", c.id))
-        .center_y()
-        .motion(SLIDE)
-        .animated_changes();
+    let mut r = row().key(format!("c-{}", c.id)).center_y();
+    if animate {
+        r = r.motion(SLIDE).animated_changes();
+    }
 
     if comma {
         r = r.child(text(", ").key("comma").font(UI).color(p.text));
@@ -159,14 +161,18 @@ fn render_clause<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, c: &Clause, c
         r = r.child(num);
     }
     if !noun_text.is_empty() {
-        let noun = InlineSwap::new(format!("noun-{group_key}-{}", c.id), noun_text, UI, p.text)
-            .extend(true)
-            .reduced(reduced)
-            .build();
+        let noun_key = format!("noun-{group_key}-{}", c.id);
+        let noun = if !animate {
+            text(noun_text.to_owned()).key(noun_key).font(UI).color(p.text).transition(Transition::none())
+        } else {
+            InlineSwap::new(noun_key, noun_text, UI, p.text)
+                .extend(true)
+                .build()
+        };
         r = r.child(noun);
     }
 
-    if animate_tail && !reduced {
+    if animate_tail && animate {
         let wipe = Effect {
             opacity: 0.0,
             opacity_window: (0.0, 0.28),
@@ -182,15 +188,11 @@ fn render_clause<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, c: &Clause, c
     r
 }
 
-fn render_car<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, car: &Car, trailing_dot: bool, seen_before: bool) -> El {
-    let reduced = !s.smooth_timeline();
-    let mut r = row()
-        .key(format!("car-{}", car.id))
-        .gap(0.0)
-        .center_y()
-        .animate_layout()
-        .animated_changes()
-        .motion(SLIDE);
+fn render_car(p: &Pal, group_key: &str, car: &Car, trailing_dot: bool, seen_before: bool, animate: bool) -> El {
+    let mut r = row().key(format!("car-{}", car.id)).gap(0.0).center_y();
+    if animate {
+        r = r.animate_layout().animated_changes().motion(SLIDE);
+    }
 
     if !car.verb.is_empty() {
         r = r.child(text(car.verb.clone()).key("verb").pr(6.0).font(UI).color(p.muted));
@@ -208,13 +210,13 @@ fn render_car<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, car: &Car, trail
         r = r.child(text(", ").key("chip-comma").pl(1.0).font(UI).color(p.muted));
     }
     for (idx, c) in car.clauses.iter().enumerate() {
-        r = r.child(render_clause(s, p, group_key, c, idx > 0, seen_before && idx > 0));
+        r = r.child(render_clause(p, group_key, c, idx > 0, seen_before && idx > 0, animate));
     }
     if trailing_dot {
         r = r.child(text("\u{00b7}").key("dot").px(6.0).font(UI).color(p.muted));
     }
 
-    if seen_before && !reduced {
+    if seen_before && animate {
         // Zero-delay edge-locked linear reveal on the exact same SLIDE spring driving the
         // surviving car's horizontal glide: unrolls directly from the gliding car's left edge
         // with zero gap and zero dimming hole.
@@ -232,9 +234,11 @@ fn render_car<S: TimelineHost>(s: &S, p: &Pal, group_key: &str, car: &Car, trail
 }
 
 /// An activity label's words (`context-tool-group-title[data-activity]`): priority-ordered
-/// self-verbed train cars gliding on one unified 0.30 s zero-bounce spring.
-pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, a: &activity::Activity) -> El {
-    let seen_before = SEEN_GROUPS.with(|g| {
+/// self-verbed train cars gliding on one unified 0.30 s zero-bounce spring while `live`, and
+/// static `PaintKeep`-reusable text once the turn has settled.
+pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, a: &activity::Activity, live: bool) -> El {
+    let animate = live && s.smooth_timeline();
+    let seen_before = animate && SEEN_GROUPS.with(|g| {
         let mut set = g.borrow_mut();
         if set.contains(key) {
             return true;
@@ -246,17 +250,14 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
         false
     });
 
-    let mut track = row()
-        .key("track")
-        .gap(0.0)
-        .center_y()
-        .animate_layout()
-        .animated_changes()
-        .motion(SLIDE);
+    let mut track = row().key("track").gap(0.0).center_y();
+    if animate {
+        track = track.animate_layout().animated_changes().motion(SLIDE);
+    }
 
     let len = a.cars.len();
     for (idx, car) in a.cars.iter().enumerate() {
-        track = track.child(render_car(s, p, key, car, idx + 1 < len, seen_before));
+        track = track.child(render_car(p, key, car, idx + 1 < len, seen_before, animate));
     }
 
     // Keep the single-line train-car strip bounded inside the trigger before the disclosure
@@ -274,13 +275,14 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
         .center_y()
         .shrink()
         .min_w(0.0)
-        .animate_layout()
-        .animated_changes()
-        .motion(SLIDE)
         .child(track);
-
-    if overflows {
+    let words = if overflows {
         words.clip_fade_linear(0.0, 0.0, OVERFLOW_FADE, 0.0)
+    } else {
+        words
+    };
+    if animate {
+        words.animate_layout().animated_changes().motion(SLIDE)
     } else {
         words
     }
@@ -354,13 +356,15 @@ pub fn label(steps: &[Step]) -> Label {
 }
 
 /// "Used 2 Thoughts", "1 Notice", or "Updates" (`UsedTitle`).
-pub(super) fn used_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, l: &Label) -> El {
+pub(super) fn used_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, l: &Label, live: bool) -> El {
+    let animate = live && s.smooth_timeline();
     let words = |key: &'static str, words: &str| (!words.is_empty()).then(|| text(words.to_owned()).key(key).font(UI).color(p.muted));
     let count = |n: usize| {
-        if !s.smooth_timeline() {
-            text(n.to_string()).key("count").font(UI.features("'tnum' 1")).color(p.text)
+        let count_key = format!("odo-{key}-count");
+        if !animate {
+            text(n.to_string()).key(count_key).font(UI.features("'tnum' 1")).color(p.text).transition(Transition::none())
         } else {
-            crate::odometer::odometer(format!("odo-{key}-count"), n.to_string(), n as f64, UI, p.text)
+            crate::odometer::odometer(count_key, n.to_string(), n as f64, UI, p.text)
         }
     };
     row().key("words").gap(4.0).center_y().shrink().min_w(0.0)

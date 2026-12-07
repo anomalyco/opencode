@@ -14,7 +14,7 @@ use opencode_servers::health::Indicator;
 // Add project at the end), then its sign-in button or its projects.
 
 /// The chevron's turn (`transition-transform duration-150 ease-in-out`).
-const TURN: Curve = Curve::tween(0.15, Easing::cubic(0.42, 0.0, 0.58, 1.0));
+const TURN: Spring = Spring::new(0.15, 0.0);
 
 /// Home groups its projects by server: more than one is listed, or one is signing in
 /// (`view.tsx:247-251`).
@@ -93,7 +93,7 @@ fn server_row(s: &App, p: &Pal, v: &ServerView, selected: bool, collapsed: bool)
         .radius(4.0)
         .center()
         .opacity(if can_toggle { 1.0 } else { 0.4 })
-        .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted).rotate(if collapsed || !can_toggle { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl().rotate_motion(TURN));
+        .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted).icon_rotation(if collapsed || !can_toggle { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl().motion(TURN));
     let chevron = if can_toggle {
         chevron.hover(p.hover).expanded(!collapsed).on_press_tx(move |_: &mut App, tx: &mut Tx| home_state::toggle_collapsed(&chevron_key, tx))
     } else {

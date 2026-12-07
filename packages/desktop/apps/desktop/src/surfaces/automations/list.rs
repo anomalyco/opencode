@@ -6,7 +6,7 @@ use opencode_i18n::t;
 use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTrigger};
 use opencode_ui::palette::Pal;
 use opencode_ui::widgets::BODY;
-use rune::{Anim, Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, Direction, El, Spring, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
 
@@ -77,8 +77,8 @@ fn done_toggle(p: &Pal, open: bool) -> El {
     let triangle = icon(&ic::FILL_TRIANGLE_DOWN, 14.0)
         .color(p.icon_muted)
         .group_color(p.icon)
-        .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-        .rotate_motion(Anim::INSTANT)
+        .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+        .motion(Spring::NONE)
         .mirror_in_rtl();
     row()
         .key("auto-group-done-toggle")

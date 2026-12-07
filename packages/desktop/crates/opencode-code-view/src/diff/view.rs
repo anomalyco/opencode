@@ -111,7 +111,21 @@ impl<S: 'static> DiffViewer<S> {
         }
         let sticky_on = self.sticky_headers;
         let whole = self.whole && wrap;
-        let inner = Rc::new(Inner { look, pal: *p, d: self });
+        let bar = crate::scroll_bar(p);
+        let rows_key = format!("{scroll_path}/rows");
+        let pad_r = if whole { 0.0 } else { crate::scroll_gutter(&bar, &scroll_path, &rows_key) };
+        let content_w = if wrap { 0.0 } else { content_width(&look, st) };
+        let vw = st.view_width();
+        let avail_w = (vw - pad_r).max(0.0);
+        // Only attach `sticky_left(0.0)` to every visible gutter and chrome row when horizontal
+        // scrolling can actually occur; omitting it when content fits keeps rows `PaintKeep`-clean.
+        let sticky_x = !wrap && (
+            vw <= 0.0
+                || content_w > avail_w - 0.5
+                || rune::memo::layout_with(&rows_key, move |r| r[2] > vw + 0.5).unwrap_or(true)
+                || !diff_is_ascii(st)
+        );
+        let inner = Rc::new(Inner { look, pal: *p, d: self, sticky_x });
         let count = st.rows.len();
         let list = col().key("rows").w_full().selection_group(true).role("list").label_static(opencode_i18n::t!("rune.diff.label"));
         let list = if let Some(notes) = inner.d.notes.clone() {
@@ -127,10 +141,9 @@ impl<S: 'static> DiffViewer<S> {
                 None => root,
             };
         }
-        let bar = crate::scroll_bar(p);
-        let mut list = list.growth(GrowthSpec::default()).pr(crate::scroll_gutter(&bar, &scroll_path, &format!("{scroll_path}/rows")));
+        let mut list = list.growth(GrowthSpec::default()).pr(pad_r);
         if !wrap {
-            list = list.min_w(content_width(&inner.look, st).max(st.view_width()));
+            list = list.min_w(content_w.max(vw));
         }
         let build_inner = inner.clone();
         let vis_mut = inner.d.get_mut.clone();
@@ -139,7 +152,7 @@ impl<S: 'static> DiffViewer<S> {
             .virtual_rows(count, LINE_H, row_keys(inner.d.get.clone()), move |s: &S, i| {
                 build_inner.row(s, i)
             })
-            .virtual_rows_version(st.keys_rev)
+            .virtual_rows_version((st.keys_rev, sticky_x))
             .on_visible_rows(move |s: &mut S, rows| {
                 let (reported, sticky_changed) = vis_mut(s).set_visible_rows(rows);
                 if let (Some(f), Some(cb)) = (reported, &on_file) {
@@ -196,6 +209,7 @@ pub(super) struct Inner<S> {
     pub(super) look: CodeLook,
     pub(super) pal: Pal,
     pub(super) d: DiffViewer<S>,
+    pub(super) sticky_x: bool,
 }
 
 pub(super) fn tints(look: &CodeLook, kind: LineKind) -> Option<&DiffTints> {
@@ -228,6 +242,26 @@ fn hover(look: &CodeLook, row: El, kind: LineKind, selected: bool, quiet: bool) 
 fn content_width(look: &CodeLook, st: &DiffDocState) -> f32 {
     let digits = (0..st.files().len()).map(|f| st.digits(f)).max().unwrap_or(3);
     look.number_w(digits) + (st.columns() + 2) as f32 * look.adv
+}
+
+/// Bounded ASCII check so `columns * adv` width guarantees no wide-glyph horizontal overflow.
+fn diff_is_ascii(st: &DiffDocState) -> bool {
+    const MAX_BYTES: usize = 65_536;
+    let mut seen = 0usize;
+    for (f, file) in st.files().iter().enumerate() {
+        if st.has_full_text(f) {
+            return false;
+        }
+        for hunk in &file.hunks {
+            for line in &hunk.lines {
+                seen += line.text.len();
+                if seen > MAX_BYTES || !line.text.is_ascii() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 pub(super) fn view_w(st: &DiffDocState) -> Option<f32> {
@@ -387,7 +421,7 @@ impl<S: 'static> Inner<S> {
                         file.additions(),
                         file.deletions(),
                         st.collapsed(fu),
-                        view_w(st).map(f32::to_bits),
+                        (view_w(st).map(f32::to_bits), self.sticky_x),
                     ),
                     || self.file_header(s, st, fu, false),
                 )
@@ -406,9 +440,9 @@ impl<S: 'static> Inner<S> {
                         file.status,
                         &file.old_mode,
                         &file.new_mode,
-                        view_w(st).map(f32::to_bits),
+                        (view_w(st).map(f32::to_bits), self.sticky_x),
                     ),
-                    || super::chrome::note_row(&self.look, st, fu),
+                    || super::chrome::note_row(&self.look, st, fu, self.sticky_x),
                 )
             }
             DiffRow::Gap { f, gap } => {
@@ -423,7 +457,7 @@ impl<S: 'static> Inner<S> {
                         gu == 0,
                         gu == st.files()[fu].hunks.len(),
                         st.has_full_text(fu) || self.d.on_fetch_text.is_some(),
-                        view_w(st).map(f32::to_bits),
+                        (view_w(st).map(f32::to_bits), self.sticky_x),
                     ),
                     || self.gap_row(st, fu, gu),
                 )
@@ -438,6 +472,7 @@ impl<S: 'static> Inner<S> {
                 let quiet = self.d.notes.as_ref().is_some_and(|n| n.plus_quiet(s));
                 let version = (
                     self.look.version,
+                    self.sticky_x,
                     row_content_hash(st, r),
                     st.row_selected(i),
                     st.copy_side(),
@@ -550,9 +585,13 @@ impl<S: 'static> Inner<S> {
             .self_stretch()
             .items_stretch()
             .child(self.number_cell(st, i, f, n, side, c.kind, selected, digits).key("nn"));
-        // Unwrapped, the numbers hold to the left edge over the code scrolling under them.
+        // Keep the opaque fill on all unwrapped gutters so row hover never flips across resize;
+        // only attach `sticky_left(0.0)` when horizontal scrolling can actually occur.
         if !st.wraps() {
-            gutter = gutter.fill(fill(&self.look, c.kind, selected)).sticky_left(0.0);
+            gutter = gutter.fill(fill(&self.look, c.kind, selected));
+            if self.sticky_x {
+                gutter = gutter.sticky_left(0.0);
+            }
         }
         let line = row()
             .w_full()

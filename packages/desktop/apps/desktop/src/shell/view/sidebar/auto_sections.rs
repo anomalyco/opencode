@@ -105,7 +105,7 @@ fn header(s: &App, p: &Pal, g: &Group, first: bool) -> El {
         .children(tag.map(|tag| text(tag).key("server").font(HEADER).color(p.faint).shrink().min_w(0.0).truncate()))
         .children(mark)
         .child(session_view::style::hover_reveal(
-            icon(&ic::FILL_TRIANGLE_DOWN, 14.0).color(p.icon_muted).rotate(if g.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl(),
+            icon(&ic::FILL_TRIANGLE_DOWN, 14.0).color(p.icon_muted).icon_rotation(if g.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl(),
         ))
 }
 

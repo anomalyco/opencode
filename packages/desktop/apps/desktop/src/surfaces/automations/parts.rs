@@ -175,7 +175,7 @@ fn fold_toggle(p: &Pal, fold_key: String, open: bool) -> El {
             s.kernel.slots.get_mut(&AUTOMATIONS).folds.step(&fold_key, fold::Event::Toggle);
         })
         .child(text(label).font(BODY_MED).color(p.muted).group_color(p.text))
-        .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).rotate(if open { std::f32::consts::PI } else { 0.0 }).rotate_motion(Anim::INSTANT))
+        .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
 }
 
 fn copy_button(s: &App, p: &Pal, copy_key: &str, body: &str) -> El {

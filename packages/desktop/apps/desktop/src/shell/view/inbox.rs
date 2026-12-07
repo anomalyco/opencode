@@ -23,7 +23,7 @@ const AGE: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.04).feat
 /// Show more and Archived: a ghost-muted Button (`button.css`), 13/20, 440.
 const BUTTON: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
 /// The chevron's turn (`transition-transform`: 150 ms, Tailwind's default ease).
-const TURN: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
+const TURN: Spring = Spring::new(0.15, 0.0);
 
 /// The inbox in the sidebar's list slot. `inset` is the sidebar's start and end padding, which
 /// the Working shelf's hairline bleeds across to the panel's edge.
@@ -436,8 +436,8 @@ fn toggle_header(s: &App, p: &Pal, g: Group, open: bool, shimmer: bool) -> El {
                 .key("chevron")
                 .color(p.muted)
                 .group_color(p.text)
-                .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl()
-                .rotate_motion(TURN),
+                .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl()
+                .motion(TURN),
         )
 }
 

@@ -354,7 +354,13 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     // away. Square and on `bg-base` behind the row (`[data-scope="apply-patch"]
     // [data-slot="accordion-header"]`), so the lines scrolling under it don't show at its
     // rounded corners.
-    let header = row().key("head").w_full().fill(p.bg_base).sticky_top(cx.sticky).child(trigger);
+    // Only attach `sticky_top` when the item has content below the header; a closed row has
+    // height equal to `header` so it can never stick, and omitting `sticky` keeps it `PaintKeep`-clean.
+    let mut header = row().key("head").w_full().fill(p.bg_base);
+    if open || errors.is_some() {
+        header = header.sticky_top(cx.sticky);
+    }
+    let header = header.child(trigger);
     // A key holds no `/`, which separates the parts of a path.
     let mut out = col().key(format!("item-{}", shown.replace(['/', '\\'], ":"))).w_full().child(header);
     if open {
@@ -366,19 +372,22 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
         // border is the content's top, which has none of its own (`border-top: 0`). No reveal
         // transition: official mounts the diff directly (`patch.tsx:157-167`, `accordion.css`)
         // without re-animating sibling rows or the enclosing group.
-        out = out.child(
-            col()
-                .key("content")
-                .w_full()
-                .border_sides([0.0, 1.0, 1.0, 1.0], p.border)
-                .border_layout()
-                .fill(p.layer1)
-                .corners([0.0, 0.0, corner, corner])
-                .clip_corners([0.0, 0.0, corner, corner])
-                .transition(rune::Transition::none())
-                .child(rule(0.5, p.border_muted).key("hairline"))
-                .child(readable(p, views)),
-        );
+        let content = col()
+            .key("content")
+            .w_full()
+            .border_sides([0.0, 1.0, 1.0, 1.0], p.border)
+            .border_layout()
+            .fill(p.layer1)
+            .corners([0.0, 0.0, corner, corner])
+            .transition(rune::Transition::none())
+            .child(rule(0.5, p.border_muted).key("hairline"))
+            .child(readable(p, views));
+        let content = if corner > 0.0 {
+            content.clip_corners([0.0, 0.0, corner, corner])
+        } else {
+            content.clip_soft(0.0)
+        };
+        out = out.child(content);
     }
     if let Some(errors) = errors {
         // An intentional Rune extra: Desktop lists a file's errors under a lone edit or write but

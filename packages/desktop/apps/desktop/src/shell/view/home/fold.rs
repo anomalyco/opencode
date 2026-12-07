@@ -7,7 +7,7 @@ use crate::odometer::odometer;
 // 400 done", that opens to their rows. Every fold opens and shuts together, remembered.
 
 /// The chevron's turn, as the inbox's Working header's.
-const TURN: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
+const TURN: Spring = Spring::new(0.15, 0.0);
 
 /// `f`'s row in day group `day`, and its sessions' rows (`rows`) under it while open.
 pub(super) fn view(p: &Pal, day: &str, f: &Fold<'_>, open: bool, rows: Vec<El>, tier: Tier) -> El {
@@ -21,7 +21,13 @@ pub(super) fn view(p: &Pal, day: &str, f: &Fold<'_>, open: bool, rows: Vec<El>, 
     let done = f.total - f.running;
     if done > 0 {
         let label = t!("rune.home.automation.done", count = done);
-        words = words.child(dot()).child(odometer(format!("{key}-done"), label, done as f64, UI, p.faint));
+        let done_key = format!("{key}-done");
+        let done_el = if f.running > 0 {
+            odometer(done_key, label, done as f64, UI, p.faint)
+        } else {
+            text(label).key(done_key).font(UI.features("\"tnum\"")).color(p.faint).transition(rune::Transition::none())
+        };
+        words = words.child(dot()).child(done_el);
     }
     let head = row()
         .key("fold-head")
@@ -47,8 +53,8 @@ pub(super) fn view(p: &Pal, day: &str, f: &Fold<'_>, open: bool, rows: Vec<El>, 
                     .key("chevron")
                     .color(p.icon_muted)
                     .group_color(p.icon)
-                    .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-                    .rotate_motion(TURN),
+                    .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
+                    .motion(TURN),
             ),
         )
         .child(words);

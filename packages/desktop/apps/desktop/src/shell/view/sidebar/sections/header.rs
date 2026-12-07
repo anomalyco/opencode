@@ -78,8 +78,8 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize]) -> El 
         .key("triangle")
         .color(p.icon_faint)
         .group_color(p.icon_muted)
-        .rotate(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-        .rotate_motion(TURN)
+        .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .motion(TURN)
         .mirror_in_rtl();
     let disclosure = el().key("disclosure").pin(Some(-HANG), Some((H - 12.0) / 2.0), None, None).size(12.0, 12.0).center().a11y_hidden().child(triangle);
     let disclosure = if carried.is_some() {
