@@ -34,9 +34,11 @@ const layer = (overrides: string, list: () => Machines.Info[], environment?: Env
       Layer.mock(Machines.Service, {
         list: () => Effect.succeed(list()),
         caseInsensitive: () => undefined,
-        isRelayed: () => false,
-        hasCustomRelays: () => false,
-        setCustomRelays: () => {},
+        configureRelays: () => {},
+        transferPolicy: () => ({
+          chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+          gateWrite: (effect) => effect,
+        }),
       }),
     ),
   ])
