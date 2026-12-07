@@ -1,5 +1,5 @@
 import type { SessionInfo, SessionListInput } from "@opencode/client/promise"
-import { queryOptions, skipToken } from "@tanstack/solid-query"
+import { hashKey, queryOptions, skipToken } from "@tanstack/solid-query"
 import type { ServerConnection } from "@/runtime/server/registry"
 import type { ServerCtx } from "@/runtime/server/runtime"
 import type { LocalProject } from "@/shell/state/layout"
@@ -19,31 +19,58 @@ type SessionList = (
 // Keep the immutable result opaque so Solid Query does not recursively unwrap every session on mount.
 const selectSessions = (sessions: SessionInfo[]) => () => sessions
 
-export async function listHomeSessionSearch(list: SessionList, search: string, signal?: AbortSignal) {
-  const result = await list(
-    { parentID: null, search, archived: false, limit: HOME_SESSION_SEARCH_LIMIT },
-    { signal },
+/**
+ * The server's title matches for Home's search: in each of the selected project's directories, or the whole server.
+ * Archived matches are their own page, so recently archived sessions cannot crowd active ones out of the limit, and a
+ * failed page drops only its own matches.
+ */
+export async function searchHomeSessions(
+  list: SessionList,
+  input: { search: string; directories: readonly string[] | undefined; archived: boolean },
+  signal?: AbortSignal,
+) {
+  const scopes = input.directories?.map((directory) => ({ directory })) ?? [{}]
+  const pages = input.archived ? [false, true] : [false]
+
+  const results = await Promise.allSettled(
+    scopes.flatMap((scope) =>
+      pages.map((archived) =>
+        list(
+          { ...scope, parentID: null, search: input.search, archived, limit: HOME_SESSION_SEARCH_LIMIT },
+          { signal },
+        ),
+      ),
+    ),
   )
 
-  return result.data
+  const failure = results.find((result) => result.status === "rejected")
+
+  if (failure && results.every((result) => result.status === "rejected")) throw failure.reason
+
+  return results.flatMap((result) => (result.status === "fulfilled" ? result.value.data : []))
 }
 
-/** Server-wide title search on one connection; the caller merges it with the sessions the client already holds. */
 export function homeSessionSearchQuery(
   conn: ServerConnection.Any | undefined,
   ctx: ServerCtx | undefined,
-  search: string,
+  input: { search: string; directories: string[] | undefined; archived: boolean },
 ) {
   return queryOptions({
-    queryKey: ["home-session-search", conn, search] as const,
+    queryKey: ["home-session-search", conn, input.search, input.directories, input.archived] as const,
     queryFn:
-      ctx && search
+      ctx && input.search
         ? ({ signal }) =>
-            listHomeSessionSearch((input, options) => ctx.sdk.api.session.list(input, options), search, signal)
+            searchHomeSessions((request, options) => ctx.sdk.api.session.list(request, options), input, signal)
         : skipToken,
     retry: false,
-    staleTime: 30_000,
     gcTime: 30_000,
+    // New text keeps the previous matches on the same server and scope until its own arrive; the caller filters them
+    // by the current text. Another server or scope starts empty.
+    placeholderData: (previous, query) => {
+      if (!query || query.queryKey[1] !== conn) return
+
+      return hashKey(query.queryKey.slice(3)) === hashKey([input.directories, input.archived]) ? previous : undefined
+    },
     select: selectSessions,
   })
 }

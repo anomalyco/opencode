@@ -19,6 +19,7 @@ import { HOME_SESSION_LIMIT, mergeHomeSessionIndex, retainHomeSessions } from "@
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
+import { mergeRootSessionIndex } from "@/runtime/server/session-index"
 import { sessionHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { errorMessage } from "@/shell/layout/helpers"
 import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
@@ -261,6 +262,21 @@ export function createHomeSessionsController(home: HomeController) {
 
   const allRecords = createMemo(() => recordsFor(indexedSessions))
 
+  // Search adds the server's title matches to the index. They read through the live store like the index, so a rename,
+  // archive or delete since the request shows; archived matches stay only when the search asked for them.
+  const searchRecords = (found: readonly SessionInfo[] = [], archived = false) => {
+    const ctx = home.server.focusedContext()
+
+    if (!ctx || found.length === 0) return allRecords()
+    const ids = new Set(found.map((session) => session.id))
+
+    const matches = ctx.data.session
+      .apply(mergeRootSessionIndex(found, ctx.data.session.known().filter((session) => ids.has(session.id))))
+      .filter((session) => archived || session.time.archived === undefined)
+
+    return recordsFor(() => [...matches, ...indexedSessions()])
+  }
+
   const records = createMemo(() => allRecords().slice(0, HOME_SESSION_LIMIT))
   const groups = createMemo(() => groupSessions(records(), language))
   const prefetched = new Set<string>()
@@ -464,8 +480,9 @@ export function createHomeSessionsController(home: HomeController) {
       listView: createMemo(() => selectHomeSessionsListView(load(), groups().length > 0)),
       loading: () => selectHomeSessionsSearchLoading(load()),
       retry: () => dispatchLoad({ type: "retry" }),
-      searchRecords: allRecords,
-      searchRecordsFor: recordsFor,
+      searchRecords,
+      /** The selected project's directories, which scope the server's title search; none searches the whole server. */
+      searchDirectories: projectDirectories,
     },
     platform: {
       desktop: platform.platform === "desktop",
