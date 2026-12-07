@@ -605,7 +605,7 @@ test.describe("New question UI", () => {
     await expect(component.locator("output")).toHaveText("Dismissed the question locally")
   })
 
-  test("folds a single question from its chevron, which stays while the pointer is on it", async ({ mount }) => {
+  test("folds a single question from its chevron, and a button beside × unfolds it", async ({ mount }) => {
     const component = await mount("session-question-switch--composer-fold", { args: { series: false } })
 
     const dock = component.locator('[data-component="session-question-dock"][data-composer]')
@@ -617,10 +617,15 @@ test.describe("New question UI", () => {
     await expect(fold).toHaveCSS("opacity", "1")
     await fold.click()
     await expect(dock).toHaveAttribute("data-minimized", "true")
-    await expect(fold).toHaveAttribute("aria-expanded", "false")
-    await expect(fold).toBeFocused()
 
-    await fold.click()
+    // Folded, a visible button beside × unfolds the question.
+    const restore = dock.getByRole("button", { name: "Restore question", exact: true })
+
+    await expect(restore).toBeVisible()
+    await expect(restore).toHaveAttribute("aria-expanded", "false")
+    await expect(restore).toBeFocused()
+
+    await restore.click()
     await expect(dock).not.toHaveAttribute("data-minimized")
     await expect(dock.getByRole("listbox")).toBeFocused()
   })

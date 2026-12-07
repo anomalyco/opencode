@@ -103,7 +103,7 @@ export const ComposerAnswer = {
     docs: {
       description: {
         page:
-          "Focus stays in the composer: ↑ and ↓ highlight an answer, Space or its number marks it, and typing writes a custom answer. Clicking the question's header, or its chevron, folds the question to its header. Answering or dismissing restores the chat draft. Use Reset to try again.",
+          "Focus stays in the composer: ↑ and ↓ highlight an answer, Space or its number marks it, and typing writes a custom answer. Clicking the question's header folds the question to its header, and the chevron beside × unfolds it. Answering or dismissing restores the chat draft. Use Reset to try again.",
       },
     },
   },
@@ -229,7 +229,7 @@ export const ComposerFold = {
     docs: {
       description: {
         page:
-          "Click the question's header to fold it to the header, and again to unfold it. Hovering the header tints it and shows a chevron in place of the progress dashes; Tab reaches the chevron as a button. The dashes and × keep their own clicks. Folded, the whole dash area unfolds the question, and the question still blocks a new prompt.",
+          "Click the question's header to fold it to the header, and click it again, or the chevron beside ×, to unfold it. Hovering the header tints it; with a single question its chevron also shows on hover, and Tab reaches it as a button. The dashes and × keep their own clicks, and folded, a dash switches the question the header shows. Switching questions animates the card's height. Folded, the question still blocks a new prompt.",
       },
     },
   },

@@ -20,7 +20,8 @@
     padding-block: 10px 6px;
     padding-inline-start: 16px;
 
-    &:not(:has([data-slot="question-option"]:first-child [data-slot="option-description"])) {
+    /* Open only: folded, the card drops the gap to the hidden answers. */
+    &:not([data-minimized] *):not(:has([data-slot="question-option"]:first-child [data-slot="option-description"])) {
       gap: 2px;
     }
   }
@@ -279,9 +280,10 @@
   }
 }
 
-/* Folded, the New question UI keeps only its header. Clicking the header or its fold button folds and unfolds it. The
-   header shows that on hover with a tint, keeping the default desktop cursor. The button shows on hover where there are
-   no progress dashes, and in their place on keyboard focus, so the header's right side gains nothing at rest. */
+/* Folded, the New question UI keeps only its header. Clicking the header folds and unfolds it, and the header shows
+   that on hover with a tint, keeping the default desktop cursor. Open, its fold button shows on hover where there are no
+   progress dashes, and in their place on keyboard focus, so the header's right side gains nothing at rest; folded, a
+   restore button sits beside ×. */
 [data-component="session-question-dock"][data-composer] > [data-component="dock-prompt"] {
   [data-slot="question-header"] {
     position: relative;
@@ -332,14 +334,6 @@
     opacity: 0;
     transition: opacity 120ms ease-out;
 
-    svg {
-      transition: rotate 180ms ease-out;
-    }
-
-    &[data-folded] svg {
-      rotate: 180deg;
-    }
-
     &:focus-visible {
       position: relative;
       z-index: 1;
@@ -374,10 +368,11 @@
     display: none;
   }
 
-  /* The 4px gap to the hidden answers stays below the header, so the padding splits it: 12px above the header, and 8px
-     plus that gap below, which keeps the folded card's height and centres the header in it. */
+  /* The gap to the answers changes with them, so folded it goes, and the header sits 12px from both edges whichever
+     question shows. */
   [data-slot="question-body"] {
-    padding-block: 12px 8px;
+    gap: 0;
+    padding-block: 12px;
   }
 
   /* The tint sits 8px inside the card on both sides. */

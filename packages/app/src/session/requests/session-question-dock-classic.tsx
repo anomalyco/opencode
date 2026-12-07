@@ -9,7 +9,7 @@ import { Markdown } from "@opencode/session-ui/markdown"
 import { Icon } from "@opencode/ui/icon"
 import { Keybind } from "@opencode/ui/keybind"
 import { useSpring } from "@opencode/ui/motion-spring"
-import { observeReducedMotion, prefersReducedMotion } from "@opencode/ui/motion"
+import { frameLoop, observeReducedMotion, prefersReducedMotion, Spring } from "@opencode/ui/motion"
 import type { FormInfo } from "@opencode/client/promise"
 import { useLanguage } from "@/runtime/i18n/language"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -22,6 +22,7 @@ import "./question-answer-composer.css"
 import { questionEnter, type QuestionSubmitKey } from "./question-keys"
 import { fitCustomAnswer, questionSubmitShortcuts } from "./question-submit"
 import { useSettings } from "@/settings/model"
+import { morph } from "../composer/spring-height"
 
 const IS_MAC = /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)
 
@@ -717,6 +718,10 @@ export const SessionQuestionDockClassic: Component<{
     if (sending() || tab === form.tab()) return
     const keepAnswerFocus = focusIndex === undefined && answerFieldFocused()
 
+    const body = root?.querySelector<HTMLElement>('[data-slot="question-body"]')
+
+    const from = body?.getBoundingClientRect().height
+
     setActiveOption(undefined)
     form.selectTab(tab)
     setStore("editing", keepAnswerFocus)
@@ -728,11 +733,71 @@ export const SessionQuestionDockClassic: Component<{
       setStore("optionsHeight", optionsRef.scrollHeight)
     }
 
+    if (body && from !== undefined) resize(body, from)
+
     // Folded, switching questions only changes the header, so focus stays on the dash that was pressed.
     if (props.composer) return store.minimized || land()
 
     if (!store.minimized && !keepAnswerFocus) focus(focusIndex ?? pickFocus(tab))
   }
+
+  let stopResize: (() => void) | undefined
+
+  // Switching questions springs the card from the old question's height to the new one's, on the composer docks' height
+  // spring, and the card's edge clips the new question while it moves. The target is read each frame, so a question
+  // whose Markdown renders late still lands on its height, and a switch mid-way starts from the height shown.
+  const resize = (body: HTMLElement, from: number) => {
+    stopResize?.()
+
+    if (store.reducedMotion) return
+    const spring = Spring.fromDuration(from, morph())
+
+    let first = true
+
+    const stop = () => {
+      remove()
+      stopResize = undefined
+      ;["height", "flex", "overflow"].forEach((prop) => body.style.removeProperty(prop))
+    }
+
+    // The card grows to fill the dock, which would override a height, so it holds its own size while it moves.
+    body.style.flex = "none"
+    body.style.overflow = "clip"
+    body.style.height = `${from}px`
+
+    const remove = frameLoop.add((dt) => {
+      if (!body.isConnected) {
+        stop()
+
+        return false
+      }
+
+      // Read with the card's own layout, so the target keeps the dock's height limit.
+      ;["height", "flex"].forEach((prop) => body.style.removeProperty(prop))
+      spring.set(body.getBoundingClientRect().height)
+
+      // Questions of the same size can still differ by a pixel or two, which a spring would only creep across.
+      const settled = first && Math.abs(spring.target - from) < 4
+      first = false
+
+      const value = spring.step(dt)
+
+      if (settled || (value === spring.target && spring.velocity === 0)) {
+        stop()
+
+        return false
+      }
+
+      body.style.flex = "none"
+      body.style.height = `${value}px`
+
+      return true
+    })
+
+    stopResize = stop
+  }
+
+  onCleanup(() => stopResize?.())
 
   command.register("session.question.back", () => [
     {
@@ -752,12 +817,13 @@ export const SessionQuestionDockClassic: Component<{
 
     if (optionsRef) setStore("optionsHeight", optionsRef.offsetHeight)
 
+    setStore("editing", false)
+    setStore("minimized", true)
+
     // The answers turn inert, so focus in them, or already dropped to the page by a press on the header, moves to the fold
     // button.
     if (props.composer && (root?.contains(document.activeElement) || document.activeElement === document.body))
       foldRef?.focus({ preventScroll: true, focusVisible: store.keyboard })
-    setStore("editing", false)
-    setStore("minimized", true)
   }
 
   const restore = () => {
@@ -902,18 +968,15 @@ export const SessionQuestionDockClassic: Component<{
               </Show>
               <div data-slot="question-header-actions">
                 <div data-slot="question-fold-swap">
-                  <Show when={props.composer}>
+                  <Show when={props.composer && !store.minimized}>
                     <button
                       ref={(el) => (foldRef = el)}
                       type="button"
                       data-slot="question-fold-toggle"
-                      data-folded={store.minimized || undefined}
                       disabled={sending()}
-                      onClick={toggleFold}
-                      aria-expanded={!store.minimized}
-                      aria-label={language.t(
-                        store.minimized ? "session.question.restore" : "session.question.minimize",
-                      )}
+                      onClick={minimize}
+                      aria-expanded="true"
+                      aria-label={language.t("session.question.minimize")}
                     >
                       <Icon name="chevron-down" size="normal" />
                     </button>
@@ -952,6 +1015,23 @@ export const SessionQuestionDockClassic: Component<{
                         store.minimized ? "session.question.restore" : "session.question.minimize",
                       )}
                     />
+                  </Show>
+                  {/* Folded, a visible button unfolds the question, beside × rather than over the dashes, which still switch
+                      questions. */}
+                  <Show when={props.composer && store.minimized}>
+                    <Tooltip placement="top" value={language.t("session.question.restore")}>
+                      <IconButton
+                        ref={(el) => (foldRef = el)}
+                        icon={<Icon name="chevron-down" size="normal" />}
+                        variant="ghost"
+                        size="large"
+                        disabled={sending()}
+                        style={{ transform: "rotate(180deg)" }}
+                        onClick={restore}
+                        aria-expanded="false"
+                        aria-label={language.t("session.question.restore")}
+                      />
+                    </Tooltip>
                   </Show>
                   <Show when={props.composer}>
                     <Tooltip placement="top" value={language.t("ui.common.dismiss")}>
