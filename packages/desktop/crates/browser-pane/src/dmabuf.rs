@@ -44,6 +44,10 @@ fn step(state: &mut Import, event: ImportEvent) -> bool {
 /// The render node an engine started now copies its frames on, when this app imports dmabufs:
 /// the GPU Rune draws the window on.
 pub(crate) fn device() -> Option<String> {
+    // A driver can import a buffer successfully and still display corrupted pixels.
+    if std::env::var_os("OPENCODE_BROWSER_DISABLE_DMABUF").is_some_and(|value| value == "1") {
+        return None;
+    }
     if *IMPORT.lock().unwrap_or_else(PoisonError::into_inner) == Import::Failed {
         return None;
     }
