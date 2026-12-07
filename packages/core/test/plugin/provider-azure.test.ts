@@ -802,7 +802,7 @@ describe("AzurePlugin transport", () => {
           .get(Provider.ID.azure, Model.ID.make(id))
           .pipe(Effect.map((model) => required(model).settings?.transport)),
       )
-      expect(transports.every((transport) => transport === undefined)).toBe(true)
+      expect(transports.every((transport) => transport === "websocket")).toBe(true)
     }),
   )
 })
