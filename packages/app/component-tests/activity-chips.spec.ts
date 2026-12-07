@@ -46,7 +46,7 @@ test("opens a background shell's output in the menu and returns focus on the way
   await expect(panel).toHaveAttribute("data-view", "list")
 })
 
-test("leads each subagent with its provider logo and names the exact model and effort on hover", async ({
+test("leads each subagent with its provider logo and names the exact model and effort for the whole row", async ({
   mount,
   page,
 }) => {
@@ -62,6 +62,35 @@ test("leads each subagent with its provider logo and names the exact model and e
   // The default effort is left out.
   await expect(icons.nth(2)).toHaveAccessibleName("DeepSeek R1")
 
-  await icons.nth(1).hover()
-  await expect(page.locator('[data-slot="session-activity-model-tooltip"]')).toHaveText("GPT-5.4 xhigh")
+  // A closing tooltip fades out while the next one opens.
+  const tooltip = page.locator(
+    '[data-component="tooltip-v2"][data-expanded] [data-slot="session-activity-model-tooltip"]',
+  )
+
+  const row = panel.getByRole("menuitem").nth(1)
+
+  // Anywhere on the row opens it, not only the logo.
+  await row.getByText("Audit the timeline projection").hover()
+  await expect(tooltip).toHaveText("GPT-5.4 xhigh")
+
+  // The row's end still swaps the run time for its stop button, which the tooltip leaves uncovered.
+  const stop = row.locator('[data-slot="session-activity-stop"]')
+  await stop.hover()
+  await expect(stop).toBeVisible()
+  const box = (await stop.boundingBox())!
+  expect(
+    await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.closest('[data-slot="session-activity-stop"]') !== null,
+      [box.x + box.width / 2, box.y + box.height / 2],
+    ),
+  ).toBe(true)
+
+  // A row the keyboard highlights shows its tooltip at once.
+  await page.mouse.move(0, 0)
+  await expect(tooltip).toHaveCount(0)
+  await page.keyboard.press("ArrowDown")
+  await expect(panel.getByRole("menuitem").first()).toBeFocused()
+  await expect(tooltip).toHaveText("Claude Opus 4.6 high")
+  await page.keyboard.press("ArrowDown")
+  await expect(tooltip).toHaveText("GPT-5.4 xhigh")
 })

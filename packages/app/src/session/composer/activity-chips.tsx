@@ -8,6 +8,7 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
 import type { ShellOutputInput, ShellOutputOutput } from "@opencode/client/promise"
 import { stripAnsi } from "@opencode/session-ui/tools/ansi"
+import { makeEventListener } from "@solid-primitives/event-listener"
 import { Key } from "@solid-primitives/keyed"
 import { Match } from "effect"
 import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from "solid-js"
@@ -226,6 +227,11 @@ export function SessionActivityChips(props: {
     onCleanup(() => clearInterval(timer))
   })
 
+  // Whether the keyboard moved the highlight last, so a row it highlights shows its model tooltip.
+  const [keyboard, setKeyboard] = createSignal(false)
+  makeEventListener(window, "keydown", () => setKeyboard(true), { capture: true })
+  makeEventListener(window, "pointermove", () => setKeyboard(false), { capture: true, passive: true })
+
   // The run time and the stop button share the row's end; hovering a row swaps one for the other.
   const end = (item: () => SessionActivityItem) => {
     const key = untrack(() => item().key)
@@ -334,25 +340,31 @@ export function SessionActivityChips(props: {
                           return id && id !== "synthetic" && hasProviderIcon(id) ? id : undefined
                         }
 
+                        // The whole row is the tooltip's trigger. It opens on hover after the usual delay, and at once when the
+                        // keyboard highlights the row: focus lands on the menu item inside, which the trigger does not open for.
+                        const [focused, setFocused] = createSignal(false)
+
                         return (
-                          <Menu.Item {...handlers}>
-                            <Show
-                              when={model()}
-                              fallback={<SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />}
-                            >
-                              {(info) => (
-                                <Tooltip
-                                  placement="top-start"
-                                  value={
-                                    <span data-slot="session-activity-model-tooltip">
-                                      <bdi dir="auto">{info().name}</bdi>
-                                      <Show when={variant()}>
-                                        {(effort) => <span class="capitalize opacity-[0.66]"> {effort()}</span>}
-                                      </Show>
-                                    </span>
-                                  }
-                                  class="flex shrink-0"
-                                >
+                          <Tooltip
+                            inactive={!model()}
+                            forceOpen={focused() && keyboard() ? true : undefined}
+                            placement="top-start"
+                            value={
+                              <span data-slot="session-activity-model-tooltip">
+                                <bdi dir="auto">{model()?.name}</bdi>
+                                <Show when={variant()}>
+                                  {(effort) => <span class="capitalize opacity-[0.66]"> {effort()}</span>}
+                                </Show>
+                              </span>
+                            }
+                            class="session-activity-row-tooltip"
+                          >
+                            <Menu.Item {...handlers} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+                              <Show
+                                when={model()}
+                                fallback={<SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />}
+                              >
+                                {(info) => (
                                   <span
                                     data-slot="session-activity-model-icon"
                                     aria-label={[info().name, variant()].filter(Boolean).join(" ")}
@@ -365,27 +377,30 @@ export function SessionActivityChips(props: {
                                       {(id) => <ProviderIcon id={id()} width={16} height={16} aria-hidden="true" />}
                                     </Show>
                                   </span>
-                                </Tooltip>
-                              )}
-                            </Show>
-                            <div data-slot="session-activity-headline" class="flex min-w-0 flex-1 items-center gap-1.5">
-                              <span class="shrink-0 font-[530]">
-                                <bdi>
-                                  {(() => {
-                                    const agent = item().agent
+                                )}
+                              </Show>
+                              <div
+                                data-slot="session-activity-headline"
+                                class="flex min-w-0 flex-1 items-center gap-1.5"
+                              >
+                                <span class="shrink-0 font-[530]">
+                                  <bdi>
+                                    {(() => {
+                                      const agent = item().agent
 
-                                    return agent
-                                      ? `${agent[0].toUpperCase()}${agent.slice(1)}`
-                                      : language.t("ui.tool.agent.default")
-                                  })()}
-                                </bdi>
-                              </span>
-                              <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
-                                {item().label}
-                              </span>
-                            </div>
-                            {end(item)}
-                          </Menu.Item>
+                                      return agent
+                                        ? `${agent[0].toUpperCase()}${agent.slice(1)}`
+                                        : language.t("ui.tool.agent.default")
+                                    })()}
+                                  </bdi>
+                                </span>
+                                <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
+                                  {item().label}
+                                </span>
+                              </div>
+                              {end(item)}
+                            </Menu.Item>
+                          </Tooltip>
                         )
                       }}
                     </Key>

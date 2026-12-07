@@ -72,7 +72,14 @@
     border-radius: 4px;
   }
 
-  /* A subagent's leading glyph is its model's provider logo; the tooltip names the exact model and effort. */
+  /* A subagent row sits inside its tooltip's trigger, which passes the table's columns through to it. */
+  [data-slot="menu-scroll-content"] > .session-activity-row-tooltip {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+
+  /* A subagent's leading glyph is its model's provider logo; the row's tooltip names the exact model and effort. */
   [data-slot="session-activity-model-icon"] {
     display: flex;
     width: 16px;
