@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <!-- opencode-desktop.exe's manifest: runs as the user who started it, declares Windows 10 and
-     11, is per-monitor DPI aware from its first instruction (as winit makes it anyway), and loads
-     common controls 6, which the uninstaller's task dialog needs. -->
+     11, is per-monitor DPI aware from its first instruction (as winit makes it anyway), opts the
+     Windows process heap (D3D12, COM, DirectWrite, UIA, UCRT) into SegmentHeap on Windows 10
+     2004+ / Windows 11, and loads common controls 6, which the uninstaller's task dialog needs. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="Anomaly.OpenCodeRune" version="1.0.0.0"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -20,6 +21,7 @@
     <windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
     </windowsSettings>
   </application>
   <dependency>

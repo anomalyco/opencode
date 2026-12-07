@@ -15,7 +15,6 @@ fn commit_pages_on_demand() {
     }
     // Verified against vendor/libmimalloc-sys/c_src/mimalloc/v3/include/mimalloc.h (3.3):
     //   15 = mi_option_purge_delay (line 455; default 1000 ms -> 250 ms for faster OS decommit)
-    //   35 = mi_option_page_reclaim_on_free (line 475; 1 = cross-thread reclaim of abandoned pages)
     //   40 = mi_option_page_commit_on_demand (line 480; 1 = commit pages in 16 KiB steps on demand)
     //   45 = mi_option_arena_max_object_size (line 485; KiB per v3/src/options.c:188; default 2 GiB
     //        -> 4096 KiB = 4 MiB = MI_LARGE_PAGE_SIZE, Windows-only): 4 MiB pooled MI_LARGE_PAGE_SIZE
@@ -25,13 +24,17 @@ fn commit_pages_on_demand() {
     //        granularity (4/16 KiB) < 64 KiB alignment climbs `_mi_os_get_aligned_hint` monotonically
     //        up to 30 TiB and allocates permanent 64 KiB `page-map` submaps (v3/src/page-map.c:321-355);
     //        Windows has 64 KiB granularity (NULL hint), so freed OS mappings reuse VA cleanly.
+    // Leave `mi_option_page_reclaim_on_free` (35, line 475) at its upstream default of 0: empty
+    // abandoned pages are still freed unconditionally in `v3/src/free.c:382`, while setting it to 1
+    // eagerly pulls up to 32 partially-live foreign worker pages per small/medium size class into the
+    // freeing UI thread's active queue (`v3/src/free.c:334-352`), spraying long-lived UI objects across
+    // them (+42.2 MB rest / +50.5 MB active Private WS in cross-thread churn A/B, +13% alloc time).
     // `mi_option_arena_purge_mult` (line 464) already defaults to 1 in v3/src/options.c:149.
     // Guarded on mimalloc 3.3 so a later version with renumbered options is never misconfigured.
     // SAFETY: plain calls into the linked mimalloc before worker threads spin up.
     unsafe {
         if mi_version() / 100 == 303 {
             mi_option_set(15, 250);
-            mi_option_set(35, 1);
             mi_option_set(40, 1);
             if cfg!(windows) {
                 mi_option_set(45, 4096);
@@ -357,6 +360,9 @@ fn quit_last() {
 /// Runs the native desktop application entrypoint.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native() {
+    // Configure mimalloc before any `run_native` helper allocates on the main thread so initial
+    // small pages commit in 16 KiB steps on demand instead of eager 64 KiB.
+    commit_pages_on_demand();
     // Before anything is started: what this process starts doesn't inherit the installer's layer.
     #[cfg(windows)]
     launch::compat_layer::shed();
@@ -366,7 +372,6 @@ pub fn run_native() {
     // The setup's run of a new install: the GPU's cache is made and nothing else starts.
     #[cfg(windows)]
     launch::warm_gpu_if_asked();
-    commit_pages_on_demand();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     shell::memory_reclaim::bound_glibc_arenas();
     #[cfg(feature = "alloc-sites")]
