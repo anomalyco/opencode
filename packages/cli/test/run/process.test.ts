@@ -10,10 +10,11 @@ const cli = path.join(import.meta.dir, "../..")
 const opencode = [process.execPath, `--config=${path.join(cli, "bunfig.toml")}`, "run", path.join(cli, "src/index.ts")]
 
 // A server that admits the prompt and then keeps the Session running until interrupted.
-async function serve(directory: string) {
+async function serve(directory: string, model?: { providerID: string; id: string }) {
   const requests: { method: string; path: string; body?: unknown }[] = []
   const prompted = Promise.withResolvers<void>()
   const interrupted = Promise.withResolvers<void>()
+  let catalogReads = 0
   const location = { directory, project: { id: "project", directory, canonical: directory } }
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -26,6 +27,11 @@ async function serve(directory: string) {
       if (url.pathname === "/api/info")
         return Response.json({ version: "test", pid: 0, urls: [], paths: { tmp: directory } })
       if (request.method === "GET" && url.pathname === "/api/location") return Response.json(location)
+      if (model && url.pathname === "/api/model")
+        return Response.json({ location, data: ++catalogReads > 1 ? [model] : [] })
+      if (model && request.method === "GET" && url.pathname === "/api/session/ses_1")
+        return Response.json({ data: { id: "ses_1", location: { directory }, model } })
+      if (model && url.pathname === "/api/session/ses_1/model") return new Response(null, { status: 204 })
       if (request.method === "POST" && url.pathname === "/api/session")
         return Response.json({
           data: {
@@ -105,6 +111,27 @@ test.concurrent("run sends the message as typed with regular file attachments", 
         `say hello world it's "quoted"\n\n<file name="context.txt">\nattached context\n</file>` +
         (process.platform === "win32" ? "" : `\n\n<file name="linked.txt">\nattached context\n</file>`),
     })
+  } finally {
+    child.kill("SIGKILL")
+    await child.exited
+    await fake.server.stop(true)
+  }
+}, 30_000)
+
+test("run --session waits for the saved Antigravity model before submitting its prompt", async () => {
+  await using directory = await tmpdir()
+  const fake = await serve(directory.path, { providerID: "antigravity", id: "gemini" })
+  const child = spawnRun(fake.server.url.toString(), directory.path, ["--session", "ses_1", "follow up"], "ignore")
+  try {
+    await Promise.race([
+      fake.prompted,
+      child.exited.then(async (code) => {
+        throw new Error(`CLI exited before sending its prompt (${code}): ${await new Response(child.stderr).text()}`)
+      }),
+    ])
+    const paths = fake.requests.map((item) => item.path)
+    const prompt = paths.indexOf("/api/session/ses_1/prompt")
+    expect(paths.slice(0, prompt).filter((path) => path === "/api/model")).toHaveLength(2)
   } finally {
     child.kill("SIGKILL")
     await child.exited

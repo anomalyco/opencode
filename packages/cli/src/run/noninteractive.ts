@@ -32,8 +32,8 @@ type Input = {
   standalone: boolean
   /** Aborted on SIGINT or SIGTERM: the run cancels its Session and background jobs, then returns. */
   signal: AbortSignal
-  /** Bounded wait for an explicitly requested model to appear during cold plugin discovery. */
-  modelWait?: false | { timeoutMs?: number; pollMs?: number }
+  /** Bounded wait for a selected model to appear during cold plugin discovery. */
+  modelWait?: { timeoutMs?: number; pollMs?: number }
   renderTool: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError: (part: SessionMessageAssistantTool) => Promise<void>
 }
@@ -259,7 +259,7 @@ export async function runNonInteractivePrompt(input: Input) {
     // admitting
     if (input.agent) await input.client.session.switchAgent({ sessionID: input.sessionID, agent: input.agent })
     if (input.model) {
-      if (input.model.providerID === "antigravity" && input.modelWait !== false)
+      if (input.model.providerID === "antigravity")
         await waitForModel(input.client, input.location, input.model, input.signal, input.modelWait)
       if (input.signal.aborted) return
       await input.client.session.switchModel({ sessionID: input.sessionID, model: input.model })

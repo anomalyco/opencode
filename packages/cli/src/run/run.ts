@@ -135,7 +135,6 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
     files: prepared.files.flatMap((file) => ("attachment" in file ? [file.attachment] : [])),
     agent: target.agent,
     model: target.model,
-    modelWait: explicit ? undefined : false,
     thinking: input.thinking ?? false,
     format: input.format,
     auto: input.auto ?? false,
