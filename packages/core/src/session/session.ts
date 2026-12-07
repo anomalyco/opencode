@@ -32,6 +32,7 @@ import { SessionShell } from "./shell.js"
 import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { SessionStopping } from "./stopping.js"
 import { SessionSynthetic } from "./synthetic.js"
 
 type PromptRequest = SessionPrompt.Input & {
@@ -58,8 +59,13 @@ export const make = Effect.fn("Session.make")(function* () {
     if (!session) return yield* new NotFoundError({ sessionID })
     return session
   })
+  // The durable marker refuses work for good. #67411's gap — a Code Mode worker being torn down, before its `closed`
+  // marker is written — is covered by the stopping mark, but only for workers: the mark is shared by every kind of
+  // stop now, and an ordinary Session someone interrupted mid-turn must stay writable, or their next message comes
+  // back as `Session is closed and read-only`.
   const requireOpen = (session: SessionSchema.Info) =>
-    CodeModeAgents.isClosedWorker(session.id, session.metadata) || CodeModeAgents.isStopping(session.id)
+    CodeModeAgents.isClosedWorker(session.id, session.metadata) ||
+    (CodeModeAgents.isWorkerSession(session) && SessionStopping.isStopping(session.id))
       ? Effect.fail(new ClosedError({ sessionID: session.id }))
       : Effect.void
   const message = Effect.fn("Session.message")(function* (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) {
