@@ -81,6 +81,8 @@ export type MarkdownMediaOptions = {
   readonly loneHeight: number
   /** Files shown elsewhere, which mentions leave out. */
   readonly skip?: readonly string[]
+  /** What the button that folds a gallery says, by what it does. */
+  readonly labels: { readonly show: string; readonly hide: string }
 }
 
 const NO_MEDIA: MarkdownMediaOptions = Object.freeze({
@@ -88,6 +90,7 @@ const NO_MEDIA: MarkdownMediaOptions = Object.freeze({
   limit: Infinity,
   gap: 4,
   loneHeight: 360,
+  labels: { show: "", hide: "" },
 })
 
 export function localImagePath(source: string) {
@@ -269,7 +272,10 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
   const readNamed = async (path: string, signal: AbortSignal) => {
     const folder = folders.get(path)
 
-    return (folder ? await read(folder, signal) : undefined) ?? read(path, signal)
+    // A host's reader rejects for a missing file, so a file that is not in the folder is read as written.
+    const found = folder ? await read(folder, signal).catch(() => undefined) : undefined
+
+    return found ?? read(path, signal)
   }
 
   // Each file to show with the element it goes under: the host for given files, else by the placement.
@@ -448,7 +454,7 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
         toggle.type = "button"
         toggle.dataset.slot = "markdown-gallery-toggle"
         toggle.setAttribute("aria-expanded", String(!folded.has(key)))
-        toggle.setAttribute("aria-label", folded.has(key) ? "Show media" : "Hide media")
+        toggle.setAttribute("aria-label", folded.has(key) ? options.labels.show : options.labels.hide)
         toggle.onclick = () => {
           if (!folded.delete(key)) folded.add(key)
 
@@ -560,6 +566,8 @@ export function createMarkdownImages(read: ReadMarkdownImage, embedded?: (contai
         next.limit !== options.limit ||
         next.gap !== options.gap ||
         next.loneHeight !== options.loneHeight ||
+        next.labels.show !== options.labels.show ||
+        next.labels.hide !== options.labels.hide ||
         (next.skip ?? []).join("\n") !== (options.skip ?? []).join("\n")
 
       if (!changed) return

@@ -1194,6 +1194,7 @@ export function Markdown(
       gap: mediaExperiment.gap,
       loneHeight: mediaExperiment.loneHeight,
       skip: shownMedia?.tools(),
+      labels: { show: i18n.t("ui.markdownMedia.show"), hide: i18n.t("ui.markdownMedia.hide") },
     })
 
     const codeBlocks = markdown?.codeBlocks

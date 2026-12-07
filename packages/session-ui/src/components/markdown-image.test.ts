@@ -114,6 +114,7 @@ test("finds the media a Markdown source names, each once, outside fenced code", 
 })
 
 describe("createMarkdownImages", () => {
+  const labels = { show: "Show media", hide: "Hide media" }
   // Happy DOM's fetch cannot read `blob:` URLs; Bun's can, and fails once the URL is revoked.
   const nativeFetch = fetch
 
@@ -173,7 +174,7 @@ describe("createMarkdownImages", () => {
       () => embedded.push(root.querySelectorAll("[data-markdown-embed]").length),
     )
 
-    images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360, labels })
 
     const root = document.createElement("div")
     root.innerHTML = [
@@ -246,12 +247,12 @@ describe("createMarkdownImages", () => {
     expect(root.querySelectorAll("video")).toHaveLength(1)
 
     // At the end, every file gathers in one gallery inside the last block.
-    images.configure({ placement: "end", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "end", limit: Infinity, gap: 4, loneHeight: 360, labels })
     expect(root.querySelectorAll("[data-markdown-gallery]")).toHaveLength(1)
     expect(root.lastElementChild?.lastElementChild?.hasAttribute("data-markdown-gallery")).toBe(true)
 
     // Without a placement mentions show nothing.
-    images.configure({ placement: "none", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "none", limit: Infinity, gap: 4, loneHeight: 360, labels })
     expect(root.querySelector("[data-markdown-gallery]")).toBeNull()
 
     images.dispose()
@@ -265,10 +266,13 @@ describe("createMarkdownImages", () => {
     const images = createMarkdownImages(async (path) => {
       reads.push(path)
 
-      return path === "/tmp/pack/one.png" || path === "two.png" ? new Blob(["media"], { type: "image/png" }) : undefined
+      // As the app's reader does, a missing file rejects.
+      if (path === "/tmp/pack/one.png" || path === "two.png") return new Blob(["media"], { type: "image/png" })
+
+      throw new Error(`no file ${path}`)
     })
 
-    images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360, labels })
 
     const root = document.createElement("div")
     root.innerHTML = `<div data-markdown-block><p>${code("early.png")} in <code>/tmp/pack/</code>:</p><ul><li>${code("one.png")}</li><li>${code("two.png")}</li><li>${code("/abs/three.png")}</li></ul></div>`
@@ -309,7 +313,7 @@ describe("createMarkdownImages", () => {
     expect(host.children).toHaveLength(0)
 
     // At the end means after a block's own lists too.
-    images.configure({ placement: "end", limit: Infinity, gap: 4, loneHeight: 360 })
+    images.configure({ placement: "end", limit: Infinity, gap: 4, loneHeight: 360, labels })
     images.update(root)
     await settle()
     expect(Array.from(root.children[0].children, (child) => child.tagName)).toEqual(["P", "UL", "DIV"])
