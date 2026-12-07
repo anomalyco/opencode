@@ -5,6 +5,7 @@ import { Menu } from "@opencode/ui/menu"
 import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useServers } from "@/runtime/server/registry"
 import { ModeCheck, ModeSketch } from "@/settings/general/interface-mode"
 import { SettingsList } from "@/settings/list"
 import { useSettings } from "@/settings/model"
@@ -14,7 +15,8 @@ import "@/settings/general/interface-mode.css"
 import {
   AUTO_ARCHIVES,
   DEFAULT_CUSTOM_LAYOUT,
-  GROUP_BYS,
+  effectiveGroupBy,
+  groupBysFor,
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
@@ -34,6 +36,8 @@ export function NavigationSettingsSection() {
   const settings = useSettings()
 
   const navigation = () => settings.navigation.get()
+
+  const servers = useServers()
 
   const dialog = useDialog()
 
@@ -75,8 +79,8 @@ export function NavigationSettingsSection() {
             >
               <Select
                 data-action="settings-navigation-group-by"
-                options={[...GROUP_BYS]}
-                current={navigation().groupBy}
+                options={groupBysFor(servers.visible.length)}
+                current={effectiveGroupBy(navigation().groupBy, servers.visible.length)}
                 label={(value) => language.t(`navigation.setting.groupBy.${value}`)}
                 onSelect={(value) => value && settings.navigation.set({ groupBy: value })}
                 placement="bottom-end"

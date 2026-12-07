@@ -195,6 +195,14 @@ describe("navigationView", () => {
     expect(moreStep("week")).toBe(10)
   })
 
+  test("Group by Server with one server lists every session in one section without a heading", () => {
+    const result = view({ servers: [{ key: LOCAL, name: "Local" }] }, { groupBy: "server" })
+
+    expect(result.sections.map((item) => item.id)).toEqual(["main"])
+    expect(section(result.sections, "main")?.heading).toBeUndefined()
+    expect(section(result.sections, "main")?.collapsible).toBe(false)
+  })
+
   test("drafts come first, then Pinned above every group whatever the server", () => {
     const result = view(
       { pins: [key("web-3", REMOTE), key("app-4")], drafts: [draft("old", { updated: NOW - hour }), draft("new")] },

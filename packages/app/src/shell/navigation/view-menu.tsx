@@ -5,10 +5,13 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useServers } from "@/runtime/server/registry"
 import { useSettings } from "@/settings/model"
 import {
   DEFAULT_CUSTOM_LAYOUT,
+  effectiveGroupBy,
   GROUP_BYS,
+  groupBysFor,
   ROW_DETAILS,
   SHOW_COUNTS,
   type GroupBy,
@@ -31,7 +34,11 @@ export function NavigationViewMenu(): JSX.Element {
 
   const dialog = useDialog()
 
+  const servers = useServers()
+
   const navigation = () => settings.navigation.get()
+
+  const groupBy = () => effectiveGroupBy(navigation().groupBy, servers.visible.length)
 
   const groupByLabel = (value: GroupBy) => language.t(`navigation.setting.groupBy.${value}`)
 
@@ -65,7 +72,7 @@ export function NavigationViewMenu(): JSX.Element {
             <Menu.Sub gutter={4} overflowPadding={16} overlap>
               <Menu.SubTrigger
                 data-action="navigation-view-groupBy"
-                shortcut={groupByLabel(navigation().groupBy)}
+                shortcut={groupByLabel(groupBy())}
                 class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted"
               >
                 <span>{language.t("navigation.setting.groupBy.title")}</span>
@@ -73,14 +80,14 @@ export function NavigationViewMenu(): JSX.Element {
               <Menu.Portal>
                 <Menu.SubContent class="min-w-[160px]">
                   <Menu.RadioGroup
-                    value={navigation().groupBy}
+                    value={groupBy()}
                     onChange={(value) => {
                       const groupBy = GROUP_BYS.find((item) => item === value)
 
                       if (groupBy) settings.navigation.set({ groupBy })
                     }}
                   >
-                    <For each={GROUP_BYS}>
+                    <For each={groupBysFor(servers.visible.length)}>
                       {(value) => (
                         <Menu.RadioItem closeOnSelect={false} value={value}>
                           {groupByLabel(value)}
