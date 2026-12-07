@@ -733,7 +733,7 @@ export const SessionQuestionDockClassic: Component<{
       setStore("optionsHeight", optionsRef.scrollHeight)
     }
 
-    if (body && from !== undefined) resize(body, from)
+    if (props.composer && body && from !== undefined) resize(body, from)
 
     // Folded, switching questions only changes the header, so focus stays on the dash that was pressed.
     if (props.composer) return store.minimized || land()
