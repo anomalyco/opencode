@@ -49,6 +49,12 @@ impl MentionsHost for App {
         self.composer_directory()
     }
 
+    fn directory_home(&self, directory: &str) -> String {
+        crate::servers::health::home(crate::servers::runtime::active(self))
+            .filter(|home| !home.is_empty())
+            .unwrap_or_else(|| opencode_kit::path::infer_home(directory))
+    }
+
     fn session_info(&self, id: &str) -> Option<&SessionInfo> {
         self.session(id)
     }
@@ -259,7 +265,9 @@ impl App {
 
     /// Takes in what the searches answered and the timers that came due.
     pub fn poll_mentions(&mut self, tx: &mut Tx) -> bool {
-        poll(self, tx)
+        let mentions = poll(self, tx);
+        let directories = crate::mentions::directory::poll(self, tx);
+        mentions || directories
     }
 
     /// The prompt's text and mentions for what's in the composer.

@@ -76,6 +76,14 @@ impl Server {
         let v = self.get(&format!("/api/session/{session}")).ok()?;
         v.get("data").unwrap_or(&v)["location"]["directory"].as_str().map(str::to_owned)
     }
+
+    /// `GET /api/fs/list` (`client.file.list`): `path`'s entries under `location`, each with
+    /// its name, kind, and absolute path (`listPickerDirectory`,
+    /// `workspaces/selection/domain.ts:422-437`).
+    pub fn list_directory(&self, location: &str, path: &str) -> Option<crate::servers::fs::Listing> {
+        let url = format!("/api/fs/list?location%5Bdirectory%5D={}&path={}", encode_component(location), encode_component(path));
+        crate::servers::fs::listing(self.get(&url).ok()?).ok()
+    }
 }
 
 /// `getFilename`: the last segment, trailing separators ignored.

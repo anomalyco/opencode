@@ -25,6 +25,7 @@ use opencode_ui::style::SESSION as SPEECH_BUBBLE;
 
 pub mod attachment;
 pub mod badge;
+pub mod directory;
 pub mod fuzzysort;
 pub mod index;
 pub mod list;
@@ -112,6 +113,8 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// The composer's directory: the active session's, or where a new draft starts.
     fn active_directory(&self) -> String;
+    /// The server's home folder, for `~` in a `/cd` path.
+    fn directory_home(&self, directory: &str) -> String;
     /// Metadata for session `id`, if loaded.
     fn session_info(&self, id: &str) -> Option<&SessionInfo>;
     /// All loaded session metadata.
@@ -253,6 +256,8 @@ pub struct Mentions {
     pub seq: Seq,
     files_fetch: Latest<(ServerKey, Attempt, Option<Vec<String>>)>,
     sessions_fetch: Latest<(ServerKey, Attempt, Option<Vec<SessionInfo>>)>,
+    /// The `/cd` directory list's search, over a literal path.
+    pub directory: directory::State,
     /// The fixture's files, searched locally.
     pub file_index: Vec<String>,
     fixture_paths: RefCell<LivePaths>,
@@ -267,6 +272,7 @@ impl Mentions {
         self.catalog_fetch.set_waker(waker.clone());
         self.files_fetch.set_waker(waker.clone());
         self.sessions_fetch.set_waker(waker.clone());
+        self.directory.set_waker(waker.clone());
         self.fixture_paths.get_mut().set_waker(waker);
     }
 
@@ -347,6 +353,7 @@ impl Mentions {
             self.close_search();
             self.search_server = None;
         }
+        self.directory.forget(server);
         self.invalidate_cache();
     }
 }
@@ -519,7 +526,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
             m.search_server = Some(server_key.clone());
         }
         match query.as_deref() {
-            Some(q) => search::step(&mut m.seq, &mut m.search, search::Event::Changed { query: q, server, now }),
+            Some(q) => search::step(&mut m.seq, &mut m.search, search::Event::Changed { query: q, files: server, sessions: server, literal: false, now }),
             None => search::step(&mut m.seq, &mut m.search, search::Event::Closed),
         }
     };

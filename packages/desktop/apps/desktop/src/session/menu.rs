@@ -440,6 +440,26 @@ impl App {
     }
 }
 
+/// Moves the open session to `words` (the TUI's `/cd`): the server expands `~` and resolves
+/// a relative path against the session's directory. A failure says so in a toast with the
+/// server's words, as Desktop's `changeDirectory` does (`use-session-commands.tsx:337-353`).
+fn change_directory(s: &mut App, words: &str, _tx: &mut Tx) {
+    let Some(session) = s.open_root_session() else { return };
+    let directory = words.trim().to_owned();
+    if directory.is_empty() {
+        crate::status_toast::fail(s, opencode_i18n::t!("command.session.cd.required"), "");
+        return;
+    }
+    s.job(move |srv| {
+        let moved = srv.move_session(&session, &directory);
+        Box::new(move |s: &mut App, _tx: &mut Tx| {
+            if let Err(error) = moved {
+                crate::status_toast::failed_wire(s, opencode_i18n::t!("command.session.cd.failed"), &error);
+            }
+        }) as crate::jobs::Apply
+    });
+}
+
 /// Kernel feature registration for session context menus, rename, delete, unread, and preferences.
 pub struct SessionMenuFeature;
 
@@ -507,6 +527,24 @@ impl Feature<App> for SessionMenuFeature {
             .slash("export")
             .section("session")
             .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
+        );
+        // `/cd <path>` mirrors the TUI's: the server resolves `~` and relative paths against the
+        // session's directory, moving it to any folder, another project's too
+        // (`use-session-commands.tsx:337-353`). Hidden from the palette, which can't supply its
+        // argument; the composer's `/cd` lists directories for it.
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.cd",
+                opencode_i18n::key!("command.session.cd"),
+                crate::commands::order::SESSION_CD,
+                |_, _| {},
+            )
+            .describe(opencode_i18n::key!("command.session.cd.description"))
+            .slash("cd")
+            .slash_words(change_directory)
+            .slash_complete(opencode_kernel::SlashComplete::Directory)
+            .hidden()
+            .when(|s| s.open_root_session().is_some()),
         );
         builder.add_command(
             CommandEntry::<App>::from_key(

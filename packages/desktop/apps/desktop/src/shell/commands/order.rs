@@ -50,6 +50,7 @@ pub const BACKGROUND: u16 = 200;
 pub const RENAME: u16 = 210;
 pub const TITLE_GENERATE: u16 = 215;
 pub const EXPORT: u16 = 220;
+pub const SESSION_CD: u16 = 225;
 pub const FILE_OPEN: u16 = 230;
 pub const COPY_SESSION: u16 = 240;
 pub const SESSION_ARCHIVE: u16 = 245;

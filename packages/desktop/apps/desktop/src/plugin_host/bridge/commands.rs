@@ -773,6 +773,7 @@ pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::comma
                     title: c.title,
                     description: c.description,
                     slash: c.slash,
+                    complete: None,
                     keys: None,
                     chord: c.keybind.as_ref().and_then(|k| k.chords().first().copied()),
                     section: c.section,

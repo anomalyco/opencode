@@ -175,7 +175,10 @@ impl ComposerHost for App {
         if self.kernel.slots.get(&crate::suggestions::SUGGEST).search.focused {
             return None;
         }
-        self.mention_active().map(|k| format!("mention-{k}")).or_else(|| self.slash_active().map(|id| format!("command-{id}")))
+        self.mention_active()
+            .map(|k| format!("mention-{k}"))
+            .or_else(|| self.directory_active().map(|id| format!("directory-{id}")))
+            .or_else(|| self.slash_active().map(|id| format!("command-{id}")))
     }
     fn composer_edit(&self) -> &TextEdit {
         rune::Tracked::untracked(&self.composer)

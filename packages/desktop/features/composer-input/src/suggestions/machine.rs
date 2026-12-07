@@ -65,6 +65,9 @@ pub enum Popover {
     CommandInline(List),
     /// The + menu's Commands over a written draft: the list has a search field of its own.
     CommandMenu(List),
+    /// Directories for the argument of a slash command such as `/cd`: `command` is its name,
+    /// and the list's `query` is the typed path.
+    Directory { command: String, list: List },
     /// Shift+↑: sent prompts with a search field; the highlighted one previews in the draft,
     /// which keeps the composer's `height` from before the first preview.
     History { list: List, saved: Saved, height: Option<f32> },
@@ -75,6 +78,7 @@ impl Popover {
     pub fn list(&self) -> Option<&List> {
         match self {
             Popover::Context(l) | Popover::CommandInline(l) | Popover::CommandMenu(l) => Some(l),
+            Popover::Directory { list, .. } => Some(list),
             Popover::History { list, .. } => Some(list),
             Popover::Closed | Popover::Browsing { .. } => None,
         }
@@ -83,6 +87,7 @@ impl Popover {
     fn list_mut(&mut self) -> Option<&mut List> {
         match self {
             Popover::Context(l) | Popover::CommandInline(l) | Popover::CommandMenu(l) => Some(l),
+            Popover::Directory { list, .. } => Some(list),
             Popover::History { list, .. } => Some(list),
             Popover::Closed | Popover::Browsing { .. } => None,
         }
@@ -111,6 +116,14 @@ impl Popover {
     pub fn context(&self) -> Option<&List> {
         match self {
             Popover::Context(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// The directory list and the command whose argument it completes.
+    pub fn directory(&self) -> Option<(&str, &List)> {
+        match self {
+            Popover::Directory { command, list } => Some((command, list)),
             _ => None,
         }
     }
@@ -147,13 +160,16 @@ pub enum Pick {
     Command(String),
     /// A context row: a skill, agent, session or file.
     Mention(String),
+    /// A directory row (`/cd`): its path, and whether Tab completes it in place of closing.
+    Directory { path: String, complete: bool },
 }
 
 pub enum Event<'a> {
     /// Typing changed the draft (`input.changed`). `context` reads the `@` before the caret by
     /// the rule a closed list uses, and `context_open` by an open one's (single spaces join
-    /// words); `command` is the word after a draft's leading `/` when the draft is just that.
-    Input { context: Option<&'a str>, context_open: Option<&'a str>, command: Option<&'a str> },
+    /// words); `command` is the word after a draft's leading `/` when the draft is just that;
+    /// `directory` is the command and argument when the argument completes as a directory.
+    Input { context: Option<&'a str>, context_open: Option<&'a str>, command: Option<&'a str>, directory: Option<(&'a str, &'a str)> },
     /// The draft changed some other way (an attachment, a comment): recall is now the draft.
     DraftEdited,
     /// The + menu's Commands (`commands.open`). `populated`: the draft holds something; `bare`:
@@ -206,7 +222,8 @@ pub enum Effect {
     /// The saved draft comes back (`history.restore`).
     Restore { saved: Saved, focus: bool },
     /// Tab or Return on the highlighted row: the caller picks it (`suggestion.select`).
-    Select(String),
+    /// `complete` (Tab) fills a directory in and keeps listing inside it instead of closing.
+    Select { id: String, complete: bool },
     /// Brings the highlighted row into view.
     Reveal(String),
 }
@@ -228,7 +245,7 @@ fn took(effects: Effects<Effect>) -> Step {
 
 pub fn step(state: &mut Popover, event: Event<'_>) -> Step {
     match event {
-        Event::Input { context, context_open, command } => input(state, context, context_open, command),
+        Event::Input { context, context_open, command, directory } => input(state, context, context_open, command, directory),
         Event::DraftEdited => {
             if matches!(state, Popover::Browsing { .. }) {
                 *state = Popover::Closed;
@@ -265,15 +282,23 @@ pub fn step(state: &mut Popover, event: Event<'_>) -> Step {
     }
 }
 
-fn input(state: &mut Popover, context: Option<&str>, context_open: Option<&str>, command: Option<&str>) -> Step {
+fn input(
+    state: &mut Popover,
+    context: Option<&str>,
+    context_open: Option<&str>,
+    command: Option<&str>,
+    directory: Option<(&str, &str)>,
+) -> Step {
     // An open mention keeps single spaces, so multi-word session titles stay searchable.
     let context = if matches!(state, Popover::Context(_)) { context_open } else { context };
-    *state = match (context, command) {
-        (Some(query), _) => Popover::Context(List::of(query)),
-        (None, Some(query)) => Popover::CommandInline(List::of(query)),
+    *state = match (context, directory, command) {
+        (Some(query), _, _) => Popover::Context(List::of(query)),
+        // The argument of a directory command such as `/cd` lists directories.
+        (None, Some((command, query)), _) => Popover::Directory { command: command.to_owned(), list: List::of(query) },
+        (None, None, Some(query)) => Popover::CommandInline(List::of(query)),
         // Typing leaves the commands menu, whose search field takes its own input, and makes
         // recalled history the draft.
-        (None, None) => Popover::Closed,
+        (None, None, None) => Popover::Closed,
     };
     Step::default()
 }
@@ -411,6 +436,16 @@ fn picked(state: &mut Popover, pick: Pick) -> Step {
             *state = Popover::Closed;
             did(Effects::two(Effect::Mention(key), Effect::FocusEditor))
         }
+        Pick::Directory { path, complete } => {
+            let Popover::Directory { command, .. } = state else { return Step::default() };
+            let command = command.clone();
+            *state = if complete {
+                Popover::Directory { command: command.clone(), list: List::of(&path) }
+            } else {
+                Popover::Closed
+            };
+            did(Effects::two(Effect::SetText(format!("/{command} {path}")), Effect::FocusEditor))
+        }
     }
 }
 
@@ -432,7 +467,13 @@ fn key_down(state: &mut Popover, key: Key, ids: &[String], composing: bool) -> S
         return took(Effects::one(Effect::FocusEditor));
     }
     if key == Key::Tab || (key == Key::Enter && !composing) {
-        return took(active.map_or(Effects::none(), |id| Effects::one(Effect::Select(id))));
+        let directory = matches!(state, Popover::Directory { .. });
+        let Some(id) = active else {
+            // A path with no listed directory is still a command to send, so Enter passes
+            // through to submit; Tab stays in the editor while the next directories load.
+            return Step { effects: Effects::none(), handled: !directory || key == Key::Tab };
+        };
+        return took(Effects::one(Effect::Select { id, complete: directory && key == Key::Tab }));
     }
     let Key::Step(direction) = key else { return Step::default() };
     if ids.is_empty() {
@@ -468,7 +509,7 @@ fn mode_synced(state: &mut Popover, shell: bool) -> Step {
             did(Effects::one(Effect::Restore { saved, focus: false }))
         }
         // Leaving it keeps a list a typed `@` or `/` opened.
-        Popover::Context(_) | Popover::CommandInline(_) | Popover::CommandMenu(_) if !shell => Step::default(),
+        Popover::Context(_) | Popover::CommandInline(_) | Popover::CommandMenu(_) | Popover::Directory { .. } if !shell => Step::default(),
         _ => {
             *state = Popover::Closed;
             Step::default()

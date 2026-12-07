@@ -5,6 +5,7 @@
 //! the host's mentions provider, the `/` list's from [`crate::slash`], and the history list's from
 //! [`history`].
 
+pub mod directory;
 pub mod history;
 pub mod machine;
 pub mod popover;
@@ -78,6 +79,28 @@ pub trait SuggestionsHost {
         let _ = query;
         false
     }
+
+    /// Selectable rows of an open directory list (`/cd`), in order.
+    fn directory_suggestion_ids(&self, query: &str) -> Vec<String> {
+        let _ = query;
+        Vec::new()
+    }
+    /// Whether the listed directory rows answer an earlier query, so the keys can't highlight
+    /// or pick them (`isMentionFileStale`).
+    fn directory_stale(&self, query: &str) -> bool {
+        let _ = query;
+        true
+    }
+    /// Slash commands whose argument completes as a directory (their `slashComplete`).
+    fn directory_commands(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Synchronizes the directory search with the open list's query, or closes it.
+    fn sync_directory_search(&mut self, tx: &mut Tx) {
+        let _ = tx;
+    }
+    /// Closes the directory search when the draft is replaced.
+    fn close_directory_search(&mut self) {}
 
     /// Inserts the picked `@` mention pill for `key`.
     fn pick_mention(&mut self, key: &str) {
@@ -200,11 +223,12 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
                 }
             }
         }
-        Effect::Select(id) => {
+        Effect::Select { id, complete } => {
             let pick = match &host.suggest().state {
                 Popover::History { .. } => history_index(&id).map(Pick::History),
                 Popover::Context(_) => Some(Pick::Mention(id)),
                 Popover::CommandInline(_) | Popover::CommandMenu(_) => Some(Pick::Command(id)),
+                Popover::Directory { .. } => Some(Pick::Directory { path: id, complete }),
                 Popover::Closed | Popover::Browsing { .. } => None,
             };
             if let Some(pick) = pick {
@@ -215,6 +239,7 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
             let (scroll, row) = match &host.suggest().state {
                 Popover::Context(_) => ("mentions-scroll", format!("mention-{id}")),
                 Popover::History { .. } => ("history-scroll", format!("history-row-{id}")),
+                Popover::Directory { .. } => ("directory-scroll", format!("directory-{id}")),
                 _ => ("commands-scroll", format!("command-{id}")),
             };
             tx.scroll_into_view_in(scroll, row);
@@ -227,8 +252,9 @@ pub fn suggestion_ids(host: &dyn SuggestionsHost) -> Vec<String> {
     match &host.suggest().state {
         Popover::Context(list) => host.mention_suggestion_ids(&list.query),
         Popover::CommandInline(_) | Popover::CommandMenu(_) => host.slash_suggestion_ids(),
+        Popover::Directory { list, .. } if !host.directory_stale(&list.query) => host.directory_suggestion_ids(&list.query),
         Popover::History { list, .. } => history_rows(host, &list.query).into_iter().map(|(id, _)| id).collect(),
-        Popover::Closed | Popover::Browsing { .. } => Vec::new(),
+        Popover::Closed | Popover::Browsing { .. } | Popover::Directory { .. } => Vec::new(),
     }
 }
 
@@ -237,6 +263,7 @@ pub fn suggestion_ids(host: &dyn SuggestionsHost) -> Vec<String> {
 /// that finds nothing ends, so `@` can still start prose.
 pub fn refresh_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     host.sync_mention_search(tx);
+    host.sync_directory_search(tx);
     if !host.suggest().state.is_open() {
         return;
     }
@@ -258,7 +285,7 @@ pub fn refresh_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 
 /// The composer's text changed by typing (`input.changed`).
 pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
-    let (closed, open, command) = {
+    let (closed, open, command, directory) = {
         let composer = host.composer();
         let caret = composer.range().1.min(composer.text.len());
         let before = &composer.text[..caret];
@@ -270,12 +297,9 @@ pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
         };
         let closed = context(false);
         let open = context(true);
-        let command = composer
-            .text
-            .strip_prefix('/')
-            .filter(|q| !q.chars().any(char::is_whitespace))
-            .map(str::to_owned);
-        (closed, open, command)
+        let command = composer.text.strip_prefix('/').filter(|q| !q.chars().any(char::is_whitespace)).map(str::to_owned);
+        let directory = directory_argument(&composer.text, &host.directory_commands());
+        (closed, open, command, directory)
     };
     // The `/` list offers the commands a plugin enables.
     if command.is_some() {
@@ -287,9 +311,22 @@ pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
             context: closed.as_deref(),
             context_open: open.as_deref(),
             command: command.as_deref(),
+            directory: directory.as_ref().map(|(command, query)| (command.as_str(), query.as_str())),
         },
         tx,
     );
+}
+
+/// The command and typed argument when the draft is `/name rest` and `name` completes as a
+/// directory (`input.changed`, Desktop's `directoryCommands`).
+fn directory_argument(text: &str, commands: &[String]) -> Option<(String, String)> {
+    let rest = text.strip_prefix('/')?;
+    let space = rest.find(char::is_whitespace)?;
+    let name = &rest[..space];
+    if !commands.iter().any(|command| command == name) {
+        return None;
+    }
+    Some((name.to_owned(), rest[space..].trim_start().to_owned()))
 }
 
 /// The composer's keys while a list is open, and Escape, Backspace and Ctrl+G always
@@ -383,6 +420,7 @@ pub fn suggest_mode(host: &mut dyn SuggestionsHost) {
 pub fn suggest_drop(host: &mut dyn SuggestionsHost) {
     machine::step(&mut host.suggest_mut().state, Event::HistoryReset);
     host.close_mention_search();
+    host.close_directory_search();
 }
 
 /// Something was attached or a comment added (`draft.edited`): recalled history is now the draft.
@@ -410,7 +448,7 @@ pub fn suggest_pointed(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
 /// A row's press (`popover.select`).
 pub fn suggest_pick(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
     tx.instant();
-    apply_suggestion(host, Effect::Select(id.to_owned()), tx);
+    apply_suggestion(host, Effect::Select { id: id.to_owned(), complete: false }, tx);
 }
 
 /// Each frame: focus left the history list's search, for the draft (`popover.close`, the

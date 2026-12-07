@@ -18,7 +18,7 @@ pub mod slots;
 
 use std::fmt;
 
-pub use commands::{CommandEntry, CommandRegistry, CommandTitle};
+pub use commands::{CommandEntry, CommandRegistry, CommandTitle, SlashComplete};
 pub use feature::Feature;
 pub use host::{AppEnv, AppFeedback, AppOverlays};
 pub use overlay::{

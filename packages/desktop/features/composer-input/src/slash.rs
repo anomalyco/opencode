@@ -28,7 +28,7 @@ pub struct Command {
 /// (`use-session-commands.tsx:445-500`), Open file (`:515-522`), the terminal plugin after it
 /// (`gui-plugins/src/terminal/renderer.tsx:90`), MCPs (`:655-664`), then the composer's
 /// (`composer/commands.tsx:109-162`) and BTW (`gui-plugins/src/btw/renderer.tsx:47`).
-const ORDER: [&str; 14] = ["new", "undo", "redo", "compact", "fork", "export", "open", "terminal", "mcp", "model", "connect", "reload", "agent", "btw"];
+const ORDER: [&str; 15] = ["new", "undo", "redo", "compact", "fork", "export", "cd", "open", "terminal", "mcp", "model", "connect", "reload", "agent", "btw"];
 
 /// One app or plugin `/` command offered alongside the server's commands.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +42,8 @@ pub struct BuiltinSlashCommand {
     /// An app or plugin command whose `/name` takes words (`slash.arguments`): picking it types
     /// `/name ` instead of running immediately.
     pub args: bool,
+    /// What its argument completes as in the composer (Desktop's `slashComplete`).
+    pub complete: Option<opencode_kernel::SlashComplete>,
 }
 
 /// One row of the popover: a server command, or an app command (`builtin`, its id).

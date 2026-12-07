@@ -1,7 +1,8 @@
 //! The searches behind an open `@` list, Desktop's `transitionMentionSearch`
 //! (`packages/app/src/composer/editor/mention-search-machine.ts`): the server's file search
 //! for the query, 100 ms after the last keystroke, and its session search for the query's
-//! first word, at once. Each carries the attempt it started with, so an answer to an earlier
+//! first word, at once. The `/cd` directory list runs the same machine a second time, over a
+//! literal path (`literal`, no session search). Each carries the attempt it started with, so an answer to an earlier
 //! query, or one that comes after the list closed, changes nothing; one that never comes
 //! settles empty after 10 s. While the next file search waits or runs, the last one's rows
 //! stay listed, so the list keeps its height, but they can't be highlighted or picked.
@@ -55,8 +56,10 @@ pub enum Search {
 }
 
 pub enum Event<'a> {
-    /// The open list's query (`context.changed`); `server`: there's a server to search.
-    Changed { query: &'a str, server: bool, now: f64 },
+    /// The open list's query (`context.changed`). `files`: there's a live server whose files
+    /// to search; `sessions`: its session search too; `literal`: a directory path, whose blank
+    /// or spaced query is searched anyway.
+    Changed { query: &'a str, files: bool, sessions: bool, literal: bool, now: f64 },
     Closed,
     /// A timer came due: a debounce or a timeout.
     Due { now: f64 },
@@ -80,7 +83,7 @@ pub fn word(query: &str) -> String {
 
 pub fn step(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> Effects<Effect> {
     match event {
-        Event::Changed { query, server, now } => changed(seq, state, query, server, now),
+        Event::Changed { query, files, sessions, literal, now } => changed(seq, state, query, files, sessions, literal, now),
         Event::Closed => {
             *state = Search::Closed;
             Effects::none()
@@ -106,24 +109,24 @@ pub fn step(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> Effects<Effe
     }
 }
 
-fn changed(seq: &mut Seq, state: &mut Search, query: &str, server: bool, now: f64) -> Effects<Effect> {
+fn changed(seq: &mut Seq, state: &mut Search, query: &str, files_live: bool, sessions_live: bool, literal: bool, now: f64) -> Effects<Effect> {
     let (files, sessions) = match std::mem::take(state) {
         Search::Active { query: was, files, sessions } => {
-            if was == query && !matches!(sessions, Sessions::Disabled) == server {
+            if was == query && !matches!(sessions, Sessions::Disabled) == sessions_live {
                 *state = Search::Active { query: was, files, sessions };
                 return Effects::none();
             }
-            let files = if was == query { files } else { next_files(seq, files, query, now) };
+            let files = if was == query { files } else { next_files(seq, files, query, literal, now) };
             (files, Some(sessions))
         }
-        Search::Closed => (next_files(seq, Files::Idle, query, now), None),
+        Search::Closed => (next_files(seq, Files::Idle, query, literal, now), None),
     };
     let mut effects = Effects::none();
     let word = word(query);
     let sessions = match sessions {
-        Some(Sessions::Loading { attempt, word: w, due }) if server && w == word => Sessions::Loading { attempt, word: w, due },
-        Some(Sessions::Settled { word: w }) if server && w == word => Sessions::Settled { word: w },
-        _ if server => {
+        Some(Sessions::Loading { attempt, word: w, due }) if sessions_live && w == word => Sessions::Loading { attempt, word: w, due },
+        Some(Sessions::Settled { word: w }) if sessions_live && w == word => Sessions::Settled { word: w },
+        _ if sessions_live => {
             let attempt = seq.next();
             effects.push(Effect::SearchSessions { attempt, word: word.clone() });
             effects.push(Effect::WakeAt(now + TIMEOUT));
@@ -131,7 +134,7 @@ fn changed(seq: &mut Seq, state: &mut Search, query: &str, server: bool, now: f6
         }
         _ => Sessions::Disabled,
     };
-    let files = if server { files } else { Files::Idle };
+    let files = if files_live { files } else { Files::Idle };
     if let Files::Debouncing { due, .. } = &files {
         effects.push(Effect::WakeAt(*due));
     }
@@ -140,9 +143,10 @@ fn changed(seq: &mut Seq, state: &mut Search, query: &str, server: bool, now: f6
 }
 
 /// Only paths are searched: an empty query lists no files, and a space means prose or a
-/// session title.
-fn next_files(seq: &mut Seq, previous: Files, query: &str, now: f64) -> Files {
-    if query.trim().is_empty() || query.chars().any(char::is_whitespace) {
+/// session title (`nextFiles`). A literal query, a directory path, searches blank and spaced
+/// ones too.
+fn next_files(seq: &mut Seq, previous: Files, query: &str, literal: bool, now: f64) -> Files {
+    if !literal && (query.trim().is_empty() || query.chars().any(char::is_whitespace)) {
         return Files::Idle;
     }
     let last = match previous {

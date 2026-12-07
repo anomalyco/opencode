@@ -83,6 +83,33 @@ impl SuggestionsHost for App {
         !self.kernel.slots.get(&crate::mentions::MENTIONS).search.sessions_pending(query, self.mention_server()) && self.mention_items().is_empty()
     }
 
+    fn directory_commands(&self) -> Vec<String> {
+        self.kernel
+            .commands
+            .iter()
+            .filter(|c| c.complete == Some(opencode_kernel::SlashComplete::Directory))
+            .filter(|c| c.is_enabled(self))
+            .filter_map(|c| c.slash.map(str::to_owned))
+            .collect()
+    }
+
+    fn directory_suggestion_ids(&self, _query: &str) -> Vec<String> {
+        crate::mentions::directory::paths(self)
+    }
+
+    fn directory_stale(&self, query: &str) -> bool {
+        crate::mentions::directory::stale(self, query)
+    }
+
+    fn sync_directory_search(&mut self, tx: &mut Tx) {
+        let query = self.kernel.slots.get(&crate::suggestions::SUGGEST).state.directory().map(|(_, list)| list.query.clone());
+        crate::mentions::directory::sync(self, query.as_deref(), tx);
+    }
+
+    fn close_directory_search(&mut self) {
+        crate::mentions::directory::close(self);
+    }
+
     fn pick_mention(&mut self, key: &str) {
         App::pick_mention(self, key);
     }
@@ -140,6 +167,11 @@ impl App {
 
     pub fn suggest_mode(&mut self) {
         opencode_feature_composer_input::suggestions::suggest_mode(self);
+    }
+
+    /// The highlighted `/cd` directory row.
+    pub fn directory_active(&self) -> Option<String> {
+        self.kernel.slots.get(&SUGGEST).state.directory().and_then(|(_, list)| list.active.id()).map(str::to_owned)
     }
 
     pub fn suggest_drop(&mut self) {
