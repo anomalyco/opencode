@@ -394,8 +394,8 @@ fn count_pictures(plugin: &Rc<str>, by: isize) {
 pub(crate) trait Shows {
     fn pictures(&self) -> &Pictures;
     fn host_time(&self) -> &HostTime;
-    /// Shows `image` in every image node of `key`'s source.
-    fn show(&self, key: ImageKey, image: &opentui::native::Image);
+    /// Shows `image`, or nothing, in every image node of `key`'s source, in place of the picture it kept meanwhile.
+    fn show(&self, key: ImageKey, image: Option<&opentui::native::Image>);
 }
 
 /// The pictures a mount holds: each image source's, admitted and decoded once however many nodes show it, and the
@@ -464,7 +464,7 @@ impl Pictures {
             return Picture::Over;
         }
         let job = JOB.with(|job| job.replace(job.get() + 1));
-        self.put(key, (Picture::Pending, Charge::Job(job)));
+        self.put(key, (Picture::Decoding(width, height), Charge::Job(job)));
         crate::reconcile::count_decoded();
         let reserved = crate::image::Reservation::new(self.plugin.clone(), decoded);
         crate::image::submit(
@@ -479,7 +479,7 @@ impl Pictures {
                 }
             },
         );
-        Picture::Pending
+        Picture::Decoding(width, height)
     }
 
     /// The sources admitted since the last time this was asked: a refused adoption gives them back.
@@ -560,10 +560,13 @@ fn decoded_into(
     let Some(image) = image else {
         log::warn!("an image node's bytes do not decode");
         pictures.put(key, (Picture::Pending, Charge::Held(0)));
+        // A node that kept its previous picture while this one decoded shows nothing now.
+        mount.show(key, None);
+        app.request_redraw();
         return;
     };
     pictures.put(key, (Picture::Ready(image.clone()), Charge::Held(reserved.take())));
-    mount.show(key, &image);
+    mount.show(key, Some(&image));
     app.request_redraw();
 }
 
@@ -1367,10 +1370,10 @@ impl Shows for Surface {
         &self.host_time
     }
 
-    fn show(&self, key: ImageKey, image: &opentui::native::Image) {
-        self.state.borrow().tree.each_image(&mut |source, view| {
+    fn show(&self, key: ImageKey, image: Option<&opentui::native::Image>) {
+        self.state.borrow().tree.each_image(&mut |source, node| {
             if ImageKey::of(source) == Some(key) {
-                view.image(Some(image.clone()));
+                node.set(image.cloned());
             }
         });
     }
@@ -1489,7 +1492,7 @@ pub fn within_bounds(bytes: &[u8]) -> bool {
 pub fn decoded_size(app: &App, bytes: &[u8]) -> Option<(u32, u32)> {
     match decode(app, bytes) {
         Picture::Ready(image) => image.info().ok().map(|info| (info.width, info.height)),
-        Picture::Pending | Picture::Over => None,
+        Picture::Decoding(..) | Picture::Pending | Picture::Over => None,
     }
 }
 

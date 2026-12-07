@@ -76,6 +76,7 @@ import { PatchTool } from "../tool/plugin/patch.js"
 import { EditTool } from "../tool/plugin/edit.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
+import { ClassifyTool } from "../tool/plugin/classify.js"
 import { ImageGenerateTool } from "../tool/plugin/image-generate.js"
 import { VideoGenerateTool } from "../tool/plugin/video-generate.js"
 import { CdTool } from "../tool/plugin/cd.js"
@@ -88,6 +89,7 @@ import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
+import { CancelTool } from "../tool/plugin/cancel.js"
 import { SessionSearchTools } from "../tool/plugin/session-search.js"
 import { ShellTool } from "../tool/plugin/shell.js"
 import { SkillTool } from "../tool/plugin/skill.js"
@@ -228,6 +230,7 @@ const pre = [
   GrepTool.Plugin,
   ImageGenerateTool.Plugin,
   VideoGenerateTool.Plugin,
+  ClassifyTool.Plugin,
   OpenCodeTools.Plugin,
   McpEventTools.Plugin,
   McpResourceTools.Plugin,
@@ -235,6 +238,7 @@ const pre = [
   ReadTool.Plugin,
   ArtifactTools.Plugin,
   AutomationTools.Plugin,
+  CancelTool.Plugin,
   CdTool.Plugin,
   MachineTools.Plugin,
   SessionInterruptTool.Plugin,

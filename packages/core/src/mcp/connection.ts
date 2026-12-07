@@ -31,8 +31,8 @@ export interface Events {
   readonly connecting: Effect.Effect<void>
   /** The attempt connected and listed its tools. */
   readonly connected: Effect.Effect<void>
-  /** `answered` is true when the server was reached but refused or broke the handshake. */
-  readonly failed: (failure: Failure, answered: boolean) => Effect.Effect<void>
+  /** `refusal` says why connecting the same way again would fail the same way (`McpError.ConnectError`). */
+  readonly failed: (failure: Failure, refusal?: "answered" | "missing") => Effect.Effect<void>
   /** The attempt ended, however it ended. */
   readonly settled: Effect.Effect<void>
   /**
@@ -134,7 +134,7 @@ interface Connected {
   readonly client: McpClient.Connection
   readonly tools: ReadonlyArray<McpClient.Tool>
   readonly prompts: ReadonlyArray<McpClient.Prompt>
-  readonly skills: ReadonlyArray<McpClient.Skill>
+  readonly skills: ReadonlyArray<McpClient.Skill> | undefined
 }
 
 // A connection exists only once it is connected: until then an attempt owns its scope, so no exit leaves it open.
@@ -152,7 +152,7 @@ export const invalid = (events: Events, error: McpError.InvalidConfigError): Con
   prompts: undefined,
   skills: undefined,
   start: events.connecting.pipe(
-    Effect.andThen(events.failed({ status: "failed", error: error.message }, false)),
+    Effect.andThen(events.failed({ status: "failed", error: error.message })),
     Effect.ensuring(events.settled),
   ),
   stop: Effect.void,
@@ -201,6 +201,10 @@ export function make(input: Input): Connection {
       ? client.skills.list().pipe(
           Effect.map((skills) => update(client, { skills })),
           Effect.andThen(input.events.changed("skills")),
+          // A failed refresh keeps the last list, or none yet.
+          Effect.catch((error) =>
+            Effect.logWarning("mcp skills list failed", { server: input.spec.name, error: error.message }),
+          ),
         )
       : Effect.void
 
@@ -306,7 +310,8 @@ export function make(input: Input): Connection {
                   client: opened.client,
                   tools: opened.tools,
                   prompts: [],
-                  skills: [],
+                  // Not listed yet when the server offers MCP Skills.
+                  skills: opened.client.skills ? undefined : [],
                 }
                 // In the same step as the state, so no interruption can leave a live client unwatched.
                 watch(opened.client)
@@ -323,7 +328,7 @@ export function make(input: Input): Connection {
           error instanceof McpError.NeedsAuthError
             ? { status: "needs_auth", error: error.message }
             : { status: "failed", error: error instanceof Error ? error.message : String(error) },
-          error instanceof McpError.ConnectError && error.answered === true,
+          error instanceof McpError.ConnectError ? error.refusal : undefined,
         )
       }
       const opened = result.value

@@ -53,10 +53,6 @@
   filter: blur(1px);
 }
 
-[data-shortcut-hints] [data-slot="navigation-row-icon"] [data-slot="navigation-row-icon-dot"] {
-  opacity: 0;
-}
-
 @media (prefers-reduced-motion: reduce) {
   [data-slot="navigation-row-icon"] :is([data-slot="project-avatar-initial"], [data-slot="project-avatar-label"]) {
     transition: none;
@@ -166,4 +162,10 @@
 
 [data-component="navigation-list"] [data-titlebar-tab-list][data-orientation="vertical"] {
   gap: 0;
+}
+
+/* With a server line under the project's name, the line would cross the server icon, so it starts at the first child. */
+[data-slot="navigation-row"]:has([data-slot="navigation-row-lines"][data-lines="3"])
+  > [data-slot="navigation-subagent-stem"][data-nesting="named"] {
+  display: none;
 }

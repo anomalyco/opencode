@@ -254,7 +254,15 @@ const layer = Layer.effect(
               shell: windows,
             }),
           )
-          .pipe(Effect.flatMap(AppProcess.requireSuccess))
+          .pipe(
+            Effect.flatMap(AppProcess.requireSuccess),
+            Effect.tapError(() =>
+              Effect.gen(function* () {
+                yield* selected.remove({ directory: result.directory, force: true }).pipe(Effect.ignore)
+                yield* changed(input.projectID, yield* ops.remove(input.projectID, result.directory))
+              }),
+            ),
+          )
       }
       return result
     }, Effect.scoped)

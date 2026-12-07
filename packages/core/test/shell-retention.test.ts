@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Queue, Scope, Sink, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -238,6 +238,80 @@ it.live("keeps a retained shell and its flag across a server restart", () =>
 
         yield* shell.release(retained.id)
         expect(yield* shell.get(retained.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+      }),
+    )
+  }),
+)
+
+const exitedShells = (env: Effect.Success<ReturnType<typeof daemonShells>>, shell: Shell.Interface) =>
+  Effect.fnUntraced(function* (retain?: boolean) {
+    const info = yield* shell.create({
+      shell: "/bin/sh",
+      command: "echo hello",
+      timeout: 0,
+      ...(retain ? { retain: true } : {}),
+    })
+    const id = env.created().length
+    env.daemon.exit(id, 0)
+    yield* shell.wait(info.id)
+    return info
+  })
+
+it.live("keeps up to 25 exited shells and evicts only the oldest past them", () =>
+  Effect.gen(function* () {
+    const env = yield* daemonShells()
+    yield* env.withShell(env.directory, (shell) =>
+      Effect.gen(function* () {
+        const complete = exitedShells(env, shell)
+        const infos = yield* Effect.forEach(Array.from({ length: 25 }), () => complete())
+        const last = yield* complete()
+        // Eviction runs after an exit's waiters resolve, so wait for the 26th exit to take the oldest.
+        yield* until(shell.get(infos[0]!.id).pipe(Effect.exit, Effect.map(Exit.isFailure)))
+        // With 13 to 25 exited shells, none went before it.
+        for (const info of [...infos.slice(1), last])
+          expect(yield* shell.get(info.id)).toMatchObject({ status: "exited" })
+      }),
+    )
+  }),
+)
+
+it.live("adopts 24 unretained and 1 retained exited shell without evicting any", () =>
+  Effect.gen(function* () {
+    const env = yield* daemonShells()
+    const infos = yield* env.withShell(env.directory, (shell) =>
+      Effect.gen(function* () {
+        const complete = exitedShells(env, shell)
+        const retained = yield* complete(true)
+        return [retained, ...(yield* Effect.forEach(Array.from({ length: 24 }), () => complete()))]
+      }),
+    )
+    yield* env.withShell(env.directory, (shell) =>
+      Effect.gen(function* () {
+        for (const info of infos) expect(yield* shell.get(info.id)).toMatchObject({ status: "exited" })
+      }),
+    )
+  }),
+)
+
+it.live("saves a release interrupted while it stores, so a restart does not keep the shell", () =>
+  Effect.gen(function* () {
+    const env = yield* daemonShells()
+    const saved = () => env.daemon.processes[0]?.pipe?.metadata.retain === undefined
+    const retained = yield* env.withShell(env.directory, (shell) =>
+      Effect.gen(function* () {
+        const info = yield* exitedShells(env, shell)(true)
+        // Interrupted as soon as it starts to save, like a job cancelled during a user's stop.
+        const released = yield* shell.release(info.id).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Fiber.interrupt(released)
+        yield* until(saved)
+        return info
+      }),
+    )
+    yield* env.withShell(env.directory, (shell) =>
+      Effect.gen(function* () {
+        // Released, so 25 newer unretained shells take it past the cap.
+        yield* Effect.forEach(Array.from({ length: 25 }), () => exitedShells(env, shell)(), { discard: true })
+        yield* until(shell.get(retained.id).pipe(Effect.exit, Effect.map(Exit.isFailure)))
       }),
     )
   }),

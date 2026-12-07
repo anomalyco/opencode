@@ -7,7 +7,6 @@ import {
   settingsSchema,
   settingsPersistence,
   defaultSettings,
-  questionComposerAvailable,
   recentSessionsAvailable,
   resolveSidebarOrganize,
   newNavigationAvailable,
@@ -229,10 +228,6 @@ describe("settings schema", () => {
   })
 })
 
-test.each(["local", "dev", "beta", "prod", undefined] as const)("question composer availability in %s", (channel) => {
-  expect(questionComposerAvailable(channel)).toBe(channel === "local" || channel === "dev")
-})
-
 test.each(["local", "dev", "beta", "prod", undefined] as const)("Recent availability in %s", (channel) => {
   expect(recentSessionsAvailable("desktop", channel)).toBe(channel === "local" || channel === "dev")
   expect(recentSessionsAvailable("web", channel)).toBe(false)
@@ -286,6 +281,7 @@ describe("New navigation settings", () => {
       rowLayout: {
         line1: ["title"],
         line2: [],
+        line3: [],
         hidden: ["projectIcon", "time", "projectName", "branch", "worktree", "server", "subagents"],
         forms: { branch: "icon", server: "name" },
       },
@@ -300,6 +296,7 @@ describe("New navigation settings", () => {
         rowLayout: {
           line1: ["time", "time"],
           line2: ["branch"],
+          line3: [],
           hidden: ["title", "projectIcon", "projectName", "worktree", "server", "subagents"],
           forms: { branch: "icon", server: "name" },
         },
@@ -307,6 +304,7 @@ describe("New navigation settings", () => {
     ).toEqual({
       line1: ["time", "title"],
       line2: ["branch"],
+      line3: [],
       hidden: ["projectIcon", "projectName", "worktree", "server", "subagents"],
       forms: { branch: "icon", server: "name" },
     })

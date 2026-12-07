@@ -510,6 +510,17 @@ fn escape_twice_interrupts_a_running_session() {
     setup.wait_for("esc interrupt");
     setup.app.press("escape");
     setup.wait_for("esc again to interrupt");
+    setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Idle);
+    setup.wait_gone("esc again to interrupt");
+    setup.tui.data.set_status(&SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
+    setup.wait_for("esc interrupt");
+
+    setup.app.press("escape");
+    setup.wait_for("esc again to interrupt");
+    setup.tui.keymap.dispatch("prompt.clear", None);
+    assert!(setup.app.text().contains("esc interrupt"), "{}", setup.app.text());
+    setup.app.press("escape");
+    setup.wait_for("esc again to interrupt");
     assert!(setup.requests("POST", "/interrupt").is_empty());
     setup.app.press("escape");
     setup.wait_request("POST", "/api/session/ses_a/interrupt", 1);

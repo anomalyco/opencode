@@ -1,8 +1,7 @@
 import type { ProviderAccount } from "@/settings/providers/accounts"
-import { consoleProviderGroup } from "@/providers/catalog/console"
 import { isFreeModel } from "./models"
 
-type Model = { id: string; provider: { id: string; name: string; integrationID?: string }; cost?: { input: number } }
+type Model = { id: string; provider: { id: string }; cost?: { input: number } }
 
 type Group<M> = { category: string; items: M[] }
 
@@ -31,39 +30,23 @@ export function splitFreeModels<M extends Parameters<typeof isFreeModel>[0]>(gro
   }
 }
 
-/**
- * `list`: the section is Favorites, Recent or Free instead of a provider. `workspace`: the section is one provider of
- * the Console workspace's OpenCode group, which its `lead` section heads.
- */
+/** `list`: the section is Favorites, Recent or Free instead of a provider. */
 export type PickerSection<M> = {
   key: string
   list?: "favorite" | "recent" | "free"
-  workspace?: "lead" | "sub"
   items: readonly M[]
 }
 
 const modelKey = (model: Model) => `${model.provider.id}:${model.id}`
 
-// Within the workspace's group, OpenCode's own models come first and Go's next; the rest keep their order.
-function rank(providerID: string) {
-  if (providerID === "opencode") return 0
-
-  if (providerID === "opencode-go") return 1
-
-  return 2
-}
-
 /**
  * The model picker's sections in display order. Favorites and Recent lead until a search narrows the list, and their
- * models leave their provider. The Console workspace's providers list together as one OpenCode group at the first
- * one's position: OpenCode's own paid models, then Go's, then the workspace's other providers. Free models leave their
- * provider for a group of their own, always last.
+ * models leave their provider. Every provider lists as its own section, and free models leave their provider for a
+ * group of their own, always last.
  */
 export function pickerSections<M extends Model>(input: {
   /** Provider groups in the order the picker lists providers. */
   groups: readonly Group<M>[]
-  /** Every listed model, so a search that hides the workspace root keeps its providers together. */
-  all: readonly M[]
   favorites: readonly M[]
   recent: readonly M[]
   searching: boolean
@@ -83,33 +66,20 @@ export function pickerSections<M extends Model>(input: {
     input.groups.map((group) => ({ ...group, items: group.items.filter((item) => !listed.has(modelKey(item))) })),
   )
 
-  const managed = new Set(
-    consoleProviderGroup([
-      ...new Map(input.all.map((item) => [item.provider.id, item.provider])).values(),
-    ])?.providers.map((provider) => provider.id),
-  )
-
-  const first = split.groups.findIndex((group) => managed.has(group.category))
-
   return [
     ...(favorites.length > 0 ? [{ key: "favorite", list: "favorite" as const, items: favorites }] : []),
     ...(recent.length > 0 ? [{ key: "recent", list: "recent" as const, items: recent }] : []),
-    ...split.groups.flatMap((group, index) => {
-      if (!managed.has(group.category)) return [{ key: group.category, items: group.items }]
-
-      if (index !== first) return []
-
-      return split.groups
-        .filter((item) => managed.has(item.category))
-        .toSorted((a, b) => rank(a.category) - rank(b.category))
-        .map((item, order) => ({
-          key: item.category,
-          workspace: order === 0 ? ("lead" as const) : ("sub" as const),
-          items: item.items,
-        }))
-    }),
+    ...split.groups.map((group) => ({ key: group.category, items: group.items })),
     ...(split.free ? [{ key: "free", list: "free" as const, items: split.free.items }] : []),
   ]
+}
+
+/**
+ * The section that carries OpenCode's account switcher and Go meter: the first provider section of OpenCode's own models
+ * or Go's, so the header stays when Favorites, Recent, Free or a search empties one of them.
+ */
+export function accountSection<M>(sections: readonly PickerSection<M>[]) {
+  return sections.find((section) => !section.list && (section.key === "opencode" || section.key === "opencode-go"))?.key
 }
 
 /**

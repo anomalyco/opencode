@@ -49,7 +49,7 @@ export const ROW_ITEMS = [
 
 export type RowItem = (typeof ROW_ITEMS)[number]
 
-export const LANES = ["line1", "line2", "hidden"] as const
+export const LANES = ["line1", "line2", "line3", "hidden"] as const
 
 export type Lane = (typeof LANES)[number]
 
@@ -65,6 +65,8 @@ export type ItemForm = (typeof ITEM_FORMS)[number]
 export type RowLayout = {
   line1: RowItem[]
   line2: RowItem[]
+  /** Empty by default; only a Custom layout puts items here. */
+  line3: RowItem[]
   hidden: RowItem[]
   forms: Record<FormItem, ItemForm>
 }
@@ -72,9 +74,16 @@ export type RowLayout = {
 /** Detailed rows: the Inbox card's two lines. */
 export const DEFAULT_ROW_LAYOUT: RowLayout = {
   line1: ["projectIcon", "title", "time"],
-  line2: ["projectName", "branch", "server"],
-  hidden: ["worktree", "subagents"],
+  line2: ["projectName", "worktree", "branch", "server"],
+  line3: [],
+  hidden: ["subagents"],
   forms: { branch: "name", server: "name" },
+}
+
+/** A Custom layout before you change it: Detailed's lines, with the branch as an icon whose name is its tooltip. */
+export const DEFAULT_CUSTOM_LAYOUT: RowLayout = {
+  ...DEFAULT_ROW_LAYOUT,
+  forms: { ...DEFAULT_ROW_LAYOUT.forms, branch: "icon" },
 }
 
 /** Persisted under `settings.v3` → `navigation`. Read with `settings.navigation.get()`, write with `.set(partial)`. */
@@ -251,6 +260,11 @@ export type SessionRow = {
   archived: boolean
   /** Running sessions among its descendants, for the "Running subagents" row item; undefined reads as 0. */
   runningChildren?: number
+  /**
+   * On the last row shown below a parent with more than `SUBAGENT_LIMIT` subagents: a View all row for it, at the
+   * subagents' depth, follows this one. Several when parents above end on the same row.
+   */
+  more?: { parent: NavigationKey; count: number; depth: number }[]
 }
 
 export type DraftRow = { kind: "draft"; key: DraftKey; draft: NavDraft; open: boolean; selected: boolean }
@@ -338,6 +352,12 @@ export type ArchiveKeep = {
  * server times. Stored under `session.preferences` → `hiddenUntilReply`.
  */
 export type HiddenUntilReply = Record<NavigationKey, number>
+
+/**
+ * The most subagents a parent shows in the list. Only ones running, waiting on you or selected list; View all opens
+ * the parent for every one. Ones that need you show past the limit.
+ */
+export const SUBAGENT_LIMIT = 3
 
 /** Selects the next row that needs you, wrapping. Unlike `session.next.unseen`, it skips unread rows. */
 export const NEXT_ATTENTION_COMMAND = { id: "session.next.attention", keybind: "alt+j" }

@@ -109,7 +109,7 @@ fn jitter(delay: Duration) -> Duration {
 fn try_acquire(lock_dir: &Path, options: &Options) -> Result<Option<Lock>, Error> {
     let heartbeat = lock_dir.join("heartbeat");
     let meta = lock_dir.join("meta.json");
-    match mkdir(lock_dir) {
+    match make_lock_dir(lock_dir) {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             if !stale(lock_dir, options.stale)? {
@@ -119,12 +119,12 @@ fn try_acquire(lock_dir: &Path, options: &Options) -> Result<Option<Lock>, Error
             match mkdir(&breaker) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    if stat(&breaker)?.is_some_and(|m| age(&m) > options.stale) {
+                    if expired([age(&breaker)], options.stale, busy::busy)? {
                         let _ = remove(&breaker);
                     }
                     return Ok(None);
                 }
-                Err(err) if gone(&err) => return Ok(None),
+                Err(err) if gone(&err) || busy::busy(&err) => return Ok(None),
                 Err(err) => return Err(err.into()),
             }
             // Owning the breaker makes this the only contender that cleans up the stale lock.
@@ -133,7 +133,7 @@ fn try_acquire(lock_dir: &Path, options: &Options) -> Result<Option<Lock>, Error
                     return Ok(false);
                 }
                 remove(lock_dir)?;
-                match mkdir(lock_dir) {
+                match make_lock_dir(lock_dir) {
                     Ok(()) => Ok(true),
                     Err(err)
                         if err.kind() == io::ErrorKind::AlreadyExists
@@ -233,34 +233,36 @@ impl Drop for Lock {
 
 fn stale(lock_dir: &Path, stale: Duration) -> io::Result<bool> {
     // The heartbeat, else meta.json, else the directory itself dates the owner.
-    for path in [lock_dir.join("heartbeat"), lock_dir.join("meta.json"), lock_dir.to_path_buf()] {
-        if let Some(meta) = stat(&path)? {
-            return Ok(age(&meta) > stale);
-        }
-    }
-    Ok(false)
+    let paths = [lock_dir.join("heartbeat"), lock_dir.join("meta.json"), lock_dir.to_path_buf()];
+    expired(paths.iter().map(|path| age(path)), stale, busy::busy)
 }
 
-fn age(meta: &fs::Metadata) -> Duration {
-    meta.modified().ok().and_then(|time| SystemTime::now().duration_since(time).ok()).unwrap_or_default()
+/// Whether the first path that is not gone is older than `limit`. A busy one is not: Windows is still deleting it, or
+/// another process has it open, so the caller tries the lock again later. Its age is unknown, and a later path's could
+/// take a live owner for a crashed one.
+fn expired(
+    ages: impl IntoIterator<Item = io::Result<Duration>>,
+    limit: Duration,
+    busy: impl Fn(&io::Error) -> bool,
+) -> io::Result<bool> {
+    match ages.into_iter().find(|age| !age.as_ref().is_err_and(gone)) {
+        Some(Ok(age)) => Ok(age > limit),
+        Some(Err(err)) if !busy(&err) => Err(err),
+        _ => Ok(false),
+    }
 }
 
-fn stat(path: &Path) -> io::Result<Option<fs::Metadata>> {
-    match retry_busy(|| fs::metadata(path)) {
-        Ok(meta) => Ok(Some(meta)),
-        Err(err) if gone(&err) => Ok(None),
-        Err(err) => Err(err),
-    }
+fn age(path: &Path) -> io::Result<Duration> {
+    let modified = fs::metadata(path)?.modified();
+    Ok(modified.ok().and_then(|time| SystemTime::now().duration_since(time).ok()).unwrap_or_default())
 }
 
 fn gone(err: &io::Error) -> bool {
     matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
-/// How many times an operation on a lock path is tried past the first when Windows reports it busy: a lock directory a
-/// releasing owner marks for deletion rather than removes at once answers `ERROR_ACCESS_DENIED` to a contender opening
-/// its heartbeat or metadata until the handle that deletes it closes. The read a contender makes lasts an instant, and a
-/// release deletes the directory at once.
+/// How many times an owner's operation on its lock's files is tried past the first when Windows reports one busy: a
+/// contender reading the heartbeat's age, or a scanner, has it open for an instant.
 const BUSY_TRIES: u32 = 50;
 
 /// Runs `f`, again while Windows reports the path busy, [`BUSY_TRIES`] times at most.
@@ -268,14 +270,21 @@ fn retry_busy<T>(f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     busy::retry(BUSY_TRIES, f)
 }
 
+/// How many times creating a lock directory is tried past the first while Windows finishes the previous owner's
+/// deletion: 2.55 seconds, as TypeScript's `makeLockDir` waits (#68770). A lock root that can't be written answers the
+/// same, so this can't wait for as long as a held lock does.
+const DELETING_TRIES: u32 = 255;
+
+fn make_lock_dir(path: &Path) -> io::Result<()> {
+    busy::retry(DELETING_TRIES, || mkdir(path))
+}
+
 fn mkdir(path: &Path) -> io::Result<()> {
-    retry_busy(|| {
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(path)
-    })
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
 }
 
 // `utimes` on a file, as the TypeScript heartbeat does. Windows sets times only through a handle with write
@@ -351,6 +360,44 @@ mod tests {
             "Refusing to release: lock token mismatch (not the owner)."
         );
         assert!(path.exists());
+    }
+
+    // Every state the heartbeat, meta.json and the directory can be in: the first that is not gone decides, only an old
+    // one is stale, and a busy one, as Windows leaves a path it is still deleting, never fails the attempt.
+    #[test]
+    fn only_an_old_owner_is_stale_and_a_busy_path_is_never_an_error() {
+        const LIMIT: Duration = Duration::from_secs(60);
+        let state = |at: usize| match at {
+            0 => Ok(LIMIT + Duration::from_millis(1)),
+            1 => Ok(LIMIT),
+            2 => Err(io::Error::from(io::ErrorKind::NotFound)),
+            3 => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
+        };
+        let busy = |err: &io::Error| err.kind() == io::ErrorKind::PermissionDenied;
+        for case in 0..5 * 5 * 5 {
+            let states = [case / 25, case / 5 % 5, case % 5];
+            let result = expired(states.map(state), LIMIT, busy).map_err(|err| err.kind());
+            let expected = match states.into_iter().find(|&at| at != 2) {
+                Some(0) => Ok(true),
+                Some(4) => Err(io::ErrorKind::InvalidData),
+                _ => Ok(false),
+            };
+            assert_eq!(result, expected, "{states:?}");
+        }
+    }
+
+    // The sweep above derives its answers with the rule it tests; these are written out.
+    #[test]
+    fn a_busy_heartbeat_keeps_its_lock_and_a_missing_one_does_not() {
+        let (limit, old) = (Duration::from_secs(60), Duration::from_secs(61));
+        let busy = |err: &io::Error| err.kind() == io::ErrorKind::PermissionDenied;
+        // The heartbeat, then an old meta.json.
+        let stale = |heartbeat: io::ErrorKind| expired([Err(heartbeat.into()), Ok(old)], limit, busy).unwrap();
+        assert!(!stale(io::ErrorKind::PermissionDenied));
+        assert!(stale(io::ErrorKind::NotFound));
+        // TypeScript's `makeLockDir`: 10 ms doubled over eight waits.
+        assert_eq!(busy::WAIT * DELETING_TRIES, Duration::from_millis(2550));
     }
 
     // Windows reports `ERROR_ACCESS_DENIED` (5) busy and tries it `BUSY_TRIES` times more; elsewhere 5 is `EIO` and fails at once.

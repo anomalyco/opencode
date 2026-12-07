@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
-import { DEFAULT_ROW_LAYOUT, ROW_ITEMS, type RowLayout } from "./model"
+import { DEFAULT_CUSTOM_LAYOUT, DEFAULT_ROW_LAYOUT, ROW_ITEMS, type RowLayout } from "./model"
 import {
   editLayout,
   hideItem,
@@ -25,7 +25,7 @@ describe("row layout", () => {
     const next = moveItem(base(), "server", "line1", 2)
 
     expect(next.line1).toEqual(["projectIcon", "title", "server", "time"])
-    expect(next.line2).toEqual(["projectName", "branch"])
+    expect(next.line2).toEqual(["projectName", "worktree", "branch"])
     expect(items(next).filter((item) => item === "server")).toHaveLength(1)
     expect(laneOf(next, "server")).toBe("line1")
   })
@@ -46,7 +46,12 @@ describe("row layout", () => {
       "branch",
       "server",
     ])
-    expect(moveBefore(base(), "projectName", "line2", undefined).line2).toEqual(["branch", "server", "projectName"])
+    expect(moveBefore(base(), "projectName", "line2", undefined).line2).toEqual([
+      "worktree",
+      "branch",
+      "server",
+      "projectName",
+    ])
     expect(moveBefore(base(), "time", "line1", "projectIcon").line1).toEqual(["time", "projectIcon", "title"])
   })
 
@@ -54,7 +59,7 @@ describe("row layout", () => {
     const next = hideItem(base(), "time")
 
     expect(next.line1).toEqual(["projectIcon", "title"])
-    expect(next.hidden).toEqual(["worktree", "subagents", "time"])
+    expect(next.hidden).toEqual(["subagents", "time"])
   })
 
   test("Title can't be hidden", () => {
@@ -66,14 +71,22 @@ describe("row layout", () => {
     expect(moveItem(layout, "title", "line2", 0).line2[0]).toBe("title")
   })
 
+  test("a layout saved before Line 3 reads with an empty one", () => {
+    const { line3: _, ...saved } = structuredClone(DEFAULT_ROW_LAYOUT)
+
+    expect(normalizeLayout(saved)).toEqual(DEFAULT_ROW_LAYOUT)
+    expect(moveItem(DEFAULT_ROW_LAYOUT, "server", "line3").line3).toEqual(["server"])
+    expect(layoutLines(moveItem(DEFAULT_ROW_LAYOUT, "server", "line3"))).toHaveLength(3)
+  })
+
   test("empty lines collapse, so everything on line 1 is a one-line row", () => {
-    const one = (["projectName", "branch", "server"] as const).reduce(
+    const one = (["projectName", "worktree", "branch", "server"] as const).reduce(
       (layout, item) => moveItem(layout, item, "line1"),
       base(),
     )
 
     expect(layoutLines(base())).toHaveLength(2)
-    expect(layoutLines(one)).toEqual([["projectIcon", "title", "time", "projectName", "branch", "server"]])
+    expect(layoutLines(one)).toEqual([["projectIcon", "title", "time", "projectName", "worktree", "branch", "server"]])
     expect(layoutLines({ ...base(), line1: [], line2: ["title"] })).toEqual([["title"]])
   })
 
@@ -97,13 +110,14 @@ describe("row layout", () => {
   test("normalizes a stored layout", () => {
     const valid = base()
 
-    expect(normalizeLayout(undefined)).toEqual(DEFAULT_ROW_LAYOUT)
+    expect(normalizeLayout(undefined)).toEqual(DEFAULT_CUSTOM_LAYOUT)
     expect(normalizeLayout(undefined)).not.toBe(DEFAULT_ROW_LAYOUT)
     expect(normalizeLayout(valid)).toBe(valid)
 
     const next = normalizeLayout({
       line1: ["time", "time"],
       line2: ["branch", "time"],
+      line3: [],
       hidden: ["title"],
       forms: { branch: "icon", server: "name" },
     })
@@ -138,8 +152,8 @@ describe("row layout", () => {
     expect(shownLayout({ rowDetails: "compact", rowLayout: edited.rowLayout })).toBeUndefined()
     expect(shownLayout({ rowDetails: "detailed", rowLayout: edited.rowLayout })).toEqual(DEFAULT_ROW_LAYOUT)
     expect(shownLayout(edited)).toEqual(edited.rowLayout)
-    expect(shownLayout({ rowDetails: "custom" })).toEqual(DEFAULT_ROW_LAYOUT)
-    expect(resetLayout()).toEqual(DEFAULT_ROW_LAYOUT)
+    expect(shownLayout({ rowDetails: "custom" })).toEqual(DEFAULT_CUSTOM_LAYOUT)
+    expect(resetLayout()).toEqual(DEFAULT_CUSTOM_LAYOUT)
     expect(resetLayout()).not.toBe(DEFAULT_ROW_LAYOUT)
   })
 

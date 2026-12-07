@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Message, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
-import { boundImages, unsupportedParts } from "@opencode/core/session/model-request"
+import { boundMedia, unsupportedParts } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
 
@@ -53,6 +53,48 @@ describe("SessionModelRequest.unsupportedParts", () => {
           {
             type: "text",
             text: 'ERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.',
+          },
+        ],
+      },
+    })
+  })
+
+  test("classifies stored media by its bare type, ignoring case and parameters", () => {
+    const messages = unsupportedParts(
+      [
+        Message.tool(
+          ToolResultPart.make({
+            id: "call_1",
+            name: "docs_read",
+            result: {
+              type: "content",
+              value: [
+                { type: "file", uri: "data:IMAGE/PNG;base64,aGVsbG8=", mime: "IMAGE/PNG", name: "chart.png" },
+                {
+                  type: "file",
+                  uri: "data:application/pdf;name=Report.PDF;base64,JVBERg==",
+                  mime: "application/pdf;name=Report.PDF",
+                  name: "Report.PDF",
+                },
+              ],
+            },
+          }),
+        ),
+      ],
+      capabilities(["text"]),
+    )
+
+    expect(messages[0]?.content[0]).toMatchObject({
+      result: {
+        type: "content",
+        value: [
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "chart.png" (this model does not support image input). Inform the user.',
+          },
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "Report.PDF" (this model does not support pdf input). Inform the user.',
           },
         ],
       },
@@ -173,10 +215,28 @@ describe("SessionModelRequest.unsupportedParts", () => {
   })
 })
 
-describe("SessionModelRequest.boundImages", () => {
+describe("SessionModelRequest.unsupportedParts audio and video", () => {
+  test("refuses audio and video on protocols that cannot carry them, even when the model lists them", () => {
+    const messages = [
+      Message.user([
+        { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
+        { type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" },
+      ]),
+    ]
+    const accepts = capabilities(["text", "audio", "video"])
+
+    expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
+    expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
+    ])
+  })
+})
+
+describe("SessionModelRequest.boundMedia", () => {
   test("preserves images below the trigger", () => {
     const messages = [Message.user({ type: "media", media: Media.base64("aGVsbG8=", "image/png") })]
-    expect(boundImages(messages)).toBe(messages)
+    expect(boundMedia(messages)).toBe(messages)
   })
 
   test("replaces oldest images until the retained payload reaches the target", () => {
@@ -189,7 +249,7 @@ describe("SessionModelRequest.boundImages", () => {
       Message.user({ type: "media", media: Media.base64(image, "image/png"), filename: "second.png" }),
       third,
     ]
-    const result = boundImages(messages)
+    const result = boundMedia(messages)
 
     expect(result[0]).toBeInstanceOf(UserMessage)
     expect(result[0]?.content).toEqual([{ type: "text", text: expect.stringContaining("image was removed") }])
@@ -202,21 +262,46 @@ describe("SessionModelRequest.boundImages", () => {
   test("keeps the replaced prefix stable as new images arrive, so the prompt cache survives", () => {
     const image = (name: string) =>
       Message.user({ type: "media", media: Media.base64("a".repeat(3 * 1024 * 1024), "image/png"), filename: name })
-    const removed = (messages: ReturnType<typeof boundImages>) =>
+    const removed = (messages: ReturnType<typeof boundMedia>) =>
       messages.filter((message) => message.content[0]?.type === "text").length
     const history = Array.from({ length: 9 }, (_, i) => image(`${i}.png`))
 
     // 27 MiB passes the 25 MiB trigger: the oldest four go, leaving 15 MiB.
-    expect(removed(boundImages(history))).toBe(4)
+    expect(removed(boundMedia(history))).toBe(4)
     // Each later image used to move the cut by one; now the cut holds until the kept payload passes the trigger again.
-    expect(removed(boundImages([...history, image("9.png")]))).toBe(4)
-    expect(removed(boundImages([...history, image("9.png"), image("10.png"), image("11.png")]))).toBe(4)
-    expect(removed(boundImages([...history, ...Array.from({ length: 4 }, (_, i) => image(`${9 + i}.png`))]))).toBe(8)
+    expect(removed(boundMedia([...history, image("9.png")]))).toBe(4)
+    expect(removed(boundMedia([...history, image("9.png"), image("10.png"), image("11.png")]))).toBe(4)
+    expect(removed(boundMedia([...history, ...Array.from({ length: 4 }, (_, i) => image(`${9 + i}.png`))]))).toBe(8)
+  })
+
+  test("keeps the newest audio and video and asks the model to read older ones again", () => {
+    const clip = (name: string, mime: string) =>
+      Message.tool(
+        ToolResultPart.make({
+          id: name,
+          name: "read",
+          result: { type: "content", value: [{ type: "file", uri: `data:${mime};base64,AAAA`, mime, name }] },
+        }),
+      )
+    const image = Message.user({ type: "media", media: Media.base64("aGVsbG8=", "image/png"), filename: "logo.png" })
+    const history = [clip("a.wav", "audio/wav"), image, clip("b.mp4", "video/mp4"), clip("c.wav", "audio/wav")]
+
+    expect(boundMedia([...history, clip("d.mp4", "video/mp4")])).toEqual([...history, clip("d.mp4", "video/mp4")])
+    const result = boundMedia([...history, clip("d.mp4", "video/mp4"), clip("e.wav", "audio/wav")])
+    expect(result[1]).toBe(image)
+    expect(result.flatMap((message): ReadonlyArray<unknown> => message.content)).toMatchObject([
+      { result: { value: [{ type: "text", text: expect.stringContaining("This audio was removed") }] } },
+      { type: "media" },
+      { result: { value: [{ type: "text", text: expect.stringContaining("read b.mp4 again") }] } },
+      { result: { value: [{ type: "text", text: expect.stringContaining("read c.wav again") }] } },
+      { result: { value: [{ type: "file", name: "d.mp4" }] } },
+      { result: { value: [{ type: "file", name: "e.wav" }] } },
+    ])
   })
 
   test("replaces images nested in tool results", () => {
     const image = "a".repeat(13 * 1024 * 1024)
-    const result = boundImages([
+    const result = boundMedia([
       Message.tool(
         ToolResultPart.make({
           id: "call_1",

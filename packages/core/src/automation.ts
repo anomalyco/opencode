@@ -223,7 +223,7 @@ const optionalTime = (value: number | null) => (value === null ? undefined : Dat
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
-const toInfo = (row: Row): Info => ({
+const toInfo = (row: Row, running: boolean): Info => ({
   id: row.id,
   name: row.name,
   projectID: row.project_id,
@@ -239,6 +239,7 @@ const toInfo = (row: Row): Info => ({
   lastRunAt: optionalTime(row.last_run_at),
   lastOutcome: row.last_outcome ?? undefined,
   lastOutput: row.last_output ?? undefined,
+  ...(running && { running }),
   state: row.state ?? undefined,
   time: { created: DateTime.makeUnsafe(row.time_created), updated: DateTime.makeUnsafe(row.time_updated) },
 })
@@ -257,6 +258,20 @@ const layer = Layer.effect(
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
+    // Runs in progress in this process, counted because a timer slot can start before the previous command exits.
+    const inflight = new Map<ID, number>()
+    const running = <A, E, R>(id: ID, effect: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => inflight.set(id, (inflight.get(id) ?? 0) + 1)),
+        () => effect,
+        () =>
+          Effect.sync(() => {
+            const left = (inflight.get(id) ?? 1) - 1
+            if (left > 0) inflight.set(id, left)
+            else inflight.delete(id)
+          }),
+      )
+    const info = (row: Row) => toInfo(row, inflight.has(row.id))
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
@@ -521,6 +536,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
       }).pipe(
         Effect.asVoid,
+        (effect) => running(row.id, effect),
         inDirectory(row.directory),
         Effect.onExit((exit) => Deferred.done(admitted, exit)),
         Effect.forkIn(scope),
@@ -623,14 +639,17 @@ const layer = Layer.effect(
                 now,
                 "The session that authorized this automation's tools runs in a workspace environment",
               )
-            const outcome = yield* AutomationCode.run(owner, action, {
-              automationID: row.id,
-              messageID: SessionMessage.ID.make(id),
-              state: row.state,
-              now,
-              runs: row.run_count,
-              ...(event && { event: AutomationEvent.input(event) }),
-            }).pipe(inDirectory(row.directory))
+            const outcome = yield* running(
+              row.id,
+              AutomationCode.run(owner, action, {
+                automationID: row.id,
+                messageID: SessionMessage.ID.make(id),
+                state: row.state,
+                now,
+                runs: row.run_count,
+                ...(event && { event: AutomationEvent.input(event) }),
+              }).pipe(inDirectory(row.directory)),
+            )
             if (!outcome.ok && outcome.unavailable)
               return yield* settle(row, {
                 last_outcome: "skipped",
@@ -1032,7 +1051,18 @@ const layer = Layer.effect(
       if (wait > 0) yield* doorbell.await.pipe(Effect.timeoutOption(wait))
     })
 
-    const run = Effect.forever(loop).pipe(Effect.ensuring(releaseLeader))
+    // A storage failure (a full disk, a lock held past busy_timeout) dies inside the loop's own queries. Log it and try
+    // again after MAX_SLEEP instead of ending the scheduler for the life of the process. A failure that races shutdown
+    // carries an interrupt too, and still stops the loop.
+    const run = Effect.forever(
+      loop.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) =>
+            Effect.logError("automation scheduler failed", { cause }).pipe(Effect.andThen(Effect.sleep(MAX_SLEEP))),
+        ),
+      ),
+    ).pipe(Effect.ensuring(releaseLeader))
 
     const resolveZone = (tz: string | undefined) => {
       if (tz === undefined) return Effect.succeed(DateTime.zoneMakeLocal())
@@ -1219,7 +1249,7 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         yield* doorbell.open
-        return toInfo(row)
+        return info(row)
       }),
       list: Effect.fn("Automation.list")(function* (input) {
         if (input?.sessionID !== undefined) {
@@ -1254,14 +1284,14 @@ const layer = Layer.effect(
         const shown = new Set(
           yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
         )
-        return matching.filter((row) => shown.has(row.directory)).map(toInfo)
+        return matching.filter((row) => shown.has(row.directory)).map(info)
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
-        return toInfo(yield* findVisible(id, options?.projectID))
+        return info(yield* findVisible(id, options?.projectID))
       }),
       pause: Effect.fn("Automation.pause")(function* (id) {
         const row = yield* findVisible(id)
-        if (row.status !== "active") return toInfo(row)
+        if (row.status !== "active") return info(row)
         yield* db
           .update(AutomationTable)
           .set({ status: "paused", time_updated: yield* Clock.currentTimeMillis })
@@ -1269,11 +1299,11 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         if (row.trigger.type === "event") yield* FiberMap.remove(watches, id)
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
       }),
       resume: Effect.fn("Automation.resume")(function* (id) {
         const row = yield* findVisible(id)
-        if (row.status !== "paused") return toInfo(row)
+        if (row.status !== "paused") return info(row)
         const now = yield* Clock.currentTimeMillis
         // An `at` that fell due while paused runs once, late, unless it has expired; a repeating automation resumes at
         // its next slot.
@@ -1293,7 +1323,7 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         yield* doorbell.open
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
       }),
       runNow: Effect.fn("Automation.runNow")(function* (id) {
         const row = yield* findVisible(id)
@@ -1316,7 +1346,7 @@ const layer = Layer.effect(
             })
           }),
         )
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
       }),
       remove: Effect.fn("Automation.remove")(function* (id) {
         yield* findVisible(id)

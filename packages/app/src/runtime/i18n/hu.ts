@@ -958,7 +958,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode csatlakoztatva",
   "provider.connect.console.noModels":
     "A fiókja csatlakoztatva van, de ebben a Console-munkaterületben nincs elérhető modell. Ellenőrizze a beállítását a Console-ban, majd frissítsen.",
-  "provider.connect.console.modelsLoading": "A modellek még töltődnek. Frissítsen az újbóli ellenőrzéshez.",
   "provider.connect.console.refresh": "Modellek frissítése",
   "provider.connect.console.openingBrowser": "Böngésző megnyitása",
   "provider.connect.remote.label": "itt: {{server}}",
@@ -1381,8 +1380,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Használatban: {{account}}.",
   "settings.providers.account.removed.title": "{{account}} eltávolítva",
   "settings.providers.account.removed.description": "A(z) {{provider}} többé nem használja ezt a fiókot.",
-  "settings.providers.console.available.one": "{{count}} szolgáltató érhető el",
-  "settings.providers.console.available.other": "{{count}} szolgáltató érhető el",
   "settings.providers.tag.account": "Fiók",
   "settings.models.enableAll": "Összes modell engedélyezése",
   "settings.models.disableAll": "Összes modell letiltása",

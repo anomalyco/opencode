@@ -1,5 +1,5 @@
 import { AppProcess } from "@opencode/util/process"
-import { Effect } from "effect"
+import { Duration, Effect } from "effect"
 import { ChildProcess } from "effect/process"
 import net from "node:net"
 
@@ -22,13 +22,17 @@ export type Owner =
 // Best effort: names the process listening on a TCP port so a failed bind can say who holds it.
 // With no listener, a failed connection means only the port number is taken, for example by an
 // ephemeral source port; that is safe to move away from. Windows has no cheap lsof equivalent.
-export const inspect = Effect.fnUntraced(function* (port: number, hostname?: string) {
+export const inspect = Effect.fnUntraced(function* (
+  port: number,
+  hostname?: string,
+  timeout: Duration.Input = "1 second",
+) {
   if (process.platform === "win32") return yield* unowned(port, hostname)
   const appProcess = yield* AppProcess.Service
   const run = (command: string, args: ReadonlyArray<string>) =>
     appProcess
       .run(ChildProcess.make(command, args, { stdin: "ignore", killSignal: "SIGKILL" }), {
-        timeout: "1 second",
+        timeout,
         maxOutputBytes: 4096,
       })
       .pipe(
@@ -45,8 +49,14 @@ export const inspect = Effect.fnUntraced(function* (port: number, hostname?: str
   return { kind, pid: found.pid, command } satisfies Owner
 })
 
-export const describe = Effect.fnUntraced(function* (port: number, hostname?: string) {
-  const owner = yield* inspect(port, hostname)
+// Windows has no cheap equivalent of lsof, so it keeps the generic message.
+export const describe = Effect.fnUntraced(function* (
+  port: number,
+  hostname?: string,
+  timeout: Duration.Input = "1 second",
+) {
+  if (process.platform === "win32") return undefined
+  const owner = yield* inspect(port, hostname, timeout)
   return owner.kind === "none" || (owner.kind === "unknown" && !("pid" in owner)) ? undefined : format(owner)
 })
 

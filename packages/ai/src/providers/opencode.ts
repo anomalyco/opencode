@@ -1,45 +1,80 @@
-import {
-  mergeTransport,
-  ProviderID,
-  type ModelID,
-  type ProviderOptions,
-  type TransportOptions,
-} from "../schema/index.js"
-import type { ProviderPackage } from "../provider-package.js"
-import { AuthOptions, type ProviderAuthOption } from "../route/auth-options.js"
+import { AnthropicMessages } from "../protocols/anthropic-messages.js"
+import { Gemini } from "../protocols/gemini.js"
+import { GoogleImages } from "../protocols/google-images.js"
+import { GoogleInteractions } from "../protocols/google-interactions.js"
+import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
+import { MiniMaxVideo } from "../protocols/minimax-video.js"
+import { MistralChat } from "../protocols/mistral-chat.js"
+import { OpenAICompatibleChat } from "../protocols/openai-compatible-chat.js"
+import { OpenAIDecisions, type OptionsInput as OpenAIDecisionOptions } from "../protocols/openai-decisions.js"
+import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from "../protocols/openai-embeddings.js"
+import { OpenAIImages } from "../protocols/openai-images.js"
+import { OpenAIResponses } from "../protocols/openai-responses.js"
+import { OpenAITranscription } from "../protocols/openai-transcription.js"
+import { SeedanceVideo } from "../protocols/seedance-video.js"
 import { SystemOne } from "../protocols/system-one.js"
-import { toConfig } from "./settings.js"
+import { XAIImages } from "../protocols/xai-images.js"
+import { XAIVideo } from "../protocols/xai-video.js"
+import { Provider } from "../provider.js"
+import { mergeRequestOptions } from "../schema/index.js"
+import catalog from "./catalog/opencode.json" with { type: "json" }
+import { statelessResponses } from "./open-responses-options.js"
+import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
-export const id = ProviderID.make("opencode")
-const baseURL = "https://opencode.ai/inference/systemone/v1"
-
-export type Config = TransportOptions &
-  ProviderAuthOption<"optional"> & {
-    readonly baseURL?: string
-  }
-
-export type Settings = ProviderPackage.Settings & { readonly apiKey?: string | false }
-
-export const configure = (input: Config = {}) => {
-  const route = SystemOne.route.with({
-    provider: id,
-    providerMetadataKey: "opencode",
-    endpoint: { baseURL: input.baseURL ?? baseURL },
-    auth: AuthOptions.bearer(input, "OPENCODE_API_KEY"),
-    // Zen forwards TypeSafe's image opt-in header; text-only requests are unchanged with it.
-    ...mergeTransport({ http: { headers: { "TypeSafe-Danger-Zone-Images": "true" } } }, input),
-  })
-  const decision = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-    route.model({ id: modelID, providerOptions })
-  return { id, decision, configure }
+const env = "OPENCODE_API_KEY"
+const anthropic = {
+  baseURL: "https://opencode.ai/inference/anthropic/v1",
+  auth: Provider.apiKey(env, { header: "x-api-key" }),
 }
-
-export const provider = configure()
-export const decision = provider.decision
-
-export const decisionModel = (modelID: string, settings?: Settings) => {
-  const input = toConfig(settings)
-  return configure(input).decision(modelID, input.providerOptions)
+const google = {
+  baseURL: "https://opencode.ai/inference/google/v1beta",
+  auth: Provider.apiKey(env, { header: "x-goog-api-key" }),
 }
+const xai = { baseURL: "https://opencode.ai/inference/xai/v1" }
+
+/**
+ * OpenCode's pay-as-you-go API. Each format is served under its own path with the auth header and `native`
+ * metadata key of the provider it follows. A bundled model uses the API models.dev recommends for it; any other model uses Chat
+ * Completions unless `{ api }` picks another.
+ */
+export const opencode = Provider.make({
+  id: "opencode",
+  name: "OpenCode",
+  baseURL: "https://opencode.ai/inference/openai/v1",
+  auth: Provider.apiKey(env),
+  catalog,
+  apis: {
+    language: [
+      OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),
+      AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({ ...anthropic, metadataKey: "anthropic" }),
+      OpenAIResponses.api.with<OpenAINativeOptionsInput>({
+        metadataKey: "openai",
+        options: (modelID) => mergeRequestOptions(statelessResponses, { native: openAIDefaultOptions(modelID) }),
+      }),
+      Gemini.api.with<Gemini.NativeOptionsInput>({ ...google, metadataKey: "google" }),
+      GoogleInteractions.api.with<GoogleInteractions.NativeOptionsInput>({ ...google, metadataKey: "google" }),
+      MistralChat.api.with<MistralChat.NativeOptionsInput>({ metadataKey: "mistral" }),
+    ],
+    image: [OpenAIImages.api, GoogleImages.api.with(google), XAIImages.api.with(xai)],
+    video: [
+      GoogleInteractionsVideo.api.with(google),
+      XAIVideo.api.with(xai),
+      MiniMaxVideo.api.with({ baseURL: "https://opencode.ai/inference/minimax" }),
+      SeedanceVideo.api.with({ baseURL: "https://opencode.ai/inference/byteplus/api/v3" }),
+    ],
+    transcription: OpenAITranscription.api,
+    embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({}),
+    decision: [
+      // TypeSafe's image opt-in header; text-only requests are unchanged with it.
+      SystemOne.api.with({
+        baseURL: "https://opencode.ai/inference/systemone/v1",
+        headers: { "TypeSafe-Danger-Zone-Images": "true" },
+      }),
+      OpenAIDecisions.api.with<OpenAIDecisionOptions>({}),
+    ],
+  },
+})
+
+export type Settings = Provider.SettingsOf<typeof opencode>
 
 export * as OpenCode from "./opencode.js"

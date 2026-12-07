@@ -22,11 +22,6 @@
     padding-inline: 12px;
   }
 
-  .settings-models-console-groups {
-    --console-rail-strip: 8px;
-    margin-inline-start: 4px;
-  }
-
   .provider-model-group-trigger,
   .provider-model-group-models {
     padding-inline: 12px;
@@ -213,14 +208,10 @@
   }
 }
 
-/* The OpenCode group's header: the active account and its plan, then the provider its first models belong to. */
+/* OpenCode's header in the picker: the provider, then the active account and its plan. */
 .model-dialog {
   [data-slot="model-dialog-header-line"] {
     min-height: 18px;
-  }
-
-  [data-slot="model-dialog-header-line"][data-sub] {
-    margin-top: 6px;
   }
 
   [data-slot="model-dialog-account"] {

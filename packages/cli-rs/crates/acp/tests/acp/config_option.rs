@@ -19,8 +19,9 @@ fn catalog() -> Catalog {
     Catalog {
         models: vec![
             model("anthropic", "claude/sonnet-4", "Claude Sonnet 4", &["default", "high", "very-high"]),
-            model("anthropic", "claude-haiku", "Claude Haiku", &[]),
             model("openai", "gpt-5", "GPT-5", &["minimal", "low"]),
+            model("anthropic", "claude-opus", "Claude Opus", &[]),
+            model("anthropic", "claude-haiku", "Claude Haiku", &[]),
             model("test", "effort", "Effort", &["low", "default", "high"]),
         ],
         default_model: model_ref("openai", "gpt-5", None),
@@ -32,6 +33,7 @@ fn catalog() -> Catalog {
     }
 }
 
+// Grouped by provider ID; inside a provider, the server's order (newest first), not the names' order.
 #[test]
 fn labels_models_with_their_provider_display_name_or_id() {
     let model =
@@ -39,8 +41,9 @@ fn labels_models_with_their_provider_display_name_or_id() {
     assert_eq!(
         model["options"],
         json!([
-            { "value": "anthropic/claude-haiku", "name": "Anthropic / Claude Haiku" },
             { "value": "anthropic/claude/sonnet-4", "name": "Anthropic / Claude Sonnet 4" },
+            { "value": "anthropic/claude-opus", "name": "Anthropic / Claude Opus" },
+            { "value": "anthropic/claude-haiku", "name": "Anthropic / Claude Haiku" },
             { "value": "openai/gpt-5", "name": "openai / GPT-5" },
             { "value": "test/effort", "name": "test / Effort" },
         ])

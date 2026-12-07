@@ -27,6 +27,14 @@ export const OUTPUT_TOOL = "structured_output"
 
 export interface SessionMarker {
   readonly childID: string
+  /**
+   * `"agent"` for a child of a durable `agent()` call, which a restart keeps when the script waiting on it resumes;
+   * `"worker"` for an `agent.start()` handle. Absent on markers written before durable `agent()`, which behave as
+   * workers.
+   */
+  readonly kind?: "agent" | "worker"
+  /** The Code Mode run that started this `agent()` child, so only that wait keeps it after a restart. */
+  readonly runID?: string
   readonly structured: boolean
   readonly schema?: JsonSchema.JsonSchema
   readonly wrapped?: boolean
@@ -43,6 +51,8 @@ export function sessionMarker(
   return {
     childID: entry.childID,
     structured: entry.structured,
+    ...(entry.kind === "agent" || entry.kind === "worker" ? { kind: entry.kind } : {}),
+    ...(typeof entry.runID === "string" ? { runID: entry.runID } : {}),
     ...(isRecord(entry.schema) ? { schema: entry.schema as JsonSchema.JsonSchema } : {}),
     ...(typeof entry.wrapped === "boolean" ? { wrapped: entry.wrapped } : {}),
     ...(typeof entry.closed === "boolean" ? { closed: entry.closed } : {}),
@@ -70,6 +80,25 @@ export function isOpenWorker(sessionID: string) {
 /** True when this worker session has been durably marked closed. */
 export function isClosedWorker(sessionID: string, metadata: Readonly<Record<string, unknown>> | undefined): boolean {
   return sessionMarker(sessionID, metadata)?.closed === true
+}
+
+/** A session's metadata with its Code Mode marker closed, keeping whatever else the metadata carries. */
+export function closedMetadata(sessionID: string, metadata: Readonly<Record<string, unknown>> | undefined) {
+  return { ...(metadata ?? {}), [METADATA_KEY]: { childID: sessionID, structured: false, closed: true } }
+}
+
+/**
+ * Whether a session is an `agent.start()` worker (or a legacy child marker), from the marker a restart persisted. At
+ * boot no worker is open yet, so a notice for one must not be sent with `resume: true` on the strength of the
+ * in-process handles. A durable `agent()` child is an ordinary session whose own scripts deliver their notices.
+ */
+export function isWorkerSession(session: {
+  readonly id: string
+  readonly parentID?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
+}): boolean {
+  const marker = sessionMarker(session.id, session.metadata)
+  return session.parentID !== undefined && marker !== undefined && marker.kind !== "agent"
 }
 
 export function markStopping(sessionID: string) {
@@ -247,10 +276,8 @@ export const extension = Extension.make({
         Effect.gen(function* () {
           const input = yield* parseAgent(args)
           const run = yield* runState
-          if (run.stopped !== undefined)
-            return yield* Effect.fail(
-              new Error(`agent() was not started: an earlier call hit a limit (${run.stopped}).`),
-            )
+          const stopped = stoppedError(run)
+          if (stopped !== undefined) return yield* Effect.fail(stopped)
           const implementation = yield* requireImplementation
           const execution = yield* CodeModeExecution.Service
           return yield* implementation.agent.start(input, execution).pipe(recordLimit(run), toError)
@@ -277,10 +304,8 @@ export const extension = Extension.make({
               const run = yield* runState
               const implementation = yield* requireImplementation
               const execution = yield* CodeModeExecution.Service
-              if (run.stopped !== undefined)
-                return yield* Effect.fail(
-                  new Error(`agent() was not started: an earlier call hit a limit (${run.stopped}).`),
-                )
+              const stopped = stoppedError(run)
+              if (stopped !== undefined) return yield* Effect.fail(stopped)
               const scope = Option.getOrUndefined(yield* Effect.serviceOption(Scope.Scope))
               let registered = false
               const register =
@@ -450,6 +475,12 @@ const requireImplementation = Effect.gen(function* () {
   return yield* Effect.fail(new Error("agent() and llm() are not available in this session."))
 })
 
+/** The error a call fails with once an earlier call hit a usage or rate limit. */
+const stoppedError = (run: RunState) =>
+  run.stopped === undefined
+    ? undefined
+    : new Error(`agent() was not started: an earlier call hit a limit (${run.stopped}).`)
+
 const recordLimit =
   (run: RunState) =>
   <A>(effect: Effect.Effect<A, CallError>) =>
@@ -499,8 +530,8 @@ const makeHandle = (run: RunState, worker: Worker) => ({
     if (Result.isFailure(parsed)) return Effect.fail(parsed.failure)
     const parsedOutput = parseOutputResult("handle.ask", parsed.success.options?.schema)
     if (Result.isFailure(parsedOutput)) return Effect.fail(parsedOutput.failure)
-    if (run.stopped !== undefined)
-      return Effect.fail(new Error(`agent() was not started: an earlier call hit a limit (${run.stopped}).`))
+    const stopped = stoppedError(run)
+    if (stopped !== undefined) return Effect.fail(stopped)
     const retries = parsed.success.options?.retries
     return worker
       .ask({
@@ -528,13 +559,7 @@ const AskOptions = Schema.Struct({
   retries: Schema.optional(Retries),
 })
 
-const AgentOptions = Schema.Struct({
-  agent: Schema.optional(Schema.String),
-  model: Schema.optional(Schema.String),
-  label: Schema.optional(Schema.String),
-  schema: Schema.optional(Schema.Unknown),
-  retries: Schema.optional(Retries),
-})
+const AgentOptions = Schema.Struct({ ...StartOptions.fields, ...AskOptions.fields })
 
 const LlmOptions = Schema.Struct({
   model: Schema.optional(Schema.String),

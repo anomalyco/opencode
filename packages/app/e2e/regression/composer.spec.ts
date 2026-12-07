@@ -805,14 +805,14 @@ test("a managed composer label follows direct connections, not picker filtering 
         {
           id: "opencode",
           integrationID: "opencode",
-          name: "Anomaly / OpenCode",
+          name: "Foo / OpenCode",
           models: {},
         },
         {
           id: "console-openai",
           canonical: "openai",
           integrationID: "opencode",
-          name: "Anomaly / OpenAI",
+          name: "Foo / Bar",
           models: { gpt: { id: "gpt", name: "GPT" } },
         },
         ...(connected.direct
@@ -844,7 +844,7 @@ test("a managed composer label follows direct connections, not picker filtering 
   const control = page.locator('[data-action="composer-model"]')
   const picker = page.getByRole("dialog", { name: "Select model", exact: true })
   const selected = picker.locator('[data-option-key="console-openai:gpt"]')
-  await expect(control).toHaveText("OpenAI / GPT")
+  await expect(control).toHaveText("Foo / Bar / GPT")
 
   connected.direct = true
   await view.push([
@@ -863,15 +863,15 @@ test("a managed composer label follows direct connections, not picker filtering 
       data: {},
     },
   ])
-  await expect(control).toHaveText("OpenCode / OpenAI / GPT")
-  await expect(control).toHaveAccessibleName("OpenCode / OpenAI / GPT")
+  await expect(control).toHaveText("OpenCode / Foo / Bar / GPT")
+  await expect(control).toHaveAccessibleName("OpenCode / Foo / Bar / GPT")
   await control.click()
   const search = picker.getByRole("combobox", { name: "Search models", exact: true })
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toBeVisible()
   await search.fill("GPT")
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toHaveCount(0)
   await expect(selected).toHaveAttribute("aria-current", "true")
-  await expect(control).toHaveText("OpenCode / OpenAI / GPT")
+  await expect(control).toHaveText("OpenCode / Foo / Bar / GPT")
   await search.press("Escape")
   await expect(picker).toBeHidden()
 
@@ -892,7 +892,7 @@ test("a managed composer label follows direct connections, not picker filtering 
       data: {},
     },
   ])
-  await expect(control).toHaveText("OpenAI / GPT")
+  await expect(control).toHaveText("Foo / Bar / GPT")
 
   await view.editor.fill("Keep the managed provider selected")
   await view.editor.press("Enter")
@@ -1402,11 +1402,24 @@ test("lists slash commands in their built-in order", async ({ page }) => {
     "/terminal",
     "/mcp",
     "/model",
+    "/usage",
     "/connect",
     "/reload",
     "/agent",
     "/btw",
   ])
+})
+
+test("/usage opens the Usage dialog", async ({ page }) => {
+  const { editor } = await openSession(page, { name: "ComposerUsage", provider: NO_PROVIDER })
+
+  await editor.fill("/usage")
+  await expect(page.locator('[data-suggestion-id="usage.view"]')).toHaveAttribute("data-active", "")
+  await editor.press("Enter")
+  // The mock server reports no Console sign-in, so the dialog says so.
+  const usage = page.getByRole("dialog", { name: "Usage", exact: true })
+  await expect(usage.getByText("Not signed in to OpenCode Console", { exact: true })).toBeVisible()
+  await expect(editor).toBeEmpty()
 })
 
 test("/reload reloads the server's configuration once and reports it", async ({ page }) => {
@@ -1628,7 +1641,7 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
   await expect(scroll).toHaveText("Enter shell command… git status")
 })
 
-test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {
+test("lists each Console provider as its own section under the name the server sends", async ({ page }) => {
   // Paid, so the workspace's own OpenCode model is not listed with the free models.
   const model = (id: string, name: string) => ({
     [id]: { id, name, cost: { input: 1, output: 1 }, limit: { context: 200_000 } },
@@ -1638,7 +1651,7 @@ test("marks a Console provider with its workspace only when it is also connected
     id,
     canonical,
     integrationID: "opencode",
-    name: `Anomaly / ${name}`,
+    name,
     models,
   })
 
@@ -1646,9 +1659,10 @@ test("marks a Console provider with its workspace only when it is also connected
     name: "ComposerConsoleProviders",
     provider: {
       all: [
-        managed("opencode", "opencode", "OpenCode", model("console-model", "Console Model")),
-        managed("console-google", "google", "Google", model("managed-gemini", "Managed Gemini")),
-        managed("console-openai", "openai", "OpenAI", model("managed-gpt", "Managed GPT")),
+        // Names are opaque: one shaped like "<workspace> / OpenCode" says nothing about the others.
+        managed("opencode", "opencode", "Foo / OpenCode", model("console-model", "Console Model")),
+        managed("console-google", "google", "Foo / Google", model("managed-gemini", "Managed Gemini")),
+        managed("console-openai", "openai", "xyz", model("managed-gpt", "Managed GPT")),
         { id: "google", canonical: "google", name: "Google", models: model("direct-gemini", "Direct Gemini") },
       ],
       connected: ["opencode", "console-google", "console-openai", "google"],
@@ -1675,70 +1689,7 @@ test("marks a Console provider with its workspace only when it is also connected
   const menu = page.getByRole("dialog", { name: "Select model", exact: true })
   await expect(menu.getByRole("option", { name: "Direct Gemini", exact: true })).toBeVisible()
   const headings = menu.locator('[data-slot="search-list-header"]')
-  await expect(headings).toHaveCount(4)
-  await expect(headings.filter({ hasText: /^GoogleAnomaly$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^Google$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^OpenAI$/ })).toHaveCount(1)
-  // The OpenCode group's header names the workspace, which lists no account to switch to.
-  await expect(headings.filter({ hasText: /^OpenCodeAnomaly$/ })).toHaveCount(1)
-  await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
-})
-
-test("shows thinking on hover or a non-default selection while preserving keyboard access", async ({ page }) => {
-  const { editor: input } = await openSession(page, {
-    name: "ComposerThinking",
-    provider: provider({ id: "thinking-model", name: "Thinking Model", variants: { high: {} } }),
-  })
-
-  const composer = page.locator('[data-component="composer"]')
-  const control = composer.getByRole("button", { name: "Choose model variant" })
-  const option = (name: string) => page.getByRole("menuitemradio", { name, exact: true })
-
-  await page.mouse.move(0, 0)
-  await expect(control).toHaveText("default")
-  await expect(control).toHaveCSS("opacity", "0")
-  await expect(control).toHaveCSS("pointer-events", "none")
-
-  await input.hover()
-  await expect(control).toHaveCSS("opacity", "1")
-
-  // The menu keeps the control visible after the pointer leaves.
-  await control.click()
-  await expect(option("high")).toBeVisible()
-  await page.mouse.move(0, 0)
-  await expect(control).toHaveAttribute("aria-expanded", "true")
-  await expect(control).toHaveCSS("opacity", "1")
-  await option("high").click()
-
-  await input.click()
-  await page.mouse.move(0, 0)
-  await expect(control).toHaveText("high")
-  await expect(control).toHaveCSS("opacity", "1")
-
-  await control.click()
-  await option("default").click()
-  await input.click()
-  await page.mouse.move(0, 0)
-  await expect(control).toHaveText("default")
-  await expect(control).toHaveCSS("opacity", "0")
-
-  // The single-agent fixture has Add, Agent and Model before the thinking trigger.
-  await page.keyboard.press("Tab")
-  await expect(composer.getByRole("button", { name: "Add images and files" })).toBeFocused()
-  await page.keyboard.press("Tab")
-  await expect(composer.getByRole("button", { name: "Choose agent" })).toBeFocused()
-  await page.keyboard.press("Tab")
-  await expect(composer.getByRole("button", { name: "Thinking Model" })).toBeFocused()
-  await page.keyboard.press("Tab")
-  await expect(control).toBeFocused()
-  await expect(control).toHaveCSS("opacity", "1")
-  await page.keyboard.press("Enter")
-  await expect(option("default")).toBeFocused()
-  await expect(control).toHaveCSS("opacity", "1")
-  await page.keyboard.press("Escape")
-  await expect(control).toBeFocused()
-  await page.keyboard.press("Tab")
-  await expect(control).toHaveCSS("opacity", "0")
+  await expect(headings).toHaveText(["Foo / OpenCode", "Google", "Foo / Google", "xyz"], { useInnerText: true })
 })
 
 test("pastes into the composer from the session view but not into other inputs", async ({ page }) => {

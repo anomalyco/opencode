@@ -9,7 +9,7 @@ import { Markdown } from "@opencode/session-ui/markdown"
 import { Icon } from "@opencode/ui/icon"
 import { Keybind } from "@opencode/ui/keybind"
 import { useSpring } from "@opencode/ui/motion-spring"
-import { observeReducedMotion, prefersReducedMotion } from "@opencode/ui/motion"
+import { frameLoop, observeReducedMotion, prefersReducedMotion, Spring } from "@opencode/ui/motion"
 import type { FormInfo } from "@opencode/client/promise"
 import { useLanguage } from "@/runtime/i18n/language"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -22,6 +22,7 @@ import "./question-answer-composer.css"
 import { questionEnter, type QuestionSubmitKey } from "./question-keys"
 import { fitCustomAnswer, questionSubmitShortcuts } from "./question-submit"
 import { useSettings } from "@/settings/model"
+import { morph } from "../composer/spring-height"
 
 const IS_MAC = /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)
 
@@ -150,7 +151,8 @@ export const SessionQuestionDockClassic: Component<{
   const language = useLanguage()
   const command = useCommand()
   const settings = useSettings()
-  const submitKey = settings.general.questionSubmitKey
+  // The New question UI sends with Enter, as the chat composer does; the submit key setting is the classic dock's.
+  const submitKey = (): QuestionSubmitKey => (props.composer ? "enter" : settings.general.questionSubmitKey())
 
   const form = createQuestionDock({
     ...(props.respond ? { respond: props.respond } : { sdk: useServerSDK() }),
@@ -186,6 +188,7 @@ export const SessionQuestionDockClassic: Component<{
   let customRef: HTMLButtonElement | undefined
   let customInput: HTMLTextAreaElement | undefined
   let dismissRef: HTMLButtonElement | undefined
+  let foldRef: HTMLButtonElement | undefined
   let optsRef: HTMLDivElement[] = []
   let focusFrame: number | undefined
 
@@ -246,10 +249,9 @@ export const SessionQuestionDockClassic: Component<{
 
   const last = createMemo(() => form.tab() >= total() - 1)
 
-  const showSendButton = () => !!props.composer && last()
+  const lastLabel = () => language.t(props.composer ? "ui.promptInput.send" : "ui.common.submit")
 
-  const advanceLabel = () =>
-    language.t(showSendButton() ? "ui.promptInput.send" : last() ? "ui.common.submit" : "ui.common.next")
+  const advanceLabel = () => (last() ? lastLabel() : language.t("ui.common.next"))
 
   const collapse = useSpring(
     () => (store.minimized ? 1 : 0),
@@ -534,6 +536,9 @@ export const SessionQuestionDockClassic: Component<{
     event.preventDefault()
 
     if (event.repeat) return
+
+    // A number answers a single-choice question: it picks and moves on, or sends on the last question.
+    if (/^[1-9]$/.test(event.key) && !multi()) return commit(index)
     selectOption(index)
   }
 
@@ -589,6 +594,7 @@ export const SessionQuestionDockClassic: Component<{
         return
       }
 
+      if (props.composer && !multi()) return commit(index)
       selectOption(index)
       focus(index)
 
@@ -663,7 +669,7 @@ export const SessionQuestionDockClassic: Component<{
   const answerFieldFocused = () => !!props.composer && document.activeElement === customInput
 
   const enterAnswer = () => {
-    const active = activeOption()
+    const active = document.activeElement === optionsRef ? activeOption() : undefined
 
     if (active !== undefined) return commit(active)
     next()
@@ -712,6 +718,10 @@ export const SessionQuestionDockClassic: Component<{
     if (sending() || tab === form.tab()) return
     const keepAnswerFocus = focusIndex === undefined && answerFieldFocused()
 
+    const body = root?.querySelector<HTMLElement>('[data-slot="question-body"]')
+
+    const from = body?.getBoundingClientRect().height
+
     setActiveOption(undefined)
     form.selectTab(tab)
     setStore("editing", keepAnswerFocus)
@@ -723,10 +733,71 @@ export const SessionQuestionDockClassic: Component<{
       setStore("optionsHeight", optionsRef.scrollHeight)
     }
 
-    if (props.composer) return land()
+    if (props.composer && body && from !== undefined) resize(body, from)
+
+    // Folded, switching questions only changes the header, so focus stays on the dash that was pressed.
+    if (props.composer) return store.minimized || land()
 
     if (!store.minimized && !keepAnswerFocus) focus(focusIndex ?? pickFocus(tab))
   }
+
+  let stopResize: (() => void) | undefined
+
+  // Switching questions springs the card from the old question's height to the new one's, on the composer docks' height
+  // spring, and the card's edge clips the new question while it moves. The target is read each frame, so a question
+  // whose Markdown renders late still lands on its height, and a switch mid-way starts from the height shown.
+  const resize = (body: HTMLElement, from: number) => {
+    stopResize?.()
+
+    if (store.reducedMotion) return
+    const spring = Spring.fromDuration(from, morph())
+
+    let first = true
+
+    const stop = () => {
+      remove()
+      stopResize = undefined
+      ;["height", "flex", "overflow"].forEach((prop) => body.style.removeProperty(prop))
+    }
+
+    // The card grows to fill the dock, which would override a height, so it holds its own size while it moves.
+    body.style.flex = "none"
+    body.style.overflow = "clip"
+    body.style.height = `${from}px`
+
+    const remove = frameLoop.add((dt) => {
+      if (!body.isConnected) {
+        stop()
+
+        return false
+      }
+
+      // Read with the card's own layout, so the target keeps the dock's height limit.
+      ;["height", "flex"].forEach((prop) => body.style.removeProperty(prop))
+      spring.set(body.getBoundingClientRect().height)
+
+      // Questions of the same size can still differ by a pixel or two, which a spring would only creep across.
+      const settled = first && Math.abs(spring.target - from) < 4
+      first = false
+
+      const value = spring.step(dt)
+
+      if (settled || (value === spring.target && spring.velocity === 0)) {
+        stop()
+
+        return false
+      }
+
+      body.style.flex = "none"
+      body.style.height = `${value}px`
+
+      return true
+    })
+
+    stopResize = stop
+  }
+
+  onCleanup(() => stopResize?.())
 
   command.register("session.question.back", () => [
     {
@@ -742,17 +813,43 @@ export const SessionQuestionDockClassic: Component<{
   ])
 
   const minimize = () => {
-    if (sending()) return
+    if (sending() || store.minimized) return
 
     if (optionsRef) setStore("optionsHeight", optionsRef.offsetHeight)
+
     setStore("editing", false)
     setStore("minimized", true)
+
+    // The answers turn inert, so focus in them, or already dropped to the page by a press on the header, moves to the fold
+    // button.
+    if (props.composer && (root?.contains(document.activeElement) || document.activeElement === document.body))
+      foldRef?.focus({ preventScroll: true, focusVisible: store.keyboard })
   }
 
   const restore = () => {
-    if (sending()) return
+    if (sending() || !store.minimized) return
     setStore("minimized", false)
+
+    if (props.composer) return land()
     focus(pickFocus())
+  }
+
+  const toggleFold = () => (store.minimized ? restore() : minimize())
+
+  // In the New question UI the whole header folds and unfolds the question, as its fold button does. Its links and
+  // buttons keep their own clicks, and selecting its text doesn't fold it.
+  const foldFromHeader = (event: MouseEvent) => {
+    if (!props.composer || !(event.target instanceof Element)) return
+
+    if (
+      !event.target.closest('[data-slot="question-header"]') ||
+      event.target.closest('a, button, [data-slot="question-header-actions"]')
+    )
+      return
+
+    if (window.getSelection()?.isCollapsed === false) return
+
+    toggleFold()
   }
 
   const customField = () => (
@@ -852,8 +949,10 @@ export const SessionQuestionDockClassic: Component<{
       data-component="session-question-dock"
       data-keyboard={store.keyboard}
       data-composer={props.composer || undefined}
+      data-minimized={store.minimized || undefined}
       onPointerDown={() => setStore("keyboard", false)}
       onKeyDown={() => setStore("keyboard", true)}
+      onClick={foldFromHeader}
     >
       <DockPrompt
         kind="question"
@@ -868,26 +967,41 @@ export const SessionQuestionDockClassic: Component<{
                 </div>
               </Show>
               <div data-slot="question-header-actions">
-                <Show when={total() > 1}>
-                  <div data-slot="question-progress">
-                    <For each={questions()}>
-                      {(_, i) => (
-                        <button
-                          type="button"
-                          data-slot="question-progress-segment"
-                          data-active={i() === form.tab()}
-                          data-answered={form.answered(i())}
-                          disabled={sending()}
-                          onClick={() => jump(i())}
-                          aria-label={language.t("session.question.number", { number: i() + 1 })}
-                          aria-current={i() === form.tab() ? "step" : undefined}
-                        >
-                          <span data-slot="question-progress-bar" aria-hidden="true" />
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </Show>
+                <div data-slot="question-fold-swap">
+                  <Show when={props.composer && !store.minimized}>
+                    <button
+                      ref={(el) => (foldRef = el)}
+                      type="button"
+                      data-slot="question-fold-toggle"
+                      disabled={sending()}
+                      onClick={minimize}
+                      aria-expanded="true"
+                      aria-label={language.t("session.question.minimize")}
+                    >
+                      <Icon name="chevron-down" size="normal" />
+                    </button>
+                  </Show>
+                  <Show when={total() > 1}>
+                    <div data-slot="question-progress">
+                      <For each={questions()}>
+                        {(_, i) => (
+                          <button
+                            type="button"
+                            data-slot="question-progress-segment"
+                            data-active={i() === form.tab()}
+                            data-answered={form.answered(i())}
+                            disabled={sending()}
+                            onClick={() => jump(i())}
+                            aria-label={language.t("session.question.number", { number: i() + 1 })}
+                            aria-current={i() === form.tab() ? "step" : undefined}
+                          >
+                            <span data-slot="question-progress-bar" aria-hidden="true" />
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
                 <div class="flex items-center">
                   <Show when={!props.composer}>
                     <IconButton
@@ -901,6 +1015,23 @@ export const SessionQuestionDockClassic: Component<{
                         store.minimized ? "session.question.restore" : "session.question.minimize",
                       )}
                     />
+                  </Show>
+                  {/* Folded, a visible button unfolds the question, beside × rather than over the dashes, which still switch
+                      questions. */}
+                  <Show when={props.composer && store.minimized}>
+                    <Tooltip placement="top" value={language.t("session.question.restore")}>
+                      <IconButton
+                        ref={(el) => (foldRef = el)}
+                        icon={<Icon name="chevron-down" size="normal" />}
+                        variant="ghost"
+                        size="large"
+                        disabled={sending()}
+                        style={{ transform: "rotate(180deg)" }}
+                        onClick={restore}
+                        aria-expanded="false"
+                        aria-label={language.t("session.question.restore")}
+                      />
+                    </Tooltip>
                   </Show>
                   <Show when={props.composer}>
                     <Tooltip placement="top" value={language.t("ui.common.dismiss")}>
@@ -929,7 +1060,7 @@ export const SessionQuestionDockClassic: Component<{
                 id={props.composer ? questionID : undefined}
                 style={{
                   display: store.minimized ? "-webkit-box" : undefined,
-                  "-webkit-line-clamp": store.minimized ? "3" : undefined,
+                  "-webkit-line-clamp": store.minimized ? (props.composer ? "2" : "3") : undefined,
                   "-webkit-box-orient": store.minimized ? "vertical" : undefined,
                   overflow: store.minimized ? "hidden" : undefined,
                 }}
@@ -1024,38 +1155,23 @@ export const SessionQuestionDockClassic: Component<{
                   </>
                 }
               >
-                <Show
-                  when={props.composer}
-                  fallback={
-                    <Button
-                      variant={last() ? "contrast" : "neutral"}
-                      size="large"
-                      disabled={sending()}
-                      onClick={next}
-                      aria-label={advanceLabel()}
-                      aria-keyshortcuts={shortcuts().aria}
-                    >
-                      <span data-slot="question-advance-labels" aria-hidden="true">
-                        <span data-slot="question-advance-label" data-active={!last()}>
-                          {language.t("ui.common.next")}
-                        </span>
-                        <span data-slot="question-advance-label" data-active={last()}>
-                          {language.t("ui.common.submit")}
-                        </span>
-                      </span>
-                    </Button>
-                  }
+                <Button
+                  variant={last() ? (props.composer ? "submit" : "contrast") : "neutral"}
+                  size={props.composer ? "normal" : "large"}
+                  disabled={sending()}
+                  onClick={next}
+                  aria-label={advanceLabel()}
+                  aria-keyshortcuts={shortcuts().aria}
                 >
-                  <IconButton
-                    icon={<Icon name={showSendButton() ? "arrow-up" : "arrow-right"} />}
-                    variant={showSendButton() ? "submit" : "neutral"}
-                    size="large"
-                    disabled={sending()}
-                    onClick={next}
-                    aria-label={advanceLabel()}
-                    aria-keyshortcuts={shortcuts().aria}
-                  />
-                </Show>
+                  <span data-slot="question-advance-labels" aria-hidden="true">
+                    <span data-slot="question-advance-label" data-active={!last()}>
+                      {language.t("ui.common.next")}
+                    </span>
+                    <span data-slot="question-advance-label" data-active={last()}>
+                      {lastLabel()}
+                    </span>
+                  </span>
+                </Button>
               </Tooltip>
             </div>
           </>
@@ -1102,7 +1218,7 @@ export const SessionQuestionDockClassic: Component<{
           style={{
             "max-height": hidden() > 0 ? `${Math.max(0, store.optionsHeight * (1 - hidden()))}px` : undefined,
             opacity: `${Math.max(0, Math.min(1, 1 - hidden()))}`,
-            visibility: optionsOff() ? "hidden" : "visible",
+            visibility: optionsOff() && store.minimized ? "hidden" : "visible",
           }}
         >
           <For each={options()}>
@@ -1119,7 +1235,7 @@ export const SessionQuestionDockClassic: Component<{
                 submit={submitKey()}
                 ref={(el) => (optsRef[i()] = el)}
                 onFocus={() => setStore("focus", i())}
-                onClick={() => selectOption(i())}
+                onClick={() => (props.composer && !multi() ? commit(i()) : selectOption(i()))}
                 onCommit={() => commit(i())}
               />
             )}

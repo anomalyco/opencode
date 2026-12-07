@@ -108,8 +108,18 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
 
     // Snapshot before starting the request so new typing survives and history records the sent content.
     let entry = prompt.snapshot();
+    // Files history or the stash kept as local paths go as the bytes read again, never as this machine's paths.
+    let local = tui.startup.args.local;
+    let server = super::media::prompt_server(tui.data.client().base_url());
+    let (sent, unreadable) = super::media::sendable(&entry, local, tui.rich_media().then_some(server.as_str()));
+    if !unreadable.is_empty() {
+        let them = if unreadable.len() == 1 { "it" } else { "them" };
+        let message = format!("Could not read {} again, so the prompt was sent without {them}", unreadable.join(", "));
+        tui.toasts.show(ToastOptions::new(Variant::Warning, message));
+    }
+    let kept = tui.state_dir().map(|state| super::media::prompt_media_directory(&state));
     let (files, agents, skills) = (
-        serde_json::from_value(super::attach::files_for_server(&entry, tui.startup.args.local)).ok(),
+        serde_json::from_value(super::attach::files_for_server(&sent, local, kept.as_deref())).ok(),
         parts::agents(&entry),
         parts::skills(&entry),
     );
@@ -193,7 +203,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         return true;
     }
 
-    tui.prompt.history.append(&tui.app, entry.clone());
+    tui.prompt.history.append(&tui.app, entry.clone(), server.clone());
     prompt.history.reset();
     let failure = Failure {
         tui: tui.weak(),

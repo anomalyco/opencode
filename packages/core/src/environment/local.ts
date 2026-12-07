@@ -1,9 +1,19 @@
+import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Effect, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
-import { Failed, NotFound, paginate, WrongKind, type FileInfo, type Files, type FileType } from "./files.js"
+import {
+  Failed,
+  isValidReadRange,
+  NotFound,
+  paginate,
+  WrongKind,
+  type FileInfo,
+  type Files,
+  type FileType,
+} from "./files.js"
 
 const STREAM_CHUNK_BYTES = 64 * 1024
 
@@ -16,13 +26,7 @@ const STREAM_CHUNK_BYTES = 64 * 1024
 export const localFiles: Files = {
   read: (value, range) =>
     Effect.gen(function* () {
-      if (
-        range !== undefined &&
-        (!Number.isSafeInteger(range.offset) ||
-          range.offset < 0 ||
-          !Number.isSafeInteger(range.length) ||
-          range.length < 0)
-      ) {
+      if (range !== undefined && !isValidReadRange(range)) {
         return yield* new Failed({ path: value, cause: new Error("Invalid read range") })
       }
       const info = yield* stat(value, true)
@@ -89,7 +93,7 @@ export const localFiles: Files = {
           Effect.map(
             Effect.acquireRelease(
               attempt(value, () => fs.open(value, "r"), true),
-              (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
+              (handle) => Effect.tryPromise(() => handle.close()).pipe(Effect.ignore),
             ),
             (handle) =>
               paginate(options, STREAM_CHUNK_BYTES, (offset, length) =>
@@ -97,12 +101,67 @@ export const localFiles: Files = {
               ),
           ),
         ),
+  writeStream: (value, chunks) =>
+    Effect.gen(function* () {
+      const temporary = path.join(path.dirname(value), `.opencode-copy-${randomUUID()}.tmp`)
+      let moved = false
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          // Stage replacements privately (0600) so restricted files never briefly widen; new files use default umask.
+          const handle = yield* Effect.acquireRelease(
+            Effect.uninterruptible(
+              attempt(temporary, async () => {
+                const initial = await fs.lstat(value).catch(() => undefined)
+                return fs.open(temporary, "wx", initial?.isFile() ? 0o600 : 0o666)
+              }),
+            ),
+            (file) => closeStagedFile(file, temporary, moved),
+          )
+          yield* Stream.runForEach(chunks, (bytes) =>
+            bytes.length === 0
+              ? Effect.void
+              : Effect.uninterruptible(attempt(temporary, () => writeAll(handle, bytes))),
+          )
+          yield* Effect.uninterruptible(
+            attempt(value, async () => {
+              const existing = await fs.lstat(value).catch(() => undefined)
+              // Permission bits only: a replaced file's setuid, setgid and sticky bits are never carried over.
+              if (existing?.isFile() && process.platform !== "win32") await handle.chmod(existing.mode & 0o777)
+              await handle.close()
+              await fs.rename(temporary, value)
+              moved = true
+            }),
+          )
+        }),
+      )
+    }),
 }
 
 export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver => ({
   spawner,
   overrides: localFiles,
 })
+
+/**
+ * Closes a staged replacement's handle and removes its temporary file unless it was moved into place. A close that fails,
+ * which `Effect.promise` would turn into a defect `Effect.ignore` cannot catch, still removes the file.
+ */
+export const closeStagedFile = (file: Pick<fs.FileHandle, "close">, temporary: string, moved: boolean) =>
+  Effect.tryPromise(() => file.close()).pipe(
+    Effect.ignore,
+    Effect.ensuring(
+      moved ? Effect.void : Effect.tryPromise(() => fs.rm(temporary, { force: true })).pipe(Effect.ignore),
+    ),
+  )
+
+const writeAll = async (handle: fs.FileHandle, bytes: Uint8Array) => {
+  let offset = 0
+  while (offset < bytes.length) {
+    const written = await handle.write(bytes, offset, bytes.length - offset)
+    if (written.bytesWritten === 0) throw new Error("Short write to temporary file")
+    offset += written.bytesWritten
+  }
+}
 
 const readRange = async (handle: fs.FileHandle, offset: number, length: number) => {
   if (length <= 0) return new Uint8Array(0)

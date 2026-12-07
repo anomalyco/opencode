@@ -6,7 +6,7 @@ import {
   type ChannelObservation,
   type WebSocketChannelExchange,
 } from "@opencode/ai/internal"
-import { configure } from "@opencode/ai/providers/openai"
+import { model as openai } from "@opencode/ai/providers/openai"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"
@@ -106,10 +106,10 @@ describe("SessionModelTransport local WebSocket server", () => {
         Effect.gen(function* () {
           const transport = yield* SessionModelTransport.Service
           const executor = transport.bind(sessionID)
-          const model = configure({
+          const model = openai("gpt-5.2", {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
-          }).responses("gpt-5.2")
+          })
           const client = AI.Service
           const layer = AI.layer.pipe(
             Layer.provide(
@@ -186,10 +186,10 @@ describe("SessionModelTransport local WebSocket server", () => {
         Effect.gen(function* () {
           const transport = yield* SessionModelTransport.Service
           const executor = transport.bind(sessionID)
-          const model = configure({
+          const model = openai("gpt-5.2", {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
-          }).responses("gpt-5.2")
+          })
           const layer = AI.layer.pipe(
             Layer.provide(
               Layer.succeed(

@@ -1,4 +1,4 @@
-import { AI } from "@opencode/ai/effect"
+import { AI, LanguageModel } from "@opencode/ai/effect"
 import { HttpRecorder } from "@opencode/http-recorder"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Auth, RequestExecutor } from "@opencode/ai/internal"
@@ -58,14 +58,17 @@ const cassette = HttpRecorder.layerFetch(cassetteName, { directory: cassetteDire
 const executor = RequestExecutor.layer.pipe(Layer.provide(cassette))
 const client = AI.layer.pipe(Layer.provide(executor))
 const permission = permissionLayer()
-const model = OpenAIChat.route
-  .with({
-    endpoint: { baseURL: "https://api.openai.com/v1" },
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.com/v1",
     auth: Auth.bearer(process.env.OPENAI_API_KEY ?? "fixture"),
-    maxTokens: 20,
-    temperature: 0,
-  })
-  .model({ id: "gpt-4o-mini", capabilities: { cache: { affinity: true } } })
+    metadataKey: "openai",
+  }),
+  options: { maxTokens: 20, temperature: 0 },
+  capabilities: { cache: { affinity: true } },
+})
 const models = Layer.mock(SessionRunnerModel.Service)({
   select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
   resolve: () =>
