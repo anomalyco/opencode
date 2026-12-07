@@ -264,9 +264,11 @@ const locations = makeGlobalNode({
                       ),
                       Machines.node.mock({
                         caseInsensitive: () => undefined,
-                        isRelayed: () => false,
-                        hasCustomRelays: () => false,
-                        setCustomRelays: () => {},
+                        configureRelays: () => {},
+                        transferPolicy: () => ({
+                          chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+                          gateWrite: (effect) => effect,
+                        }),
                       }),
                       SessionStore.node.replace(Layer.succeed(SessionStore.Service, store)),
                       PermissionSaved.node.replace(Layer.succeed(PermissionSaved.Service, saved)),

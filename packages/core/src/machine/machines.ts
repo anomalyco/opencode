@@ -81,6 +81,31 @@ export interface Port {
   readonly port: number
 }
 
+export type RelayMode = "public" | "custom"
+
+export interface RelayPolicy {
+  readonly chunkBytes: number
+  readonly permits: number | undefined
+}
+
+export interface TransferPolicy {
+  readonly chunkBytes: () => number
+  readonly gateWrite: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+}
+
+/**
+ * Throughput and concurrency policy for chunked transfers routed through this home:
+ * - Direct Iroh and WebSocket links stay unthrottled at 4 MiB chunks.
+ * - Default n0 public relays (~95 KB/s) use 64 KiB chunks (64 KiB * 4/3 base64 ≈ 85 KB ≈ 0.9s, saturating 95 KB/s
+ *   up to ~690ms RTT while keeping control messages interleavable) and 1 home-global bulk write permit.
+ * - Custom Iroh relays use 256 KiB chunks and 4 home-global bulk write permits.
+ */
+export const relayPolicy = (relayed: boolean, mode: RelayMode): RelayPolicy => {
+  if (!relayed) return { chunkBytes: 4 * 1024 * 1024, permits: undefined }
+  if (mode === "custom") return { chunkBytes: 256 * 1024, permits: 4 }
+  return { chunkBytes: 64 * 1024, permits: 1 }
+}
+
 export type PeerError = NotFound | Machine.PeerFailed | Machine.NotSent | Machine.Unknown
 
 export type UpdateError =
@@ -104,18 +129,16 @@ export interface Interface {
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
   /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
   readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
-  /** Whether `id` is currently connected over a relayed Iroh path. */
-  readonly isRelayed: (id: Environment.ID) => boolean
-  /** Whether this home is configured to use custom Iroh relay servers instead of n0's rate-limited public relays. */
-  readonly hasCustomRelays: () => boolean
-  /** Records whether this home's Iroh endpoint is bound with custom relay servers. */
-  readonly setCustomRelays: (enabled: boolean) => void
+  /** Records whether this home's Iroh endpoint uses n0's public relays or custom relay servers. */
+  readonly configureRelays: (mode: RelayMode) => void
   /**
-   * Limits concurrent relayed bulk writes across the entire home (1 chunk in flight on n0 public relays, 4 on custom
-   * relays) when `id` is currently connected over a relayed Iroh link; passes straight through on direct Iroh or
-   * WebSocket links.
+   * Chunk sizing and home-global bulk write gating for a transfer involving `source` and/or `target`.
+   * Both methods re-evaluate live path state and relay mode on every call so mid-transfer route changes take effect.
    */
-  readonly withRelayBulkPermit: <A, E, R>(id: Environment.ID, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  readonly transferPolicy: (input: {
+    readonly source?: Environment.ID
+    readonly target?: Environment.ID
+  }) => TransferPolicy
   /**
    * Serves one worker's connection as the machine `id` until it is lost or replaced. `id` is the one the link's handshake
    * proved, never one the worker named, and a connection that proved a key the machine no longer wears is refused.
@@ -239,10 +262,16 @@ const layer = Layer.effect(
     const endedLinks = new Map<Machine.Interface, Set<Machine.PeerLink>>()
     const linking = KeyedMutex.makeUnsafe<string>()
     // Home-global gates for relayed bulk writes so parallel home->worker uploads over the shared relay pipe
-    // do not stack bufferbloat onto idle bystander workers: 1 permit on n0's 95 KB/s public relays, 4 on custom relays.
-    const defaultRelayBulkGate = Semaphore.makeUnsafe(1)
-    const customRelayBulkGate = Semaphore.makeUnsafe(4)
-    let customRelays = false
+    // do not stack bufferbloat onto idle bystander workers.
+    const makeBulkGate = (mode: RelayMode) => {
+      const permits = relayPolicy(true, mode).permits
+      return permits === undefined ? undefined : Semaphore.makeUnsafe(permits)
+    }
+    const relayBulkGates: Record<RelayMode, Semaphore.Semaphore | undefined> = {
+      public: makeBulkGate("public"),
+      custom: makeBulkGate("custom"),
+    }
+    let relayMode: RelayMode = "public"
     const forwards = new Map<
       string,
       { readonly from: Machine.Interface; readonly to: Machine.Interface; readonly token: string }
@@ -497,17 +526,24 @@ const layer = Layer.effect(
         return machine.environment
       }),
       caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
-      isRelayed,
-      hasCustomRelays: () => customRelays,
-      setCustomRelays: (enabled) => {
-        customRelays = enabled
+      configureRelays: (mode) => {
+        relayMode = mode
       },
-      withRelayBulkPermit: (id, effect) =>
-        Effect.suspend(() => {
-          if (!isRelayed(id)) return effect
-          const gate = customRelays ? customRelayBulkGate : defaultRelayBulkGate
-          return gate.withPermits(1)(effect).pipe(Effect.tap(() => Effect.yieldNow))
-        }),
+      transferPolicy: (input) => ({
+        chunkBytes: () => {
+          const relayed = [input.source, input.target].some((id) => id !== undefined && isRelayed(id))
+          return relayPolicy(relayed, relayMode).chunkBytes
+        },
+        gateWrite: (effect) =>
+          Effect.suspend(() => {
+            // Home->worker uploads share one home upload pipe; worker->home reads are per-worker, so gate only relayed targets.
+            const relayed = input.target !== undefined && isRelayed(input.target)
+            if (relayPolicy(relayed, relayMode).permits === undefined) return effect
+            const gate = relayBulkGates[relayMode]
+            if (!gate) return effect
+            return gate.withPermits(1)(effect).pipe(Effect.tap(() => Effect.yieldNow))
+          }),
+      }),
       connect: Effect.fn("Machines.connect")(function* (id, connection) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })
