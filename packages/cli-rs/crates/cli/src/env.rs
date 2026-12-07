@@ -14,6 +14,18 @@ pub fn apply_no_proxy() {
     }
 }
 
+/// Takes `OSC7577_TOKEN`, the pane's secret for signing OSC 7577 program resume reports, out of the process
+/// environment, so nothing this client starts gets it: the service, servers, delegated commands, editors, plugins
+/// and the session environment uploaded to the server. The protocol forbids passing it on. Call it before any thread
+/// starts.
+#[allow(unsafe_code)]
+pub fn take_resume_token() -> Option<String> {
+    let token = std::env::var_os("OSC7577_TOKEN")?;
+    // SAFETY: `main` calls this right after `apply_no_proxy`, before any other thread exists.
+    unsafe { std::env::remove_var("OSC7577_TOKEN") };
+    token.into_string().ok()
+}
+
 /// The merged list: trimmed, non-empty entries in order, each once.
 pub fn no_proxy(upper: Option<&str>, lower: Option<&str>) -> String {
     let mut entries: Vec<&str> = Vec::new();
