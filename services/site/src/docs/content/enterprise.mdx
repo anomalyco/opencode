@@ -151,7 +151,8 @@ The background service listens on `127.0.0.1` and requires a password it generat
 off until someone runs `opencode pair --remote` or `opencode service set remote true`. Either command serves OpenCode on
 the internet through an OpenTunnel address under `opentunnel.xyz`.
 
-To turn remote access off, add this statement to the system configuration file:
+To turn remote access off, add this statement to the system configuration file or MDM managed preferences
+(see [Deploy](#deploy)):
 
 ```jsonc
 {
@@ -162,12 +163,17 @@ To turn remote access off, add this statement to the system configuration file:
 OpenCode then refuses pairing links, devices that already paired, and connections from other machines, and doesn't start
 the tunnel. The CLI, desktop app and editors on the same machine keep working.
 
-Older clients ignore this statement, and their service settings live in each user's configuration directory, where users
-can change them. On those machines, run these as each user and block the tunnel domains.
+Managed configuration holds from the moment the service starts, before it connects to the Console. A Console workspace
+policy applies once OpenCode has loaded it. After deploying or changing the statement, run `opencode service restart` as
+each user so it stops a running tunnel and closes open connections.
+
+Older clients ignore the statement, and service settings live in each user's configuration directory, where users can
+change them. Run these as each user too:
 
 1. Run `opencode service get remote`. If it prints `true`, run `opencode service set remote false`.
 2. Run `opencode service get hostname`. If it prints an address other than `127.0.0.1`, run
-   `opencode service unset hostname`.
+   `opencode service unset hostname`. Under the policy, a service bound to a network address refuses even its own
+   local clients.
 3. Block `opentunnel.xyz` and `*.opentunnel.xyz` in your network or endpoint controls. This holds even if a user turns
    remote access back on.
 

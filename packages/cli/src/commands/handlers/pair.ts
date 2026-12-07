@@ -1,7 +1,6 @@
 import { cancel, confirm, isCancel, log } from "@clack/prompts"
 import { EOL } from "os"
 import { Effect, Option, Schedule } from "effect"
-import { Service } from "@opencode/client/effect/service"
 import { OpenCode } from "@opencode/client/promise"
 import { renderUnicodeCompact } from "@opencode/util/qr"
 import { Commands } from "../commands"
@@ -20,15 +19,20 @@ export default Runtime.handler(
       )
     if (input.remote && Option.isSome(input.url))
       return yield* Effect.fail(new Error("--remote cannot be combined with --url"))
-    if (input.remote && config.remote === undefined) {
+    const enable = input.remote && config.remote === undefined
+    // Without a terminal or --yes, a first enable fails here without starting the service.
+    if (enable && !input.yes && !terminalPrompt.interactive()) {
+      yield* remoteConsent(config, input)
+      return
+    }
+    // Before the prompt and any change, so a policy that turns off remote access fails with its message.
+    const first = yield* ServiceConfig.pair()
+    if (enable) {
       if (!(yield* remoteConsent(config, input))) return
-      // Changing the setting restarts the service, and the ensure below starts it again with the tunnel.
+      // Changing the setting restarts the service, which drops the first code.
       yield* ServiceConfig.set("remote", "true")
     }
-    const endpoint = yield* Service.ensure(yield* ServiceConfig.options())
-    const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
-    // Before waiting for the tunnel, so a policy that turns off remote access fails here with its message.
-    const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
+    const { endpoint, client, pairing } = enable ? yield* ServiceConfig.pair() : first
     const urls = yield* pairingURLs(client, input)
     const links = urls.map((url) => new URL(`/auth/connect/${pairing.code}`, url).href)
     // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.

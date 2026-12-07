@@ -4,7 +4,6 @@ import { Config } from "@opencode/core/config"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { ManagedPolicy } from "@opencode/core/managed-policy"
-import { Plugin } from "@opencode/core/plugin"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Global } from "@opencode/util/global"
 import { Effect, Option } from "effect"
@@ -14,13 +13,13 @@ import { pairedRequest } from "./middleware/authorization"
 
 /**
  * Reads the `experimental.server.pair` statement denying remote access, if any. Managed policy is server-wide, so it is
- * read from the server's base config Location, once its plugins have loaded so a Console workspace's policy counts.
+ * read from the server's base config Location as loaded now: a Console workspace's policy counts once its plugin has
+ * loaded it.
  */
 export const make = Effect.gen(function* () {
   const global = yield* Global.Service
   const locations = yield* LocationServiceMap.Service
-  return Plugin.awaitActivation.pipe(
-    Effect.andThen(Config.Service.use((config) => config.entries())),
+  return Config.Service.use((config) => config.entries()).pipe(
     Effect.map((entries) => ManagedPolicy.match(ManagedPolicy.statements(entries), "experimental.server.pair", "*")),
     Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
     Effect.orDie,

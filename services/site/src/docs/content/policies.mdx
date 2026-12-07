@@ -280,6 +280,11 @@ The CLI, desktop app and editors on the same machine keep working.
 }
 ```
 
+Put it in managed configuration to enforce it from the moment the service starts. A
+Console workspace policy applies once OpenCode has loaded it. Run
+`opencode service restart` after changing it, to stop a running tunnel and close open
+connections.
+
 ## Precedence
 
 Ordinary settings let the nearest configuration win. Policies reverse that: statements
