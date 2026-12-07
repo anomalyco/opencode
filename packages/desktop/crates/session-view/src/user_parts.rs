@@ -34,51 +34,72 @@ pub static COMMENT: Icon = Icon {
 // ---------------------------------------------------------------------------------------------
 // Mention badges
 
-pub fn mention_tint(dark: bool) -> f32 {
-    if dark { 0.035 } else { 0.16 }
-}
-
-pub fn mention_neutral(dark: bool) -> f32 {
-    if dark { 0.035 } else { 0.09 }
-}
-
-/// Colours the shared palette doesn't carry: `syntax-type` for agents, `syntax-property` for
-/// files, `icon-info-active`.
-pub struct MentionInk {
-    pub agent: Color,
-    pub file: Color,
-    pub info: Color,
-}
-
-pub fn mention_ink(p: &Pal) -> MentionInk {
-    if let Some(code) = p.code {
-        return MentionInk { agent: code.ty, file: code.property, info: p.info };
-    }
-    let hex = |s: &str| rune::color::hex(s).unwrap_or(p.text);
-    MentionInk {
-        agent: if p.dark { hex("#ecf58c") } else { hex("#596600") },
-        file: if p.dark { hex("#ff9ae2") } else { hex("#ed6dc8") },
-        info: p.info,
-    }
-}
-
-/// A mention's badge: a chip and label, no icon, as Desktop draws mentions as text alone.
-pub fn mention_style(p: &Pal, kind: MentionKind) -> PillStyle {
-    let k = mention_ink(p);
-    let tinted = |c: Color| PillStyle::new().bg(c.alpha(mention_tint(p.dark))).fg(c);
-    let neutral = |fg: Color| PillStyle::new().bg(p.text.alpha(mention_neutral(p.dark))).fg(fg);
+/// Leading glyph distinguishing each `@` mention kind inside the calm neutral whisper chip.
+pub fn mention_glyph(kind: MentionKind) -> &'static Icon {
+    use rune_theme_opencode::icons as ic;
     match kind {
-        MentionKind::Agent => tinted(k.agent),
-        MentionKind::File => tinted(k.file),
-        MentionKind::Directory => neutral(p.muted),
-        MentionKind::Skill | MentionKind::Session => neutral(p.text),
+        MentionKind::Image => &ic::OUTLINE_PHOTO,
+        MentionKind::File => &ic::FILE_DOCUMENT,
+        MentionKind::Agent => &ic::OUTLINE_BRAIN,
+        MentionKind::Directory => &ic::FOLDER,
+        MentionKind::Skill => &ic::POST_SKILL,
+        MentionKind::Session => &SESSION,
     }
 }
 
-/// The composer's pill look by id. Pills that aren't mentions keep Rune's default.
-pub fn mention_pill_style(p: &Pal) -> impl Fn(&str) -> PillStyle + 'static {
+/// A mention's badge: one calm neutral whisper chip (`p.text` at 7.5% dark / 6.5% light) with a
+/// leading kind glyph and `margin_x(0.0)` so a leading mention aligns flush with wrapped lines
+/// underneath (adding an inset `p.border` edge under forced high-contrast themes).
+pub fn mention_style(p: &Pal, kind: MentionKind) -> PillStyle {
+    let fill = p.text.alpha(if p.dark { 0.075 } else { 0.065 });
+    let style = PillStyle::new()
+        .bg(fill)
+        .fg(p.text)
+        .icon(mention_glyph(kind))
+        .radius(5.0)
+        .pad_x(4.0)
+        .margin_x(0.0);
+    if p.forced { style.ring(p.border, 0.5) } else { style }
+}
+
+
+/// Live composer pill look, resolving `attachment:<key>` pills against attached media and pill
+/// labels so pasted screenshots and image attachments show the photo glyph while typing.
+pub fn composer_pill_style(
+    p: &Pal,
+    edit: &rune::TextEdit,
+    inline: &[opencode_kit::model::Attachment],
+    paths: &[opencode_kit::prompt::PathAttachment],
+) -> impl Fn(&str) -> PillStyle + 'static {
+    use opencode_kit::mention::has_image_ext;
+    use opencode_kit::prompt::{inline_attachment_key, path_attachment_key};
+    let mut images = std::collections::HashSet::new();
+    for f in inline {
+        if f.mime.starts_with("image/") || has_image_ext(&f.name) {
+            images.insert(inline_attachment_key(f));
+        }
+    }
+    for f in paths {
+        if f.mime.starts_with("image/") || has_image_ext(&f.name) || has_image_ext(&f.path) {
+            images.insert(path_attachment_key(&f.path));
+        }
+    }
+    for (r, id) in edit.pills() {
+        if let Some(key) = id.strip_prefix("attachment:")
+            && edit.text.get(r).is_some_and(has_image_ext)
+        {
+            images.insert(key.to_owned());
+        }
+    }
     let p = *p;
-    move |id: &str| mention_kind_of(id).map_or_else(PillStyle::new, |k| mention_style(&p, k))
+    move |id: &str| {
+        let kind = if id.strip_prefix("attachment:").is_some_and(|k| images.contains(k)) {
+            Some(MentionKind::Image)
+        } else {
+            mention_kind_of(id)
+        };
+        kind.map_or_else(PillStyle::new, |k| mention_style(&p, k))
+    }
 }
 
 /// What resting on a session badge says.
@@ -131,13 +152,14 @@ pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink:
     }
     links.sort_by_key(|(start, _)| *start);
     let links = links.into_iter().map(|(_, link)| link).collect();
-    let paths = marks.iter().filter(|m| matches!(m.kind, MentionKind::File | MentionKind::Directory)).map(|m| m.range.clone()).collect();
+    let paths = marks
+        .iter()
+        .filter(|m| matches!(m.kind, MentionKind::File | MentionKind::Image | MentionKind::Directory))
+        .map(|m| m.range.clone())
+        .collect();
     let pills = marks
         .into_iter()
-        .map(|m| {
-            let style = mention_style(p, m.kind);
-            (m.range, if m.session.is_some() { style.icon(&SESSION) } else { style })
-        })
+        .map(|m| (m.range, mention_style(p, m.kind).fg(ink)))
         .collect();
     (text, pills, spans, links, paths)
 }

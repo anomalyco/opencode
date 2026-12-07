@@ -733,7 +733,7 @@ fn restore_pills(
                         let sid = resolve_skill_id(val);
                         format!("skill:{}", sid.as_deref().unwrap_or(val))
                     }
-                    MentionKind::File | MentionKind::Directory => format!("file:{val}"),
+                    MentionKind::File | MentionKind::Image | MentionKind::Directory => format!("file:{val}"),
                     MentionKind::Session => format!("session:{val}"),
                 }
             }

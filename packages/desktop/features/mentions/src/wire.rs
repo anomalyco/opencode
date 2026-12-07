@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use opencode_kit::client::{AgentInput, FileInput, Mention, SkillInput};
-use opencode_kit::mention::UserMention;
+use opencode_kit::mention::{MentionKind, UserMention};
 pub use opencode_kit::path::{absolute, encode_path};
 
 /// `parseSessionMention`: an id the server turns back into a session.
@@ -58,6 +58,17 @@ pub fn inside_trimmed<'a, S>(text: &str, pills: &'a [(Range<usize>, S)]) -> (usi
 /// `@session:<id>`, moving the mentions after them; offsets count UTF-16 units. File paths
 /// resolve against `directory`.
 pub fn wire<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)], directory: &str, skill_name: impl Fn(&str) -> String) -> Wire {
+    wire_with(text, pills, directory, skill_name, |_| false)
+}
+
+/// Like [`wire`], resolving `attachment:<key>` pills whose mime is `image/*` via `is_image`.
+pub fn wire_with<S: AsRef<str>>(
+    text: &str,
+    pills: &[(Range<usize>, S)],
+    directory: &str,
+    skill_name: impl Fn(&str) -> String,
+    is_image: impl Fn(&str) -> bool,
+) -> Wire {
     let trimmed = text.trim();
     let (lead, end, pills) = inside_trimmed(text, pills);
     let mut pills: Vec<_> = pills.collect();
@@ -81,8 +92,11 @@ pub fn wire<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)], directory: &
         let at_byte = out.text.len();
         out.text.push_str(&content);
         if kind != "session"
-            && let Some(k) = super::badge::kind_of(id)
+            && let Some(mut k) = super::badge::kind_for(id, shown)
         {
+            if k == MentionKind::File && kind == "attachment" && is_image(value) {
+                k = MentionKind::Image;
+            }
             out.marks.push(UserMention { range: at_byte..out.text.len(), kind: k });
         }
         let mention = Some(Mention { start, end: start + utf16(&content), text: content.clone() });
@@ -123,4 +137,25 @@ pub fn wire<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)], directory: &
     }
     out.text.push_str(&text[at..end]);
     out
+}
+
+/// The prompt's text and mentions for what's in the composer.
+pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
+    let composer = host.composer();
+    let pills: Vec<_> = composer.pills().collect();
+    let directory = host.active_directory();
+    let server = host.server_key();
+    let skills = host.mentions().skills(&server);
+    let attached = if pills.iter().any(|(_, pid)| pid.starts_with("attachment:")) {
+        host.mention_attachments()
+    } else {
+        Vec::new()
+    };
+    wire_with(
+        &composer.text,
+        &pills,
+        &directory,
+        |id| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
+        |att_id| attached.iter().any(|a| a.id == att_id && a.mime.starts_with("image/")),
+    )
 }

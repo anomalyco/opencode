@@ -37,7 +37,7 @@ pub use attachment::{AttachedItem, active_mention_range, attachment_mention_labe
 pub use badge::{bubble, bubble_text, echo, echo_mentions, echo_wire_mentions, kind_of, mention_title, open_mentioned};
 pub use index::{SessionsStamp, mention_items, mention_sessions, merged_roots, shown_mention};
 pub use refs::{ContextMenuItem, ContextMenuSpec, open_session_chip_menu, session_ref_of};
-pub use wire::{Wire, context_input, wire};
+pub use wire::{Wire, context_input, mention_wire, wire};
 
 use list::{Row, Spec, data_list, popup, upsert_sessions};
 
@@ -718,16 +718,6 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
         tx.animated();
     }
     changed
-}
-
-/// The prompt's text and mentions for what's in the composer.
-pub fn mention_wire(host: &dyn MentionsHost) -> Wire {
-    let composer = host.composer();
-    let pills: Vec<_> = composer.pills().collect();
-    let directory = host.active_directory();
-    let server = host.server_key();
-    let skills = host.mentions().skills(&server);
-    wire(&composer.text, &pills, &directory, |id| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()))
 }
 
 // ---------------------------------------------------------------------------------------------

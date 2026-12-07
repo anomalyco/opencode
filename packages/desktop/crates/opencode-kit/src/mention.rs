@@ -15,9 +15,37 @@ pub enum MentionKind {
     Agent,
     Skill,
     File,
-    /// A file mention whose mime is `application/x-directory`.
+    /// An image file or inline/path image attachment (`image/*` or image file extension).
+    Image,
+    /// A file mention whose mime is `application/x-directory` (or a folder path ending in `/`).
     Directory,
     Session,
+}
+
+/// Whether `s` ends in a known image file extension (ignoring any `?query` or `#fragment`).
+pub fn has_image_ext(s: &str) -> bool {
+    let path = s.split(['?', '#']).next().unwrap_or(s);
+    let Some((_, ext)) = path.rsplit_once('.') else { return false };
+    ["png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "bmp", "svg"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
+}
+
+fn file_mention_kind(mime: Option<&str>, uri: Option<&str>, names: &[Option<&str>]) -> MentionKind {
+    if mime == Some("application/x-directory")
+        || names.iter().flatten().any(|n| n.ends_with('/') || n.ends_with('\\'))
+    {
+        return MentionKind::Directory;
+    }
+    let uri_name = uri.filter(|u| !u.starts_with("data:") && !u.starts_with("media:"));
+    if mime.is_some_and(|m| m.starts_with("image/"))
+        || uri.is_some_and(|u| u.starts_with("data:image/"))
+        || uri_name.is_some_and(has_image_ext)
+        || names.iter().flatten().copied().any(has_image_ext)
+    {
+        return MentionKind::Image;
+    }
+    MentionKind::File
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,23 +115,44 @@ pub fn parse(text: &str, m: &Value) -> Vec<UserMention> {
     let mut push_mention = |at: &Value, kind: MentionKind| {
         let (Some(start), Some(end)) = (at["start"].as_u64(), at["end"].as_u64()) else { return };
         let (Some(a), Some(b)) = (byte_at(text, start as usize), byte_at(text, end as usize)) else { return };
-        if a >= b || at["text"].as_str().is_some_and(|t| t != &text[a..b]) {
+        if a >= b {
             return;
         }
+        let Some(slice) = text.get(a..b) else { return };
+        if at["text"].as_str().is_some_and(|t| t != slice) {
+            return;
+        }
+        let kind = match kind {
+            MentionKind::File if slice.ends_with('/') || slice.ends_with('\\') => MentionKind::Directory,
+            MentionKind::File if has_image_ext(slice) => MentionKind::Image,
+            k => k,
+        };
         out.push(UserMention { range: a..b, kind });
     };
     for (key, kind) in kinds {
         for item in list(key) {
-            let kind = if kind == MentionKind::File && item["mime"].as_str() == Some("application/x-directory") { MentionKind::Directory } else { kind };
+            let kind = if kind == MentionKind::File {
+                file_mention_kind(
+                    item["mime"].as_str(),
+                    item["uri"].as_str(),
+                    &[item["name"].as_str(), item["mention"]["text"].as_str()],
+                )
+            } else {
+                kind
+            };
             push_mention(&item["mention"], kind);
         }
     }
     // Path-referenced attachments carry their inline `@` mentions in `metadata.attachments[*].mentions` (`opencode#68157`).
     if let Some(attachments) = m["metadata"]["attachments"].as_array() {
         for item in attachments {
+            let mime = item["mime"].as_str();
+            let name = item["name"].as_str();
+            let path = item["path"].as_str();
             if let Some(mentions) = item["mentions"].as_array() {
                 for at in mentions {
-                    push_mention(at, MentionKind::File);
+                    let kind = file_mention_kind(mime, None, &[name, path, at["text"].as_str()]);
+                    push_mention(at, kind);
                 }
             }
         }
@@ -221,14 +270,27 @@ pub fn session_tokens(text: &str) -> Vec<(Range<usize>, &str)> {
 /// The kind of a composer pill by its id (`agent:`, `skill:`, `file:`, `attachment:`,
 /// `reference:`, `session:`).
 pub fn mention_kind_of(id: &str) -> Option<MentionKind> {
-    Some(match id.split_once(':')?.0 {
+    let (prefix, val) = id.split_once(':')?;
+    Some(match prefix {
         "agent" => MentionKind::Agent,
         "skill" => MentionKind::Skill,
+        "file" if val.ends_with('/') || val.ends_with('\\') => MentionKind::Directory,
+        "file" | "attachment" if has_image_ext(val) => MentionKind::Image,
         "file" | "attachment" => MentionKind::File,
         "reference" => MentionKind::Directory,
         "session" => MentionKind::Session,
         _ => return None,
     })
+}
+
+/// Refines [`mention_kind_of`] using the pill's displayed `text` (so `attachment:<key>` pills
+/// naming an image extension or `file:` pills ending in `/` resolve to `Image` or `Directory`).
+pub fn mention_kind_for(id: &str, text: &str) -> Option<MentionKind> {
+    match mention_kind_of(id)? {
+        MentionKind::File if text.ends_with('/') || text.ends_with('\\') => Some(MentionKind::Directory),
+        MentionKind::File if has_image_ext(text) => Some(MentionKind::Image),
+        k => Some(k),
+    }
 }
 
 /// Converts a UTF-16 offset into `text` to a byte offset, if it lands on a char boundary.
@@ -445,7 +507,10 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
         let start = out.len();
         match &session {
             Some((id, t)) => out.push_str(t.as_deref().unwrap_or_else(|| short_session_id(id))),
-            None => out.push_str(&body[r.clone()]),
+            None => {
+                let raw = &body[r.clone()];
+                out.push_str(raw.strip_prefix('@').filter(|s| !s.is_empty()).unwrap_or(raw));
+            }
         }
         let (session, title) = session.map_or((None, None), |(id, t)| (Some(id.to_owned()), t));
         ranges.push(BubbleMark { range: start..out.len(), kind, session, title });

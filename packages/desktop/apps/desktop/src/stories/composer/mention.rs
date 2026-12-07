@@ -20,7 +20,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     prompt(s, tx);
 }
 
-/// "Ask @explore and @opencode about @src/stream.rs in @src/ui/, like @<session> did".
+/// "Ask @explore and @opencode about @src/stream.rs and @assets/screenshot.png in @src/ui/, like @<session> did".
 pub(crate) fn draft() -> TextEdit {
     let mut e = TextEdit::new("");
     e.insert("Ask ");
@@ -29,6 +29,8 @@ pub(crate) fn draft() -> TextEdit {
     e.insert_pill("skill:opencode", "@opencode");
     e.insert(" about ");
     e.insert_pill("file:src/stream.rs", "@src/stream.rs");
+    e.insert(" and ");
+    e.insert_pill("file:assets/screenshot.png", "@assets/screenshot.png");
     e.insert(" in ");
     e.insert_pill("file:src/ui/", "@src/ui/");
     e.insert(", like ");
@@ -39,7 +41,7 @@ pub(crate) fn draft() -> TextEdit {
 
 /// The sent prompt: its text and the mentions the server records for it.
 fn prompt(s: &mut App, tx: &mut Tx) {
-    let text = format!("Have @explore use @opencode on @src/stream.rs, @src/ui/ and @docs, as in @session:{OTHER}");
+    let text = format!("@assets/screenshot.png Have @explore use @opencode on @src/stream.rs, @src/ui/ and @docs, as in @session:{OTHER}");
     let at = |m: &str| {
         let start = text.find(m).unwrap_or(0);
         json!({ "start": start, "end": start + m.len(), "text": m })
@@ -54,6 +56,7 @@ fn prompt(s: &mut App, tx: &mut Tx) {
             "agents": [{ "name": "explore", "mention": at("@explore") }],
             "skills": [{ "id": "opencode", "name": "OpenCode", "mention": at("@opencode") }],
             "files": [
+                { "uri": "file:///repo/assets/screenshot.png", "name": "screenshot.png", "mime": "image/png", "mention": at("@assets/screenshot.png") },
                 { "uri": "file:///repo/src/stream.rs", "name": "stream.rs", "mime": "text/plain", "mention": at("@src/stream.rs") },
                 { "uri": "file:///repo/src/ui", "name": "ui", "mime": "text/plain", "mention": at("@src/ui/") },
                 { "uri": "file:///repo/docs", "name": "docs", "mime": "application/x-directory", "mention": at("@docs") },

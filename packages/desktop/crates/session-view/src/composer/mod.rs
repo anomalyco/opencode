@@ -19,7 +19,7 @@ use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 use crate::style::{DOCK_SIDE, UI};
-use crate::user_parts::mention_pill_style;
+use crate::user_parts::composer_pill_style;
 
 /// The editor's height cap, its padding included (Desktop's `max-h-[180px]`).
 pub const COMPOSER_MAX_H: f32 = 180.0;
@@ -706,7 +706,12 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                         .caret(p.text, p.selection).selection_style(p.field_selection)
                                         .spellcheck(s.composer_spellcheck() && !s.composer_shell_mode())
                                         .on_edit(S::composer_edit_mut)
-                                        .pill_style(mention_pill_style(p))
+                                        .pill_style(composer_pill_style(
+                                            p,
+                                            s.composer_edit(),
+                                            s.composer_attachments(),
+                                            s.composer_path_attachments(),
+                                        ))
                                         .on_pill_secondary(S::composer_on_pill_secondary)
                                         .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
                                         .on_input_change(S::composer_on_change)

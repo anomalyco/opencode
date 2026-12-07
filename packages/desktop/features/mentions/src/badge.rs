@@ -1,26 +1,43 @@
-//! Mentions as badges: one rounded chip per `@` mention, in the composer (Rune's `Mark::Pill`
-//! atoms) and in a sent prompt's bubble (static pills over its text). Desktop colours agent and
-//! file mentions' text (`syntax-type`, `syntax-property`, `syntax-keyword` for references) and
-//! gives session mentions a raised chip; here every kind gets a chip, tinted by its colour.
+//! Mentions as badges: one calm neutral whisper chip + kind glyph per `@` mention, in the
+//! composer (Rune's `Mark::Pill` atoms) and in a sent prompt's bubble (static pills over its
+//! text, with the leading `@` replaced by the kind glyph).
 
 use std::borrow::Cow;
 use std::ops::Range;
 
-use opencode_kit::mention::{self, UserMention};
+use opencode_kit::mention::{self, MentionKind, UserMention};
 use opencode_kit::model::SessionInfo;
 use rune::Tx;
 
 use crate::{MentionsHost, title_of};
 
 pub use opencode_kit::mention::{
-    mention_bubble as bubble, mention_kind_of as kind_of,
+    mention_bubble as bubble, mention_kind_for as kind_for, mention_kind_of as kind_of,
 };
 
 /// The mentions of a prompt sent from the composer, over its trimmed text (what a pending
 /// steer shows until the server's copy replaces it).
 pub fn echo<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)]) -> Vec<UserMention> {
+    echo_with(text, pills, |_| false)
+}
+
+/// Like [`echo`], resolving `attachment:<key>` pills whose mime is `image/*` via `is_image`.
+pub fn echo_with<S: AsRef<str>>(
+    text: &str,
+    pills: &[(Range<usize>, S)],
+    is_image: impl Fn(&str) -> bool,
+) -> Vec<UserMention> {
     let (lead, _, pills) = super::wire::inside_trimmed(text, pills);
-    pills.filter_map(|(r, id)| Some(UserMention { range: r.start - lead..r.end - lead, kind: kind_of(id.as_ref())? })).collect()
+    pills
+        .filter_map(|(r, id)| {
+            let id = id.as_ref();
+            let mut kind = kind_for(id, &text[r.clone()])?;
+            if kind == MentionKind::File && id.strip_prefix("attachment:").is_some_and(&is_image) {
+                kind = MentionKind::Image;
+            }
+            Some(UserMention { range: r.start - lead..r.end - lead, kind })
+        })
+        .collect()
 }
 
 /// A session's title for a mention of it: a loaded session's, or one the `@` search found.
@@ -34,7 +51,15 @@ pub fn mention_title(host: &dyn MentionsHost, id: &str) -> Option<String> {
 pub fn echo_mentions(host: &dyn MentionsHost, id: &str) {
     let composer = host.composer();
     let pills: Vec<_> = composer.pills().collect();
-    mention::set_user_mentions(id, echo(&composer.text, &pills));
+    let attached = if pills.iter().any(|(_, pid)| pid.starts_with("attachment:")) {
+        host.mention_attachments()
+    } else {
+        Vec::new()
+    };
+    let marks = echo_with(&composer.text, &pills, |att_id| {
+        attached.iter().any(|a| a.id == att_id && a.mime.starts_with("image/"))
+    });
+    mention::set_user_mentions(id, marks);
 }
 
 /// Records `Wire::marks` for message `id`, whose echo shows `Wire::text` (session pills as
@@ -61,9 +86,9 @@ pub fn open_mentioned(host: &mut dyn MentionsHost, id: &str, tx: &mut Tx) {
     host.open_session(id, tx);
 }
 
-/// Message `id`'s rendered bubble text, borrowing `body` when it holds no `@` mentions.
+/// Message `id`'s rendered bubble text, borrowing `body` when it holds no mentions or session IDs.
 pub fn bubble_text<'a>(host: &dyn MentionsHost, id: &str, body: &'a str) -> Cow<'a, str> {
-    if !body.contains('@') {
+    if !body.contains('@') && !body.contains("ses_") {
         return Cow::Borrowed(body);
     }
     Cow::Owned(bubble(body, &mention::user_mentions(id), |sid| mention_title(host, sid)).0)

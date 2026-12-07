@@ -18,7 +18,7 @@ use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
 
 /// Bumped with every change to the layout.
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
 /// An inline file larger than this keeps its name and kind but not its bytes (the server's
 /// copy fills it in once it answers): a preview stays a few pages of the database.
 const INLINE_MAX: usize = 4 * 1024;
@@ -352,6 +352,7 @@ fn user_extras(w: &mut W, id: &str) {
             MentionKind::File => 2,
             MentionKind::Directory => 3,
             MentionKind::Session => 4,
+            MentionKind::Image => 5,
         });
     }
     w.oi(super::user_created(id));
@@ -388,7 +389,9 @@ fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
                 1 => MentionKind::Skill,
                 2 => MentionKind::File,
                 3 => MentionKind::Directory,
-                _ => MentionKind::Session,
+                4 => MentionKind::Session,
+                5 => MentionKind::Image,
+                _ => MentionKind::File,
             };
             Some(UserMention { range, kind })
         })
