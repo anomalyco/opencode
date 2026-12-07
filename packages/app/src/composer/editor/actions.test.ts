@@ -213,5 +213,6 @@ describe("Composer store", () => {
     prompt.removeAttachment("attachment-1")
 
     expect(prompt.state.prompt).toEqual([{ type: "text", content: "old done", start: 0, end: 8 }])
+    expect(prompt.state.cursor).toBe(8)
   })
 })

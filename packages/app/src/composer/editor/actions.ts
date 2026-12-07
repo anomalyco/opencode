@@ -99,7 +99,11 @@ export function createComposerEditorActions(input: ComposerStateStoreInput) {
       setStore()("cursor", start + mention.content.length + 1)
     },
     removeAttachment(id: string) {
-      setStore()("prompt", (parts) => withOffsets(removeAttachmentParts(parts, id)))
+      const { prompt, cursor } = store()
+      const removed = removeAttachmentParts(prompt, id, cursor ?? promptLength(prompt))
+      const next = withOffsets(removed.prompt)
+
+      batch(() => setStore()(cursor === undefined ? { prompt: next } : { prompt: next, cursor: removed.cursor }))
     },
   }
 }

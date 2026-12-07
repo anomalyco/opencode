@@ -49,16 +49,24 @@ export function mergeAdjacentText(prompt: Prompt): Prompt {
 
 /**
  * Removes an attachment with every mention of it. Inserting a mention pads it with spaces, so removing one also takes
- * back the space after it when the text before it already ends in one (or the prompt starts there).
+ * back the space after it when the text before it already ends in one (or the prompt starts there). `cursor` moves
+ * back by the characters removed before it.
  */
-export function removeAttachmentParts(prompt: Prompt, id: string): Prompt {
+export function removeAttachmentParts(prompt: Prompt, id: string, cursor: number) {
   const mentioned = (part: ContentPart) => part.type === "attachment" && part.attachmentID === id
   const remaining = prompt.filter((part) => !isAttachment(part) || part.id !== id)
 
-  if (!remaining.some(mentioned)) return remaining
+  if (!remaining.some(mentioned)) return { prompt: remaining, cursor }
   const parts: Prompt = []
   let last: string | undefined
   let trim = false
+  // Where each part started in the prompt before removal, and how much of the removed text lay before the cursor.
+  let position = 0
+  let shift = 0
+
+  const remove = (length: number) => {
+    shift += Math.max(0, Math.min(length, cursor - position))
+  }
 
   for (const part of remaining) {
     if (isAttachment(part)) {
@@ -67,19 +75,27 @@ export function removeAttachmentParts(prompt: Prompt, id: string): Prompt {
     }
 
     if (mentioned(part)) {
+      remove(part.content.length)
+      position += part.content.length
       trim = last === undefined || /\s/.test(last)
       continue
     }
 
-    const content = trim && part.type === "text" && part.content.startsWith(" ") ? part.content.slice(1) : part.content
+    const trimmed = trim && part.type === "text" && part.content.startsWith(" ")
+    const content = trimmed ? part.content.slice(1) : part.content
     trim = false
+
+    if (trimmed) remove(1)
+    position += part.content.length
 
     if (!content && part.type === "text") continue
     parts.push(content === part.content ? part : { ...part, content })
     last = content.at(-1) ?? last
   }
 
-  return mergeAdjacentText(parts)
+  const merged = mergeAdjacentText(parts)
+
+  return { prompt: merged, cursor: Math.min(Math.max(0, cursor - shift), promptLength(merged)) }
 }
 
 export function withOffsets(prompt: Prompt): Prompt {

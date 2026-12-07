@@ -512,33 +512,47 @@ describe("removeAttachmentParts", () => {
 
   const text = (content: string) => ({ type: "text" as const, content, start: 0, end: 0 })
 
+  // "@shot.png compare @shot.png with @other.png and @shot.png": mentions at 0, 18 and 48, @other.png at 33.
+  const prompt = [
+    mention(shot),
+    text(" compare "),
+    mention(shot),
+    text(" with "),
+    mention(other),
+    text(" and "),
+    mention(shot),
+    shot,
+    other,
+  ]
+
   test("removes the attachment with every mention of it and closes up the space each mention was padded with", () => {
-    expect(
-      removeAttachmentParts(
-        [
-          mention(shot),
-          text(" compare "),
-          mention(shot),
-          text(" with "),
-          mention(other),
-          text(" and "),
-          mention(shot),
-          shot,
-          other,
-        ],
-        "shot",
-      ),
-    ).toEqual([text("compare with "), mention(other), text(" and "), other])
+    expect(removeAttachmentParts(prompt, "shot", 0).prompt).toEqual([
+      text("compare with "),
+      mention(other),
+      text(" and "),
+      other,
+    ])
+  })
+
+  test("moves the cursor back by what it removed before it, and out of a removed mention to where it was", () => {
+    // Before @other.png, after it, inside the second mention, and at the end.
+    expect([33, 43, 22, 57].map((cursor) => removeAttachmentParts(prompt, "shot", cursor).cursor)).toEqual([
+      13, 23, 8, 28,
+    ])
   })
 
   test("keeps the space between words a mention was typed against", () => {
-    expect(removeAttachmentParts([text("see"), mention(shot), text(" here"), shot], "shot")).toEqual([text("see here")])
+    expect(removeAttachmentParts([text("see"), mention(shot), text(" here"), shot], "shot", 18)).toEqual({
+      prompt: [text("see here")],
+      cursor: 8,
+    })
   })
 
-  test("returns the prompt without the attachment when nothing mentions it", () => {
-    const prompt = [text("hello"), mention(other), shot, other]
-
-    expect(removeAttachmentParts(prompt, "shot")).toEqual([text("hello"), mention(other), other])
+  test("returns the prompt without the attachment, and the cursor as it was, when nothing mentions it", () => {
+    expect(removeAttachmentParts([text("hello"), mention(other), shot, other], "shot", 3)).toEqual({
+      prompt: [text("hello"), mention(other), other],
+      cursor: 3,
+    })
   })
 })
 

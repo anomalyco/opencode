@@ -22,10 +22,11 @@
   box-shadow: inset 0 0 0 0.5px var(--v2-border-border-base);
 }
 
+/* Zero-size rather than `display: none`, which would drop the "@" from selected and copied text. */
 [data-component="composer-editor"][data-attachment-replace-at]
   [data-mention="attachment"][data-thumbnail]
   [data-mention-at] {
-  display: none;
+  font-size: 0;
 }
 
 [data-component="composer-editor"][data-attachment-sizes] [data-mention="attachment"][data-size]::after {
