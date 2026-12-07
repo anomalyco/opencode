@@ -1,8 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Money } from "@opencode/schema/money"
 import { Document, Info, type Entry } from "@opencode/schema/config"
+import { Connection } from "@opencode/schema/connection"
 import { Effect, Schema } from "effect"
 import { Config } from "@opencode/core/config"
+import { ConfigIntegration } from "@opencode/core/config/integration"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
 import { Integration } from "@opencode/core/integration"
@@ -45,13 +47,18 @@ describe("ConfigProviderPlugin.Plugin", () => {
       yield* providers.transform((editor) =>
         editor.add({
           info: { id, name: "Antigravity", activation: "auto", package: "" },
-          models: [Model.Info.default(id, discovered)],
+          models: [{ ...Model.Info.default(id, discovered), limit: { context: 54_321, output: 0 } }],
         }),
       )
       yield* addPlugin([
         new Document({
           type: "document",
-          info: decode({ providers: { proxy: { package: customPackage, models: { api: {} } } } }),
+          info: decode({
+            providers: {
+              proxy: { package: customPackage, models: { api: {} } },
+              antigravity: { models: { alias: { modelID: discovered, name: "Configured alias" } } },
+            },
+          }),
         }),
         new Document({
           type: "document",
@@ -60,6 +67,35 @@ describe("ConfigProviderPlugin.Plugin", () => {
       ])
       expect(yield* models.get(id, discovered)).toBeUndefined()
       expect(yield* models.get(id, Model.ID.make("api"))).toMatchObject({ package: customPackage })
+      const alias = required(yield* models.get(id, Model.ID.make("alias")))
+      expect(alias).toMatchObject({ name: "Configured alias", package: customPackage })
+      expect(alias.limit.context).not.toBe(54_321)
+    }),
+  )
+
+  it.effect("retains discovery when a later config document restores ACP routing", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const id = Provider.ID.antigravity
+      const discovered = Model.ID.make("discovered")
+      yield* providers.transform((editor) =>
+        editor.add({
+          info: { id, name: "Antigravity", activation: "auto", package: "" },
+          models: [Model.Info.default(id, discovered)],
+        }),
+      )
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({ providers: { antigravity: { package: "@opencode/ai/providers/openai/chat" } } }),
+        }),
+        new Document({
+          type: "document",
+          info: decode({ providers: { antigravity: { package: "" } } }),
+        }),
+      ])
+      expect(yield* models.get(id, discovered)).toMatchObject({ id: discovered, package: "" })
     }),
   )
 
@@ -89,6 +125,58 @@ describe("ConfigProviderPlugin.Plugin", () => {
       expect(yield* models.get(id, discovered)).toBeUndefined()
       expect(yield* models.get(id, Model.ID.make("configured-first"))).toMatchObject({ package: customPackage })
       expect(yield* models.get(id, Model.ID.make("explicit"))).toMatchObject({ package: customPackage })
+    }),
+  )
+
+  it.effect("drops discovery before an integration defines API models for Antigravity", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const id = Provider.ID.antigravity
+      const discovered = Model.ID.make("discovered")
+      const reused = Model.ID.make("reused")
+      const api = Model.ID.make("api")
+      const customPackage = "@opencode/ai/providers/openai/chat"
+      const connection = Connection.Info.make({ type: "env", name: "OPENCODE_INTEGRATION_TEST_KEY" })
+      yield* providers.transform((editor) =>
+        editor.add({
+          info: { id, name: "Antigravity", activation: "auto", package: "" },
+          models: [
+            Model.Info.default(id, discovered),
+            { ...Model.Info.default(id, reused), limit: { context: 54_321, output: 0 } },
+            { ...Model.Info.default(id, api), package: customPackage },
+          ],
+        }),
+      )
+      yield* providers.transform((editor) =>
+        ConfigProviderPlugin.integrate(
+          editor,
+          new ConfigIntegration.Document({
+            type: "document",
+            integrationID: Integration.ID.make("test"),
+            connection,
+            info: decode({
+              providers: { antigravity: { package: customPackage, models: { reused: { name: "API" } } } },
+            }),
+          }),
+        ),
+      )
+      const configured = required((yield* providers.snapshot()).records.get(id))
+      expect(configured.provider.package).toBe(customPackage)
+      expect(configured.sourceConnection).toEqual(connection)
+      expect(configured.models.has(discovered)).toBe(false)
+      expect(configured.models.get(api)?.package).toBe(customPackage)
+      expect(required(configured.models.get(reused))).toMatchObject({
+        name: "API",
+        limit: Model.Info.default(id, reused).limit,
+      })
+
+      yield* addPlugin([
+        new Document({ type: "document", info: decode({ providers: { antigravity: { package: "" } } }) }),
+      ])
+      const restored = required((yield* providers.snapshot()).records.get(id))
+      expect(restored.provider.package).toBe("")
+      expect(restored.models.has(discovered)).toBe(true)
+      expect(restored.models.get(api)?.package).toBe(customPackage)
     }),
   )
 

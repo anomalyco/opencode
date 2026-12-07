@@ -14,6 +14,10 @@ import { Variant } from "../../variant.js"
 import { ConfigIntegration } from "../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 
+// Integration transforms run before local config. Keep their original ACP discovery for
+// a later document that switches the same provider back to ACP in this fold.
+const integrationDiscovery = new WeakMap<Provider.Info, readonly Model.Info[]>()
+
 export const Plugin = define({
   id: "opencode.config.provider",
   effect: Effect.fn(function* (ctx) {
@@ -50,34 +54,45 @@ export const Plugin = define({
         ConfigProvider.Info,
         {
           readonly providerID: string
-          readonly models: ReadonlyMap<string, { readonly inherit: boolean; readonly base?: Model.Info }>
+          readonly models: ReadonlyMap<
+            string,
+            { readonly inherit: boolean; readonly base?: Model.Info; readonly acp: boolean }
+          >
         }
       >(),
     }
     yield* ctx.provider.transform((providers) => {
       const next: typeof sources.models = new Map()
       const configured = configuredProviders(loaded.entries)
-      const antigravity = providers.get(Provider.ID.antigravity)
-      const discovered = new Set(antigravity?.provider.package === "" ? antigravity.models.keys() : [])
-      const removeAcpModels = () => {
-        for (const id of discovered) providers.models.remove(Provider.ID.antigravity, id)
-        discovered.clear()
-      }
-      const override = configured.findLast(([id, item]) => id === Provider.ID.antigravity && item.package !== undefined)
-      // ACP discoveries are not part of the catalog of a same-ID API provider.
-      if (override?.[1].package) removeAcpModels()
+      const antigravity = providers.get(Provider.ID.antigravity)?.provider
+      const integrationCatalog = antigravity && integrationDiscovery.get(antigravity)
+      const discovered = new Set<string>(discoveredAcpModels(providers).map((model) => model.id))
       for (const [id, item] of configured) {
         const providerID = id
         const { current, source, changed } = overlayProvider(providers, providerID, item)
-        if (providerID === Provider.ID.antigravity && providers.get(providerID)?.provider.package) removeAcpModels()
-        const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
+        if (providerID === Provider.ID.antigravity && current?.provider.package === "" && integrationCatalog) {
+          for (const model of integrationCatalog) {
+            if (current.models.has(model.id)) continue
+            providers.models.update(providerID, model.id, (draft) => Object.assign(draft, structuredClone(model)))
+            discovered.add(model.id)
+          }
+        }
+        const definitions = new Map<
+          string,
+          { readonly inherit: boolean; readonly base?: Model.Info; readonly acp: boolean }
+        >()
         for (const [id, config] of Object.entries(item.models ?? {})) {
           const base = source?.models.get(config.modelID ?? id) ?? source?.models.get(id)
           const inherit = changed || !current?.models.has(id)
+          const acp = source?.provider.id === Provider.ID.antigravity && base !== undefined && discovered.has(base.id)
           // Bind the source at this point in the provider fold. Later source edits/removal
           // and its credential availability must not change an already-defined alias.
-          definitions.set(id, { inherit, base: base && structuredClone(base) })
+          definitions.set(id, { inherit, base: base && structuredClone(base), acp })
           if (!inherit) continue
+          if (providerID === Provider.ID.antigravity && base) {
+            if (acp) discovered.add(id)
+            else discovered.delete(id)
+          }
           providers.models.update(providerID, id, (model) => {
             if (base) Object.assign(model, structuredClone(base))
             if (item.package !== undefined) model.package = undefined
@@ -93,6 +108,9 @@ export const Plugin = define({
               })
         next.set(item, { providerID, models: definitions })
       }
+      // Use the final provider route. An intermediate API override may be undone
+      // by a later document; explicit model fields still apply on either route.
+      dropAcpModelsOnApiRoute(providers, discovered)
       for (const [item, definition] of next) {
         for (const [id, config] of Object.entries(item.models ?? {})) {
           if (config.limit === undefined) continue
@@ -113,13 +131,18 @@ export const Plugin = define({
       for (const [item, definition] of sources.models) {
         const providerID = definition.providerID
         for (const [id, config] of Object.entries(item.models ?? {})) {
-          const source = definition.models.get(id)
+          const definitionSource = definition.models.get(id)
+          const providerPackage = models.provider.get(providerID)?.provider.package
+          const source =
+            providerID === Provider.ID.antigravity && providerPackage && definitionSource?.acp
+              ? undefined
+              : definitionSource
           const existing = models.get(providerID, id)
           const hadVariants = (existing?.variants.length ?? 0) > 0
           const inherit = source?.inherit || !existing
           overlay(
             models,
-            models.provider.get(providerID)?.provider.package,
+            providerPackage,
             item,
             providerID,
             id,
@@ -167,7 +190,14 @@ function configuredProviders(entries: readonly Entry[]) {
  */
 export function integrate(providers: ProviderEditor, document: ConfigIntegration.Document) {
   for (const [providerID, item] of Object.entries(document.info.providers ?? {})) {
+    const discovered = providerID === Provider.ID.antigravity ? discoveredAcpModels(providers) : []
     const { source } = overlayProvider(providers, providerID, item, document.integrationID)
+    const dropped =
+      discovered.length > 0 &&
+      dropAcpModelsOnApiRoute(
+        providers,
+        discovered.map((model) => model.id),
+      )
     // An integration lists the models it routes: each starts again from the catalog and takes the provider's
     // package and URL. Its models are complete here, so later model transforms and config apply on top.
     for (const [id, config] of Object.entries(item.models ?? {})) {
@@ -177,13 +207,28 @@ export function integrate(providers: ProviderEditor, document: ConfigIntegration
     }
     const configured = providers.get(providerID)
     // Bound to the connection so its providers disappear as soon as the account changes or signs out.
-    if (configured)
-      providers.add({
-        info: configured.provider,
-        models: Array.from(configured.models.values()),
-        sourceConnection: document.connection,
-      })
+    if (!configured) continue
+    providers.add({
+      info: configured.provider,
+      models: Array.from(configured.models.values()),
+      sourceConnection: document.connection,
+    })
+    const bound = dropped && providers.get(providerID)?.provider
+    if (bound) integrationDiscovery.set(bound, discovered)
   }
+}
+
+function discoveredAcpModels(providers: ProviderEditor) {
+  const antigravity = providers.get(Provider.ID.antigravity)
+  return antigravity?.provider.package === ""
+    ? Array.from(antigravity.models.values()).filter((model) => !model.package)
+    : []
+}
+
+function dropAcpModelsOnApiRoute(providers: ProviderEditor, discovered: Iterable<string>) {
+  if (!providers.get(Provider.ID.antigravity)?.provider.package) return false
+  for (const id of discovered) providers.models.remove(Provider.ID.antigravity, id)
+  return true
 }
 
 /** Applies one configured provider, first copying its source when `canonical` points it at another provider. */

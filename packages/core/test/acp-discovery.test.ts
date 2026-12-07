@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
+import { Deferred, Effect, Fiber } from "effect"
 import { probeContextLimits, type UsageProbe } from "../src/plugin/provider/antigravity/index.js"
+import {
+  hydrateContextLimit,
+  recordContextLimit,
+  registerContextLimitReloader,
+} from "../src/plugin/provider/antigravity/models.js"
+import { it } from "./lib/effect"
 
 function makeUsageProbe() {
   let current: number | undefined
@@ -34,6 +41,37 @@ function makeUsageProbe() {
 }
 
 describe("ACP discovery context-limit probing", () => {
+  it.effect("keeps a live limit observed while storage hydration is outstanding", () =>
+    Effect.gen(function* () {
+      const model = "model-a"
+      const directory = "/context-limit-hydration"
+      const limits = new Map([[model, { size: 111 }]])
+      const reloaded: number[] = []
+      const read = yield* Deferred.make<void>()
+      const stored = yield* Deferred.make<number>()
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          registerContextLimitReloader(directory, limits, (_, size) => Effect.sync(() => void reloaded.push(size))),
+        ),
+        (unregister) => Effect.sync(unregister),
+      )
+      const hydration = yield* hydrateContextLimit(
+        limits,
+        model,
+        Deferred.succeed(read, undefined).pipe(Effect.andThen(Deferred.await(stored))),
+      ).pipe(Effect.forkScoped)
+      yield* Deferred.await(read)
+      yield* recordContextLimit(directory, model, 222)
+      yield* Deferred.succeed(stored, 111)
+      expect(yield* Fiber.join(hydration)).toBe(false)
+      expect(yield* hydrateContextLimit(limits, model, Effect.succeed(111))).toBe(false)
+      expect(limits.get(model)?.size).toBe(222)
+      expect(reloaded).toEqual([222])
+      expect(yield* hydrateContextLimit(limits, "model-b", Effect.succeed(333))).toBe(true)
+      expect(limits.get("model-b")?.size).toBe(333)
+    }),
+  )
+
   test("times out a hanging select, closes the peer, stops further RPCs, and returns partial limits", async () => {
     const usage = makeUsageProbe()
     usage.emit(1_048_576)

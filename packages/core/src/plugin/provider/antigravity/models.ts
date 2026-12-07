@@ -3,15 +3,17 @@ import { Effect } from "effect"
 
 type Choice = { id: string; name: string }
 
+type ContextLimit = { readonly size: number; readonly observed?: true }
+
 type LimitListener = {
-  readonly limits: Map<string, number>
+  readonly limits: Map<string, ContextLimit>
   readonly reload: (modelID: string, size: number) => Effect.Effect<void>
 }
 const registries = new Map<string, Set<LimitListener>>()
 
 export function registerContextLimitReloader(
   directory: string,
-  limits: Map<string, number>,
+  limits: Map<string, ContextLimit>,
   reload: (modelID: string, size: number) => Effect.Effect<void>,
 ) {
   const listener: LimitListener = { limits, reload }
@@ -24,6 +26,22 @@ export function registerContextLimitReloader(
   }
 }
 
+export const hydrateContextLimit = Effect.fnUntraced(function* <E>(
+  limits: Map<string, ContextLimit>,
+  modelID: string,
+  read: Effect.Effect<unknown, E>,
+) {
+  const stored = yield* read
+  const current = limits.get(modelID)
+  // A live observation takes precedence even if its write has not reached storage yet.
+  if (current?.observed) return false
+  if (typeof stored !== "number" || !Number.isFinite(stored) || stored <= 0) return false
+  const size = Math.floor(stored)
+  if (current?.size === size) return false
+  limits.set(modelID, { size })
+  return true
+})
+
 export function recordContextLimit(directory: string, modelID: string, size: number): Effect.Effect<void> {
   if (!Number.isFinite(size) || size <= 0) return Effect.void
   const normalized = Math.floor(size)
@@ -31,9 +49,10 @@ export function recordContextLimit(directory: string, modelID: string, size: num
   if (!group) return Effect.void
   const reloads: Effect.Effect<void>[] = []
   for (const listener of group) {
-    if (listener.limits.get(modelID) === normalized) continue
-    listener.limits.set(modelID, normalized)
-    reloads.push(listener.reload(modelID, normalized))
+    const previous = listener.limits.get(modelID)
+    if (!previous?.observed || previous.size !== normalized)
+      listener.limits.set(modelID, { size: normalized, observed: true })
+    if (previous?.size !== normalized) reloads.push(listener.reload(modelID, normalized))
   }
   return reloads.length ? Effect.forEach(reloads, (effect) => effect, { discard: true }) : Effect.void
 }

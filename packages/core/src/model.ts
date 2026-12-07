@@ -374,11 +374,14 @@ const PREFERRED_FREE = [
 ]
 
 function preferFree(models: Info[]) {
-  const freeOnly = models.every(
+  const native = models.filter(
+    (model) => model.package || !AcpBackend.builtins.some((backend) => backend.providerID === model.providerID),
+  )
+  const freeOnly = native.every(
     (model) => model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0),
   )
   if (!freeOnly) return models
-  const picks = PREFERRED_FREE.flatMap((id) => models.find((model) => model.id === id) ?? [])
+  const picks = PREFERRED_FREE.flatMap((id) => native.find((model) => model.id === id) ?? [])
   return [...picks, ...models.filter((model) => !picks.includes(model))]
 }
 
