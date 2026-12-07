@@ -599,7 +599,8 @@ type Shown = (Option<ContentRef>, Vec<ContentRef>);
 
 impl Pies {
     /// The pixel ring of `percent` for `glyphs` in the indicator's colour, lit when `hovered`, with the rings next to
-    /// it; nothing, and every ring released, while no pixel ring shows.
+    /// it; nothing while no pixel ring shows. The rings made stay, decoded, for when one shows again, as when a dialog
+    /// that dims the footer closes.
     fn sync(
         pies: &mut Option<Pies>,
         cx: &mut opencode_plugin::abi::v2::View<'_>,
@@ -608,8 +609,9 @@ impl Pies {
         hovered: bool,
     ) -> Shown {
         let Some((Glyphs::Pixels(width, height), percent)) = Some(glyphs).zip(percent) else {
-            if let Some(old) = pies.take().filter(|old| old.mount == *cx.mount && !cx.input.full) {
-                old.made.iter().for_each(|(_, handle)| cx.release(*handle));
+            // Content of a tree the host refused is gone with it.
+            if cx.input.full {
+                *pies = None;
             }
             return (None, Vec::new());
         };

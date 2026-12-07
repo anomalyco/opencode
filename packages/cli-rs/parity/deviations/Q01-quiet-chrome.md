@@ -92,8 +92,9 @@ session only: the home screen and the prompt box are as with it off. Delete this
     from 0.40, WezTerm, Konsole.
   - Nowhere else: tmux without passthrough, screen, Zellij, and terminals without kitty graphics draw the quarters.
 - Known limits:
-  - Under a dialog's dimmed backdrop the placeholder ring is blank: the backdrop blends the foreground, which is the
-    image id. With the direct placement the cell shows as a dark block there.
+  - While a dialog, the lost connection's overlay or the sidebar over the transcript dims the footer, `pixels` draws
+    the quarters (`dimmed`). An image does not dim with the text: OpenTUI keeps a placeholder's foreground, which is
+    the image id, and cuts a directly placed image out of the cells such a layer covers.
   - With the direct placement the footer makes only the ring it shows and those a step of the percent by one or a
     hover would show next, which sit decoded in a hidden row. On a bigger jump the cell keeps the ring it showed
     until the new one has decoded: an image node of any plugin keeps its picture while a new one of the same size
