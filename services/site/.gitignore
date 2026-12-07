@@ -34,13 +34,11 @@ Thumbs.db
 /src/lib/build-stamp.json
 
 # Written by `bun run generate` (packages/protocol/openapi.json, packages/schema/script/config-schema.ts,
-# packages/cli/script/schema.ts, packages/theme/script/schema.ts, public/v1/docs/theme.json and
-# packages/ui/src/theme/desktop-theme.schema.json)
+# packages/cli/script/schema.ts, packages/theme/script/schema.ts and packages/ui/src/theme/desktop-theme.schema.json)
 /public/openapi.json
 /public/config.json
 /public/docs/openapi.json
 /public/v2/cli.json
-/public/v2/theme.json
 /public/theme.json
 /public/desktop-theme.json
 

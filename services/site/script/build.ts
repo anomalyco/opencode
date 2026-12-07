@@ -65,8 +65,8 @@ await cp(output, assets, {
 })
 const shipped = await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: assets, dot: true }))
 // Every opencode.json and V1 TUI config names these as its $schema; /openapi.json is the protocol's.
-// The V2 config names /v2/cli.json, and the docs link /docs/openapi.json. V1 TUI themes name /theme.json,
-// V2 TUI themes /v2/theme.json, and desktop themes /desktop-theme.json.
+// The V2 config names /v2/cli.json, and the docs link /docs/openapi.json. V1 and V2 TUI themes name
+// /theme.json, and desktop themes /desktop-theme.json.
 const fixed = [
   "config.json",
   "tui.json",
@@ -74,7 +74,6 @@ const fixed = [
   "v2/cli.json",
   "docs/openapi.json",
   "theme.json",
-  "v2/theme.json",
   "desktop-theme.json",
 ].filter((file) => !shipped.includes(file))
 if (fixed.length) throw new Error(`fixed-URL files missing from Worker assets: ${fixed.join(", ")}`)

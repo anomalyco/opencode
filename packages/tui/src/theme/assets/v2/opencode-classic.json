@@ -1,5 +1,5 @@
 {
-  "$schema": "https://opencode.ai/v2/theme.json",
+  "$schema": "https://opencode.ai/theme.json",
   "base": {
     "categorical": [
       "blue",

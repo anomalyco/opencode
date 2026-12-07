@@ -96,9 +96,8 @@ describe("legacy redirects", () => {
     expect(get("/v2/docs/agents/", { method: "POST" })).toBeUndefined()
   })
 
-  test("the V2 install script, config schema and theme schema stay at /v2", () => {
-    for (const path of ["/v2/install", "/v2/cli.json", "/v2/theme.json", "/v2docs", "/v22/docs"])
-      expect(get(path)).toBeUndefined()
+  test("the V2 install script and config schema stay at /v2", () => {
+    for (const path of ["/v2/install", "/v2/cli.json", "/v2docs", "/v22/docs"]) expect(get(path)).toBeUndefined()
   })
 
   test("site pages pass through", () => {
