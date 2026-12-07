@@ -11,12 +11,18 @@ function key(file: string) {
   return path.normalize(file).toLowerCase()
 }
 
-/** Paths whose content or presence feeds the loaded config; other writes under watched roots do not. */
-export const inputs = Effect.fnUntraced(function* (sources: ConfigDiscovery.Sources, references: Set<string>) {
+/** Canonical targets of symlinked references; writes to them happen outside the reference's directory. */
+export const targets = Effect.fnUntraced(function* (references: Set<string>) {
   const fs = yield* FSUtil.Service
-  const real = yield* Effect.forEach(references, (file) => fs.realPath(file).pipe(Effect.orElseSucceed(() => file)), {
+  const files = Array.from(references)
+  const real = yield* Effect.forEach(files, (file) => fs.realPath(file).pipe(Effect.orElseSucceed(() => file)), {
     concurrency: "unbounded",
   })
+  return real.filter((file, index) => file !== files[index])
+})
+
+/** Paths whose content or presence feeds the loaded config; other writes under watched roots do not. */
+export function inputs(sources: ConfigDiscovery.Sources, references: Set<string>, real: readonly string[]) {
   const roots = [
     ...(sources.system ? [sources.system.path] : []),
     ...(sources.global ? [sources.global] : []),
@@ -35,9 +41,9 @@ export const inputs = Effect.fnUntraced(function* (sources: ConfigDiscovery.Sour
     ].map(key),
   )
   return (file: string) => paths.has(key(file))
-})
+}
 
-export function plan(sources: ConfigDiscovery.Sources) {
+export function plan(sources: ConfigDiscovery.Sources, targets: readonly string[] = []) {
   const directories = [
     ...(sources.system?.present ? [sources.system.path] : []),
     ...(sources.global ? [sources.global] : []),
@@ -50,6 +56,7 @@ export function plan(sources: ConfigDiscovery.Sources) {
     ...sources.claude,
     ...sources.agents,
     ...(sources.explicit ? [sources.explicit] : []),
+    ...targets,
   ]
   // Keep a parent watch for each root so deletion/recreation is observable.
   const parents = Map.groupBy(

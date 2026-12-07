@@ -990,6 +990,43 @@ describe("Config", () => {
     )
   }
 
+  it.live("reloads a global config file symlinked to a target outside the config root", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const global = path.join(tmp.path, "global")
+        const dotfiles = path.join(tmp.path, "dotfiles")
+        const target = path.join(dotfiles, "opencode.json")
+        const write = (shell: string) => fs.writeFile(target, JSON.stringify({ shell }))
+        yield* Effect.promise(async () => {
+          await fs.mkdir(global)
+          await fs.mkdir(dotfiles)
+          await write("one")
+          await fs.symlink(target, path.join(global, "opencode.json"))
+        })
+        const { tracer, settled } = countReloads()
+        return yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          const watcher = yield* Watcher.Test
+          yield* settled
+          expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
+          expect(yield* watcher.subscriptions()).toContainEqual({
+            path: dotfiles,
+            type: "entries",
+            names: ["opencode.json"],
+          })
+          // In-place writes to the target raise events only under its own directory.
+          for (const shell of ["two", "three"]) {
+            const changed = yield* nextUpdate
+            yield* Effect.promise(() => write(shell))
+            yield* watcher.emit({ type: "update", path: target })
+            yield* Fiber.join(changed).pipe(Effect.timeout("3 seconds"))
+            expect(Config.latest(yield* config.entries(), "shell")).toBe(shell)
+          }
+        }).pipe(Effect.provide(testLayer(tmp.path, global, tmp.path)), Effect.withTracer(tracer))
+      }),
+    ),
+  )
+
   // Real watcher on purpose: the regression this pins (a deleted config file's
   // watch being torn down, making recreation invisible) only reproduces with
   // path-faithful event delivery.

@@ -414,27 +414,34 @@ export const layer = (options?: Options) =>
           ? yield* ConfigDiscovery.overlay(options)
           : undefined
         const effective = overlay ? { ...sources, project: [...sources.project, overlay] } : sources
+        const documents = [
+          ...below,
+          ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
+          ...above,
+        ]
+        // Resolve after every document, overlay included, has added its references.
+        const targets = yield* ConfigWatch.targets(references)
         return {
           integrationResults: new Map(integrated.map((result) => [result.document.integrationID, result])),
-          configs: [
-            ...below,
-            ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
-            ...above,
-          ],
+          configs: documents,
           sources: effective,
-          isInput: yield* ConfigWatch.inputs(effective, references),
+          targets,
+          isInput: ConfigWatch.inputs(effective, references, targets),
         }
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
-      let { configs, isInput, sources, integrationResults } = yield* load(initial)
+      let { configs, isInput, sources, targets, integrationResults } = yield* load(initial)
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
       const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
       const watched = yield* FiberMap.make<string>()
-      const reconcile = Effect.fn("Config.reconcileWatches")(function* (sources: ConfigDiscovery.Sources) {
-        const plan = ConfigWatch.plan(sources)
+      const reconcile = Effect.fn("Config.reconcileWatches")(function* (
+        sources: ConfigDiscovery.Sources,
+        targets: readonly string[],
+      ) {
+        const plan = ConfigWatch.plan(sources, targets)
         for (const key of Array.from(watched, ([key]) => key)) {
           if (!plan.has(key)) yield* FiberMap.remove(watched, key)
         }
@@ -465,7 +472,7 @@ export const layer = (options?: Options) =>
         const next = yield* load(yield* ConfigDiscovery.discover(options))
         isInput = next.isInput
         integrationResults = next.integrationResults
-        yield* reconcile(next.sources)
+        yield* reconcile(next.sources, next.targets)
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
@@ -530,7 +537,7 @@ export const layer = (options?: Options) =>
         Effect.forkScoped({ startImmediately: true }),
       )
       yield* syncWellknownPoll
-      yield* reloadLock.withPermit(reconcile(sources))
+      yield* reloadLock.withPermit(reconcile(sources, targets))
 
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {
