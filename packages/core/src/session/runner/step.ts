@@ -24,6 +24,8 @@ import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
+import { LiveText } from "./live-text.js"
+import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
@@ -400,6 +402,13 @@ export const make = Effect.gen(function* () {
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
         return Outcome.Completed({ needsContinuation })
       }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          LiveText.clear(input.assistantMessageID)
+          LiveToolMetadata.clear(input.assistantMessageID)
+        }),
+      ),
     )
   }, Effect.scoped)
 
