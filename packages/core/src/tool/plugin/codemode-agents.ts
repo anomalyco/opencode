@@ -131,7 +131,9 @@ export const Plugin = {
             })
             .pipe(Effect.ignore)
         }
-        yield* stopTree(childID).pipe(Effect.ignore)
+        // Teardown closes the worker outright, so its queued prompts go too — unlike a user interrupt, which leaves
+        // them pending.
+        yield* stopTree(childID, { pending: "all" }).pipe(Effect.ignore)
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.
@@ -519,7 +521,8 @@ export const Plugin = {
             onClose: () =>
               Effect.gen(function* () {
                 yield* setMarker(undefined, true).pipe(Effect.ignore)
-                yield* stopTree(child.id).pipe(Effect.ignore)
+                // The worker is being closed, so drop everything it has queued, not just the notices.
+                yield* stopTree(child.id, { pending: "all" }).pipe(Effect.ignore)
               }),
             callError,
           })

@@ -8,8 +8,9 @@ export * as SessionStopping from "./stopping.js"
  * a Session the user already stopped, and a background job's notice is withheld the same way.
  *
  * Marking a Session also suppresses reports addressed *to* it, because the report checks the parent chain starting at
- * the parent. The mark gates reporting, never new work: a Session the user stopped and resumed must accept their next
- * message, so `Session.requireOpen` keys on the durable closed marker rather than on this map.
+ * the parent. The mark gates reporting, never new work — with one exception: `Session.requireOpen` refuses a Code Mode
+ * *worker* while it is marked, which is #67411's gap between the mark and the durable `closed` marker. An ordinary
+ * Session the user stopped must still accept their next message, so that check keys on the durable marker alone.
  *
  * So the rule every stop must keep is: mark a Session before interrupting it, hold the mark until its execution has
  * settled (`awaitIdle`), and release it before any successor work — holding it across a resumed turn would drop the

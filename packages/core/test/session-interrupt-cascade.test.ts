@@ -293,6 +293,47 @@ describe("Session.interrupt cascade", () => {
     }),
   )
 
+  it.effect("an interrupt without resume leaves the user's queued message pending", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = Session.ID.make("ses_queued_parent")
+      const child = Session.ID.make("ses_queued_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const drains = startedDrains([parent, child])
+      const context = yield* buildSessions(scope, drains.onDrain)
+      const sessions = Context.get(context, Session.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+
+      yield* drains.start(execution, scope, parent)
+      yield* drains.start(execution, scope, child)
+
+      // A follow-up typed while the turn was running. The REST default, the app's revert, the voice tools and the
+      // subagent stop button all interrupt without `resume`, and none of them is allowed to throw away what the user
+      // wrote — only the notices a stopped tree would ring back.
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: parent,
+        item: { type: "user", payload: { text: "Ask about the cache" }, delivery: "steer" },
+      })
+
+      expect(yield* sessions.interrupt(parent, { cascade: true })).toBeTrue()
+      yield* execution.awaitIdle(parent)
+
+      expect(yield* execution.isActive(child)).toBe(false)
+      expect(yield* execution.isActive(parent)).toBe(false)
+      // Stopped, not restarted: the queued message waits for the user to steer or resume explicitly.
+      expect(drains.drains(parent)).toBe(1)
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        { type: "user", payload: { text: "Ask about the cache" }, delivery: "steer" },
+      ])
+    }),
+  )
+
   it.effect("interrupting without a cascade leaves the tree running", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

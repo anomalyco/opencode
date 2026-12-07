@@ -352,9 +352,9 @@ const layer = Layer.effect(
     } = {}
 
     /** Stops a Session and everything it started, then settles the whole tree. */
-    const cascade = (sessionID: SessionSchema.ID, resume: boolean) =>
+    const cascade = (sessionID: SessionSchema.ID) =>
       tree.stop
-        ? tree.stop(sessionID, { resume })
+        ? tree.stop(sessionID)
         : Effect.die(new Error("Session stop tree is not bound to its own service"))
 
     const result = Service.of({
@@ -632,7 +632,7 @@ const layer = Layer.effect(
         // back. The user's own queued input is left pending by the walk and resumed here, after the tree has released
         // its marks: resuming while the root is still marked would drop the reports of subagents the resumed turn
         // starts, and would refuse the user's next message outright.
-        const stopped = yield* cascade(sessionID, options?.resume === true)
+        const stopped = yield* cascade(sessionID)
         if (options?.resume) yield* sessions.forSession(sessionID).interrupt({ resume: true })
         return stopped
       }),

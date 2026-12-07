@@ -8,10 +8,11 @@ import type { SessionInbox } from "./inbox.js"
 import type { SessionSchema } from "./schema.js"
 
 /**
- * `resume` marks a stop the caller intends to continue from: the walk leaves the Session's own queued user input
- * pending so the caller can resume it, and drops only the notices that would ring back into it.
+ * How a stop treats the Session's pending inbox. An ordinary interrupt drops only the notices a stopped tree reported
+ * into it, so whatever the user queued survives to be resumed or sent later; `all` also drops their own prompts, which
+ * only makes sense for a stop that closes the Session outright — Code Mode worker teardown and `cancel`.
  */
-export type StopOptions = { readonly resume?: boolean }
+export type StopOptions = { readonly pending?: "notices" | "all" }
 
 const ChildLimit = 1000
 
@@ -19,16 +20,23 @@ const ChildLimit = 1000
 const notices = (items: ReadonlyArray<SessionInbox.Info>) => items.filter((item) => item.type === "synthetic")
 
 export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
-  /** Drops pending inbox items, or only the notices, so a resumed stop keeps what the user typed. */
-  const cancelPendingInbox = (sessionID: SessionSchema.ID, onlyNotices?: boolean) =>
+  const cancelItems = (sessionID: SessionSchema.ID, items: ReadonlyArray<SessionInbox.Info>) =>
+    Effect.forEach(
+      items,
+      (item) => sessions.cancelInbox({ sessionID, inboxID: item.id }).pipe(Effect.ignore),
+      { discard: true },
+    )
+
+  /** Drops every pending inbox item. Only for a stop that closes the Session outright. */
+  const cancelPendingInbox = (sessionID: SessionSchema.ID) =>
     Effect.gen(function* () {
-      const pending = yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => []))
-      const items = onlyNotices ? notices(pending) : pending
-      yield* Effect.forEach(
-        items,
-        (item) => sessions.cancelInbox({ sessionID, inboxID: item.id }).pipe(Effect.ignore),
-        { discard: true },
-      )
+      yield* cancelItems(sessionID, yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => [])))
+    })
+
+  /** Drops the notices a stopped tree reported into the Session, leaving the user's own queued input pending. */
+  const cancelNotices = (sessionID: SessionSchema.ID) =>
+    Effect.gen(function* () {
+      yield* cancelItems(sessionID, notices(yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => []))))
     })
 
   // Stops and joins everything a Session owns: its queued notices, background jobs, active execution, and any
@@ -41,14 +49,14 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
   //
   // A node releases its mark once its own execution has settled and before any successor work: the mark gates
   // reports, not new work, and holding it across a resumed turn would drop the reports of subagents that turn starts.
-  const stopNode = (sessionID: SessionSchema.ID, resume: boolean): Effect.Effect<boolean> =>
+  const stopNode = (sessionID: SessionSchema.ID, dropAll: boolean): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       SessionStopping.markStopping(sessionID)
       const stoppedChildren = new Set<SessionSchema.ID>()
       let stopped = false
       return yield* Effect.gen(function* () {
         while (true) {
-          yield* cancelPendingInbox(sessionID, resume)
+          yield* dropAll ? cancelPendingInbox(sessionID) : cancelNotices(sessionID)
           const known = (yield* sessions.list({ parentID: sessionID, limit: ChildLimit }).pipe(Effect.orDie)).data
           for (const item of known) SessionStopping.markStopping(item.id)
           yield* Effect.gen(function* () {
@@ -62,7 +70,7 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
               stoppedChildren.add(item.id)
               // A stopped descendant counts too: the caller is asking whether anything in the tree was interrupted,
               // not only whether this node had a turn in flight.
-              if (yield* stopNode(item.id, false)) stopped = true
+              if (yield* stopNode(item.id, dropAll)) stopped = true
             }
           }).pipe(
             Effect.ensuring(
@@ -71,8 +79,8 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
               }),
             ),
           )
-          // Quiescent once nothing a stopped tree could report is pending and nothing new appeared: notices only, so
-          // a resumed stop's own queued input doesn't keep the loop spinning.
+          // Quiescent once nothing a stopped tree could report is pending and nothing new appeared. Notices only: a
+          // queued prompt the user meant to keep would otherwise keep the loop spinning forever.
           const remaining = notices(yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => [])))
           const stillActive = (yield* sessions.active).has(sessionID)
           const next = (yield* sessions.list({ parentID: sessionID, limit: ChildLimit }).pipe(Effect.orDie)).data
@@ -85,6 +93,7 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
   return {
     cancelPendingInbox,
     /** Stops `sessionID` and its tree; resolves once the tree has settled. Returns whether anything was interrupted. */
-    stopTree: (sessionID: SessionSchema.ID, options?: StopOptions) => stopNode(sessionID, options?.resume === true),
+    stopTree: (sessionID: SessionSchema.ID, options?: StopOptions) =>
+      stopNode(sessionID, options?.pending === "all"),
   }
 }

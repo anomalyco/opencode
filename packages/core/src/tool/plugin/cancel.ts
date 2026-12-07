@@ -72,8 +72,9 @@ export const Plugin = {
       )
       // Idle: either its report is still on the way, or nothing is coming, as when it was already cancelled.
       if (!busy) return (yield* reported) ? ("finished" as const) : ("missing" as const)
-      // Stopping marks the tree first, so a report not yet admitted is dropped.
-      yield* stopTree(child.id)
+      // Stopping marks the tree first, so a report not yet admitted is dropped. The subagent's own queued prompts go
+      // with it: the caller asked to stop this work, not only its current turn.
+      yield* stopTree(child.id, { pending: "all" })
       return (yield* reported) ? ("finished" as const) : ("cancelled" as const)
     })
 
