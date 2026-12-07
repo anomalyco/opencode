@@ -20,13 +20,18 @@ export interface Bounds {
 }
 
 export interface Interface {
-  /** Returns learned per-route count caps and any active per-session byte cap, or undefined when none apply. */
+  /** Returns learned per-route and per-session media caps, or undefined when none apply. */
   readonly bounds: (sessionID: SessionSchema.ID, resolved: SessionRunnerModel.Resolved) => Bounds | undefined
   /** Records a provider media-count rejection; returns true only when a cap was lowered below what was sent. */
-  readonly recordCountFailure: (resolved: SessionRunnerModel.Resolved, message: string, sent: MediaCounts) => boolean
+  readonly recordCountFailure: (
+    sessionID: SessionSchema.ID,
+    resolved: SessionRunnerModel.Resolved,
+    message: string,
+    sent: MediaCounts,
+  ) => boolean
   /** Tightens the session's inline media byte budget after a payload-too-large rejection; returns true if media can shrink. */
   readonly recordPayloadFailure: (sessionID: SessionSchema.ID, sentBytes: number) => boolean
-  /** Clears a session's learned payload byte budget after compaction shrinks its history. */
+  /** Clears a session's learned per-session media caps after compaction shrinks its history. */
   readonly clearSession: (sessionID: SessionSchema.ID) => void
 }
 
@@ -50,9 +55,12 @@ const MAX_COUNT_PATTERNS: ReadonlyArray<RegExp> = [
 ]
 
 const ONE_MEDIA_PATTERN = /\bmay include one (?:image|pdf|video|audio)\b/i
+const PER_TURN_PATTERN = /\bper turn\b/i
 
 /** Extracts which media kind(s) and optional numeric cap a provider media-limit error reported. */
-export const parseMediaCountLimit = (message: string): { readonly kinds: ReadonlyArray<MediaKind>; readonly max: number | undefined } => {
+export const parseMediaCountLimit = (
+  message: string,
+): { readonly kinds: ReadonlyArray<MediaKind>; readonly max: number | undefined } => {
   const matched = KIND_PATTERNS.filter(([, pattern]) => pattern.test(message)).map(([kind]) => kind)
   const kinds = matched.length > 0 ? matched : ALL_KINDS
   for (const pattern of MAX_COUNT_PATTERNS) {
@@ -66,14 +74,24 @@ export const parseMediaCountLimit = (message: string): { readonly kinds: Readonl
 /** Leaves ~25% headroom below a learned count cap so following turns keep the provider's prompt cache warm. */
 export const hysteresisTarget = (cap: number) => (cap <= 2 ? cap : Math.max(1, Math.floor(cap * 0.75)))
 
-const nextCountCap = (sent: number, reported: number | undefined, prev: number | undefined) => {
-  if (reported !== undefined && reported < sent && (prev === undefined || reported < prev)) return reported
-  if (sent <= 1) return reported === 0 && prev !== 0 ? 0 : undefined
-  const halved = Math.floor(Math.min(sent, prev ?? sent) / 2)
-  return prev === undefined || halved < prev ? Math.max(1, halved) : undefined
+const mergeCounts = (
+  route: Partial<Record<MediaKind, Window>> | undefined,
+  session: Partial<Record<MediaKind, Window>> | undefined,
+) => {
+  if (route === undefined) return session
+  if (session === undefined) return route
+  const merged: Partial<Record<MediaKind, Window>> = { ...route }
+  for (const kind of ALL_KINDS) {
+    const sc = session[kind]
+    if (sc === undefined) continue
+    const rc = merged[kind]
+    if (rc === undefined || sc.trigger < rc.trigger) merged[kind] = sc
+  }
+  return merged
 }
 
-// Count caps are shared per route (provider/model/baseURL), matching ThinkingSignature.
+// Explicit per-request count caps are shared per route (provider/model/baseURL), matching ThinkingSignature.
+// Fallback halving (when no numeric limit was reported) and per-turn caps stay scoped to the failing session.
 const routeKey = (resolved: SessionRunnerModel.Resolved) => {
   const baseURL = resolved.model.api.baseURL
   return `${resolved.ref.providerID}/${resolved.ref.id}/${typeof baseURL === "string" ? baseURL : ""}`
@@ -81,11 +99,12 @@ const routeKey = (resolved: SessionRunnerModel.Resolved) => {
 
 export const layer = Layer.sync(Service, () => {
   const routeCounts = new Map<string, Partial<Record<MediaKind, Window>>>()
+  const sessionCounts = new Map<SessionSchema.ID, Partial<Record<MediaKind, Window>>>()
   const sessionBytes = new Map<SessionSchema.ID, Window>()
 
   return Service.of({
     bounds: (sessionID, resolved) => {
-      const counts = routeCounts.get(routeKey(resolved))
+      const counts = mergeCounts(routeCounts.get(routeKey(resolved)), sessionCounts.get(sessionID))
       const totalBytes = sessionBytes.get(sessionID)
       if (counts === undefined && totalBytes === undefined) return undefined
       return {
@@ -93,22 +112,43 @@ export const layer = Layer.sync(Service, () => {
         ...(totalBytes === undefined ? {} : { totalBytes }),
       }
     },
-    recordCountFailure: (resolved, message, sent) => {
+    recordCountFailure: (sessionID, resolved, message, sent) => {
       const parsed = parseMediaCountLimit(message)
       const key = routeKey(resolved)
-      const current = routeCounts.get(key) ?? {}
-      const next: Partial<Record<MediaKind, Window>> = { ...current }
+      const currentRoute = routeCounts.get(key)
+      const currentSession = sessionCounts.get(sessionID)
+      const shareAcrossRoute = parsed.max !== undefined && !PER_TURN_PATTERN.test(message)
+      let nextRoute = currentRoute
+      let nextSession = currentSession
       let changed = false
+
       for (const kind of parsed.kinds) {
         const count = sent[kind]
         if (count === 0) continue
-        const cap = nextCountCap(count, parsed.max, current[kind]?.trigger)
-        if (cap === undefined) continue
-        next[kind] = { trigger: cap, target: hysteresisTarget(cap) }
+        const prevRoute = currentRoute?.[kind]?.trigger
+        const prevSession = currentSession?.[kind]?.trigger
+        const prev =
+          prevRoute !== undefined && prevSession !== undefined
+            ? Math.min(prevRoute, prevSession)
+            : (prevRoute ?? prevSession)
+
+        if (parsed.max !== undefined && parsed.max < count && (prev === undefined || parsed.max < prev)) {
+          const window = { trigger: parsed.max, target: hysteresisTarget(parsed.max) }
+          if (shareAcrossRoute) nextRoute = { ...nextRoute, [kind]: window }
+          else nextSession = { ...nextSession, [kind]: window }
+          changed = true
+          continue
+        }
+
+        const halved = count <= 1 ? (parsed.max === 0 && prev !== 0 ? 0 : undefined) : Math.max(1, Math.floor(Math.min(count, prev ?? count) / 2))
+        if (halved === undefined || (prev !== undefined && halved >= prev)) continue
+        nextSession = { ...nextSession, [kind]: { trigger: halved, target: hysteresisTarget(halved) } }
         changed = true
       }
+
       if (!changed) return false
-      routeCounts.set(key, next)
+      if (nextRoute !== currentRoute && nextRoute !== undefined) routeCounts.set(key, nextRoute)
+      if (nextSession !== currentSession && nextSession !== undefined) sessionCounts.set(sessionID, nextSession)
       return true
     },
     recordPayloadFailure: (sessionID, sentBytes) => {
@@ -120,6 +160,7 @@ export const layer = Layer.sync(Service, () => {
       return true
     },
     clearSession: (sessionID) => {
+      sessionCounts.delete(sessionID)
       sessionBytes.delete(sessionID)
     },
   })

@@ -80,11 +80,11 @@ const mediaLimitPatterns = [
   /\b(?:image|pdf|video|audio) count exceeds (?:the )?(?:max(?:imum)?|limit)\b/i,
   /\brequest contains \d+ (?:images?|pdfs?|videos?|audios?),?\s*exceeding (?:the )?(?:max(?:imum)?|limit)\b/i,
   /\b(?:total )?number of (?:the )?(?:input )?(?:images?|pdfs?|videos?|audios?)\b.{0,20}\bexceeds?\b.{0,25}\b(?:max(?:imum)?|limit)\b/i,
-  /\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:number of )?(?:images?|pdfs?|videos?|audios?)\b/i,
-  /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b/i,
+  /\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:(?:number|count) of (?:images?|pdfs?|videos?|audios?)|(?:images|pdfs|videos|audios)\b(?!\s*(?:size|dimensions?|resolution|pixels?|width|height|length|area|patches|pages|file|data|duration)))/i,
+  /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?))/i,
   /\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b/i,
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
-  /\blimit of \d+ (?:images?|pdfs?|videos?|audios?)\b/i,
+  /\blimit of \d+ (?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?))/i,
 ]
 
 // Groq reports per-minute token caps as HTTP 413 ("Request too large ... on input tokens per minute (ITPM)").

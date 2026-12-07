@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Media, Message } from "@opencode/ai/effect"
+import { Effect } from "effect"
 import { MediaLimit } from "../src/session/media-limit.js"
 import { boundMedia, countMedia, totalMediaBytes } from "../src/session/model-request.js"
+import type { SessionRunnerModel } from "../src/session/runner/model.js"
+import { SessionSchema } from "../src/session/schema.js"
 
 describe("MediaLimit.parseMediaCountLimit", () => {
   test("extracts media kind and numeric cap across provider wordings", () => {
@@ -62,5 +65,38 @@ describe("MediaLimit.parseMediaCountLimit", () => {
     expect(second[0]?.content[0]).toMatchObject({ type: "text" })
     expect(second[1]).toBe(small)
     expect(totalMediaBytes(second)).toBe(100)
+  })
+
+  test("shares explicit request caps across the route, while keeping unnumbered halving and per-turn caps per session", () => {
+    const resolved = {
+      ref: { providerID: "gateway", id: "vision" },
+      model: { api: { baseURL: "https://gateway.test/v1" } },
+    } as unknown as SessionRunnerModel.Resolved
+    const s1 = SessionSchema.ID.make("ses_media_1")
+    const s2 = SessionSchema.ID.make("ses_media_2")
+
+    Effect.runSync(
+      Effect.gen(function* () {
+        const limits = yield* MediaLimit.Service
+        // Unnumbered rejection halves only for s1 and clears on compaction.
+        expect(limits.recordCountFailure(s1, resolved, "Request contains too many images", { image: 10, pdf: 0, video: 0, audio: 0 })).toBe(true)
+        expect(limits.bounds(s1, resolved)?.counts?.image).toEqual({ trigger: 5, target: 3 })
+        expect(limits.bounds(s2, resolved)).toBeUndefined()
+
+        // Explicit per-turn cap also stays scoped to s1.
+        expect(limits.recordCountFailure(s1, resolved, "this model takes at most 4 new images per turn", { image: 5, pdf: 0, video: 0, audio: 0 })).toBe(true)
+        expect(limits.bounds(s1, resolved)?.counts?.image).toEqual({ trigger: 4, target: 3 })
+        expect(limits.bounds(s2, resolved)).toBeUndefined()
+
+        limits.clearSession(s1)
+        expect(limits.bounds(s1, resolved)).toBeUndefined()
+
+        // Explicit per-request cap is shared across both sessions on the route.
+        expect(limits.recordCountFailure(s1, resolved, "too many images in request (max 32)", { image: 33, pdf: 0, video: 0, audio: 0 })).toBe(true)
+        expect(limits.bounds(s2, resolved)?.counts?.image).toEqual({ trigger: 32, target: 24 })
+        limits.clearSession(s1)
+        expect(limits.bounds(s1, resolved)?.counts?.image).toEqual({ trigger: 32, target: 24 })
+      }).pipe(Effect.provide(MediaLimit.layer)),
+    )
   })
 })

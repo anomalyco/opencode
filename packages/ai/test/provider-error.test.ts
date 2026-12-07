@@ -142,6 +142,8 @@ describe("provider error classification", () => {
       "Image total pixels exceeds maximum allowed size (5242880px), actual: 5529600px",
       "The image you provided requires 47628 patches after processing, exceeding the limit of 30000.",
       "messages.12.content.1.image.source.base64: image exceeds 10 MB maximum",
+      "Image exceeds the maximum image size of 5MB",
+      "image exceeds the maximum allowed image dimensions of 8000x8000 pixels",
       "You've reached your image generation limit.",
       "Model supports at most 8192 output tokens",
     ]

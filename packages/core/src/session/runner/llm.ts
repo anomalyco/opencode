@@ -385,6 +385,7 @@ const layer = Layer.effect(
                 if (failure.details.kind === "media-limit") {
                   const detail = [failure.message, failure.reason.body].filter((v): v is string => Boolean(v)).join("\n")
                   return mediaLimits.recordCountFailure(
+                    sessionID,
                     loaded.model,
                     detail,
                     SessionModelRequest.countMedia(request.messages),
