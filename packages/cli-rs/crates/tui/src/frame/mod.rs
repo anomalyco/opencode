@@ -127,6 +127,11 @@ impl Frame {
         self.session().is_some_and(|state| state.sidebar_place.get().0)
     }
 
+    /// Whether the viewed session's sidebar shows over the transcript, which it dims.
+    fn sidebar_floats(&self) -> bool {
+        self.session().is_some_and(|state| state.sidebar_place.get() == (true, false))
+    }
+
     /// Takes the terminal to show frames whole, so the floating sidebar slides where `drawer-slide` is on; for tests and
     /// captures, whose terminal reports no synchronized output.
     #[doc(hidden)]
@@ -220,6 +225,7 @@ fn pane_rules() -> Rules {
 struct LayoutWritten(u64);
 
 pub fn install(tui: &Rc<Tui>, shell: &View) {
+    tui.dialogs.on_backdrop(bind!(tui, |tui| ring::layered(&tui)));
     shell.insert(0, &tui.frame.body);
     if let Some(storage) = tui.storage() {
         reload(tui, &storage);
@@ -391,6 +397,7 @@ pub(crate) fn tabs_toggle_available(tui: &Tui) -> bool {
 pub(crate) fn sidebar_placed(tui: &Tui, session: &SessionID, shown: bool, docked: bool) {
     let Some(state) = tui.frame.session().filter(|state| state.session == *session) else { return };
     state.sidebar_place.set((shown, docked));
+    ring::layered(tui);
     sync_sidebar_edge(tui);
 }
 

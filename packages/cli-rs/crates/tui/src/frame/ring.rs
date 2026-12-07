@@ -37,17 +37,46 @@ pub(crate) struct Images {
 /// the chosen way cannot show. `pixels` answers `{ "placeholders": [w, h] }` or `{ "pixels": [w, h] }` with the
 /// cell's size in pixels.
 pub(crate) fn context_ring(tui: &Tui) -> Value {
+    let answer = answer(tui);
+    *tui.frame.ring.told.borrow_mut() = Some(answer.clone());
+    answer
+}
+
+fn answer(tui: &Tui) -> Value {
     let chosen = tui.config().info.session.as_ref().and_then(|session| session.context_ring);
-    let answer = match chosen.unwrap_or(ContextRing::Quarters) {
+    match chosen.unwrap_or(ContextRing::Quarters) {
         ContextRing::Slices => json!("slices"),
         ContextRing::Quarters => json!("quarters"),
         ContextRing::Pixels => {
             watch(tui);
-            way(tui).answer()
+            if dimmed(tui) { Way::Glyphs.answer() } else { way(tui).answer() }
         }
-    };
-    *tui.frame.ring.told.borrow_mut() = Some(answer.clone());
-    answer
+    }
+}
+
+/// Whether a translucent layer dims the footer: a dialog's backdrop, the lost connection's, or the sidebar over the
+/// transcript. No image dims with the cells around it: OpenTUI keeps a placeholder's foreground, which is its image's
+/// id, and cuts a directly placed image out of the cells such a layer covers. A glyph dims as the text beside it does.
+fn dimmed(tui: &Tui) -> bool {
+    tui.dialogs.is_open() || crate::features::overlays::reconnecting_shown(tui) || tui.frame.sidebar_floats()
+}
+
+/// A layer that may dim the footer showed or went: before the next frame, has the footer read the setting again if its
+/// answer changed.
+pub(crate) fn layered(tui: &Tui) {
+    tui.app.defer(bind!(tui, |tui, _| {
+        retell(&tui);
+    }));
+}
+
+/// Has the footer read the setting again if its answer changed; whether it did.
+fn retell(tui: &Tui) -> bool {
+    let told = tui.frame.ring.told.borrow().clone();
+    let changed = told.is_some_and(|told| told != answer(tui));
+    if changed {
+        tell(tui);
+    }
+    changed
 }
 
 /// The id of the ring image at `percent` in `color`, sent to the terminal first if it has not been; `None` where
@@ -291,10 +320,7 @@ fn poll(tui: &Tui, left: u8) {
     tui.app.set_timeout(
         Duration::from_millis(150),
         bind!(tui, |tui, _| {
-            let told = tui.frame.ring.told.borrow().clone();
-            if told.is_some_and(|told| told != way(&tui).answer()) {
-                tell(&tui);
-            } else if left > 1 {
+            if !retell(&tui) && left > 1 {
                 poll(&tui, left - 1);
             }
         }),
