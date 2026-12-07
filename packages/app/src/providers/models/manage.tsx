@@ -19,6 +19,7 @@ import "./manage.css"
 
 type ModelItem = ReturnType<ReturnType<typeof useModels>["list"]>[number]
 
+// Opened as a stacked dialog, so it cannot read the opener's Local or Location context: Settings has neither.
 export const DialogManageModels: Component<{ directory: string }> = (props) => {
   const models = useModels()
   const language = useLanguage()
