@@ -32,16 +32,20 @@ fn rows() -> Vec<Row> {
     commands.chain(settings::palette_rows(&kit.tui)).collect()
 }
 
+fn names(row: &Row) -> impl Iterator<Item = &str> {
+    row.names.iter().map(String::as_str).chain(row.words.iter().copied())
+}
+
 /// Two rows may share a title, or one's title be another's name; a name itself belongs to one row.
 #[test]
 fn a_title_slash_name_or_word_puts_its_row_first() {
     let rows = rows();
     let index = Index::new(rows.clone());
     for row in &rows {
-        for name in std::iter::once(&row.option.title).chain(&row.names) {
+        for name in names(row).chain([row.option.title.as_str()]) {
             let first = index.search(name)[0];
-            assert!(first.option.title.eq_ignore_ascii_case(name) || first.names.contains(name), "{name}");
-            assert!(rows.iter().filter(|row| row.names.contains(name)).count() < 2, "{name}");
+            assert!(first.option.title.eq_ignore_ascii_case(name) || names(first).any(|other| other == name), "{name}");
+            assert!(rows.iter().filter(|row| names(row).any(|other| other == name)).count() < 2, "{name}");
         }
     }
 }

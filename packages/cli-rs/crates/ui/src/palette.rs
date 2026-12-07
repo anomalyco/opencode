@@ -15,8 +15,10 @@ pub type Run = Rc<dyn Fn(&str)>;
 pub struct Row {
     pub option: SelectOption<String>,
     pub suggested: bool,
-    /// Slash names, and what other tools and people call it.
+    /// Slash names.
     pub names: Vec<String>,
+    /// What other tools and people call it.
+    pub words: &'static [&'static str],
     pub text: String,
     /// [`crate::keymap::TuiCommand::careful`].
     pub careful: bool,
@@ -65,16 +67,16 @@ impl Row {
         option.category = command.group;
         option.footer = footer;
         option.search_footer = Some(search_footer);
-        let slash = command.slash.into_iter().flat_map(|slash| std::iter::once(slash.name).chain(slash.aliases));
-        let names = slash.chain(command.words.iter().map(|&word| word.to_owned())).collect();
-        Self { option, suggested: command.suggested, names, text, careful: command.careful }
+        let names = command.slash.into_iter().flat_map(|slash| std::iter::once(slash.name).chain(slash.aliases));
+        let (names, words) = (names.collect(), command.words);
+        Self { option, suggested: command.suggested, names, words, text, careful: command.careful }
     }
 }
 
 /// Rows searched by word. Best first, a row matches when the search
 ///
-/// 1. is its title or one of its names;
-/// 2. starts one of its names;
+/// 1. is its title, or one of its names or words;
+/// 2. starts one of its names, or with three letters one of its words;
 /// 3. starts its title, or has only words that start a word of the title;
 /// 4. has only words that start a word of anything the row says;
 /// 5. is inside its title, or has its letters there in order (`fuzzy`).
@@ -90,7 +92,7 @@ pub struct Index {
 }
 
 struct Keys {
-    /// The title, then the names, each without spaces.
+    /// The title, the names, then the words, each without spaces.
     names: Vec<String>,
     title: Vec<String>,
     all: Vec<String>,
@@ -103,7 +105,8 @@ impl Index {
         let titles = fuzzy::Targets::new(&rows, |row| [Some(row.option.title.as_str())]);
         let rows = rows.into_iter().map(|row| {
             let title = words(&row.option.title);
-            let names: Vec<Vec<String>> = row.names.iter().map(|name| words(name)).collect();
+            let names = row.names.iter().map(String::as_str).chain(row.words.iter().copied());
+            let names: Vec<Vec<String>> = names.map(words).collect();
             let rest = [words(&row.text), words(row.option.category.as_deref().unwrap_or_default())].concat();
             let keys = Keys {
                 names: std::iter::once(&title).chain(&names).map(|name| name.concat()).collect(),
@@ -128,10 +131,12 @@ impl Index {
         found.into_iter().enumerate().for_each(|(at, index)| loose[index] = Some((5, at + 1)));
         let all_in = |text: &[String]| asked.iter().all(|typed| text.iter().any(|word| begins(word, typed)));
         let strict = self.rows.iter().zip(loose).filter_map(|((keys, row), loose)| {
+            // A letter or two start too many words to beat a title.
+            let named = if joined.len() > 2 { keys.names.len() } else { 1 + row.names.len() };
             let rank = match &keys.names[..] {
                 _ if joined.is_empty() => loose?,
                 names if names.contains(&joined) => (1, 0),
-                names if names[1..].iter().any(|name| name.starts_with(&joined)) => (2, 0),
+                names if names[1..named].iter().any(|name| name.starts_with(&joined)) => (2, 0),
                 names if names[0].starts_with(&joined) || all_in(&keys.title) => (3, 0),
                 _ if all_in(&keys.all) => (4, 0),
                 names if joined.len() > 2 && names[0].contains(&joined) => (5, 0),

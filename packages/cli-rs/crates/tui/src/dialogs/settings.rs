@@ -800,8 +800,7 @@ pub fn palette_rows(tui: &Tui) -> Vec<Row> {
             let switch: &[&str] = if setting.values == OFF_ON { &["turn", "enable", "disable"] } else { &[] };
             let text = [setting.keywords, setting.labels, switch, &[&id, setting.description]].concat();
             let text = text.into_iter().chain(values).collect::<Vec<_>>().join(" ");
-            let names = setting.words.iter().map(|&word| word.to_owned()).collect();
-            Row { option, suggested: false, names, text, careful: false }
+            Row { option, suggested: false, names: Vec::new(), words: setting.words, text, careful: false }
         })
         .collect()
 }
