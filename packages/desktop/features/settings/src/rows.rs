@@ -61,7 +61,7 @@ thread_local! {
 
 /// Notes the page's width (`.settings-panel`'s, 0 at full size) for the rows this frame builds,
 /// and whether the window is at least 640 wide.
-pub(crate) fn note_panel_width(width: f32, sm: bool) {
+pub fn note_panel_width(width: f32, sm: bool) {
     ROWS_WRAP.set((width > 0.0 && width <= 520.0) || !sm);
     COMPACT.set(width > 0.0);
 }

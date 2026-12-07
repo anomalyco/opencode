@@ -280,6 +280,16 @@ pub fn on_plugin_updated(app: &mut App, server_key: &ServerKey) {
 /// Routes an SSE `rpc.experimental.browser.control` frame to the owning attachment (`connectionID`).
 pub fn on_control_event(app: &mut App, server_key: &ServerKey, data: &Value) {
     let Some(conn_id) = data.get("connectionID").and_then(Value::as_str) else { return };
+    let matched = app
+        .kernel
+        .slots
+        .untracked(&BROWSER_RPC)
+        .sessions
+        .iter()
+        .any(|((k, _), att)| k == server_key && att.attach.connection_id() == Some(conn_id));
+    if !matched {
+        return;
+    }
     let now = Instant::now();
     let mut pending_effects = Vec::new();
     {
@@ -306,8 +316,11 @@ pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, ses
         "session.deleted" => AttachEvent::Dispose,
         _ => return,
     };
-    let now = Instant::now();
     let key = (server_key.clone(), session_id.to_owned());
+    if !app.kernel.slots.untracked(&BROWSER_RPC).sessions.contains_key(&key) {
+        return;
+    }
+    let now = Instant::now();
     let effs = {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         let Some(att) = st.sessions.get_mut(&key) else { return };
@@ -403,11 +416,11 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     changed |= reconcile_sessions(app, now);
 
     // 3. Route CDP events into diagnostics, frames, and active trace/heap buffers.
-    if app.workspace_panes.browser.host.has_cdp_events() {
+    if rune::Tracked::untracked(&app.workspace_panes.browser).host.has_cdp_events() {
         let events: Vec<_> = app.workspace_panes.browser.host.drain_cdp_events().collect();
         let mut oopif_enables: Vec<(u64, String)> = Vec::new();
         let mut oopif_detaches: Vec<(u64, String)> = Vec::new();
-        {
+        if !app.kernel.slots.untracked(&BROWSER_RPC).sessions.is_empty() {
             let st = app.kernel.slots.get_mut(&BROWSER_RPC);
             for ev in events {
                 for att in st.sessions.values_mut() {
@@ -437,7 +450,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 }
             }
         }
-        if app.workspace_panes.browser.host.engine_agent_tools() {
+        if (!oopif_enables.is_empty() || !oopif_detaches.is_empty())
+            && rune::Tracked::untracked(&app.workspace_panes.browser).host.engine_agent_tools()
+        {
             let host = &mut app.workspace_panes.browser.host;
             let engine_auth = host.engine_frame_authority();
             if !engine_auth {
@@ -477,9 +492,11 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
 
     // 4. Start newly fetched commands & step in-flight commands without blocking the UI thread.
     let pre = stamp::step4_pre(app);
+    let tabs_stamp = stamp::tabs_sync_stamp(app, pre.rpc_ver);
+    let tabs_synced_before = app.kernel.slots.untracked(&BROWSER_RPC).tabs_sync_stamp.get() == Some(tabs_stamp);
     if fetched_commands.is_empty() {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        if let Some(earliest) = stamp::step4_quiet(app, st, now, stamp::tabs_sync_stamp(app, pre.rpc_ver)) {
+        if let Some(earliest) = stamp::step4_quiet(app, st, now, tabs_stamp) {
             let mut wake = st.wake.get();
             if let Some(delay) = wake.step(now, earliest) { tx.wake_after(delay); }
             st.wake.set(wake);
@@ -537,7 +554,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         if let Some(w) = cmd_wake { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
         if let Some(w) = exec::profile::poll_auto_stops(att, app, now) { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
         // Sync tab inventory changes while attached & bootstrap OOPIF/context CDP tracking.
-        if att.attach.is_attached() {
+        if att.attach.is_attached() && (!tabs_synced_before || step4_mutated_state) {
             let (inv, hash) = att.sync_tabs(app);
             if app.workspace_panes.browser.host.engine_agent_tools() {
                 let to_boot: Vec<u64> = att.host_to_wire.keys().copied().filter(|hid| !att.cdp_bootstrapped.contains(hid)).collect();

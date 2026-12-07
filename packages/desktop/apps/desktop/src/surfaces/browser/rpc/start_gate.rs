@@ -33,6 +33,9 @@ impl Drop for StartWaiter {
 /// Releases all pending new-session prompt-gate waiters immediately (called on window close so
 /// closing a window mid-hold wakes the worker thread in 0 ms to post the prompt on its own server).
 pub fn release_start_waiters(app: &mut App) {
+    if app.kernel.slots.untracked(&BROWSER_RPC).start_waiters.is_empty() {
+        return;
+    }
     app.kernel.slots.get_mut(&BROWSER_RPC).start_waiters.clear();
 }
 

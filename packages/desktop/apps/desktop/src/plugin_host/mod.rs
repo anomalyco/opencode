@@ -168,7 +168,7 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
             continue;
         }
         has_titlebar |= !c.titlebar_items.is_empty();
-        (p.half.id.as_ref(), p.life.listed(), p.half.surface_version(p.script())).hash(&mut h);
+        (p.half.id.as_ref(), p.life.listed(), p.half.adopted_vm.get(), p.half.surface_version(p.script())).hash(&mut h);
         for (key, deps) in p.half.reads.borrow().iter() {
             if !surface_key_in_scope(key, scope) {
                 continue;
@@ -189,6 +189,18 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     }
     if scope == SurfaceScope::Panels {
         panels::hash_cached_deps(app, plugins, &mut dedup, &mut h);
+    }
+    if scope == SurfaceScope::Composer {
+        let open_pill = match &plugins.overlay {
+            Overlay::PillMenu { plugin, id, .. } => Some((plugin.as_ref(), id.as_str())),
+            _ => None,
+        };
+        open_pill.hash(&mut h);
+        for ((_, sid), entry) in plugins.pill_answers.borrow().iter() {
+            if active_sid.is_none_or(|a| sid == a || Some(sid.as_str()) == shown_sid) {
+                for dep in &entry.deps { dedup.hash_dep(app, plugins, dep, &mut h); }
+            }
+        }
     }
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
         let answers = plugins.titlebar_answers.borrow();

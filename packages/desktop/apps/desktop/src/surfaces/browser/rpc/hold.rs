@@ -120,8 +120,49 @@ pub(super) struct RpcHoldManager {
 }
 
 impl RpcHoldManager {
-    pub fn is_idle(&self) -> bool {
-        self.states.is_empty()
+    /// Returns `Some(earliest_cooldown_wake)` when every tracked hold and busy-session agent tab
+    /// is already in its steady state (`Active` while ongoing, `Cooldown` with `now < until` while
+    /// idle), avoiding per-frame `get_mut(&BROWSER_RPC)` churn during 30 s cooldowns and busy turns.
+    /// Caller must already have verified `hold_touched`, `active_commands`, active traces/CPU/heap
+    /// recordings are all empty.
+    pub fn quiet_wake(
+        &self,
+        app: &App,
+        sessions: &BTreeMap<(ServerKey, String), SessionAttachment>,
+        now: Instant,
+    ) -> Option<Option<Instant>> {
+        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        let is_ongoing = |hid: u64| {
+            sessions.values().any(|att| {
+                att.agent_tab_id.as_deref().and_then(|wid| att.wire_to_host.get(wid).copied()) == Some(hid)
+                    && super::reconcile::session_busy_on(app, &att.server_key, &att.session_id)
+            })
+        };
+        let mut earliest: Option<Instant> = None;
+        for (&hid, &state) in &self.states {
+            if host.tab(hid).is_none() {
+                return None;
+            }
+            let ongoing = is_ongoing(hid);
+            match (state, ongoing) {
+                (HoldState::Active, true) => {}
+                (HoldState::Cooldown { until }, false) if now < until => {
+                    earliest = Some(earliest.map_or(until, |cur| cur.min(until)));
+                }
+                _ => return None,
+            }
+        }
+        for att in sessions.values() {
+            if let Some(wid) = att.agent_tab_id.as_deref()
+                && let Some(&hid) = att.wire_to_host.get(wid)
+                && !self.states.contains_key(&hid)
+                && host.tab(hid).is_some()
+                && super::reconcile::session_busy_on(app, &att.server_key, &att.session_id)
+            {
+                return None;
+            }
+        }
+        Some(earliest)
     }
 
     /// Recomputes active RPC holds across all sessions, steps each tab's [`HoldState`],

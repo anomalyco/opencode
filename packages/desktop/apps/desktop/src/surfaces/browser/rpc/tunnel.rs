@@ -29,6 +29,7 @@ use crate::App;
 pub(super) struct ActiveTunnel {
     pub connection_id: String,
     pub proxy: TunnelProxy,
+    pub suspended: bool,
 }
 
 #[derive(Default)]
@@ -98,10 +99,14 @@ fn parse_http_url_target(raw: &str) -> Option<TunnelTarget> {
 /// drops (`on_sse_disconnected`), shutting down all tracked sockets (including upgraded
 /// WebSockets) in 0 ms and clearing the engine partition proxy.
 pub(super) fn suspend_server_tunnels(app: &mut App, server_key: &ServerKey) {
+    if !app.kernel.slots.untracked(&BROWSER_RPC).tunnels.has_server(server_key) {
+        return;
+    }
     let persists = app.persists();
-    let mgr = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).tunnels);
-    if let Some(cur) = mgr.tunnels.get(server_key) {
+    let mut mgr = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).tunnels);
+    if let Some(cur) = mgr.tunnels.get_mut(server_key) {
         cur.proxy.set_suspended(true);
+        cur.suspended = true;
         app.workspace_panes
             .browser
             .host
@@ -120,21 +125,22 @@ pub(super) fn suspend_server_tunnels(app: &mut App, server_key: &ServerKey) {
 /// Reconciles active [`TunnelProxy`] instances against currently attached remote-server sessions
 /// and updates `BrowserHost::set_partition_proxy` on every start, rotation, or stop.
 pub(super) fn sync_remote_tunnels(app: &mut App) {
-    let engine_known = app.workspace_panes.browser.host.engine_caps_known();
-    let engine_remote_ok = !engine_known || app.workspace_panes.browser.host.engine_remote_proxy();
-
-    let (worker_tx, waker) = {
-        let st = app.kernel.slots.get(&BROWSER_RPC);
-        (
-            st.worker_tx.clone(),
-            app.workspace_panes.browser.host.message_waker().or_else(|| st.waker.clone()),
-        )
-    };
+    {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        if st.tunnels.tunnels.is_empty()
+            && st.sessions.iter().all(|((k, _), att)| k.is_sidecar() && att.server.is_local())
+        {
+            return;
+        }
+    }
+    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+    let engine_known = host.engine_caps_known();
+    let engine_remote_ok = !engine_known || host.engine_remote_proxy();
 
     let mut desired: BTreeMap<ServerKey, DesiredTunnel> = BTreeMap::new();
     let mut reconnecting: BTreeSet<ServerKey> = BTreeSet::new();
     if engine_remote_ok {
-        let st = app.kernel.slots.get(&BROWSER_RPC);
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
         for ((key, sid), att) in &st.sessions {
             let same_machine = key.is_sidecar() && att.server.is_local();
             if same_machine {
@@ -165,15 +171,43 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
         }
     }
 
+    {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        let existing_ok = st.tunnels.tunnels.iter().all(|(key, cur)| {
+            desired.contains_key(key) || (reconnecting.contains(key) && cur.suspended)
+        });
+        let desired_ok = desired.iter().all(|(key, want)| {
+            st.tunnels.tunnels.get(key).is_some_and(|cur| {
+                cur.connection_id == want.connection_id
+                    && !cur.suspended
+                    && host.remote_proxy(key.as_str()).is_some()
+            })
+        });
+        if existing_ok && desired_ok {
+            return;
+        }
+    }
+    let (worker_tx, waker) = {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        (
+            st.worker_tx.clone(),
+            rune::Tracked::untracked(&app.workspace_panes.browser)
+                .host
+                .message_waker()
+                .or_else(|| st.waker.clone()),
+        )
+    };
     let mut mgr = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).tunnels);
 
     let mut stale: Vec<ServerKey> = Vec::new();
-    for (key, cur) in &mgr.tunnels {
+    for (key, cur) in &mut mgr.tunnels {
         if desired.contains_key(key) {
             continue;
         }
         if reconnecting.contains(key) {
             cur.proxy.set_suspended(true);
+            cur.suspended = true;
         } else {
             stale.push(key.clone());
         }
@@ -194,10 +228,11 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
     }
 
     for (key, want) in desired {
-        if let Some(cur) = mgr.tunnels.get(&key)
+        if let Some(cur) = mgr.tunnels.get_mut(&key)
             && cur.connection_id == want.connection_id
         {
             cur.proxy.set_suspended(false);
+            cur.suspended = false;
             if app.workspace_panes.browser.host.remote_proxy(key.as_str()).is_none() {
                 let cfg = RemoteProxyConfig {
                     host: "127.0.0.1".to_owned(),
@@ -279,7 +314,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                     .set_partition_proxy(key.as_str(), Some(cfg));
                 if let Some(mut prev) = mgr.tunnels.insert(
                     key,
-                    ActiveTunnel { connection_id: want.connection_id, proxy },
+                    ActiveTunnel { connection_id: want.connection_id, proxy, suspended: false },
                 ) {
                     prev.proxy.close();
                 }

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use opencode_kit::browser_rpc::{AttachEvent, LocationRef};
+use opencode_kit::browser_rpc::{AttachEvent, AttachState, BlockReason, LocationRef};
 use opencode_kit::client::Server;
 use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
@@ -144,25 +144,29 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         }
     }
     // Skip new-session starts until `POST /api/session` returns (`created_starts`).
-    let created_starts = {
-        let stale = app
-            .kernel
+    let stale_starts = app
+        .kernel
+        .slots
+        .untracked(&BROWSER_RPC)
+        .created_starts
+        .iter()
+        .any(|(_, sid)| !app.queue.starts.has(sid));
+    if stale_starts {
+        app.kernel
             .slots
-            .untracked(&BROWSER_RPC)
+            .get_mut(&BROWSER_RPC)
             .created_starts
-            .iter()
-            .any(|(_, sid)| !app.queue.starts.has(sid));
-        if stale {
-            app.kernel
-                .slots
-                .get_mut(&BROWSER_RPC)
-                .created_starts
-                .retain(|(_, sid)| app.queue.starts.has(sid));
-        }
-        app.kernel.slots.untracked(&BROWSER_RPC).created_starts.clone()
-    };
+            .retain(|(_, sid)| app.queue.starts.has(sid));
+    }
     let pending_create = |srv: &ServerKey, sid: &str| {
-        app.queue.starts.has(sid) && !created_starts.contains(&(srv.clone(), sid.to_owned()))
+        app.queue.starts.has(sid)
+            && !app
+                .kernel
+                .slots
+                .untracked(&BROWSER_RPC)
+                .created_starts
+                .iter()
+                .any(|(k, id)| k == srv && id == sid)
     };
     let prev_dir = |key: &Key| -> &str {
         app.kernel
@@ -211,12 +215,64 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         .filter(|t| !t.is_draft())
         .map(|t| ((t.server.clone(), t.id.clone()), ()))
         .collect();
-    let engine_known = app.workspace_panes.browser.host.engine_caps_known();
-    let engine_remote_proxy = app.workspace_panes.browser.host.engine_remote_proxy();
+    let host = &Tracked::untracked(&app.workspace_panes.browser).host;
+    let engine_known = host.engine_caps_known();
+    let engine_remote_proxy = host.engine_remote_proxy();
+    let needs_mut = {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let screen_changed = st.on_screen.as_ref() != routed_now.as_ref();
+        let routed_changed = routed_now.as_ref().is_some_and(|k| !st.routed_sessions.contains(k))
+            || !unopened.is_empty()
+            || st
+                .routed_sessions
+                .iter()
+                .any(|k| !open_dirs.contains_key(k) && !open_tab_keys.contains_key(k));
+        let mut sessions_changed = false;
+        if !screen_changed && !routed_changed {
+            let mut wanted_count = 0usize;
+            for (k, dir) in &open_dirs {
+                if !st.routed_sessions.contains(k) {
+                    continue;
+                }
+                let Some(Some(srv)) = resolved_servers.get(&k.0) else {
+                    continue;
+                };
+                wanted_count += 1;
+                let Some(att) = st.sessions.get(k) else {
+                    sessions_changed = true;
+                    break;
+                };
+                if !same_handle(&att.server, srv) || att.location.directory != *dir {
+                    sessions_changed = true;
+                    break;
+                }
+                let same_machine = k.0.is_sidecar() && srv.is_local();
+                let sse_ready = st.sse_connected.get(&k.0).copied().unwrap_or(false)
+                    || is_base_connected(&srv.base);
+                if !same_machine && engine_known && !engine_remote_proxy {
+                    if !matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::RemoteUnproxied }) {
+                        sessions_changed = true;
+                        break;
+                    }
+                } else if sse_ready
+                    && (released.contains(k)
+                        || matches!(
+                            att.attach.state,
+                            AttachState::Idle | AttachState::Blocked { reason: BlockReason::RemoteUnproxied }
+                        ))
+                {
+                    sessions_changed = true;
+                    break;
+                }
+            }
+            sessions_changed |= wanted_count != st.sessions.len();
+        }
+        screen_changed || routed_changed || sessions_changed
+    };
     let mut changed = false;
     let mut pending_effects = Vec::new();
     let mut disposed = Vec::new();
-    {
+    if needs_mut {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         let came = comes_back::came_on_screen(st, routed_now.as_ref());
         st.routed_sessions.extend(routed_now.into_iter().chain(unopened));

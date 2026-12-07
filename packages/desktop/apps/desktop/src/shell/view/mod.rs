@@ -259,7 +259,6 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     let p = pal(s.dark(cx));
     cx.time_scale(crate::knobs::time_scale(s));
     cx.reduced_motion(*s.appearance_state.reduced_motion);
-    cx.time_scale(crate::knobs::time_scale(s));
     let w = *s.sidebar_w;
     let side_tabs = s.shows_sidebar();
     // A narrow window's panel runs edge to edge, 1 pt clear for its outline (`--shell-inline-inset`).
@@ -685,8 +684,12 @@ fn automations_region(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
     rune::region_with("automations-panel", inputs, || crate::automations::view::page(s, p, panel_sz))
 }
 
-/// Inline `Route::Settings` cached region.
-fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
+/// Inline `Route::Settings` and popped-out Settings window cached region.
+pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
+    // Sync thread-local `ROWS_WRAP` / `COMPACT` before checking the cache so multi-window hits
+    // (main vs. popped-out Settings) always keep this window's own panel layout width.
+    let narrow = settings_sz.0 > 0.0 && settings_sz.0 < 800.0;
+    crate::settings::note_panel_width(if narrow { settings_sz.0 - 8.0 } else { 0.0 }, s.layout.narrow.sm());
     let inputs = (
         (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),

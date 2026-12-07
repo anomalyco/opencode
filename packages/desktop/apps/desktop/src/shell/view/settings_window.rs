@@ -77,7 +77,7 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
         .fill(p.bg_base)
         .elevate(p.raised)
         .clip_soft(0.0)
-        .child(crate::settings::page(s, p, settings_sz));
+        .child(super::settings_region(s, p, settings_sz));
     // Same unconditional tree shape as `shell()`: toggling `window.right` or `window.bottom`
     // never moves `window-main` under a new element path or resets scroll positions.
     // `window-main` MUST omit `.w_full()` inside the flex row so `plugin-window-right` fits.

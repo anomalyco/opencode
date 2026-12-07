@@ -25,121 +25,181 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
     }
     // A narrow window hides the header under its view switcher (`screen.tsx`'s `hideHeader`).
     if s.narrow() {
-        return crate::narrow::session::page(s, p, id, || session_body(s, p, id, col().key("conversation").grow(1.0).w_full().min_h(0.0), false));
+        return crate::narrow::session::page(s, p, id, || session_body(s, p, id, "conversation", true, false));
     }
-    session_body(s, p, id, col().key("session").grow(1.0).w_full(), true)
+    session_body(s, p, id, "session", false, true)
 }
 
 /// The session page: the timeline with its header stuck over it (`with_header`), and what sits
 /// under it.
 ///
-/// The timeline, its header and the pills over the composer are one region: a keystroke in the
-/// composer builds none of them. Everything they show is read inside it; what isn't `Tracked`
-/// is its inputs (the palette, the chrome, the column's width).
-pub(super) fn session_body(s: &App, p: &Pal, id: &str, page: El, with_header: bool) -> El {
-    let info = s.session(id);
+/// Wrapped as a top-level page region (`session` / `conversation`, matching `home`, `draft`,
+/// `automations`, and `settings`) so global edge-slot refreshes (such as 4 Hz `plugin:perf` in
+/// `window.bottom` / `window.right`) and unrelated sidebar/panel updates reuse the entire session
+/// subtree whole. Inside, `timeline-area` isolates `over_scroll` + `pills` + `timeline-fade` from
+/// composer keystrokes, and `timeline-fade` keeps activity-pill churn from rebuilding the timeline.
+pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, min_h_zero: bool, with_header: bool) -> El {
     // The column's width is a thread-local the composer reads too: set every build, even
     // when the region is reused or held.
     let content_w = session_view::TimelineHost::content_width(s);
     session_view::style::set_content_w(content_w);
-    // Evaluate `toggle_in_strip` outside `timeline-fade` so panel-resize mutations to
-    // `panels::SIDE` do not invalidate the timeline or header while `toggle_in_strip` and
-    // `content_w` are unchanged.
+    // Evaluate `toggle_in_strip` outside the regions so panel-resize mutations to `panels::SIDE`
+    // do not invalidate the session page while `toggle_in_strip` and `content_w` are unchanged.
     let toggle_in_strip = with_header && crate::panels::view::toggle_in_strip(s);
     let displayed = s.displayed_session(id);
-    let timeline = match displayed {
-        Some(shown) => {
-            let child = s.session(id).is_some_and(|i| i.parent.is_some());
-            // Pills sit outside `"timeline-area"` so job updates and activity ticks never dirty
-            // the timeline region while `has_pills` stays the same (`ours.md` §3.2).
-            // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
-            let pill_list = if child || crate::location_missing::replaces_composer(s) { Vec::new() } else { pills(s, p, id) };
-            let has_pills = !pill_list.is_empty();
-            // A long transcript's projection fills in above its newest rows on the frame after its first.
-            let inputs = (
-                (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp()),
-                opencode_i18n::locale().id(),
-                super::chrome::chrome(),
-                content_w.to_bits(),
-                (with_header, toggle_in_strip),
-                session_view::style::hover_none(),
-                session_view::style::permanent_cpu_canvas(),
-                crate::plugin_host::session_surfaces_version(s),
-                crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.message.footer:", "slot:session.header:", "code:"]),
-                s.shown_transcript_stamp(shown),
-                (
-                    crate::speech::listening(s),
-                    session_view::timeline::projection_wanted(),
-                    session_view::scroller::device_scale().to_bits(),
-                    s.kernel.slots.untracked(&crate::files::FILES).reply_version(shown),
-                    s.kernel.slots.untracked(&crate::subagents::SHELLS).follow.version(),
-                    has_pills,
-                    session_view::TimelineHost::more_above(s, shown),
-                    s.opening.as_ref().filter(|o| o.id == shown).and_then(|o| o.error()),
-                    crate::plugin_host::services::timeline::highlighted_row(s, shown),
-                ),
-            );
-            let lane = session_view::jump::lane(has_pills);
-            let top = if with_header { session_view::style::HEADER_H } else { 0.0 };
-            let scroll_fade = rune::region_with("timeline-fade", (id, shown, inputs), || {
-                let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !s.loading_session(id));
-                // The header scrolls with the timeline and sticks over its top (`virtualizer.tsx:1175`).
-                // A session its server hasn't listed yet (a launch offline) is named by what its tab saved.
-                let saved = s.session(shown).is_none().then(|| s.tabs.iter().find(|t| t.id == shown && t.kind == crate::tabs::TabKind::Session && !t.title.is_empty())).flatten().map(|t| {
-                    opencode_kit::model::SessionInfo { id: t.id.clone(), title: t.title.clone(), directory: t.directory.clone(), ..Default::default() }
-                });
-                let head = with_header.then(|| header(s, p, s.session(shown).or(saved.as_ref()), t, toggle_in_strip));
-                let scroll = session_view::timeline::timeline(s, p, shown, t, lane, head)
-                    .on_focus_change(|s: &mut App, focused, _| {
-                        if focused { crate::panels::blur_side_focus(s); }
+    let opening_inert = s.opening.as_ref().is_some_and(|o| !o.loading());
+    let opening_err = displayed.and_then(|shown| s.opening.as_ref().filter(|o| o.id == shown).and_then(|o| o.error()));
+    let palette_key = (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp());
+    let locale_id = opencode_i18n::locale().id();
+    let chrome_now = super::chrome::chrome();
+    let device_scale = session_view::scroller::device_scale().to_bits();
+    let hover_none = session_view::style::hover_none();
+    let permanent_cpu = session_view::style::permanent_cpu_canvas();
+    let session_surfaces_ver = crate::plugin_host::session_surfaces_version(s);
+    let session_tip_ver = crate::plugin_host::ui::tooltip::slot_version_any(
+        s,
+        &["slot:session.message.footer:", "slot:session.header:", "code:"],
+    );
+    let composer_surfaces_ver = crate::plugin_host::composer_surfaces_version(s);
+    let pill_tip_ver = crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]);
+    let speech_listening = crate::speech::listening(s);
+    let shells = s.kernel.slots.untracked(&crate::subagents::SHELLS);
+    let shells_follow_ver = shells.follow.version();
+    let capsule_seen = shells.capsule_seen(id);
+    let session_ver_id = crate::plugin_host::services::session_version(s, id);
+    let shown_stamp = displayed.map(|shown| s.shown_transcript_stamp(shown));
+    let shown_extras = displayed.map(|shown| {
+        (
+            s.kernel.slots.untracked(&crate::files::FILES).reply_version(shown),
+            session_view::TimelineHost::more_above(s, shown),
+            crate::plugin_host::services::timeline::highlighted_row(s, shown),
+            if shown == id { session_ver_id } else { crate::plugin_host::services::session_version(s, shown) },
+        )
+    });
+    let header_meta = (
+        session_view::style::touch_controls(),
+        crate::icons::finish(s),
+        opencode_kit::model::project_sandboxes_version(),
+        s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+        crate::servers::version(),
+        session_ver_id,
+    );
+    let timeline_area_inputs = (
+        (id, displayed, with_header, toggle_in_strip, opening_inert, opening_err),
+        palette_key,
+        locale_id,
+        chrome_now,
+        (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
+        (hover_none, permanent_cpu, speech_listening, session_view::timeline::projection_wanted()),
+        (session_surfaces_ver, session_tip_ver, composer_surfaces_ver, pill_tip_ver),
+        (s.own_transcript_version(id), shown_stamp, shown_extras, shells_follow_ver, capsule_seen),
+        (header_meta, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
+    );
+    let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_ver_id)));
+    let debug_health = (*s.diag.debug).then(crate::servers::health::version);
+    let page_inputs = (min_h_zero, debug_health, &timeline_area_inputs, composer_hash);
+    rune::region_with(page_key, page_inputs, || {
+        let info = s.session(id);
+        let timeline = rune::region_with("timeline-area", &timeline_area_inputs, || {
+            let area = match displayed {
+                Some(shown) => {
+                    let child = s.session(id).is_some_and(|i| i.parent.is_some());
+                    // Pills sit outside `"timeline-fade"` so job updates and activity ticks never dirty
+                    // the timeline region while `has_pills` stays the same (`ours.md` §3.2).
+                    // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
+                    let pill_list = if child || crate::location_missing::replaces_composer(s) { Vec::new() } else { pills(s, p, id) };
+                    let has_pills = !pill_list.is_empty();
+                    // A long transcript's projection fills in above its newest rows on the frame after its first.
+                    let fade_inputs = (
+                        palette_key,
+                        locale_id,
+                        chrome_now,
+                        content_w.to_bits(),
+                        (with_header, toggle_in_strip),
+                        hover_none,
+                        permanent_cpu,
+                        session_surfaces_ver,
+                        session_tip_ver,
+                        shown_stamp,
+                        (
+                            speech_listening,
+                            session_view::timeline::projection_wanted(),
+                            device_scale,
+                            shown_extras,
+                            shells_follow_ver,
+                            has_pills,
+                            opening_err,
+                            header_meta,
+                        ),
+                    );
+                    let lane = session_view::jump::lane(has_pills);
+                    let top = if with_header { session_view::style::HEADER_H } else { 0.0 };
+                    let scroll_fade = rune::region_with("timeline-fade", (id, shown, fade_inputs), || {
+                        let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !s.loading_session(id));
+                        // The header scrolls with the timeline and sticks over its top (`virtualizer.tsx:1175`).
+                        // A session its server hasn't listed yet (a launch offline) is named by what its tab saved.
+                        let saved = s.session(shown).is_none().then(|| s.tabs.iter().find(|t| t.id == shown && t.kind == crate::tabs::TabKind::Session && !t.title.is_empty())).flatten().map(|t| {
+                            opencode_kit::model::SessionInfo { id: t.id.clone(), title: t.title.clone(), directory: t.directory.clone(), ..Default::default() }
+                        });
+                        let head = with_header.then(|| header(s, p, s.session(shown).or(saved.as_ref()), t, toggle_in_strip));
+                        let scroll = session_view::timeline::timeline(s, p, shown, t, lane, head)
+                            .on_focus_change(|s: &mut App, focused, _| {
+                                if focused { crate::panels::blur_side_focus(s); }
+                            });
+                        session_view::jump::timeline_scroll(s, p, shown, scroll, has_pills)
                     });
-                session_view::jump::timeline_scroll(s, p, shown, scroll, has_pills)
-            });
-            // Previous and Next message read the prompt in view from where it lies (`message_nav`).
-            // Scope scrollbar hover to the timeline area above `composer_dock`, matching
-            // `jump::over` (`jump.rs:308`) and official `screen.tsx:446-455` + `session-composer-region.tsx:52-60`
-            // (where the composer dock is a `z-[70]` sibling above `viewRoot`, not inside it).
-            session_view::jump::over_scroll(s, p, shown, scroll_fade, pill_list, top)
-                .scroll_bar_hover(&format!("scroll-{shown}"))
-                .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                if s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).view != Some(r) {
-                    s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).view = Some(r);
+                    // Previous and Next message read the prompt in view from where it lies (`message_nav`).
+                    // Scope scrollbar hover to the timeline area above `composer_dock`, matching
+                    // `jump::over` (`jump.rs:308`) and official `screen.tsx:446-455` + `session-composer-region.tsx:52-60`
+                    // (where the composer dock is a `z-[70]` sibling above `viewRoot`, not inside it).
+                    session_view::jump::over_scroll(s, p, shown, scroll_fade, pill_list, top)
+                        .scroll_bar_hover(&format!("scroll-{shown}"))
+                        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+                            if s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).view != Some(r) {
+                                s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).view = Some(r);
+                            }
+                            if let Some((id, row, place_y)) = s.layout.narrow.reading.borrow_mut().take()
+                                && s.narrow() && s.active_session_id() == Some(id.as_str()) && !s.timeline_fx.ends.due(&id)
+                            {
+                                // Official preserves `scrollTop` across the wide-to-narrow crossing while
+                                // dropping the 48 pt wide header offset (`virtualizer.tsx:155,1206`: 64 -> 16).
+                                tx.scroll_key_to(row, place_y - session_view::style::HEADER_H);
+                                return;
+                            }
+                            tx.live_only();
+                        })
                 }
-                if let Some((id, row, place_y)) = s.layout.narrow.reading.borrow_mut().take()
-                    && s.narrow() && s.active_session_id() == Some(id.as_str()) && !s.timeline_fx.ends.due(&id)
-                {
-                    // Official preserves `scrollTop` across the wide-to-narrow crossing while
-                    // dropping the 48 pt wide header offset (`virtualizer.tsx:155,1206`: 64 -> 16).
-                    tx.scroll_key_to(row, place_y - session_view::style::HEADER_H);
-                    return;
+                None => {
+                    let head = with_header.then(|| {
+                        let t = rune::Tracked::untracked(&s.transcripts).get(id).filter(|_| !s.loading_session(id));
+                        let saved = s.session(id).is_none().then(|| s.tabs.iter().find(|t| t.id == id && t.kind == crate::tabs::TabKind::Session && !t.title.is_empty())).flatten().map(|t| {
+                            opencode_kit::model::SessionInfo { id: t.id.clone(), title: t.title.clone(), directory: t.directory.clone(), ..Default::default() }
+                        });
+                        header(s, p, s.session(id).or(saved.as_ref()), t, toggle_in_strip)
+                    });
+                    col().key("timeline-area").grow(1.0).w_full().children(head)
+                }
+            };
+            // Only held content belongs to the tab we left. In particular a completed size
+            // refusal contains real, selectable output and a working Copy preview action.
+            // Applied inside `timeline-area` so the region's placeholder stays unmodified for `same_root_el`.
+            if opening_inert { area.inert() } else { area }
+        });
+        let mut page = col().key(page_key).grow(1.0).w_full();
+        if min_h_zero {
+            page = page.min_h(0.0);
+        }
+        page = page
+            .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+                if s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).page != Some(r) {
+                    s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).page = Some(r);
                 }
                 tx.live_only();
             })
-        }
-        None => {
-            let head = with_header.then(|| {
-                let t = rune::Tracked::untracked(&s.transcripts).get(id).filter(|_| !s.loading_session(id));
-                let saved = s.session(id).is_none().then(|| s.tabs.iter().find(|t| t.id == id && t.kind == crate::tabs::TabKind::Session && !t.title.is_empty())).flatten().map(|t| {
-                    opencode_kit::model::SessionInfo { id: t.id.clone(), title: t.title.clone(), directory: t.directory.clone(), ..Default::default() }
-                });
-                header(s, p, s.session(id).or(saved.as_ref()), t, toggle_in_strip)
-            });
-            col().key("timeline-area").grow(1.0).w_full().children(head)
-        }
-    };
-    let mut page = page
-        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            if s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).page != Some(r) {
-                s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).page = Some(r);
-            }
-            tx.live_only();
-        })
-        // Only held content belongs to the tab we left. In particular a completed size
-        // refusal contains real, selectable output and a working Copy preview action.
-        .child(if s.opening.as_ref().is_some_and(|o| !o.loading()) { timeline.inert() } else { timeline })
-        .child(composer_dock(s, p));
-    page = page.children(s.diag.debug.then(|| status_bar(s, p, info)));
-    page
+            .child(timeline)
+            .child(composer_dock_with(s, p, composer_hash));
+        page.children(s.diag.debug.then(|| status_bar(s, p, info)))
+    })
 }
 
 /// The pills over the composer: the subagent capsule, then the todo pill beside it.
@@ -182,7 +242,7 @@ const PILL_WAIT: f32 = 0.3;
 /// its header, and its composer with the subagent capsule over it.
 pub(crate) fn story_session(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
-    session_body(s, p, id, col().key("session").grow(1.0).w_full().min_h(0.0), false)
+    session_body(s, p, id, "session", true, false)
 }
 
 pub(crate) fn story_header(s: &App, p: &Pal) -> El {

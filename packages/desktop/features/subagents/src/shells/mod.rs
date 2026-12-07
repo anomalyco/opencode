@@ -178,7 +178,7 @@ impl Shells {
     }
 
     /// Whether the capsule was already visible for `session` prior to the current commit.
-    pub(crate) fn capsule_seen(&self, session: &str) -> bool {
+    pub fn capsule_seen(&self, session: &str) -> bool {
         let t = self.capsule_track.borrow();
         t.session.as_deref() == Some(session) && t.was_visible
     }

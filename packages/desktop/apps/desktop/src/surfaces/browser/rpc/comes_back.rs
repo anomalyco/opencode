@@ -22,7 +22,7 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
     let kept: Vec<Key> = app
         .kernel
         .slots
-        .get(&BROWSER_RPC)
+        .untracked(&BROWSER_RPC)
         .routed_sessions
         .iter()
         .filter(|k| !open_dirs.contains_key(*k))
@@ -54,10 +54,12 @@ pub(super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
 /// must not take the pane from the one that shows it. Details not read yet say nothing about a
 /// grant, so the session waits for them.
 pub(super) fn unopened(app: &App, open_dirs: &BTreeMap<Key, String>) -> Vec<Key> {
+    let routed = &app.kernel.slots.untracked(&BROWSER_RPC).routed_sessions;
     open_dirs
         .keys()
         .filter(|k| {
-            session_running_on(app, &k.0, &k.1)
+            !routed.contains(*k)
+                && session_running_on(app, &k.0, &k.1)
                 && session_browser_grant_on(app, &k.0, &k.1) == Some(BrowserGrant::Free)
         })
         .cloned()
@@ -69,7 +71,7 @@ pub(super) fn unopened(app: &App, open_dirs: &BTreeMap<Key, String>) -> Vec<Key>
 pub(super) fn released(app: &App) -> Vec<Key> {
     app.kernel
         .slots
-        .get(&BROWSER_RPC)
+        .untracked(&BROWSER_RPC)
         .sessions
         .iter()
         .filter(|(_, att)| matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced }))
