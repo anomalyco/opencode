@@ -519,7 +519,7 @@ pub struct Fence {
     /// [`Fenced::Lines`] or [`Fenced::Keep`], so a plugin can keep its own state for the block by key, and drop it in
     /// [`Setup::on_fence_gone`].
     pub key: u64,
-    /// The terminal's width in columns, for a plugin that lays out to fit it.
+    /// The columns the block has, for a plugin that lays out to fit them. The fence renders again when they change.
     #[serde(default)]
     pub width: u16,
 }
