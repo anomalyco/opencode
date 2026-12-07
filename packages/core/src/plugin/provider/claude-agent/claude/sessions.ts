@@ -129,7 +129,10 @@ export function registry() {
     entry: Entry,
     delay: number = IDLE_MS,
   ) {
-    if (entry.idle) yield* Fiber.interrupt(entry.idle)
+    if (entry.idle) {
+      yield* Fiber.interrupt(entry.idle)
+      entry.idle = undefined
+    }
     let self: Fiber.Fiber<void, never> | undefined
     const fiber = yield* Effect.sleep(delay).pipe(
       Effect.andThen(
@@ -434,7 +437,15 @@ export function registry() {
       })
       // Hold the source only while copying its settled prefix, never during side-call inference.
       if (!source) return yield* copy
-      return yield* source.lock.withPermit(copy)
+      source.waiters++
+      return yield* source.lock.withPermit(copy).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            source.waiters--
+            evictIfIdle(sourceID, source)
+          }),
+        ),
+      )
     })
 
     const prepare = Effect.fn("ClaudeSessions.prepare")(function* (entry: Entry, request: Request) {

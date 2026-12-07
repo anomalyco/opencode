@@ -430,7 +430,7 @@ const unloadCold = (entry: WarmEntry) =>
     yield* entry.session.unload(stale).pipe(Effect.ignore)
   })
 
-function evictIfNeeded(keep?: SessionSchema.ID) {
+function evictIfNeeded(keep: SessionSchema.ID) {
   let totalBytes = 0
   for (const entry of warm.values()) totalBytes += entry.bytes
   for (const [id, entry] of [...warm.entries()]) {
@@ -438,7 +438,7 @@ function evictIfNeeded(keep?: SessionSchema.ID) {
     if (id === keep) continue
     const lock = locks.get(id)
     if (lock !== undefined && (lock.activeRunID !== undefined || lock.waiters > 0)) continue
-    // Every idle warm entry was already checkpointed at the end of its last cell; drop it without re-saving.
+    // Completed idle entries were already checkpointed; cancelled cells may stay uncheckpointed within the cap.
     warm.delete(id)
     totalBytes -= entry.bytes
     dropLockIfIdle(id, lock)
@@ -621,6 +621,7 @@ function managedProgram<R>(input: {
                 })
                 return outcome
               }
+              if (warm.get(input.sessionID) === active.entry) warm.delete(input.sessionID)
               active.entry.store.pending.clear()
               return outcome
             }),
@@ -637,7 +638,7 @@ function managedProgram<R>(input: {
                     if (lock.activeRunID === input.runID) lock.activeRunID = undefined
                     if (lock.backgroundRunID === input.runID) lock.backgroundRunID = undefined
                     dropLockIfIdle(input.sessionID, lock)
-                    evictIfNeeded()
+                    evictIfNeeded(input.sessionID)
                   }),
                 ),
               ),
