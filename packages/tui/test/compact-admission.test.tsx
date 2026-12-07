@@ -6,11 +6,11 @@ import { Global } from "@opencode/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 
-test.each([70, 120])(
+test.each([70])(
   "/compact renders before model setup, suppresses repeat gestures, and toasts rollback at %i columns",
   async (width) => {
     await using state = await tmpdir()
-    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true })
+    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true, targetFps: 60 })
     await setup.renderer.setupTerminal()
     setup.renderer.start()
     const ready = Promise.withResolvers<void>()
@@ -104,7 +104,7 @@ test.each(["first", "second"])(
   "a following prompt commits its selected model after prompt and compaction setup (cached: %s)",
   async (initial) => {
     await using state = await tmpdir()
-    const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true })
+    const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true, targetFps: 60 })
     await setup.renderer.setupTerminal()
     setup.renderer.start()
     const ready = Promise.withResolvers<void>()

@@ -1,6 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
+import { sessionHref } from "../utils/app"
 import { openPaletteWorkspace, paletteSession } from "../utils/command-palette"
-import { openSettings } from "../utils/workspace"
+import { expectSessionTitle } from "../utils/waits"
+import { mockWorkspace, openSettings } from "../utils/workspace"
 
 // Headless Chromium hides scrollbars by default, so a native scrollbar would take no width and the contract below
 // could not fail.
@@ -76,3 +78,36 @@ for (const surface of surfaces) {
     await expect.poll(async () => (await geometry(list.viewport, list.row)).scrollbar).toBeGreaterThan(0)
   })
 }
+
+// The user approves every command in this list, so unlike menus it shows a scrollbar when more are below.
+test("the permission dock shows a scrollbar while its command list overflows", async ({ page }) => {
+  const workspace = await mockWorkspace(page, {
+    name: "Permission scrollbar",
+    sessionPermissions: {
+      ses_permission_scrollbar: [
+        {
+          id: "permission-long",
+          sessionID: "ses_permission_scrollbar",
+          permission: "shell",
+          patterns: Array.from({ length: 40 }, (_, index) => `echo step-${index + 1}`),
+          metadata: {},
+          always: [],
+        },
+      ],
+    },
+  })
+
+  await page.goto(sessionHref(workspace.sessions[0]!.id))
+  await expectSessionTitle(page, "Permission scrollbar")
+
+  const list = page.locator('[data-component="dock-prompt"][data-kind="permission"] [data-slot="permission-patterns"]')
+  await expect(list.locator("code")).toHaveCount(40)
+
+  const size = await list.evaluate((element: HTMLElement) => ({
+    overflow: element.scrollHeight > element.clientHeight,
+    scrollbar: element.offsetWidth - element.clientWidth,
+  }))
+
+  expect(size.overflow).toBe(true)
+  expect(size.scrollbar).toBeGreaterThan(0)
+})

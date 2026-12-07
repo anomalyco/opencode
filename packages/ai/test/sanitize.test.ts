@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { ai, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
-import { OpenAIChat } from "../src/protocols.js"
-import { Auth } from "../src/route.js"
+import { ai, LanguageModel, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
+import * as OpenAIChat from "../src/protocols/openai-chat.js"
+import { Auth } from "../src/route/auth.js"
 import { sanitizeSurrogates } from "../src/utils/sanitize.js"
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+})
 
 const tool = new ToolDefinition({
   name: "lookup",
@@ -54,7 +60,7 @@ describe("sanitizeSurrogates", () => {
       tools: [tool],
       messages: [...messages, Message.user("bad \uD800")],
       maxTokens: 10,
-      providerOptions: { nested: { list: ["a", "b"] } },
+      native: { nested: { list: ["a", "b"] } },
     })
     const sanitized = sanitizeRequest(request)
 
@@ -70,7 +76,7 @@ describe("sanitizeSurrogates", () => {
     const output = sanitizeSurrogates(input)
     expect(output.system).toBe(input.system)
     expect(output.tools).toBe(input.tools)
-    expect(output.providerOptions).toBe(input.providerOptions)
+    expect(output.native).toBe(input.native)
     expect(output.messages).not.toBe(input.messages)
 
     const clean = ai.request({ model, system: "system", tools: [tool], messages })

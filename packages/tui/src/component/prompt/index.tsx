@@ -30,8 +30,25 @@ import { useExit } from "../../context/exit"
 import { expandPromptInputPastedText, realignPromptInputMentions } from "../../prompt/mention"
 import { parseSlashHead } from "../../prompt/parse"
 import { createStore, produce, unwrap } from "solid-js/store"
-import { emptyPrompt, usePromptHistory, type ChipData, type PromptInfo, type PromptPartRef } from "../../prompt/history"
-import { registerComposer, saveDraft, takeDraft } from "./draft-stash"
+import {
+  emptyPrompt,
+  keepPromptMedia,
+  promptMediaDirectory,
+  promptServer,
+  usePromptHistory,
+  type ChipData,
+  type PromptFile,
+  type PromptInfo,
+  type PromptPartRef,
+} from "../../prompt/history"
+import {
+  appendToSessionPrompt,
+  forgetRestoredSessionPrompt,
+  registerComposer,
+  saveDraft,
+  takeDraft,
+} from "./draft-stash"
+import { usePromptRestore } from "../../prompt/restore"
 import { Skill } from "@opencode/schema/skill"
 import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
@@ -49,8 +66,19 @@ import { useToast } from "../../ui/toast"
 import { createFadeIn } from "../../util/signal"
 import { DialogSkill } from "../dialog-skill"
 import { useConfig, useCursorStyle, useNewDesigns } from "../../config"
+import { useRichMedia } from "../../config/flag"
 import { usePromptMove } from "./move"
-import { promptFilesForServer, resolvePastedAttachments } from "./local-attachment"
+import {
+  oversizedPastedVideo,
+  isKeptAttachment,
+  promptFilesForServer,
+  readKeptAttachments,
+  videoFilePath,
+  resolvePastedAttachments,
+} from "./local-attachment"
+import { useMedia } from "../../context/media"
+import { mediaKind, mediaMime, type MediaItem } from "../media/model"
+import { keepMediaItems, MediaStrip } from "../media/strip"
 import { locationKey, useData } from "../../context/data"
 import { useLocation } from "../../context/location"
 import { useArgs } from "../../context/args"
@@ -207,6 +235,8 @@ export function Prompt(props: PromptProps) {
   const currentLocation = useLocation()
   const args = useArgs()
   const config = useConfig().data
+  const richMedia = useRichMedia()
+  const media = useMedia()
   const cursorStyle = useCursorStyle()
   const dialog = useDialog()
   const toast = useToast()
@@ -363,6 +393,18 @@ export function Prompt(props: PromptProps) {
     extmarkToPart: new Map(),
     interrupt: 0,
   })
+  // A single escape arms the interrupt for five seconds. The arm belongs to the run it was
+  // pressed in, so leaving that run clears it and the next run starts unarmed.
+  createEffect(
+    on(
+      status,
+      (value) => {
+        if (value !== "running") setStore("interrupt", 0)
+      },
+      { defer: true },
+    ),
+  )
+
   const history = usePromptHistory(() => ({ ...unwrap(store.prompt), mode: store.mode }))
   let disposed = false
   let pasteQueue = Promise.resolve()
@@ -388,6 +430,39 @@ export function Prompt(props: PromptProps) {
     return pasteQueue
   }
 
+  const restorePrompt = usePromptRestore()
+  // Interrupting before the model has answered with text or a tool call takes the prompt back, as /undo does: the
+  // likeliest reason to stop that early is to reword what was just sent. A draft or a pending prompt means the user
+  // has moved on to something else, so those keep the plain interrupt.
+  async function interrupt(sessionID: string) {
+    const takeBack = !store.prompt.text.trim() && data.session.pending.list(sessionID).length === 0
+    const result = await client.api.session.interrupt({ sessionID, resume: true })
+    // A repeated press finds the execution already stopping and reports nothing interrupted.
+    if (!takeBack || !result.interrupted) return
+    await client.api.experimental.session.wait({ sessionID })
+    const messages = data.session.message.list(sessionID)
+    const index = messages.findLastIndex((message) => message.type === "user")
+    const message = messages[index]
+    if (message?.type !== "user") return
+    // A shell command, a compaction and a synthetic prompt each start a run of their own, so the one just stopped
+    // wasn't this prompt's.
+    const answered = messages.slice(index + 1).some((item) => {
+      if (item.type === "shell" || item.type === "compaction" || item.type === "synthetic") return true
+      return (
+        item.type === "assistant" &&
+        item.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim()))
+      )
+    })
+    if (answered) return
+    const restored = await restorePrompt(message)
+    // The model called no tool, so any file that changed meanwhile is the user's own edit.
+    await client.api.session.revert.stage({ sessionID, messageID: message.id, files: false })
+    // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of leaving a
+    // "reverted" notice to redo from.
+    await client.api.session.revert.commit({ sessionID })
+    appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false })
+  }
+
   const imageAttachments = createMemo(() =>
     (deduplicatePromptImages(store.prompt.files) ?? []).filter((file) => file.uri.startsWith("data:image/")),
   )
@@ -400,6 +475,25 @@ export function Prompt(props: PromptProps) {
     if (images.length === 0) return
     dialog.replace(() => <DialogImagePreview images={images} initial={initial} />)
   }
+
+  // Draft images and videos. Keeping the items that show the same file keeps their tiles as the prompt changes. A
+  // `file://` uri names a file this terminal can read only when the server runs on this machine.
+  const draftMedia = createMemo<readonly MediaItem[]>(
+    (previous) =>
+      keepMediaItems(
+        previous,
+        (deduplicatePromptImages(store.prompt.files) ?? []).flatMap((file, index) => {
+          const mime = /^data:([^;,]+)/.exec(file.uri)?.[1] ?? mediaMime(file.path ?? file.uri) ?? ""
+          const kind = mediaKind(mime, file.name)
+          const local = file.uri.startsWith("file:") && terminalEnvironment.localServer === true
+          if (kind === "other" || !(file.uri.startsWith("data:") || file.path || local)) return []
+          const id = `draft:${file.mention?.text ?? index}`
+          return [{ id, kind, mime, uri: file.uri, name: file.name, path: file.path }]
+        }),
+      ),
+    [],
+  )
+  const [previewWidth, setPreviewWidth] = createSignal(dimensions().width - 6)
 
   createEffect(
     on(
@@ -487,11 +581,15 @@ export function Prompt(props: PromptProps) {
         },
       },
       {
-        title: "View image attachments",
+        title: richMedia() ? "View media attachments" : "View image attachments",
         name: "prompt.images.view",
         category: "Prompt",
-        enabled: imageAttachments().length > 0,
-        run: () => openImagePreview(0),
+        enabled: richMedia() ? draftMedia().length > 0 : imageAttachments().length > 0,
+        run: () => {
+          if (!richMedia()) return openImagePreview(0)
+          dialog.clear()
+          media.openViewer(draftMedia(), 0)
+        },
       },
       {
         title: "Interrupt session",
@@ -516,10 +614,9 @@ export function Prompt(props: PromptProps) {
           }, 5000)
 
           if (store.interrupt >= 2) {
-            void client.api.session.interrupt({
-              sessionID: props.sessionID,
-              resume: true,
-            })
+            void interrupt(props.sessionID).catch((error) =>
+              toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }),
+            )
             setStore("interrupt", 0)
           }
           dialog.clear()
@@ -641,10 +738,11 @@ export function Prompt(props: PromptProps) {
     commands: promptCommands(),
   }))
 
+  // `prompt.images.view` shares its default key with `session.media.view`; the draft's attachments come first.
   Keymap.createLayer(() => ({
     priority: 1,
     enabled: !disabled(),
-    bindings: ["prompt.queue"],
+    bindings: ["prompt.queue", "prompt.images.view"],
   }))
 
   Keymap.createLayer(() => ({
@@ -653,7 +751,6 @@ export function Prompt(props: PromptProps) {
       "prompt.submit",
       "prompt.editor",
       "prompt.editor_context.clear",
-      "prompt.images.view",
       "prompt.stash",
       "prompt.stash.pop",
       "prompt.stash.list",
@@ -700,8 +797,10 @@ export function Prompt(props: PromptProps) {
   }
 
   function resetComposer() {
+    forgetRestoredSessionPrompt(stashSessionID)
     history.reset()
     input.extmarks.clear()
+    setStore("interrupt", 0)
     setStore("prompt", emptyPrompt())
     setStore("extmarkToPart", new Map())
     input.clear()
@@ -735,7 +834,7 @@ export function Prompt(props: PromptProps) {
 
   createEffect(() => {
     if (!input || input.isDestroyed) return
-    if (props.visible === false || disabled() || dialog.stack.length > 0) {
+    if (props.visible === false || disabled() || dialog.stack.length > 0 || media.viewer() !== undefined) {
       if (input.focused) input.blur()
       input.focusable = false
       return
@@ -806,6 +905,25 @@ export function Prompt(props: PromptProps) {
         })
       }
     })
+    localizeVideos(prompt)
+    keepPromptMedia(prompt, paths.state)
+  }
+
+  // A local server's unmentioned `file://` video, such as one an undo restored, gets its path at once, so history and the
+  // stash keep the file and sending reads it again and notices when it is gone. An `@` mention keeps the server's read,
+  // as an `@` image does.
+  function localizeVideos(prompt: PromptInfo) {
+    if (terminalEnvironment.localServer !== true) return
+    const local = (file: PromptFile) =>
+      file.path || file.mention?.text.startsWith("@") ? undefined : videoFilePath(file.uri)
+    if (!prompt.files?.some(local)) return
+    // A new array, so the entry the prompt came from is left as it was.
+    setStore("prompt", "files", (files) =>
+      files?.map((file) => {
+        const value = local(file)
+        return value ? { ...file, path: value } : file
+      }),
+    )
   }
 
   // Undo restores a deleted chip's mark, with its data, after its part left the prompt.
@@ -897,6 +1015,11 @@ export function Prompt(props: PromptProps) {
     )
   }
 
+  function restoreStash(prompt: PromptInfo) {
+    ref.set(prompt)
+    setStore("mode", prompt.mode ?? "normal")
+  }
+
   const stashCommands = createMemo(() =>
     [
       {
@@ -906,8 +1029,9 @@ export function Prompt(props: PromptProps) {
         enabled: !!store.prompt.text,
         run: () => {
           if (!store.prompt.text) return
-          stash.push({ prompt: store.prompt })
+          stash.push({ prompt: { ...store.prompt, mode: store.mode } })
           resetComposer()
+          setStore("mode", "normal")
           dialog.clear()
         },
       },
@@ -918,7 +1042,7 @@ export function Prompt(props: PromptProps) {
         enabled: stash.list().length > 0,
         run: () => {
           const entry = stash.pop()
-          if (entry) ref.set(entry.prompt)
+          if (entry) restoreStash(entry.prompt)
           dialog.clear()
         },
       },
@@ -928,7 +1052,7 @@ export function Prompt(props: PromptProps) {
         category: "Prompt",
         enabled: stash.list().length > 0,
         run: () => {
-          dialog.replace(() => <DialogStash onSelect={(entry) => ref.set(entry.prompt)} />)
+          dialog.replace(() => <DialogStash onSelect={(entry) => restoreStash(entry.prompt)} />)
         },
       },
     ].map(
@@ -1098,6 +1222,19 @@ export function Prompt(props: PromptProps) {
       ],
     }
   })
+
+  // Down also toggles the subagent picker; keep it moving through a multi-line prompt when history doesn't claim it.
+  Keymap.createLayer(() => ({
+    priority: 1,
+    target: inputTarget,
+    enabled: () =>
+      inputTarget() !== undefined &&
+      !disabled() &&
+      !auto()?.visible &&
+      input !== undefined &&
+      input.scrollY + input.visualCursor.visualRow < input.editorView.getTotalVirtualLineCount() - 1,
+    bindings: ["input.move.down"],
+  }))
 
   let submitting = false
   async function submit(delivery: SessionInbox.Delivery = "steer") {
@@ -1314,6 +1451,17 @@ export function Prompt(props: PromptProps) {
       return true
     }
     history.append(entry)
+    // Files history or the stash kept as local paths are sent as the bytes read now, never as this machine's paths.
+    const localServer = terminalEnvironment.localServer === true
+    const server = richMedia() ? promptServer(client.url) : undefined
+    const kept = entry.files?.some((file) => isKeptAttachment(file, localServer, server))
+      ? await readKeptAttachments(entry.files, localServer, server)
+      : undefined
+    if (kept?.unreadable.length)
+      toast.show({
+        message: `Could not read ${kept.unreadable.join(", ")} again, so the prompt was sent without ${kept.unreadable.length === 1 ? "it" : "them"}`,
+        variant: "warning",
+      })
     if (currentMode === "shell") {
       move.startSubmit()
       const send = () => client.api.session.shell({ sessionID: target, command: inputText })
@@ -1330,7 +1478,7 @@ export function Prompt(props: PromptProps) {
           sessionID: target,
           name: slashHead.name,
           text: slashHead.arguments,
-          files: promptFilesForServer(entry.files, terminalEnvironment.localServer === true),
+          files: promptFilesForServer(kept?.files ?? entry.files, localServer, promptMediaDirectory(paths.state)),
           agents: entry.agents,
           skills: entry.skills?.length ? entry.skills : undefined,
           delivery,
@@ -1371,7 +1519,7 @@ export function Prompt(props: PromptProps) {
         .prompt({
           sessionID: target,
           text: inputText,
-          files: promptFilesForServer(entry.files, terminalEnvironment.localServer === true),
+          files: promptFilesForServer(kept?.files ?? entry.files, localServer, promptMediaDirectory(paths.state)),
           agents: entry.agents,
           skills: entry.skills?.length ? entry.skills : undefined,
           delivery,
@@ -1451,8 +1599,15 @@ export function Prompt(props: PromptProps) {
   async function pasteInputText(text: string, changed: () => boolean) {
     const normalizedText = stripAnsiSequences(text).replace(/\r\n?/g, "\n")
     const pastedContent = normalizedText.trim()
-    const attachments = await resolvePastedAttachments(pastedContent, terminalEnvironment.platform)
+    const attachments = await resolvePastedAttachments(pastedContent, terminalEnvironment.platform, richMedia())
+    const oversized =
+      !attachments && richMedia() ? await oversizedPastedVideo(pastedContent, terminalEnvironment.platform) : undefined
     if (changed()) return
+    if (oversized)
+      toast.show({
+        message: `${path.basename(oversized)} is over the attachment size limit, so its path was pasted as text`,
+        variant: "warning",
+      })
     if (attachments) {
       attachments.forEach((attachment) => {
         if (attachment.type === "text") {
@@ -1699,7 +1854,24 @@ export function Prompt(props: PromptProps) {
             flexGrow={1}
             width="100%"
           >
-            <Show when={config.prompt?.image_preview && visibleImageAttachments().length > 0}>
+            <Show when={richMedia() && config.prompt?.image_preview !== false && draftMedia().length > 0}>
+              <box
+                width="100%"
+                flexShrink={0}
+                paddingBottom={1}
+                onSizeChange={function (this: BoxRenderable) {
+                  setPreviewWidth(this.width)
+                }}
+              >
+                <MediaStrip
+                  items={draftMedia()}
+                  width={previewWidth()}
+                  height={imagePreviewHeight()}
+                  onOpen={(index) => media.openViewer(draftMedia(), index)}
+                />
+              </box>
+            </Show>
+            <Show when={!richMedia() && config.prompt?.image_preview && visibleImageAttachments().length > 0}>
               <box
                 width="100%"
                 height={imagePreviewHeight() + 1}

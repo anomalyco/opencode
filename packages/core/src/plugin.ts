@@ -7,7 +7,7 @@ import { Plugin } from "@opencode/schema/plugin"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { PersistentPty } from "./persistent-pty.js"
-import { Cause, Context, Effect, Exit, Latch, Layer, Logger, Queue, References, Scope, Semaphore } from "effect"
+import { Cause, Context, Effect, Exit, Latch, Layer, Logger, Queue, References, Scope, Semaphore, Tracer } from "effect"
 import { Bus } from "./bus.js"
 import { PluginHost } from "./plugin/host.js"
 import { type Failure, type Generation, Service } from "./plugin/service.js"
@@ -58,7 +58,7 @@ const layer = Layer.effect(
       const code = yield* Effect.promise(() => readFile(fileURLToPath(gui.file), "utf8"))
       return { code, revision: gui.revision, options: gui.options } satisfies Plugin.GuiBundle
     })
-    const hostContext = yield* Effect.context<Effect.Services<ReturnType<typeof PluginHost.make>>>()
+    const makeHost = yield* PluginHost.makeFactory({ list })
     const load = Effect.fnUntraced(function* (plugin: Generation) {
       const activation: Activation = { plugin, scope: yield* Scope.fork(scope) }
       const inherit = yield* State.inherit()
@@ -76,7 +76,7 @@ const layer = Layer.effect(
           release: holdUnsafe(),
         })
       })
-      const host = yield* PluginHost.make({ list }, plugin.id).pipe(Effect.provideContext(hostContext))
+      const host = makeHost(plugin.id)
       const exit = yield* Effect.suspend(() => plugin.effect(host)).pipe(
         grouped,
         inherit,
@@ -84,6 +84,7 @@ const layer = Layer.effect(
           Context.make(Scope.Scope, activation.scope).pipe(
             Context.add(Logger.CurrentLoggers, Context.get(context, Logger.CurrentLoggers)),
             Context.add(References.MinimumLogLevel, Context.get(context, References.MinimumLogLevel)),
+            Context.add(Tracer.Tracer, Context.get(context, Tracer.Tracer)),
           ),
         ),
         Effect.withSpan("Plugin.load", { attributes: { "plugin.id": plugin.id } }),

@@ -95,6 +95,7 @@ Read [You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-a
   - Give a fallback the area's size when the area has fixed geometry, so nothing shifts; leave it empty otherwise.
   - Make a state change that may suspend inside `startTransition`, so the current content stays until the next is ready.
 - Return stable objects from `Panel.list` and reactive contributions, so the host never remounts a trigger or a panel.
+- Plugin styles load into the same document as the timeline. Follow the Timeline stability section of `packages/app/AGENTS.md` for `:has()` selectors and for code that moves focus.
 - Never add work to timeline rows. The session header slot is the only timeline surface, besides `CodeBlock` and `CodeBlockAction` content: the host renders it only for a complete fenced block of a language a plugin lists, and blocks of other languages cost a set lookup.
 
 ## Localization
@@ -112,4 +113,4 @@ Read [You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-a
 - Test a main-process entry through its `Ipc` contract with real inputs, not through Electron mocks.
 - The hosts own their contracts, so a plugin does not test them again: main storage in `packages/desktop/src/main/plugin/storage.test.ts`, the real window host in `packages/app/component-tests/plugin-host.spec.ts`, and the built-in graph in `packages/app/component-tests/plugin-graph.spec.ts`.
 - For lifetime and ordering contracts, drive the race the user hits: a reload during async setup, a rejection that beats its event, a store that loads late (the e2e fixtures can hold desktop storage reads), an Ipc that goes away and returns.
-- The real window host runs only in the component tests (`packages/app/component-tests/plugin-*.spec.ts`, with `plugin-host.fixture.tsx`); they include the graph matrix, which boots the built-ins with each one disabled in turn. Run them with `PLAYWRIGHT_STORIES_PORT=3294 bunx playwright test --config playwright.components.config.ts plugin-` from `packages/app`.
+- The real window host runs only in the component tests (`packages/app/component-tests/plugin-*.spec.ts`, with `plugin-host.fixture.tsx`); they include the graph matrix, which boots the built-ins with each one disabled in turn. Run them with `PLAYWRIGHT_LAB_PORT=3294 bunx playwright test --config playwright.components.config.ts plugin-` from `packages/app`.

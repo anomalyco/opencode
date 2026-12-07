@@ -1,8 +1,10 @@
 import { isArrayNonEmpty } from "effect/Array"
-import * as NodeSink from "@effect/platform-node/NodeSink"
-import * as NodeStream from "@effect/platform-node/NodeStream"
+import { fromWritable } from "@effect/platform-node/NodeSink"
+import { fromReadable } from "@effect/platform-node/NodeStream"
 import {
+  Context,
   Deferred,
+  Duration,
   Effect,
   Exit,
   FileSystem,
@@ -255,7 +257,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
       let sink: Sink.Sink<void, Uint8Array, never, PlatformError.PlatformError> = Sink.drain
       if (node && "write" in node) {
         handleInputErrors(node)
-        sink = NodeSink.fromWritable({
+        sink = fromWritable({
           evaluate: () => node,
           onError: (err) => toPlatformError(`fromWritable(fd${fd})`, toError(err), command),
           endOnDone: true,
@@ -283,7 +285,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
         node.pipe(tap)
         const onError = (err: unknown) => toPlatformError(`fromReadable(fd${fd})`, toError(err), command)
         stream = Stream.suspend(() =>
-          error === undefined ? NodeStream.fromReadable({ evaluate: () => tap, onError }) : Stream.fail(onError(error)),
+          error === undefined ? fromReadable({ evaluate: () => tap, onError }) : Stream.fail(onError(error)),
         )
       }
       if (sink) stream = Stream.transduce(stream, sink)
@@ -323,7 +325,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
       let sink: Sink.Sink<void, unknown, never, PlatformError.PlatformError> = Sink.drain
       if (Predicate.isNotNull(proc.stdin)) {
         handleInputErrors(proc.stdin)
-        sink = NodeSink.fromWritable({
+        sink = fromWritable({
           evaluate: () => proc.stdin!,
           onError: (err) => toPlatformError("fromWritable(stdin)", toError(err), command),
           endOnDone: cfg.endOnDone,
@@ -347,7 +349,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
       const buffer = new PassThrough()
       readable.on("error", (cause) => buffer.destroy(toError(cause)))
       readable.pipe(buffer)
-      return NodeStream.fromReadable({
+      return fromReadable({
         evaluate: () => buffer,
         onError: (cause) => toPlatformError(`fromReadable(${name})`, toError(cause), command),
       }).pipe(
@@ -442,7 +444,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
         // Almost every ecosystem has tried to fix this; there's no single "good" answer here.
         // Calls that trigger this are e.g. dotnet build with warmed MSBuild processes, agent-browser, etc.
         // One shared deadline covers stdout and stderr, then the output pump finishes its file.
-        if ((yield* Effect.timeoutOption(Deferred.await(closed), "1 second"))._tag === "Some") return
+        const captureDeadline = yield* CaptureDeadline
+        if ((yield* Effect.timeoutOption(Deferred.await(closed), captureDeadline))._tag === "Some") return
         yield* Deferred.succeed(stopOutput, undefined)
         discard(proc.stdout)
         discard(proc.stderr)
@@ -688,6 +691,10 @@ const layer: Layer.Layer<ChildProcessSpawner, never, FileSystem.FileSystem | Pat
   ChildProcessSpawner,
   makeCrossSpawnSpawner,
 )
+
+export const CaptureDeadline = Context.Reference<Duration.Input>("@opencode/CrossSpawnSpawner/CaptureDeadline", {
+  defaultValue: () => "1 second",
+})
 
 export const node = makeGlobalNode({ service: ChildProcessSpawner, layer, deps: [filesystem, path] })
 

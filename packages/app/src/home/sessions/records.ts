@@ -53,6 +53,6 @@ export function homeProjectForSession<T extends { id?: string; worktree: string;
     projects.find(
       (item) =>
         pathKey(item.worktree) === directory || item.sandboxes?.some((sandbox) => pathKey(sandbox) === directory),
-    ) ?? projects.find((item) => item.id === session.projectID)
+    ) ?? (session.projectID === "global" ? undefined : projects.find((item) => item.id === session.projectID))
   )
 }

@@ -1,5 +1,5 @@
 export * as Instance from "./service.js"
-export type { Services } from "../instance.js"
+export type { Services, Error } from "../instance.js"
 
 import { Context, type Effect } from "effect"
 import type { Session } from "@opencode/schema/session"

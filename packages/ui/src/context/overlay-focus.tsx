@@ -32,6 +32,8 @@ const GESTURE_EVENTS = ["pointerdown", "click", "keydown"] as const
 const GESTURE_LISTENER_OPTIONS = { capture: true, passive: true }
 
 export function retainOpenGesture() {
+  // Server rendering has no window, and no input to track.
+  if (typeof window === "undefined") return
   trackers += 1
 
   if (trackers === 1)
@@ -39,6 +41,7 @@ export function retainOpenGesture() {
 }
 
 export function releaseOpenGesture() {
+  if (typeof window === "undefined") return
   trackers -= 1
 
   if (trackers > 0) return

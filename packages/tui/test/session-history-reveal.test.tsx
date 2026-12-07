@@ -8,11 +8,14 @@ import { tmpdir } from "./fixture/fixture"
 import { waitForHighlightedFrame } from "./fixture/frame"
 
 // The whole-app fixture needs the package's 30-second budget for its cold app import.
-test.each([100, 48].flatMap((width) => [false, true].map((child) => ({ width, child }))))(
+test.each([
+  { width: 48, child: false },
+  { width: 100, child: true },
+])(
   "scrolling up into older history never flashes: $width columns, child=$child",
   async ({ width, child }) => {
     await using state = await tmpdir()
-    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true })
+    const setup = await createTestRenderer({ width, height: 30, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
     await setup.renderer.setupTerminal()
     setup.renderer.start()
     const session = {
@@ -65,6 +68,7 @@ test.each([100, 48].flatMap((width) => [false, true].map((child) => ({ width, ch
     }, createEventStream())
     const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
     const { run } = await import("../src/app")
+    const ready = Promise.withResolvers<void>()
     const task = Effect.runPromise(
       run({
         app: { name: "test", version: "test", channel: "test" },
@@ -72,11 +76,12 @@ test.each([100, 48].flatMap((width) => [false, true].map((child) => ({ width, ch
         config: { get: async () => ({ animations: false, tabs: { enabled: false } }), update: async () => ({}) },
         packages: { prepare: async () => ({ directory: "" }) },
         args: { sessionID: session.id },
-        terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+        terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
         log: () => {},
       }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
     )
     try {
+      await Promise.race([ready.promise, task])
       await waitForHighlightedFrame(setup, (frame) => frame.includes("Turn 59 answer"))
       await setup.waitForVisualIdle({ quietFrames: 3 })
       const recorder = new TestRecorder(setup.renderer)

@@ -1,10 +1,10 @@
-import { Effect } from "effect"
+import { ConfigProvider, Effect } from "effect"
 
 /**
  * Run an effect with `process.env` overrides, restoring the previous values
- * afterwards. Use for code that reads `process.env` directly, such as AWS SDK
- * credential providers, where Effect `ConfigProvider` layers do not apply.
- * `undefined` removes a variable for the duration of the effect.
+ * afterwards. Code that reads `process.env` directly, such as AWS SDK credential
+ * providers, and Effect `Config` both see them. `undefined` removes a variable
+ * for the duration of the effect.
  */
 export const withProcessEnv =
   (env: Record<string, string | undefined>) =>
@@ -15,7 +15,7 @@ export const withProcessEnv =
         apply(env)
         return previous
       }),
-      () => effect,
+      () => Effect.suspend(() => effect.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv())))),
       (previous) => Effect.sync(() => apply(previous)),
     )
 

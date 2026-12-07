@@ -1,3 +1,5 @@
+import { parseSessionID } from "@opencode/util/session-mention"
+
 export function looksLikeSessionID(value: string) {
-  return value.length > 20 && value.startsWith("ses_")
+  return parseSessionID(value) !== undefined
 }

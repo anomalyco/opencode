@@ -9,7 +9,7 @@ import { tmpdir } from "./fixture/tmpdir"
 // The server owns the snapshot writer (packages/server/test/heap-dump.test.ts); these cover how the
 // command finds a server, what it prints, and that it never starts or replaces one.
 
-test("prints the snapshot path from the registered server without replacing it", async () => {
+test.concurrent("prints the snapshot path from the registered server without replacing it", async () => {
   await using root = await tmpdir()
   const requests: Array<{ method: string; path: string; authorization: string | null }> = []
   using server = fake((request) => {
@@ -35,7 +35,7 @@ test("prints the snapshot path from the registered server without replacing it",
   expect(await Bun.file(registration.file).json()).toEqual(registration.info)
 })
 
-test("sends --directory as an absolute path and warns only when the server ignores it", async () => {
+test.concurrent("sends --directory as an absolute path and warns only when the server ignores it", async () => {
   await using root = await tmpdir()
   // The command runs from packages/cli (see `cli`), so a relative directory resolves there.
   const directory = path.join(import.meta.dir, "..", "snapshots")
@@ -62,7 +62,7 @@ test("sends --directory as an absolute path and warns only when the server ignor
   expect(current.stdout.trim()).toBe(path.join(directory, "heap-1-2.heapsnapshot"))
 })
 
-test("fails without starting a server when none is registered", async () => {
+test.concurrent("fails without starting a server when none is registered", async () => {
   await using root = await tmpdir()
 
   const result = await cli(root.path, ["debug", "heap-dump"])
@@ -72,7 +72,7 @@ test("fails without starting a server when none is registered", async () => {
   expect(await Bun.file(path.join(root.path, "state", "opencode", ServiceConfig.filename())).exists()).toBe(false)
 })
 
-test("explains when the server predates heap dumps", async () => {
+test.concurrent("explains when the server predates heap dumps", async () => {
   await using root = await tmpdir()
   using server = fake(() => new Response(null, { status: 404 }))
 

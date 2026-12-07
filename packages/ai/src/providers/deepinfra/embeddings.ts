@@ -1,2 +1,6 @@
-export { embeddingModel as model } from "../deepinfra.js"
+import { Provider } from "../../provider.js"
+import { deepinfra } from "../deepinfra.js"
+
 export type { Settings } from "../deepinfra.js"
+
+export const model = Provider.entrypoint(deepinfra, { api: "openai-embeddings" })

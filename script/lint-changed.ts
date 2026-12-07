@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
 // Fails when a GUI package file this branch adds or edits has any oxlint problem, including warn-level rules (anti-slop):
 // a change that touches a file leaves the whole file clean. Untouched files and other packages are not checked.
-// Usage: bun script/lint-changed.ts [base-ref]   (default: merge base with upstream/dev, origin/dev, or dev)
+// Usage: bun script/lint-changed.ts [base-ref] [--committed]
+//   (default base: merge base with upstream/dev, origin/dev, or dev)
+// --committed (the pre-push hook): only files changed in commits since the base, so uncommitted or untracked work in
+// progress doesn't block a push it isn't part of, and a clone without a dev ref skips the check instead of failing.
 import { $ } from "bun"
 
 type Diagnostic = {
@@ -11,10 +14,13 @@ type Diagnostic = {
   labels: { span: { line: number; column: number } }[]
 }
 
-const base = await resolveBase(process.argv[2] ?? process.env.LINT_BASE)
+const committed = process.argv.includes("--committed")
+const base = await resolveBase(process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? process.env.LINT_BASE)
 // -M100% reports only exact moves as renames, so a moved file is linted only once its content changes.
-const tracked = (await $`git diff --name-only -M100% --diff-filter=ACM ${base}`.text()).split("\n")
-const untracked = (await $`git ls-files --others --exclude-standard`.text()).split("\n")
+const tracked = (
+  await $`git diff --name-only -M100% --diff-filter=ACM ${base} ${committed ? ["HEAD"] : []}`.text()
+).split("\n")
+const untracked = committed ? [] : (await $`git ls-files --others --exclude-standard`.text()).split("\n")
 // The packages .oxlintrc.json applies the anti-slop rules to.
 const packages = [
   "packages/app/",
@@ -39,7 +45,9 @@ if (files.length === 0) {
 }
 
 // In chunks: a renamed package lists hundreds of files, more than one Windows command line holds.
-const chunks = Array.from({ length: Math.ceil(files.length / 100) }, (_, index) => files.slice(index * 100, index * 100 + 100))
+const chunks = Array.from({ length: Math.ceil(files.length / 100) }, (_, index) =>
+  files.slice(index * 100, index * 100 + 100),
+)
 const report: { diagnostics: Diagnostic[] } = { diagnostics: [] }
 
 for (const chunk of chunks) {
@@ -66,6 +74,10 @@ async function resolveBase(explicit: string | undefined) {
     refs.map(async (ref) => (await $`git rev-parse --verify --quiet ${ref}`.nothrow().quiet()).exitCode === 0),
   )
   const ref = refs.find((_, index) => found[index])
+  if (!ref && committed) {
+    console.warn("lint:changed: no upstream/dev, origin/dev or dev ref found; skipping")
+    process.exit(0)
+  }
   if (!ref) throw new Error("lint:changed: no v2 ref found; pass a base ref")
   return (await $`git merge-base HEAD ${ref}`.text()).trim()
 }

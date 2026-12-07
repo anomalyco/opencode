@@ -13,6 +13,8 @@ describe("inlineCodeKind", () => {
     "console.log",
     "Dockerfile",
     "Makefile:12",
+    "lnx:/home/me/out/video.mp4",
+    "win:C:\\Users\\me\\a.png",
   ])("treats %s as a possible path", (text) => {
     expect(inlineCodeKind(text)).toBe("path")
   })

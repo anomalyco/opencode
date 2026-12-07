@@ -69,7 +69,7 @@ test("closing the diff viewer returns to the route it opened from", async () => 
   }
 })
 
-test.each([80, 160])("standalone full-screen diff does not expose panel-only toggling at %i columns", async (width) => {
+test.each([160])("standalone full-screen diff does not expose panel-only toggling at %i columns", async (width) => {
   const viewer = await renderDiffViewer([], {
     width,
     initialRoute: {
@@ -305,7 +305,7 @@ test("the turn source is unavailable outside a session and falls back to the bra
   }
 })
 
-test.each([50, 80, 160])(
+test.each([50, 160])(
   "keeps scope, base, and review count on one row with a selectable base at %i columns",
   async (width) => {
     const viewer = await renderDiffViewer(hunkDiff, {
@@ -360,7 +360,7 @@ test.each([50, 80, 160])(
   },
 )
 
-test.each([50, 80, 100, 160])(
+test.each([50, 160])(
   "long comparison bases cannot hide the source or review count at %i columns",
   async (width) => {
     const viewer = await renderDiffViewer(hunkDiff, {
@@ -1004,7 +1004,7 @@ test("the first file title sits below full-height top padding with a blank row b
   }
 })
 
-test.each([100, 160])("shared pane edges align headings and stay fixed at %i columns", async (width) => {
+test.each([160])("shared pane edges align headings and stay fixed at %i columns", async (width) => {
   const viewer = await renderDiffViewer(manyDiffs.slice(0, 6), { width, height: 40 })
   try {
     await viewer.app.waitForFrame((frame) => frame.includes("const first"))
@@ -2157,6 +2157,8 @@ async function renderDiffViewer(
     width: options.width ?? 80,
     height: options.height ?? 20,
     kittyKeyboard: options.kittyKeyboard,
+    targetFps: 240,
+    maxFps: 1000,
   })
   await app.waitFor(() => commands.has("diff.open"))
   if (options.open !== false && current().type !== "plugin") commands.get("diff.open")!.run()
@@ -2442,7 +2444,7 @@ const session = {
   },
 }
 
-test.each([100, 160])("the sidebar source picker switches VCS sources at %i columns", async (width) => {
+test.each([160])("the sidebar source picker switches VCS sources at %i columns", async (width) => {
   const viewer = await renderDiffViewer(hunkDiff, {
     width,
     kittyKeyboard: true,

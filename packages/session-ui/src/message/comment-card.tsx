@@ -45,7 +45,6 @@ export function CommentCard(props: {
   active?: boolean
   title?: string
   tooltip?: boolean
-  wide?: boolean
   onClick?: () => void
 }) {
   const i18n = useI18n()
@@ -55,7 +54,15 @@ export function CommentCard(props: {
   const source = () => (props.target.type === "quote" ? props.target.source : undefined)
   const note = () => (props.target.type === "note" ? props.target : undefined)
 
-  const subtitle = () => note()?.subtitle?.trim() || note()?.label
+  const detail = () => {
+    const target = note()
+
+    if (!target) return
+
+    if (props.comment.trim()) return target.title?.trim() || target.label
+
+    return target.subtitle?.trim() || target.label
+  }
 
   const heading = () => {
     const target = note()
@@ -65,9 +72,22 @@ export function CommentCard(props: {
     return props.comment || (quote() ?? "")
   }
 
+  const tooltip = () => {
+    const line = detail()
+
+    if (!line || line === heading()) return heading()
+
+    return (
+      <span class="flex flex-col whitespace-normal">
+        <span>{heading()}</span>
+        {"\n"}
+        <span class="text-v2-text-text-muted">{line}</span>
+      </span>
+    )
+  }
+
   const tooltipDisabled = () =>
-    !props.tooltip ||
-    (!truncated() && !(note() && !props.comment.trim()) && !(props.target.type === "quote" && props.comment))
+    !props.tooltip || (!truncated() && !note() && !(props.target.type === "quote" && props.comment))
 
   onMount(() => {
     const element = title
@@ -86,16 +106,14 @@ export function CommentCard(props: {
     <Tooltip
       placement="top"
       openDelay={1000}
-      value={props.title ?? (note() && !props.comment.trim() ? `${heading()}\n${subtitle()}` : heading())}
+      value={props.title ?? tooltip()}
       disabled={tooltipDisabled()}
-      class={props.wide ? "w-full" : undefined}
       contentStyle={{ "max-width": "320px", "white-space": "pre-wrap" }}
     >
       <AttachmentCard
         title={heading()}
         active={props.active}
         clickable={!!props.onClick}
-        wide={props.wide}
         surface="base"
         titleRef={(element) => {
           title = element
@@ -123,7 +141,7 @@ export function CommentCard(props: {
               <>
                 <Icon name={note().icon} />
                 <span data-slot="attachment-card-label" dir="ltr">
-                  {subtitle()}
+                  {detail()}
                 </span>
               </>
             )}

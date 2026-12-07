@@ -172,7 +172,9 @@ function ProjectSessions(props: { target: ProjectBrowserTarget; back: () => void
 
     const matches = text() && !pending() ? (search.data?.().sessions ?? []) : []
 
-    const results = ctx.data.session.apply(mergeHomeSessionIndex([...rows, ...matches], ctx.data.session.known()))
+    const results = ctx.data.session
+      .apply(mergeHomeSessionIndex([...rows, ...matches], ctx.data.session.known()))
+      .filter((session) => session.time.archived === undefined)
 
     const needle = text().toLowerCase()
 

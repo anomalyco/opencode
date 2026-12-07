@@ -1,6 +1,3 @@
-/** Longest one answer may take before it fails with Retry; a stalled connection never settles on its own. */
-export const BTW_GENERATE_TIMEOUT_MS = 300_000
-
 export type BtwChatModel = {
   readonly providerID: string
   readonly id: string
@@ -32,7 +29,6 @@ type ChatInfo = {
 export type BtwFailure =
   | { readonly reason: "interrupted" }
   | { readonly reason: "empty" }
-  | { readonly reason: "timeout" }
   | { readonly reason: "error"; readonly message?: string }
 
 /**
@@ -90,7 +86,6 @@ export type BtwEvent =
       readonly attempt: number
       readonly message?: string
     }
-  | { readonly type: "generate.timed-out"; readonly sessionKey: string; readonly id: string; readonly attempt: number }
   | { readonly type: "chat.removed"; readonly sessionKey: string; readonly id: string }
   | { readonly type: "sessions.pruned"; readonly keep: ReadonlySet<string> }
   | { readonly type: "disposed" }
@@ -111,7 +106,6 @@ export type BtwEffect =
       readonly id: string
       readonly attempt: number
       readonly question: string
-      readonly timeout: number
     }
   | {
       readonly type: "persist-answer"
@@ -122,7 +116,7 @@ export type BtwEffect =
       readonly model?: BtwChatModel
     }
   | { readonly type: "delete-chat"; readonly id: string }
-  /** Ends the attempt's request, if it still runs, and clears its timeout. */
+  /** Ends the attempt's request, if it still runs. */
   | { readonly type: "abort"; readonly attempt: number }
 
 export type BtwTransition = {
@@ -155,12 +149,6 @@ export function transitionBtw(state: BtwState, event: BtwEvent): BtwTransition {
 
   const info = { question: chat.question, created: chat.created, agent: chat.agent, model: chat.model }
   const abort: BtwEffect = { type: "abort", attempt: chat.attempt }
-
-  if (event.type === "generate.timed-out") {
-    return next(put(state, event.sessionKey, event.id, { ...info, status: "failed", failure: { reason: "timeout" } }), [
-      abort,
-    ])
-  }
 
   if (event.type === "generate.failed") {
     const failure: BtwFailure = { reason: "error", message: event.message?.trim() || undefined }
@@ -260,7 +248,7 @@ function asked(state: ActiveState, event: Extract<BtwEvent, { type: "chat.asked"
     [
       { type: "persist-question", id: event.id, ...info },
       { type: "open-tab", id: event.id },
-      { type: "generate", id: event.id, attempt, question, timeout: BTW_GENERATE_TIMEOUT_MS },
+      { type: "generate", id: event.id, attempt, question },
     ],
   )
 }
@@ -283,7 +271,7 @@ function retried(state: ActiveState, event: Extract<BtwEvent, { type: "chat.retr
       agent: event.agent ?? chat.agent,
       model: event.model ?? chat.model,
     }),
-    [{ type: "generate", id: event.id, attempt, question: chat.question, timeout: BTW_GENERATE_TIMEOUT_MS }],
+    [{ type: "generate", id: event.id, attempt, question: chat.question }],
   )
 }
 

@@ -7,16 +7,20 @@ import {
   AuthenticationError,
   ContentPart,
   ContentPolicyError,
+  EffortPart,
   HttpContext,
   InvalidProviderOutputError,
   InvalidRequestError,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   ModelID,
   ProviderID,
   ProviderInternalError,
   QuotaExceededError,
   RateLimitError,
+  ReasoningPart,
+  SystemPart,
+  TextPart,
   TimeoutError,
   ToolOutput,
   ToolResultValue,
@@ -29,29 +33,57 @@ import { ProviderShared } from "../src/protocols/shared.js"
 import { Framing } from "../src/route/framing.js"
 import { it } from "./lib/effect.js"
 
-const model = new LanguageModel({
+const model = LanguageModel.make({
   id: ModelID.make("fake-model"),
   provider: ProviderID.make("fake-provider"),
-  route: OpenAIChat.route,
+  api: OpenAIChat.api,
 })
 
-const decodeLLMEvent = Schema.decodeUnknownSync(LLMEvent as unknown as Schema.Decoder<LLMEvent>)
+const decodeStreamEvent = Schema.decodeUnknownSync(StreamEvent as unknown as Schema.Decoder<StreamEvent>)
 
 describe("llm schema", () => {
   test("rejects invalid event type", () => {
-    expect(() => decodeLLMEvent({ type: "bogus" })).toThrow()
+    expect(() => decodeStreamEvent({ type: "bogus" })).toThrow()
   })
 
   test("finish constructors accept usage input", () => {
-    expect(
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, usage: { inputTokens: 1 } }).usage,
-    ).toBeInstanceOf(Usage)
-    expect(LLMEvent.finish({ reason: { normalized: "stop" }, usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
+    expect(StreamEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 1 } }).usage).toBeInstanceOf(Usage)
+    expect(StreamEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }).usage).toBeInstanceOf(Usage)
   })
 
   test("content part tagged union exposes guards", () => {
     expect(ContentPart.guards.text({ type: "text", text: "hi" })).toBe(true)
     expect(ContentPart.guards.media({ type: "text", text: "hi" })).toBe(false)
+  })
+
+  test("usage make reuses usage instances", () => {
+    const usage = Usage.make({ inputTokens: 1 })
+    expect(usage).toBeInstanceOf(Usage)
+    expect(Usage.make(usage)).toBe(usage)
+  })
+
+  test("part makers accept optional fields", () => {
+    expect(TextPart.make("hi", { native: { openai: { id: "x" } } })).toEqual({
+      type: "text",
+      text: "hi",
+      native: { openai: { id: "x" } },
+    })
+    expect(SystemPart.make("rules", { metadata: { source: "agent" } })).toEqual({
+      type: "text",
+      text: "rules",
+      metadata: { source: "agent" },
+    })
+    expect(ReasoningPart.make("think", { encrypted: "abc" })).toEqual({
+      type: "reasoning",
+      text: "think",
+      encrypted: "abc",
+    })
+    expect(EffortPart.make({ effort: "high", previous: "low" })).toEqual({
+      type: "effort",
+      effort: "high",
+      previous: "low",
+    })
+    expect(EffortPart.make()).toEqual({ type: "effort" })
   })
 })
 
@@ -70,14 +102,13 @@ describe("ToolResultValue", () => {
 
     for (const item of cases) {
       expect(Schema.is(ToolResultValue)(item.value)).toBe(item.expected)
-      expect(ToolResultValue.is(item.value)).toBe(item.expected)
     }
   })
 
   test("accepts canonical results with extra fields", () => {
-    expect(ToolResultValue.is({ type: "json", value: { ok: true }, metadata: { source: "tool" } })).toBe(true)
+    expect(Schema.is(ToolResultValue)({ type: "json", value: { ok: true }, metadata: { source: "tool" } })).toBe(true)
     expect(
-      ToolResultValue.is({
+      Schema.is(ToolResultValue)({
         type: "content",
         value: [{ type: "file", uri: "https://example.test/result.txt", mime: "text/plain", checksum: "abc" }],
         metadata: { source: "tool" },
@@ -199,10 +230,10 @@ describe("AI.Usage", () => {
   )
 
   test("visibleOutputTokens clamps reasoning > output to zero", () => {
-    expect(new Usage({ outputTokens: 10, reasoningTokens: 4 }).visibleOutputTokens).toBe(6)
-    expect(new Usage({ outputTokens: 10 }).visibleOutputTokens).toBe(10)
-    expect(new Usage({ outputTokens: 4, reasoningTokens: 10 }).visibleOutputTokens).toBe(0)
-    expect(new Usage({}).visibleOutputTokens).toBe(0)
+    expect(Usage.visibleOutputTokens(new Usage({ outputTokens: 10, reasoningTokens: 4 }))).toBe(6)
+    expect(Usage.visibleOutputTokens(new Usage({ outputTokens: 10 }))).toBe(10)
+    expect(Usage.visibleOutputTokens(new Usage({ outputTokens: 4, reasoningTokens: 10 }))).toBe(0)
+    expect(Usage.visibleOutputTokens(new Usage({}))).toBe(0)
   })
 })
 

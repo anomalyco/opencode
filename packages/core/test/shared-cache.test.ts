@@ -127,6 +127,27 @@ describe("SharedCache", () => {
     }),
   )
 
+  it.effect("serves a slow load's result for a whole interval after delivering it", () =>
+    Effect.gen(function* () {
+      const cache = yield* SharedCache.Service
+      const loads = { count: 0 }
+      const load = Effect.suspend(() => {
+        loads.count++
+        return loads.count === 1 ? Effect.sleep("6 minutes").pipe(Effect.as("v1")) : Effect.succeed("v2")
+      })
+
+      const first = yield* cache.get({ key: "slow", load }).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Effect.yieldNow.pipe(Effect.andThen(TestClock.adjust("6 minutes")))
+      // The slow load finished at t=6m; the value is delivered now.
+      expect(yield* Fiber.join(first)).toBe("v1")
+
+      // Fresh for the interval measured from delivery: t=11m is still within 10m of t=6m.
+      yield* TestClock.adjust("5 minutes")
+      expect(yield* cache.get({ key: "slow", load })).toBe("v1")
+      expect(loads.count).toBe(1)
+    }),
+  )
+
   it.effect("drops entries unread for 24 hours, never one still in use or loading", () =>
     Effect.gen(function* () {
       const cache = yield* SharedCache.Service

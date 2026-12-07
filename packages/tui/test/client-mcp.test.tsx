@@ -125,7 +125,7 @@ async function initialize(tui: Awaited<ReturnType<typeof start>>) {
 
 async function start(enabled: boolean) {
   const state = await tmpdir()
-  const setup = await createTestRenderer({ width: 120, height: 36, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 120, height: 36, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const created: string[] = []
@@ -189,6 +189,7 @@ async function start(enabled: boolean) {
     },
   })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -199,10 +200,11 @@ async function start(enabled: boolean) {
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: open.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
+  await Promise.race([ready.promise, task])
   return {
     setup,
     created,

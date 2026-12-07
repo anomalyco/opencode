@@ -4,8 +4,9 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, eq, gt, isNotNull, isNull, lte, min, ne, or, sql } from "drizzle-orm"
+import { and, asc, eq, gt, isNotNull, isNull, lte, min, ne, or } from "drizzle-orm"
 import {
+  absurd,
   Cause,
   Clock,
   Context,
@@ -51,13 +52,13 @@ import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
 import { FileSystem } from "./filesystem.js"
-import { Flag } from "./flag.js"
 import { Instance } from "./instance/service.js"
-import { KVTable } from "./kv/sql.js"
+import { LeaderLease } from "./kv/lease.js"
 import { Location } from "./location.js"
 import { LocationServiceMap } from "./location-service-map.js"
+import { Model } from "./model.js"
 import { Permission } from "./permission.js"
-import { Plugin } from "./plugin.js"
+import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
 import { Session } from "./session.js"
 import { SessionExecution } from "./session/execution.js"
@@ -94,6 +95,8 @@ export class DisabledError extends Schema.TaggedError<DisabledError>()("Automati
 export interface ListInput {
   readonly sessionID?: SessionSchema.ID
   readonly projectID?: ProjectID
+  /** Only automations in the project that owns this absolute directory, or that ran in it. */
+  readonly directory?: string
 }
 
 export interface Interface {
@@ -101,11 +104,21 @@ export interface Interface {
     input: CreateInput,
     invocation?: Invocation,
   ) => Effect.Effect<Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
-  readonly list: (input?: ListInput) => Effect.Effect<Info[]>
-  readonly get: (id: ID) => Effect.Effect<Info, NotFoundError>
-  readonly pause: (id: ID) => Effect.Effect<Info, NotFoundError>
-  readonly resume: (id: ID) => Effect.Effect<Info, NotFoundError>
-  readonly remove: (id: ID) => Effect.Effect<void, NotFoundError>
+  /** Oldest first, leaving out automations whose directory has automations off. */
+  readonly list: (input?: ListInput) => Effect.Effect<Info[], InvalidError | DisabledError | Session.NotFoundError>
+  /**
+   * These fail with DisabledError when the automation's directory has automations off. `get` with a `projectID`
+   * treats an automation in another project as missing, whatever its directory's config.
+   */
+  readonly get: (
+    id: ID,
+    options?: { readonly projectID?: ProjectID },
+  ) => Effect.Effect<Info, NotFoundError | DisabledError>
+  readonly pause: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
+  readonly resume: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
+  /** Runs an active timer automation once now, leaving its schedule as it was. Event watches can't run now. */
+  readonly runNow: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError | InvalidError>
+  readonly remove: (id: ID) => Effect.Effect<void, NotFoundError | DisabledError>
   /** Whether automations are enabled in the config of `directory`. */
   readonly enabled: (directory: string) => Effect.Effect<boolean, FileSystem.DirectoryNotFoundError>
   /** Runs every automation that is due now, at most once each. */
@@ -134,9 +147,6 @@ const LEADER_TTL = 2 * MAX_SLEEP
 const DISABLED_RETRY = HOUR
 /** How long an automation whose prompt failed waits before trying again. */
 const FAILED_RETRY = 5 * MINUTE
-/** How long an automation whose code failed waits before trying again, up to MAX_CODE_FAILURES. */
-const CODE_FAILED_RETRY = MINUTE
-const MAX_CODE_FAILURES = 3
 const TICK_CONCURRENCY = 4
 
 const duration = (value: string) =>
@@ -184,19 +194,23 @@ const nextCron = (cron: Cron.Cron, now: number, from = now): number | undefined 
   return at > now ? at : nextCron(cron, now, at + HOUR)
 }
 
-/** The first slot strictly after `now`, or undefined for `at`. Missed slots are skipped, so downtime runs once. */
+/** The first slot strictly after `now`, or undefined for `at` and `event`. Missed slots are skipped, so downtime runs once. */
 const following = (row: Pick<Row, "trigger" | "tz" | "next_due_at">, now: number) => {
-  switch (row.trigger.type) {
+  const trigger = row.trigger
+  switch (trigger.type) {
     case "at":
+    case "event":
       return undefined
     case "every": {
       // Keep the phase: skip every missed slot rather than running them in a burst.
-      const every = millis(row.trigger.every)
+      const every = millis(trigger.every)
       const due = row.next_due_at ?? now
       return due + (Math.floor((now - due) / every) + 1) * every
     }
     case "cron":
-      return nextCron(Cron.parseUnsafe(row.trigger.cron, row.tz), now)
+      return nextCron(Cron.parseUnsafe(trigger.cron, row.tz), now)
+    default:
+      return absurd<number | undefined>(trigger)
   }
 }
 
@@ -210,7 +224,7 @@ const optionalTime = (value: number | null) => (value === null ? undefined : Dat
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
-const toInfo = (row: Row): Info => ({
+const toInfo = (row: Row, running: boolean): Info => ({
   id: row.id,
   name: row.name,
   projectID: row.project_id,
@@ -226,6 +240,7 @@ const toInfo = (row: Row): Info => ({
   lastRunAt: optionalTime(row.last_run_at),
   lastOutcome: row.last_outcome ?? undefined,
   lastOutput: row.last_output ?? undefined,
+  ...(running && { running }),
   state: row.state ?? undefined,
   time: { created: DateTime.makeUnsafe(row.time_created), updated: DateTime.makeUnsafe(row.time_updated) },
 })
@@ -244,13 +259,28 @@ const layer = Layer.effect(
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
+    // Runs in progress in this process, counted because a timer slot can start before the previous command exits.
+    const inflight = new Map<ID, number>()
+    const running = <A, E, R>(id: ID, effect: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => inflight.set(id, (inflight.get(id) ?? 0) + 1)),
+        () => effect,
+        () =>
+          Effect.sync(() => {
+            const left = (inflight.get(id) ?? 1) - 1
+            if (left > 0) inflight.set(id, left)
+            else inflight.delete(id)
+          }),
+      )
+    const info = (row: Row) => toInfo(row, inflight.has(row.id))
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
      * primary-only, within the depth limit and already allowed in the owner's current Location. The code/tools
-     * authorized when the automation was created do not grant permission to start a child.
+     * authorized when the automation was created do not grant permission to start a child. A `model` the target
+     * names is resolved here too, in the same Location as the agent.
      */
-    const subagent = (owner: SessionSchema.Info, id: Agent.ID, invocation?: Invocation) =>
+    const subagent = (owner: SessionSchema.Info, id: Agent.ID, invocation?: Invocation, model?: string) =>
       Effect.gen(function* () {
         yield* Plugin.awaitActivation
         const location = yield* Location.Service
@@ -271,6 +301,13 @@ const layer = Layer.effect(
           })
         if (invocation && !matchesAuthor(owner, creator, invocation))
           return yield* new InvalidError({ reason: "Create the automation with the session's current agent" })
+        const models = yield* Model.Service
+        const resolved =
+          model === undefined
+            ? undefined
+            : yield* Model.resolveRef(models, model).pipe(
+                Effect.mapError((error) => new InvalidError({ reason: error.reason })),
+              )
         const permission = yield* Permission.Service
         yield* permission
           .assert({
@@ -286,7 +323,7 @@ const layer = Layer.effect(
               (error) => new InvalidError({ reason: `Cannot start subagent ${id}: ${error.message}` }),
             ),
           )
-        return agent
+        return { agent, model: resolved }
       }).pipe(instances.provide(owner))
 
     /** Runs `effect` in the Location of `directory`; fails with DirectoryNotFoundError when the folder is gone. */
@@ -299,14 +336,32 @@ const layer = Layer.effect(
     const settings = (directory: string) =>
       Effect.gen(function* () {
         const config = yield* Config.Service
-        const flags = yield* Flag.Service
         const entries = yield* config.entries()
         return {
           enabled: Config.latest(entries, "automations") ?? true,
-          events: flags.resolve(entries).mcp_events.enabled,
           timezone: Config.latest(entries, "timezone"),
         }
       }).pipe(inDirectory(directory))
+
+    // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
+    const visible = (directory: string) =>
+      settings(directory).pipe(
+        Effect.map((value) => value.enabled),
+        Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+      )
+
+    /**
+     * The row of an automation callers may manage: it exists, is in `projectID` when given, and its directory has
+     * automations on. Ownership is checked first so another project's config is never read.
+     */
+    const findVisible = (id: ID, projectID?: ProjectID) =>
+      Effect.gen(function* () {
+        const row = yield* find(id)
+        if (projectID !== undefined && row.project_id !== projectID)
+          return yield* new NotFoundError({ automationID: id })
+        if (!(yield* visible(row.directory))) return yield* new DisabledError()
+        return row
+      })
 
     const find = (id: ID) =>
       db
@@ -360,16 +415,16 @@ const layer = Layer.effect(
     const existing = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
 
-    /** Advance a successful run's cursor or timer. A slow timer skips slots it missed while running. */
-    const advance = (row: Row, ended: number, done = false, event?: AutomationEvent.Message) => {
+    /**
+     * Advance a successful run's cursor or timer. A slow timer skips slots it missed while running. A manual run
+     * leaves the schedule alone.
+     */
+    const advance = (row: Row, ended: number, done = false, event?: AutomationEvent.Message, manual = false) => {
+      if (manual) return done ? { status: "done" as const, next_due_at: null } : {}
       if (event && row.event_position)
         return {
           ...(done ? { status: "done" as const } : {}),
-          event_position: {
-            ...row.event_position,
-            cursor: event.cursor,
-            id: event.eventId,
-          },
+          event_position: { ...row.event_position, cursor: event.position.cursor },
         }
       const next = following(row, ended)
       return done || finished(row, next) ? { status: "done" as const, next_due_at: null } : { next_due_at: next }
@@ -390,19 +445,29 @@ const layer = Layer.effect(
         return yield* new InvalidError({ reason: "The session that created this automation no longer exists" })
       if (owner.projectID !== row.project_id)
         return yield* new InvalidError({ reason: "The session that created this automation moved to another project" })
-      const agent = yield* subagent(owner, to.subagent)
+      const target = yield* subagent(owner, to.subagent, undefined, to.model)
       // The id is derived from the run too, so a retry adopts the child it already started instead of leaking one.
       // Like the subagent tool's children it inherits the parent's location and permissions, but it reports to no one.
       const child = yield* sessions.create({
         id: runSessionID(row.id, row.run_count + 1),
         parentID: owner.id,
-        agent: agent.id,
-        model: agent.model ?? owner.model,
+        agent: target.agent.id,
+        model: target.model ?? target.agent.model ?? owner.model,
         title: row.name,
       })
-      // Session.create adopts an existing ID, even if its caller requested a different parent or agent.
-      if (child.parentID !== owner.id || child.agent !== agent.id || child.projectID !== row.project_id)
-        return yield* new InvalidError({ reason: `Run child ${child.id} has a different parent, agent or project` })
+      // Session.create adopts an existing ID, even if its caller requested a different parent, agent or model.
+      if (
+        child.parentID !== owner.id ||
+        child.agent !== target.agent.id ||
+        child.projectID !== row.project_id ||
+        (target.model !== undefined &&
+          (child.model?.providerID !== target.model.providerID ||
+            child.model?.id !== target.model.id ||
+            (child.model?.variant ?? "default") !== (target.model.variant ?? "default")))
+      )
+        return yield* new InvalidError({
+          reason: `Run child ${child.id} has a different parent, agent, model or project`,
+        })
       if (!isDeepStrictEqual(child.location, owner.location))
         return yield* new InvalidError({ reason: `Run child ${child.id} is no longer in the creator's location` })
       if (!isDeepStrictEqual(child.permissions, owner.permissions))
@@ -414,35 +479,20 @@ const layer = Layer.effect(
       row: Row,
       now: number,
       outcome: Extract<AutomationCode.Outcome, { ok: false }>,
+      event?: AutomationEvent.Message,
+      manual = false,
     ) {
       const ended = yield* Clock.currentTimeMillis
-      const strikes = row.failures + 1
       // Preserve the diagnostic even when logs alone would fill the budget.
       const reason = outcome.output === undefined ? outcome.error : `${outcome.error}\n${outcome.output}`
-      const output = (prefix = "") => AutomationCode.boundedOutput(prefix + reason)
-      if (row.trigger.type === "event") return yield* pauseWith(row, now, output())
-      if (!outcome.invalid && strikes < MAX_CODE_FAILURES) {
-        return yield* settle(row, {
-          failures: strikes,
-          last_outcome: "failed",
-          last_output: output(),
-          retry_at: ended + CODE_FAILED_RETRY,
-          time_updated: ended,
-        })
-      }
-      return yield* settle(
-        row,
-        {
-          status: "paused",
-          failures: strikes,
-          last_run_at: now,
-          last_outcome: "failed",
-          last_output: output(outcome.invalid ? "Paused: " : `Paused after ${strikes} failed runs: `),
-          retry_at: null,
-          time_updated: ended,
-        },
-        { evenIfPaused: true },
-      )
+      return yield* settle(row, {
+        failures: row.failures + 1,
+        last_outcome: "failed",
+        last_output: AutomationCode.boundedOutput(reason),
+        retry_at: null,
+        ...advance(row, ended, false, event, manual),
+        time_updated: ended,
+      })
     })
 
     const runShell = Effect.fnUntraced(function* (
@@ -450,10 +500,14 @@ const layer = Layer.effect(
       action: Extract<Action, { type: "shell" }>,
       now: number,
       event?: AutomationEvent.Message,
+      manual = false,
     ) {
       const run = row.run_count + 1
       const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
       if (!owner) return yield* pauseWith(row, now, "The session that authorized this command no longer exists")
+      // A workspace session's commands belong in its sandbox, which an automation here cannot reach.
+      if (owner.location.workspaceID !== undefined)
+        return yield* pauseWith(row, now, "The session that authorized this command runs in a workspace environment")
       const missingDirectory = () => pauseWith(row, now, `Directory no longer exists: ${row.directory}`)
       // The saved Location may still be cached after its directory is removed.
       if (!(yield* fs.isDir(row.directory))) return yield* missingDirectory()
@@ -469,7 +523,7 @@ const layer = Layer.effect(
             run_count: run,
             last_run_at: now,
             retry_at: null,
-            ...advance(row, now, false, event),
+            ...advance(row, now, false, event, manual),
             time_updated: now,
           },
           { evenIfPaused: true },
@@ -501,6 +555,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
       }).pipe(
         Effect.asVoid,
+        (effect) => running(row.id, effect),
         inDirectory(row.directory),
         Effect.onExit((exit) => Deferred.done(admitted, exit)),
         Effect.forkIn(scope),
@@ -511,11 +566,11 @@ const layer = Layer.effect(
     })
 
     const runAction = Effect.fnUntraced(
-      function* (row: Row, now: number, event?: AutomationEvent.Message) {
+      function* (row: Row, now: number, event?: AutomationEvent.Message, manual = false) {
         const action = row.action
-        if (action.type === "shell") return yield* runShell(row, action, now, event)
+        if (action.type === "shell") return yield* runShell(row, action, now, event, manual)
         const run = row.run_count + 1
-        const dueAt = row.next_due_at ?? now
+        const dueAt = manual ? now : (row.next_due_at ?? now)
         const late = now - dueAt >= LATE_AFTER
         const id = `msg_${row.id}_${run}`
         // Commit the action result and advance the cursor or timer together, only after any handoff is durable.
@@ -532,7 +587,7 @@ const layer = Layer.effect(
               last_run_at: now,
               last_outcome: late ? "late" : "fired",
               retry_at: null,
-              ...advance(row, ended, done, event),
+              ...advance(row, ended, done, event, manual),
               time_updated: action.type === "code" ? ended : now,
             },
             { evenIfPaused: true },
@@ -559,73 +614,108 @@ const layer = Layer.effect(
           )
         }
 
-        if (action.type === "prompt") {
-          const text = event ? AutomationEvent.prompt(action.prompt, event) : action.prompt
-          if (event && Buffer.byteLength(text) > 32_768)
-            return yield* new InvalidError({ reason: "Event prompt exceeds 32 KiB" })
-          const target = yield* promptTarget(row, action.to)
-          // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
-          if (!event && action.to.session && row.last_message_id && (yield* pending(row.last_message_id))) {
-            yield* execution.wake(target)
-            return yield* settle(row, {
-              last_outcome: "skipped",
-              retry_at: null,
-              ...advance(row, yield* Clock.currentTimeMillis),
-              time_updated: now,
-            })
+        switch (action.type) {
+          case "prompt": {
+            const text = event ? AutomationEvent.prompt(action.prompt, event) : action.prompt
+            // One oversized event is skipped, so the watch moves past it instead of stopping on it.
+            if (event && Buffer.byteLength(text) > 32_768)
+              return yield* settle(row, {
+                last_outcome: "skipped",
+                last_output: "Event prompt exceeds 32 KiB",
+                retry_at: null,
+                ...advance(row, now, false, event, manual),
+                time_updated: now,
+              })
+            const target = yield* promptTarget(row, action.to)
+            // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
+            if (!event && action.to.session && row.last_message_id && (yield* pending(row.last_message_id))) {
+              yield* execution.wake(target)
+              return yield* settle(row, {
+                last_outcome: "skipped",
+                retry_at: null,
+                ...advance(row, yield* Clock.currentTimeMillis, false, undefined, manual),
+                time_updated: now,
+              })
+            }
+            return yield* admit(target, text, { last_output: deliverySummary(target, action.to.subagent) })
           }
-          return yield* admit(target, text, { last_output: deliverySummary(target, action.to.subagent) })
-        }
 
-        // The tools were authorized for the creating Session's agent and permissions, so a run needs that Session.
-        const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
-        if (!owner)
-          return yield* pauseWith(row, now, `The session that authorized this automation's tools no longer exists`)
-        if (owner.projectID !== row.project_id)
-          return yield* pauseWith(
-            row,
-            now,
-            "The session that authorized this automation's tools moved to another project",
-          )
-        const outcome = yield* AutomationCode.run(owner, action, {
-          messageID: SessionMessage.ID.make(id),
-          state: row.state,
-          now,
-          runs: row.run_count,
-          ...(event && { event: AutomationEvent.input(event) }),
-        }).pipe(inDirectory(row.directory))
-        if (!outcome.ok) return yield* codeFailed(row, now, outcome)
+          case "code": {
+            // The tools were authorized for the creating Session's agent and permissions, so a run needs that Session.
+            const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
+            if (!owner)
+              return yield* pauseWith(row, now, `The session that authorized this automation's tools no longer exists`)
+            if (owner.projectID !== row.project_id)
+              return yield* pauseWith(
+                row,
+                now,
+                "The session that authorized this automation's tools moved to another project",
+              )
+            // Tool and code runs need a local session, the same as creating an automation from one.
+            if (owner.location.workspaceID !== undefined)
+              return yield* pauseWith(
+                row,
+                now,
+                "The session that authorized this automation's tools runs in a workspace environment",
+              )
+            const outcome = yield* running(
+              row.id,
+              AutomationCode.run(owner, action, {
+                automationID: row.id,
+                messageID: SessionMessage.ID.make(id),
+                state: row.state,
+                now,
+                runs: row.run_count,
+                ...(event && { event: AutomationEvent.input(event) }),
+              }).pipe(inDirectory(row.directory)),
+            )
+            if (!outcome.ok && outcome.unavailable)
+              return yield* settle(row, {
+                last_outcome: "skipped",
+                last_output: `skipped: ${outcome.error}`,
+                retry_at: null,
+                ...advance(row, yield* Clock.currentTimeMillis, false, event, manual),
+                time_updated: now,
+              })
+            if (!outcome.ok) return yield* codeFailed(row, now, outcome, event, manual)
 
-        const values = {
-          ...(outcome.state !== undefined && { state: outcome.state }),
-          failures: 0,
-          last_output: outcome.output ?? null,
+            const values = {
+              ...(outcome.state !== undefined && { state: outcome.state }),
+              failures: 0,
+              last_output: outcome.output ?? null,
+            }
+            const send = outcome.send
+            if (!send) return yield* complete(values, outcome.done)
+            const sent = yield* promptTarget(row, send.to ?? { session: owner.id }).pipe(
+              Effect.flatMap((target) =>
+                admit(
+                  target,
+                  send.prompt,
+                  {
+                    ...values,
+                    last_output: AutomationCode.handoffOutput(
+                      deliverySummary(target, send.to?.subagent),
+                      outcome.output,
+                    ),
+                  },
+                  outcome.done,
+                ),
+              ),
+              Effect.result,
+            )
+            if (Result.isFailure(sent)) {
+              const error = sent.failure
+              if (error instanceof InvalidError || error instanceof FileSystem.DirectoryNotFoundError)
+                return yield* error
+              return yield* codeFailed(row, now, { ok: false, output: outcome.output, error: error.message }, event, manual)
+            }
+            return
+          }
+          default:
+            return absurd<void>(action)
         }
-        const send = outcome.send
-        if (!send) return yield* complete(values, outcome.done)
-        const sent = yield* promptTarget(row, send.to ?? { session: owner.id }).pipe(
-          Effect.flatMap((target) =>
-            admit(
-              target,
-              send.prompt,
-              {
-                ...values,
-                last_output: AutomationCode.handoffOutput(deliverySummary(target, send.to?.subagent), outcome.output),
-              },
-              outcome.done,
-            ),
-          ),
-          Effect.result,
-        )
-        if (Result.isFailure(sent))
-          return yield* codeFailed(row, now, {
-            ok: false,
-            output: outcome.output,
-            error: sent.failure.message,
-            invalid: sent.failure instanceof InvalidError || sent.failure instanceof FileSystem.DirectoryNotFoundError,
-          })
       },
-      (effect, row, now, _event?: AutomationEvent.Message) =>
+      (effect, row, now, _event?: AutomationEvent.Message, _manual?: boolean) =>
         effect.pipe(Effect.catchTag("Automation.InvalidError", (error) => pauseWith(row, now, error.reason))),
     )
 
@@ -634,7 +724,7 @@ const layer = Layer.effect(
       const due = row.next_due_at
       if (due === null) return
       // Claimed for each run, not once per tick: the lease may have passed to another process since the tick began.
-      if (!(yield* claimLeader(now))) return
+      if (!(yield* lease.claim(now))) return
       // A slot that only comes up late, after the automation expired (downtime, a retry), never runs.
       if (expired(row, now) && now - due >= LATE_AFTER) {
         return yield* settle(row, {
@@ -749,45 +839,22 @@ const layer = Layer.effect(
     // Claim once on startup even with nothing active: a finished automation may have left a prompt pending.
     let leadership: "unchecked" | "leader" | "follower" = "unchecked"
 
-    const claimLeader = Effect.fnUntraced(function* (now: number) {
-      const value = { owner: ownerID, until: now + LEADER_TTL }
-      const claimed = yield* db
-        .insert(KVTable)
-        .values({ key: LEADER_KEY, value, time_created: now, time_updated: now })
-        .onConflictDoUpdate({
-          target: KVTable.key,
-          set: { value, time_updated: now },
-          where: sql`json_extract(${KVTable.value}, '$.owner') = ${ownerID} or json_extract(${KVTable.value}, '$.until') <= ${now}`,
-        })
-        .returning({ key: KVTable.key })
-        .get()
-        .pipe(Effect.orDie)
-      return claimed !== undefined
-    })
+    const lease = yield* LeaderLease.make({ key: LEADER_KEY, owner: ownerID, ttl: LEADER_TTL })
 
     const releaseLeader = Effect.gen(function* () {
       yield* FiberMap.clear(watches)
       leadership = "follower"
-      yield* db
-        .delete(KVTable)
-        .where(and(eq(KVTable.key, LEADER_KEY), sql`json_extract(${KVTable.value}, '$.owner') = ${ownerID}`))
-        .run()
-        .pipe(Effect.ignore)
+      yield* lease.release
     })
 
     const heartbeat = Clock.currentTimeMillis.pipe(
-      Effect.flatMap(claimLeader),
+      Effect.flatMap(lease.claim),
       Effect.ignore,
       Effect.schedule(Schedule.spaced(LEADER_TTL / 3)),
     )
 
     // Re-check the original placement and the resource-specific grant before opening a stream or running an action.
     const checkWatch = Effect.fnUntraced(function* (row: Row, server: string) {
-      const config = yield* settings(row.directory)
-      if (!config.enabled || !config.events)
-        return yield* new InvalidError({
-          reason: "Event automations are disabled",
-        })
       const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
       if (
         !owner ||
@@ -819,6 +886,16 @@ const layer = Layer.effect(
       }).pipe(inDirectory(row.directory))
     })
 
+    // Like a timer, a watch where automations are off stays active and is checked again later. It starts from now
+    // when it reopens, so nothing that happened while it was off runs.
+    const disableWatch = (row: Row, now: number) =>
+      settle(row, {
+        last_outcome: "disabled",
+        retry_at: now + DISABLED_RETRY,
+        event_position: row.event_position && { ...row.event_position, cursor: null },
+        time_updated: now,
+      })
+
     const expireWatch = (row: Row, now: number) =>
       settle(row, {
         status: "done",
@@ -838,62 +915,56 @@ const layer = Layer.effect(
         if (row.status !== "active" || trigger.type !== "event") return Stream.empty
         const now = yield* Clock.currentTimeMillis
         if (row.expires_at !== null && now >= row.expires_at) return Stream.fromEffectDrain(expireWatch(row, now))
+        if (!(yield* settings(row.directory)).enabled) return Stream.fromEffectDrain(disableWatch(row, now))
         yield* checkWatch(row, trigger.server)
         const position = row.event_position
         if (!position)
           return yield* new InvalidError({
             reason: "No authorized event watch",
           })
-        if (position.cursor === null)
-          return yield* new InvalidError({
-            reason: "No replay cursor; recreate the watch to start from now",
-          })
-        const stream = yield* AutomationEvent.resolve(trigger, position.cursor).pipe(inDirectory(row.directory))
-        // Even a crash before the first heartbeat must not silently turn a restart into a fresh watch.
-        if (position.cursor === undefined) yield* settle(row, { event_position: { ...position, cursor: null } })
+        const stream = yield* AutomationEvent.follow(trigger, { cursor: position.cursor ?? null, seen: [] }).pipe(
+          inDirectory(row.directory),
+        )
         return stream.pipe(
           Stream.takeWhileEffect(
-            Effect.fnUntraced(function* (message) {
+            Effect.fnUntraced(function* (update) {
+              if (update.type === "pending") return true
               const current = yield* find(id)
               const at = yield* Clock.currentTimeMillis
-              if (current.status !== "active" || !(yield* claimLeader(at))) return false
+              if (current.status !== "active" || !(yield* lease.claim(at))) return false
               if (current.expires_at !== null && at >= current.expires_at) {
                 yield* expireWatch(current, at)
                 return false
               }
+              if (!(yield* settings(current.directory)).enabled) {
+                yield* disableWatch(current, at)
+                return false
+              }
               yield* checkWatch(current, trigger.server)
-              if (message.type !== "event") {
+              if (update.type === "position") {
                 yield* settle(current, {
-                  event_position: {
-                    ...position,
-                    ...current.event_position,
-                    cursor: message.cursor,
-                  },
+                  event_position: { ...position, ...current.event_position, cursor: update.position.cursor },
                 })
                 return true
               }
-              if (current.event_position?.id === message.eventId) return true
-              yield* runAction(current, at, message)
+              yield* runAction(current, at, update).pipe(
+                Effect.catchIf(
+                  (error) => !(error instanceof FileSystem.DirectoryNotFoundError),
+                  (error) =>
+                    settle(current, {
+                      last_outcome: "failed",
+                      last_output: AutomationCode.boundedOutput(error.message),
+                      retry_at: null,
+                      ...advance(current, at, false, update),
+                      time_updated: at,
+                    }),
+                ),
+              )
               return (yield* find(id)).status === "active"
             }, delivery.withPermit),
           ),
         )
-      }).pipe(
-        Stream.unwrap,
-        Stream.tapError(
-          Effect.fnUntraced(function* (error) {
-            if (error instanceof AutomationEvent.Disconnected && (yield* find(id)).event_position?.cursor == null)
-              return yield* new InvalidError({ reason: "No replay cursor; recreate the watch to start from now" })
-          }),
-        ),
-        // Only a validated, processed message resets Stream.retry, never opening an empty stream.
-        Stream.retry(
-          Schedule.exponential("1 second").pipe(
-            Schedule.while(({ input, attempt }) => input instanceof AutomationEvent.Disconnected && attempt <= 3),
-          ),
-        ),
-        Stream.runDrain,
-      )
+      }).pipe(Stream.unwrap, Stream.runDrain)
       const run =
         expires === null
           ? open
@@ -924,17 +995,37 @@ const layer = Layer.effect(
     })
 
     // The lease/doorbell loop also sees changes from other processes. It never polls a producer for events.
-    const reconcileWatches = Effect.gen(function* () {
+    const reconcileWatches = Effect.fnUntraced(function* (now: number) {
       const active = yield* db
-        .select({ id: AutomationTable.id, expires: AutomationTable.expires_at })
+        .select()
         .from(AutomationTable)
-        .where(and(eq(AutomationTable.status, "active"), isNull(AutomationTable.next_due_at)))
+        .where(
+          and(
+            eq(AutomationTable.status, "active"),
+            isNull(AutomationTable.next_due_at),
+            or(isNull(AutomationTable.retry_at), lte(AutomationTable.retry_at, now)),
+          ),
+        )
         .all()
         .pipe(Effect.orDie)
       const ids = new Set(active.map((row) => row.id))
       for (const [id] of Array.from(watches)) if (!ids.has(id)) yield* FiberMap.remove(watches, id)
-      for (const row of active)
-        yield* FiberMap.run(watches, row.id, watch(row.id, row.expires), { onlyIfMissing: true })
+      for (const row of active) {
+        // An open watch whose directory turned automations off closes now, not on its next event. Its directory is
+        // already loaded, so reading its config is cheap.
+        if (yield* FiberMap.has(watches, row.id)) {
+          // A missing directory is left to the watch, which pauses on it.
+          const enabled = yield* settings(row.directory).pipe(
+            Effect.map((config) => config.enabled),
+            Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+          )
+          if (enabled) continue
+          yield* FiberMap.remove(watches, row.id)
+          yield* disableWatch(row, now)
+          continue
+        }
+        yield* FiberMap.run(watches, row.id, watch(row.id, row.expires_at), { onlyIfMissing: true })
+      }
       return active.length
     })
 
@@ -949,7 +1040,7 @@ const layer = Layer.effect(
         return yield* idle
       }
       const now = yield* Clock.currentTimeMillis
-      if (!(yield* claimLeader(now))) {
+      if (!(yield* lease.claim(now))) {
         yield* FiberMap.clear(watches)
         leadership = "follower"
         return yield* idle
@@ -963,7 +1054,7 @@ const layer = Layer.effect(
         return yield* idle
       }
       // No timer tick or next-slot query for event-only databases; timer-only databases need no extra probe.
-      if ((yield* reconcileWatches) > 0 && !(yield* hasActiveRows(true))) return yield* idle
+      if ((yield* reconcileWatches(now)) > 0 && !(yield* hasActiveRows(true))) return yield* idle
       yield* Effect.scoped(
         Effect.forkScoped(heartbeat).pipe(
           Effect.andThen(
@@ -979,7 +1070,18 @@ const layer = Layer.effect(
       if (wait > 0) yield* doorbell.await.pipe(Effect.timeoutOption(wait))
     })
 
-    const run = Effect.forever(loop).pipe(Effect.ensuring(releaseLeader))
+    // A storage failure (a full disk, a lock held past busy_timeout) dies inside the loop's own queries. Log it and try
+    // again after MAX_SLEEP instead of ending the scheduler for the life of the process. A failure that races shutdown
+    // carries an interrupt too, and still stops the loop.
+    const run = Effect.forever(
+      loop.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) =>
+            Effect.logError("automation scheduler failed", { cause }).pipe(Effect.andThen(Effect.sleep(MAX_SLEEP))),
+        ),
+      ),
+    ).pipe(Effect.ensuring(releaseLeader))
 
     const resolveZone = (tz: string | undefined) => {
       if (tz === undefined) return Effect.succeed(DateTime.zoneMakeLocal())
@@ -1004,7 +1106,7 @@ const layer = Layer.effect(
           if (Option.isNone(at)) return yield* new InvalidError({ reason: `Invalid time: ${trigger.at}` })
           if (at.value <= now) return yield* new InvalidError({ reason: `Time is in the past: ${trigger.at}` })
           const stored: Trigger = RELATIVE.test(trigger.at.trim())
-            ? { type: "at", at: new Date(at.value).toISOString(), tz: trigger.tz }
+            ? { ...trigger, at: new Date(at.value).toISOString() }
             : trigger
           return { trigger: stored, due: at.value }
         }
@@ -1027,6 +1129,8 @@ const layer = Layer.effect(
           if (next === undefined) return yield* new InvalidError({ reason: `cron never runs: ${trigger.cron}` })
           return { trigger, due: next }
         }
+        default:
+          return absurd<{ trigger: Trigger; due: number | null }>(trigger)
       }
     })
 
@@ -1040,42 +1144,54 @@ const layer = Layer.effect(
       invocation?: Invocation,
     ) {
       const action = input.action
-      if (action.type === "prompt") {
-        const to = action.to ?? (owner === undefined ? undefined : { session: owner.id })
-        if (to === undefined)
-          return yield* new InvalidError({ reason: "A prompt action needs `to` when there is no session" })
-        // Another project's Session is out of reach, as it is for the automation tools.
-        if (to.session !== undefined && (yield* sessions.get(to.session)).projectID !== projectID)
-          return yield* new InvalidError({ reason: `Session ${to.session} is in another project` })
-        if (to.subagent !== undefined) {
-          // The child of each run hangs off the creating Session.
-          if (owner === undefined)
-            return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
-          yield* subagent(owner, to.subagent, invocation)
+      switch (action.type) {
+        case "prompt": {
+          const to = action.to ?? (owner === undefined ? undefined : { session: owner.id })
+          if (to === undefined)
+            return yield* new InvalidError({ reason: "A prompt action needs `to` when there is no session" })
+          // Another project's Session is out of reach, as it is for the automation tools.
+          if (to.session !== undefined && (yield* sessions.get(to.session)).projectID !== projectID)
+            return yield* new InvalidError({ reason: `Session ${to.session} is in another project` })
+          if (to.subagent !== undefined) {
+            // The child of each run hangs off the creating Session.
+            if (owner === undefined)
+              return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
+            yield* subagent(owner, to.subagent, invocation, to.model)
+          }
+          return { type: "prompt" as const, prompt: action.prompt, to }
         }
-        return { type: "prompt" as const, prompt: action.prompt, to }
+        case "shell": {
+          if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
+          yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
+            instances.provide(owner),
+            Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
+          )
+          return action
+        }
+        case "code": {
+          // Tool permissions are asked in, and checked against, the creating Session.
+          if (owner === undefined) return yield* new InvalidError({ reason: "A code action needs a session" })
+          const code = { type: "code" as const, code: action.code, args: action.args }
+          yield* AutomationCode.authorize(owner, input.name, trigger, code, invocation).pipe(
+            inDirectory(directory),
+            Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
+          )
+          return code
+        }
+        default:
+          return absurd<Action>(action)
       }
-      if (action.type === "shell") {
-        if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
-        yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
-          instances.provide(owner),
-          Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
-        )
-        return action
-      }
-      // Tool permissions are asked in, and checked against, the creating Session.
-      if (owner === undefined) return yield* new InvalidError({ reason: "A code action needs a session" })
-      const code = { type: "code" as const, code: action.code, args: action.args }
-      yield* AutomationCode.authorize(owner, input.name, trigger, code, invocation).pipe(
-        inDirectory(directory),
-        Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
-      )
-      return code
     })
 
     return Service.of({
       create: Effect.fn("Automation.create")(function* (input, invocation) {
         const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
+        // Every action type outlives its creating session and runs against this server, so a session
+        // confined to a workspace environment may not create one.
+        if (owner?.location.workspaceID !== undefined)
+          return yield* new InvalidError({
+            reason: "Create an automation from a local session, not one in a workspace environment",
+          })
         const directory = owner?.location.directory ?? input.directory ?? os.homedir()
         if (!path.isAbsolute(directory))
           return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
@@ -1087,11 +1203,7 @@ const layer = Layer.effect(
         if (!config.enabled) return yield* new DisabledError()
         if (input.trigger.type === "event") {
           const trigger = input.trigger
-          if (!config.events)
-            return yield* new InvalidError({
-              reason: "Event automations require experimental.mcp_events",
-            })
-          if (!owner || !invocation || owner.location.workspaceID !== undefined)
+          if (!owner || !invocation)
             return yield* new InvalidError({
               reason: "Create an event automation from a tool call in a local session",
             })
@@ -1109,7 +1221,7 @@ const layer = Layer.effect(
               resources: [trigger.server],
               metadata: { automation: input.name, trigger },
             })
-            yield* AutomationEvent.resolve(trigger).pipe(
+            yield* AutomationEvent.check(trigger).pipe(
               Effect.mapError((error) => new InvalidError({ reason: error.message })),
             )
           }).pipe(inDirectory(directory), Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory))
@@ -1156,9 +1268,22 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         yield* doorbell.open
-        return toInfo(row)
+        return info(row)
       }),
       list: Effect.fn("Automation.list")(function* (input) {
+        if (input?.sessionID !== undefined) {
+          const session = yield* sessions.get(input.sessionID)
+          if (!(yield* visible(session.location.directory))) return yield* new DisabledError()
+        }
+        const directory = input?.directory
+        if (directory !== undefined && !path.isAbsolute(directory))
+          return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
+        if (directory !== undefined && !(yield* visible(directory))) return yield* new DisabledError()
+        // Reading ownership must not record a Project for a folder that was only asked about.
+        const owner =
+          directory === undefined
+            ? undefined
+            : (yield* projects.resolve(AbsolutePath.make(directory), { persist: false })).id
         const rows = yield* db
           .select()
           .from(AutomationTable)
@@ -1171,14 +1296,21 @@ const layer = Layer.effect(
           .orderBy(asc(AutomationTable.time_created), asc(AutomationTable.id))
           .all()
           .pipe(Effect.orDie)
-        return rows.map(toInfo)
+        // A deleted folder may no longer resolve to its Project, so also match automations that ran there.
+        const matching = rows.filter(
+          (row) => directory === undefined || row.project_id === owner || row.directory === directory,
+        )
+        const shown = new Set(
+          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
+        )
+        return matching.filter((row) => shown.has(row.directory)).map(info)
       }),
-      get: Effect.fn("Automation.get")(function* (id) {
-        return toInfo(yield* find(id))
+      get: Effect.fn("Automation.get")(function* (id, options) {
+        return info(yield* findVisible(id, options?.projectID))
       }),
       pause: Effect.fn("Automation.pause")(function* (id) {
-        const row = yield* find(id)
-        if (row.status !== "active") return toInfo(row)
+        const row = yield* findVisible(id)
+        if (row.status !== "active") return info(row)
         yield* db
           .update(AutomationTable)
           .set({ status: "paused", time_updated: yield* Clock.currentTimeMillis })
@@ -1186,11 +1318,11 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         if (row.trigger.type === "event") yield* FiberMap.remove(watches, id)
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
       }),
       resume: Effect.fn("Automation.resume")(function* (id) {
-        const row = yield* find(id)
-        if (row.status !== "paused") return toInfo(row)
+        const row = yield* findVisible(id)
+        if (row.status !== "paused") return info(row)
         const now = yield* Clock.currentTimeMillis
         // An `at` that fell due while paused runs once, late, unless it has expired; a repeating automation resumes at
         // its next slot.
@@ -1210,10 +1342,33 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         yield* doorbell.open
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
+      }),
+      runNow: Effect.fn("Automation.runNow")(function* (id) {
+        const row = yield* findVisible(id)
+        if (row.status !== "active")
+          return yield* new InvalidError({ reason: "Resume the automation before running it" })
+        // An event watch's action expects the event that triggered it.
+        if (row.trigger.type === "event")
+          return yield* new InvalidError({ reason: "An event automation runs only when its event arrives" })
+        const now = yield* Clock.currentTimeMillis
+        yield* runAction(row, now, undefined, true).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+            const error = Cause.squash(cause)
+            if (error instanceof FileSystem.DirectoryNotFoundError)
+              return pauseWith(row, now, `Directory no longer exists: ${error.directory}`)
+            return settle(row, {
+              last_outcome: "failed",
+              last_output: AutomationCode.boundedOutput(error instanceof Error ? error.message : String(error)),
+              time_updated: now,
+            })
+          }),
+        )
+        return info(yield* find(id))
       }),
       remove: Effect.fn("Automation.remove")(function* (id) {
-        yield* find(id)
+        yield* findVisible(id)
         yield* db.delete(AutomationTable).where(eq(AutomationTable.id, id)).run().pipe(Effect.orDie)
         yield* FiberMap.remove(watches, id)
       }),

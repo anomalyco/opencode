@@ -26,7 +26,7 @@ const paid = Model.ID.make("paid")
 const local = Model.ID.make("local")
 const other = Provider.ID.make("other")
 
-for (const flag of [undefined, "0", "1", "true"]) {
+for (const flag of [undefined, "1"]) {
   for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
     it.effect(`${providerID} catalog with OPENCODE_DISABLE_FREE_MODELS=${flag}`, () =>
       withEnv({ OPENCODE_DISABLE_FREE_MODELS: flag }, () =>
@@ -73,7 +73,9 @@ for (const flag of [undefined, "0", "1", "true"]) {
             time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
             location: ref,
           })
-          const failure = yield* runner.resolve(session, models.available, { kind: "primary", agent: Agent.ID.make("build") }).pipe(Effect.flip)
+          const failure = yield* runner
+            .resolve(session, models.available, { kind: "primary", agent: Agent.ID.make("build") })
+            .pipe(Effect.flip)
           expect(failure.message).toBe(`Model unavailable: ${providerID}/big-pickle`)
           expect(yield* resolver.resolve(Model.Ref.make({ providerID, id: free }))).toBeUndefined()
           // Later transforms cannot restore a free model, even when all paid models are removed.

@@ -26,7 +26,7 @@ const server = createServer((request, response) => {
 })
 
 const get = (extra = "") =>
-  `{ challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: "localhost", timeout: 1000, userVerification: "discouraged"${extra} }`
+  `{ challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: "localhost", timeout: 250, userVerification: "discouraged"${extra} }`
 
 const create = `{ challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { id: "localhost", name: "Test" }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: "a", displayName: "A" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], authenticatorSelection: { residentKey: "required", userVerification: "discouraged" }, timeout: 1000 }`
 

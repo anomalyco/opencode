@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test"
-import type { SessionMessageAssistant, SessionMessageInfo, SessionMessageUser } from "@opencode/client/promise"
+import type {
+  SessionMessageAssistant,
+  SessionMessageInfo,
+  SessionMessageUser,
+  SessionStatus,
+} from "@opencode/client/promise"
 import { Predicate } from "effect"
 import { createRoot } from "solid-js"
-import { commentaryRuns, subagentReport } from "../storybook/current-session-fixtures"
+import { commentaryRuns, subagentReport } from "../lab/current-session-fixtures"
 import { timelinePresets, type TimelineDetail } from "../timeline/detail"
-import type { TimelineRow } from "../timeline/timeline-row"
+import { TimelineRow } from "../timeline/timeline-row"
 import { createNextTimelineProjection, workedDuration } from "./projection"
-import { replayScript, scenarios } from "./stories/session-replay"
+import { replayScript, scenarios } from "./lab/session-replay"
 
 const messagesOnly = timelinePresets.find((preset) => preset.id === "text-only")!.value
 
@@ -88,6 +93,108 @@ describe("New timeline projection", () => {
     })
 
     expect(groups).toEqual(["first", "notice", "second"])
+  })
+
+  describe("a run of thoughts", () => {
+    const everything = timelinePresets.find((preset) => preset.id === "everything")!.value
+
+    const reasoning = (created: number, completed?: number) =>
+      ({ type: "reasoning", text: "Checking the folder.", time: { created, completed } }) as const
+
+    const shell = {
+      id: "shell",
+      type: "tool",
+      name: "shell",
+      state: { status: "running", input: { command: "ls" }, metadata: {} },
+      time: { created: 5 },
+    } as const
+
+    const user = { id: "user", type: "user", text: "Go", time: { created: 0 } } as const
+
+    // Each row the turn shows after the prompt, with the parts it holds.
+    const rowsAfterPrompt = (
+      messages: SessionMessageInfo[],
+      status: SessionStatus,
+      detail: TimelineDetail = everything,
+    ) =>
+      createRoot((dispose) => {
+        const projection = createNextTimelineProjection({
+          sessionMessages: () => messages,
+          status: () => status,
+          timelineDetail: () => detail,
+        })
+
+        const result = projection.rows().flatMap((row) => {
+          if (Predicate.isTagged(row, "Thinking"))
+            return [`Thinking ${[...(row.before ?? []), row.ref].map((ref) => ref.partID).join(",")}`]
+
+          if (!Predicate.isTagged(row, "AssistantPart")) return []
+          const refs = row.group.type === "part" ? [row.group.ref] : row.group.refs
+
+          return [`${row.group.type} ${refs.map((ref) => ref.partID).join(",")}`]
+        })
+
+        dispose()
+
+        return result
+      })
+
+    test("thoughts from steps one after another read as one", () => {
+      const messages: SessionMessageInfo[] = [
+        user,
+        step("a", 1, { content: [reasoning(1, 2)], time: { created: 1, completed: 2 } }),
+        step("b", 3, { content: [{ type: "text", text: "" }, reasoning(3, 4), shell], time: { created: 3 } }),
+      ]
+
+      expect(rowsAfterPrompt(messages, { type: "idle" })).toEqual(["thought a:reasoning:0,b:reasoning:0", "part shell"])
+    })
+
+    test("text between two thoughts keeps them apart", () => {
+      const messages: SessionMessageInfo[] = [
+        user,
+        step("a", 1, {
+          content: [reasoning(1, 2), { type: "text", text: "Looking." }, reasoning(3, 4)],
+          time: { created: 1, completed: 4 },
+        }),
+      ]
+
+      expect(rowsAfterPrompt(messages, { type: "idle" })).toEqual([
+        "part a:reasoning:0",
+        "part a:text:0",
+        "part a:reasoning:1",
+      ])
+    })
+
+    test("a finished thought stays Thinking while the model may think again", () => {
+      const messages: SessionMessageInfo[] = [
+        user,
+        step("a", 1, { content: [reasoning(1, 2)], time: { created: 1, completed: 2 } }),
+        step("b", 3, { content: [], time: { created: 3 } }),
+      ]
+
+      expect(rowsAfterPrompt(messages, { type: "busy" })).toEqual(["Thinking a:reasoning:0"])
+    })
+
+    test("the next thought joins the live one", () => {
+      const messages: SessionMessageInfo[] = [
+        user,
+        step("a", 1, { content: [reasoning(1, 2)], time: { created: 1, completed: 2 } }),
+        step("b", 3, { content: [reasoning(3)], time: { created: 3 } }),
+      ]
+
+      expect(rowsAfterPrompt(messages, { type: "busy" })).toEqual(["Thinking a:reasoning:0,b:reasoning:0"])
+      expect(rowsAfterPrompt(messages, { type: "busy" }, detailed)).toEqual(["Thinking a:reasoning:0,b:reasoning:0"])
+    })
+
+    test("a call settles the thoughts before it", () => {
+      const messages: SessionMessageInfo[] = [
+        user,
+        step("a", 1, { content: [reasoning(1, 2)], time: { created: 1, completed: 2 } }),
+        step("b", 3, { content: [reasoning(3, 4), shell], time: { created: 3 } }),
+      ]
+
+      expect(rowsAfterPrompt(messages, { type: "busy" })).toEqual(["thought a:reasoning:0,b:reasoning:0", "part shell"])
+    })
   })
 
   test("a subagent's report shows above the status line before the agent takes it, and the user's input below", () => {
@@ -306,7 +413,8 @@ describe("New timeline projection", () => {
       { id: "user", type: "user", text: "Go", time: { created: 0 } },
       moved("into", 1, "/repo", "/repo-worktree"),
       moved("again", 2, "/repo-worktree", "/repo-worktree"),
-      moved("back", 3, "/repo-worktree", "/repo"),
+      step("step", 3, { content: [{ type: "text", text: "Done." }], time: { created: 3, completed: 4 } }),
+      moved("back", 5, "/repo-worktree", "/repo"),
     ]
 
     const notices = createRoot((dispose) => {
@@ -324,7 +432,155 @@ describe("New timeline projection", () => {
 
     expect(notices).toEqual(["into", "back"])
   })
+
+  test("switches before one prompt draw one notice, naming the agent and the model the last switches chose", () => {
+    const model = { id: "next", providerID: "provider" }
+
+    const messages: SessionMessageInfo[] = [
+      { id: "user", type: "user", text: "Go", time: { created: 0 } },
+      step("step", 1, { time: { created: 1, completed: 2 } }),
+      {
+        id: "moved",
+        type: "location-switched",
+        location: { directory: "/b" },
+        previous: { location: { directory: "/a" } },
+        time: { created: 3 },
+      },
+      { id: "model", type: "model-switched", model, time: { created: 4 } },
+      { id: "agent", type: "agent-switched", agent: "build", time: { created: 5 } },
+      { id: "again", type: "agent-switched", agent: "plan", time: { created: 6 } },
+      { id: "last", type: "model-switched", model: { ...model, variant: "high" }, time: { created: 7 } },
+      { id: "next", type: "user", text: "Continue", time: { created: 8 } },
+    ]
+
+    const notices = createRoot((dispose) => {
+      const projection = createNextTimelineProjection({
+        sessionMessages: () => messages,
+        status: () => ({ type: "idle" }),
+        timelineDetail: () => detailed,
+      })
+
+      const result = projection
+        .rows()
+        .flatMap((row) => (Predicate.isTagged(row, "Notice") ? [[row.messageID, row.alongside, row.from]] : []))
+
+      dispose()
+
+      return result
+    })
+
+    expect(notices).toEqual([
+      ["moved", undefined, undefined],
+      ["last", "again", "model"],
+    ])
+  })
+
+  test("a switch back to where the switches before one prompt started draws nothing", () => {
+    const first = { id: "first", providerID: "provider" }
+
+    const second = { id: "second", providerID: "provider" }
+
+    const notices = switchNotices([
+      { id: "model", type: "model-switched", model: second, previous: first, time: { created: 3 } },
+      { id: "back", type: "model-switched", model: first, previous: second, time: { created: 4 } },
+      {
+        id: "into",
+        type: "location-switched",
+        location: { directory: "/repo-worktree" },
+        previous: { location: { directory: "/repo" } },
+        time: { created: 5 },
+      },
+      {
+        id: "out",
+        type: "location-switched",
+        location: { directory: "/repo" },
+        previous: { location: { directory: "/repo-worktree" } },
+        time: { created: 6 },
+      },
+    ])
+
+    expect(notices).toEqual([])
+  })
+
+  test("a model switch replaced by a variant switch names the change since the first one", () => {
+    const first = { id: "first", providerID: "provider" }
+
+    const second = { id: "second", providerID: "provider" }
+
+    const notices = switchNotices([
+      { id: "model", type: "model-switched", model: second, previous: first, time: { created: 3 } },
+      {
+        id: "variant",
+        type: "model-switched",
+        model: { ...second, variant: "high" },
+        previous: second,
+        time: { created: 4 },
+      },
+    ])
+
+    expect(notices).toEqual([["variant", undefined, "model"]])
+  })
+
+  // The turn gap holds the gap above the prompt. Without it the notice would hold that gap, and give it up, on
+  // screen, when the page above loads and puts the turn gap between them.
+  test("a prompt after leading notices has its turn gap before older history loads above them", () => {
+    const loaded: SessionMessageInfo[] = [
+      {
+        id: "moved",
+        type: "location-switched",
+        location: { directory: "/repo-worktree" },
+        previous: { location: { directory: "/repo" } },
+        time: { created: 2 },
+      },
+      { id: "next", type: "user", text: "Continue", time: { created: 3 } },
+    ]
+
+    const keys = (messages: SessionMessageInfo[]) =>
+      createRoot((dispose) => {
+        const projection = createNextTimelineProjection({
+          sessionMessages: () => messages,
+          status: () => ({ type: "idle" }),
+          timelineDetail: () => detailed,
+        })
+
+        const result = projection.rows().map(TimelineRow.key)
+        dispose()
+
+        return result
+      })
+
+    expect(keys(loaded)).toEqual(["notice:moved", "turn-gap:next", "user-message:next"])
+    expect(keys([{ id: "user", type: "user", text: "Go", time: { created: 0 } }, ...loaded]).slice(-3)).toEqual(
+      keys(loaded),
+    )
+  })
 })
+
+// The notices a projection draws for switches made after a step, before the next prompt.
+function switchNotices(switches: SessionMessageInfo[]) {
+  const messages: SessionMessageInfo[] = [
+    { id: "user", type: "user", text: "Go", time: { created: 0 } },
+    step("step", 1, { time: { created: 1, completed: 2 } }),
+    ...switches,
+    { id: "next", type: "user", text: "Continue", time: { created: 10 } },
+  ]
+
+  return createRoot((dispose) => {
+    const projection = createNextTimelineProjection({
+      sessionMessages: () => messages,
+      status: () => ({ type: "idle" }),
+      timelineDetail: () => detailed,
+    })
+
+    const result = projection
+      .rows()
+      .flatMap((row) => (Predicate.isTagged(row, "Notice") ? [[row.messageID, row.alongside, row.from]] : []))
+
+    dispose()
+
+    return result
+  })
+}
 
 describe("workedDuration", () => {
   test("a turn the user did not start runs from the agent's first step to the end of the stopped one", () => {

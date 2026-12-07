@@ -42,8 +42,6 @@ export default function SessionBtwPanel(props: { btw: BtwModel; session: Mounted
   const failureDetail = (value: BtwFailure) => {
     if (value.reason === "empty") return ctx.t("error.empty")
 
-    if (value.reason === "timeout") return ctx.t("error.timeout")
-
     if (value.reason === "error") return value.message
 
     return undefined

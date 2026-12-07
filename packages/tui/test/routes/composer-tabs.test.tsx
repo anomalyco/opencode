@@ -95,3 +95,8 @@ test("the picker opens on the first busy tab, else Subagents", () => {
 
   expect(busyTab(counts([], []))).toBe("subagents")
 })
+
+test("the picker opens on running subagents whatever else runs", () => {
+  for (const scripts of [0, 1, 2])
+    for (const shells of [0, 1, 2]) expect(busyTab({ scripts, subagents: 1, shells })).toBe("subagents")
+})

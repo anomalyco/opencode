@@ -2,22 +2,21 @@ import { getFilename } from "@opencode/util/path"
 import type { Project } from "@/runtime/server/types"
 import type { SessionInfo } from "@opencode/client/promise"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { createMemo, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
+import { createMemo, createSignal, onCleanup, startTransition, untrack, useContext, type Accessor } from "solid-js"
+import { parseSessionID } from "@opencode/util/session-mention"
 import { commandPaletteOptions, useCommand, type CommandOption } from "@/shell/commands/command"
-import { useFile } from "@/workspaces/files/model"
-import type { ServerCtx } from "@/runtime/server/runtime"
-import { useServer } from "@/runtime/server/current"
+import { FileContext } from "@/workspaces/files/model"
+import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
+import { isServerFailed } from "@/runtime/server/health-machine"
 import { useLanguage } from "@/runtime/i18n/language"
 import type { LocalProject } from "@/shell/state/layout"
-import { ServerConnection } from "@/runtime/server/registry"
-import { useServerSDK } from "@/runtime/server/client"
+import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useTabs } from "@/shell/tabs/tabs"
 import { displayName } from "@opencode/ui/project-avatar"
 import { projectForSession } from "@/shell/layout/helpers"
 import { mergeRootSessionIndex } from "@/runtime/server/session-index"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
-import { looksLikeSessionID } from "@/session/search"
 import { createSettingsPaletteEntries } from "@/settings/palette"
 import type { SettingsSearchResult } from "@/settings/search-results"
 import {
@@ -80,16 +79,6 @@ export function createCommandPaletteFileEntry(path: string, category: string): C
   }
 }
 
-export function createCommandPaletteFileOpener(onOpenFile?: (path: string) => void) {
-  const links = usePluginHost().links
-  const attachment = usePluginAttachment()
-
-  return (path: string) => {
-    links.open({ href: path, exact: true, background: true, session: attachment.current() })
-    onOpenFile?.(path)
-  }
-}
-
 /** Previews the highlighted command and reverts the preview unless the palette commits to that command. */
 export function createPaletteHighlight() {
   let state = INITIAL_PALETTE_HIGHLIGHT_STATE
@@ -129,25 +118,19 @@ export function createPaletteHighlight() {
   }
 }
 
-export function createCommandPaletteModel(props: { filesOnly?: () => boolean; onOpenFile?: (path: string) => void }) {
+export function createCommandPaletteModel() {
   const command = useCommand()
   const language = useLanguage()
-  const file = useFile()
+  const file = useContext(FileContext)
   const dialog = useDialog()
-  const serverSDK = useServerSDK()
-  const serverCtx = useServer().ctx
+  const global = useGlobal()
   const appTabs = useTabs()
+  const links = usePluginHost().links
   const attachment = usePluginAttachment()
-  const openFile = createCommandPaletteFileOpener(props.onOpenFile)
   const settings = createSettingsPaletteEntries()
   const preview = createPaletteHighlight()
-  const filesOnly = () => props.filesOnly?.() ?? false
 
-  const allowedCommands = createMemo(() => {
-    if (filesOnly()) return []
-
-    return commandPaletteOptions(command.options)
-  })
+  const allowedCommands = createMemo(() => commandPaletteOptions(command.options))
 
   const commandEntries = createMemo(() => {
     const category = language.t("palette.group.commands")
@@ -174,6 +157,7 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
   })
 
   const recentFileEntries = createMemo(() => {
+    if (!file) return []
     const all = attachment.files.opened()
     const active = attachment.files.active()
     const order = active ? [active, ...all.filter((path) => path !== active)] : all
@@ -182,30 +166,7 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
     return order.slice(0, ENTRY_LIMIT).map((path) => createCommandPaletteFileEntry(path, category))
   })
 
-  const rootFileEntries = createMemo(() => {
-    const category = language.t("palette.group.files")
-
-    return file.tree
-      .children("")
-      .filter((node) => node.type === "file")
-      .map((node) => node.path)
-      .sort((a, b) => a.localeCompare(b))
-      .slice(0, ENTRY_LIMIT)
-      .map((path) => createCommandPaletteFileEntry(path, category))
-  })
-
-  const sessions = createServerSessionEntries({
-    server: ServerConnection.key(serverSDK.server),
-    known: createKnownServerSessions(() => serverCtx),
-    apply: serverCtx.data.session.apply,
-    projects: serverCtx.projects.list,
-    load: (search, signal) =>
-      serverSDK.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal }),
-    get: (sessionID, signal) => serverSDK.api.session.get({ sessionID }, { signal }),
-    untitled: () => language.t("command.session.new"),
-    category: () => language.t("command.category.session"),
-    recentCategory: () => language.t("palette.group.recentSessions"),
-  })
+  const sessions = createAllServerSessionEntries()
 
   const select = (item: CommandPaletteEntry | undefined) => {
     if (!item) return
@@ -220,16 +181,14 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
 
     if (item.type === "session") {
       if (!item.sessionID || !item.server) return
+      const sessionID = item.sessionID
+      const server = item.server
       const directory = item.project?.worktree ?? item.directory
 
-      if (directory) serverCtx.projects.touch(directory)
-
-      const tab = appTabs.addSessionTab({
-        server: item.server,
-        sessionId: item.sessionID,
+      if (directory) global.serverCtx(server)?.projects.touch(directory)
+      void startTransition(() => {
+        appTabs.select(appTabs.addSessionTab({ server, sessionId: sessionID }))
       })
-
-      appTabs.select(tab)
 
       return
     }
@@ -237,7 +196,7 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
     if (item.type === "setting") return settings.select(item)
 
     if (!item.path) return
-    openFile(item.path)
+    links.open({ href: item.path, exact: true, background: true, session: attachment.current() })
   }
 
   return {
@@ -246,7 +205,6 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
     commandEntries,
     preferredCommandEntries,
     recentFileEntries,
-    rootFileEntries,
     sessions,
     settings,
     highlight: preview.highlight,
@@ -270,7 +228,8 @@ export function createCommandPaletteCommandEntry(option: CommandOption, category
 
 export function createServerSessionEntries(props: {
   server: ServerConnection.Key
-  archived?: boolean
+  /** Typed searches also match archived sessions, marked `archived` so their rows dim. Recent rows never list them. */
+  includeArchived?: boolean
   known?: () => SessionInfo[]
   /** Hides sessions deleted since they were loaded and adds a pending send's bump. */
   apply?: (sessions: SessionInfo[]) => SessionInfo[]
@@ -329,13 +288,14 @@ export function createServerSessionEntries(props: {
       const controller = new AbortController()
       current.controller = controller
       const search = effect.query
+      const exactID = parseSessionID(search)
       void Promise.all([
         Promise.try(() => props.load(search, controller.signal)).then(
           (result) => ({ items: result.data, failed: false }),
           () => ({ items: [], failed: true }),
         ),
-        looksLikeSessionID(search)
-          ? Promise.try(() => props.get(search, controller.signal)).then(
+        exactID
+          ? Promise.try(() => props.get(exactID, controller.signal)).then(
               (result) => [result],
               () => [],
             )
@@ -382,7 +342,8 @@ export function createServerSessionEntries(props: {
     const category = search ? props.category() : props.recentCategory()
 
     return sessions.flatMap((session) => {
-      if (!!session.time.archived !== !!props.archived) return []
+      if (session.time.archived && !(search && (props.includeArchived || parseSessionID(search) === session.id)))
+        return []
 
       const project = projectForSession(session, projects)
 
@@ -397,6 +358,7 @@ export function createServerSessionEntries(props: {
           sessionID: session.id,
           server: props.server,
           project,
+          archived: session.time.archived,
           updated: session.time.updated,
         },
       ]
@@ -408,8 +370,12 @@ export function createServerSessionEntries(props: {
     if (signal?.aborted) return Promise.resolve([])
     const query = text.trim()
 
-    // Typed searches wait for a pause; an empty query lists recent sessions right away.
-    dispatch({ type: "search.requested", query, delayMs: query ? PALETTE_SESSION_DEBOUNCE_MS : 0 })
+    // Typed searches wait for a pause; empty queries and exact session IDs resolve right away.
+    dispatch({
+      type: "search.requested",
+      query,
+      delayMs: query && !parseSessionID(query) ? PALETTE_SESSION_DEBOUNCE_MS : 0,
+    })
     const current = untrack(sourceState)
     const started = current.status === "debouncing" ? runs.get(current.attempt) : undefined
 
@@ -430,19 +396,105 @@ export function createServerSessionEntries(props: {
     items(text: string) {
       const search = text.trim()
 
-      if (!search) return entries(known().slice(0, props.recentLimit ?? ENTRY_LIMIT), search)
+      if (!search)
+        return entries(
+          known()
+            .filter((session) => !session.time.archived)
+            .slice(0, props.recentLimit ?? ENTRY_LIMIT),
+          search,
+        )
 
       // The server matches titles, so narrow the loaded sessions before building entries for them. Building an entry
       // per known session on every keystroke is what made search slow once the loaded index grew.
       const value = search.toLowerCase()
 
       const matched = known()
-        .filter((session) => (session.title || props.untitled()).toLowerCase().includes(value))
+        .filter(
+          (session) =>
+            (session.title || props.untitled()).toLowerCase().includes(value) ||
+            session.id.toLowerCase().includes(value),
+        )
         .slice(0, ENTRY_LIMIT * 10)
 
       return entries(matched, search)
     },
   })
+}
+
+/**
+ * Searches sessions across every online visible server. Each server gets its own search source so a slow or failing
+ * server never holds back or hides another's results.
+ */
+export function createAllServerSessionEntries(props?: { includeArchived?: boolean; recentLimit?: number }) {
+  const global = useGlobal()
+  const language = useLanguage()
+  const registry = useServers()
+  const recentLimit = props?.recentLimit ?? ENTRY_LIMIT
+  const includeArchived = !!props?.includeArchived
+
+  const servers = registry.visible.filter((conn) => !isServerFailed(global.servers.health[ServerConnection.key(conn)]))
+
+  const loaders = servers.flatMap((conn) => {
+    const ctx = global.serverCtx(ServerConnection.key(conn))
+
+    if (!ctx) return []
+
+    const load = createServerSessionEntries({
+      server: ServerConnection.key(conn),
+      includeArchived,
+      known: createKnownServerSessions(() => ctx),
+      apply: ctx.data.session.apply,
+      projects: ctx.projects.list,
+      // Archiving bumps `time.updated`, so one list would let recently archived sessions crowd active matches out of
+      // its limit. Active and archived matches are each their own page, and a failed archived page drops only them.
+      load: (search, signal) =>
+        includeArchived
+          ? Promise.all([
+              ctx.sdk.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal }),
+              ctx.sdk.api.session
+                .list({ parentID: null, search, archived: true, limit: 50 }, { signal })
+                .catch(() => ({ data: [] })),
+            ]).then(([active, archived]) => ({ data: [...active.data, ...archived.data] }))
+          : ctx.sdk.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal }),
+      get: (sessionID, signal) => ctx.sdk.api.session.get({ sessionID }, { signal }),
+      untitled: () => language.t("command.session.new"),
+      category: () => language.t("command.category.session"),
+      recentCategory: () => language.t("palette.group.recentSessions"),
+      recentLimit,
+    })
+
+    const tag = registry.tag(conn)
+
+    const format = (entries: CommandPaletteEntry[]) =>
+      !tag
+        ? entries
+        : entries.map((entry) => ({
+            ...entry,
+            description: entry.description
+              ? language.t("palette.session.location", { project: entry.description, server: tag })
+              : tag,
+          }))
+
+    return [
+      {
+        items: (query: string) => format(load.items(query)),
+        search: (query: string, signal: AbortSignal) => load.search(query, signal).then(format),
+      },
+    ]
+  })
+
+  const items = (query: string) => {
+    const entries = loaders
+      .flatMap((loader) => loader.items(query))
+      .toSorted((a, b) => (b.updated ?? 0) - (a.updated ?? 0))
+
+    return query ? entries : entries.slice(0, recentLimit)
+  }
+
+  return {
+    items,
+    sources: loaders.map((loader) => loader.search),
+  }
 }
 
 /** Sessions this client already has in its data store; the local list search narrows while the server answers. */

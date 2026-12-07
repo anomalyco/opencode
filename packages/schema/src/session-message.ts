@@ -144,6 +144,8 @@ export const ToolStateRunning = Schema.Struct({
   status: Schema.tag("running"),
   input: Schema.Record(Schema.String, Schema.Unknown),
   metadata: Schema.Record(Schema.String, Schema.Json),
+  /** A durable execute's data, saved when its start returned so a restarted server can wait on the call. */
+  data: Schema.Json.pipe(optional),
 }).annotate({ identifier: "Session.Message.ToolState.Running" })
 
 export interface ToolStateCompleted extends Schema.Schema.Type<typeof ToolStateCompleted> {}

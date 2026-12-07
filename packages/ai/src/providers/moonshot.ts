@@ -1,30 +1,14 @@
 import { Effect, Schema } from "effect"
-import type { ProviderPackage } from "../provider-package.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
-import type { ProviderAuthOption } from "../route/auth-options.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
-import { Framing } from "../route/framing.js"
+import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { ProviderID, type LLMRequest, type ModelID, type RequestOptions } from "../schema/index.js"
-import { bearerRouteDefaults, toConfig } from "./settings.js"
-
-export const id = ProviderID.make("moonshotai")
+import { HttpTransport } from "../route/transport/http.js"
+import type { LLMRequest } from "../schema/index.js"
 
 export type ReasoningEffort = "low" | "high" | "max" | (string & {})
-
-export type ChatOptionsInput = {
-  /** K3 always reasons; omitted effort uses the model's default. */
-  readonly reasoningEffort?: ReasoningEffort
-  /** K2.6 supports disabling thinking; K2.7 Code always thinks and preserves reasoning. */
-  readonly thinking?: {
-    readonly type: "enabled" | "disabled" | (string & {})
-    readonly keep?: "all" | (string & {}) | null
-  }
-}
 
 export type MessagesOptionsInput = {
   readonly effort?: ReasoningEffort
@@ -36,99 +20,57 @@ export type ResponsesOptionsInput = {
   readonly safetyIdentifier?: string
 }
 
-export type Config = Omit<RequestOptions, "providerOptions"> &
-  ProviderAuthOption<"optional"> & {
-    /** Overrides the selected API's base URL, including its version prefix. */
-    readonly baseURL?: string
-    readonly providerOptions?: ChatOptionsInput | MessagesOptionsInput | ResponsesOptionsInput
-  }
-
-export type Settings<Options = ChatOptionsInput> = ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
-
 const ChatOptions = Schema.Struct({
+  /** K3 always reasons; omitted effort uses the model's default. */
   reasoningEffort: Schema.optional(Schema.String),
+  /** K2.6 supports disabling thinking; K2.7 Code always thinks and preserves reasoning. */
   thinking: Schema.optional(
-    Schema.Struct({ type: Schema.String, keep: Schema.optional(Schema.NullOr(Schema.String)) }),
+    Schema.Struct({
+      type: ProviderShared.knownString<"enabled" | "disabled">(),
+      keep: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
   ),
 })
+
+export type ChatOptionsInput = typeof ChatOptions.Encoded
 
 const chatProtocol = Protocol.make({
   id: "moonshot-chat",
   body: {
-    schema: Schema.Struct({ ...OpenAIChat.bodyFields, thinking: ChatOptions.fields.thinking }),
     from: Effect.fn("Moonshot.chatFromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(
-        request.providerOptions ?? {},
-      )
+      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
       return { ...(yield* OpenAIChat.protocol.body.from(request)), thinking: options.thinking }
     }),
   },
   stream: OpenAIChat.protocol.stream,
 })
 
-const chatRoute = Route.make({
-  id: "moonshot-chat",
-  provider: id,
-  providerMetadataKey: "moonshot",
-  protocol: chatProtocol,
-  endpoint: Endpoint.path("/chat/completions", { baseURL: "https://api.moonshot.ai/v1" }),
-  framing: OpenAIChat.framing,
+export const moonshot = Provider.make({
+  id: "moonshotai",
+  metadataKey: "moonshot",
+  baseURL: "https://api.moonshot.ai/v1",
+  auth: Provider.apiKey(["MOONSHOT_API_KEY", "MOONSHOTAI_API_KEY"]),
+  apis: {
+    language: [
+      { ...OpenAIChat.api, protocol: chatProtocol }.with<ChatOptionsInput>({
+        compatibility: { maxTokensField: "max_tokens", sanitizer: "moonshot", reasoningField: "reasoning_content" },
+        capabilities: { tools: { strict: false }, cache: { affinity: true } },
+      }),
+      {
+        ...AnthropicMessages.api,
+        headers: undefined,
+        transport: HttpTransport.httpJson({ framing: AnthropicMessages.framing }),
+      }.with<MessagesOptionsInput>({
+        baseURL: "https://api.moonshot.ai/anthropic/v1",
+        compatibility: { requireSignature: false, sanitizer: "moonshot" },
+      }),
+      OpenResponses.api.with<ResponsesOptionsInput>({ compatibility: { sanitizer: "moonshot" } }),
+    ],
+  },
 })
 
-const messagesRoute = Route.make({
-  id: "moonshot-messages",
-  provider: id,
-  providerMetadataKey: "moonshot",
-  protocol: AnthropicMessages.protocol,
-  endpoint: Endpoint.path("/messages", { baseURL: "https://api.moonshot.ai/anthropic/v1" }),
-  framing: AnthropicMessages.framing,
-})
+export type Settings = Provider.SettingsOf<typeof moonshot>
 
-const responsesRoute = Route.make({
-  id: "moonshot-responses",
-  provider: id,
-  providerMetadataKey: "moonshot",
-  protocol: OpenResponses.protocol,
-  endpoint: Endpoint.path("/responses", { baseURL: "https://api.moonshot.ai/v1" }),
-  framing: Framing.sse,
-})
-
-export const routes = [chatRoute, messagesRoute, responsesRoute]
-
-export const configure = (input: Config = {}) => {
-  const defaults = bearerRouteDefaults(input, ["MOONSHOT_API_KEY", "MOONSHOTAI_API_KEY"])
-  const chat = (modelID: string | ModelID) =>
-    chatRoute.with(defaults).model<ChatOptionsInput>({
-      id: modelID,
-      compatibility: {
-        maxTokensField: "max_tokens",
-        sanitizer: "moonshot",
-        reasoningField: "reasoning_content",
-      },
-      capabilities: { tools: { strict: false }, promptCacheKey: true },
-    })
-  const messages = (modelID: string | ModelID) =>
-    messagesRoute.with(defaults).model<MessagesOptionsInput>({
-      id: modelID,
-      compatibility: { requireSignature: false, sanitizer: "moonshot" },
-    })
-  const responses = (modelID: string | ModelID) =>
-    responsesRoute
-      .with(defaults)
-      .model<ResponsesOptionsInput>({ id: modelID, compatibility: { sanitizer: "moonshot" } })
-  return { id, model: chat, chat, messages, responses, configure }
-}
-
-export const provider = configure()
-export const chat = provider.chat
-export const messages = provider.messages
-export const responses = provider.responses
-
-export const model: ProviderPackage.Model<Settings, ChatOptionsInput> = (modelID, settings) =>
-  configure(toConfig(settings)).model(modelID)
+export const model = Provider.entrypoint(moonshot)
 
 export * as Moonshot from "./moonshot.js"

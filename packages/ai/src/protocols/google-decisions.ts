@@ -1,18 +1,19 @@
 import { Effect, Schema } from "effect"
-import { DecisionResponse, DecisionUsage, type DecisionPart, type DecisionRequest } from "../decision.js"
+import { Api } from "../api.js"
+import { DecisionResponse, type DecisionPart, type DecisionRequest } from "../decision.js"
 import type { Media } from "../media.js"
 import { DecisionRoute } from "../route/decision.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import {
   AIError,
   ProviderID,
   UnsupportedOperationError,
+  Usage,
   mergeJsonRecords,
-  type ProviderOptions,
+  type NativeOptions,
 } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
-import { JsonObject, knownString, ProviderShared } from "./shared.js"
+import { JsonObject, knownString, lenient, ProviderShared } from "./shared.js"
 import { SystemOne } from "./system-one.js"
 import { MediaInput } from "./utils/media-input.js"
 
@@ -25,26 +26,29 @@ const Options = Schema.Struct({
   mediaResolution: Schema.optional(knownString<"low" | "medium" | "high" | "ultra_high">()),
 })
 /** Known fields map to their wire names; anything else is sent as given. */
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
+export type OptionsInput = NativeOptions & typeof Options.Encoded
 
-const Usage = Schema.StructWithRest(
+const NativeUsage = Schema.StructWithRest(
   Schema.Struct({
     total_input_tokens: Schema.optional(Schema.Number),
     total_output_tokens: Schema.optional(Schema.Number),
     total_tokens: Schema.optional(Schema.Number),
+    input_tokens_by_modality: lenient(
+      Schema.Array(Schema.Struct({ modality: Schema.String, tokens: Schema.optional(Schema.Number) })),
+    ),
   }),
   [JsonObject],
 )
 const Response = Schema.Struct({
   answers: Schema.Record(Schema.String, SystemOne.Answer),
-  usage: Schema.optional(Usage),
+  usage: Schema.optional(NativeUsage),
 })
 
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 const fromRequest = Effect.fn("GoogleDecisions.fromRequest")(function* (request: DecisionRequest) {
-  const options = yield* decodeOptions(request.providerOptions ?? {})
-  const { mediaResolution: _, ...native } = request.providerOptions ?? {}
+  const options = yield* decodeOptions(request.native ?? {})
+  const { mediaResolution: _, ...native } = request.native ?? {}
   return {
     ...mergeJsonRecords(native, request.http?.body),
     model: request.model.id,
@@ -107,7 +111,7 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
         reason: new UnsupportedOperationError({
           operation: "decision.media",
           provider: request.model.provider,
-          route: request.model.route.id,
+          route: request.model.api.name,
           message: `${NAME} takes images, audio, video and PDFs; got ${asset.mediaType}`,
         }),
       }),
@@ -153,7 +157,7 @@ export const protocol = DecisionRoute.protocol({
         usage:
           data.usage === undefined
             ? undefined
-            : new DecisionUsage({
+            : new Usage({
                 inputTokens: data.usage.total_input_tokens,
                 outputTokens: data.usage.total_output_tokens,
                 totalTokens: ProviderShared.totalTokens(
@@ -161,19 +165,20 @@ export const protocol = DecisionRoute.protocol({
                   data.usage.total_output_tokens,
                   data.usage.total_tokens,
                 ),
+                ...ProviderShared.modalityUsage(data.usage.input_tokens_by_modality, undefined),
               }),
-        providerMetadata:
-          data.usage === undefined ? undefined : { [context.providerMetadataKey]: { usage: data.usage } },
+        native: data.usage === undefined ? undefined : { [context.metadataKey]: { usage: data.usage } },
       })
     }),
   },
 })
 
-export const route = DecisionRoute.make({
-  id: ID,
-  provider: "google",
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-decisions",
+  kind: "decision",
   protocol,
-  endpoint: Endpoint.path("/decisions", { baseURL: DEFAULT_BASE_URL }),
+  path: "/decisions",
 })
 
 export * as GoogleDecisions from "./google-decisions.js"

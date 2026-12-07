@@ -1,0 +1,5 @@
+export * as WorkspaceProvider from "../internal/environment/effect-workspace-provider"
+export * as EnvironmentDriver from "../internal/environment/effect-driver"
+export * as EnvironmentFiles from "../internal/environment/effect-files"
+export * as WorkerTransport from "../internal/environment/effect-worker-transport"
+export type { HostIdentity } from "../internal/environment/effect-workspace-provider"

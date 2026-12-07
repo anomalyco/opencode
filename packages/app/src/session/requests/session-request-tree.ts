@@ -65,8 +65,21 @@ export function sessionPermissionRequest(
   session: SessionInfo[],
   request: Record<string, PermissionRequest[] | undefined> | ((sessionID: string) => PermissionRequest[] | undefined),
   sessionID?: string,
-  include?: (item: PermissionRequest) => boolean,
+  include: (item: PermissionRequest) => boolean = () => true,
+  shownID?: string,
 ) {
+  // Keep the request already on screen while it is pending, so a later request in another session of the tree
+  // cannot replace it and take the user's answer.
+  if (shownID) {
+    const list = (id: string) => (request instanceof Function ? request(id) : request[id])
+
+    const shown = sessionTreeIDs(session, sessionID)
+      .flatMap((id) => list(id) ?? [])
+      .find((item) => item.id === shownID && include(item))
+
+    if (shown) return shown
+  }
+
   return sessionTreeRequest(session, request, sessionID, include)
 }
 

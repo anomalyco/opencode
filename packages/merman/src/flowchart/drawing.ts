@@ -63,7 +63,8 @@ function setRichText(
 ): number {
   let offset = 0
   for (const run of runs) {
-    grid.setText(x + offset, y, run.text, style, run.italic ? { attributes: TextAttributes.ITALIC } : undefined)
+    const attributes = (run.italic ? TextAttributes.ITALIC : 0) | (run.bold ? TextAttributes.BOLD : 0)
+    grid.setText(x + offset, y, run.text, style, attributes ? { attributes } : undefined)
     offset += visualLength(run.text)
   }
   return offset
@@ -309,10 +310,10 @@ function drawSourceConnectors(
   }
 }
 
-export function drawFlowchartDiagramGrid(
+export function createFlowchartDrawing(
   diagram: FlowchartDiagram,
   options: FlowchartDiagramRenderOptions = {},
-): FlowchartGrid {
+) {
   const borderStyle = options.borderStyle ?? DEFAULT_BORDER_STYLE
   const layout = layoutFlowchartDiagram(diagram, options)
   const { bounds, routes, subgraphBounds, width, height } = layout
@@ -336,5 +337,12 @@ export function drawFlowchartDiagramGrid(
     if (bound) drawSubgraphLabel(grid, bound)
   }
 
-  return grid
+  return { layout, grid }
+}
+
+export function drawFlowchartDiagramGrid(
+  diagram: FlowchartDiagram,
+  options: FlowchartDiagramRenderOptions = {},
+): FlowchartGrid {
+  return createFlowchartDrawing(diagram, options).grid
 }

@@ -2,9 +2,13 @@ import { app, BrowserWindow, systemPreferences } from "electron"
 import { Effect } from "effect"
 import { WindowRpcs } from "../../shared/ipc-rpc"
 import { IpcPortHandoff } from "../ipc-transport"
+import { ApplicationLifecycle } from "../lifecycle"
+import { Toasts } from "../notifications"
 import {
   getPinchZoomEnabled,
   setPinchZoomEnabled,
+  setTaskbarBadge,
+  setTaskbarProgress,
   setTitlebar,
   setTrafficLightsPosition,
   setWindowThemeReady,
@@ -12,14 +16,18 @@ import {
   updateTitlebar,
 } from "../windows"
 import { storedZoomLevel } from "../windows/defaults"
+import { requestAttention } from "../windows/attention"
 import { focusWindow, showWindow } from "../windows/focus"
 import { sender } from "./context"
 
 export const windowHandlers = WindowRpcs.toLayer(
   Effect.gen(function* () {
     const handoff = yield* IpcPortHandoff
+    const lifecycle = yield* ApplicationLifecycle.Service
 
     return WindowRpcs.of({
+      WindowRequestAttention: (_args, context) =>
+        Effect.promise(() => requestAttention(BrowserWindow.fromWebContents(sender(handoff, context)))),
       WindowRequestMicrophone: () =>
         Effect.promise(() =>
           process.platform === "darwin" ? systemPreferences.askForMediaAccess("microphone") : Promise.resolve(true),
@@ -43,6 +51,12 @@ export const windowHandlers = WindowRpcs.toLayer(
         Effect.sync(() => focusWindow(BrowserWindow.fromWebContents(sender(handoff, context)), app)),
       WindowShow: (_args, context) =>
         Effect.sync(() => showWindow(BrowserWindow.fromWebContents(sender(handoff, context)))),
+      WindowOpenSettings: ({ url }) =>
+        Effect.sync(() => {
+          lifecycle.openSettingsWindow(url)
+
+          return true
+        }),
       WindowGetZoomFactor: (_args, context) => Effect.sync(() => sender(handoff, context).getZoomFactor()),
       WindowSetZoomFactor: ({ factor }, context) =>
         Effect.sync(() => {
@@ -68,6 +82,21 @@ export const windowHandlers = WindowRpcs.toLayer(
 
           if (win) setTrafficLightsPosition(win, position)
         }),
+      WindowSetTaskbarBadge: ({ count, description }, context) =>
+        Effect.sync(() => {
+          const win = BrowserWindow.fromWebContents(sender(handoff, context))
+
+          if (win) setTaskbarBadge(win, count, description)
+        }),
+      WindowSetTaskbarProgress: ({ mode }, context) =>
+        Effect.sync(() => {
+          const win = BrowserWindow.fromWebContents(sender(handoff, context))
+
+          if (win) setTaskbarProgress(win, mode)
+        }),
+      WindowShowToast: ({ tag, ...input }, context) =>
+        Effect.sync(() => Toasts.show(sender(handoff, context), tag, input)),
+      WindowDismissToast: ({ tag }) => Effect.sync(() => Toasts.dismiss(tag)),
     })
   }),
 )

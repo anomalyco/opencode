@@ -24,5 +24,11 @@ export default {
   "copy.error": "Could not copy pairing details. Try again.",
   error: "Could not update pairing details. Try again.",
   expires: "Expires in {{time}}",
-  refresh: "Refresh code",
+  refresh: "Refresh",
+  edit: "Edit",
+  "address.label": "Pairing address",
+  "address.placeholder": "https://computer.example.com",
+  "address.invalid": "Enter an HTTPS address without a user name, password, query, or fragment.",
+  "address.save": "Save",
+  "address.use": "Use an address",
 }

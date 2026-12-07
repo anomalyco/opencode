@@ -1,3 +1,4 @@
+import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
@@ -301,17 +302,23 @@ export function fromPromise(plugin: Plugin) {
           method: (input: never) => Effect.Effect<unknown, unknown>,
         ) => {
           const compiled = compileEndpoint(endpoint)
-          return ((input?: unknown) =>
-            Effect.gen(function* () {
-              // Match the generated Promise client, whose request body crosses JSON before endpoint decoding.
-              const normalized = yield* Schema.encodeUnknownEffect(JsonInput)(input ?? {}).pipe(
-                Effect.flatMap(Schema.decodeUnknownEffect(JsonInput)),
-              )
-              const decoded = yield* Effect.forEach(compiled.decode, (decode) => decode(normalized))
-              const result = yield* method(Object.assign({}, ...decoded) as never)
-              if (compiled.noContent) return undefined
-              return yield* compiled.encode(result)
-            }).pipe(Effect.runPromiseWith(runtime))) as PromiseMethod
+          return ((input?: unknown, options?: { readonly signal?: AbortSignal }) => {
+            // The runner evaluates synchronously before it checks the signal, so an aborted call could start a mutation.
+            if (options?.signal?.aborted) return Promise.reject(options.signal.reason)
+            return Effect.runPromiseWith(runtime)(
+              Effect.gen(function* () {
+                // Match the generated Promise client, whose request body crosses JSON before endpoint decoding.
+                const normalized = yield* Schema.encodeUnknownEffect(JsonInput)(input ?? {}).pipe(
+                  Effect.flatMap(Schema.decodeUnknownEffect(JsonInput)),
+                )
+                const decoded = yield* Effect.forEach(compiled.decode, (decode) => decode(normalized))
+                const result = yield* method(Object.assign({}, ...decoded) as never)
+                if (compiled.noContent) return undefined
+                return yield* compiled.encode(result)
+              }),
+              { signal: options?.signal },
+            )
+          }) as PromiseMethod
         }
 
         const transform =
@@ -362,7 +369,9 @@ export function fromPromise(plugin: Plugin) {
             activate: adaptApiMethod(CredentialEndpoints["credential.activate"], host.credential.activate),
           },
           event: {
-            subscribe: <Type extends Exclude<OpenCodeEvent["type"], "server.connected">>(
+            subscribe: <
+              Type extends Exclude<OpenCodeEvent["type"], "server.connected" | `experimental.space.${string}`>,
+            >(
               options?: SubscribeOptions<Type>,
             ) =>
               streams(
@@ -388,22 +397,40 @@ export function fromPromise(plugin: Plugin) {
                 register(
                   host.experimental.artifact.transform((editor) => {
                     callback({
-                      add: (definition) =>
+                      add: (definition) => {
+                        const read = definition.read
                         editor.add({
-                          id: definition.id,
-                          name: definition.name,
-                          capabilities: definition.capabilities,
-                          prompt: definition.prompt,
+                          ...definition,
+                          destination: (target) => attempt((signal) => definition.destination(target, { signal })),
                           create: (input) => attempt((signal) => definition.create(input, { signal })),
-                          read: (id) => attempt((signal) => definition.read(id, { signal })),
+                          read: read && ((id, receipt) => attempt((signal) => read(id, receipt, { signal }))),
                           update: (id, input) => attempt((signal) => definition.update(id, input, { signal })),
-                          delete: (id) => attempt((signal) => definition.delete(id, { signal })),
-                        }),
+                          delete: (id, receipt) => attempt((signal) => definition.delete(id, receipt, { signal })),
+                        })
+                      },
                       remove: editor.remove,
                       default: editor.default,
                     })
                   }),
                 ),
+            },
+            automation: {
+              create: adaptApiMethod(ExperimentalEndpoints["automation.create"], host.experimental.automation.create),
+              list: adaptApiMethod(ExperimentalEndpoints["automation.list"], host.experimental.automation.list),
+              delete: adaptApiMethod(ExperimentalEndpoints["automation.delete"], host.experimental.automation.delete),
+            },
+            push: {
+              hook: (name, callback) =>
+                register(
+                  host.experimental.push.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event)))),
+                ),
+              send: (notification) =>
+                run(
+                  Schema.decodeUnknownEffect(Session.ID)(notification.sessionID).pipe(
+                    Effect.flatMap((sessionID) => host.experimental.push.send({ ...notification, sessionID })),
+                  ),
+                ),
+              clear: (ids) => run(host.experimental.push.clear(ids)),
             },
           },
           generate: {
@@ -474,7 +501,7 @@ export function fromPromise(plugin: Plugin) {
                         editor.method.update({
                           ...input,
                           authorize: (answer) =>
-                            Effect.promise(() => input.authorize(answer)).pipe(
+                            Effect.tryPromise({ try: () => input.authorize(answer), catch: (error) => error }).pipe(
                               Effect.map((authorization) => {
                                 if (authorization.mode === "code")
                                   return {
@@ -496,7 +523,8 @@ export function fromPromise(plugin: Plugin) {
                           refresh:
                             refresh === undefined
                               ? undefined
-                              : (credential) => Effect.promise(() => refresh(credential)),
+                              : (credential) =>
+                                  Effect.tryPromise({ try: () => refresh(credential), catch: (error) => error }),
                           revoke:
                             revoke === undefined
                               ? undefined
@@ -573,17 +601,22 @@ export function fromPromise(plugin: Plugin) {
                       }),
                     update: (id, update) =>
                       editor.update(id, (tool) => {
+                        const original = tool.execute
+                        const wrapped = promiseExecutor(original)
                         const value: Info = {
                           ...tool,
-                          execute: promiseExecutor(tool.execute),
+                          execute: wrapped,
                         }
                         update(value)
                         Object.assign(tool, value, {
                           output: value.output,
                           freeform: value.freeform,
                           options: value.options,
-                          execute: (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
-                            executePromiseTool(value, input, context),
+                          execute:
+                            value.execute === wrapped
+                              ? original
+                              : (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
+                                  executePromiseTool(value, input, context),
                         })
                       }),
                     remove: editor.remove,
@@ -685,6 +718,13 @@ export function fromPromise(plugin: Plugin) {
             move: adaptApiMethod(SessionEndpoints["session.move"], host.session.move),
             wait: adaptApiMethod(SessionEndpoints["session.wait"], host.session.wait),
             context: adaptApiMethod(SessionEndpoints["session.context"], host.session.context),
+            form: {
+              list: adaptApiMethod(SessionEndpoints["session.form.list"], host.session.form.list),
+              create: adaptApiMethod(SessionEndpoints["session.form.create"], host.session.form.create),
+              get: adaptApiMethod(SessionEndpoints["session.form.get"], host.session.form.get),
+              reply: adaptApiMethod(SessionEndpoints["session.form.reply"], host.session.form.reply),
+              cancel: adaptApiMethod(SessionEndpoints["session.form.cancel"], host.session.form.cancel),
+            },
             instructions: {
               entry: {
                 list: adaptApiMethod(

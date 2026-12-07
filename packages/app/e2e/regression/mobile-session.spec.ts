@@ -15,14 +15,13 @@ async function openStress(page: Page, extra: SeedInput = {}) {
   })
 }
 
-for (const position of ["top", "bottom"] as const) {
-  test(`mobile session tabs switch views and work with ${position} navigation`, async ({
-    page,
-  }) => {
+test("mobile session tabs switch views and work with top navigation", async ({
+  page,
+}) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await mockStressTimeline(page, { fileList: () => [] })
     await openStress(page, {
-      settings: { general: { mobileTitlebarPosition: position } },
+      settings: { general: { mobileTitlebarPosition: "top" } },
     })
     await page.goto(sessionHref(fixture.targetID))
 
@@ -45,11 +44,9 @@ for (const position of ["top", "bottom"] as const) {
     await expect(tabs).toHaveCSS("padding-left", "0px")
     await expect(tabs).toHaveCSS("padding-right", "0px")
 
-    if (position === "top") {
-      const titlebar = page.locator('[data-slot="titlebar-v2"]')
-      await expect(titlebar).toHaveCSS("padding-top", "8px")
-      await expect(titlebar).toHaveCSS("height", "36px")
-    }
+    const titlebar = page.locator('[data-slot="titlebar-v2"]')
+    await expect(titlebar).toHaveCSS("padding-top", "8px")
+    await expect(titlebar).toHaveCSS("height", "36px")
 
     await expect
       .poll(async () => {
@@ -62,13 +59,9 @@ for (const position of ["top", "bottom"] as const) {
       .poll(async () => {
         const bar = await tabs.boundingBox()
         const input = await composer.boundingBox()
-        const dock = await page.locator('[data-component="session-composer-dock"]').boundingBox()
         const panel = await page.locator('[data-slot="session-chat-panel"]').boundingBox()
 
-        if (!bar || !input || !dock || !panel) return false
-
-        if (position === "bottom")
-          return bar.y >= dock.y + dock.height && Math.abs(bar.y + bar.height - panel.y - panel.height) <= 1
+        if (!bar || !input || !panel) return false
 
         return Math.abs(bar.y - panel.y) <= 1 && bar.y + bar.height <= input.y
       })
@@ -202,8 +195,37 @@ for (const position of ["top", "bottom"] as const) {
     await page.setViewportSize({ width: 1280, height: 900 })
     await expect(picker).toBeHidden()
     await expect(page.locator("[data-session-title]")).toBeVisible()
-  })
-}
+})
+
+test("mobile session tabs sit below the composer with bottom navigation", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockStressTimeline(page, { fileList: () => [] })
+  await openStress(page, { settings: { general: { mobileTitlebarPosition: "bottom" } } })
+  await page.goto(sessionHref(fixture.targetID))
+
+  const tabs = page.getByRole("tablist", { name: "Session view", exact: true })
+  const navigation = page.locator('[data-slot="session-mobile-view-navigation"]')
+
+  const message = page.locator(
+    `[data-timeline-row="UserMessage"][data-message-id="${fixture.expected.targetMessageIDs.at(-1)}"]`,
+  )
+
+  await expect(tabs.getByRole("tab")).toHaveText(["Session", "Changes", "More..."])
+  await expect(navigation).toHaveCount(1)
+  await expect(message).toBeVisible()
+  await expect(page.locator("[data-session-title]")).toHaveCount(0)
+  await expect
+    .poll(async () => {
+      const bar = await tabs.boundingBox()
+      const dock = await page.locator('[data-component="session-composer-dock"]').boundingBox()
+      const panel = await page.locator('[data-slot="session-chat-panel"]').boundingBox()
+
+      if (!bar || !dock || !panel) return false
+
+      return bar.y >= dock.y + dock.height && Math.abs(bar.y + bar.height - panel.y - panel.height) <= 1
+    })
+    .toBe(true)
+})
 
 test("the project menu's changes row switches the view and keeps the side tabs", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })

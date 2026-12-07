@@ -1,22 +1,15 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, type LLMResponse, Message, ToolDefinition } from "../../src/effect.js"
-import { Alibaba } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
+import { type LLMResponse } from "../../src/schema/index.js"
+import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
-const alibaba = Alibaba.configure({ region: "ap-southeast-1", apiKey: process.env.ALIBABA_API_KEY ?? "fixture" })
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
+const alibaba = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: process.env.ALIBABA_API_KEY ?? "fixture" })
+const apiNames = { chat: "chat-completions", messages: "messages", responses: "responses" } as const
 
 for (const api of ["chat", "messages", "responses"] as const) {
   const recorded = recordedTests({
@@ -27,18 +20,16 @@ for (const api of ["chat", "messages", "responses"] as const) {
     tags: ["region:ap-southeast-1"],
   })
   describe(`Alibaba ${api}`, () => {
-    for (const effort of api === "messages"
-      ? [undefined, "low", "medium", "high", "xhigh", "max"]
-      : [undefined, "none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+    for (const effort of [undefined, "low", "high", "max"] as const) {
       recorded.effect.with(
         `Qwen 3.8 Max streams ${effort ?? "default"} effort`,
         { tags: ["text", "reasoning", "usage"] },
         () =>
           Effect.gen(function* () {
             const request = ai.request({
-              model: alibaba[api]("qwen3.8-max"),
+              model: alibaba.model("qwen3.8-max", { api: apiNames[api] }),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-              providerOptions: api === "messages" ? { effort } : { reasoningEffort: effort },
+              native: api === "messages" ? { effort } : { reasoningEffort: effort },
               maxTokens: 4096,
             })
             const compiled = yield* compileRequest(request)
@@ -51,10 +42,10 @@ for (const api of ["chat", "messages", "responses"] as const) {
                   ? compiled.body.output_config?.effort
                   : compiled.body.reasoning?.effort,
             ).toBe(effort)
-            const response = yield* LLMClient.generate(request)
+            const response = yield* generateResponse(request)
             expect(response.text.replaceAll(",", "")).toContain("37887")
-            expect(response.reasoning.length > 0).toBe(effort !== "none")
-            expect(response.finishReason.normalized).toBe("stop")
+            expect(response.reasoning.length).toBeGreaterThan(0)
+            expect(response.finish.reason).toBe("stop")
             expectUsage(response)
           }),
         120_000,
@@ -67,8 +58,8 @@ for (const api of ["chat", "messages", "responses"] as const) {
       () =>
         Effect.gen(function* () {
           const request = ai.request({
-            model: alibaba[api]("qwen3.8-max"),
-            providerOptions:
+            model: alibaba.model("qwen3.8-max", { api: apiNames[api] }),
+            native:
               api === "messages"
                 ? { effort: "medium" }
                 : api === "chat"
@@ -76,14 +67,14 @@ for (const api of ["chat", "messages", "responses"] as const) {
                   : { reasoningEffort: "medium", store: false },
             prompt:
               "We have a budget of 38000 dollars for 219 trips costing 173 dollars each. Calculate whether that is affordable. If it is, use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.",
-            tools: [weather],
+            tools: [parisWeatherTool],
             maxTokens: 4096,
           })
-          const first = yield* LLMClient.generate(request)
+          const first = yield* generateResponse(request)
           expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-          expect(first.finishReason.normalized).toBe("tool-calls")
+          expect(first.finish.reason).toBe("tool-calls")
           expect(first.reasoning.length).toBeGreaterThan(0)
-          expect(first.events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+          expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
           expectUsage(first)
           const continuation = {
             ...request,
@@ -96,10 +87,10 @@ for (const api of ["chat", "messages", "responses"] as const) {
             ],
           }
           expectReasoning(api, (yield* compileRequest(continuation)).body, first)
-          const second = yield* LLMClient.generate(continuation)
+          const second = yield* generateResponse(continuation)
           expect(second.text.toLowerCase()).toContain("sunny")
           expect(second.toolCalls).toHaveLength(0)
-          expect(second.finishReason.normalized).toBe("stop")
+          expect(second.finish.reason).toBe("stop")
           expectUsage(second)
           const followUp = {
             ...continuation,
@@ -110,21 +101,15 @@ for (const api of ["chat", "messages", "responses"] as const) {
             ],
           }
           expectReasoning(api, (yield* compileRequest(followUp)).body, first)
-          const third = yield* LLMClient.generate(followUp)
+          const third = yield* generateResponse(followUp)
           expect(third.text).toContain("18")
           expect(third.toolCalls).toHaveLength(0)
-          expect(third.finishReason.normalized).toBe("stop")
+          expect(third.finish.reason).toBe("stop")
           expectUsage(third)
         }),
       180_000,
     )
   })
-}
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
 }
 
 function expectReasoning(
@@ -145,7 +130,7 @@ function expectReasoning(
           expect.objectContaining({
             role: "assistant",
             content: expect.arrayContaining([
-              { type: "thinking", thinking: part.text, signature: part.providerMetadata?.alibaba?.signature ?? "" },
+              { type: "thinking", thinking: part.text, signature: part.native?.alibaba?.signature ?? "" },
             ]),
           }),
         ]),
@@ -156,7 +141,7 @@ function expectReasoning(
       expect.arrayContaining([
         expect.objectContaining({
           type: "reasoning",
-          id: part.providerMetadata?.alibaba?.itemId,
+          id: part.native?.alibaba?.itemId,
           summary: expect.arrayContaining([{ type: "summary_text", text: part.text }]),
         }),
       ]),

@@ -37,9 +37,10 @@ export function render(catalog: CodeModeCatalog.Summary) {
 ${tools.join("\n")}`
 }
 
-// An update names what changed for the model: namespaces and tools that came or went, and signatures it was shown
-// that changed, even if they are no longer shown. Shown tools shifting because other namespaces came or went is left
-// out. New signatures share a fixed budget while the catalog is partial, and the rest are counted.
+// An update names what changed for the model: namespaces and tools that came or went, signatures it was shown
+// that changed, even if they are no longer shown, and existing tools shown now but not before, such as newly pinned
+// ones. Shown tools dropping out because other namespaces came is left out.
+// Signatures for tools added to existing namespaces share a fixed budget while the catalog is partial, and the rest are counted.
 export function update(
   previous: CodeModeCatalog.Summary,
   current: CodeModeCatalog.Summary,
@@ -68,37 +69,33 @@ ${render(current)}`
   const after = new Set(current.namespaces.flatMap((namespace) => namespace.tools))
   const added = [...after].filter((path) => kept(path) && !before.has(path))
   const removed = [...before].filter((path) => kept(path) && !after.has(path))
-  const changed = previous.namespaces
-    .flatMap((namespace) => namespace.entries)
-    .filter((entry) => kept(entry.path) && after.has(entry.path))
-    .flatMap((entry) => {
-      const listing = lookup(entry.path)
-      return listing === undefined || listing.line === entry.line ? [] : [listing]
-    })
-  const budget = complete(current) ? Infinity : UPDATE_BUDGET / (restated.length + (added.length > 0 ? 1 : 0) || 1)
-
+  const shownBefore = new Set(previous.namespaces.flatMap((namespace) => namespace.entries.map((entry) => entry.path)))
+  const changed = [
+    ...previous.namespaces
+      .flatMap((namespace) => namespace.entries)
+      .filter((entry) => kept(entry.path) && after.has(entry.path))
+      .flatMap((entry) => {
+        const listing = lookup(entry.path)
+        return listing === undefined || listing.line === entry.line ? [] : [listing]
+      }),
+    ...current.namespaces
+      .flatMap((namespace) => namespace.entries)
+      .filter((entry) => kept(entry.path) && before.has(entry.path) && !shownBefore.has(entry.path)),
+  ]
   const parts = ["The Code Mode tool catalog has changed."]
   if (restated.length > 0) {
     parts.push(
       [
         "New tools are available:",
-        ...restated.map((namespace) => {
-          const shown = fit(
-            namespace.tools.flatMap((path) => lookup(path) ?? []),
-            budget,
-          )
-          return [CodeModeCatalog.namespaceLine(namespace, shown.length), ...shown.map((entry) => entry.line)].join(
-            "\n",
-          )
-        }),
+        ...restated.flatMap((namespace) => [
+          CodeModeCatalog.namespaceLine(namespace),
+          ...namespace.entries.map((entry) => entry.line),
+        ]),
       ].join("\n"),
     )
   }
   if (added.length > 0) {
-    const shown = fit(
-      added.flatMap((path) => lookup(path) ?? []),
-      budget,
-    )
+    const shown = fit(added, lookup, complete(current) ? Infinity : UPDATE_BUDGET)
     const rest = added.length - shown.length
     parts.push(
       [
@@ -136,12 +133,22 @@ function complete(catalog: CodeModeCatalog.Summary) {
   return catalog.namespaces.every((namespace) => namespace.entries.length === namespace.tools.length)
 }
 
-/** The leading listings whose cost fits `budget`. */
-function fit(listings: ReadonlyArray<CodeModeCatalog.Listing>, budget: number) {
-  const totals: number[] = []
-  for (const entry of listings) totals.push((totals.at(-1) ?? 0) + CodeModeCatalog.cost(entry.line))
-  const end = totals.findIndex((total) => total > budget)
-  return end === -1 ? listings : listings.slice(0, end)
+/** The leading listings whose cost fits `budget`, looked up only until it is spent. */
+function fit(
+  paths: ReadonlyArray<string>,
+  lookup: (path: string) => CodeModeCatalog.Listing | undefined,
+  budget: number,
+) {
+  const listings: CodeModeCatalog.Listing[] = []
+  let total = 0
+  for (const path of paths) {
+    const listing = lookup(path)
+    if (listing === undefined) continue
+    total += CodeModeCatalog.cost(listing.line)
+    if (total > budget) break
+    listings.push(listing)
+  }
+  return listings
 }
 
 const key = Instructions.Key.make("core/codemode")

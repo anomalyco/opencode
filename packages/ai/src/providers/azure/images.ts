@@ -1,2 +1,6 @@
-export { imageModel as model } from "../azure.js"
+import { Provider } from "../../provider.js"
+import { azure } from "../azure.js"
+
 export type { Settings } from "../azure.js"
+
+export const model = Provider.entrypoint(azure, { api: "openai-images" })

@@ -537,6 +537,7 @@ async function editedPromptInput(
   )
 
   const request = buildPromptRequest({ prompt, context: [], images, text, sessionDirectory: directory })
+
   const payload = item?.payload
   const display = item ? queuedPromptText(item) : ""
   const notes = payload && display && payload.text.startsWith(display) ? payload.text.slice(display.length) : ""

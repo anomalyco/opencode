@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { LLMEvent, type AIError, type LLMRequest, type ToolResultPart } from "../../schema/index.js"
+import { StreamEvent, type AIError, type LLMRequest, type ToolResultPart } from "../../schema/index.js"
 import { OpenResponses } from "../open-responses.js"
 import { Lifecycle } from "./lifecycle.js"
 
@@ -75,18 +75,18 @@ export const onDone: (
 ) => Effect.Effect<OpenResponses.StepResult, AIError> = Effect.fnUntraced(function* (state, item, tools) {
   const tool = tools[item.type]
   if (!tool) return [state, []] satisfies OpenResponses.StepResult
-  const providerMetadata = OpenResponses.providerMetadata(state, { itemId: item.id })
-  const events: LLMEvent[] = []
-  const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+  const native = OpenResponses.nativeMetadata(state, { itemId: item.id })
+  const events: StreamEvent[] = []
+  const lifecycle = Lifecycle.start(state.lifecycle)
   events.push(
-    LLMEvent.toolCall({
+    StreamEvent.toolCall({
       id: item.id,
       name: tool.name,
       input: tool.input(item),
       providerExecuted: true,
-      providerMetadata,
+      native,
     }),
-    LLMEvent.toolResult({
+    StreamEvent.toolResult({
       id: item.id,
       name: tool.name,
       result: tool.result
@@ -95,7 +95,7 @@ export const onDone: (
           ? { type: "error", value: item.error }
           : { type: "json", value: item },
       providerExecuted: true,
-      providerMetadata,
+      native,
     }),
   )
   return [{ ...state, lifecycle }, events] satisfies OpenResponses.StepResult

@@ -23,7 +23,7 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { PluginSlot } from "@/runtime/plugin/render"
-import { containsDirectory, getFilename } from "@opencode/util/path"
+import { containsDirectory, getFilename, sameDirectory } from "@opencode/util/path"
 import { useServer } from "@/runtime/server/current"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { ServerLabel } from "@/servers/registry/label"
@@ -128,26 +128,38 @@ export function SessionLocation(props: {
   const collapse = useContext(SessionHeaderCollapse)
   const [store, setStore] = createStore({ open: false })
 
-  const projectName = createMemo(() => displayName(props.project ?? { worktree: props.directory ?? "" }))
+  const project = createMemo(() =>
+    props.project?.id === "global" && props.directory && !sameDirectory(props.project.worktree, props.directory)
+      ? undefined
+      : props.project,
+  )
+
+  const projectName = createMemo(() =>
+    displayName(project() ?? { worktree: props.directory ?? props.project?.worktree ?? "" }),
+  )
 
   const worktree = createMemo(() => {
+    const current = project()
     const directory = props.directory
 
-    if (!props.project || !directory) return
-    const root = workspaceDirectories(props.project).find((item) => containsDirectory(item, directory))
+    if (!current || !directory) return
+    const root = workspaceDirectories(current).find((item) => containsDirectory(item, directory))
 
     return root ? getFilename(root) : undefined
   })
 
-  const git = () => !!props.project?.vcs
+  const git = () => !!project()?.vcs
 
   const label = createMemo(() => [projectName(), worktree()].filter(Boolean).join(" / "))
 
   const branch = () =>
     props.directory ? server.ctx.data.location.vcs.info({ directory: props.directory })?.branch.current : undefined
 
-  const baseBranch = () =>
-    props.project ? server.ctx.data.location.vcs.info({ directory: props.project.worktree })?.branch.current : undefined
+  const baseBranch = () => {
+    const current = project()
+
+    return current ? server.ctx.data.location.vcs.info({ directory: current.worktree })?.branch.current : undefined
+  }
 
   // Revealing a path only makes sense on the machine the app runs on.
   const canReveal = () =>
@@ -159,8 +171,10 @@ export function SessionLocation(props: {
     if (!open || !props.directory || !git()) return
     void server.ctx.data.location.vcs.sync({ directory: props.directory }).catch(() => undefined)
 
-    if (props.project && props.project.worktree !== props.directory)
-      void server.ctx.data.location.vcs.sync({ directory: props.project.worktree }).catch(() => undefined)
+    const current = project()
+
+    if (current && current.worktree !== props.directory)
+      void server.ctx.data.location.vcs.sync({ directory: current.worktree }).catch(() => undefined)
   }
 
   const copyText = async (text: string) => {
@@ -194,22 +208,22 @@ export function SessionLocation(props: {
   }
 
   const openProject = () => {
-    const project = props.project
+    const current = project()
 
-    if (!project) return
+    if (!current) return
 
-    if (projectNavigation()) return browse({ server: server.key, directory: project.worktree })
+    if (projectNavigation()) return browse({ server: server.key, directory: current.worktree })
 
-    server.ctx.projects.touch(project.worktree)
-    layout.home.setSelection({ server: server.key, directory: project.worktree })
+    server.ctx.projects.touch(current.worktree)
+    layout.home.setSelection({ server: server.key, directory: current.worktree })
     navigate("/")
   }
 
   const openProjectSettings = () => {
-    const project = props.project
+    const current = project()
 
-    if (!project) return
-    settingsSurface.openProject({ server: ServerConnection.key(server.conn), project: project.worktree })
+    if (!current) return
+    settingsSurface.openProject({ server: ServerConnection.key(server.conn), project: current.worktree })
   }
 
   const workspace = () => (
@@ -237,9 +251,11 @@ export function SessionLocation(props: {
               class="shrink-0"
               aria-hidden="true"
               fallback={projectName()}
-              src={getProjectAvatarSource(props.project?.id, props.project?.icon)}
-              variant={getProjectAvatarVariant(props.project?.icon?.color)}
-              generated={getProjectAvatarGenerated(props.project)}
+              src={getProjectAvatarSource(project()?.id, project()?.icon)}
+              variant={getProjectAvatarVariant(project()?.icon?.color)}
+              generated={getProjectAvatarGenerated(
+                project() ?? (props.directory ? { worktree: props.directory } : undefined),
+              )}
             />
             <bdi dir="auto" data-slot="session-location-project" class="session-location-label min-w-0 truncate">
               {projectName()}
@@ -266,14 +282,16 @@ export function SessionLocation(props: {
             class="w-[320px] max-w-[calc(100vw-16px)]"
             aria-label={projectName()}
           >
-            <Menu.Item class="min-w-0" disabled={!props.project} onSelect={openProject}>
+            <Menu.Item class="min-w-0" disabled={!project()} onSelect={openProject}>
               <ProjectAvatar
                 class="shrink-0"
                 aria-hidden="true"
                 fallback={projectName()}
-                src={getProjectAvatarSource(props.project?.id, props.project?.icon)}
-                variant={getProjectAvatarVariant(props.project?.icon?.color)}
-                generated={getProjectAvatarGenerated(props.project)}
+                src={getProjectAvatarSource(project()?.id, project()?.icon)}
+                variant={getProjectAvatarVariant(project()?.icon?.color)}
+                generated={getProjectAvatarGenerated(
+                  project() ?? (props.directory ? { worktree: props.directory } : undefined),
+                )}
               />
               <bdi dir="auto" class="min-w-0 truncate font-[530]">
                 {projectName()}
@@ -442,7 +460,7 @@ export function SessionLocation(props: {
               )}
             </Show>
             <Menu.Separator />
-            <Menu.Item disabled={!props.project} onSelect={openProjectSettings}>
+            <Menu.Item disabled={!project()} onSelect={openProjectSettings}>
               <Icon name="settings-gear" class="text-v2-icon-icon-muted" />
               {language.t("project.settings.title")}
             </Menu.Item>

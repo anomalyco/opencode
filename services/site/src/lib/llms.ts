@@ -1,4 +1,5 @@
 import { extensionPages } from "~/component/site/extension-data"
+import { anomalyProducts, appLink } from "~/component/site/links"
 import { installs, productPages } from "~/component/site/product-data"
 import { config } from "~/config"
 import { docsUrl } from "~/lib/docs"
@@ -11,7 +12,7 @@ import { markdownContext, pageMarkdown } from "~/lib/page-markdown"
 /** The llms.txt index (https://llmstxt.org): what OpenCode is and the Markdown version of every page. */
 export async function llmsText(locale: Locale) {
   const context = await markdownContext(locale)
-  const content = homeContent(context.t, context.route)
+  const content = homeContent(context.t, context.route, context.consoleRoute)
   const page = (path: string) =>
     `- ${link(pageMarkdown[path].title, context.route(markdownPath(path)))}: ${pageMarkdown[path].description}`
   const docs = (title: string, path: string, description: string) => `- ${link(title, docsUrl(path))}: ${description}`
@@ -38,6 +39,16 @@ export async function llmsText(locale: Locale) {
             .join("\n"),
         ]
       : []),
+    "## More from Anomaly",
+    [
+      // The list /product and the product pages read, minus the apps already listed under Products.
+      ...anomalyProducts
+        .filter((app) => !extensionPages.some((extension) => extension.product && extension.slug === app.id))
+        .map((app) => `- ${link(app.name, appLink(app, context.route).href)}: ${app.body}`),
+      // No card on /product yet, so llms.txt is the only place these two are named.
+      `- ${link("Spaceman", "https://anoma.ly/spaceman")}: a macOS tiling window manager with stable logical windows`,
+      `- ${link("Models.dev", "https://models.dev")}: an open-source database of AI models, their specs and prices`,
+    ].join("\n"),
     "## Console",
     [
       `- ${link("Console", "/console.md")}: model inference, Go subscriptions and tools for teams`,
@@ -67,6 +78,7 @@ export async function llmsText(locale: Locale) {
       page("/press"),
       page("/brand"),
       page("/legal/privacy-policy"),
+      page("/legal/refund-policy"),
       page("/legal/terms-of-service"),
       `- ${link("Full site", context.route("/llms-full.txt"))}: the site's own pages in one Markdown file, without the docs or Console`,
       `- ${link("Discord", config.social.discord)}: the community`,

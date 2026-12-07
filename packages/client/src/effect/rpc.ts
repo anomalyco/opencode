@@ -37,7 +37,7 @@ export interface RpcApi<E = never, Options = RpcCallOptions, EventError = E> {
 
 export function make<CallError, EventError>(
   call: (input: RpcCallInput, options?: RpcCallOptions) => Effect.Effect<RpcCallOutput, CallError>,
-  subscribe: () => Stream.Stream<OpenCodeEvent, EventError>,
+  subscribe: (input: { readonly types: ReadonlyArray<RpcEvent["type"]> }) => Stream.Stream<OpenCodeEvent, EventError>,
 ): RpcApi<Exclude<CallError, RpcError | RpcInternalError> | Rpc.SystemError, RpcCallOptions, EventError> {
   return <D extends Rpc.Definition>(definition: D) => {
     const methods = Object.fromEntries(
@@ -74,7 +74,8 @@ export function make<CallError, EventError>(
             const type = RpcRuntime.eventType(definition, name)
             if (!Object.hasOwn(definition.events, name)) return Stream.fail(new Error(`Unknown RPC event: ${type}`))
             const schema = definition.events[name]
-            return subscribe().pipe(
+            // Select the RPC type upstream so unrelated events never fill this subscriber's queue.
+            return subscribe({ types: [type] }).pipe(
               Stream.filter((event): event is RpcEvent => event.type === type),
               Stream.mapEffect((event) => RpcRuntime.event(definition, name, schema, event)),
             )

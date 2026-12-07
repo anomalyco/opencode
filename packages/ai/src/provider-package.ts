@@ -1,5 +1,5 @@
-import type { LanguageModel, ProviderOptions } from "./schema/index.js"
-import type { CompactionOperations } from "./route/client.js"
+import type { LanguageModel, NativeOptions } from "./schema/index.js"
+import type { CompactionCapability } from "./api.js"
 
 /**
  * Flat, serializable settings for `model(modelID, settings)`. Each entrypoint declares the connection keys it
@@ -11,22 +11,24 @@ export interface Settings extends Readonly<Record<string, unknown>> {
   readonly body?: Readonly<Record<string, unknown>>
 }
 
+/** A package path's settings argument: the provider's settings plus any other key, optional when every key is. */
+export type Arguments<ProviderSettings> = {} extends ProviderSettings
+  ? [settings?: ProviderSettings & Settings]
+  : [settings: ProviderSettings & Settings]
+
 export interface Definition<
-  ProviderSettings extends Settings = Settings,
-  Options extends ProviderOptions = ProviderOptions,
-  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
+  ProviderSettings extends object = Settings,
+  Options extends NativeOptions = NativeOptions,
+  Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
 > {
-  readonly model: (modelID: string, settings: ProviderSettings) => LanguageModel<Options, Compact>
+  readonly model: (modelID: string, settings: ProviderSettings & Settings) => LanguageModel<Options, Compact>
 }
 
-/** A provider's `model` export. Settings are optional when every key is optional. */
+/** A provider's `model` export. */
 export type Model<
-  ProviderSettings extends Settings = Settings,
-  Options extends ProviderOptions = ProviderOptions,
-  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
-> = (
-  modelID: string,
-  ...settings: {} extends ProviderSettings ? [settings?: ProviderSettings] : [settings: ProviderSettings]
-) => LanguageModel<Options, Compact>
+  ProviderSettings extends object = Settings,
+  Options extends NativeOptions = NativeOptions,
+  Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
+> = (modelID: string, ...settings: Arguments<ProviderSettings>) => LanguageModel<Options, Compact>
 
 export * as ProviderPackage from "./provider-package.js"

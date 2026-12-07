@@ -23,34 +23,35 @@ function label(labels: ReturnType<typeof composerModelLabels>, providerID: strin
   return labels.get(composerModelLabelKey(providerID, modelID))
 }
 
-const root = provider("opencode", "Anomaly / OpenCode", { integrationID: "opencode", models: [] })
+// Names are opaque display values: labels show them as sent and never look inside them.
+const root = provider("opencode", "xyz", { integrationID: "opencode", models: [] })
 
-const managed = provider("console-openai", "Anomaly / OpenAI", { integrationID: "opencode", canonical: "openai" })
+const managed = provider("console-openai", "Foo / Bar", { integrationID: "opencode", canonical: "openai" })
+
+test.each([provider("opencode", "xyz", { integrationID: "opencode" }), provider("opencode", "OpenCode")])(
+  "omits native provider $name",
+  (native) => {
+    const all = catalog(native)
+
+    expect(composerProviderName("opencode", all)).toBeUndefined()
+    expect(label(composerModelLabels(all), "opencode", "m")).toEqual({ provider: undefined, model: "Model" })
+  },
+)
 
 test.each([
-  provider("opencode", "Anomaly / OpenCode", { integrationID: "opencode" }),
-  provider("opencode", "OpenCode"),
-])("omits native provider $name", (native) => {
-  const all = catalog(native)
-
-  expect(composerProviderName("opencode", all)).toBeUndefined()
-  expect(label(composerModelLabels(all), "opencode", "m")).toEqual({ provider: undefined, model: "Model" })
-})
-
-test.each([
-  { direct: provider("openai", "Renamed", { models: [] }), connected: [], expected: "OpenAI" },
-  { direct: provider("openai", "Renamed", { models: [] }), connected: ["openai"], expected: "OpenCode / OpenAI" },
+  { direct: provider("openai", "Renamed", { models: [] }), connected: [], expected: "Foo / Bar" },
+  { direct: provider("openai", "Renamed", { models: [] }), connected: ["openai"], expected: "OpenCode / Foo / Bar" },
   {
     direct: provider("account", "Owls", { integrationID: "openai", models: [] }),
     connected: ["account"],
-    expected: "OpenCode / OpenAI",
+    expected: "OpenCode / Foo / Bar",
   },
   {
-    direct: provider("proxy", "OpenAI", { canonical: "openai", models: [] }),
+    direct: provider("proxy", "Bar", { canonical: "openai", models: [] }),
     connected: ["proxy"],
-    expected: "OpenAI",
+    expected: "Foo / Bar",
   },
-  { direct: provider("azure", "Azure", { canonical: "openai" }), connected: ["azure"], expected: "OpenAI" },
+  { direct: provider("azure", "Azure", { canonical: "openai" }), connected: ["azure"], expected: "Foo / Bar" },
 ])("matches connected stable identities, not names or canonical proxies: $direct.id / $connected", (row) => {
   const all = catalog(root, managed, row.direct)
 
@@ -61,22 +62,28 @@ test.each([
   })
 })
 
+test.each(["Foo / OpenCode", "xyz"])("a workspace provider keeps its whole name when the root is named %p", (name) => {
+  const all = catalog(provider("opencode", name, { integrationID: "opencode", models: [] }), managed)
+
+  expect(composerProviderName(managed.id, all)).toBe("Foo / Bar")
+})
+
 test("only connected providers get labels", () => {
   const labels = composerModelLabels(catalog(root, managed, provider("openai", "OpenAI")), [managed.id])
 
-  expect(label(labels, managed.id, "m")).toEqual({ provider: "OpenAI", model: "Model" })
+  expect(label(labels, managed.id, "m")).toEqual({ provider: "Foo / Bar", model: "Model" })
   expect(label(labels, "openai", "m")).toBeUndefined()
 })
 
-test("unknown managed routes do not infer identity from console prefixes or display names", () => {
+test("a managed route without a canonical identity shows its name as sent", () => {
   const all = catalog(
     root,
-    provider("console-openai", "Anomaly / OpenAI", { integrationID: "opencode" }),
+    provider("console-openai", "Foo / OpenAI", { integrationID: "opencode" }),
     provider("openai", "OpenAI"),
   )
 
-  expect(composerProviderName("console-openai", all)).toBe("OpenAI")
-  expect(label(composerModelLabels(all), "console-openai", "m")).toEqual({ provider: "console-openai", model: "Model" })
+  expect(composerProviderName("console-openai", all)).toBe("Foo / OpenAI")
+  expect(label(composerModelLabels(all), "console-openai", "m")).toEqual({ provider: "Foo / OpenAI", model: "Model" })
 })
 
 test("duplicate provider labels use raw IDs only for overlapping model labels", () => {

@@ -63,7 +63,7 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
       )
   const users = yield* boundaries("user")
   const markers = yield* boundaries("idle")
-  const resolve = Effect.fn(function* (field: "from" | "to", id: SessionMessage.ID) {
+  const resolve = Effect.fnUntraced(function* (field: "from" | "to", id: SessionMessage.ID) {
     const row = yield* db
       .select({ id: SessionMessageTable.id, type: SessionMessageTable.type, seq: SessionMessageTable.seq })
       .from(SessionMessageTable)

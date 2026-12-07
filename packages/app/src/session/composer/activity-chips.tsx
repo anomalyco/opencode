@@ -3,17 +3,27 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
+import { hasProviderIcon, ProviderIcon } from "@opencode/ui/provider-icon"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
 import type { ShellOutputInput, ShellOutputOutput } from "@opencode/client/promise"
 import { stripAnsi } from "@opencode/session-ui/tools/ansi"
+import { makeEventListener } from "@solid-primitives/event-listener"
+import { Key } from "@solid-primitives/keyed"
 import { Match } from "effect"
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
 import { composerLanePlacement, useComposerLaneAlignment } from "./composer-lane"
 import { createShellPanel, createShellTail } from "./shell-panel"
 import type { ShellEnd } from "./shell-panel-machine"
 import "./activity-chips.css"
+
+export type SessionActivityModel = {
+  providerIcon?: string
+  name: string
+  variant?: string
+}
 
 export type SessionActivityItem = {
   key: string
@@ -26,12 +36,70 @@ export type SessionActivityItem = {
   | {
       type: "subagent"
       sessionID: string
+      model?: SessionActivityModel
       // Running jobs in its tree, which its Stop cancels.
       jobs?: readonly string[]
     }
   | { type: "shell" }
   | { type: "script" }
 )
+
+/** Reuses unchanged item references (and the previous array when every entry matches) so keyed rows stay quiet. */
+export function reuseActivityItems(previous: SessionActivityItem[], next: SessionActivityItem[]) {
+  if (previous.length === 0 && next.length === 0) return previous
+
+  const byKey = new Map(previous.map((item) => [item.key, item]))
+  let unchanged = previous.length === next.length
+
+  const merged = next.map((item, index) => {
+    const existing = byKey.get(item.key)
+
+    if (existing && sameActivityItem(existing, item)) {
+      if (previous[index] !== existing) unchanged = false
+
+      return existing
+    }
+
+    unchanged = false
+
+    return item
+  })
+
+  return unchanged ? previous : merged
+}
+
+function sameActivityItem(a: SessionActivityItem, b: SessionActivityItem) {
+  if (
+    a.type !== b.type ||
+    a.key !== b.key ||
+    a.label !== b.label ||
+    a.agent !== b.agent ||
+    a.target !== b.target ||
+    a.started !== b.started
+  )
+    return false
+
+  if (a.type !== "subagent" || b.type !== "subagent") return true
+
+  if (a.sessionID !== b.sessionID || !sameActivityModel(a.model, b.model)) return false
+
+  const aJobs = a.jobs
+  const bJobs = b.jobs
+
+  if (aJobs === bJobs) return true
+
+  if (!aJobs || !bJobs || aJobs.length !== bJobs.length) return false
+
+  return aJobs.every((job, index) => job === bJobs[index])
+}
+
+function sameActivityModel(a: SessionActivityModel | undefined, b: SessionActivityModel | undefined) {
+  if (a === b) return true
+
+  if (!a || !b) return false
+
+  return a.providerIcon === b.providerIcon && a.name === b.name && a.variant === b.variant
+}
 
 type DurationKey =
   | "ui.message.duration.seconds"
@@ -111,28 +179,42 @@ export function SessionActivityChips(props: {
   })
 
   const view = panel.view
-  const counts = () => view().counts
+
+  const counts = createMemo(() => view().counts, undefined, {
+    equals: (previous, next) =>
+      previous.subagents === next.subagents && previous.scripts === next.scripts && previous.shells === next.shells,
+  })
+
   const active = () => view().active
 
   const alignment = useComposerLaneAlignment()
 
-  const row = (item: SessionActivityItem) => ({
+  const row = (item: () => SessionActivityItem, closeOnSelect: boolean) => ({
     // A shell opens its own panel in place; a subagent opens where it runs; a script has nowhere to open.
-    closeOnSelect: item.type === "subagent",
+    closeOnSelect,
     onSelect: () => {
-      if (item.type === "shell") return panel.open(item)
+      const current = item()
 
-      if (item.type === "subagent") props.onOpen(item)
+      if (current.type === "shell") return panel.open(current)
+
+      if (current.type === "subagent") props.onOpen(current)
     },
     onKeyDown: (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return
 
       event.preventDefault()
-      panel.stop(item)
+      panel.stop(item())
     },
   })
 
-  const rowStopping = (item: SessionActivityItem) => view().stoppingKeys[item.key] !== undefined
+  const rowStopping = (key: string) => view().stoppingKeys[key] !== undefined
+
+  const registerRow = (key: string) => (element: HTMLElement) => {
+    rows.set(key, element)
+    onCleanup(() => {
+      if (rows.get(key) === element) rows.delete(key)
+    })
+  }
 
   // One clock for every row, ticking only while the panel is open and something still runs.
   const [now, setNow] = createSignal(Date.now())
@@ -145,45 +227,60 @@ export function SessionActivityChips(props: {
     onCleanup(() => clearInterval(timer))
   })
 
+  // A row's model tooltip sits beside the row on its leading side, so it covers no other row. Without room
+  // there or on the far side, it goes above the row as a last resort.
+  const rtl = () => language.direction() === "rtl"
+
+  // Whether the keyboard moved the highlight last, so a row it highlights shows its model tooltip.
+  const [keyboard, setKeyboard] = createSignal(false)
+  makeEventListener(window, "keydown", () => setKeyboard(true), { capture: true })
+  makeEventListener(window, "pointermove", () => setKeyboard(false), { capture: true, passive: true })
+
   // The run time and the stop button share the row's end; hovering a row swaps one for the other.
-  const end = (item: SessionActivityItem) => (
-    <span data-slot="session-activity-end">
-      <span
-        data-slot="session-activity-elapsed"
-        dir="auto"
-        class="text-[11px] tabular-nums whitespace-nowrap text-v2-text-text-muted"
-      >
-        {formatElapsed(now() - item.started, language.t)}
+  const end = (item: () => SessionActivityItem) => {
+    const key = untrack(() => item().key)
+
+    const stopLabel = language.t(
+      Match.value(untrack(() => item().type)).pipe(
+        Match.when("shell", () => "session.running.stop.shell" as const),
+        Match.when("script", () => "session.running.stop.script" as const),
+        Match.orElse(() => "session.running.stop.subagent" as const),
+      ),
+    )
+
+    return (
+      <span data-slot="session-activity-end">
+        <span
+          data-slot="session-activity-elapsed"
+          dir="auto"
+          class="text-[11px] tabular-nums whitespace-nowrap text-v2-text-text-muted"
+        >
+          {formatElapsed(now() - item().started, language.t)}
+        </span>
+        {/* The row selects on press, so the stop button keeps its pointer events to itself. */}
+        <IconButton
+          type="button"
+          size="small"
+          variant="ghost-muted"
+          tabIndex={-1}
+          data-slot="session-activity-stop"
+          icon={rowStopping(key) ? <Loader /> : <Icon name="close" />}
+          aria-label={stopLabel}
+          aria-disabled={rowStopping(key) || undefined}
+          aria-busy={rowStopping(key) || undefined}
+          onPointerDown={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+          }}
+          onPointerUp={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation()
+            panel.stop(item())
+          }}
+        />
       </span>
-      {/* The row selects on press, so the stop button keeps its pointer events to itself. */}
-      <IconButton
-        type="button"
-        size="small"
-        variant="ghost-muted"
-        tabIndex={-1}
-        data-slot="session-activity-stop"
-        icon={rowStopping(item) ? <Loader /> : <Icon name="close" />}
-        aria-label={language.t(
-          Match.value(item.type).pipe(
-            Match.when("shell", () => "session.running.stop.shell" as const),
-            Match.when("script", () => "session.running.stop.script" as const),
-            Match.orElse(() => "session.running.stop.subagent" as const),
-          ),
-        )}
-        aria-disabled={rowStopping(item) || undefined}
-        aria-busy={rowStopping(item) || undefined}
-        onPointerDown={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-        }}
-        onPointerUp={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          panel.stop(item)
-        }}
-      />
-    </span>
-  )
+    )
+  }
 
   const label = () => language.activitySummary(counts())
 
@@ -225,52 +322,137 @@ export function SessionActivityChips(props: {
                 when={view().shell}
                 fallback={
                   <MenuScroll>
-                    <For each={props.subagents}>
-                      {(item) => (
-                        <Menu.Item {...row(item)}>
-                          <SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />
-                          <span class="shrink-0 font-[530]">
-                            <bdi>
-                              {item.agent
-                                ? `${item.agent[0].toUpperCase()}${item.agent.slice(1)}`
-                                : language.t("ui.tool.agent.default")}
-                            </bdi>
-                          </span>
-                          <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
-                            {item.label}
-                          </span>
-                          {end(item)}
-                        </Menu.Item>
-                      )}
-                    </For>
-                    <For each={props.scripts}>
-                      {(item) => (
-                        <Menu.Item {...row(item)} ref={(el: HTMLElement) => rows.set(item.key, el)}>
-                          <Icon name="code" class="shrink-0 text-v2-icon-icon-muted" />
-                          <span
-                            dir="ltr"
-                            class="min-w-0 flex-1 truncate font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
+                    <Key each={props.subagents} by="key">
+                      {(item) => {
+                        const handlers = row(item, true)
+
+                        const model = () => {
+                          const current = item()
+
+                          return current.type === "subagent" ? current.model : undefined
+                        }
+
+                        const variant = () => {
+                          const value = model()?.variant
+
+                          return value && value !== "default" ? value : undefined
+                        }
+
+                        const providerIcon = () => {
+                          const id = model()?.providerIcon
+
+                          return id && id !== "synthetic" && hasProviderIcon(id) ? id : undefined
+                        }
+
+                        // The whole row is the tooltip's trigger. It opens on hover after the usual delay, and at once when the
+                        // keyboard highlights the row: focus lands on the menu item inside, which the trigger does not open for.
+                        const [focused, setFocused] = createSignal(false)
+
+                        return (
+                          <Tooltip
+                            inactive={!model()}
+                            forceOpen={focused() && keyboard() ? true : undefined}
+                            placement={rtl() ? "right" : "left"}
+                            flip={`${rtl() ? "left" : "right"} top-start bottom-start`}
+                            gutter={9}
+                            value={
+                              <span data-slot="session-activity-model-tooltip">
+                                <bdi dir="auto">{model()?.name}</bdi>
+                                <Show when={variant()}>
+                                  {(effort) => <span class="capitalize opacity-[0.66]"> {effort()}</span>}
+                                </Show>
+                              </span>
+                            }
+                            class="session-activity-row-tooltip"
                           >
-                            {item.label}
-                          </span>
-                          {end(item)}
-                        </Menu.Item>
-                      )}
-                    </For>
-                    <For each={props.shells}>
-                      {(item) => (
-                        <Menu.Item {...row(item)} ref={(el: HTMLElement) => rows.set(item.key, el)}>
-                          <Icon name="terminal" class="shrink-0 text-v2-icon-icon-muted" />
-                          <span
-                            dir="ltr"
-                            class="min-w-0 flex-1 truncate font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
-                          >
-                            {item.label}
-                          </span>
-                          {end(item)}
-                        </Menu.Item>
-                      )}
-                    </For>
+                            <Menu.Item {...handlers} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+                              <Show
+                                when={model()}
+                                fallback={<SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />}
+                              >
+                                {(info) => (
+                                  <span
+                                    data-slot="session-activity-model-icon"
+                                    aria-label={[info().name, variant()].filter(Boolean).join(" ")}
+                                    role="img"
+                                  >
+                                    <Show
+                                      when={providerIcon()}
+                                      fallback={<SessionProgressIndicatorV2 class="text-v2-icon-icon-muted" />}
+                                    >
+                                      {(id) => <ProviderIcon id={id()} width={16} height={16} aria-hidden="true" />}
+                                    </Show>
+                                  </span>
+                                )}
+                              </Show>
+                              <div
+                                data-slot="session-activity-headline"
+                                class="flex min-w-0 flex-1 items-center gap-1.5"
+                              >
+                                <span class="shrink-0 font-[530]">
+                                  <bdi>
+                                    {(() => {
+                                      const agent = item().agent
+
+                                      return agent
+                                        ? `${agent[0].toUpperCase()}${agent.slice(1)}`
+                                        : language.t("ui.tool.agent.default")
+                                    })()}
+                                  </bdi>
+                                </span>
+                                <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
+                                  {item().label}
+                                </span>
+                              </div>
+                              {end(item)}
+                            </Menu.Item>
+                          </Tooltip>
+                        )
+                      }}
+                    </Key>
+                    <Show
+                      when={props.subagents.length > 0 && ((props.scripts?.length ?? 0) > 0 || props.shells.length > 0)}
+                    >
+                      <Menu.Separator />
+                    </Show>
+                    <Key each={props.scripts} by="key">
+                      {(item) => {
+                        const handlers = row(item, false)
+                        const key = untrack(() => item().key)
+
+                        return (
+                          <Menu.Item {...handlers} ref={registerRow(key)}>
+                            <Icon name="code" class="shrink-0 text-v2-icon-icon-muted" />
+                            <span
+                              dir="ltr"
+                              class="min-w-0 flex-1 truncate font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
+                            >
+                              {item().label}
+                            </span>
+                            {end(item)}
+                          </Menu.Item>
+                        )
+                      }}
+                    </Key>
+                    <Key each={props.shells} by="key">
+                      {(item) => {
+                        const handlers = row(item, false)
+                        const key = untrack(() => item().key)
+
+                        return (
+                          <Menu.Item {...handlers} ref={registerRow(key)}>
+                            <Icon name="terminal" class="shrink-0 text-v2-icon-icon-muted" />
+                            <span
+                              dir="ltr"
+                              class="min-w-0 flex-1 truncate font-mono text-[13px] tracking-[-0.04px] text-v2-text-text-base"
+                            >
+                              {item().label}
+                            </span>
+                            {end(item)}
+                          </Menu.Item>
+                        )
+                      }}
+                    </Key>
                   </MenuScroll>
                 }
               >

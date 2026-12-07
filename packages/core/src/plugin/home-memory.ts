@@ -6,11 +6,13 @@ import { SessionID } from "@opencode/schema/session-id"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { Clock, DateTime, Effect, Option, Schema } from "effect"
+import { Clock, DateTime, Effect, Option, Schema, Semaphore } from "effect"
 import path from "path"
+import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
 
+const STATE = "state/global"
 const DAY = 24 * 60 * 60 * 1000
 const MESSAGE_LIMIT = 4_000
 const SESSION_LIMIT = 40_000
@@ -19,33 +21,40 @@ const TOTAL_LIMIT = 200_000
 const State = Schema.Struct({ session: Schema.optional(SessionID), last: Schema.Finite })
 const decodeState = Schema.decodeUnknownOption(State)
 
-const description = (directory: string, skills: string | undefined) =>
+// Serializes maintenance across concurrently active locations sharing one personal workspace.
+const locks = new Map<string, Semaphore.Semaphore>()
+const lockFor = (directory: string) => {
+  const current = locks.get(directory)
+  if (current) return current
+  const created = Semaphore.makeUnsafe(1)
+  locks.set(directory, created)
+  return created
+}
+
+const description = (directory: string, skills: string) =>
   [
-    "Your own long-term workspace for helping this user across sessions. It persists between conversations and nothing in it is loaded automatically, so look here before asking the user something they may have told you before, and before redoing work.",
-    `- ${path.join(directory, "memory")}: what you know about the user and want to remember: preferences, people, accounts, decisions, corrections they gave you.`,
+    "Your personal workspace for helping this user across all projects and sessions. It persists between conversations and nothing in it is loaded automatically, so look here before asking the user something they may have told you before, and before redoing work.",
+    `- ${path.join(directory, "memory")}: what you know about the user and want to remember: preferences, people, accounts, decisions, corrections they gave you. Notes that only apply to one project go in a folder per project, ${path.join(directory, "memory", "projects", "<name>")}, named after the project. Rules every contributor should follow belong in the project's own AGENTS.md instead.`,
     `- ${path.join(directory, "docs")}: documents you write or manage for the user.`,
     `- ${path.join(directory, "scripts")}: reusable scripts you build for recurring tasks.`,
-    ...(skills
-      ? [
-          `- ${skills}: skills you write for the user's recurring workflows, one per ${path.join(skills, "<name>", "SKILL.md")} in the standard SKILL.md format. They load automatically as available skills whenever the user works in their home folder.`,
-        ]
-      : []),
+    `- ${skills}: skills you write for the user's recurring workflows, one per ${path.join(skills, "<name>", "SKILL.md")} in the standard SKILL.md format. They load automatically as available skills across sessions.`,
     "Read, write, reorganize and delete anything in it whenever it helps. Keep files small and well named so grep finds them. Don't use it for throwaway scratch work.",
   ].join("\n")
 
 const maintenance = (
   directory: string,
-  skills: string | undefined,
+  skills: string,
   transcripts: string,
-) => `Daily memory maintenance. Nobody is watching; don't ask questions.
+) => `Daily maintenance of your personal workspace. Nobody is watching; don't ask questions.
 
-Your workspace is ${directory}, with memory/, docs/ and scripts/ folders${skills ? `, plus the skills you wrote for the user in ${skills}, one per <name>/SKILL.md, which load automatically` : ""}. Below are the conversations the user had in their home folder since the last run (user and assistant text only, long messages cut).
+Your personal workspace is ${directory}, with memory/ (including memory/projects/<name>/ for notes that only apply to one project), docs/ and scripts/ folders, plus the skills you wrote for the user in ${skills}, one per <name>/SKILL.md, which load automatically. Below are the conversations the user had since the last run (user and assistant text only, long messages cut).
 
-1. Pick up anything worth remembering that isn't saved yet: preferences, facts about the user and the people and things in their life, decisions, corrections, recurring tasks. Skip one-off details and anything already saved.
+1. Pick up anything worth remembering that isn't saved yet: preferences, facts about the user and the people and things in their life, decisions, corrections, recurring tasks. Put details that only apply to one project in memory/projects/<name>/, a folder named after the project; each conversation's directory tells you which project it came from. Skip one-off details and anything already saved.
 2. Update what changed and delete what's stale or wrong.
-3. Reorganize: merge duplicates, split files that grew too big, rename unclear files, keep the layout easy to grep.${skills ? "\n4. Keep skills accurate and working: fix steps, paths and commands that changed, and turn recurring workflows into skills." : ""}
+3. Reorganize: merge duplicates, split files that grew too big, rename unclear files, keep the layout easy to grep.
+4. Keep skills accurate and working: fix steps, paths and commands that changed, and turn recurring workflows into skills.
 
-Work only inside ${directory}${skills ? ` and ${skills}` : ""}. Finish with a short summary of what you added, changed and removed.
+Work only inside ${directory} and ${skills}. Finish with a short summary of what you added, changed and removed.
 
 <conversations>
 ${transcripts}
@@ -55,22 +64,35 @@ export const Plugin = define({
   id: "opencode.home-memory",
   effect: Effect.fn("HomeMemoryPlugin")(function* (ctx) {
     if (!(yield* Flag.enabled("home_memory"))) return
+    const environment = yield* Effect.serviceOption(Environment.Service)
+    if (Option.isSome(environment) && !environment.value.local) return
     const global = yield* Global.Service
-    if (path.resolve(ctx.location.directory) !== path.resolve(global.home)) return
     const fs = yield* FSUtil.Service
-    const directory = path.join(global.data, "memory", ctx.location.project.id)
-    const skills = (yield* Flag.enabled("project_overlay"))
-      ? path.join(global.config, "project", ctx.location.project.id, "skills")
-      : undefined
-    yield* Effect.forEach(
-      [...["memory", "docs", "scripts"].map((name) => path.join(directory, name)), ...(skills ? [skills] : [])],
-      (target) => fs.ensureDir(target),
-      { discard: true },
-    ).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to create home memory folders", { cause })))
+    const directory = path.join(global.data, "files")
+    const skills = path.join(global.config, "skills")
+    const lock = lockFor(directory)
+
+    yield* lock
+      .withPermit(
+        Effect.gen(function* () {
+          yield* Effect.forEach(
+            [
+              path.join(directory, "memory"),
+              path.join(directory, "memory", "projects"),
+              path.join(directory, "docs"),
+              path.join(directory, "scripts"),
+              skills,
+            ],
+            (target) => fs.ensureDir(target),
+            { discard: true },
+          )
+        }),
+      )
+      .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to prepare files workspace folders", { cause })))
 
     yield* ctx.reference.transform((editor) => {
       editor.add(
-        "memory",
+        "files",
         Reference.LocalSource.make({
           type: "local",
           path: AbsolutePath.make(directory),
@@ -79,25 +101,28 @@ export const Plugin = define({
       )
     })
 
-    const key = `state/${ctx.location.project.id}`
 
-    // Locations unload when idle, so this runs at most daily and only while the home folder is in use.
-    const tick = Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis
-      const state = decodeState(yield* ctx.storage.get(key)).pipe(Option.getOrUndefined)
-      // The first run only marks where to start, since there's nothing to maintain yet.
-      if (!state) return yield* ctx.storage.set(key, { last: now })
-      if (now - state.last < DAY) return
-      const transcripts = yield* collect(state.last, state.session)
-      if (transcripts.length === 0) return yield* ctx.storage.set(key, { ...state, last: now })
-      const session = yield* existing(state.session)
-      yield* ctx.storage.set(key, { session, last: now })
-      yield* ctx.session.prompt({
-        sessionID: session,
-        text: maintenance(directory, skills, transcripts),
-        delivery: "queue",
-      })
-    }).pipe(Effect.catchCause((cause) => Effect.logWarning("home memory maintenance failed", { cause })))
+    // Locations unload when idle, so this runs at most daily while any local location is active.
+    const tick = lock
+      .withPermit(
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const state = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
+          // The first run only marks where to start, since there's nothing to maintain yet.
+          if (!state) return yield* ctx.storage.set(STATE, { last: now })
+          if (now - state.last < DAY) return
+          const transcripts = yield* collect(state.last, state.session)
+          if (transcripts.length === 0) return yield* ctx.storage.set(STATE, { ...state, last: now })
+          const session = yield* existing(state.session)
+          yield* ctx.storage.set(STATE, { session, last: now })
+          yield* ctx.session.prompt({
+            sessionID: session,
+            text: maintenance(directory, skills, transcripts),
+            delivery: "queue",
+          })
+        }),
+      )
+      .pipe(Effect.catchCause((cause) => Effect.logWarning("memory maintenance failed", { cause })))
 
     const existing = Effect.fnUntraced(function* (sessionID: SessionID | undefined) {
       if (sessionID) {
@@ -107,14 +132,16 @@ export const Plugin = define({
           return found.value.id
         }
       }
-      const created = yield* ctx.session.create({ title: "Memory maintenance" })
+      const created = yield* ctx.session.create({
+        title: "Memory maintenance",
+        location: { directory: AbsolutePath.make(global.home) },
+      })
       yield* ctx.session.update({ sessionID: created.id, archived: true })
       return created.id
     })
 
     const collect = Effect.fnUntraced(function* (since: number, exclude: SessionID | undefined) {
       const page = yield* ctx.session.list({
-        directory: AbsolutePath.make(ctx.location.directory),
         parentID: null,
         order: "desc",
         limit: 100,
@@ -124,7 +151,7 @@ export const Plugin = define({
       )
       const sections = yield* Effect.forEach(recent, (session) =>
         ctx.session.context({ sessionID: session.id }).pipe(
-          Effect.map((messages) => transcript(session.title ?? session.id, messages)),
+          Effect.map((messages) => transcript(session.title ?? session.id, session.location.directory, messages)),
           Effect.orElseSucceed(() => ""),
         ),
       )
@@ -138,7 +165,7 @@ export const Plugin = define({
   }),
 })
 
-function transcript(title: string, messages: readonly SessionMessage.Info[]) {
+function transcript(title: string, directory: string, messages: readonly SessionMessage.Info[]) {
   const lines = messages.flatMap((message) => {
     if (message.type === "user") return [`user: ${cut(message.text)}`]
     if (message.type !== "assistant") return []
@@ -147,7 +174,7 @@ function transcript(title: string, messages: readonly SessionMessage.Info[]) {
   })
   if (!lines.some((line) => line.startsWith("user: "))) return ""
   const body = lines.join("\n")
-  return `<conversation title="${title.replaceAll('"', "'")}">\n${body.length > SESSION_LIMIT ? body.slice(-SESSION_LIMIT) : body}\n</conversation>`
+  return `<conversation title="${title.replaceAll('"', "'")}" directory="${directory.replaceAll('"', "'")}">\n${body.length > SESSION_LIMIT ? body.slice(-SESSION_LIMIT) : body}\n</conversation>`
 }
 
 function cut(text: string) {

@@ -9,7 +9,6 @@ import {
   type ParentProps,
 } from "solid-js"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { focusField } from "@opencode/ui/context/field-focus"
 import { setCursorPosition } from "@/composer/editor/dom"
 import {
   createComposerFocusState,
@@ -39,7 +38,7 @@ export function ComposerFocusProvider(props: ParentProps<{ sessionID: string }>)
   return <ComposerFocusContext.Provider value={focus}>{props.children}</ComposerFocusContext.Provider>
 }
 
-// Outside the session route (stories), a session composer focuses itself as it does when a session opens.
+// Outside the session route (pages), a session composer focuses itself as it does when a session opens.
 export function useComposerFocus(sessionID: string) {
   const routed = useContext(ComposerFocusContext)
 
@@ -123,7 +122,7 @@ function createComposerFocus() {
 
     // A control chosen while the session was loading owns focus now.
     if (active && active !== document.body && active !== opener && !isTitlebarTabLink(active)) return "claimed"
-    focusField(element, false, { preventScroll: true })
+    element.focus({ preventScroll: true })
     setCursorPosition(element, effect.cursor)
 
     return "focused"

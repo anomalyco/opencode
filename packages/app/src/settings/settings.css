@@ -22,12 +22,10 @@
   container: settings-screen / inline-size;
 }
 
-/* Spans the whole screen and centers its 1048px layout with padding, so the gutters belong to the page scroller. */
 .settings-screen > .settings {
   display: flex;
   width: 100%;
   min-width: 0;
-  padding-inline: max(0px, calc((100% - 1048px) / 2));
 }
 
 @media (max-width: 767px) {
@@ -41,11 +39,11 @@
   > .settings-sidebar {
   min-height: 0;
   flex-shrink: 0;
-  width: 328px;
-  min-width: 328px;
+  width: 256px;
+  min-width: 256px;
   padding-block: 50px 48px;
-  padding-inline-start: 24px;
-  padding-inline-end: 64px;
+  padding-inline-start: 0;
+  padding-inline-end: 12px;
   border-inline-end: none;
   background: transparent;
 }
@@ -56,7 +54,7 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
-  max-width: 720px;
+  max-width: 728px;
 }
 
 .settings-screen .settings-tab-header {
@@ -149,15 +147,18 @@
   width: 100%;
   height: 28px;
   flex-shrink: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   color: var(--v2-text-text-muted);
+  transition:
+    background-color 120ms ease-in-out,
+    color 120ms ease-in-out;
 }
 
 .settings-nav-groups [data-slot="tabs-v2-trigger"] {
   width: 100%;
   height: 100%;
   justify-content: flex-start;
-  gap: 6px;
+  gap: 8px;
   padding: 0 6px;
 }
 
@@ -168,7 +169,8 @@
 
 @media (hover: hover) {
   .settings-nav-groups [data-slot="tabs-v2-trigger-wrapper"]:not(:has([data-selected])):hover {
-    background: var(--v2-overlay-simple-overlay-hover);
+    background: var(--v2-background-bg-layer-01);
+    color: var(--v2-text-text-base);
   }
 }
 
@@ -557,10 +559,10 @@
   flex-shrink: 0;
   height: 28px;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding-inline: 6px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--v2-text-text-muted);
   font: inherit;
@@ -571,7 +573,7 @@
 
 .settings-back:hover,
 .settings-back:focus-visible {
-  background: var(--v2-background-bg-layer-03);
+  background: var(--v2-background-bg-layer-01);
   color: var(--v2-text-text-base);
 }
 
@@ -597,6 +599,12 @@
   scrollbar-width: none;
   user-select: none;
   container: settings-panel / inline-size;
+}
+
+/* The panel takes focus when a click lands on its text, and Chromium then rings it on the next key press. It's a scroll
+   area, so focus shows on the controls inside it instead. */
+.settings-panel:focus-visible {
+  outline: none;
 }
 
 .settings-panel :is(input, textarea, [contenteditable="true"]) {
@@ -918,7 +926,10 @@
 
 /* The whole view scrolls and the sidebar sticks, so a wheel over the gutters or the page list scrolls the page natively. */
 @container settings-screen (min-width: 800px) {
+  /* Centers the home page's 1056px layout with padding, so the gutters belong to the page scroller and the sidebar and
+     content line up with home's projects and sessions columns. */
   .settings-screen > .settings {
+    padding-inline: max(24px, calc((100% - 1056px) / 2 + 24px));
     align-items: flex-start;
     overflow-y: auto;
     scrollbar-width: none;
@@ -930,8 +941,14 @@
     height: 100%;
   }
 
+  .settings-screen > .settings > .settings-sidebar > .settings-nav {
+    width: 100%;
+  }
+
   .settings-screen > .settings > .settings-content {
     min-height: 100%;
+    /* The panels' 4px shadow room sits in home's 32px column gap and right gutter, so cards span the search field. */
+    margin-inline: 28px -4px;
   }
 
   .settings-screen > .settings > .settings-content > .settings-panel {
@@ -941,7 +958,7 @@
   }
 }
 
-@container settings-screen (min-width: 800px) and (max-width: 1047px) {
+@container settings-screen (min-width: 800px) and (max-width: 1007px) {
   .settings-screen > .settings {
     padding-inline: 24px;
   }
@@ -953,6 +970,10 @@
     min-width: 240px;
     padding-inline-start: 16px;
     padding-inline-end: 24px;
+  }
+
+  .settings-screen > .settings > .settings-content {
+    margin-inline: 0;
   }
 }
 
@@ -1074,129 +1095,6 @@
 [data-component="connected-providers-section"] .settings-provider-row {
   min-height: 48px;
   padding-block: 10px;
-}
-
-.settings-provider-console {
-  border-bottom: 0.5px solid var(--v2-border-border-base);
-}
-
-.settings-provider-console:last-child {
-  border-bottom: none;
-}
-
-.settings-provider-console-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 48px;
-  padding-block: 10px;
-}
-
-.settings-provider-console-summary {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
-
-.settings-provider-console-toggle {
-  display: flex;
-  height: 28px;
-  align-items: center;
-  gap: 2px;
-  padding-inline: 4px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--v2-text-text-muted);
-  font-size: 13px;
-  font-weight: 440;
-  line-height: var(--line-height-compact);
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .settings-provider-console-toggle:hover {
-    background: var(--v2-overlay-simple-overlay-hover);
-    color: var(--v2-text-text-base);
-  }
-}
-
-.settings-provider-console-chevron {
-  color: var(--v2-icon-icon-muted);
-  transition: transform 150ms ease-out;
-}
-
-.settings-provider-console-chevron.open {
-  transform: rotate(90deg);
-}
-
-.settings-provider-console-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-bottom: 10px;
-}
-
-.settings-provider-console-separator {
-  height: 0.5px;
-  margin-bottom: 6px;
-  background: var(--v2-border-border-base);
-}
-
-.settings-provider-console-item {
-  display: flex;
-  width: 100%;
-  min-height: 24px;
-  align-items: center;
-  gap: 2px;
-  padding-inline: 10px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--v2-text-text-base);
-  font-size: 13px;
-  font-weight: 440;
-  line-height: var(--line-height-compact);
-  text-align: start;
-  cursor: pointer;
-}
-
-.settings-provider-console-item-chevron {
-  color: var(--v2-icon-icon-base);
-  opacity: 0;
-}
-
-@media (hover: hover) {
-  .settings-provider-console-item:hover {
-    background: var(--v2-overlay-simple-overlay-hover);
-  }
-
-  .settings-provider-console-item:hover .settings-provider-console-item-chevron {
-    opacity: 1;
-  }
-}
-
-.settings-provider-console-item:focus-visible {
-  background: var(--v2-overlay-simple-overlay-hover);
-}
-
-.settings-provider-console-item:focus-visible .settings-provider-console-item-chevron {
-  opacity: 1;
-}
-
-:root[data-motion="reduce"] {
-  .settings-provider-console-chevron {
-    transition: none;
-  }
-}
-
-@container settings-panel (max-width: 520px) {
-  .settings-provider-console-header {
-    flex-wrap: wrap;
-  }
 }
 
 @media (min-width: 640px) {
@@ -1494,11 +1392,13 @@
 .settings-models-group-header {
   display: flex;
   align-items: center;
+  gap: 8px;
   height: 28px;
 }
 
 .settings-models-group-trigger {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   height: 28px;
@@ -1567,39 +1467,6 @@
 
 .provider-model-group[data-expanded]:not(:last-child) {
   margin-block-end: 4px;
-}
-
-.settings-models-console-groups {
-  --console-rail-strip: 16px;
-  position: relative;
-  margin-inline-start: 14px;
-  padding-inline-start: var(--console-rail-strip);
-}
-
-.settings-models-console-rail {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: -4px;
-  width: calc(var(--console-rail-strip) + 4px);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: default;
-
-  &::before {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 4px;
-    width: 1px;
-    background-color: color-mix(in srgb, var(--v2-border-border-base) 50%, transparent);
-  }
-}
-
-@media (hover: hover) {
-  .settings-models-console-rail:not(:disabled):hover::before {
-    background-color: var(--v2-border-border-base);
-  }
 }
 
 .provider-model-group {
@@ -1773,6 +1640,35 @@
   white-space: nowrap;
 }
 
+.settings-models-preferences {
+  margin-bottom: 12px;
+}
+
+.settings-models .settings-models-preferences [data-slot="settings-row-copy"] {
+  gap: 8px;
+}
+
+.settings-models .settings-models-preferences [data-slot="settings-row-title"] {
+  font-weight: var(--font-weight-medium);
+}
+
+.settings-models-title-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A row toggles when pressed and when a drag from another row crosses it. */
+.settings-models[data-model-paint] [data-component="settings-row"]:has([data-model-paint-key]),
+.settings-models[data-model-paint] .search-list-row[data-model-paint-key] {
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-models[data-model-paint="painting"] {
+  user-select: none;
+}
+
 .settings-models-status {
   display: flex;
   flex-direction: column;
@@ -1859,6 +1755,10 @@
   flex: 1;
   align-items: flex-start;
   gap: 10px;
+}
+
+.settings-server-connection[data-server-hidden="true"] .settings-servers-lead {
+  opacity: 0.6;
 }
 
 .settings-servers-copy {

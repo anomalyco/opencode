@@ -36,7 +36,7 @@ export interface Transport<Body, Prepared, Frame> {
 export interface TransportPrepareInput<Body> {
   readonly body: Body
   readonly request: LLMRequest
-  readonly endpoint: Endpoint.Definition<Body>
+  readonly endpoint: Endpoint.Resolved<Body>
   readonly auth: Auth.Definition
   readonly encodeBody: (body: Body) => string
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
@@ -44,7 +44,7 @@ export interface TransportPrepareInput<Body> {
   readonly webSocket?: WebSocketChannelExecutor
 }
 
-export * as HttpTransport from "./http.js"
+export { HttpTransport } from "./http.js"
 export type { HttpHandler, HttpMiddleware } from "../executor.js"
 export type {
   ChannelCheckpoint,

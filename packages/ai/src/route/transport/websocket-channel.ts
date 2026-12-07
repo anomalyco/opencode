@@ -16,7 +16,6 @@ export interface WebSocketChannelExecution {
 }
 
 export interface WebSocketChannelExchange {
-  readonly id: string
   readonly connect: {
     readonly url: string
     readonly headers: Headers.Headers

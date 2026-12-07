@@ -39,7 +39,12 @@ export function make() {
     const window = rejected?.rateLimitType?.replaceAll("_", " ")
     const limit =
       limited && !failure ? `Claude Code subscription limit reached${window ? ` (${window})` : ""}.` : failure
-    const reset = limited && rejected?.resetsAt ? ` Resets at ${new Date(rejected.resetsAt * 1000).toISOString()}.` : ""
+    // Claude Code's own limit text gives the reset in local time, so a UTC timestamp
+    // here reads as a different hour for the same instant.
+    const reset =
+      limited && rejected?.resetsAt
+        ? ` Resets at ${new Date(rejected.resetsAt * 1000).toLocaleString(undefined, { timeZoneName: "short" })}.`
+        : ""
     const text = limit + reset
 
     if (text) return new Failure(text, limited)

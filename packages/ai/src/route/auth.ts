@@ -82,8 +82,6 @@ const credentialFromSecret = (secret: Secret, source: string) => {
   )
 }
 
-export const value = (secret: string, source = "value") => credentialFromSecret(secret, source)
-
 export const optional = (secret: Secret | undefined, source = "optional value") =>
   secret === undefined
     ? credential(Effect.fail(new MissingCredentialError(source)))
@@ -102,14 +100,9 @@ export const effect = (load: Effect.Effect<Redacted.Redacted, CredentialError>) 
 
 export const none = auth((input) => Effect.succeed(input.headers))
 
-export const headers = (input: Headers.Input) =>
-  auth((inputAuth) => Effect.succeed(Headers.setAll(inputAuth.headers, input)))
-
 export const remove = (name: string) => auth((input) => Effect.succeed(Headers.remove(input.headers, name)))
 
 export const custom = (apply: (input: AuthInput) => Effect.Effect<Headers.Headers, AIError>) => auth(apply)
-
-export const passthrough = none
 
 const credentialInput = (source: Secret | Credential) =>
   typeof source === "string" || Redacted.isRedacted(source) || Config.isConfig(source)
@@ -130,23 +123,52 @@ export function header(name: string, source?: Secret | Credential) {
   return credentialInput(source).header(name)
 }
 
-export function bearerHeader(name: string): (source: Secret | Credential) => Definition
-export function bearerHeader(name: string, source: Secret | Credential): Definition
-export function bearerHeader(name: string, source?: Secret | Credential) {
-  const render = (input: Secret | Credential) =>
-    fromCredential(credentialInput(input), (secret) => ({ [name]: `Bearer ${secret}` }))
-  if (source === undefined) return render
-  return render(source)
+/**
+ * API key authentication as plain data: the key the caller passes, else the first of `env` that is set, sent as
+ * `<header>: <prefix><key>`. Read when a request is sent, never when a provider is made. With `authToken`, a bearer
+ * `authToken` setting replaces the key; settings may not give both.
+ */
+export interface ApiKey {
+  readonly type: "api-key"
+  readonly env: ReadonlyArray<string>
+  readonly header: string
+  readonly prefix: string
+  readonly authToken?: boolean
 }
 
-/** `Authorization: <scheme> <secret>` for providers whose scheme is not `Bearer`, such as Deepgram's `Token`. */
-export function scheme(name: string): (source: Secret | Credential) => Definition
-export function scheme(name: string, source: Secret | Credential): Definition
-export function scheme(name: string, source?: Secret | Credential) {
-  const render = (input: Secret | Credential) =>
-    fromCredential(credentialInput(input), (secret) => ({ authorization: `${name} ${secret}` }))
-  if (source === undefined) return render
-  return render(source)
+/** `Authorization: Bearer` unless `header` or `prefix` say otherwise; another header gets no prefix by default. */
+export const apiKey = (
+  env: string | ReadonlyArray<string>,
+  options: { readonly header?: string; readonly prefix?: string; readonly authToken?: boolean } = {},
+): ApiKey => {
+  const header = options.header ?? "authorization"
+  return {
+    type: "api-key",
+    env: typeof env === "string" ? [env] : env,
+    header,
+    prefix: options.prefix ?? (header === "authorization" ? "Bearer " : ""),
+    ...(options.authToken === undefined ? {} : { authToken: options.authToken }),
+  }
+}
+
+/** A provider's authentication: API key data, or a definition for anything else (signing, OAuth, ...). */
+export type Authentication = ApiKey | Definition
+
+export const isApiKey = (auth: Authentication): auth is ApiKey => "type" in auth && auth.type === "api-key"
+
+/**
+ * The definition for `auth` with the caller's key: `false` sends no credential, an explicit key wins over the
+ * environment.
+ */
+export const fromAuthentication = (
+  auth: Authentication | undefined,
+  key?: string | Redacted.Redacted | Config.Config<string | Redacted.Redacted> | false,
+): Definition => {
+  if (auth === undefined) return none
+  if (!isApiKey(auth)) return auth
+  if (key === false) return none
+  const credential = auth.env.reduce((loaded, name) => loaded.orElse(config(name)), optional(key, "apiKey"))
+  return fromCredential(credential, (secret) => ({ [auth.header]: `${auth.prefix}${secret}` }))
 }
 
 const toAIError = (error: AuthError): AIError => {

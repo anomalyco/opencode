@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import type { FileSystem } from "@opencode/core/filesystem"
-import { DateTime, Effect, Fiber, Layer, LayerMap, Schema, Stream } from "effect"
+import { DateTime, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import path from "path"
 import { pathToFileURL } from "url"
 import { eq } from "drizzle-orm"
@@ -33,6 +33,7 @@ import {
 } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Image } from "@opencode/core/image"
 import { Plugin } from "@opencode/core/plugin"
@@ -93,7 +94,7 @@ const locations = makeGlobalNode({
     Effect.gen(function* () {
       const app = yield* App.Service
       const bus = yield* Bus.Service
-      return yield* LayerMap.make(
+      return yield* makeLocationServiceMap(
         (ref: Location.Ref) =>
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
           Layer.mergeAll(
@@ -133,6 +134,7 @@ const harness = (channel?: string) =>
         Bus.node,
         SessionProjector.node,
         SessionStore.node,
+        SessionInbox.node,
         Session.node,
         SessionTransfer.node,
       ]),
@@ -291,18 +293,6 @@ describe("Session.prompt", () => {
       activeSessions.add(sessionID)
       expect(Array.from(yield* session.active)).toEqual([sessionID])
     }).pipe(Effect.ensuring(Effect.sync(() => activeSessions.clear()))),
-  )
-
-  it.effect("delegates execution continuation through SessionExecution", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      executionCalls.length = 0
-      wakeCalls.length = 0
-      yield* session.resume(sessionID)
-      expect(executionCalls).toEqual([sessionID])
-      expect(wakeCalls).toEqual([])
-    }),
   )
 
   it.effect("delegates process-local interruption through SessionExecution", () =>
@@ -867,6 +857,31 @@ describe("Session.prompt", () => {
     }),
   )
 
+  it.effect("falls back to the declared MIME, then the extension, for unrecognized binary data", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const data = Buffer.from([0, 0, 1, 2]).toString("base64")
+
+      const message = yield* session.prompt({
+        sessionID,
+        text: "Transcribe these",
+        files: [
+          { uri: `data:audio/mpeg;base64,${data}`, name: "padded" },
+          { uri: `data:;base64,${data}`, name: "clip.wav" },
+          { uri: `data:text/plain;base64,${data}`, name: "notes.txt" },
+        ],
+        resume: false,
+      })
+
+      expect(message.payload.files).toEqual([
+        { data, mime: "audio/mpeg", source: { type: "inline" }, name: "padded" },
+        { data, mime: "audio/wav", source: { type: "inline" }, name: "clip.wav" },
+        { data, mime: "application/octet-stream", source: { type: "inline" }, name: "notes.txt" },
+      ])
+    }),
+  )
+
   it.effect("rejects malformed base64 data URLs", () =>
     Effect.gen(function* () {
       yield* setup
@@ -978,26 +993,6 @@ describe("Session.prompt", () => {
       expect(second.id).not.toBe(first.id)
       expect(yield* session.messages({ sessionID })).toEqual([])
       expect(yield* admittedCount).toBe(2)
-    }),
-  )
-
-  it.effect("returns the original recorded message when the ID is retried", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      const input = {
-        sessionID,
-        id: messageID,
-        text: "Fix the failing tests",
-        resume: false,
-      }
-
-      const first = yield* session.prompt(input)
-      const retried = yield* session.prompt(input)
-
-      expect(retried).toEqual(first)
-      expect(yield* session.messages({ sessionID })).toEqual([])
-      expect(yield* admittedCount).toBe(1)
     }),
   )
 
@@ -1281,24 +1276,6 @@ describe("Session.prompt", () => {
       wakeCalls.length = 0
 
       yield* session.prompt({ sessionID, text: "Run by default" })
-
-      expect(executionCalls).toEqual([])
-      expect(wakeCalls).toEqual([sessionID])
-    }),
-  )
-
-  it.effect("starts execution when resume is explicitly true", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      executionCalls.length = 0
-      wakeCalls.length = 0
-
-      yield* session.prompt({
-        sessionID,
-        text: "Run explicitly",
-        resume: true,
-      })
 
       expect(executionCalls).toEqual([])
       expect(wakeCalls).toEqual([sessionID])

@@ -55,6 +55,31 @@ const search = (id: string, sessionID: string) => ({
 })
 
 describe("sessionPermissionRequest", () => {
+  const siblings = [
+    session({ id: "root" }),
+    session({ id: "first", parentID: "root" }),
+    session({ id: "second", parentID: "root" }),
+  ]
+
+  test("keeps the shown request when a request arrives in an earlier session of the tree", () => {
+    const shown = sessionPermissionRequest(siblings, { second: [permission("perm-second", "second")] }, "root")
+    expect(shown?.id).toBe("perm-second")
+
+    const requests = { first: [permission("perm-first", "first")], second: [permission("perm-second", "second")] }
+    expect(sessionPermissionRequest(siblings, requests, "root", undefined, shown?.id)?.id).toBe("perm-second")
+    expect(sessionPermissionRequest(siblings, { first: requests.first }, "root", undefined, shown?.id)?.id).toBe(
+      "perm-first",
+    )
+  })
+
+  test("drops the shown request once it is filtered out or outside the tree", () => {
+    const requests = { root: [permission("perm-root", "root")], other: [permission("perm-other", "other")] }
+    expect(sessionPermissionRequest(tree, requests, "root", (item) => item.id !== "perm-other", "perm-other")?.id).toBe(
+      "perm-root",
+    )
+    expect(sessionPermissionRequest(tree, requests, "root", undefined, "perm-other")?.id).toBe("perm-root")
+  })
+
   const both = { root: [permission("perm-root", "root")], child: [permission("perm-child", "child")] }
 
   test.each([

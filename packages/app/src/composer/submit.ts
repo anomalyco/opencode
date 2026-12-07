@@ -4,7 +4,15 @@ import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "s
 import type { PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
 import { isCommentItem, type ContextItem, type ImageAttachmentPart, type Prompt } from "./state"
-import { appendPrompt, clonePrompt, isAttachment, promptLength, serializePrompt } from "./prompt-parts"
+import {
+  appendPrompt,
+  clonePrompt,
+  collectAttachmentMentions,
+  isAttachment,
+  pathAttachmentReferences,
+  promptLength,
+  serializePrompt,
+} from "./prompt-parts"
 import type {
   ComposerAdapter,
   ComposerDelivery,
@@ -599,23 +607,31 @@ function submissionText(prompt: Prompt) {
 function handoffMessage(
   value: Pick<ComposerSubmission, "id" | "prompt" | "context" | "images"> & { selection?: ComposerSelection },
 ): SessionMessageUser {
-  const text = submissionText(serializePrompt(value.prompt))
+  const serialized = serializePrompt(value.prompt)
+  const text = submissionText(serialized)
+  const attachmentMentions = collectAttachmentMentions(serialized)
 
   return {
     id: value.id,
     type: "user",
     text,
-    files: value.images.map((image) => ({
-      data: "",
-      mime: image.mime,
-      source: { type: "uri", uri: image.blob.url },
-      name: image.sourcePath ?? image.filename,
-    })),
+    files: value.images.flatMap((image) => {
+      const base = {
+        data: "",
+        mime: image.mime,
+        source: { type: "uri" as const, uri: image.blob.url },
+        name: image.sourcePath ?? image.filename,
+      }
+
+      const mentions = attachmentMentions.get(image.id)
+
+      if (!mentions?.length) return [base]
+
+      return mentions.map((mention) => ({ ...base, mention }))
+    }),
     metadata: {
       displayText: text,
-      attachments: value.prompt.flatMap((part) =>
-        part.type === "path" ? [{ name: part.filename, mime: part.mime, path: part.path }] : [],
-      ),
+      attachments: pathAttachmentReferences(value.prompt, attachmentMentions),
       comments: value.context.flatMap((item): PromptComment[] => {
         if (item.type === "quote") return [quoteComment(item)]
 

@@ -1,6 +1,6 @@
-import { RGBA, TextAttributes } from "@opentui/core"
+import { RGBA, TextAttributes, type BoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createMemo, Show } from "solid-js"
+import { createMemo, createSignal, Show } from "solid-js"
 import { useTheme } from "../../context/theme"
 import { Locale } from "../../util/locale"
 import { stringWidth } from "../../util/string-width"
@@ -22,10 +22,12 @@ export function PromptMetadataRow(props: {
 }) {
   const theme = useTheme()
   const dimensions = useTerminalDimensions()
+  // The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
+  const [measured, setMeasured] = createSignal<number>()
   const layout = createMemo(() => {
     if (props.mode === "shell") return { agent: props.agent ?? "Shell", model: "" }
     return promptMetadataLayout({
-      width: Math.max(0, dimensions().width - (dimensions().width < 44 ? 9 : 13)),
+      width: measured() ?? Math.max(0, dimensions().width - (dimensions().width < 44 ? 9 : 13)),
       terminalWidth: dimensions().width,
       agent: props.agent ?? "",
       auto: props.auto,
@@ -37,7 +39,16 @@ export function PromptMetadataRow(props: {
   })
 
   return (
-    <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
+    <box
+      flexDirection="row"
+      gap={1}
+      flexGrow={1}
+      flexShrink={1}
+      minWidth={0}
+      onSizeChange={function (this: BoxRenderable) {
+        setMeasured(this.width)
+      }}
+    >
       <Show
         when={(props.mode === "shell" || props.agent) && (layout().agent || layout().model)}
         fallback={<box height={1} />}
@@ -72,8 +83,11 @@ export function PromptMetadataRow(props: {
             <Show when={layout().variant}>
               {(variant) => (
                 <>
-                  <text fg={fade(theme.text.muted, props.variantAlpha)}>·</text>
+                  <text flexShrink={0} fg={fade(theme.text.muted, props.variantAlpha)}>
+                    ·
+                  </text>
                   <text
+                    flexShrink={0}
                     fg={fade(theme.text.feedback.warning.base, props.variantAlpha)}
                     attributes={TextAttributes.BOLD}
                   >
@@ -127,17 +141,11 @@ function promptMetadataLayout(input: {
   const agent = input.terminalWidth < 44 ? undefined : input.agent
   const provider = input.terminalWidth < 44 ? "" : input.provider
   const limit = input.limit
+  const selection = { variant: input.variant, limit }
   const candidates: Layout[] = [
-    { agent, auto: input.auto, model: input.model, provider, variant: input.variant, limit },
-    { agent, model: input.model, provider, variant: input.variant, limit },
-    {
-      agent,
-      model: input.model,
-      provider: provider.split(" / ").at(-1) ?? provider,
-      variant: input.variant,
-      limit,
-    },
-    { agent, model: input.model, variant: input.variant, limit },
+    { agent, auto: input.auto, model: input.model, provider, ...selection },
+    { agent, model: input.model, provider, ...selection },
+    { agent, model: input.model, ...selection },
   ]
   const fit = candidates.find((candidate) => stringWidth(text(candidate)) <= input.width)
   if (fit) return fit
@@ -150,8 +158,7 @@ function promptMetadataLayout(input: {
       input.model,
       Math.max(9, input.width - stringWidth(prefix) - stringWidth(suffix)),
     ).replace(/\s+…$/, "…"),
-    variant: input.variant,
-    limit,
+    ...selection,
   }
 }
 

@@ -35,6 +35,7 @@ const submit = (page: Page) => page.locator('[data-action="composer-submit"]')
 
 test("new-session project picker and provider tip show keyboard focus", async ({ page }) => {
   await openDraft(page, { name: "DraftFocus", provider: NO_PROVIDER })
+  await expect(page.getByRole("button", { name: "Session details", exact: true })).toHaveCount(0)
 
   const projectPicker = newSessionLocation(page)
 
@@ -78,11 +79,6 @@ test.use({
   serviceWorkers: "block",
   viewport: { width: 1280, height: 900 },
   permissions: ["clipboard-read", "clipboard-write"],
-})
-
-test("the new session screen does not show session details", async ({ page }) => {
-  await openDraft(page, { name: "Summary" })
-  await expect(page.getByRole("button", { name: "Session details", exact: true })).toHaveCount(0)
 })
 
 test("the location shortcuts choose worktrees from every state and keep cycling", async ({ page }) => {
@@ -233,6 +229,9 @@ for (const binding of ["custom", "none"]) {
 
     await view.editor.press(`${modifier}+Alt+k`)
     await expect(newSessionBaseBranch(page)).toHaveText("from main")
+    await newSessionBaseBranch(page).hover()
+    await expect(tooltip).toContainText("Choose worktree")
+    await expect(keys).toHaveText([/X$/, /B$/])
     await view.editor.press(`${modifier}+Alt+x`)
     const search = page.getByRole("combobox", { name: "Search worktrees", exact: true })
 
@@ -443,11 +442,20 @@ test("the checkout branch opens the current project's worktree step", async ({ p
   await expect(local).toHaveText("dev")
   await local.click()
   await expect(search).toBeFocused()
-  await expect(back).toHaveText("Run session in")
+  await expect(dialog.getByRole("group", { name: "Run session in", exact: true })).toBeVisible()
   await expect(options.locator(".command-palette-title")).toHaveText(["Custom project", "New worktree", "quiet-river"])
   await search.press("ArrowDown")
   await expect(create).toHaveAttribute("data-active")
   await expect(selected).toHaveAccessibleName(main)
+  // "Run session in" is the list's heading, not a Tab stop, and neither are the rows the search field names.
+  await search.press("Tab")
+  await expect(dialog.getByText("Run session in", { exact: true })).not.toBeFocused()
+  await expect(dialog.locator('[role="option"]:focus')).toHaveCount(0)
+  // The back arrow in the search field is, and it shows the ring.
+  await search.focus()
+  await search.press("Shift+Tab")
+  await expect(back).toBeFocused()
+  await expect(back).toHaveCSS("outline-style", "solid")
 
   // Stepping back lands on the projects step with the drilled project active, as after drilling in with →.
   await back.click()
@@ -504,8 +512,8 @@ test("the branch shortcut chooses a base branch and stays inactive on the main c
 
   await expect(base).toHaveAccessibleName("Choose base branch")
   await base.hover()
-  await expect(page.getByRole("tooltip")).toContainText("Choose base branch")
-  await expect(page.getByRole("tooltip").locator('[data-component="keybind-v2"]')).toContainText("B")
+  await expect(page.getByRole("tooltip")).toContainText(/Choose worktree.*Choose base branch/)
+  await expect(page.getByRole("tooltip").locator('[data-component="keybind-v2"]')).toHaveText([/O$/, /B$/])
   await expect(view.editor).toBeFocused()
   await view.editor.press(shortcut)
   await expect(search).toBeFocused()
@@ -810,7 +818,7 @@ test("a variant picked on a worktree draft stays with the session it starts, eve
   await expect(pending.message.locator('[data-slot="user-message-text"]')).toHaveText(text)
   await expect(variant).toHaveText("high")
   await page.reload()
-  await expect(composer.locator('[data-action="composer-model"]')).toHaveText("Pending Model")
+  await expect(composer.locator('[data-action="composer-model"]')).toHaveText("Pending ModelFree")
   await expect(variant).toHaveText("high")
 })
 
@@ -1217,7 +1225,7 @@ test("executes a selected slash command after creating its worktree", async ({ p
     "Review the latest commit for correctness and regressions. Check the relevant tests and report actionable findings."
 
   await editor(page).fill("/review")
-  const suggestion = page.getByRole("button", { name: "/review Review changes", exact: true })
+  const suggestion = page.getByRole("option", { name: "/review Review changes", exact: true })
   await suggestion.click()
   await expect(editor(page)).toHaveText("/review")
   const pending = await submitPending(page, mock, "/review latest commit")
@@ -1309,7 +1317,7 @@ test("the location dialog separates added projects from server projects and tags
   const rows = options.filter({ has: page.locator(".new-session-location-name") })
   const names = options.locator(".new-session-location-name")
   const paths = options.locator(".command-palette-description")
-  const back = dialog.locator(".new-session-location-back")
+  const heading = dialog.getByText("Run session in", { exact: true })
   const arrow = dialog.locator(".new-session-location-search-back")
   const leading = dialog.locator("[data-slot='text-input-v2-leading-icon']")
   const input = dialog.locator("[data-slot='text-input-v2-input']")
@@ -1358,7 +1366,7 @@ test("the location dialog separates added projects from server projects and tags
   const inputBox = await input.boundingBox()
   await others.click()
   await expect(names).toHaveText(["console", "sstapollo"])
-  await expect(back).toHaveCount(0)
+  await expect(heading).toHaveCount(0)
   await expect(arrow).toBeVisible()
   await expect(search).toHaveAttribute("placeholder", "Search other projects")
   expect(await leading.boundingBox()).toEqual(leadingBox)
@@ -1393,7 +1401,8 @@ test("the location dialog separates added projects from server projects and tags
   await page.keyboard.press("ArrowRight")
   // The worktree step has no "Add project".
   await expect(add).toHaveCount(0)
-  await expect(back).toHaveText("Run session in")
+  await expect(heading).toBeVisible()
+  await expect(arrow).toBeVisible()
   await expect(options.nth(0).locator('[data-component="tag"]')).toHaveText("apollo")
   await expect(dialog.getByRole("option", { selected: true })).toHaveCount(0)
   await search.fill("apollo-release")
@@ -1411,11 +1420,11 @@ test("the location dialog separates added projects from server projects and tags
   const open = (await page.evaluate(() => navigator.platform.includes("Mac"))) ? "Meta+o" : "Control+o"
   await search.fill("open")
   await page.keyboard.press(open)
-  await expect(back).toHaveCount(0)
+  await expect(heading).toHaveCount(0)
   await expect(search).toHaveAttribute("placeholder", "Search servers")
   await expect(search).toHaveValue("")
   await page.keyboard.press("Escape")
-  await expect(back).toHaveText("Run session in")
+  await expect(heading).toBeVisible()
   await expect(search).toHaveValue("open")
   await expect(options.locator(".command-palette-title")).toHaveText(["opencode", "New worktree", "opencode-beta"])
   await expect(options.nth(0)).toHaveAttribute("data-active")
@@ -1431,7 +1440,7 @@ test("the location dialog separates added projects from server projects and tags
   await page.keyboard.press("ArrowUp")
   await expect(options.nth(3)).toHaveAttribute("aria-selected", "true")
   await page.keyboard.press(open)
-  await expect(back).toHaveCount(0)
+  await expect(heading).toHaveCount(0)
   // The server the app runs beside shows its hostname and "This computer" instead of its address.
   await expect(options).toHaveText(["hailmaryThis computer", "apollo"])
   await search.press("Escape")
@@ -1517,7 +1526,7 @@ for (const row of [
     expect((await listed).ok()).toBe(true)
     const composer = page.locator('[data-component="composer"]')
     const send = composer.getByRole("button", { name: "Send", exact: true })
-    await expect(composer.locator('[data-action="composer-model"]')).toHaveText("Accent Model")
+    await expect(composer.locator('[data-action="composer-model"]')).toHaveText("Accent ModelFree")
     await view.editor.fill("Inspect this fixture workspace.")
     await expect(send).toBeEnabled()
     await expectBackground(send, "icon-button-contrast")

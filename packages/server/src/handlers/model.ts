@@ -9,14 +9,14 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
     return handlers
       .handle(
         "model.list",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const models = yield* Model.Service
           return yield* response(models.available(ctx.query.types))
         }),
       )
       .handle(
         "model.default",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const models = yield* Model.Service
           return yield* response(models.default())
         }),

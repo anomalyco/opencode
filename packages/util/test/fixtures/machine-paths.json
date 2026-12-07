@@ -1,0 +1,243 @@
+{
+  "$comment": "Machine and workspace path cases for parseMachinePath and machineFileURL (packages/util/src/path.ts): `url` is the `path` query value machineFileURL sends. The shared source of truth, copied verbatim into the Rune, Android and iOS clients' tests.",
+  "cases": [
+    {
+      "text": "lnx:/home/kmdr/a.mp4",
+      "machine": "lnx",
+      "path": "/home/kmdr/a.mp4",
+      "url": "lnx:/home/kmdr/a.mp4"
+    },
+    {
+      "text": "gpu:~",
+      "machine": "gpu",
+      "path": "~",
+      "url": "gpu:~"
+    },
+    {
+      "text": "gpu:~/a.png",
+      "machine": "gpu",
+      "path": "~/a.png",
+      "url": "gpu:~/a.png"
+    },
+    {
+      "text": "win:C:\\Users\\rootk\\a.txt",
+      "machine": "win",
+      "path": "C:\\Users\\rootk\\a.txt",
+      "url": "win:C:/Users/rootk/a.txt"
+    },
+    {
+      "text": "win:C:/Users/rootk/a.txt",
+      "machine": "win",
+      "path": "C:/Users/rootk/a.txt",
+      "url": "win:C:/Users/rootk/a.txt"
+    },
+    {
+      "text": "win:c:\\users\\rootk\\a.txt",
+      "machine": "win",
+      "path": "c:\\users\\rootk\\a.txt",
+      "url": "win:c:/users/rootk/a.txt"
+    },
+    {
+      "text": "win:~\\Desktop\\a.txt",
+      "machine": "win",
+      "path": "~\\Desktop\\a.txt",
+      "url": "win:~/Desktop/a.txt"
+    },
+    {
+      "text": "win:C:\\Users\\rootk\\with space\\a.txt",
+      "machine": "win",
+      "path": "C:\\Users\\rootk\\with space\\a.txt",
+      "url": "win:C:/Users/rootk/with space/a.txt"
+    },
+    {
+      "text": "gpu:/work/with space/a b.png",
+      "machine": "gpu",
+      "path": "/work/with space/a b.png",
+      "url": "gpu:/work/with space/a b.png"
+    },
+    {
+      "text": "gpu:/work/ünïcödé/日本語.png",
+      "machine": "gpu",
+      "path": "/work/ünïcödé/日本語.png",
+      "url": "gpu:/work/ünïcödé/日本語.png"
+    },
+    {
+      "text": "gpu:/work/100%/a%20b.txt",
+      "machine": "gpu",
+      "path": "/work/100%/a%20b.txt",
+      "url": "gpu:/work/100%/a%20b.txt"
+    },
+    {
+      "text": "gpu:/work/a#b.txt",
+      "machine": "gpu",
+      "path": "/work/a#b.txt",
+      "url": "gpu:/work/a#b.txt"
+    },
+    {
+      "text": "lnx:/tmp/a\\b.txt",
+      "machine": "lnx",
+      "path": "/tmp/a\\b.txt",
+      "url": "lnx:/tmp/a\\b.txt"
+    },
+    {
+      "text": "ab:/x",
+      "machine": "ab",
+      "path": "/x",
+      "url": "ab:/x"
+    },
+    {
+      "text": "maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:/x",
+      "machine": "maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "path": "/x",
+      "url": "maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:/x"
+    },
+    {
+      "text": "wrk_01JQ7ZK3M9_abc-DEF:/workspace/a.txt",
+      "machine": "wrk_01JQ7ZK3M9_abc-DEF",
+      "path": "/workspace/a.txt",
+      "url": "wrk_01JQ7ZK3M9_abc-DEF:/workspace/a.txt"
+    },
+    {
+      "text": "wrk_a-b_c:~/notes.md",
+      "machine": "wrk_a-b_c",
+      "path": "~/notes.md",
+      "url": "wrk_a-b_c:~/notes.md"
+    },
+    {
+      "text": "",
+      "valid": false
+    },
+    {
+      "text": "local:/a.txt",
+      "valid": false
+    },
+    {
+      "text": "https://example.com/a.png",
+      "valid": false
+    },
+    {
+      "text": "file:///tmp/a.txt",
+      "valid": false
+    },
+    {
+      "text": "skill://x/a.md",
+      "valid": false
+    },
+    {
+      "text": "C:\\x",
+      "valid": false
+    },
+    {
+      "text": "C:/Users/a.txt",
+      "valid": false
+    },
+    {
+      "text": "/home/a.txt",
+      "valid": false
+    },
+    {
+      "text": "gpu:",
+      "valid": false
+    },
+    {
+      "text": "gpu:x",
+      "valid": false
+    },
+    {
+      "text": "gpu:./x",
+      "valid": false
+    },
+    {
+      "text": "win:C:x",
+      "valid": false
+    },
+    {
+      "text": "win:relative\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "GPU:/x",
+      "valid": false
+    },
+    {
+      "text": "g:/x",
+      "valid": false
+    },
+    {
+      "text": "maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:/x",
+      "valid": false
+    },
+    {
+      "text": "a_b:/x",
+      "valid": false
+    },
+    {
+      "text": "wrk_:/x",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:relative",
+      "valid": false
+    },
+    {
+      "text": "gpu://share/a.txt",
+      "valid": false
+    },
+    {
+      "text": "win:\\\\server\\share\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "win:\\/server/share/a.txt",
+      "valid": false
+    },
+    {
+      "text": "win:/\\server\\share\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "win:\\\\?\\C:\\x",
+      "valid": false
+    },
+    {
+      "text": "win:\\\\.\\C:\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "win://./pipe/x",
+      "valid": false
+    },
+    {
+      "text": "gpu:~x",
+      "valid": false
+    },
+    {
+      "text": "gpu:\\x",
+      "valid": false
+    },
+    {
+      "text": "win:\\Users\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:C:\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:C:/a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:~\\a.txt",
+      "valid": false
+    },
+    {
+      "text": "wrk_x:~x",
+      "valid": false
+    }
+  ]
+}

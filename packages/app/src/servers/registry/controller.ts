@@ -23,6 +23,16 @@ export function sortServerConnections(input: {
   })
 }
 
+export function canHideServer(input: {
+  key: ServerConnection.Key
+  visible: readonly ServerConnection.Any[]
+  hidden: boolean
+}) {
+  if (input.hidden) return false
+
+  return input.visible.some((conn) => ServerConnection.key(conn) !== input.key)
+}
+
 export function useServerActionsController() {
   const server = useServers()
   const plugins = usePluginServers()
@@ -47,11 +57,12 @@ export function useServerActionsController() {
     connection: {
       canRemove: server.canRemove,
       remove,
-      canHide: (key: ServerConnection.Key) => {
-        const conn = server.list.find((item) => ServerConnection.key(item) === key)
-
-        return server.visible.length > 1 && !!conn && ServerConnection.builtin(conn)
-      },
+      canHide: (key: ServerConnection.Key) =>
+        canHideServer({
+          key,
+          visible: server.visible,
+          hidden: server.isHidden(key),
+        }),
       isHidden: (key: ServerConnection.Key) => server.isHidden(key),
       setHidden: (key: ServerConnection.Key, hidden: boolean) => server.setHidden(key, hidden),
     },

@@ -6,6 +6,7 @@ import { expect, test } from "bun:test"
 import { parse } from "jsonc-parser"
 import path from "path"
 import { Config } from "../src/config"
+import { transpilerCache } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
 function run<A, E>(directory: string, effect: Effect.Effect<A, E, Config.Service>) {
@@ -433,23 +434,28 @@ test("serializes migration and updates across processes", async () => {
   const updateReady = path.join(directory.path, "update-ready")
   await Bun.write(file, `{"keybinds":{"session_delete":"ctrl+d"}}`)
   const worker = path.join(import.meta.dir, "fixture/config-concurrency.ts")
+  const env = { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache }
   const migrate = Bun.spawn([process.execPath, worker, "migrate", directory.path, started, release, migrateReady], {
+    env,
     stdout: "ignore",
     stderr: "pipe",
   })
+  const migrateStderr = new Response(migrate.stderr).text()
 
   try {
-    await waitForFile(started, migrate.exited)
+    await waitForFile(started, migrate.exited, migrateStderr)
     const update = Bun.spawn([process.execPath, worker, "update", directory.path, started, release, updateReady], {
+      env,
       stdout: "ignore",
       stderr: "pipe",
     })
+    const updateStderr = new Response(update.stderr).text()
     try {
-      await waitForFile(updateReady, update.exited)
+      await waitForFile(updateReady, update.exited, updateStderr)
       await Bun.write(release, "")
       const [migrateCode, updateCode] = await Promise.all([migrate.exited, update.exited])
-      expect(await new Response(migrate.stderr).text()).toBe("")
-      expect(await new Response(update.stderr).text()).toBe("")
+      expect(await migrateStderr).toBe("")
+      expect(await updateStderr).toBe("")
       expect([migrateCode, updateCode]).toEqual([0, 0])
       expect(await Bun.file(file).json()).toEqual({ keybinds: { "session.delete": "ctrl+d" }, mouse: false })
     } finally {
@@ -576,14 +582,21 @@ test("updates a config draft while preserving JSONC comments", async () => {
   expect(await Bun.file(path.join(directory.path, "cli.json")).text()).toContain("// Keep this comment")
 })
 
-async function waitForFile(file: string, exited: Promise<number>) {
-  const found = await Promise.race([
+async function waitForFile(file: string, exited: Promise<number>, stderr: Promise<string>, timeoutMs = 20_000) {
+  const state = { done: false }
+  const outcome = await Promise.race([
     (async () => {
-      while (!(await Bun.file(file).exists())) await Bun.sleep(10)
-      return true
+      while (!state.done && !(await Bun.file(file).exists())) await Bun.sleep(10)
+      return state.done ? undefined : ({ type: "found" } as const)
     })(),
-    exited.then(() => false),
-    Bun.sleep(5000).then(() => false),
+    exited.then((code) => ({ type: "exited", code }) as const),
+    Bun.sleep(timeoutMs).then(() => ({ type: "timeout" }) as const),
   ])
-  if (!found) throw new Error(`timed out waiting for ${file}`)
+  state.done = true
+  if (outcome?.type === "found") return
+  if (outcome?.type === "exited") {
+    const output = (await stderr).trim()
+    throw new Error(`worker exited (${outcome.code}) before creating ${file}${output ? `\n${output}` : ""}`)
+  }
+  throw new Error(`timed out after ${timeoutMs}ms waiting for ${file}`)
 }

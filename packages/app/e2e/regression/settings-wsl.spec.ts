@@ -366,6 +366,7 @@ test("an open session moves to the controller a new SSH sign-in creates", async 
   })
 
   const path = `/server/${base64Encode("ssh:box")}/session/${box.id}`
+  await page.clock.install()
   await page.goto(
     `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "ready", ssh: REMOTE_SERVER, path })}`,
   )
@@ -375,10 +376,9 @@ test("an open session moves to the controller a new SSH sign-in creates", async 
   // every 10 s; the first one it rejects disposes the session's controller, which ends its event stream.
   remote.password = "ssh-2"
   box.title = "SSH session after restart"
+  await page.clock.fastForward(10_000)
   await expect
-    .poll(async () => (await servers[REMOTE_SERVER]!.transport.connections()).map((item) => !!item.endedBy), {
-      timeout: 20_000,
-    })
+    .poll(async () => (await servers[REMOTE_SERVER]!.transport.connections()).map((item) => !!item.endedBy))
     .toEqual([true])
   // The session waits for a sign-in instead of showing what the disposed controller last loaded.
   await expect(page.getByText("Signed out of this server", { exact: true })).toBeVisible()

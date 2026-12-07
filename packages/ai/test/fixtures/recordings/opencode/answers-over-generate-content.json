@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "metadata": {
+    "model": "gemini-3.5-flash-lite",
+    "tags": [
+      "prefix:opencode",
+      "provider:opencode",
+      "protocol:generate-content"
+    ],
+    "name": "opencode/answers-over-generate-content",
+    "recordedAt": "2026-12-04T10:21:46.912Z"
+  },
+  "interactions": [
+    {
+      "transport": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://opencode.ai/inference/google/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Reply with exactly one word: hello\"}]}],\"generationConfig\":{\"maxOutputTokens\":1024}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": "data: {\"responseId\":\"OpQSa73YML2juMYP8_P4qA0\",\"modelVersion\":\"gemini-3.5-flash-lite\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"}]}}],\"usageMetadata\":{\"promptTokensDetails\":[{\"modality\":\"TEXT\",\"tokenCount\":8}],\"candidatesTokenCount\":1,\"promptTokenCount\":8,\"totalTokenCount\":9}}\n\ndata: {\"responseId\":\"OpQSa73YML2juMYP8_P4qA0\",\"modelVersion\":\"gemini-3.5-flash-lite\",\"candidates\":[{\"finishReason\":\"STOP\",\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"\",\"thoughtSignature\":\"EqQBCqEBAVjVB3sGbC4aXjJJ44wvlrj65VhbTDo33OsXeDDfU+aIry2R13PFHuJLYstNQXJEh+02dv81eCSI9KhNnEsNVfHH9zwJZOrWzhSUYk5utqanVJiHdM488Opsvd/Zph2e5ErOsDqQGhnDZsiA4cpQQFswVn11d0Itp+VyRn0InS+dqdFw2DQPKNZzwxeyVrv+0ltxGaXZaNv6v4vdzhHslo8=\"}]}}],\"usageMetadata\":{\"promptTokensDetails\":[{\"modality\":\"TEXT\",\"tokenCount\":8}],\"candidatesTokenCount\":1,\"promptTokenCount\":8,\"totalTokenCount\":9,\"cost\":0.0000049,\"opencode\":{\"billing_source\":\"balance\",\"list_cost\":0.0000049,\"tokens\":{\"input\":8,\"output\":1,\"reasoning\":0,\"cache_read\":0,\"cache_write_5m\":0,\"cache_write_1h\":0}}}}\n\n"
+      }
+    }
+  ]
+}

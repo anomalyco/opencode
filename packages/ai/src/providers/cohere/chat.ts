@@ -1,8 +1,6 @@
-import type { ProviderPackage } from "../../provider-package.js"
-import { Cohere } from "../cohere.js"
-import { toConfig } from "../settings.js"
+import { Provider } from "../../provider.js"
+import { cohere } from "../cohere.js"
 
-export type Settings = Cohere.Settings<Cohere.ChatOptionsInput>
+export type Settings = Provider.SettingsOf<typeof cohere, "chat-completions">
 
-export const model: ProviderPackage.Model<Settings, Cohere.ChatOptionsInput> = (modelID, settings) =>
-  Cohere.configure(toConfig(settings)).chat(modelID)
+export const model = Provider.entrypoint(cohere, { api: "chat-completions" })

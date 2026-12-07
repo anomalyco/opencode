@@ -99,8 +99,16 @@ const comparable = (value: unknown) => {
 }
 
 const invariant = (request: Readonly<Record<string, unknown>>) => {
-  const { type: _type, input: _input, previous_response_id: _previousResponseID, ...rest } = request
-  return rest
+  const {
+    type: _type,
+    input: _input,
+    previous_response_id: _previousResponseID,
+    max_output_tokens: maxOutputTokens,
+    ...rest
+  } = request
+  // The budget bounds this response, not the chain, so its value may change. Its presence is chain state:
+  // a delta that omits it inherits the checkpoint value, so removing it needs a full request.
+  return maxOutputTokens === undefined ? rest : { ...rest, max_output_tokens: true }
 }
 
 const incremental = (

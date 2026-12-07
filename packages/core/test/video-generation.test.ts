@@ -1,6 +1,6 @@
 import path from "node:path"
-import { expect } from "bun:test"
-import { Effect, Fiber, Layer, Stream } from "effect"
+import { expect, test } from "bun:test"
+import { Duration, Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { VideoStatus } from "@opencode/ai/effect"
 import { Database } from "@opencode/core/database/database"
@@ -11,6 +11,7 @@ import { BlobStore } from "@opencode/core/blob-store"
 import { KV } from "@opencode/core/kv"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { SessionSchema } from "@opencode/core/session/schema"
 import { VideoID, type VideoJob } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
@@ -71,10 +72,10 @@ const app = (dir: string, state: State) =>
     ],
   )
 
-const settled = (id: VideoID) =>
+const settled = (id: VideoID, step: Duration.Input = "5 seconds") =>
   eventually(
     VideoGeneration.Service.pipe(
-      Effect.tap(() => TestClock.adjust("5 seconds")),
+      Effect.tap(() => TestClock.adjust(step)),
       Effect.flatMap((generations) => generations.get(id)),
     ),
     (job: VideoJob) => job.status !== "running",
@@ -86,10 +87,11 @@ it.effect("keeps video jobs across restarts and forgets them a day after they fi
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-generation-")).path
     const state = provider()
+    const sessionID = SessionSchema.ID.create()
     const first = yield* Effect.gen(function* () {
       const generations = yield* VideoGeneration.Service
       const done = yield* generations.start({ model, prompt: "a cat" })
-      const slow = yield* generations.start({ model, prompt: "a snail" })
+      const slow = yield* generations.start({ model, prompt: "a snail" }, { sessionID, name: "snail.mp4" })
       state.status.set("remote_1", { status: "completed" })
       const job = yield* settled(done.id)
       if (job.status !== "completed") throw new Error(`expected completed, got ${job.status}`)
@@ -104,20 +106,29 @@ it.effect("keeps video jobs across restarts and forgets them a day after they fi
 
     yield* Effect.gen(function* () {
       const generations = yield* VideoGeneration.Service
+      const blobs = yield* BlobStore.Service
       expect(yield* generations.get(first.job.id)).toEqual(first.job)
       state.status.set("remote_2", { status: "completed" })
-      expect(yield* settled(first.slow)).toMatchObject({ status: "completed" })
+      expect(yield* settled(first.slow, "30 minutes")).toMatchObject({ status: "completed" })
+      expect((yield* blobs.list({ sessionID })).data).toMatchObject([
+        { sessionID, name: "snail-1.mp4" },
+        { sessionID, name: "snail.mp4" },
+      ])
 
       yield* TestClock.adjust("25 hours")
       // A poll already past its clock read when the day passes removes nothing, so keep advancing until one does.
       yield* eventually(
-        TestClock.adjust("5 seconds").pipe(Effect.andThen(records)),
+        TestClock.adjust("30 minutes").pipe(Effect.andThen(records)),
         (page) => page.entries.length === 0,
       )
       expect(yield* generations.get(first.job.id).pipe(Effect.flip)).toMatchObject({
         _tag: "VideoGeneration.NotFoundError",
       })
-    }).pipe(Effect.provide(app(dir, state)))
+    }).pipe(
+      Effect.provide(
+        app(dir, state).pipe(Layer.provide(Layer.succeed(VideoGeneration.PollInterval, Duration.minutes(30)))),
+      ),
+    )
   }),
 )
 
@@ -144,3 +155,17 @@ it.effect("waits for a job to finish and cancels a running one", () =>
     }).pipe(Effect.provide(app(dir, state)))
   }),
 )
+
+test("videoPath suffixes Windows drive, UNC, and POSIX paths without stripping dotted parent directories", () => {
+  expect(VideoGeneration.videoPath("C:\\Users\\worker\\Project.v2\\out", 0)).toBe("C:\\Users\\worker\\Project.v2\\out")
+  expect(VideoGeneration.videoPath("C:\\Users\\worker\\Project.v2\\out", 1)).toBe(
+    "C:\\Users\\worker\\Project.v2\\out-1",
+  )
+  expect(VideoGeneration.videoPath("C:\\Users\\worker\\Project.v2\\out.mp4", 2)).toBe(
+    "C:\\Users\\worker\\Project.v2\\out-2.mp4",
+  )
+  expect(VideoGeneration.videoPath("\\\\server\\share\\Project.v2\\out", 1)).toBe(
+    "\\\\server\\share\\Project.v2\\out-1",
+  )
+  expect(VideoGeneration.videoPath("/work/Project.v2/out", 1)).toBe("/work/Project.v2/out-1")
+})

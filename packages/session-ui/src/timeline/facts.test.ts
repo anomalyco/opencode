@@ -1,22 +1,22 @@
 import type { JsonValue } from "@opencode/client/promise"
 import { describe, expect, test } from "bun:test"
-import { storyTool } from "../storybook/current-session-scenarios"
-import { factsOf, sameFileFact, summarize, type FileFact } from "./facts"
+import { labTool } from "../lab/current-session-scenarios"
+import { factsOf, placeFactOf, sameFileFact, summarize, type FileFact } from "./facts"
 import { categoryOf } from "./place"
 
 describe("timeline facts", () => {
   test("names facts by stable ids", () => {
-    const part = { ...storyTool("p1", "edit", "completed", { path: "/repo/a.ts" }), messageID: "msg_1" }
+    const part = { ...labTool("p1", "edit", "completed", { path: "/repo/a.ts" }), messageID: "msg_1" }
 
     expect(factsOf([part]).map((fact) => fact.id)).toEqual(["msg_1:p1", "msg_1:p1:file:/repo/a.ts"])
   })
 
   test("names calls by their current tool and mode", () => {
     const facts = factsOf([
-      storyTool("b1", "bash", "completed", { command: "ls" }),
-      storyTool("t1", "task", "running", { description: "look" }),
-      storyTool("p1", "apply_patch", "completed", {}, { metadata: { files: [{ file: "/repo/z.ts", additions: 2 }] } }),
-      storyTool("x1", "custom", "error", {}),
+      labTool("b1", "bash", "completed", { command: "ls" }),
+      labTool("t1", "task", "running", { description: "look" }),
+      labTool("p1", "apply_patch", "completed", {}, { metadata: { files: [{ file: "/repo/z.ts", additions: 2 }] } }),
+      labTool("x1", "custom", "error", {}),
     ])
 
     expect(
@@ -35,11 +35,11 @@ describe("timeline facts", () => {
   test("counts each file and read once", () => {
     const summary = summarize(
       factsOf([
-        storyTool("r1", "read", "completed", { path: "/repo/a.ts" }),
-        storyTool("r2", "read", "completed", { path: "/repo/a.ts", offset: 4 }),
-        storyTool("e1", "edit", "completed", { path: "/repo/a.ts" }),
-        storyTool("e2", "write", "completed", { path: "/repo/a.ts" }),
-        storyTool("k1", "skill", "completed", { name: "review" }),
+        labTool("r1", "read", "completed", { path: "/repo/a.ts" }),
+        labTool("r2", "read", "completed", { path: "/repo/a.ts", offset: 4 }),
+        labTool("e1", "edit", "completed", { path: "/repo/a.ts" }),
+        labTool("e2", "write", "completed", { path: "/repo/a.ts" }),
+        labTool("k1", "skill", "completed", { name: "review" }),
         { type: "reasoning", id: "t1", text: "hmm" },
       ]),
     )
@@ -55,10 +55,95 @@ describe("timeline facts", () => {
     })
   })
 
+  test("counts a script's steps in place of the script with scriptSteps", () => {
+    const step = (tool: string, input: Record<string, JsonValue>) => ({ tool, status: "completed", input })
+
+    const script = labTool(
+      "x1",
+      "execute",
+      "completed",
+      {},
+      {
+        metadata: {
+          toolCalls: [
+            step("read", { path: "/repo/a.ts" }),
+            step("read", { path: "/repo/b.ts" }),
+            step("shell", { command: "ls" }),
+            step("edit", { path: "/repo/c.ts" }),
+            step("Bun", { method: "write", path: "/repo/c.ts" }),
+            step("Bun", { method: "file", path: "/repo/a.ts" }),
+            step("Bun", { method: "other", path: "/repo/d.ts" }),
+          ],
+          files: [{ file: "/repo/c.ts", additions: 1 }],
+        },
+      },
+    )
+
+    const facts = factsOf([script], true, true)
+
+    expect(facts.flatMap((fact) => (fact.kind === "call" ? [[fact.tool, fact.mode]] : []))).toEqual([
+      ["read", "explore"],
+      ["read", "explore"],
+      ["shell", "run"],
+      ["edit", "edit"],
+      ["edit", "edit"],
+      ["read", "explore"],
+    ])
+    expect(summarize(facts)).toMatchObject({
+      calls: 6,
+      reads: 2,
+      commands: 1,
+      files: ["/repo/c.ts"],
+      modes: { explore: 3, edit: 2, run: 1, tool: 0 },
+    })
+    expect(summarize(factsOf([script], true, false))).toMatchObject({
+      calls: 1,
+      reads: 0,
+      commands: 1,
+      files: ["/repo/c.ts"],
+      toolNames: [{ tool: "execute" }],
+    })
+
+    const direct = [
+      labTool("r1", "read", "completed", { path: "/repo/a.ts" }),
+      labTool("e1", "edit", "completed", { path: "/repo/c.ts" }),
+    ]
+
+    expect(factsOf(direct, true, true)).toEqual(factsOf(direct))
+  })
+
+  test("counts live Bun steps as recorded", () => {
+    const script = labTool(
+      "x1",
+      "execute",
+      "completed",
+      {},
+      {
+        metadata: {
+          toolCalls: [
+            { tool: "read", status: "completed", input: { path: "/repo/a.ts" } },
+            { tool: "write", status: "completed", input: { path: "/repo/b.ts" } },
+            { tool: "glob", status: "completed", input: { pattern: "src/**/*.ts" } },
+          ],
+          files: [{ file: "/repo/b.ts" }],
+        },
+      },
+    )
+
+    expect(summarize(factsOf([script], true, true))).toMatchObject({
+      calls: 3,
+      reads: 1,
+      searches: 1,
+      commands: 0,
+      files: ["/repo/b.ts"],
+      modes: { explore: 2, edit: 1, run: 0, tool: 0 },
+    })
+  })
+
   test("follows a part updated in place", () => {
-    const part = storyTool("s1", "shell", "running", { command: "false" })
+    const part = labTool("s1", "shell", "running", { command: "false" })
     const before = summarize(factsOf([part]))
-    Object.assign(part, storyTool("s1", "shell", "error", { command: "false" }))
+    Object.assign(part, labTool("s1", "shell", "error", { command: "false" }))
 
     expect(before.failed).toBe(0)
     expect(summarize(factsOf([part])).failed).toBe(1)
@@ -66,7 +151,7 @@ describe("timeline facts", () => {
 
   test("reads a script's calls, a search's matches and a provider each on its own", () => {
     const [script] = factsOf([
-      storyTool(
+      labTool(
         "x1",
         "execute",
         "completed",
@@ -92,7 +177,7 @@ describe("timeline facts", () => {
   ]
 
   const scriptFiles = (status: "running" | "error" | "completed", metadata: Record<string, JsonValue>) =>
-    factsOf([storyTool("x", "execute", status, { code: "1" }, { metadata })]).filter(
+    factsOf([labTool("x", "execute", status, { code: "1" }, { metadata })]).filter(
       (fact): fact is FileFact => fact.kind === "file",
     )
 
@@ -112,5 +197,19 @@ describe("timeline facts", () => {
     expect(before).not.toBe(after)
     expect(sameFileFact(before!, after!)).toBe(true)
     expect(sameFileFact(before!, scriptFiles("completed", { files: liveFiles })[0]!)).toBe(false)
+  })
+
+  test("a script's changes show and count only with full_codemode, and a direct edit's always do", () => {
+    const script = labTool("s1", "execute", "completed", { code: "…" }, { metadata: { files: liveFiles } })
+    const edit = labTool("e1", "edit", "completed", { path: "/repo/b.ts" })
+    const kinds = (facts: ReturnType<typeof factsOf>) => facts.map((fact) => fact.kind)
+
+    expect(kinds(factsOf([script, edit], true))).toEqual(["call", "file", "call", "file"])
+    expect(summarize(factsOf([script, edit], true)).files).toEqual(["/repo/a.ts", "/repo/b.ts"])
+    expect(placeFactOf(script, script.id, true).changes).toBe(1)
+
+    expect(kinds(factsOf([script, edit], false))).toEqual(["call", "call", "file"])
+    expect(summarize(factsOf([script, edit], false)).files).toEqual(["/repo/b.ts"])
+    expect(placeFactOf(script, script.id, false).changes).toBe(0)
   })
 })

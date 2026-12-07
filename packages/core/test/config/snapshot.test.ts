@@ -4,13 +4,13 @@ import fs from "fs/promises"
 import path from "path"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
-import { ConfigSnapshotPlugin } from "@opencode/core/config/plugin/snapshot"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Snapshot } from "@opencode/core/snapshot"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
@@ -18,7 +18,7 @@ import { withTempDir } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
 
-describe("ConfigSnapshotPlugin.Plugin", () => {
+describe("ConfigObservers.snapshot", () => {
   it.live("applies availability and reloads changed config", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
@@ -36,7 +36,7 @@ describe("ConfigSnapshotPlugin.Plugin", () => {
           const config = yield* Config.Test
           const plugins = yield* Plugin.Service
           yield* config.setEntries([new Document({ type: "document", info: new Info({ snapshots: false }) })])
-          yield* ConfigSnapshotPlugin.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+          yield* ConfigObservers.snapshot.effect(yield* PluginHost.make(plugins, "test"))
 
           expect(yield* snapshot.capture()).toBeUndefined()
 

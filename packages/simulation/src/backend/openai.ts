@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect"
 import { HttpClientResponse } from "effect/http"
 import { HttpClientError, TransportError } from "effect/http/HttpClientError"
-import { OpenAIChatEvent, DEFAULT_BASE_URL, PATH } from "@opencode/ai/protocols/openai-chat"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { SimulationNetwork } from "./network"
 import { SimulatedProvider } from "./simulated-provider"
 
@@ -15,7 +15,7 @@ import { SimulatedProvider } from "./simulated-provider"
  * event schema, the protocol state machine, and Lifecycle grammar.
  */
 
-const encodeChunk = Schema.encodeUnknownSync(OpenAIChatEvent)
+const encodeChunk = Schema.encodeUnknownSync(OpenAIChat.OpenAIChatEvent)
 
 const encoder = new TextEncoder()
 const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
@@ -26,7 +26,7 @@ const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json)
 type ProviderItem = Exclude<SimulatedProvider.ProviderResponseEvent, { readonly type: "finish" }>
 type FinishReason = Extract<SimulatedProvider.ProviderResponseEvent, { readonly type: "finish" }>["reason"]
 
-function chunkOf(item: ProviderItem): OpenAIChatEvent | unknown {
+function chunkOf(item: ProviderItem): OpenAIChat.OpenAIChatEvent | unknown {
   if (item.type === "textDelta") return { choices: [{ delta: { content: item.text } }] }
   if (item.type === "reasoningDelta") return { choices: [{ delta: { reasoning_content: item.text } }] }
   if (item.type === "toolInputStart")
@@ -102,7 +102,7 @@ function sseBody(
 export const route = (provider: SimulatedProvider.Interface): SimulationNetwork.Route => ({
   match: (request, url) => {
     if (request.method !== "POST") return undefined
-    if (url.origin + url.pathname !== DEFAULT_BASE_URL + PATH) return undefined
+    if (url.origin + url.pathname !== OpenAIChat.DEFAULT_BASE_URL + OpenAIChat.PATH) return undefined
     return Effect.gen(function* () {
       const body =
         request.body._tag === "Uint8Array"

@@ -87,8 +87,7 @@ export function normalizeProviderList(
         // Always-on reasoning models may expose no selectable variants yet still stream reasoning via reasoningField;
         // a disabled-only `none` variant does not count as reasoning support.
         reasoning:
-          model.compatibility?.reasoningField !== undefined ||
-          model.variants.some((variant) => variant.id !== "none"),
+          model.compatibility?.reasoningField !== undefined || model.variants.some((variant) => variant.id !== "none"),
         attachment: model.capabilities.input.some((item) => item !== "text"),
         toolcall: model.capabilities.tools,
         input: {

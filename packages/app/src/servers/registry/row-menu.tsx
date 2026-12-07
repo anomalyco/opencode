@@ -45,8 +45,8 @@ export function serverMenuLabels(language: ReturnType<typeof useLanguage>) {
     server: language.t("settings.section.server"),
     edit: language.t("dialog.server.menu.edit"),
     remove: language.t("dialog.server.menu.remove"),
-    hide: language.t("dialog.server.menu.hide"),
-    show: language.t("dialog.server.menu.show"),
+    hide: language.t("server.menu.hide"),
+    show: language.t("server.menu.show"),
     shell: language.t("settings.general.row.shell.title"),
     shellAuto: language.t("settings.general.row.shell.autoDefault"),
     shellTerminalOnly: language.t("settings.general.row.shell.terminalOnly"),
@@ -114,9 +114,7 @@ export const ServerRowMenuView: Component<{
 }
 
 function ShellSubmenu(props: { shell: ShellSettingsController; labels: ReturnType<typeof serverMenuLabels> }) {
-  const options = createMemo(() =>
-    createShellOptions({ shells: props.shell.shells(), current: props.shell.current() }),
-  )
+  const options = createMemo(() => createShellOptions({ shells: props.shell.shells(), current: props.shell.current() }))
 
   const current = () => options().find((option) => option.value === props.shell.current())?.id ?? "auto"
 

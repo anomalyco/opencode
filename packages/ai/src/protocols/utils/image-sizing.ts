@@ -79,7 +79,7 @@ export const exact = (route: MediaProtocol.Identity, shape: Shape, limits: Limit
   return Effect.fail(
     route.unsupported(
       shape.resolution === undefined ? "media.aspect" : "media.resolution",
-      `${route.name} can't render ${requested}; the closest size it takes is ${describe(size)}. Change aspect or resolution, or set the size in providerOptions`,
+      `${route.name} can't render ${requested}; the closest size it takes is ${describe(size)}. Change aspect or resolution, or set the size in native`,
     ),
   )
 }

@@ -324,8 +324,8 @@ describe("optimistic rows", () => {
     ])
 
     expect(selectQueueRows(result.state)).toEqual([
-      { id: "inb_1", text: "inb_1 edited", attachments: 0, pending: true },
-      { id: "inb_2", text: "inb_2 text", attachments: 0, pending: true },
+      { id: "inb_1", text: "inb_1 edited", quotes: 0, attachments: 0, pending: true },
+      { id: "inb_2", text: "inb_2 text", quotes: 0, attachments: 0, pending: true },
     ])
     // A pending row cannot be opened again.
     expect(

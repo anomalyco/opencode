@@ -6,6 +6,7 @@ const run = () => Function(src)()
 
 const setSystemDark = (matches: boolean) =>
   Object.defineProperty(window, "matchMedia", {
+    // SAFETY: the preload script only reads `matches` from the media query result.
     value: () => ({ matches }) as MediaQueryList,
     configurable: true,
   })
@@ -52,5 +53,33 @@ describe("theme preload", () => {
     expect(document.documentElement.dataset.theme).toBe("nightowl")
     expect(document.documentElement.dataset.colorScheme).toBe(expected)
     expect(document.getElementById("oc-theme-preload")?.textContent).toContain(css)
+  })
+
+  test.each([
+    { scheme: "light", cached: "#f6f8fa" },
+    { scheme: "dark", cached: "#04060b" },
+  ])("paints a custom theme's cached $scheme background", ({ scheme, cached }) => {
+    localStorage.setItem("opencode-theme-id", "github")
+    localStorage.setItem("opencode-color-scheme", scheme)
+    localStorage.setItem(`opencode-theme-bg-${scheme}`, cached)
+    run()
+
+    expect(document.documentElement.style.backgroundColor).toBe(cached)
+  })
+
+  test("falls back to the default background when a custom theme has none cached", () => {
+    localStorage.setItem("opencode-theme-id", "github")
+    localStorage.setItem("opencode-color-scheme", "dark")
+    run()
+
+    expect(document.documentElement.style.backgroundColor).toBe("#080808")
+  })
+
+  test("ignores a cached background on the default theme", () => {
+    localStorage.setItem("opencode-color-scheme", "dark")
+    localStorage.setItem("opencode-theme-bg-dark", "#04060b")
+    run()
+
+    expect(document.documentElement.style.backgroundColor).toBe("#080808")
   })
 })

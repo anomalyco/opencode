@@ -1,4 +1,5 @@
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { AI } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http"
 import { Socket } from "effect/socket"
@@ -60,7 +61,7 @@ export const requestExecutor = makeGlobalNode({
   deps: [httpClient],
 })
 
-export const llmClient = makeGlobalNode({ service: LLMClient.Service, layer: LLMClient.layer, deps: [requestExecutor] })
+export const aiClient = makeGlobalNode({ service: AI.Service, layer: AI.layer, deps: [requestExecutor] })
 
 export const webSocketConstructor = makeGlobalNode({
   service: Socket.WebSocketConstructor,

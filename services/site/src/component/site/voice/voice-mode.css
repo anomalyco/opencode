@@ -576,6 +576,17 @@
     [data-slot="external"] {
       flex: none;
     }
+
+    /* On iPhone and iPad: Apple's logo at the label's size, then "App Store". */
+    &[data-store="app-store"] {
+      gap: 0.4375rem;
+
+      [data-slot="platform-icon"] {
+        flex: none;
+        width: 1em;
+        height: 1em;
+      }
+    }
   }
 
   /* The phone sheet holds just the section, at the phone menu's scale: the title one step under the
@@ -586,16 +597,9 @@
     padding: 0.5rem 1.25rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
     font-size: var(--fs-body);
 
-    /* The square's top on the title's cap height, not its line box: Inter's cap top sits 0.2646 of
-       the 19px title below the line's top at this line height (measured), Arabic's ink top 0.2778. */
     [data-slot="hex-tile"] {
       width: 2.75rem;
       height: 2.75rem;
-      margin-top: calc(1.1875rem * 0.2646);
-
-      &:lang(ar) {
-        margin-top: calc(1.1875rem * 0.2778);
-      }
 
       svg {
         width: 1.5rem;
@@ -608,7 +612,20 @@
       line-height: 1.3;
     }
 
+    /* The title beside the square, and the line under both at the sheet's full width, so it keeps
+       to two lines on a 375px phone in every language. */
+    [data-slot="hex-tile"] + div {
+      display: contents;
+    }
+
+    [data-slot="hex-title"] {
+      grid-column: 2;
+      align-self: center;
+    }
+
     [data-slot="hex-body"] {
+      grid-column: 1 / -1;
+      margin-top: 0.5rem;
       font-size: var(--fs-body);
       line-height: 1.45;
     }

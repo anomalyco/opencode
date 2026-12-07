@@ -1,5 +1,5 @@
 import { abort } from "@opencode/util/abort"
-import { isLineRangeHash, parsePathLineSuffix } from "@opencode/util/path"
+import { isLineRangeHash, isMachinePath, parsePathLineSuffix } from "@opencode/util/path"
 import type { ReadMarkdownImage } from "../context/markdown"
 import {
   INITIAL_MARKDOWN_IMAGES_STATE,
@@ -23,6 +23,9 @@ export function localImagePath(source: string) {
 
     return decodePath(url.pathname.replace(/^\/([a-z]:\/)/i, "$1"))
   }
+
+  // `gpu:/work/chart.png` names a file on a paired machine, not a URL scheme.
+  if (isMachinePath(value)) return decodePath(value)
 
   if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^[a-z]:\//i.test(value)) return
 

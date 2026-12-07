@@ -1,22 +1,24 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, LLMEvent } from "../../src/effect.js"
+import { ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { configure } from "../../src/providers/openai-compatible-responses.js"
-import { LLMClient } from "../../src/route.js"
+import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
+import { protocolStream } from "../lib/response.js"
 import { sseEvents } from "../lib/sse.js"
 
 const request = ai.request({
-  model: configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
+  model: openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
+    "example-model",
+  ),
   prompt: "Respond.",
 })
 const completed = { type: "response.completed", response: { id: "resp_1" } }
 
 const collect = (...input: OpenResponses.Event[]) =>
   Effect.gen(function* () {
-    const events = yield* LLMClient.stream(request).pipe(
+    const events = yield* protocolStream(request).pipe(
       Stream.runCollect,
       Effect.provide(fixedResponse(sseEvents(...input))),
     )
@@ -28,7 +30,7 @@ const collect = (...input: OpenResponses.Event[]) =>
   })
 
 // Deliberately local to these basic-item fixtures, not a general stream validator.
-function expectLifecycle(events: ReadonlyArray<LLMEvent>, completed: boolean) {
+function expectLifecycle(events: ReadonlyArray<StreamEvent>, completed: boolean) {
   const active = { text: new Set<string>(), reasoning: new Set<string>() }
   const tools = new Map<string, "started" | "ended" | "called">()
   events.forEach((event) => {
@@ -63,11 +65,8 @@ function expectLifecycle(events: ReadonlyArray<LLMEvent>, completed: boolean) {
       expect([...tools.values()].every((status) => status === "called")).toBe(true)
     }
   })
-  expect(events.filter(LLMEvent.is.stepStart)).toHaveLength(1)
-  expect(events[0]?.type).toBe("step-start")
-  expect(events.filter(LLMEvent.is.stepFinish)).toHaveLength(1)
-  expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
-  expect(events.slice(-2).map((event) => event.type)).toEqual(["step-finish", "finish"])
+  expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+  expect(events.at(-1)?.type).toBe("finish")
 }
 
 describe("Open Responses basic-item lifecycles", () => {
@@ -97,27 +96,27 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "reasoning-start",
           id: "rs_1:0",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
         { type: "reasoning-delta", id: "rs_1:0", text: "First" },
-        { type: "reasoning-end", id: "rs_1:0", providerMetadata: { "openai-compatible": { itemId: "rs_1" } } },
+        { type: "reasoning-end", id: "rs_1:0", native: { "openai-compatible": { itemId: "rs_1" } } },
         {
           type: "reasoning-start",
           id: "rs_1:1",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
         { type: "reasoning-delta", id: "rs_1:1", text: "Second" },
-        { type: "reasoning-end", id: "rs_1:1", providerMetadata: { "openai-compatible": { itemId: "rs_1" } } },
+        { type: "reasoning-end", id: "rs_1:1", native: { "openai-compatible": { itemId: "rs_1" } } },
         {
           type: "reasoning-start",
           id: "rs_1:2",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
         { type: "reasoning-delta", id: "rs_1:2", text: "Third" },
         {
           type: "reasoning-end",
           id: "rs_1:2",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
       ])
     }),
@@ -141,13 +140,13 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "reasoning-start",
           id: "rs_1",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
         {
           type: "reasoning-end",
           id: "rs_1",
           text: "Not streamed",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
       ])
     }),
@@ -176,32 +175,32 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "text-start",
           id: "msg_1",
-          providerMetadata: { "openai-compatible": { itemId: "msg_1", phase: "commentary" } },
+          native: { "openai-compatible": { itemId: "msg_1", phase: "commentary" } },
         },
         { type: "text-delta", id: "msg_1", text: "Checking" },
         {
           type: "text-end",
           id: "msg_1",
-          providerMetadata: { "openai-compatible": { itemId: "msg_1", phase: "commentary" } },
+          native: { "openai-compatible": { itemId: "msg_1", phase: "commentary" } },
         },
         {
           type: "text-start",
           id: "msg_2",
-          providerMetadata: { "openai-compatible": { itemId: "msg_2", phase: null } },
+          native: { "openai-compatible": { itemId: "msg_2", phase: null } },
         },
         { type: "text-delta", id: "msg_2", text: "Cannot help." },
         {
           type: "text-end",
           id: "msg_2",
-          providerMetadata: { "openai-compatible": { itemId: "msg_2", phase: "final_answer" } },
+          native: { "openai-compatible": { itemId: "msg_2", phase: "final_answer" } },
         },
         {
           type: "text-start",
           id: "msg_3",
-          providerMetadata: { "openai-compatible": { itemId: "msg_3", phase: null } },
+          native: { "openai-compatible": { itemId: "msg_3", phase: null } },
         },
         { type: "text-delta", id: "msg_3", text: "Done-only refusal." },
-        { type: "text-end", id: "msg_3", providerMetadata: { "openai-compatible": { itemId: "msg_3", phase: null } } },
+        { type: "text-end", id: "msg_3", native: { "openai-compatible": { itemId: "msg_3", phase: null } } },
       ])
     }),
   )
@@ -232,24 +231,24 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "text-start",
           id: "msg_text",
-          providerMetadata: { "openai-compatible": { itemId: "msg_text" } },
+          native: { "openai-compatible": { itemId: "msg_text" } },
         },
         {
           type: "text-end",
           id: "msg_text",
           text: "Done-only text.",
-          providerMetadata: { "openai-compatible": { itemId: "msg_text" } },
+          native: { "openai-compatible": { itemId: "msg_text" } },
         },
         {
           type: "text-start",
           id: "msg_refusal",
-          providerMetadata: { "openai-compatible": { itemId: "msg_refusal" } },
+          native: { "openai-compatible": { itemId: "msg_refusal" } },
         },
         {
           type: "text-end",
           id: "msg_refusal",
           text: "Done-only refusal.",
-          providerMetadata: { "openai-compatible": { itemId: "msg_refusal" } },
+          native: { "openai-compatible": { itemId: "msg_refusal" } },
         },
       ])
     }),
@@ -305,9 +304,9 @@ describe("Open Responses basic-item lifecycles", () => {
           response: { id: "resp_1", output: [{ type: "reasoning", id: "msg_879a68b589198b4c" }, terminal] },
         },
       )
-      const providerMetadata = { "openai-compatible": { itemId: "fc_828bee50dee1d029" } }
+      const native = { "openai-compatible": { itemId: "fc_828bee50dee1d029" } }
       expect(events.filter((event) => event.type.startsWith("tool-"))).toEqual([
-        { type: "tool-input-start", id: "call_bc1eb4b42e70ee53", name: "get_weather", providerMetadata },
+        { type: "tool-input-start", id: "call_bc1eb4b42e70ee53", name: "get_weather", native },
         {
           type: "tool-input-delta",
           id: "call_bc1eb4b42e70ee53",
@@ -315,13 +314,13 @@ describe("Open Responses basic-item lifecycles", () => {
           text: '{\n  "city": "Paris"\n}',
           input: { city: "Paris" },
         },
-        { type: "tool-input-end", id: "call_bc1eb4b42e70ee53", name: "get_weather", providerMetadata },
+        { type: "tool-input-end", id: "call_bc1eb4b42e70ee53", name: "get_weather", native },
         {
           type: "tool-call",
           id: "call_bc1eb4b42e70ee53",
           name: "get_weather",
           input: { city: "Paris" },
-          providerMetadata,
+          native,
         },
       ])
     }),
@@ -336,9 +335,9 @@ describe("Open Responses basic-item lifecycles", () => {
         },
         completed,
       )
-      const call = events.find(LLMEvent.is.toolCall)
+      const call = events.find((event) => event.type === "tool-call")
       expect(call).toMatchObject({ id: "call_1", name: "lookup", input: { query: "weather" } })
-      expect(call?.providerMetadata?.["openai-compatible"]).toMatchObject({
+      expect(call?.native?.["openai-compatible"]).toMatchObject({
         itemId: expect.stringMatching(/^fc_[0-9a-f]{32}$/),
       })
     }),
@@ -354,24 +353,25 @@ describe("Open Responses basic-item lifecycles", () => {
         arguments: '{"query":"weather"}',
       }
       const events = yield* collect({ type: "response.output_item.done", item }, completed)
-      const providerMetadata = { "openai-compatible": { itemId: "fc_1" } }
+      const native = { "openai-compatible": { itemId: "fc_1" } }
       expect(events.filter((event) => event.type.startsWith("tool-"))).toEqual([
-        { type: "tool-input-start", id: "call_1", name: "lookup", namespace: undefined, providerMetadata },
-        { type: "tool-input-end", id: "call_1", name: "lookup", namespace: undefined, providerMetadata },
+        { type: "tool-input-start", id: "call_1", name: "lookup", namespace: undefined, native },
+        { type: "tool-input-end", id: "call_1", name: "lookup", namespace: undefined, native },
         {
           type: "tool-call",
           id: "call_1",
           name: "lookup",
           namespace: undefined,
           input: { query: "weather" },
-          providerMetadata,
+          native,
         },
       ])
-      expect(events.filter(LLMEvent.is.finish)).toEqual([
+      expect(events.filter((event) => event.type === "finish")).toEqual([
         {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: undefined },
-          providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
+          reason: "tool-calls",
+          raw: undefined,
+          native: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])
     }),
@@ -400,12 +400,12 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.slice(5, -2)).toEqual([
+      expect(events.slice(4, -1)).toEqual([
         {
           type: "tool-input-end",
           id: "call_1",
           name: "lookup",
-          providerMetadata: { "openai-compatible": { itemId: "fc_1" } },
+          native: { "openai-compatible": { itemId: "fc_1" } },
         },
         {
           type: "tool-call",
@@ -413,7 +413,7 @@ describe("Open Responses basic-item lifecycles", () => {
           name: "lookup",
           input: { query: "final" },
           providerExecuted: undefined,
-          providerMetadata: { "openai-compatible": { itemId: "fc_1" } },
+          native: { "openai-compatible": { itemId: "fc_1" } },
         },
         { type: "reasoning-end", id: "rs_1:0" },
       ])
@@ -432,13 +432,15 @@ describe("Open Responses basic-item lifecycles", () => {
         { type: "response.output_item.done", item: { type: "message", id: "" } },
         completed,
       )
-      expect(events.filter(LLMEvent.is.reasoningDelta).map((event) => event.text)).toEqual(["Thinking"])
-      expect(events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["Answer"])
-      expect(events.filter(LLMEvent.is.reasoningEnd)).toEqual([
+      expect(events.filter((event) => event.type === "reasoning-delta").map((event) => event.text)).toEqual([
+        "Thinking",
+      ])
+      expect(events.filter((event) => event.type === "text-delta").map((event) => event.text)).toEqual(["Answer"])
+      expect(events.filter((event) => event.type === "reasoning-end")).toEqual([
         {
           type: "reasoning-end",
           id: ":0",
-          providerMetadata: { "openai-compatible": { itemId: "", reasoningEncryptedContent: "state" } },
+          native: { "openai-compatible": { itemId: "", reasoningEncryptedContent: "state" } },
         },
       ])
     }),
@@ -457,8 +459,8 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(events.filter(LLMEvent.is.finish).map((event) => event.reason.normalized)).toEqual(["stop"])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(events.filter((event) => event.type === "finish").map((event) => event.reason)).toEqual(["stop"])
     }),
   )
 
@@ -474,10 +476,10 @@ describe("Open Responses basic-item lifecycles", () => {
         completed,
       )
       // Generic terminal closure does not repeat the message's phase metadata.
-      const providerMetadata = { "openai-compatible": { itemId: "fc_1" } }
-      expect(events.slice(4, -2)).toEqual([
-        { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata },
-        { type: "tool-call", id: "call_1", name: "lookup", input: {}, providerMetadata },
+      const native = { "openai-compatible": { itemId: "fc_1" } }
+      expect(events.slice(3, -1)).toEqual([
+        { type: "tool-input-end", id: "call_1", name: "lookup", native },
+        { type: "tool-call", id: "call_1", name: "lookup", input: {}, native },
         { type: "text-end", id: "msg_1" },
       ])
     }),
@@ -511,14 +513,17 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.filter(LLMEvent.is.toolInputEnd)).toEqual([])
-      expect(events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(events.filter(LLMEvent.is.reasoningEnd)).toEqual([{ type: "reasoning-end", id: "rs_1:0" }])
-      expect(events.filter(LLMEvent.is.finish)).toEqual([
+      expect(events.filter((event) => event.type === "tool-input-end")).toEqual([])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(events.filter((event) => event.type === "reasoning-end")).toEqual([
+        { type: "reasoning-end", id: "rs_1:0" },
+      ])
+      expect(events.filter((event) => event.type === "finish")).toEqual([
         {
           type: "finish",
-          reason: { normalized: "length", raw: "max_output_tokens" },
-          providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
+          reason: "length",
+          raw: "max_output_tokens",
+          native: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])
     }),

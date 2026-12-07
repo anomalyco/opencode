@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import { Bus } from "@opencode/core/bus"
 import { Context, Effect, Layer, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
@@ -6,6 +7,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
+import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
@@ -16,6 +18,7 @@ import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { Tool } from "@opencode/core/tool"
@@ -24,7 +27,7 @@ import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { hostEnvironmentLayer, recordingEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
-import { elsewhere } from "./fixture/target-environment"
+import { elsewhere, machineOptions } from "./fixture/target-environment"
 import { location } from "./fixture/location"
 import { withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -34,6 +37,7 @@ const shellToolNode = makeLocationNode({
   name: "test/shell-tool-plugin",
   layer: Layer.effectDiscard(registerToolPlugin(ShellTool.Plugin)),
   deps: [
+    Agent.node,
     Config.node,
     Environment.node,
     FileAccess.node,
@@ -43,8 +47,10 @@ const shellToolNode = makeLocationNode({
     Job.node,
     Location.node,
     Shell.node,
+    RipgrepBinary.node,
     Shell.daemonNode,
     ShellSelect.node,
+    Bus.node,
     Tool.node,
   ],
 })
@@ -69,27 +75,41 @@ const run = (id: Environment.ID, workspaceID?: Workspace.ID) =>
       // The host's files, so the working directory exists there, and a spawner that starts no process: a command
       // elsewhere gets none of this machine's variables, which a real shell on Windows may not start without.
       const output = Stream.succeed(Buffer.from("elsewhere"))
+      const host = Context.get(yield* Layer.build(hostEnvironmentLayer), Environment.Service)
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          targetSpawns.push(command)
+          return makeHandle({
+            pid: ProcessId(1),
+            exitCode: Effect.succeed(ExitCode(0)),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            stdout: output,
+            stderr: Stream.empty,
+            all: output,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          })
+        }),
+      )
+      // A remote target writes its own output file, so record the spawn and put the command's output there.
+      const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = (input) =>
+        Effect.gen(function* () {
+          targetSpawns.push(ChildProcess.make(input.command, [...input.args], { cwd: input.cwd, env: input.env }))
+          yield* Environment.localFiles.write(input.outputFile, Buffer.from("elsewhere")).pipe(Effect.orDie)
+          return { pid: 1, exit: Effect.succeed({ code: 0 }), kill: () => Effect.void }
+        })
       const other = elsewhere(tmp.path, {
-        ...Context.get(yield* Layer.build(hostEnvironmentLayer), Environment.Service),
+        ...host,
+        home: Effect.succeed(tmp.path),
+        // With the session's id this is the host, which hosts the server only outside a workspace. With any other
+        // id it is a machine.
+        ...(id === Environment.localID ? { local: workspaceID === undefined } : machineOptions),
         id,
-        spawner: ChildProcessSpawner.make((command) =>
-          Effect.sync(() => {
-            targetSpawns.push(command)
-            return makeHandle({
-              pid: ProcessId(1),
-              exitCode: Effect.succeed(ExitCode(0)),
-              isRunning: Effect.succeed(false),
-              kill: () => Effect.void,
-              stdin: Sink.drain,
-              stdout: output,
-              stderr: Stream.empty,
-              all: output,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            })
-          }),
-        ),
+        spawner,
+        spawnToFile,
       })
       // A process daemon that is available, so a local command would go to it before any spawner.
       const daemon = Shell.Daemon.of({
@@ -104,6 +124,7 @@ const run = (id: Environment.ID, workspaceID?: Workspace.ID) =>
             timeout: () => Effect.void,
             stop: () => Effect.void,
             remove: () => Effect.void,
+            release: () => Effect.void,
           }),
         watch: () => Effect.void,
         handoffPrepared: () => false,

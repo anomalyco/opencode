@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
-import { ai, Message } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
-import { configure } from "@opencode/ai/providers/openai"
+import { AI, ai, Message } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
+import { model as openai } from "@opencode/ai/providers/openai"
 import { SessionModelTransport } from "../src/session/model-transport"
 import { WebSocketConstructor } from "../src/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"
@@ -11,7 +11,7 @@ import { testEffect } from "./lib/effect"
 import { makeWebSocketServer } from "./lib/websocket-server"
 
 const runtime = Layer.mergeAll(
-  LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer)),
+  AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer)),
   SessionModelTransport.layer.pipe(Layer.provide(WebSocketConstructor.layer)),
 )
 const it = testEffect(runtime)
@@ -79,14 +79,14 @@ const fixture = (mode: "success" | "invalid" | "fallback") =>
       opens: () => server.state.opens,
       disconnect: () => disconnect?.(),
       request: ai.request({
-        model: configure({
+        model: openai("fixture", {
           apiKey: "fixture",
           baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
           headers: { "chatgpt-account-id": "account", "x-codex-beta-features": "remote_compaction_v2" },
-          providerOptions: { parallelToolCalls: true },
-        }).responses("fixture"),
+          parallelToolCalls: true,
+        }),
         prompt: "First",
-        promptCacheKey: "session-key",
+        affinity: "session-key",
       }),
     }
   })
@@ -96,7 +96,7 @@ it.live("trigger reuses the append baseline and clears it before the next genera
     const server = yield* fixture("success")
     const transport = yield* SessionModelTransport.Service
     const webSocket = transport.bind(sessionID)
-    const first = yield* LLMClient.generate(server.request, { webSocket })
+    const first = yield* ai.generate(server.request, { webSocket })
     const compacted = yield* ai.compact(
       { ...server.request, messages: [...server.request.messages, first.message] },
       { mechanism: "trigger", webSocket },
@@ -109,7 +109,7 @@ it.live("trigger reuses the append baseline and clears it before the next genera
     expect(compacted.usage).toMatchObject({ inputTokens: 100, outputTokens: 10 })
     expect(compacted.checkpoint.encrypted).toBe("opaque")
     const messages = [Message.assistant(compacted.checkpoint), Message.user("Continue")]
-    yield* LLMClient.generate({ ...server.request, messages }, { webSocket })
+    yield* ai.generate({ ...server.request, messages }, { webSocket })
     expect(server.requests[2]?.previous_response_id).toBeUndefined()
     expect(server.requests[2]?.input).toMatchObject([
       { type: "compaction", encrypted_content: "opaque" },
@@ -132,13 +132,13 @@ it.live("invalid trigger output does not retry or commit a continuation checkpoi
     const server = yield* fixture("invalid")
     const transport = yield* SessionModelTransport.Service
     const webSocket = transport.bind(sessionID)
-    const first = yield* LLMClient.generate(server.request, { webSocket })
+    const first = yield* ai.generate(server.request, { webSocket })
     const input = { ...server.request, messages: [...server.request.messages, first.message] }
     const error = yield* ai.compact(input, { mechanism: "trigger", webSocket }).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidProviderOutput")
     expect(server.requests).toHaveLength(2)
     expect(server.http).toHaveLength(0)
-    yield* LLMClient.generate(input, { webSocket })
+    yield* ai.generate(input, { webSocket })
     expect(server.requests[2]?.previous_response_id).toBeUndefined()
     expect(server.requests[2]?.input).toHaveLength(2)
   }),
@@ -149,7 +149,7 @@ it.live("trigger recovers over SSE with complete input after the old socket clos
     const server = yield* fixture("fallback")
     const transport = yield* SessionModelTransport.Service
     const webSocket = transport.bind(sessionID)
-    const first = yield* LLMClient.generate(server.request, { webSocket })
+    const first = yield* ai.generate(server.request, { webSocket })
     server.disconnect()
     // Let the real close event reach the connector before the next send.
     yield* Effect.sleep("20 millis")

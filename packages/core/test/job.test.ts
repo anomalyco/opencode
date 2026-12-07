@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Database } from "@opencode/core/database/database"
+import { DatabaseMigration } from "@opencode/core/database/migration"
 import jobMigration from "@opencode/core/database/migration/20261030054400_job"
 import { CodeModeJob } from "@opencode/core/codemode/job"
 import { Flag } from "@opencode/core/flag"
@@ -511,6 +512,29 @@ describe("Job", () => {
       yield* jobs.cancel("shell_cancel_one")
       yield* jobs.cancelSession(SessionSchema.ID.make("ses_cancel_hook"))
       expect(cancelled).toEqual(["shell_cancel_one", "shell_cancel_session"])
+      // A quiet cancel runs the hook too, and its work still sees a caller cancel as it stops (a subagent interrupts its
+      // child on that). The job is marked so no notice follows, and it leaves no outbox row or entry.
+      const seen: boolean[] = []
+      const quiet = yield* jobs.start({
+        id: "shell_cancel_quiet",
+        type: "shell",
+        recovery: {
+          kind: "shell",
+          sessionID: SessionSchema.ID.make("ses_cancel_hook"),
+          shellID: "shell_cancel_quiet",
+          command: "x",
+        },
+        run: Effect.never.pipe(
+          Effect.onInterrupt(() => jobs.isCancelled("shell_cancel_quiet").pipe(Effect.map((c) => void seen.push(c)))),
+        ),
+        cancel: Effect.sync(() => void cancelled.push("shell_cancel_quiet")),
+      })
+      yield* jobs.background(quiet.id)
+      expect(yield* jobs.cancel(quiet.id, { quiet: true })).toMatchObject({ status: "cancelled", quiet: true })
+      expect(cancelled).toContain("shell_cancel_quiet")
+      expect(seen).toEqual([true])
+      expect(yield* jobs.get(quiet.id)).toBeUndefined()
+      expect((yield* jobs.pendingBackground).map((job) => job.id)).not.toContain(quiet.id)
     }),
   )
 
@@ -900,7 +924,7 @@ describe("Job", () => {
         })
         .run()
 
-      yield* db.transaction((tx) => jobMigration.up(tx))
+      yield* db.transaction((tx) => DatabaseMigration.execute(jobMigration, tx))
 
       expect(yield* db.select().from(KVTable).where(like(KVTable.key, "job.background/%")).all()).toEqual([])
       expect(yield* jobs.pendingBackground).toMatchObject([

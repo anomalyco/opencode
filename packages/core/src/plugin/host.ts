@@ -6,12 +6,15 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Effect, Schema, Stream } from "effect"
+import { Clock, Effect, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
+import { Automation } from "../automation.js"
 import { Command } from "../command.js"
 import { Credential } from "../credential.js"
+import { Environment } from "../environment/index.js"
+import { Form } from "../form.js"
 import { Bus } from "../bus.js"
 import { Integration } from "../integration.js"
 import { IntegrationConnection } from "../integration/connection.js"
@@ -24,6 +27,8 @@ import { Session } from "../session.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
+import { PushList } from "../push/list.js"
+import { PushSender } from "../push/sender.js"
 import { Reference } from "../reference.js"
 import { Rpc } from "../rpc.js"
 import { AbsolutePath, type DeepMutable } from "../schema.js"
@@ -50,10 +55,11 @@ const isRpcType = (type: string): type is RpcEvent["type"] => type.startsWith("r
 const isRpcEvent = (event: Event.Payload): event is RpcEvent => isRpcType(event.type)
 const isPublicEvent = (event: Event.Payload): event is EventManifest.ServerEvent | RpcEvent =>
   EventManifest.isServer(event) || isRpcEvent(event)
-export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interface, "list">, pluginID: string) {
+export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin: Pick<Interface, "list">) {
   const app = yield* App.Service
   const agents = yield* Agent.Service
   const artifacts = yield* Artifact.Service
+  const automations = yield* Automation.Service
   const aisdk = yield* AISDK.Service
   const providers = yield* Provider.Service
   const models = yield* Model.Service
@@ -62,6 +68,8 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   const integration = yield* Integration.Service
   const kv = yield* KV.Service
   const mcp = yield* Mcp.Service
+  const environment = yield* Environment.Service
+  const forms = yield* Form.Service
   const location = yield* Location.Service
   const reference = yield* Reference.Service
   const rpc = yield* Rpc.Service
@@ -73,13 +81,15 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   const generateText = (input: Generate.TextInput) => generate.text(input).pipe(Effect.map((text) => ({ text })))
   const permission = yield* Permission.Service
   const hooks = yield* PluginHooks.Service
+  const pushList = yield* PushList.Service
+  const pushSender = yield* PushSender.Service
   const sessions = yield* Session.Service
   const instructionEntries = yield* InstructionEntry.Service
   const persistentPty = yield* PersistentPty.Service
   const locations = yield* LocationServiceMap.Service
   const worktrees = yield* Worktree.Service
   const worktreeStrategies = yield* WorktreeStrategies.Service
-  const currentWorktreeStrategies = location.workspaceID ? undefined : worktreeStrategies
+  const currentWorktreeStrategies = environment.local ? worktreeStrategies : undefined
   const locationInfo = (current: Location.Interface = location) =>
     new Location.Info({
       directory: current.directory,
@@ -114,6 +124,25 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
         ),
       )
 
+  // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
+  const sessionForms = <A, E, R>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E, R>) =>
+    Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
+      Effect.flatMap(sessions.get),
+      Effect.flatMap((session) =>
+        isCurrentLocation(session.location)
+          ? use(forms)
+          : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
+      ),
+    )
+  const ownedForm = (forms: Form.Interface, sessionID: string, formID: Form.ID) =>
+    forms
+      .get(formID)
+      .pipe(
+        Effect.flatMap((info) =>
+          info.sessionID === sessionID ? Effect.succeed(info) : Effect.fail(new Form.NotFoundError({ id: formID })),
+        ),
+      )
+
   const decodeWorktree = Schema.decodeUnknownEffect(Worktree.Info)
   const decodeWorktrees = Schema.decodeUnknownEffect(Schema.Array(Worktree.ListEntry))
 
@@ -125,7 +154,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   )
 
   // Keep the instance graph's inferred types independent of Session handles.
-  const context: Plugin.Context = {
+  const baseContext: Omit<Plugin.Context, "event" | "storage"> = {
     app,
     location: locationInfo(),
     options: {},
@@ -265,24 +294,6 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
     credential: {
       activate: (input) => integration.connection.activate(input.credentialID),
     },
-    event: {
-      // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
-      subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
-        if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
-        const unknown = new Array<string>()
-        const [first, ...rest] = input.types.flatMap((type) => {
-          if (isRpcType(type)) return [Rpc.eventDefinition(type)]
-          const definition = EventManifest.Server.get(type)
-          if (!definition) unknown.push(type)
-          return definition ? [definition] : []
-        })
-        const events = first ? bus.subscribe([first, ...rest]) : Stream.never
-        if (unknown.length === 0) return events
-        return Stream.unwrap(
-          Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
-        )
-      }) as Plugin.Context["event"]["subscribe"],
-    },
     experimental: {
       terminal: {
         read: (input) => persistentPty.read(input.sessionID, input.lines),
@@ -297,17 +308,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
         transform: (callback) =>
           artifacts.transform((editor) => {
             callback({
-              add: (definition) =>
-                editor.add({
-                  id: Artifact.ProviderID.make(definition.id),
-                  name: definition.name,
-                  capabilities: definition.capabilities,
-                  prompt: definition.prompt,
-                  create: definition.create,
-                  read: definition.read,
-                  update: definition.update,
-                  delete: definition.delete,
-                }),
+              add: (definition) => editor.add({ ...definition, id: Artifact.ProviderID.make(definition.id) }),
               remove: (id) => editor.remove(Artifact.ProviderID.make(id)),
               default: {
                 get: () => editor.default.get(),
@@ -316,6 +317,47 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
               },
             })
           }),
+      },
+      automation: {
+        // A plugin has no UI listener to answer an interactive ask, so asks settle unattended, as they do over HTTP.
+        // A JavaScript plugin can pass any shape, so validate it against the type-side schema before storing it.
+        create: (input) =>
+          Schema.decodeUnknownEffect(Schema.toType(Automation.CreateInput))(input).pipe(
+            Effect.mapError((error) => new Automation.InvalidError({ reason: error.message })),
+            Effect.flatMap((decoded) => automations.create(decoded)),
+            Effect.provideService(Permission.Unattended, []),
+          ),
+        list: (input) => automations.list(input),
+        delete: (input) => automations.remove(input.automationID),
+      },
+      push: {
+        hook: (name, callback) => hooks.register("push", name, callback),
+        send: Effect.fn(function* (input) {
+          const session = yield* sessions.get(input.sessionID)
+          if (!(yield* pushList.hasDevices())) return
+          const notification = {
+            id: input.id,
+            type: "plugin" as const,
+            sessionID: session.id,
+            directory: session.location.directory,
+            time: yield* Clock.currentTimeMillis,
+            title: input.title ?? (session.title || "OpenCode"),
+            body: input.body,
+            data: {},
+            attention: input.attention ?? false,
+          }
+          const event = yield* hooks.trigger("push", "send", { ...notification, skip: false })
+          if (event.skip) return
+          // Only these fields are the hook's to change, as for OpenCode's own notifications.
+          yield* pushSender.send({
+            ...notification,
+            title: event.title,
+            body: event.body,
+            attention: event.attention,
+            data: event.data,
+          })
+        }),
+        clear: (ids) => Clock.currentTimeMillis.pipe(Effect.flatMap((time) => pushSender.clear(ids, time))),
       },
     },
     generate: {
@@ -495,7 +537,6 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           })
         }),
     },
-    storage: storage(kv, pluginID),
     shell: {
       hook: (name, callback) => hooks.register("shell", name, callback),
     },
@@ -598,6 +639,8 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           yield* sessions.setMetadata({ sessionID: input.sessionID, metadata: input.metadata })
         if (input.permissions !== undefined)
           yield* sessions.setPermissions({ sessionID: input.sessionID, permissions: input.permissions })
+        if (input.archived !== undefined)
+          yield* (input.archived ? sessions.archive : sessions.unarchive)(input.sessionID)
       }),
       move: sessions.move,
       synthetic: sessions.synthetic,
@@ -607,6 +650,37 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           .pipe(Effect.map((interrupted) => ({ interrupted }))),
       wait: (input) => sessions.wait(input.sessionID),
       context: (input) => sessions.context(input.sessionID),
+      form: {
+        list: (input) => sessionForms(input.sessionID, (forms) => forms.list({ sessionID: input.sessionID })),
+        create: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            forms.create({
+              id: input.id,
+              sessionID: input.sessionID,
+              title: input.title,
+              metadata: input.metadata,
+              fields: input.fields,
+            }),
+          ),
+        get: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.flatMap((info) => forms.state(info.id).pipe(Effect.map((state) => ({ ...info, state })))),
+            ),
+          ),
+        reply: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.andThen(forms.reply({ id: input.formID, answer: input.answer })),
+            ),
+          ),
+        cancel: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.andThen(forms.cancel(input.formID, { message: input.message })),
+            ),
+          ),
+      },
       instructions: {
         entry: {
           list: Effect.fn(function* (input) {
@@ -627,7 +701,32 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
       },
     },
   }
-  return context
+  return (pluginID: string): Plugin.Context => ({
+    ...baseContext,
+    event: {
+      // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
+      subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
+        if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
+        const unknown = new Array<string>()
+        const [first, ...rest] = input.types.flatMap((type) => {
+          if (isRpcType(type)) return [Rpc.eventDefinition(type)]
+          const definition = EventManifest.Server.get(type)
+          if (!definition) unknown.push(type)
+          return definition ? [definition] : []
+        })
+        const events = first ? bus.subscribe([first, ...rest]) : Stream.never
+        if (unknown.length === 0) return events
+        return Stream.unwrap(
+          Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
+        )
+      }) as Plugin.Context["event"]["subscribe"],
+    },
+    storage: storage(kv, pluginID),
+  })
+})
+
+export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interface, "list">, pluginID: string) {
+  return (yield* makeFactory(plugin))(pluginID)
 })
 
 export const requirements = LayerNode.group([
@@ -635,6 +734,7 @@ export const requirements = LayerNode.group([
   Agent.node,
   Artifact.node,
   AISDK.node,
+  Automation.node,
   Provider.node,
   Model.node,
   Command.node,
@@ -642,6 +742,8 @@ export const requirements = LayerNode.group([
   Integration.node,
   KV.node,
   Mcp.node,
+  Environment.node,
+  Form.node,
   Location.node,
   Reference.node,
   Rpc.node,
@@ -658,6 +760,8 @@ export const requirements = LayerNode.group([
   InstructionEntry.node,
   PersistentPty.node,
   LocationServiceMap.node,
+  PushList.node,
+  PushSender.node,
 ])
 
 export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["storage"] {

@@ -23,7 +23,7 @@ export function PluginServerRow(props: { server: ServerConnection.Key; controlle
     health: () => toPluginHealth(props.controller.collection.health()[props.server]),
     Indicator: (indicator) => <ServerHealthIndicator health={fromPluginIndicator(indicator)} />,
     remove: () => props.controller.connection.remove(props.server),
-    Items: () => <ServerRowItems server={props.server} />,
+    Items: () => <ServerRowItems server={props.server} controller={props.controller} />,
   }
 
   if (!source) return null

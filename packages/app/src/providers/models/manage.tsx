@@ -4,15 +4,17 @@ import { Icon } from "@opencode/ui/icon"
 import { Switch } from "@opencode/ui/switch"
 import { TextInput } from "@opencode/ui/text-input"
 import { useFilteredList } from "@opencode/ui/hooks"
-import { createMemo, For, Show, type Component } from "solid-js"
+import { For, Show, type Component } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLocal } from "@/providers/models/selection"
+import { isFreeModel } from "@/providers/models/models"
 import { popularProviders } from "@/providers/catalog/providers"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { DialogConnectProvider } from "@/providers/connect/dialog"
 import { decode64 } from "@/runtime/persistence/base64"
-import { consoleModelGroup, ProviderModelSections } from "@/providers/models/provider-group"
+import { ProviderModelSections } from "@/providers/models/provider-group"
+import { createModelPaint, modelPaintKey } from "./paint"
 import "@/settings/settings.css"
 import "@/shell/search-list.css"
 import "./manage.css"
@@ -30,12 +32,13 @@ export const DialogManageModels: Component = () => {
     void dialog.show(() => <DialogConnectProvider directory={directory()} />)
   }
 
-  const providerList = (providerID: string) => local.model.list().filter((x) => x.provider.id === providerID)
-
-  const setProviderVisibility = (providerID: string, checked: boolean) => {
-    providerList(providerID).forEach((x) => {
-      local.model.setVisibility({ modelID: x.id, providerID: x.provider.id }, checked)
-    })
+  const setProviderVisibility = (providerID: string, checked: boolean, free: boolean) => {
+    local.model
+      .list()
+      .filter((x) => x.provider.id === providerID && isFreeModel(x) === free)
+      .forEach((x) => {
+        local.model.setVisibility({ modelID: x.id, providerID: x.provider.id }, checked)
+      })
   }
 
   const setModelVisibility = (item: ModelItem, checked: boolean) => {
@@ -64,9 +67,13 @@ export const DialogManageModels: Component = () => {
     },
   })
 
-  const managed = createMemo(() => consoleModelGroup(local.model.list()))
   const searching = () => list.filter().length > 0
   const expanded = (key: string) => searching() || !store.collapsed[key]
+
+  const paint = createModelPaint({
+    visible: local.model.visible,
+    setVisibility: local.model.setVisibility,
+  })
 
   function ModelRows(props: { items: ModelItem[] }) {
     const visible = (item: ModelItem) => local.model.visible({ modelID: item.id, providerID: item.provider.id })
@@ -74,22 +81,27 @@ export const DialogManageModels: Component = () => {
     return (
       <div class="manage-models-rows">
         <For each={props.items}>
-          {(item) => (
-            <div
-              class="search-list-row"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setModelVisibility(item, !visible(item))}
-            >
-              <div class="search-list-row-text">
-                <span class="search-list-title">{item.name}</span>
+          {(item) => {
+            const key = { providerID: item.provider.id, modelID: item.id }
+
+            return (
+              <div
+                class="search-list-row"
+                data-model-paint-key={modelPaintKey(key)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setModelVisibility(item, !visible(item))}
+              >
+                <div class="search-list-row-text">
+                  <span class="search-list-title">{item.name}</span>
+                </div>
+                <div class="search-list-trailing" onClick={(event) => event.stopPropagation()}>
+                  <Switch checked={visible(item)} onChange={(checked) => setModelVisibility(item, checked)} hideLabel>
+                    {item.name}
+                  </Switch>
+                </div>
               </div>
-              <div class="search-list-trailing" onClick={(event) => event.stopPropagation()}>
-                <Switch checked={visible(item)} onChange={(checked) => setModelVisibility(item, checked)} hideLabel>
-                  {item.name}
-                </Switch>
-              </div>
-            </div>
-          )}
+            )
+          }}
         </For>
       </div>
     )
@@ -129,7 +141,11 @@ export const DialogManageModels: Component = () => {
           />
         </div>
         <div data-slot="manage-models-scroll" class="relative min-h-0 flex-1">
-          <div class="settings-panel settings-models">
+          <div
+            ref={paint.ref}
+            class="settings-panel settings-models"
+            data-model-paint={paint.painting() ? "painting" : ""}
+          >
             <Show
               when={!list.grouped.loading}
               fallback={
@@ -152,7 +168,6 @@ export const DialogManageModels: Component = () => {
               >
                 <ProviderModelSections
                   groups={list.grouped.latest}
-                  managed={managed()}
                   expanded={expanded}
                   disabled={searching()}
                   onExpandedChange={(key, value) => setStore("collapsed", key, !value)}

@@ -47,6 +47,8 @@ import {
 
 const DEFAULT_SIDEBAR_WIDTH = 344
 
+const DEFAULT_TABS_SIDEBAR_WIDTH = 240
+
 const DEFAULT_FILE_TREE_WIDTH = 200
 
 const DEFAULT_SESSION_WIDTH = 600
@@ -72,6 +74,7 @@ export type TabRegions = {
 
 export type LayoutRoute =
   | { type: "home" }
+  | { type: "automations" }
   | { type: "settings" }
   | { type: "connect" }
   | { type: "components" }
@@ -82,6 +85,8 @@ export const currentRoute = (pathname: string, search: string): LayoutRoute => {
   const parts = pathname.split("/").filter(Boolean)
 
   if (parts.length === 0) return { type: "home" }
+
+  if (parts[0] === "automations") return { type: "automations" }
 
   if (parts[0] === "settings") return { type: "settings" }
 
@@ -174,6 +179,9 @@ export const layoutSchema = Persistence.struct({
   session: Persistence.struct({ width: Schema.Finite }),
   // The side region's width per panel (`${plugin}:${panel id}`) that sizes itself, app-wide.
   panelWidths: Schema.optional(Persistence.record(Schema.Finite)),
+  // The vertical tabs sidebar's width. `sidebar.width` belonged to the legacy sidebar; layouts still carry its stale
+  // value, so it is not reused.
+  tabsSidebarWidth: Schema.optional(Schema.Finite),
   mobileSidebar: Persistence.struct({ opened: Schema.Boolean }),
   sessionTabs: Persistence.record(Persistence.fallback(sessionTabsSchema, () => ({ all: [] }))),
   sessionView: Persistence.record(Persistence.fallback(sessionViewSchema, () => ({ scroll: {} }))),
@@ -253,7 +261,11 @@ export function initialLayout(server?: ServerConnection.Key): typeof layoutSchem
 export const { use: useLayout, provider: LayoutProvider } = createSimpleContext({
   name: "Layout",
   gate: false,
-  init: () => {
+  /**
+   * `open`: whether a layout key's session is open in a shell tab, from whoever mounts the provider under the shell
+   * tabs. Undefined until those are known: the layout then forgets no session's state, as any may be an open one.
+   */
+  init: (props: { open: Accessor<((key: string) => boolean) | undefined> }) => {
     const servers = useServers()
     const platform = usePlatform()
 
@@ -427,6 +439,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
 
     function prune(keep?: string) {
       if (!canPruneSessions(untrack(scopedState))) return
+      const open = untrack(props.open)
+
+      // Which sessions are open is not known: any stored session may be one, so none is forgotten.
+      if (!open) return
 
       const drop = pruneSessionKeys({
         keep,
@@ -434,6 +450,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         used,
         view: Object.keys(store.sessionView),
         tabs: Object.keys(store.sessionTabs),
+        open,
       })
 
       if (drop.length === 0) return
@@ -489,8 +506,9 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
 
     const ensureKey = (key: string) => ensureSessionKey(key, touch, (sessionKey) => scroll.seed(sessionKey))
 
+    // The first prune waits for the shell tabs as well as the stored layout: it runs once the open sessions are known.
     createEffect(() => {
-      if (ready() && scopedReady()) untrack(() => dispatchScoped({ type: "hydrated" }))
+      if (ready() && scopedReady() && props.open()) untrack(() => dispatchScoped({ type: "hydrated" }))
     })
     onCleanup(() => dispatchScoped({ type: "disposed" }))
 
@@ -571,6 +589,12 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           }
 
           setStore("panelWidths", panel, width)
+        },
+      },
+      tabsSidebar: {
+        width: createMemo(() => store.tabsSidebarWidth ?? DEFAULT_TABS_SIDEBAR_WIDTH),
+        resize(width: number) {
+          setStore("tabsSidebarWidth", width)
         },
       },
       mobileSidebar: {
