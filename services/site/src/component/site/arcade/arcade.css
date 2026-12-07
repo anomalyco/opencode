@@ -435,7 +435,7 @@
       height: var(--type-large);
     }
 
-    :is(.arcade-title, .arcade-label, .arcade-hint, .arcade-subtitle, .arcade-press) {
+    :is(.arcade-title, .arcade-label, .arcade-hint, .arcade-press) {
       height: var(--type);
     }
 
@@ -568,8 +568,12 @@
   }
 
   /* The title: the Anomaly wordmark on the CRT's pixel grid (pixel-logo.tsx), "ARCADE" under it in
-     the screen's font, and a small "PRESS START" near the bottom. */
+     the screen's font at half the wordmark's size, and a small "PRESS START" near the bottom. */
   [data-slot="start"] {
+    /* One pixel of the lockup: the wordmark is 56% of the glass across its 64 cells. Facing the
+       viewer the screen is drawn 1:1, so the pixel is a whole, even number of px there: every cell
+       is the same size, and ARCADE's half-cell centring under the wordmark is a whole px too. */
+    --logo-cell: 0.875cqw;
     position: absolute;
     inset: 0;
     display: grid;
@@ -581,15 +585,18 @@
     color: var(--phosphor-hot);
     cursor: pointer;
 
+    @supports (width: round(nearest, 1px, 2px)) {
+      --logo-cell: max(2px, round(nearest, 0.875cqw, 2px));
+    }
+
     [data-slot="marquee"] {
       display: grid;
       justify-items: center;
       align-content: center;
-      gap: 5cqh;
     }
 
     .arcade-logo {
-      width: 56cqw;
+      width: calc(var(--logo-cell) * var(--logo-cells));
       height: auto;
     }
 
@@ -635,7 +642,14 @@
         write-head-glow var(--logo-reveal) linear both;
     }
 
+    /* ARCADE is set in the wordmark's own pixels, which makes it half the wordmark's size: 7 cells
+       tall against the wordmark's 15-cell capital, 35 across against its 64. It sits its own
+       height under the wordmark's baseline, 2 cells clear of the strokes that hang below it: the
+       last row of the wordmark's box holds only the tail of its A, off to the left, so ARCADE
+       starts on that row. */
     .arcade-subtitle {
+      height: calc(var(--logo-cell) * 7);
+      margin-top: calc(var(--logo-cell) * -1);
       visibility: hidden;
       animation: title-appear 0s calc(var(--logo-reveal) + var(--arcade-delay)) forwards;
     }
@@ -656,9 +670,14 @@
     }
   }
 
-  /* A phone shows the logo and ARCADE only: its message follows, not the game menu. */
-  &[data-phone] [data-slot="start"] .arcade-press {
-    display: none;
+  /* A phone shows the logo and ARCADE only: its message follows, not the game menu. Its screen is
+     scaled onto the painting, so whole px there would only bend the lockup's proportions. */
+  &[data-phone] [data-slot="start"] {
+    --logo-cell: 0.875cqw;
+
+    .arcade-press {
+      display: none;
+    }
   }
 
   [data-slot="menu"] {

@@ -58,10 +58,13 @@ export function drawScreen(ctx: CanvasRenderingContext2D, width: number, height:
   if (options.state === "glitch") drawGlitch(ctx, width, height, options.reduced ? glitchDuration : options.time)
   if (options.state === "boot") drawBoot(ctx, width, height, options.reduced ? bootDuration : options.time, blink)
   if (options.state === "start") {
-    // The same title as the DOM screen (screen.tsx): the pixelated wordmark, "ARCADE", then a small
-    // "PRESS START" near the bottom.
-    drawLogo(ctx, width, height * 0.36, width * 0.56)
-    centred(ctx, "ARCADE", width, height * 0.6, height * base, phosphor)
+    // The same title as the DOM screen (arcade.css): the pixelated wordmark at 56% of the glass on
+    // a whole, even pixel, "ARCADE" in the same pixels starting on the last of the wordmark's 23
+    // rows, the two (29 rows) centred above a small "PRESS START" near the bottom.
+    const cell = Math.max(2, Math.round((width * 0.00875) / 2) * 2)
+    const top = Math.round(height * 0.424 - cell * 14.5)
+    drawLogo(ctx, width, top + cell * 11.5, cell * 64)
+    centred(ctx, "ARCADE", width, top + cell * 25.5, cell * 7, phosphor)
     if (blink) centred(ctx, "PRESS START", width, height * 0.86, height * base, phosphorHot)
   }
   if (options.state === "select") drawSelect(ctx, width, height, options, blink)
