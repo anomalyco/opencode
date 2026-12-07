@@ -10,8 +10,7 @@ const Selected = Schema.Struct({ id: Schema.String, active: Schema.String, inact
 type Selected = typeof Selected.Type
 
 const key = Instructions.Key.make("core/agent")
-export const codec = Schema.toCodecJson(Selected)
-export const render = (current: Selected) => current.active
+const codec = Schema.toCodecJson(Selected)
 
 // One key for every agent: switching between two agents with instructions is one update.
 export const make = (agent: Agent.Info): Instructions.List =>
@@ -20,7 +19,7 @@ export const make = (agent: Agent.Info): Instructions.List =>
     codec,
     read: Effect.succeed(selected(agent) ?? Instructions.removed),
     render: {
-      initial: render,
+      initial: (current) => current.active,
       changed: (previous, current) => {
         if (previous.id !== current.id) return `${previous.inactive}\n\n${current.active}`
         if (previous.active === current.active) return undefined

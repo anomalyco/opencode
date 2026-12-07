@@ -1,57 +1,49 @@
 import { describe, expect, spyOn } from "bun:test"
-import { Message, SystemPart } from "@opencode/ai/effect"
+import { SessionContextUsage as SessionContextUsageSchema } from "@opencode/schema/session-context-usage"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Instructions } from "@opencode/core/instructions/index"
 import { Location } from "@opencode/core/location"
-import { Model } from "@opencode/core/model"
-import { Plugin } from "@opencode/core/plugin"
-import { PluginHooks } from "@opencode/core/plugin/hooks"
-import { PluginHost } from "@opencode/core/plugin/host"
-import { OptimizePlugin } from "@opencode/core/plugin/optimize"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
-import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
-import { Session } from "@opencode/core/session"
+import { SessionBlob } from "@opencode/core/session/blob"
+import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
 import { routeSystemUpdate } from "@opencode/core/session/context-usage-classify"
-import { COLD_RENDERERS } from "@opencode/core/session/context-usage-prompt"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
-import { InstructionStateTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
-import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
-import { Tool } from "@opencode/core/tool"
-import type { SessionHooks } from "@opencode/plugin/effect/session"
+import {
+  BlobRefTable,
+  BlobTable,
+  InstructionBlobTable,
+  InstructionStateTable,
+  SessionMessageTable,
+  SessionTable,
+} from "@opencode/core/session/sql"
+import { SessionStored } from "@opencode/core/session/stored"
+import type { Tool } from "@opencode/core/tool"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { eq } from "drizzle-orm"
+import { Global } from "@opencode/util/global"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { testEffect } from "./lib/effect"
-import { PluginTestLayer } from "./plugin/fixture"
 
 const directory = AbsolutePath.make("/project")
 const project = { id: Project.ID.global, directory, canonical: directory }
 const itDb = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node])))
-const itPlugin = testEffect(PluginTestLayer)
-
 const sid = (name: string) => SessionSchema.ID.make(`ses_${name}`)
 const mid = (name: string) => SessionMessage.ID.make(`msg_${name}`)
 const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64")
 const t0 = 1_700_000_000_000
-
 const claudeRef = { providerID: "anthropic", id: "claude-sonnet-4" }
-const gptRef = { providerID: "openai", id: "gpt-6.2" }
+const mockGlobal = Layer.succeed(Global.Service, {
+  home: "/home/dev",
+  config: "/home/dev/.config/opencode",
+} as Global.Interface)
 
-const seedSession = (
-  db: Database.Interface["db"],
-  id: SessionSchema.ID,
-  opts?: {
-    readonly agent?: string
-    readonly model?: { readonly providerID: string; readonly id: string; readonly variant?: string }
-  },
-) =>
+const seedSession = (db: Database.Interface["db"], id: SessionSchema.ID) =>
   Effect.gen(function* () {
     yield* db
       .insert(ProjectTable)
@@ -68,14 +60,14 @@ const seedSession = (
         directory: "/project",
         title: id,
         version: "test",
-        agent: Agent.ID.make(opts?.agent ?? "build"),
-        model: opts?.model ?? claudeRef,
+        agent: Agent.ID.make("build"),
+        model: claudeRef,
       })
       .run()
       .pipe(Effect.orDie)
   })
 
-const insertMessage = (
+const insertMsg = (
   db: Database.Interface["db"],
   sessionID: SessionSchema.ID,
   seq: number,
@@ -84,442 +76,370 @@ const insertMessage = (
   data: (typeof SessionMessageTable.$inferInsert)["data"],
 ) => db.insert(SessionMessageTable).values({ id, session_id: sessionID, seq, type, data }).run().pipe(Effect.orDie)
 
+const seedBlob = (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+  seq: number,
+  mime: string,
+  bytes: number,
+  dims?: { readonly width: number; readonly height: number },
+) =>
+  Effect.gen(function* () {
+    const raw = Buffer.from(`blob-${mime}-${bytes}-${seq}`)
+    const hash = SessionBlob.hashBytes(raw)
+    yield* db
+      .insert(BlobTable)
+      .values({ hash, mime, bytes, width: dims?.width ?? null, height: dims?.height ?? null, data: raw })
+      .onConflictDoNothing()
+      .run()
+      .pipe(Effect.orDie)
+    yield* db
+      .insert(BlobRefTable)
+      .values({ session_id: sessionID, message_id: messageID, hash, seq })
+      .onConflictDoNothing()
+      .run()
+      .pipe(Effect.orDie)
+    return SessionStored.ref(hash)
+  })
+
 describe("SessionContextUsage", () => {
   itDb.effect(
-    "attributes multi-turn deltas, media, inline data URIs, pre-filter ItemRef indices, model switch, effort role, cache ratios, and raw() offsets",
+    "computes unscaled buckets, tool call+result merges, cache misses, topItems, and 1:1 ItemRef alignment",
     () =>
       Effect.gen(function* () {
         const { db } = yield* Database.Service
-        const sessionID = sid("usage_multiturn")
-        yield* seedSession(db, sessionID, { model: claudeRef })
+        const sessionID = sid("slim_core")
+        yield* seedSession(db, sessionID)
 
-        const userPngB64 = b64("fake-png-bytes-user-0123456789")
-        const toolPngB64 = b64("fake-png-bytes-from-tool-result-abcdef0123456789")
-        const expectedUserBytes = Math.round(userPngB64.length * 0.75)
-        const expectedToolBytes = Math.round(toolPngB64.length * 0.75)
+        // Cold persisted instruction baseline with global + local AGENTS.md files + codemode catalog
+        const instFiles = [
+          { path: "/home/dev/.config/opencode/AGENTS.md", content: "Global rules: be concise." },
+          { path: "/project/AGENTS.md", content: "Local rules: keep PRs small." },
+        ]
+        const hInst = Instructions.hash(instFiles)
+        const hCm = Instructions.hash({ catalog: "execute(code)" })
+        yield* db
+          .insert(InstructionBlobTable)
+          .values([
+            { hash: hInst, value: instFiles },
+            { hash: hCm, value: { catalog: "execute(code)" } },
+          ])
+          .run()
+          .pipe(Effect.orDie)
+        yield* db
+          .insert(InstructionStateTable)
+          .values({
+            session_id: sessionID,
+            epoch_start: 1,
+            through_seq: 1,
+            initial_values: { "core/instructions": hInst, "core/codemode": hCm },
+            current_values: { "core/instructions": hInst, "core/codemode": hCm },
+          })
+          .run()
+          .pipe(Effect.orDie)
 
-        // 1. User message with filtered skill[0] (no text), kept skill[1], filtered file[0] (unsupported mime),
-        //    kept text file[1], and first-turn image file[2].
-        yield* insertMessage(db, sessionID, 1, mid("u1"), "user", {
-          text: "Inspect the screenshot and project status.",
+        yield* insertMsg(db, sessionID, 1, mid("u1"), "user", {
+          text: "Run a quick inspection.",
           skills: [
-            { id: "sk_empty", name: "empty-skill" },
-            { id: "sk_audit", name: "audit-skill", text: "Always verify token accounting carefully." },
-          ],
-          files: [
-            { mime: "application/octet-stream", name: "ignored.bin", data: b64("bin"), source: { type: "inline" } },
-            {
-              mime: "text/plain",
-              name: "src/notes.txt",
-              data: b64("hello attached notes"),
-              source: { type: "inline" },
-            },
-            { mime: "image/png", name: "screen.png", data: userPngB64, source: { type: "inline" } },
+            { id: "sk_empty", name: "empty" },
+            { id: "sk_audit", name: "audit", text: "Always verify token math." },
           ],
           time: { created: t0 },
         })
-
-        // 2. Multi-source system-update notice (unsplit, routed to instructionSources[0]).
-        const updateText = "<system-update>\nCatalog and skills changed.\n</system-update>"
-        yield* insertMessage(db, sessionID, 2, mid("sys1"), "system", {
-          text: updateText,
+        yield* insertMsg(db, sessionID, 2, mid("sys1"), "system", {
+          text: "<system-update>Catalog refreshed.</system-update>",
           metadata: { instructionSources: ["core/codemode", "core/skill-guidance"] },
           time: { created: t0 + 1 },
         })
-        const routed = routeSystemUpdate(
-          SessionMessage.System.make({
-            id: mid("sys1"),
-            type: "system",
-            text: updateText,
-            metadata: { instructionSources: ["core/codemode", "core/skill-guidance"] },
-            time: { created: DateTime.makeUnsafe(t0 + 1) },
-          }),
-        )
-        expect(routed).toHaveLength(1)
-        expect(routed[0]?.source).toBe("core/codemode")
-        expect(routed[0]?.chars).toBe(updateText.length)
-
-        // 3. Turn 1 assistant on claude: content[0] empty text (skipped), content[1] reasoning, content[2] reply,
-        //    plus codemode execute (mixed), pure files read, pure shell, and inline data: URI tool image.
-        yield* insertMessage(db, sessionID, 3, mid("a1"), "assistant", {
-          agent: "build",
+        // Step 1: initial request, produces encrypted reasoning + codemode execute call (mixed tools -> codemode) + 2 file reads
+        yield* insertMsg(db, sessionID, 3, mid("a1"), "assistant", {
+          agent: Agent.ID.make("build"),
           model: claudeRef,
-          tokens: { input: 800, output: 150, reasoning: 600, cache: { read: 2_400, write: 800 } },
+          finish: "tool-calls",
+          tokens: { input: 200, output: 120, reasoning: 300, cache: { read: 800, write: 100 } },
           content: [
-            { type: "text", text: "" },
-            { type: "reasoning", text: "Think through architecture\n".repeat(40) },
-            { type: "text", text: "Running inspection tools now." },
+            { type: "reasoning", text: "", native: { signature: "enc_sig" } },
             {
               type: "tool",
-              id: "call_cm",
+              id: "call_cm1",
               name: "execute",
               state: {
                 status: "completed",
-                input: { code: "// mixed script\nreturn await tools.custom.run({})" },
-                content: [
-                  { type: "text", text: "mixed result ".repeat(30) },
-                  { type: "file", mime: "image/png", name: "plot.png", uri: `data:image/png;base64,${toolPngB64}` },
-                ],
-                metadata: { toolCalls: [{ tool: "custom.run", input: {} }] },
+                input: { code: "return await tools.custom.ping()" },
+                content: [{ type: "text", text: "pong ".repeat(40) }],
+                metadata: { toolCalls: [{ tool: "custom.ping", input: {} }] },
               },
-              time: { created: t0 + 2, completed: t0 + 3 },
+              time: { created: t0 + 2, ran: t0 + 3, completed: t0 + 4 },
             },
             {
               type: "tool",
-              id: "call_read",
+              id: "call_r1",
               name: "read",
               state: {
                 status: "completed",
-                input: { path: "src/index.ts" },
-                content: [{ type: "text", text: "export const value = 42\n".repeat(25) }],
+                input: { path: "a.ts" },
+                content: [{ type: "text", text: "alpha ".repeat(30) }],
               },
-              time: { created: t0 + 4, completed: t0 + 5 },
+              time: { created: t0 + 2, ran: t0 + 3, completed: t0 + 4 },
             },
             {
               type: "tool",
-              id: "call_sh",
-              name: "shell",
+              id: "call_r2",
+              name: "read",
               state: {
                 status: "completed",
-                input: { command: "git status" },
-                content: [{ type: "text", text: "On branch dev\nnothing to commit\n".repeat(15) }],
+                input: { path: "b.ts" },
+                content: [{ type: "text", text: "beta ".repeat(50) }],
               },
-              time: { created: t0 + 6, completed: t0 + 7 },
+              time: { created: t0 + 2, ran: t0 + 3, completed: t0 + 4 },
             },
           ],
-          time: { created: t0 + 2, completed: t0 + 8 },
+          time: { created: t0 + 2, completed: t0 + 5 },
         })
-
-        // 4. Synthetic notice between steps.
-        yield* insertMessage(db, sessionID, 4, mid("syn1"), "synthetic", {
-          text: "Watch notification: CI check finished.",
-          description: "CI check finished",
-          metadata: { source: "console.watch" },
-          time: { created: t0 + 9 },
-        })
-
-        // 5. Turn 2 assistant on same model (measures provider delta across codemode/files/shell/reasoning/chat/notices).
-        yield* insertMessage(db, sessionID, 5, mid("a2"), "assistant", {
-          agent: "build",
+        // Step 2: cache miss (cacheRead / prompt = 200 / 2000 = 0.1 < 0.5), final reply (after step 2 -> excluded from buckets, present in raw)
+        yield* insertMsg(db, sessionID, 4, mid("a2"), "assistant", {
+          agent: Agent.ID.make("build"),
           model: claudeRef,
-          tokens: { input: 1_000, output: 100, reasoning: 400, cache: { read: 6_200, write: 800 } },
-          content: [
-            { type: "reasoning", text: "Second-step deep reasoning block ".repeat(40) },
-            { type: "text", text: "All checks look healthy." },
-          ],
-          time: { created: t0 + 10, completed: t0 + 11 },
-        })
-
-        const preSwitch = yield* SessionContextUsage.get({ sessionID, topItems: 50 })
-        const preSwitchReasoning = preSwitch.buckets.find((b) => b.id === "reasoning")?.tokens ?? 0
-        const preSwitchReasoningItems = preSwitch.buckets.find((b) => b.id === "reasoning")?.items.length ?? 0
-        expect(preSwitchReasoning).toBeGreaterThan(0)
-        expect(preSwitchReasoningItems).toBeGreaterThan(0)
-
-        // 6. Effort switch + cross-model switch to gpt-6.2 with smaller prompt (triggers reasoning pruning + rescaling).
-        yield* insertMessage(db, sessionID, 6, mid("ms1"), "model-switched", {
-          model: { ...gptRef, variant: "high" },
-          previous: { ...gptRef, variant: "low" },
-          time: { created: t0 + 12 },
-        })
-
-        yield* insertMessage(db, sessionID, 7, mid("u2"), "user", {
-          text: "Summarize with GPT.",
-          time: { created: t0 + 13 },
-        })
-
-        yield* insertMessage(db, sessionID, 8, mid("a3"), "assistant", {
-          agent: "build",
-          model: { ...gptRef, variant: "high" },
-          tokens: { input: 1_200, output: 80, reasoning: 0, cache: { read: 4_200, write: 600 } },
-          content: [{ type: "text", text: "Summary complete." }],
-          time: { created: t0 + 14, completed: t0 + 15 },
+          finish: "stop",
+          tokens: { input: 1600, output: 90, reasoning: 0, cache: { read: 200, write: 200 } },
+          content: [{ type: "text", text: "All done!" }],
+          time: { created: t0 + 6, completed: t0 + 7 },
         })
 
         const [usage, raw] = yield* Effect.all([
-          SessionContextUsage.get({ sessionID, topItems: 50 }),
+          SessionContextUsage.get({ sessionID, topItems: 1 }),
           SessionContextUsage.raw({ sessionID, includePrompt: true }),
-        ])
+        ]).pipe(Effect.provide(mockGlobal))
 
-        const byId = new Map(usage.buckets.map((b) => [b.id, b]))
-        for (const id of ["codemode", "files", "shell", "chat", "notices", "media", "skills"] as const) {
-          expect(byId.get(id)?.tokens ?? 0).toBeGreaterThan(0)
+        Schema.decodeUnknownSync(SessionContextUsageSchema.Info)(usage)
+        Schema.decodeUnknownSync(SessionContextUsageSchema.RawInfo)(raw)
+        expect(usage.prompt.source).toBe("estimated")
+        expect(usage.throughSeq).toBe(4)
+        expect(usage.compacted).toBe(false)
+        expect(usage.window.measured).toBe(2000)
+        expect(usage.window.limit).toBe(0)
+        expect(usage.window.lastOutput).toBe(90)
+        // Unscaled: estimatedTotal equals exact sum of bucket tokens even though measured is 2000.
+        expect(usage.estimatedTotal).toBe(usage.buckets.reduce((s, b) => s + b.tokens, 0))
+        expect(usage.cache.misses).toBe(1)
+        expect(usage.cache.last).toEqual({ input: 1600, cacheRead: 200, cacheWrite: 200 })
+        expect(usage.cache.session).toEqual({ input: 1800, cacheRead: 1000, cacheWrite: 300 })
+        expect(usage.steps).toHaveLength(2)
+        expect(usage.steps[0]!.seq).toBe(3)
+        expect(usage.steps[1]!.delta).toBe(900)
+
+        // Global vs local AGENTS.md split in cold mode
+        expect(usage.buckets.find((b) => b.id === "agents_global")?.tokens).toBeGreaterThan(0)
+        expect(usage.buckets.find((b) => b.id === "agents_local")?.tokens).toBeGreaterThan(0)
+
+        // Encrypted reasoning seeded from a1.tokens.reasoning (exact in raw; step-2 delta-calibrated in usage)
+        expect(raw.parts.find((p) => p.category === "reasoning")?.tokens).toBe(300)
+        expect(usage.buckets.find((b) => b.id === "reasoning")?.tokens).toBeGreaterThan(300)
+
+        // topItems=1 caps files bucket items to 1 (while count stays 2)
+        const files = usage.buckets.find((b) => b.id === "files")!
+        expect(files.count).toBe(2)
+        expect(files.items).toHaveLength(1)
+        expect(files.items[0]!.label).toBe("b.ts")
+
+        // Codemode tool pair merged by callID with inTok + outTok tracked
+        const cm = usage.buckets.find((b) => b.id === "codemode")!
+        expect(cm.count).toBe(1)
+        expect(cm.inTok).toBeGreaterThan(0)
+        expect(cm.outTok).toBeGreaterThan(0)
+        expect((cm.inTok ?? 0) + (cm.outTok ?? 0)).toBe(cm.tokens)
+        const cmRef = cm.items[0]!.ref!
+        expect(cmRef).toEqual({ kind: "part", messageID: mid("a1"), partID: "call_cm1", toolName: "execute" })
+        expect(raw.parts.filter((p) => p.ref?.kind === "part" && p.ref.partID === "call_cm1")).toHaveLength(2)
+
+        // Final reply after lastStep appears in raw() but keeps sequential offsetTokens
+        expect(raw.parts.some((p) => p.ref?.kind === "part" && p.ref.messageID === mid("a2"))).toBe(true)
+        let off = 0
+        for (const p of raw.parts) {
+          expect(p.offsetTokens).toBe(off)
+          off += p.tokens
         }
 
-        // First-turn user image + inline tool data: URI bytes.
-        expect(usage.media.count).toBe(2)
-        expect(usage.media.bytes).toBe(expectedUserBytes + expectedToolBytes)
+        // Every BucketItem ref matches a RawPart ref 1:1
+        for (const b of usage.buckets) {
+          for (const it of b.items) {
+            if (!it.ref) continue
+            expect(raw.parts.some((p) => JSON.stringify(p.ref) === JSON.stringify(it.ref))).toBe(true)
+          }
+        }
 
-        // Per-step deltas & model switch rescaling / reasoning pruning.
-        expect(usage.steps).toHaveLength(3)
-        expect(usage.steps[0]?.prompt).toBe(4000)
-        expect(usage.steps[1]?.prompt).toBe(8000)
-        expect(usage.steps[1]?.delta).toBe(4000)
-        expect(usage.steps[2]?.prompt).toBe(6000)
-        expect(usage.steps[2]?.delta).toBe(-2000)
-        expect(usage.steps[2]?.modelSwitched).toBe(true)
-        // Negative delta across model switch prunes carried reasoning and rescales buckets toward the new prompt total.
-        expect(byId.get("reasoning")?.tokens ?? 0).toBeLessThan(preSwitchReasoning)
-        expect(byId.get("reasoning")?.items.length ?? 0).toBeLessThan(preSwitchReasoningItems)
-        const preSwitchFiles = preSwitch.buckets.find((b) => b.id === "files")?.tokens ?? 0
-        expect(byId.get("files")?.tokens ?? 0).not.toBe(preSwitchFiles)
-        const postSwitchSum = usage.buckets.reduce((sum, b) => sum + b.tokens, 0)
-        const extra = usage.reconcile.kind === "under" ? usage.reconcile.unattributed : 0
-        expect(Math.abs(postSwitchSum + extra - 6000)).toBeLessThanOrEqual(usage.buckets.length)
-
-        // Pre-filter ItemRef.index preserved on skills, files, and assistant parts.
-        const skillPart = raw.parts.find((p) => p.ref?.kind === "user_skill")
-        expect(skillPart?.ref).toEqual({ kind: "user_skill", messageID: mid("u1"), index: 1, name: "audit-skill" })
-        const textFilePart = raw.parts.find(
-          (p) => p.ref?.kind === "message" && p.ref.messageID === mid("u1") && p.ref.name === "src/notes.txt",
+        // routeSystemUpdate uses metadata.instructionSources[0]
+        const spans = routeSystemUpdate(
+          SessionMessage.System.make({
+            id: mid("sys1"),
+            type: "system",
+            text: "<system-update>x</system-update>",
+            metadata: { instructionSources: ["core/mcp-guidance"] },
+            time: { created: DateTime.makeUnsafe(t0) },
+          }),
         )
-        expect(textFilePart?.ref?.index).toBe(1)
-        const imgFilePart = raw.parts.find(
-          (p) => p.ref?.kind === "message" && p.ref.messageID === mid("u1") && p.category === "media",
-        )
-        expect(imgFilePart?.ref?.index).toBe(2)
-        const a1Reasoning = raw.parts.find((p) => p.ref?.kind === "reasoning" && p.ref.messageID === mid("a1"))
-        expect(a1Reasoning?.ref?.index).toBe(1)
-        const a1Text = raw.parts.find((p) => p.ref?.kind === "assistant_text" && p.ref.messageID === mid("a1"))
-        expect(a1Text?.ref?.index).toBe(2)
-
-        // Message.effort() wire role is "system" (both in AI schema helper and raw() projection).
-        expect(Message.effort({ effort: "high", previous: "low" }).role).toBe("system")
-        const effortPart = raw.parts.find((p) => p.ref?.kind === "message" && p.ref.messageID === mid("ms1"))
-        expect(effortPart?.role).toBe("system")
-        expect(effortPart?.title).toBe("Effort: high")
-
-        // Cache hit ratios match cacheRead / (input + cacheRead + cacheWrite).
-        const totIn = 800 + 1_000 + 1_200
-        const totCr = 2_400 + 6_200 + 4_200
-        const totCw = 800 + 800 + 600
-        expect(usage.cache.lastPct).toBe(Math.round((4_200 / (1_200 + 4_200 + 600)) * 100))
-        expect(usage.cache.sessionPct).toBe(Math.round((totCr / (totIn + totCr + totCw)) * 10_000) / 100)
-
-        // raw() parts have monotonic index and cumulative offsetTokens.
-        let offset = 0
-        raw.parts.forEach((part, idx) => {
-          expect(part.index).toBe(idx)
-          expect(part.offsetTokens).toBe(offset)
-          offset += part.tokens
-        })
-        expect(raw.totalEstimatedTokens).toBe(offset)
+        expect(spans[0]?.cat).toBe("mcp")
       }),
   )
 
+  itDb.effect("sizes zero-blob FileRef image/pdf/audio/video attachments and tool refs via estimateMedia", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const sessionID = sid("slim_media")
+      yield* seedSession(db, sessionID)
+
+      const imgUri = yield* seedBlob(db, sessionID, mid("u1"), 1, "image/png", 12_000, { width: 800, height: 600 })
+      const audBytes = 65_000
+      const audUri = yield* seedBlob(db, sessionID, mid("u1"), 1, "audio/mpeg", audBytes)
+      const vidBytes = 1_500_000
+      const vidUri = yield* seedBlob(db, sessionID, mid("a1"), 2, "video/mp4", vidBytes)
+
+      yield* insertMsg(db, sessionID, 1, mid("u1"), "user", {
+        text: "Check media.",
+        files: [
+          { mime: "application/octet-stream", name: "skip.bin", data: b64("x"), source: { type: "inline" } },
+          { mime: "image/png", name: "shot.png", uri: imgUri, source: { type: "inline" } },
+          { mime: "audio/mpeg", name: "clip.mp3", uri: audUri, source: { type: "inline" } },
+        ],
+        time: { created: t0 },
+      })
+      yield* insertMsg(db, sessionID, 2, mid("a1"), "assistant", {
+        agent: Agent.ID.make("build"),
+        model: claudeRef,
+        finish: "tool-calls",
+        tokens: { input: 500, output: 40, reasoning: 0, cache: { read: 0, write: 0 } },
+        content: [
+          {
+            type: "tool",
+            id: "call_vid",
+            name: "read",
+            state: {
+              status: "completed",
+              input: { path: "demo.mp4" },
+              content: [{ type: "file", mime: "video/mp4", name: "demo.mp4", uri: vidUri }],
+            },
+            time: { created: t0 + 1, ran: t0 + 2, completed: t0 + 3 },
+          },
+        ],
+        time: { created: t0 + 1, completed: t0 + 4 },
+      })
+      yield* insertMsg(db, sessionID, 3, mid("a2"), "assistant", {
+        agent: Agent.ID.make("build"),
+        model: claudeRef,
+        finish: "stop",
+        tokens: { input: 600, output: 20, reasoning: 0, cache: { read: 4000, write: 0 } },
+        content: [{ type: "text", text: "Looks good." }],
+        time: { created: t0 + 5, completed: t0 + 6 },
+      })
+
+      const hydrateSpy = spyOn(SessionBlob, "hydrate")
+      const [usage, raw] = yield* Effect.all([
+        SessionContextUsage.get({ sessionID }),
+        SessionContextUsage.raw({ sessionID }),
+      ])
+      expect(hydrateSpy).not.toHaveBeenCalled()
+      hydrateSpy.mockRestore()
+      Schema.decodeUnknownSync(SessionContextUsageSchema.Info)(usage)
+      const expectedTokens =
+        SessionCompaction.estimateMedia("image/png", Math.ceil((12_000 * 4) / 3)) +
+        SessionCompaction.estimateMedia("audio/mpeg", Math.ceil((audBytes * 4) / 3)) +
+        SessionCompaction.estimateMedia("video/mp4", Math.ceil((vidBytes * 4) / 3))
+      expect(usage.media.count).toBe(3)
+      expect(usage.media.bytes).toBe(12_000 + audBytes + vidBytes)
+      expect(usage.media.dims).toEqual([{ width: 800, height: 600, mime: "image/png" }])
+      expect(raw.parts.filter((p) => p.category === "media").reduce((s, p) => s + p.tokens, 0)).toBe(expectedTokens)
+      expect(usage.buckets.find((b) => b.id === "media")?.tokens).toBeGreaterThan(0)
+    }),
+  )
+
   itDb.effect(
-    "emits per-kept-message compaction items, summary, and <subagents> with compaction_kept / compaction_summary refs",
+    "respects compaction boundary, hydrates keepID recent text, and matches live prompt toolsJson length",
     () =>
       Effect.gen(function* () {
         const { db } = yield* Database.Service
-        const sessionID = sid("usage_compacted")
-        const childID = sid("child_worker")
-        yield* seedSession(db, sessionID, { model: claudeRef })
+        const sessionID = sid("slim_live_comp")
+        yield* seedSession(db, sessionID)
 
-        yield* insertMessage(db, sessionID, 1, mid("old"), "user", {
-          text: "Old pre-checkpoint request that should not be kept.",
+        yield* insertMsg(db, sessionID, 1, mid("old"), "user", {
+          text: "Ancient pre-compaction message.",
           time: { created: t0 },
         })
-        yield* insertMessage(db, sessionID, 2, mid("ku"), "user", {
-          text: "Kept user request inside recent window.",
+        yield* insertMsg(db, sessionID, 2, mid("kept"), "user", {
+          text: "Kept tail note for recent-context.",
           time: { created: t0 + 1 },
         })
-        yield* insertMessage(db, sessionID, 3, mid("ka"), "assistant", {
-          agent: "build",
-          model: claudeRef,
-          content: [{ type: "text", text: "Kept assistant response inside recent window." }],
-          time: { created: t0 + 2, completed: t0 + 3 },
-        })
-        yield* insertMessage(db, sessionID, 4, mid("cmp1"), "compaction", {
+        yield* insertMsg(db, sessionID, 3, mid("cmp"), "compaction", {
           status: "completed",
           reason: "auto",
-          summary: "Earlier work refactored context attribution and added raw inspection.",
-          metadata: {
-            keepID: mid("ku"),
-            subagents: [{ id: childID, agent: "explore", title: "Scan repo", status: "running" }],
-          },
-          time: { created: t0 + 4 },
+          summary: "Earlier work completed.",
+          metadata: { keepID: mid("kept") },
+          time: { created: t0 + 2 },
         })
-        yield* insertMessage(db, sessionID, 5, mid("after_a"), "assistant", {
-          agent: "build",
-          model: claudeRef,
-          tokens: { input: 500, output: 40, reasoning: 0, cache: { read: 0, write: 0 } },
-          content: [{ type: "text", text: "Continuing after checkpoint." }],
-          time: { created: t0 + 5, completed: t0 + 6 },
+        yield* insertMsg(db, sessionID, 4, mid("u2"), "user", { text: "Continue.", time: { created: t0 + 3 } })
+
+        const instrSource = Instructions.make({
+          key: Instructions.Key.make("core/instructions"),
+          codec: Schema.toCodecJson(Schema.String),
+          read: Effect.succeed(
+            "Instructions from: /home/dev/.config/opencode/AGENTS.md\nGlobal\n\nInstructions from: /project/AGENTS.md\nLocal",
+          ),
+          render: { initial: (v) => v, changed: (_p, v) => v },
         })
+        const mockCtx = Layer.mock(SessionContext.Service, {
+          request: {} as SessionContext.Interface["request"],
+          select: (id) =>
+            Effect.succeed({
+              session: { id } as SessionSchema.Info,
+              agent: {
+                id: Agent.ID.make("build"),
+                info: { id: Agent.ID.make("build"), name: "build", permissions: [] } as unknown as Agent.Info,
+              } as SessionContext.Selection["agent"],
+              instructions: instrSource,
+              tools: {
+                definitions: [
+                  { type: "tool", name: "execute", description: "Run JS", inputSchema: { type: "object" } },
+                  { type: "tool", name: "skill", description: "Load skill", inputSchema: { type: "object" } },
+                ],
+              } as unknown as Tool.Snapshot,
+            }),
+        })
+        const env = Layer.mergeAll(
+          mockCtx,
+          Layer.succeed(Location.Service, Location.Service.of({ directory, project })),
+          mockGlobal,
+        )
 
         const [usage, raw] = yield* Effect.all([
-          SessionContextUsage.get({ sessionID, topItems: 20 }),
-          SessionContextUsage.raw({ sessionID }),
-        ])
+          SessionContextUsage.get({ sessionID, includeText: true }),
+          SessionContextUsage.raw({ sessionID, includePrompt: true }),
+        ]).pipe(Effect.provide(env))
 
         expect(usage.compacted).toBe(true)
         expect(usage.compactionCount).toBe(1)
-
-        const compactionParts = raw.parts.filter((p) => p.category === "compaction")
-        expect(compactionParts.map((p) => p.title)).toEqual([
-          "Checkpoint summary",
-          "Kept user: Kept user request inside recent wi",
-          "Kept reply: Kept assistant response inside re",
-          "Checkpoint lists",
-        ])
-        expect(compactionParts[0]?.ref).toEqual({ kind: "compaction_summary", messageID: mid("cmp1") })
-        expect(compactionParts[1]?.ref).toEqual({ kind: "compaction_kept", messageID: mid("ku"), index: 0 })
-        expect(compactionParts[2]?.ref).toEqual({ kind: "compaction_kept", messageID: mid("ka"), index: 1 })
-        expect(compactionParts[3]?.ref).toEqual({ kind: "compaction_summary", messageID: mid("cmp1") })
-        expect(compactionParts[3]?.chars).toBeGreaterThan("<subagents>\n</subagents>".length)
+        expect(usage.prompt.source).toBe("live")
         expect(raw.parts.some((p) => p.ref?.messageID === mid("old"))).toBe(false)
-
-        const bucket = usage.buckets.find((b) => b.id === "compaction")
-        expect(bucket?.tokens ?? 0).toBeGreaterThan(0)
-        expect(bucket?.items.some((item) => item.ref?.kind === "compaction_summary")).toBe(true)
-        expect(bucket?.items.some((item) => item.ref?.kind === "compaction_kept")).toBe(true)
-      }),
-  )
-
-  itPlugin.effect(
-    "matches OptimizePlugin hook output and keeps INSTRUCTION_SOURCE_ORDER aligned with COLD_RENDERERS",
-    () =>
-      Effect.gen(function* () {
-        const agents = yield* Agent.Service
-        const plugins = yield* Plugin.Service
-        const hooks = yield* PluginHooks.Service
-        yield* agents.transform((editor) => editor.update(Agent.ID.make("build"), () => {}))
-        const pluginHost = yield* PluginHost.make(plugins, "test")
-        yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
-
-        const toolNames = ["execute", "shell", "read", "edit", "write"]
-        const tools = Object.fromEntries(
-          toolNames.map((name) => [name, { description: name, input: { type: "object" } }]),
+        const cmpPart = raw.parts.find((p) => p.ref?.kind === "compaction")!
+        expect(cmpPart.ref).toEqual({ kind: "compaction", messageID: mid("cmp") })
+        expect(cmpPart.chars).toBeGreaterThan(
+          "Earlier work completed.".length + "Kept tail note for recent-context.".length,
         )
-        const base = SessionSystemPrompt.make(toolNames)
 
-        for (const modelID of ["gpt-6.2", "claude-sonnet-4", "trinity-large", "muse-1", "gemini-2.5-pro"]) {
-          const event: SessionHooks["context"] = {
-            sessionID: Session.ID.make("ses_optimize_parity"),
-            agent: Agent.ID.make("build"),
-            model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make(modelID) }),
-            system: [SystemPart.make(base)],
-            messages: [],
-            tools,
-            options: {},
-          }
-          yield* hooks.trigger("session", "context", event)
-          expect(OptimizePlugin.apply(base, modelID, toolNames)).toBe(event.system[0]?.text)
-        }
+        // Live instruction split into agents_global + agents_local
+        expect(usage.buckets.some((b) => b.id === "agents_global")).toBe(true)
+        expect(usage.buckets.some((b) => b.id === "agents_local")).toBe(true)
 
-        expect(Object.keys(COLD_RENDERERS)).toEqual([...SessionContext.INSTRUCTION_SOURCE_ORDER])
+        // Tools RawPart chars matches exact serialized JSON array length
+        const toolsPart = raw.parts.find((p) => p.slot === "tools")!
+        expect(toolsPart.ref).toEqual({ kind: "tools" })
+        expect(toolsPart.chars).toBe(toolsPart.text!.length)
       }),
   )
 
-  itDb.effect(
-    "caches live SessionContext.select() across get()/raw() and invalidates on model, agent, instThrough, instEpoch, or TTL",
-    () =>
-      Effect.gen(function* () {
-        const { db } = yield* Database.Service
-        const sessionID = sid("usage_select_cache")
-        yield* seedSession(db, sessionID, { agent: "build", model: claudeRef })
-
-        let selectCalls = 0
-        const dateSource = Instructions.make({
-          key: Instructions.Key.make("core/date"),
-          codec: Schema.toCodecJson(Schema.String),
-          read: Effect.succeed("Sun Dec 06 2026"),
-          render: { initial: (v) => `Today's date: ${v}`, changed: (_p, v) => `Today's date: ${v}` },
-        })
-
-        const mockContext = Layer.mock(SessionContext.Service, {
-          request: {} as SessionContext.Interface["request"],
-          select: (id) =>
-            Effect.sync(() => {
-              selectCalls += 1
-              return {
-                session: { id } as SessionSchema.Info,
-                agent: {
-                  id: Agent.ID.make("build"),
-                  info: { id: Agent.ID.make("build"), name: "build", permissions: [] } as unknown as Agent.Info,
-                } as SessionContext.Selection["agent"],
-                instructions: dateSource,
-                tools: {
-                  definitions: [{ name: "execute", description: "Run JS", input: { type: "object" } }],
-                } as unknown as Tool.Snapshot,
-              }
-            }),
-        })
-        const mockLocation = Layer.succeed(Location.Service, Location.Service.of({ directory, project }))
-        const env = Layer.mergeAll(mockContext, mockLocation)
-
-        let fakeNow = 1_700_000_000_000
-        const nowSpy = spyOn(Date, "now").mockImplementation(() => fakeNow)
-        try {
-          // First get() without includeText runs select() once and strips .text from result.
-          const first = yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(env))
-          expect(selectCalls).toBe(1)
-          expect(first.prompt.source).toBe("live")
-          expect(first.prompt.system.every((s) => s.text === undefined)).toBe(true)
-          expect(first.prompt.tools.every((t) => t.text === undefined)).toBe(true)
-
-          // Repeated get() hits cache.
-          yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(env))
-          expect(selectCalls).toBe(1)
-
-          // raw({ includePrompt: true }) reuses the same full-text cached entry without re-running select().
-          const raw = yield* SessionContextUsage.raw({ sessionID, includePrompt: true }).pipe(Effect.provide(env))
-          expect(selectCalls).toBe(1)
-          expect(raw.source).toBe("live")
-          expect(raw.parts.some((p) => p.slot === "system" && typeof p.text === "string" && p.text.length > 0)).toBe(
-            true,
-          )
-          expect(
-            raw.parts.some((p) => p.slot === "tools" && typeof p.text === "string" && p.text.includes("execute")),
-          ).toBe(true)
-
-          // Model change invalidates cache.
-          yield* db
-            .update(SessionTable)
-            .set({ model: gptRef })
-            .where(eq(SessionTable.id, sessionID))
-            .run()
-            .pipe(Effect.orDie)
-          yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(env))
-          expect(selectCalls).toBe(2)
-
-          // Agent change invalidates cache.
-          yield* db
-            .update(SessionTable)
-            .set({ agent: Agent.ID.make("plan") })
-            .where(eq(SessionTable.id, sessionID))
-            .run()
-            .pipe(Effect.orDie)
-          yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(env))
-          expect(selectCalls).toBe(3)
-
-          // instThrough change invalidates cache.
-          yield* db
-            .insert(InstructionStateTable)
-            .values({ session_id: sessionID, through_seq: 1, epoch_start: 0, initial_values: {}, current_values: {} })
-            .run()
-            .pipe(Effect.orDie)
-          yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(env))
-          expect(selectCalls).toBe(4)
-
-          // instEpoch change invalidates cache.
-          yield* db
-            .update(InstructionStateTable)
-            .set({ epoch_start: 5 })
-            .where(eq(InstructionStateTable.session_id, sessionID))
-            .run()
-            .pipe(Effect.orDie)
-          yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(env))
-          expect(selectCalls).toBe(5)
-
-          // TTL expiry (30_000 ms) invalidates cache.
-          fakeNow += 30_001
-          yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(env))
-          expect(selectCalls).toBe(6)
-        } finally {
-          nowSpy.mockRestore()
-        }
-      }),
+  itDb.effect("fails with Session.NotFoundError for unknown session", () =>
+    Effect.gen(function* () {
+      const err = yield* SessionContextUsage.get({ sessionID: sid("missing") }).pipe(Effect.flip)
+      expect(err._tag).toBe("Session.NotFoundError")
+    }),
   )
 })

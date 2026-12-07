@@ -91,7 +91,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/In
 
 const renderValue = (value: Schema.Json) => (typeof value === "string" ? value : JSON.stringify(value, null, 2))
 
-export const renderBlock = (key: string, value: Schema.Json) =>
+const renderBlock = (key: Key, value: Schema.Json) =>
   [`<context key="${key}">`, renderValue(value), "</context>"].join("\n")
 
 // Rendering stays mechanism-neutral: the model sees session context, not how

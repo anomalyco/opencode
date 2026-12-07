@@ -17,9 +17,7 @@ const NEEDS_YOU = "can't be used until someone acts on that machine or this serv
 const named = (entries: ReadonlyArray<Entry>, availability: Entry["availability"]) =>
   entries.filter((entry) => entry.availability === availability).map((entry) => entry.name)
 
-export const codec = Schema.toCodecJson(Schema.Array(Entry))
-
-export const render = (entries: ReadonlyArray<Entry>) => {
+const render = (entries: ReadonlyArray<Entry>) => {
   const usable = named(entries, "usable")
   const blocked = named(entries, "needs-you")
   return [

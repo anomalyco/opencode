@@ -33,8 +33,7 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCwdInstructions") {}
 
-export const codec = Schema.toCodecJson(Value)
-export const render = (value: Value) => InstructionDiscovery.render(Array.isArray(value) ? value : [value])
+const render = (value: Value) => InstructionDiscovery.render(Array.isArray(value) ? value : [value])
 
 const source = (read: Effect.Effect<Value | Instructions.Unavailable | Instructions.Removed>) =>
   Instructions.make<Value>({

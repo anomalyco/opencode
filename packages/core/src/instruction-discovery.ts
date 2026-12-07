@@ -14,7 +14,6 @@ export class File extends Schema.Class<File>("InstructionDiscovery.File")({
 }) {}
 
 const Files = Schema.Array(File)
-export const codec = Schema.toCodecJson(Files)
 const key = Instructions.Key.make("core/instructions")
 
 export const Event = {

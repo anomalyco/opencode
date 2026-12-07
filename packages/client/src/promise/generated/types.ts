@@ -155,14 +155,7 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
-export type SessionContextUsageCacheTokens = { input: number; read: number; write: number }
-
-export type SessionContextUsageReconcile =
-  | { kind: "no_request" }
-  | { kind: "under"; unattributed: number }
-  | { kind: "tolerance"; overPct: number; scale: number }
-  | { kind: "drift"; overPct: number; scale: number }
-  | { kind: "mismatch"; overPct: number }
+export type SessionContextUsageCacheTokens = { input: number; cacheRead: number; cacheWrite: number }
 
 export type SessionContextUsageMediaDim = { width: number; height: number; mime: string }
 
@@ -193,20 +186,7 @@ export type SessionContextUsageBucketID =
   | "reasoning"
   | "chat"
 
-export type SessionContextUsageBucketGroup = "session" | "setup"
-
-export type SessionContextUsageMeasurement = "provider" | "delta" | "estimated"
-
-export type SessionContextUsageBucketMeta = {
-  inTok?: number
-  outTok?: number
-  pureCount?: number
-  mixedCount?: number
-  indexCount?: number
-  loadedCount?: number
-  updateCount?: number
-  rendered?: boolean
-}
+export type SessionContextUsageItemRefKind = "system" | "tools" | "instruction" | "message" | "part" | "compaction"
 
 export type SessionContextUsageRawSlot = "system" | "tools" | "messages"
 
@@ -587,33 +567,6 @@ export type SessionMessageCompactionRunning = {
   summary: string
 }
 
-export type SessionContextUsageItemRef = {
-  kind:
-    | "system_base"
-    | "tools"
-    | "instruction"
-    | "instruction_agent"
-    | "instruction_mcp"
-    | "instruction_skill"
-    | "instruction_codemode"
-    | "instruction_reference"
-    | "message"
-    | "user_skill"
-    | "assistant_text"
-    | "reasoning"
-    | "tool"
-    | "compaction_summary"
-    | "compaction_kept"
-    | "compaction_recent"
-    | "compaction_native"
-  messageID?: SessionMessageID
-  partID?: string
-  toolName?: string
-  source?: string
-  index?: number
-  name?: string
-}
-
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
@@ -831,45 +784,41 @@ export type SessionStatsTools =
   | { mode: "detail"; totals: SessionStatsToolTotals; usage: Array<SessionStatsToolUsage> }
 
 export type SessionContextUsageCache = {
-  lastPct: number
-  sessionPct: number
   last: SessionContextUsageCacheTokens
   session: SessionContextUsageCacheTokens
   misses: number
-  steps: number
 }
 
-export type SessionContextUsageMedia = {
-  count: number
-  bytes: number
-  measuredTokens: number
-  measuredCount: number
-  dims: Array<SessionContextUsageMediaDim>
-}
+export type SessionContextUsageMedia = { count: number; bytes: number; dims?: Array<SessionContextUsageMediaDim> }
 
 export type SessionContextUsagePrompt = {
-  available: boolean
   source: SessionContextUsagePromptSource
-  systemChars: number
-  systemTokens: number
-  toolChars: number
-  toolTokens: number
-  toolCount: number
   system: Array<SessionContextUsagePromptPart>
   tools: Array<SessionContextUsagePromptPart>
 }
 
 export type SessionContextUsageStep = {
-  index: number
+  seq: number
   messageID: SessionMessageID
   prompt: number
-  delta: number
+  input: number
+  output: number
+  reasoning: number
   cacheRead: number
-  cachePct: number
-  modelSwitched: boolean
-  afterCompaction: boolean
-  primaryCat: SessionContextUsageBucketID
+  cacheWrite: number
+  delta: number
+  primary?: SessionContextUsageBucketID
   label: string
+}
+
+export type SessionContextUsageItemRef = {
+  kind: SessionContextUsageItemRefKind
+  source?: string
+  messageID?: SessionMessageID
+  partID?: string
+  index?: number
+  name?: string
+  toolName?: string
 }
 
 export type InstructionEntryInfo = { key: InstructionEntryKey; value: JsonValue }
@@ -1378,7 +1327,7 @@ export type SessionStatsModelUsage = { model: ModelRef; steps: number; tokens: T
 
 export type SessionContextUsageWindow = {
   measured: number
-  limit?: number
+  limit: number
   compactionTrigger?: number
   reserve?: number
   lastOutput: number
@@ -1428,32 +1377,6 @@ export type ModelVariant = {
 export type PermissionRuleset = Array<PermissionRule>
 
 export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget }
-
-export type SessionContextUsageBucketItem = {
-  id: string
-  label: string
-  detail?: string
-  tokens: number
-  inTok?: number
-  outTok?: number
-  step?: number
-  ref?: SessionContextUsageItemRef
-}
-
-export type SessionContextUsageRawPart = {
-  index: number
-  slot: SessionContextUsageRawSlot
-  wire: string
-  role: SessionContextUsageRawRole
-  category: SessionContextUsageBucketID
-  title: string
-  chars: number
-  tokens: number
-  offsetTokens: number
-  meta?: string
-  ref?: SessionContextUsageItemRef
-  text?: string
-}
 
 export type UsageLimitsBudget = {
   id: string
@@ -1531,6 +1454,31 @@ export type FormState =
   | { status: "pending" }
   | { status: "answered"; answer: FormAnswer }
   | { status: "cancelled"; message?: string }
+
+export type SessionContextUsageBucketItem = {
+  id: string
+  label: string
+  tokens: number
+  chars: number
+  ref?: SessionContextUsageItemRef
+  inTok?: number
+  outTok?: number
+}
+
+export type SessionContextUsageRawPart = {
+  index: number
+  slot: SessionContextUsageRawSlot
+  wire: string
+  role: SessionContextUsageRawRole
+  category: SessionContextUsageBucketID
+  title: string
+  chars: number
+  tokens: number
+  offsetTokens: number
+  meta?: string
+  ref?: SessionContextUsageItemRef
+  text?: string
+}
 
 export type SessionAgentSelected = {
   id: EventID
@@ -3093,29 +3041,6 @@ export type ConfigEntry =
 
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
-export type SessionContextUsageBucket = {
-  id: SessionContextUsageBucketID
-  group: SessionContextUsageBucketGroup
-  tokens: number
-  shareUsed: number
-  count: number
-  measured: SessionContextUsageMeasurement
-  meta?: SessionContextUsageBucketMeta
-  items: Array<SessionContextUsageBucketItem>
-}
-
-export type SessionContextUsageRawInfo = {
-  sessionID: SessionID
-  throughSeq: number
-  source: SessionContextUsagePromptSource
-  model?: ModelRef
-  measuredPrompt: number
-  messageCount: number
-  totalChars: number
-  totalEstimatedTokens: number
-  parts: Array<SessionContextUsageRawPart>
-}
-
 export type UsageLimitsInfo = {
   workspace: { id: string; name?: string; usageURL: string }
   go?: UsageLimitsGo
@@ -3148,6 +3073,24 @@ export type SessionMessageAssistantTool = {
 }
 
 export type FormFields = [FormField, ...Array<FormField>]
+
+export type SessionContextUsageBucket = {
+  id: SessionContextUsageBucketID
+  tokens: number
+  count: number
+  items: Array<SessionContextUsageBucketItem>
+  inTok?: number
+  outTok?: number
+}
+
+export type SessionContextUsageRawInfo = {
+  sessionID: SessionID
+  throughSeq: number
+  source: SessionContextUsagePromptSource
+  model?: ModelRef
+  measuredPrompt: number
+  parts: Array<SessionContextUsageRawPart>
+}
 
 export type SessionInboxItem =
   | { type: "user"; payload: SessionInboxUserPayload1; delivery: SessionInboxDelivery }
@@ -3247,22 +3190,6 @@ export type AutomationInfo = {
   time: { created: number; updated: number }
 }
 
-export type SessionContextUsageInfo = {
-  sessionID: SessionID
-  throughSeq: number
-  compacted: boolean
-  compactionCount: number
-  window: SessionContextUsageWindow
-  cache: SessionContextUsageCache
-  reconcile: SessionContextUsageReconcile
-  reasoningNativeBytes: number
-  reasoningDroppedOnTurn: boolean
-  media: SessionContextUsageMedia
-  prompt: SessionContextUsagePrompt
-  buckets: Array<SessionContextUsageBucket>
-  steps: Array<SessionContextUsageStep>
-}
-
 export type SessionInboxInfo = SessionInboxUser | SessionInboxSynthetic | SessionInboxCompaction | SessionInboxMove
 
 export type SessionMessageAssistant = {
@@ -3299,6 +3226,20 @@ export type IntegrationOAuthMethod = { id: IntegrationMethodID; type: "oauth"; l
 export type IntegrationKeyMethod = { type: "key"; label?: string; form?: FormFields }
 
 export type IntegrationExternalMethod = { id: IntegrationMethodID; type: "external"; label: string; form?: FormFields }
+
+export type SessionContextUsageInfo = {
+  sessionID: SessionID
+  throughSeq: number
+  compacted: boolean
+  compactionCount: number
+  estimatedTotal: number
+  window: SessionContextUsageWindow
+  cache: SessionContextUsageCache
+  media: SessionContextUsageMedia
+  prompt: SessionContextUsagePrompt
+  buckets: Array<SessionContextUsageBucket>
+  steps: Array<SessionContextUsageStep>
+}
 
 export type SessionInboxEnqueued = {
   id: EventID

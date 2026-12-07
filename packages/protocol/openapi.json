@@ -28850,41 +28850,35 @@
           "id": {
             "$ref": "#/components/schemas/SessionContextUsage.BucketID"
           },
-          "group": {
-            "$ref": "#/components/schemas/SessionContextUsage.BucketGroup"
-          },
           "tokens": {
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
-          },
-          "shareUsed": {
-            "type": "number"
           },
           "count": {
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "measured": {
-            "$ref": "#/components/schemas/SessionContextUsage.Measurement"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/SessionContextUsage.BucketMeta"
-          },
           "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SessionContextUsage.BucketItem"
             }
+          },
+          "inTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "outTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
-        "required": ["id", "group", "tokens", "shareUsed", "count", "measured", "items"],
+        "required": ["id", "tokens", "count", "items"],
         "additionalProperties": false
-      },
-      "SessionContextUsage.BucketGroup": {
-        "type": "string",
-        "enum": ["session", "setup"]
       },
       "SessionContextUsage.BucketID": {
         "type": "string",
@@ -28915,39 +28909,19 @@
           "label": {
             "type": "string"
           },
-          "detail": {
-            "type": "string"
-          },
           "tokens": {
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "inTok": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "outTok": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "step": {
+          "chars": {
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
           },
           "ref": {
             "$ref": "#/components/schemas/SessionContextUsage.ItemRef"
-          }
-        },
-        "required": ["id", "label", "tokens"],
-        "additionalProperties": false
-      },
-      "SessionContextUsage.BucketMeta": {
-        "type": "object",
-        "properties": {
+          },
           "inTok": {
             "type": "integer",
             "minimum": 0,
@@ -28957,47 +28931,14 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
-          },
-          "pureCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "mixedCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "indexCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "loadedCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "updateCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "rendered": {
-            "type": "boolean"
           }
         },
+        "required": ["id", "label", "tokens", "chars"],
         "additionalProperties": false
       },
       "SessionContextUsage.Cache": {
         "type": "object",
         "properties": {
-          "lastPct": {
-            "type": "number"
-          },
-          "sessionPct": {
-            "type": "number"
-          },
           "last": {
             "$ref": "#/components/schemas/SessionContextUsage.CacheTokens"
           },
@@ -29008,14 +28949,9 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
-          },
-          "steps": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
           }
         },
-        "required": ["lastPct", "sessionPct", "last", "session", "misses", "steps"],
+        "required": ["last", "session", "misses"],
         "additionalProperties": false
       },
       "SessionContextUsage.CacheTokens": {
@@ -29026,18 +28962,18 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "read": {
+          "cacheRead": {
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "write": {
+          "cacheWrite": {
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
           }
         },
-        "required": ["input", "read", "write"],
+        "required": ["input", "cacheRead", "cacheWrite"],
         "additionalProperties": false
       },
       "SessionContextUsage.Info": {
@@ -29059,22 +28995,16 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
+          "estimatedTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "window": {
             "$ref": "#/components/schemas/SessionContextUsage.Window"
           },
           "cache": {
             "$ref": "#/components/schemas/SessionContextUsage.Cache"
-          },
-          "reconcile": {
-            "$ref": "#/components/schemas/SessionContextUsage.Reconcile"
-          },
-          "reasoningNativeBytes": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "reasoningDroppedOnTurn": {
-            "type": "boolean"
           },
           "media": {
             "$ref": "#/components/schemas/SessionContextUsage.Media"
@@ -29100,11 +29030,9 @@
           "throughSeq",
           "compacted",
           "compactionCount",
+          "estimatedTotal",
           "window",
           "cache",
-          "reconcile",
-          "reasoningNativeBytes",
-          "reasoningDroppedOnTurn",
           "media",
           "prompt",
           "buckets",
@@ -29116,37 +29044,15 @@
         "type": "object",
         "properties": {
           "kind": {
-            "type": "string",
-            "enum": [
-              "system_base",
-              "tools",
-              "instruction",
-              "instruction_agent",
-              "instruction_mcp",
-              "instruction_skill",
-              "instruction_codemode",
-              "instruction_reference",
-              "message",
-              "user_skill",
-              "assistant_text",
-              "reasoning",
-              "tool",
-              "compaction_summary",
-              "compaction_kept",
-              "compaction_recent",
-              "compaction_native"
-            ]
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRefKind"
+          },
+          "source": {
+            "type": "string"
           },
           "messageID": {
             "$ref": "#/components/schemas/Session.Message.ID"
           },
           "partID": {
-            "type": "string"
-          },
-          "toolName": {
-            "type": "string"
-          },
-          "source": {
             "type": "string"
           },
           "index": {
@@ -29156,14 +29062,17 @@
           },
           "name": {
             "type": "string"
+          },
+          "toolName": {
+            "type": "string"
           }
         },
         "required": ["kind"],
         "additionalProperties": false
       },
-      "SessionContextUsage.Measurement": {
+      "SessionContextUsage.ItemRefKind": {
         "type": "string",
-        "enum": ["provider", "delta", "estimated"]
+        "enum": ["system", "tools", "instruction", "message", "part", "compaction"]
       },
       "SessionContextUsage.Media": {
         "type": "object",
@@ -29178,16 +29087,6 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "measuredTokens": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "measuredCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
           "dims": {
             "type": "array",
             "items": {
@@ -29195,7 +29094,7 @@
             }
           }
         },
-        "required": ["count", "bytes", "measuredTokens", "measuredCount", "dims"],
+        "required": ["count", "bytes"],
         "additionalProperties": false
       },
       "SessionContextUsage.MediaDim": {
@@ -29221,36 +29120,8 @@
       "SessionContextUsage.Prompt": {
         "type": "object",
         "properties": {
-          "available": {
-            "type": "boolean"
-          },
           "source": {
             "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
-          },
-          "systemChars": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "systemTokens": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "toolChars": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "toolTokens": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "toolCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
           },
           "system": {
             "type": "array",
@@ -29265,19 +29136,8 @@
             }
           }
         },
-        "required": [
-          "available",
-          "source",
-          "systemChars",
-          "systemTokens",
-          "toolChars",
-          "toolTokens",
-          "toolCount",
-          "system",
-          "tools"
-        ],
-        "additionalProperties": false,
-        "description": "Query-time reconstructed system prompt parts and direct tool definitions (live when mounted, estimated when cold). Dynamic session.hook(\"context\") mutations (e.g. GoalPlugin, third-party plugins) and cold unmounted tools.definitions[] are omitted and reconcile into unattributed. Verbatim text/JSON is populated when includeText=true."
+        "required": ["source", "system", "tools"],
+        "additionalProperties": false
       },
       "SessionContextUsage.PromptPart": {
         "type": "object",
@@ -29307,8 +29167,7 @@
       },
       "SessionContextUsage.PromptSource": {
         "type": "string",
-        "enum": ["live", "estimated"],
-        "description": "Query-time prompt provenance: live when the session's location is mounted, or estimated from persisted instruction state (GoalPlugin, third-party session.hook(\"context\") mutations, and cold unmounted tool definitions reconcile into unattributed)."
+        "enum": ["live", "estimated"]
       },
       "SessionContextUsage.RawInfo": {
         "type": "object",
@@ -29322,34 +29181,12 @@
             "maximum": 9007199254740991
           },
           "source": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
-              },
-              {
-                "description": "Query-time provenance of prompt (system[] and tools[]): live or estimated. messages[] always reflects active stored history through throughSeq."
-              }
-            ]
+            "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
           },
           "model": {
             "$ref": "#/components/schemas/Model.Ref"
           },
           "measuredPrompt": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "messageCount": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "totalChars": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "totalEstimatedTokens": {
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
@@ -29361,18 +29198,8 @@
             }
           }
         },
-        "required": [
-          "sessionID",
-          "throughSeq",
-          "source",
-          "measuredPrompt",
-          "messageCount",
-          "totalChars",
-          "totalEstimatedTokens",
-          "parts"
-        ],
-        "additionalProperties": false,
-        "description": "Wire-ordered index of system prompt slices, tool definitions, and active stored history. `source` describes query-time prompt provenance (`live` | `estimated`) while `messages[]` reflects active stored history through `throughSeq`."
+        "required": ["sessionID", "throughSeq", "source", "measuredPrompt", "parts"],
+        "additionalProperties": false
       },
       "SessionContextUsage.RawPart": {
         "type": "object",
@@ -29433,95 +29260,10 @@
         "type": "string",
         "enum": ["system", "tools", "messages"]
       },
-      "SessionContextUsage.Reconcile": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": ["no_request"]
-              }
-            },
-            "required": ["kind"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": ["under"]
-              },
-              "unattributed": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": ["kind", "unattributed"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": ["tolerance"]
-              },
-              "overPct": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "scale": {
-                "type": "number"
-              }
-            },
-            "required": ["kind", "overPct", "scale"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": ["drift"]
-              },
-              "overPct": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "scale": {
-                "type": "number"
-              }
-            },
-            "required": ["kind", "overPct", "scale"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": ["mismatch"]
-              },
-              "overPct": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": ["kind", "overPct"],
-            "additionalProperties": false
-          }
-        ]
-      },
       "SessionContextUsage.Step": {
         "type": "object",
         "properties": {
-          "index": {
+          "seq": {
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
@@ -29534,9 +29276,19 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "delta": {
+          "input": {
             "type": "integer",
-            "minimum": -9007199254740991,
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reasoning": {
+            "type": "integer",
+            "minimum": 0,
             "maximum": 9007199254740991
           },
           "cacheRead": {
@@ -29544,16 +29296,17 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
-          "cachePct": {
-            "type": "number"
+          "cacheWrite": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
-          "modelSwitched": {
-            "type": "boolean"
+          "delta": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           },
-          "afterCompaction": {
-            "type": "boolean"
-          },
-          "primaryCat": {
+          "primary": {
             "$ref": "#/components/schemas/SessionContextUsage.BucketID"
           },
           "label": {
@@ -29561,15 +29314,15 @@
           }
         },
         "required": [
-          "index",
+          "seq",
           "messageID",
           "prompt",
-          "delta",
+          "input",
+          "output",
+          "reasoning",
           "cacheRead",
-          "cachePct",
-          "modelSwitched",
-          "afterCompaction",
-          "primaryCat",
+          "cacheWrite",
+          "delta",
           "label"
         ],
         "additionalProperties": false
@@ -29611,7 +29364,7 @@
             "$ref": "#/components/schemas/Model.Ref"
           }
         },
-        "required": ["measured", "lastOutput", "lastReasoning"],
+        "required": ["measured", "limit", "lastOutput", "lastReasoning"],
         "additionalProperties": false
       },
       "SessionGenerateResponse": {

@@ -1,74 +1,76 @@
 export * as SessionContextUsage from "./context-usage.js"
 
-import type { ContentPart } from "@opencode/ai/effect"
+import type { ContentPart, Message, ToolDefinition } from "@opencode/ai/effect"
 import type { Entry } from "@opencode/schema/config"
+import type { Instruction } from "@opencode/schema/instruction"
+import type { Attachment, FileAttachment } from "@opencode/schema/prompt"
 import { Provider } from "@opencode/schema/provider"
-import type {
-  Bucket,
-  BucketID,
-  BucketItem,
-  BucketMeta,
-  Info,
-  ItemRef,
-  Measurement,
-  MediaDim,
-  RawInfo,
-  RawPart,
-  RawRole,
-  Reconcile,
-  Step,
-} from "@opencode/schema/session-context-usage"
+import type { SessionContextUsage as SCU } from "@opencode/schema/session-context-usage"
 import { Global } from "@opencode/util/global"
-import { and, desc, eq, sql } from "drizzle-orm"
+import { isRecord } from "@opencode/util/record"
+import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { CodeModeCatalog } from "../codemode/catalog.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { Config } from "../config.js"
+import { DatabaseBatch } from "../database/batch.js"
 import { Database } from "../database/database.js"
-import { EventSequenceTable } from "../event/sql.js"
-import { McpInstructions } from "../mcp/instructions.js"
+import { Instructions } from "../instructions/index.js"
+import { Location } from "../location.js"
 import { Model } from "../model.js"
-import { ReferenceInstructions } from "../reference/instructions.js"
-import { SkillInstructions } from "../skill/instructions.js"
-import type { SessionBlob } from "./blob.js"
+import { IdentityPlugin } from "../plugin/identity.js"
 import { SessionCompaction } from "./compaction.js"
 import {
   type GlobalPaths,
+  bucketForSource,
   classifySynthetic,
   classifyToolCall,
-  cleanReasoningLabel,
-  describeKeptMessage,
   estimateTokens,
+  isGlobalAgentsPath,
+  promptCharsPerToken,
   routeSystemUpdate,
-  shortPath,
-  snippet,
 } from "./context-usage-classify.js"
-import { type DetailedPrompt, resolvePrompt, toPromptSummary } from "./context-usage-prompt.js"
+import { SessionContext } from "./context.js"
 import { SessionErrors } from "./error.js"
 import { SessionHistory } from "./history.js"
-import { InstructionState } from "./instruction-state.js"
-import type { SessionMessage } from "./message.js"
+import { SessionMessage } from "./message.js"
 import { SessionRecentText } from "./recent-text.js"
-import {
-  attachmentLocation,
-  compactionLists,
-  dedupeUserFiles,
-  formatCompactionSummary,
-  formatDirectoryAttachment,
-  formatLocationSwitched,
-  formatShell,
-  formatTextAttachment,
-  isMediaAttachment,
-  isTextAttachmentMime,
-  mediaLabel,
-  modelSwitched,
-  selectAssistantItems,
-} from "./runner/to-llm-message.js"
+import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
-import { InstructionStateTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
+import { BlobTable, InstructionBlobTable, InstructionStateTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
+import { SessionSystemPrompt } from "./system-prompt.js"
 
-type DatabaseService = Database.Interface["db"]
+type Db = Database.Interface["db"]
+type RawDraft = Omit<SCU.RawPart, "index" | "offsetTokens">
+type BlobMeta = { bytes: number; width: number | null; height: number | null; mime: string }
+type Slice = SCU.PromptPart & { wire: string; category: SCU.BucketID; ref: SCU.ItemRef }
+type ResolvedPrompt = { source: SCU.PromptSource; system: Slice[]; tools: SCU.PromptPart[] }
+type WireExtra = { gid?: string; dir?: "in" | "out"; isCm?: boolean; media?: { bytes: number; dim?: SCU.MediaDim } }
+type WireItem = WireExtra & { kind: "wire"; part: RawDraft }
+type StepEvent = {
+  kind: "step"
+  seq: number
+  messageID: SessionMessage.ID
+  prompt: number
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+}
+type EpochItem = WireItem | StepEvent
+type MutItem = {
+  id: string
+  label: string
+  tokens: number
+  chars: number
+  ref?: SCU.ItemRef
+  inTok: number
+  outTok: number
+}
+type MutBucket = { tokens: number; count: number; inTok: number; outTok: number; items: MutItem[] }
+
 export interface Input {
   readonly sessionID: SessionSchema.ID
   readonly topItems?: number | undefined
@@ -79,1536 +81,854 @@ export interface RawInput {
   readonly includePrompt?: boolean | undefined
 }
 
-const BUCKET_ORDER: ReadonlyArray<BucketID> = [
-  "codemode",
-  "files",
-  "shell",
-  "agents",
-  "media",
-  "compaction",
-  "notices",
-  "skills",
-  "agents_global",
-  "agents_local",
-  "mcp",
-  "cm_catalog",
-  "baseline",
-  "reasoning",
-  "chat",
-]
-const SETUP_BUCKETS = new Set<BucketID>(["skills", "cm_catalog", "mcp", "agents_local", "agents_global", "baseline"])
-const isMediaRef = Schema.is(SessionStored.Ref)
-const decodeNative = Schema.decodeUnknownOption(SessionHistory.NativeWindow)
-const decodeModelRef = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
-const decodeCM = Schema.decodeUnknownOption(CodeModeInstructions.codec)
-const decodeMcp = Schema.decodeUnknownOption(McpInstructions.codec)
-const decodeSkill = Schema.decodeUnknownOption(SkillInstructions.codec)
-const decodeRef = Schema.decodeUnknownOption(ReferenceInstructions.codec)
+const isToolFileRef = Schema.is(SessionStored.ToolFileRef)
+const isMessageID = Schema.is(SessionMessage.ID)
+const decodeModelJson = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
+const decodeNativeWindow = Schema.decodeUnknownOption(SessionHistory.NativeWindow)
+const decodeCodeMode = Schema.decodeUnknownOption(Schema.toCodecJson(CodeModeCatalog.Summary))
+const FALLBACK_MODEL: Model.Ref = { providerID: Provider.ID.make("unknown"), id: Model.ID.make("unknown") }
 
-type PartItem = {
-  readonly kind: "part"
-  readonly wire: string
-  readonly role: RawRole
-  readonly cat: BucketID
-  readonly label: string
-  readonly detail: string
-  readonly chars: number
-  readonly est: number
-  readonly gid: string
-  readonly isModelOutput: boolean
-  readonly isCm?: boolean
-  readonly detailFixed?: boolean
-  readonly meta?: string
-  readonly ref?: ItemRef
-  readonly rawTokens?: number
-  readonly skipRaw?: boolean
-  readonly skipUsage?: boolean
+const nonNeg = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)
+const snip = (s: string, max = 56) => s.replace(/\s+/g, " ").trim().slice(0, max)
+const safeJson = (v: unknown) => {
+  try {
+    return JSON.stringify(v) ?? ""
+  } catch {
+    return ""
+  }
 }
-type StepEvent = {
-  readonly kind: "step"
-  readonly messageID: SessionMessage.ID
-  readonly prompt: number
-  readonly input: number
-  readonly cacheRead: number
-  readonly cacheWrite: number
-  readonly output: number
-  readonly reasoning: number
-  readonly model: Model.Ref
-  readonly afterCompaction: boolean
-}
-type WiredItem =
-  | PartItem
-  | {
-      readonly kind: "reasoning"
-      readonly wire: string
-      readonly messageID: SessionMessage.ID
-      readonly index: number
-      readonly label: string
-      readonly text: string
-      readonly chars: number
-      readonly est: number
-      readonly meta?: string
-      readonly ref: ItemRef
-    }
-  | {
-      readonly kind: "media"
-      readonly wire: string
-      readonly role: RawRole
-      readonly count: number
-      readonly pdfs: number
-      readonly label: string
-      readonly meta?: string
-      readonly est: number
-      readonly ref?: ItemRef
-      readonly skipRaw?: boolean
-    }
-type EpochItem =
-  | { readonly kind: "user_boundary" }
-  | {
-      readonly kind: "stat"
-      readonly execPure?: number
-      readonly execMixed?: number
-      readonly skillLoaded?: number
-      readonly cmUpdate?: number
-      readonly mcpUpdate?: number
-    }
-  | StepEvent
-  | WiredItem
-
-interface ProjectedEpoch {
-  readonly sessionID: SessionSchema.ID
-  readonly throughSeq: number
-  readonly compactionCount: number
-  readonly sessionModel: Model.Ref | undefined
-  readonly lastModel: Model.Ref | undefined
-  readonly measuredPrompt: number
-  readonly messageCount: number
-  readonly reasoningNativeBytes: number
-  readonly media: { readonly count: number; readonly bytes: number; readonly dims: ReadonlyArray<MediaDim> }
-  readonly rawValues: Readonly<Record<string, Schema.Json>>
-  readonly items: ReadonlyArray<EpochItem>
-}
-interface MutableBucket {
-  est: number
-  count: number
-  provTok: number
-  deltaTok: number
-  estOnlyTok: number
-  items: BucketItem[]
-}
-
-const MAX_EPOCH_CACHE_SESSIONS = 32
-const epochCache = new WeakMap<DatabaseService, Map<string, { readonly key: string; readonly epoch: ProjectedEpoch }>>()
-const nonNegInt = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)
-const toModelRef = (v: { readonly id: string; readonly providerID: string; readonly variant?: string }): Model.Ref => ({
+const isFileEntry = (v: unknown): v is { path: string; content: string } =>
+  isRecord(v) && typeof v.path === "string" && typeof v.content === "string"
+const isMediaMime = (mime: string) => SessionCompaction.estimateMedia(mime, 1) > 0
+const isNative = (m: SessionMessage.MediaInfo) => m.type === "compaction" && SessionHistory.isNativeCompaction(m)
+const toRole = (r: Message["role"]): SCU.RawRole => (r === "system" || r === "assistant" || r === "tool" ? r : "user")
+const toolsLen = (tools: readonly SCU.PromptPart[]) =>
+  tools.length === 0 ? 0 : tools.reduce((s, t) => s + t.chars, 0) + tools.length + 1
+const toModelRef = (v: { id: string; providerID: string; variant?: string }): Model.Ref => ({
   id: Model.ID.make(v.id),
   providerID: Provider.ID.make(v.providerID),
   ...(v.variant ? { variant: Model.VariantID.make(v.variant) } : {}),
 })
-const dataUriBytes = (uri: string) => {
-  const comma = uri.startsWith("data:") ? uri.indexOf(",") : -1
-  return comma >= 0 ? Math.round((uri.length - comma - 1) * 0.75) : 0
+const stubFile = (file: Attachment): FileAttachment => {
+  if (!("uri" in file)) return file
+  const { uri: _u, bytes: _b, width: _w, height: _h, ...rest } = file
+  return { ...rest, data: "" }
 }
-const mediaEstFor = (imgs: number, pdfs: number) =>
-  (imgs - pdfs) * SessionCompaction.IMAGE_TOKEN_ESTIMATE + pdfs * SessionCompaction.PDF_TOKEN_ESTIMATE
-const formatKB = (b: number) => (b < 1024 ? `${b} B` : `${(b / 1024).toFixed(b >= 10_240 ? 0 : 1)} KB`)
-const jsonChars = (v: unknown, depth = 0): number => {
-  if (v === null || v === undefined) return 4
-  if (typeof v === "string") return v.length + 2
-  if (typeof v === "number") return Number.isFinite(v) ? String(v).length : 4
-  if (typeof v === "boolean") return v ? 4 : 5
-  if (depth >= 12) return 16
-  if (Array.isArray(v)) return v.reduce((s, x, i) => s + (i > 0 ? 1 : 0) + jsonChars(x, depth + 1), 2)
-  if (typeof v === "object") {
-    let sum = 2,
-      first = true
-    for (const [k, x] of Object.entries(v)) {
-      if (x === undefined) continue
-      sum += (first ? 0 : 1) + k.length + 3 + jsonChars(x, depth + 1)
-      first = false
-    }
-    return sum
+const stubMsg = (msg: SessionMessage.MediaInfo): SessionMessage.Info => {
+  if (msg.type !== "user") return msg
+  if (!msg.files) {
+    const { files: _f, ...rest } = msg
+    return rest
   }
-  return 0
+  return { ...msg, files: msg.files.map(stubFile) }
 }
+const partChars = (p: ContentPart): number => {
+  if (p.type === "text" || p.type === "reasoning") return p.text.length
+  if (p.type === "compaction") return p.text?.length ?? 0
+  if (p.type === "tool-call") return p.name.length + safeJson(p.input).length
+  if (p.type !== "tool-result") return 0
+  if (p.result.type === "content")
+    return p.result.value.reduce((s, c) => s + (c.type === "text" ? c.text.length : 0), 0)
+  return typeof p.result.value === "string" ? p.result.value.length : safeJson(p.result.value).length
+}
+const msgRef = (messageID: SessionMessage.ID, o?: { index?: number; name?: string; source?: string }): SCU.ItemRef => ({
+  kind: "message",
+  messageID,
+  ...(o?.index !== undefined ? { index: o.index } : {}),
+  ...(o?.name ? { name: o.name } : {}),
+  ...(o?.source ? { source: o.source } : {}),
+})
+const fileRefOpts = (hit?: { file: Attachment; index: number }) =>
+  hit ? { index: hit.index, ...(hit.file.name ? { name: hit.file.name } : {}) } : undefined
 
-const loadHeader = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
-  const h = yield* db
-    .select({
-      directory: SessionTable.directory,
-      workspaceID: SessionTable.workspace_id,
-      agent: SessionTable.agent,
-      model: SessionTable.model,
-      timeCreated: SessionTable.time_created,
-      timeUpdated: SessionTable.time_updated,
-      ti: SessionTable.tokens_input,
-      to: SessionTable.tokens_output,
-      tr: SessionTable.tokens_reasoning,
-      tcr: SessionTable.tokens_cache_read,
-      tcw: SessionTable.tokens_cache_write,
-      eventSeq: sql<number | null>`(SELECT seq FROM ${EventSequenceTable} WHERE aggregate_id = ${sessionID})`,
-      maxSeq: sql<number | null>`(SELECT max(seq) FROM ${SessionMessageTable} WHERE session_id = ${sessionID})`,
-      msgCount: sql<number>`(SELECT count(*) FROM ${SessionMessageTable} WHERE session_id = ${sessionID})`,
-      measuredSeq: sql<
-        number | null
-      >`(SELECT max(seq) FROM ${SessionMessageTable} WHERE session_id = ${sessionID} AND type = 'assistant' AND json_extract(data, '$.tokens.input') IS NOT NULL)`,
-      compactSeq: sql<
-        number | null
-      >`(SELECT max(seq) FROM ${SessionMessageTable} WHERE session_id = ${sessionID} AND type = 'compaction' AND json_extract(data, '$.status') = 'completed')`,
-      instThrough: sql<
-        number | null
-      >`(SELECT through_seq FROM ${InstructionStateTable} WHERE session_id = ${sessionID})`,
-      instEpoch: sql<number | null>`(SELECT epoch_start FROM ${InstructionStateTable} WHERE session_id = ${sessionID})`,
-      partCount: sql<number>`(SELECT count(*) FROM ${SessionPartTable} WHERE session_id = ${sessionID})`,
-      partMaxRowid: sql<number | null>`(SELECT max(rowid) FROM ${SessionPartTable} WHERE session_id = ${sessionID})`,
-    })
-    .from(SessionTable)
-    .where(eq(SessionTable.id, sessionID))
+const resolvePrompt = Effect.fnUntraced(function* (
+  sessionID: SessionSchema.ID,
+  model: Model.Ref | undefined,
+  directory: string,
+  workspaceID: string | undefined,
+  rawValues: Readonly<Record<string, Schema.Json>>,
+  keep: boolean,
+  paths: GlobalPaths,
+): Effect.fn.Return<ResolvedPrompt> {
+  const sc = Option.getOrUndefined(yield* Effect.serviceOption(SessionContext.Service))
+  const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  const mounted = Boolean(sc && loc && loc.directory === directory && loc.workspaceID === workspaceID)
+  const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
+  const modelName = (model && catalog ? (yield* catalog.get(model.providerID, model.id))?.name : undefined) ?? model?.id
+  const sel = mounted ? yield* sc!.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
+
+  let values = rawValues
+  if (sel && Object.keys(values).length === 0) {
+    const adm = yield* Instructions.read(sel.instructions).pipe(
+      Effect.flatMap(Instructions.diff),
+      Effect.orElseSucceed(() => undefined),
+    )
+    if (adm) {
+      const pairs = Object.entries(adm.delta).flatMap(([k, h]) =>
+        h !== "removed" && Object.hasOwn(adm.blobs, h) ? ([[k, adm.blobs[h]!]] as const) : [],
+      )
+      values = Object.fromEntries(pairs)
+    }
+  }
+
+  const toolNames = sel
+    ? sel.tools.definitions.map((t) => t.name)
+    : Object.hasOwn(values, "core/codemode")
+      ? ["execute"]
+      : []
+  const baseText = sel?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
+  const baseSrc = sel?.agent.info.system ? `agent/${sel.agent.id}` : "core/system"
+  const system: Slice[] = []
+  const add = (wire: string, source: string, label: string, category: SCU.BucketID, text: string, ref: SCU.ItemRef) => {
+    const tokens = estimateTokens(text.length, promptCharsPerToken(source))
+    system.push({ wire, source, label, category, chars: text.length, tokens, ref, ...(keep ? { text } : {}) })
+  }
+  if (baseText) {
+    const label = sel?.agent.info.system ? `Agent prompt: ${sel.agent.id}` : "Base harness prompt"
+    add("system[0]", baseSrc, label, "baseline", baseText, { kind: "system", source: baseSrc })
+  }
+  if (model && modelName) {
+    const idText = IdentityPlugin.identity({ name: modelName, ref: model })
+    const ref: SCU.ItemRef = { kind: "system", source: "plugin/identity" }
+    add(`system[${system.length}]`, "plugin/identity", "Model identity", "baseline", idText, ref)
+  }
+
+  const slot = system.length
+  const pushInstr = (key: string, text: string) => {
+    if (!text) return
+    const wire = `system[${slot}] · ${key}`
+    if (key === "core/instructions" || key === "core/cwd-instructions") {
+      for (const block of text.split(/\n\n(?=Instructions from: )/).filter(Boolean)) {
+        const line = block.split("\n", 1)[0] ?? ""
+        const file = line.startsWith("Instructions from: ") ? line.slice(19).trim() : ""
+        const cat: SCU.BucketID = file && isGlobalAgentsPath(file, paths) ? "agents_global" : "agents_local"
+        add(wire, key, file || key, cat, block, { kind: "instruction", source: key, ...(file ? { name: file } : {}) })
+      }
+      return
+    }
+    const label = key.startsWith("api/") ? key.slice(4) : key.replace(/^core\//, "")
+    const ref: SCU.ItemRef = { kind: "instruction", source: key, ...(key.startsWith("api/") ? { name: label } : {}) }
+    add(wire, key, label, bucketForSource(key), text, ref)
+  }
+
+  if (sel) {
+    for (const part of Instructions.renderInitial(sel.instructions, values)) pushInstr(part.key, part.text)
+  } else {
+    for (const key of Object.keys(values).toSorted()) {
+      const val = values[key]
+      if (val === undefined) continue
+      if (key === "core/codemode") {
+        const rendered = Option.map(decodeCodeMode(val), CodeModeInstructions.render)
+        if (Option.isSome(rendered)) {
+          pushInstr(key, rendered.value)
+          continue
+        }
+      }
+      if (key === "core/instructions" || key === "core/cwd-instructions") {
+        const files = Array.isArray(val) ? val.filter(isFileEntry) : isFileEntry(val) ? [val] : []
+        if (files.length > 0) {
+          pushInstr(key, files.map((f) => `Instructions from: ${f.path}\n${f.content}`).join("\n\n"))
+          continue
+        }
+      }
+      pushInstr(key, typeof val === "string" ? val : safeJson(val))
+    }
+  }
+
+  const defs: readonly ToolDefinition[] = sel?.tools.definitions ?? []
+  const tools = defs.flatMap((t): SCU.PromptPart[] => {
+    const text = safeJson({ name: t.name, description: t.description, inputSchema: t.inputSchema })
+    if (!text) return []
+    const tokens = estimateTokens(text.length, 3.5)
+    return [{ label: t.name, source: `tool/${t.name}`, chars: text.length, tokens, ...(keep ? { text } : {}) }]
+  })
+  return { source: sel ? "live" : "estimated", system, tools }
+})
+
+const loadInstructionBlobs = Effect.fnUntraced(function* (db: Db, initial: Instruction.Values | null | undefined) {
+  const entries = initial ? Object.entries(initial) : []
+  const byHash = new Map<string, Schema.Json>()
+  for (const batch of DatabaseBatch.batches([...new Set(entries.map(([, h]) => h))], 1)) {
+    const q = db
+      .select({ hash: InstructionBlobTable.hash, value: InstructionBlobTable.value })
+      .from(InstructionBlobTable)
+    for (const r of yield* q.where(inArray(InstructionBlobTable.hash, batch)).all().pipe(Effect.orDie))
+      if (r.value !== null) byHash.set(r.hash, r.value)
+  }
+  const out: Record<string, Schema.Json> = {}
+  for (const [k, h] of entries) if (byHash.has(h)) out[k] = byHash.get(h)!
+  return out as Readonly<Record<string, Schema.Json>>
+})
+
+const loadToolBlobMeta = Effect.fnUntraced(function* (db: Db, msgs: readonly SessionMessage.MediaInfo[]) {
+  const hashes = new Set<string>()
+  for (const m of msgs) {
+    if (m.type !== "assistant") continue
+    for (const p of m.content)
+      if (p.type === "tool" && (p.state.status === "completed" || p.state.status === "error"))
+        for (const c of p.state.content ?? []) if (isToolFileRef(c)) hashes.add(SessionStored.refHash(c.uri))
+  }
+  const meta = new Map<string, BlobMeta>()
+  const cols = {
+    hash: BlobTable.hash,
+    bytes: BlobTable.bytes,
+    width: BlobTable.width,
+    height: BlobTable.height,
+    mime: BlobTable.mime,
+  }
+  for (const batch of DatabaseBatch.batches([...hashes], 1)) {
+    const rows = yield* db.select(cols).from(BlobTable).where(inArray(BlobTable.hash, batch)).all().pipe(Effect.orDie)
+    for (const { hash, ...rest } of rows) meta.set(hash, rest)
+  }
+  return meta as ReadonlyMap<string, BlobMeta>
+})
+
+const hydrateRecentText = Effect.fnUntraced(function* (
+  db: Db,
+  sessionID: SessionSchema.ID,
+  firstSeq: number,
+  cmp: SessionMessage.CompactionCompleted,
+) {
+  const keepID = cmp.metadata?.keepID
+  if (!isMessageID(keepID)) return cmp
+  const byS = eq(SessionMessageTable.session_id, sessionID)
+  const start = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(byS, eq(SessionMessageTable.id, keepID)))
     .get()
     .pipe(Effect.orDie)
-  if (!h) return yield* new SessionErrors.NotFoundError({ sessionID })
-  const throughSeq = nonNegInt(h.maxSeq)
-  const mk = h.model ? `${h.model.providerID}/${h.model.id}/${h.model.variant ?? ""}` : ""
-  const cacheKey = [
-    h.timeCreated,
-    h.timeUpdated,
-    h.eventSeq ?? -1,
-    h.agent ?? "",
-    throughSeq,
-    h.msgCount,
-    h.measuredSeq ?? -1,
-    h.compactSeq ?? -1,
-    h.ti,
-    h.to,
-    h.tr,
-    h.tcr,
-    h.tcw,
-    mk,
-    h.instThrough ?? -1,
-    h.instEpoch ?? -1,
-    h.partCount,
-    h.partMaxRowid ?? -1,
-  ].join(":")
-  return { header: h, throughSeq, cacheKey }
+  if (!start) return cmp
+  const where = and(byS, gte(SessionMessageTable.seq, start.seq), lt(SessionMessageTable.seq, firstSeq))
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(where)
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  const kept = yield* SessionHistory.decodeMessageRowsWithRefs(db, rows)
+  const recent = kept
+    .map((m) => SessionRecentText.messageToText(stubMsg(m)))
+    .filter(Boolean)
+    .join("\n\n")
+  return { ...cmp, metadata: { ...cmp.metadata, recent } }
 })
 
-const getEpoch = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, paths: GlobalPaths) {
-  const { header, throughSeq, cacheKey } = yield* loadHeader(db, sessionID)
-  let lru = epochCache.get(db)
-  if (!lru) epochCache.set(db, (lru = new Map()))
-  const hit = lru.get(sessionID)
-  if (hit && hit.key === cacheKey) {
-    lru.delete(sessionID)
-    lru.set(sessionID, hit)
-    return { header, epoch: hit.epoch }
-  }
-  const epoch = yield* projectEpoch(db, sessionID, throughSeq, header.model, paths)
-  if (lru.has(sessionID)) {
-    lru.delete(sessionID)
-  } else if (lru.size >= MAX_EPOCH_CACHE_SESSIONS) {
-    const oldest = lru.keys().next().value
-    if (oldest !== undefined) lru.delete(oldest)
-  }
-  lru.set(sessionID, { key: cacheKey, epoch })
-  return { header, epoch }
-})
+type PutFn = (
+  category: SCU.BucketID,
+  title: string,
+  chars: number,
+  tokens: number,
+  ref: SCU.ItemRef,
+  extra?: WireExtra & { meta?: string },
+) => void
 
-/** Single-pass loader producing one normalized wire-ordered item stream for both `get()` and `raw()`. Zero `blob.data` reads. */
-const projectEpoch = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  sessionID: SessionSchema.ID,
-  throughSeq: number,
-  rawSessionModel: { readonly id: string; readonly providerID: string; readonly variant?: string } | null,
-  paths: GlobalPaths,
-): Effect.fn.Return<ProjectedEpoch, SessionErrors.MessageDecodeError> {
-  const [compRow, lastRow, instRow] = yield* Effect.all(
-    [
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(SessionMessageTable)
-        .where(
-          and(
-            eq(SessionMessageTable.session_id, sessionID),
-            eq(SessionMessageTable.type, "compaction"),
-            sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
-          ),
-        )
-        .get()
-        .pipe(Effect.orDie),
-      db
-        .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
-        .from(SessionMessageTable)
-        .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
-        .orderBy(desc(SessionMessageTable.seq))
-        .limit(1)
-        .get()
-        .pipe(Effect.orDie),
-      db
-        .select({ initialValues: InstructionStateTable.initial_values })
-        .from(InstructionStateTable)
-        .where(eq(InstructionStateTable.session_id, sessionID))
-        .get()
-        .pipe(Effect.orDie),
-    ],
-    { concurrency: "unbounded" },
-  )
-
-  const sessionModel = rawSessionModel ? toModelRef(rawSessionModel) : undefined
-  const targetModel = Option.getOrElse(
-    lastRow?.model ? decodeModelRef(lastRow.model) : Option.none(),
-    () => sessionModel,
-  )
-
-  const [stored, instBlobs] = yield* Effect.all(
-    [
-      SessionHistory.loadStored(db, sessionID, targetModel ?? "latest"),
-      instRow?.initialValues
-        ? InstructionState.loadBlobs(db, Object.values(instRow.initialValues), { strict: false })
-        : Effect.succeed(new Map()),
-    ],
-    { concurrency: "unbounded" },
-  )
-
-  const rawValues: Record<string, Schema.Json> = {}
-  if (instRow?.initialValues) {
-    for (const [k, h] of Object.entries(instRow.initialValues)) {
-      const v = instBlobs.get(h)
-      if (v !== undefined) rawValues[k] = v
-    }
-  }
-
-  const items: EpochItem[] = []
-  const dims: MediaDim[] = []
-  const seenHashes = new Set<string>()
-  let msgIdx = 0,
-    seqId = 0,
-    execSeq = 0,
-    reasoningNativeBytes = 0,
-    mediaCount = 0,
-    mediaBytes = 0,
-    measuredPrompt = 0,
-    afterCompact = false
-  let lastModel: Model.Ref | undefined
-
-  const nid = (p: string) => `${p}-${++seqId}`
-  const addDim = (meta: SessionBlob.Meta | undefined, hash?: string) => {
-    if (!meta || dims.length >= 64 || !meta.width || !meta.height || (hash && seenHashes.has(hash))) return
-    if (hash) seenHashes.add(hash)
-    dims.push({ width: meta.width, height: meta.height, mime: meta.mime })
-  }
-  const emit = (p: Omit<PartItem, "kind" | "gid"> & { gid?: string }) =>
-    items.push({ kind: "part", gid: p.gid ?? nid("it"), ...p })
-
-  for (const { message } of stored.entries) {
-    switch (message.type) {
-      case "agent-switched":
-      case "idle":
-        break
-      case "model-switched":
-        if (targetModel && modelSwitched(message, targetModel).length > 0)
-          emit({
-            wire: `messages[${msgIdx++}]`,
-            role: "system",
-            cat: "notices",
-            label: `Effort: ${message.model.variant ?? "default"}`,
-            detail: "effort",
-            chars: 0,
-            est: 0,
-            isModelOutput: false,
-            ref: { kind: "message", messageID: message.id },
-            skipUsage: true,
-          })
-        break
-      case "location-switched": {
-        const text = formatLocationSwitched(message.location.directory)
-        emit({
-          wire: `messages[${msgIdx++}]`,
-          role: "user",
-          cat: "notices",
-          label: `cwd → ${shortPath(message.location.directory)}`,
-          detail: "location switch",
-          chars: text.length,
-          est: estimateTokens(text.length, 3.8),
-          isModelOutput: false,
-          ref: { kind: "message", messageID: message.id },
-        })
-        break
-      }
-      case "shell": {
-        if (message.metadata?.background === true) break
-        const text = formatShell(message.command, message.output?.output ?? "")
-        items.push({ kind: "user_boundary" })
-        emit({
-          wire: `messages[${msgIdx++}]`,
-          role: "user",
-          cat: "shell",
-          label: snippet(message.command, 40) || "shell",
-          detail: "user shell",
-          chars: text.length,
-          est: estimateTokens(text.length, 3.1),
-          isModelOutput: false,
-          ref: { kind: "message", messageID: message.id },
-        })
-        break
-      }
-      case "skill":
-        if (message.text.length > 0) items.push({ kind: "stat", skillLoaded: 1 })
-        emit({
-          wire: `messages[${msgIdx++}]`,
-          role: "user",
-          cat: "skills",
-          label: message.name,
-          detail: "activated skill",
-          chars: message.text.length,
-          est: estimateTokens(message.text.length),
-          isModelOutput: false,
-          ref: { kind: "message", messageID: message.id, name: message.name },
-        })
-        break
-      case "synthetic": {
-        const wire = `messages[${msgIdx++}]`,
-          spans = classifySynthetic(message, paths)
-        spans.forEach((s, i) =>
-          emit({
-            wire,
-            role: "user",
-            cat: s.cat,
-            label: s.label,
-            detail: s.detail,
-            meta: s.detail,
-            chars: s.chars,
-            est: s.est,
-            isModelOutput: false,
-            ref: { kind: "message", messageID: message.id, ...(spans.length > 1 ? { index: i } : {}) },
-          }),
-        )
-        break
-      }
-      case "system": {
-        const wire = `messages[${msgIdx++}]`,
-          spans = routeSystemUpdate(message)
-        spans.forEach((s, i) => {
-          if (s.cat === "cm_catalog") items.push({ kind: "stat", cmUpdate: 1 })
-          if (s.cat === "mcp") items.push({ kind: "stat", mcpUpdate: 1 })
-          emit({
-            wire,
-            role: "system",
-            cat: s.cat,
-            label: s.label,
-            detail: s.source || "system update",
-            ...(s.source ? { meta: s.source } : {}),
-            chars: s.chars,
-            est: s.est,
-            isModelOutput: false,
-            ref: {
-              kind: "message",
-              messageID: message.id,
-              ...(s.source ? { source: s.source } : {}),
-              ...(spans.length > 1 ? { index: i } : {}),
-            },
-          })
-        })
-        break
-      }
-      case "user": {
-        const rawFiles = message.files ?? []
-        const fileIndices = new Map<object, number>(rawFiles.map((f, i) => [f, i]))
-        const labelAllInline = rawFiles.some(
-          (f) => isMediaAttachment(f) && f.source.type === "inline" && f.mention?.text.startsWith("@"),
-        )
-        const files = dedupeUserFiles(rawFiles, (f) => ("uri" in f ? f.uri : f.data)).filter(
-          (f) => isTextAttachmentMime(f.mime) || isMediaAttachment(f),
-        )
-        const skills = (message.skills ?? [])
-          .map((skill, origIndex) => ({ skill, origIndex }))
-          .filter((entry) => entry.skill.text !== undefined)
-        if (!skills.length && !message.text && !files.length) break
-        const wire = `messages[${msgIdx++}]`
-        items.push({ kind: "user_boundary" })
-        for (const { skill: sk, origIndex } of skills) {
-          if (sk.text!.length > 0) items.push({ kind: "stat", skillLoaded: 1 })
-          emit({
-            wire,
-            role: "user",
-            cat: "skills",
-            label: sk.name,
-            detail: "inline skill",
-            meta: "inline skill",
-            chars: sk.text!.length,
-            est: estimateTokens(sk.text!.length),
-            isModelOutput: false,
-            ref: { kind: "user_skill", messageID: message.id, index: origIndex, name: sk.name },
-          })
-        }
-        if (message.text)
-          emit({
-            wire,
-            role: "user",
-            cat: "chat",
-            label: snippet(message.text, 44) || "User message",
-            detail: "user",
-            chars: message.text.length,
-            est: estimateTokens(message.text.length, 3.8),
-            isModelOutput: false,
-            ref: { kind: "message", messageID: message.id },
-          })
-        files.forEach((file, i) => {
-          const origIndex = fileIndices.get(file) ?? i
-          const hash = "uri" in file && isMediaRef(file.uri) ? SessionStored.refHash(file.uri) : undefined
-          const blob = hash ? stored.meta.get(hash) : undefined
-          const bytes = blob?.bytes ?? ("data" in file ? Math.round(file.data.length * 0.75) : 0)
-          const name = file.name ? shortPath(file.name) : file.mime
-          const ref: ItemRef = { kind: "message", messageID: message.id, index: origIndex, name }
-          if (isTextAttachmentMime(file.mime)) {
-            const wrap =
-              file.mime === "text/plain"
-                ? formatTextAttachment(file, "").length
-                : formatDirectoryAttachment(file, "", bytes > 0).length
-            const chars = wrap + ("data" in file ? Buffer.from(file.data, "base64").toString("utf8").length : bytes)
-            return emit({
-              wire,
-              role: "user",
-              cat: "files",
-              label: name,
-              detail: `attached ${formatKB(bytes)}`,
-              meta: formatKB(bytes),
-              chars,
-              est: estimateTokens(chars),
-              isModelOutput: false,
-              ref,
-            })
-          }
-          const loc = attachmentLocation(file)
-          const label = mediaLabel(file, labelAllInline)
-          if (label !== undefined) {
-            const detail = loc ? "attachment path" : "attachment label"
-            emit({
-              wire,
-              role: "user",
-              cat: "files",
-              label: loc ? shortPath(loc) : name,
-              detail,
-              meta: detail,
-              chars: label.length,
-              est: estimateTokens(label.length),
-              isModelOutput: false,
-              ref,
-            })
-          }
-          mediaCount += 1
-          mediaBytes += bytes
-          addDim(blob, hash)
-          const isPdf = file.mime === "application/pdf"
-          items.push({
-            kind: "media",
-            wire,
-            role: "user",
-            count: 1,
-            pdfs: isPdf ? 1 : 0,
-            label: file.name ? shortPath(file.name) : "",
-            meta: `${file.mime}${bytes ? ` · ${formatKB(bytes)}` : ""}`,
-            est: mediaEstFor(1, isPdf ? 1 : 0),
-            ref,
-          })
-        })
-        break
-      }
-      case "compaction": {
-        if (message.status !== "completed") break
-        afterCompact = true
-        const { lists, notes, listed } = compactionLists(message)
-        const sumRef: ItemRef = { kind: "compaction_summary", messageID: message.id }
-        if (message.native?.messages !== undefined) {
-          const win = Option.getOrUndefined(decodeNative(message.native.messages))
-          if (win) {
-            let chars = 0,
-              est = 0
-            for (const wm of win)
-              for (const pt of wm.content as ReadonlyArray<ContentPart>) {
-                est += SessionCompaction.estimatePart(pt)
-                if (pt.type === "text" || pt.type === "reasoning" || pt.type === "compaction")
-                  chars += (pt.text ?? "").length
-              }
-            emit({
-              wire: `messages[${msgIdx}..${msgIdx + Math.max(0, win.length - 1)}]`,
-              role: "assistant",
-              cat: "compaction",
-              label: `Native checkpoint (${win.length} msgs)`,
-              detail: `${win.length} messages`,
-              chars,
-              est,
-              isModelOutput: false,
-              ref: { kind: "compaction_native", messageID: message.id },
-            })
-            msgIdx += win.length
-          }
-          if (listed) {
-            const len = `${notes}\n\n${listed}`.length
-            emit({
-              wire: `messages[${msgIdx++}]`,
-              role: "user",
-              cat: "compaction",
-              label: "Checkpoint lists",
-              detail: "active work",
-              chars: len,
-              est: estimateTokens(len),
-              isModelOutput: false,
-              ref: sumRef,
-            })
-          }
-          break
-        }
-        const wire = `messages[${msgIdx++}]`,
-          full = formatCompactionSummary(message, lists, notes, listed),
-          keptText = SessionRecentText.kept(message)
-        const sumChars = Math.max(message.summary.length, full.length - keptText.length - listed.length)
-        emit({
-          wire,
-          role: "user",
-          cat: "compaction",
-          label: "Checkpoint summary",
-          detail: "summary",
-          chars: sumChars,
-          est: estimateTokens(sumChars),
-          isModelOutput: false,
-          ref: sumRef,
-        })
-        if (stored.kept.length) {
-          stored.kept.forEach((km, i) => {
-            const text = SessionRecentText.messageToText(km)
-            if (!text) return
-            const { label, detail } = describeKeptMessage(km, paths)
-            emit({
-              wire,
-              role: "user",
-              cat: "compaction",
-              label,
-              detail,
-              meta: detail,
-              chars: text.length,
-              est: estimateTokens(text.length),
-              isModelOutput: false,
-              ref: { kind: "compaction_kept", messageID: km.id, index: i },
-            })
-          })
-        } else if (keptText) {
-          emit({
-            wire,
-            role: "user",
-            cat: "compaction",
-            label: "Kept recent context",
-            detail: "<recent-context>",
-            chars: keptText.length,
-            est: estimateTokens(keptText.length),
-            isModelOutput: false,
-            ref: { kind: "compaction_recent", messageID: message.id },
-          })
-        }
-        if (listed)
-          emit({
-            wire,
-            role: "user",
-            cat: "compaction",
-            label: "Checkpoint lists",
-            detail: "active work",
-            chars: listed.length,
-            est: estimateTokens(listed.length),
-            isModelOutput: false,
-            ref: sumRef,
-          })
-        break
-      }
-      case "assistant": {
-        const model = toModelRef(message.model)
-        const prompt = message.tokens ? nonNegInt(SessionCompaction.promptTokens(message.tokens)) : 0
-        if (message.tokens && prompt > 0) {
-          lastModel = model
-          measuredPrompt = prompt
-          items.push({
-            kind: "step",
-            messageID: message.id,
-            prompt,
-            input: nonNegInt(message.tokens.input),
-            cacheRead: nonNegInt(message.tokens.cache.read),
-            cacheWrite: nonNegInt(message.tokens.cache.write),
-            output: nonNegInt(message.tokens.output),
-            reasoning: nonNegInt(message.tokens.reasoning),
-            model,
-            afterCompaction: afterCompact,
-          })
-          afterCompact = false
-        }
-        const partIndices = new Map<object, number>(message.content.map((p, i) => [p, i]))
-        const { items: keptParts, cut } = selectAssistantItems(message)
-        const sameModel =
-          !targetModel || (message.model.providerID === targetModel.providerID && message.model.id === targetModel.id)
-        const aSlot: WiredItem[] = [],
-          tSlots: WiredItem[][] = []
-
-        keptParts.forEach((part, idx) => {
-          const origIndex = partIndices.get(part) ?? idx
-          if (part.type === "text") {
-            if (cut ? !part.text.trim() : !part.text) return
-            aSlot.push({
-              kind: "part",
-              gid: nid("txt"),
-              wire: "",
-              role: "assistant",
-              cat: "chat",
-              label: snippet(part.text, 44) || "Assistant reply",
-              detail: "reply",
-              chars: part.text.length,
-              est: estimateTokens(part.text.length, 3.8),
-              isModelOutput: true,
-              ref: { kind: "assistant_text", messageID: message.id, index: origIndex },
-            })
-            return
-          }
-          if (part.type === "reasoning") {
-            if (
-              cut &&
-              !keptParts.slice(idx + 1).some((a) => a.type === "tool" || (a.type === "text" && a.text.trim() !== ""))
-            )
-              return
-            const hasNative = sameModel && part.native !== undefined && Object.keys(part.native).length > 0
-            if (!part.text && !hasNative) return
-            if (hasNative) reasoningNativeBytes += jsonChars(part.native)
-            aSlot.push({
-              kind: "reasoning",
-              wire: "",
-              messageID: message.id,
-              index: origIndex,
-              label: part.text.trim() ? cleanReasoningLabel(part.text) : "Encrypted thinking",
-              text: part.text,
-              chars: part.text.length,
-              est: estimateTokens(part.text.length, 3.8),
-              ...(hasNative ? { meta: "native" } : {}),
-              ref: { kind: "reasoning", messageID: message.id, index: origIndex },
-            })
-            return
-          }
-          const cls = classifyToolCall(part, () => ++execSeq)
-          if (cls.execKind === "pure") items.push({ kind: "stat", execPure: 1 })
-          if (cls.execKind === "mixed") items.push({ kind: "stat", execMixed: 1 })
-          const gid = nid("tl"),
-            ref: ItemRef = { kind: "tool", messageID: message.id, partID: part.id, toolName: part.name }
-          const inChars =
-            part.name.length +
-            (typeof part.state.input === "string" ? part.state.input.length : jsonChars(part.state.input))
-          aSlot.push({
-            kind: "part",
-            gid,
-            wire: "",
-            role: "assistant",
-            cat: cls.cat,
-            label: cls.label,
-            detail: cls.detail,
-            meta: `${part.name} call`,
-            chars: inChars,
-            est: estimateTokens(inChars, 3.1),
-            isModelOutput: true,
-            isCm: cls.isCm,
-            detailFixed: cls.detailFixed,
-            ref,
-          })
-          if (part.state.status !== "completed" && part.state.status !== "error") return
-
-          const content = part.state.status === "completed" ? part.state.content : (part.state.content ?? [])
-          let outChars = part.state.status === "error" ? jsonChars(part.state.error) : 0,
-            imgs = 0,
-            pdfs = 0,
-            imgLabel = "",
-            hasText = false
-          for (const c of content) {
-            if (c.type === "text") {
-              outChars += c.text.length
-              if (c.text.length > 0) hasText = true
-              continue
-            }
-            const hash = isMediaRef(c.uri) ? SessionStored.refHash(c.uri) : undefined
-            const blob = hash ? stored.meta.get(hash) : undefined
-            if (SessionCompaction.estimateMedia(c.mime, blob ? Math.ceil((blob.bytes * 4) / 3) : c.uri.length) > 0 || isMediaAttachment({ mime: c.mime })) {
-              imgs += 1
-              if (c.mime === "application/pdf") pdfs += 1
-              if (!imgLabel && c.name) imgLabel = shortPath(c.name)
-              mediaCount += 1
-              mediaBytes += blob?.bytes ?? dataUriBytes(c.uri)
-              addDim(blob, hash)
-            }
-          }
-          if (cls.loadedSkill && hasText) items.push({ kind: "stat", skillLoaded: 1 })
-          const outEst = estimateTokens(outChars, 3.1),
-            mEst = mediaEstFor(imgs, pdfs)
-          const resItem: PartItem = {
-            kind: "part",
-            gid,
-            wire: "",
-            role: part.executed ? "assistant" : "tool",
-            cat: cls.cat,
-            label: cls.label,
-            detail: cls.detail,
-            meta: imgs ? `${part.name} · ${imgs} media` : `${part.name} result`,
-            chars: outChars,
-            est: outEst,
-            rawTokens: outEst + mEst,
-            isModelOutput: false,
-            isCm: cls.isCm,
-            detailFixed: cls.detailFixed,
-            ref,
-            skipUsage: outChars <= 0,
-            skipRaw: part.executed === true && outChars <= 0 && mEst <= 0,
-          }
-          const mItem: WiredItem | undefined = imgs
-            ? {
-                kind: "media",
-                wire: "",
-                role: "tool",
-                count: imgs,
-                pdfs,
-                label: imgLabel || cls.label,
-                est: mEst,
-                ref,
-                skipRaw: true,
-              }
-            : undefined
-          if (part.executed === true) {
-            aSlot.push(resItem)
-            if (mItem) aSlot.push(mItem)
-          } else {
-            tSlots.push(mItem ? [resItem, mItem] : [resItem])
-          }
-        })
-        if (aSlot.length) {
-          const w = `messages[${msgIdx++}]`
-          for (const it of aSlot) items.push({ ...it, wire: w })
-        }
-        for (const group of tSlots) {
-          const w = `messages[${msgIdx++}]`
-          for (const it of group) items.push({ ...it, wire: w })
-        }
-        break
-      }
-    }
-  }
-
-  return {
-    sessionID,
-    throughSeq,
-    compactionCount: nonNegInt(compRow?.count),
-    sessionModel,
-    lastModel,
-    measuredPrompt,
-    messageCount: msgIdx,
-    reasoningNativeBytes,
-    media: { count: mediaCount, bytes: mediaBytes, dims },
-    rawValues,
-    items,
-  }
-})
-
-function distribute(weights: ReadonlyArray<number>, total: number): number[] {
-  if (!weights.length || total <= 0) return weights.map(() => 0)
-  const sum = weights.reduce((a, w) => a + Math.max(1, w), 0)
-  let used = 0
-  const alloc = weights.map((w) => {
-    const share = Math.floor((Math.max(1, w) / sum) * total)
-    used += share
-    return share
-  })
-  for (let i = 0; i < alloc.length && used < total; i++, used++) alloc[i]! += 1
-  return alloc
-}
-
-const addTokens = (b: MutableBucket, tok: number, src: Measurement) => {
-  if (tok <= 0) return
-  b.est += tok
-  if (src === "provider") b.provTok += tok
-  else if (src === "delta") b.deltaTok += tok
-  else b.estOnlyTok += tok
-}
-
-const scaleItem = (it: BucketItem, f: number): BucketItem => ({
-  ...it,
-  tokens: Math.round(it.tokens * f),
-  ...(it.inTok === undefined ? {} : { inTok: Math.round(it.inTok * f) }),
-  ...(it.outTok === undefined ? {} : { outTok: Math.round(it.outTok * f) }),
-})
-
-function subtractBucket(b: MutableBucket, amount: number, order: "newest" | "oldest"): number {
-  const drop = Math.min(b.est, Math.max(0, Math.round(amount)))
-  if (drop <= 0) return 0
-  const ratio = (b.est - drop) / b.est
-  b.est -= drop
-  b.provTok = Math.round(b.provTok * ratio)
-  b.deltaTok = Math.round(b.deltaTok * ratio)
-  b.estOnlyTok = Math.max(0, b.est - b.provTok - b.deltaTok)
-  if (b.est <= 0) {
-    b.items = []
-    b.count = 0
-    return drop
-  }
-  let rem = Math.max(drop, b.items.reduce((s, it) => s + it.tokens, 0) - b.est)
-  let start = 0,
-    end = b.items.length
-  while (rem > 0 && start < end) {
-    const idx = order === "newest" ? end - 1 : start
-    const cur = b.items[idx]!
-    if (cur.tokens <= rem) {
-      rem -= cur.tokens
-      b.count = Math.max(0, b.count - 1)
-      if (order === "newest") end -= 1
-      else start += 1
-    } else {
-      const nextTokens = cur.tokens - rem
-      const itemRatio = cur.tokens > 0 ? nextTokens / cur.tokens : 0
-      let nextIn = cur.inTok === undefined ? undefined : Math.round(cur.inTok * itemRatio)
-      let nextOut = cur.outTok === undefined ? undefined : Math.round(cur.outTok * itemRatio)
-      if (nextIn !== undefined && nextOut !== undefined && nextIn + nextOut !== nextTokens) {
-        if (nextOut >= nextIn) nextOut = Math.max(0, nextTokens - nextIn)
-        else nextIn = Math.max(0, nextTokens - nextOut)
-      } else if (nextIn !== undefined && nextOut === undefined) {
-        nextIn = nextTokens
-      } else if (nextOut !== undefined && nextIn === undefined) {
-        nextOut = nextTokens
-      }
-      b.items[idx] = {
-        ...cur,
-        tokens: nextTokens,
-        ...(nextIn === undefined ? {} : { inTok: nextIn }),
-        ...(nextOut === undefined ? {} : { outTok: nextOut }),
-      }
-      rem = 0
-    }
-  }
-  if (start > 0 || end < b.items.length) b.items = b.items.slice(start, end)
-  return drop
-}
-
-function seedBaseline(buckets: Record<BucketID, MutableBucket>, prompt: DetailedPrompt) {
-  let skillIndexCount = 0,
-    seq = 0
-  const fill = (
-    b: MutableBucket,
-    total: number,
-    rows: ReadonlyArray<{ id: string; label: string; detail: string; weight: number; ref: ItemRef }>,
-  ) => {
-    const alloc = distribute(
-      rows.map((r) => r.weight),
-      total,
-    )
-    addTokens(b, total, "estimated")
-    b.count += rows.length
-    rows.forEach((r, i) => {
-      const tok = alloc[i] ?? 0
-      if (tok > 0) b.items.push({ id: r.id, label: r.label, detail: r.detail, tokens: tok, ref: r.ref })
+const makePut =
+  (items: EpochItem[], wire: string, role: SCU.RawRole): PutFn =>
+  (category, title, chars, tokens, ref, extra) => {
+    const { meta, ...rest } = extra ?? {}
+    items.push({
+      kind: "wire",
+      part: { slot: "messages", wire, role, category, title, chars, tokens, ref, ...(meta ? { meta } : {}) },
+      ...rest,
     })
   }
-  for (const s of prompt.system) {
-    if (s.tokens <= 0) continue
-    const raw = prompt.rawValues[s.source],
-      b = buckets[s.category]
-    if (s.source === "core/codemode" && raw !== undefined) {
-      const cm = Option.getOrUndefined(decodeCM(raw))
-      if (cm?.namespaces.length) {
-        fill(
-          b,
-          s.tokens,
-          cm.namespaces.map((ns, i) => ({
-            id: `cmcat-${i}-${ns.name}`,
-            label: ns.name,
-            detail: `${ns.entries.length}/${ns.tools.length} shown`,
-            weight: CodeModeCatalog.namespaceLine(ns).length + ns.entries.reduce((a, e) => a + e.line.length + 1, 0),
-            ref: { kind: "instruction_codemode", source: s.source, name: ns.name },
-          })),
-        )
-        continue
-      }
+
+function projectMessages(
+  entries: ReadonlyArray<{ seq: number; message: SessionMessage.MediaInfo }>,
+  targetModel: Model.Ref,
+  toolBlobs: ReadonlyMap<string, BlobMeta>,
+  paths: GlobalPaths,
+): EpochItem[] {
+  const items: EpochItem[] = []
+  let mi = 0
+
+  for (const { seq, message: m } of entries) {
+    if (m.type === "assistant" && m.tokens) {
+      const t = m.tokens
+      items.push({
+        kind: "step",
+        seq,
+        messageID: m.id,
+        prompt: nonNeg(SessionCompaction.promptTokens(t)),
+        input: nonNeg(t.input),
+        output: nonNeg(t.output),
+        reasoning: nonNeg(t.reasoning),
+        cacheRead: nonNeg(t.cache.read),
+        cacheWrite: nonNeg(t.cache.write),
+      })
     }
-    if (s.source === "core/mcp-guidance" && raw !== undefined) {
-      const sv = Option.getOrUndefined(decodeMcp(raw))
-      if (sv?.length) {
-        fill(
-          b,
-          s.tokens,
-          sv.map((x, i) => ({
-            id: `mcp-${i}-${x.server}`,
-            label: x.server || "mcp server",
-            detail: "server instructions",
-            weight: McpInstructions.entries([x]).join("\n").length,
-            ref: { kind: "instruction_mcp", source: s.source, index: i, name: x.server || "mcp server" },
-          })),
-        )
-        continue
+    const wired = toLLMMessages([stubMsg(m)], targetModel)
+    if (wired.length === 0) continue
+
+    if (m.type === "user") {
+      const wm = wired[0]!
+      const skills = (m.skills ?? []).map((s, index) => ({ s, index })).filter((x) => x.s.text !== undefined)
+      const files = m.files ?? []
+      let fi = 0
+      const pick = (pred: (f: Attachment) => boolean, adv: boolean) => {
+        let k = fi
+        while (k < files.length && !pred(files[k]!)) k += 1
+        const file = files[k]
+        if (adv) fi = file ? k + 1 : k
+        return file ? { file, index: k } : undefined
       }
-    }
-    if (s.source === "core/skill-guidance" && raw !== undefined) {
-      const sk = Option.getOrUndefined(decodeSkill(raw))
-      if (sk?.length) {
-        skillIndexCount = sk.length
-        fill(
-          b,
-          s.tokens,
-          sk.map((x, i) => ({
-            id: `skidx-${i}-${x.id || x.name}`,
-            label: x.id || x.name || "skill",
-            detail: "index desc",
-            weight: SkillInstructions.entries([x]).join("\n").length,
-            ref: { kind: "instruction_skill", source: s.source, index: i, name: x.id || x.name || "skill" },
-          })),
+      wm.content.forEach((p, pi) => {
+        const put = makePut(items, wm.content.length > 1 ? `messages[${mi}].content[${pi}]` : `messages[${mi}]`, "user")
+        if (pi < skills.length && p.type === "text") {
+          const { s, index } = skills[pi]!
+          put("skills", s.name, p.text.length, estimateTokens(p.text.length), msgRef(m.id, { index, name: s.name }))
+        } else if (m.text !== "" && pi === skills.length && p.type === "text") {
+          put("chat", snip(m.text) || "User message", p.text.length, estimateTokens(p.text.length), msgRef(m.id))
+        } else if (p.type === "text" && p.text.startsWith("\n\nAttached ")) {
+          const hit = pick((f) => f.mime === "text/plain" || f.mime === "application/x-directory", true)
+          const chars = p.text.length + (hit && "uri" in hit.file ? (hit.file.bytes ?? 0) : 0)
+          put("files", hit?.file.name || "attachment", chars, estimateTokens(chars), msgRef(m.id, fileRefOpts(hit)))
+        } else if (p.type === "text") {
+          const hit = pick((f) => isMediaMime(f.mime), false)
+          put(
+            "files",
+            hit?.file.name || snip(p.text) || "attachment",
+            p.text.length,
+            estimateTokens(p.text.length),
+            msgRef(m.id, fileRefOpts(hit)),
+          )
+        } else if (p.type === "media") {
+          const hit = pick((f) => isMediaMime(f.mime), true)
+          const f = hit?.file
+          const mime = f?.mime ?? p.media.mediaType
+          const isRef = f !== undefined && "uri" in f
+          const bytes = f ? (isRef ? (f.bytes ?? 0) : Math.round(f.data.length * 0.75)) : 0
+          const b64Len = f ? (isRef ? (bytes > 0 ? Math.ceil((bytes * 4) / 3) : f.uri.length) : f.data.length) : 0
+          const dim = isRef && f.width && f.height ? { width: f.width, height: f.height, mime } : undefined
+          const name = f?.name ?? p.filename
+          const ref = msgRef(m.id, { ...(hit ? { index: hit.index } : {}), ...(name ? { name } : {}) })
+          put("media", name || mime, 0, SessionCompaction.estimateMedia(mime, b64Len), ref, {
+            meta: mime,
+            media: { bytes, ...(dim ? { dim } : {}) },
+          })
+        }
+      })
+    } else if (m.type === "synthetic") {
+      const put = makePut(items, `messages[${mi}]`, "user")
+      const slices = classifySynthetic(m, paths)
+      slices.forEach((s, i) =>
+        put(s.cat, s.label, s.chars, s.est, msgRef(m.id, slices.length > 1 ? { index: i } : undefined)),
+      )
+    } else if (m.type === "system") {
+      const put = makePut(items, `messages[${mi}]`, "system")
+      for (const s of routeSystemUpdate(m))
+        put(
+          s.cat,
+          m.description || s.source || "system update",
+          s.chars,
+          s.est,
+          msgRef(m.id, s.source ? { source: s.source } : undefined),
         )
-        continue
-      }
-    }
-    if (s.source === "core/reference-guidance" && raw !== undefined) {
-      const rf = Option.getOrUndefined(decodeRef(raw))
-      if (rf?.length) {
-        fill(
-          b,
-          s.tokens,
-          rf.map((x, i) => ({
-            id: `ref-${i}-${x.name}`,
-            label: x.name || "reference",
-            detail: "project reference",
-            weight: ReferenceInstructions.entries([x]).join("\n").length,
-            ref: { kind: "instruction_reference", source: s.source, index: i, name: x.name || "reference" },
-          })),
+    } else if (m.type === "skill") {
+      makePut(items, `messages[${mi}]`, "user")(
+        "skills",
+        m.name,
+        m.text.length,
+        estimateTokens(m.text.length),
+        msgRef(m.id, { name: m.name }),
+      )
+    } else if (m.type === "shell") {
+      const chars = wired[0]!.content.reduce((s, p) => s + partChars(p), 0)
+      makePut(items, `messages[${mi}]`, "user")(
+        "shell",
+        snip(m.command, 48) || "shell",
+        chars,
+        estimateTokens(chars, 3.5),
+        msgRef(m.id),
+      )
+    } else if (m.type === "location-switched" || m.type === "model-switched") {
+      const chars = wired[0]!.content.reduce((s, p) => s + partChars(p), 0)
+      const label = m.type === "location-switched" ? m.location.directory : "Effort change"
+      makePut(items, `messages[${mi}]`, toRole(wired[0]!.role))(
+        "notices",
+        label,
+        chars,
+        estimateTokens(chars),
+        msgRef(m.id),
+      )
+    } else if (m.type === "compaction") {
+      const nat = isNative(m)
+      wired.forEach((wm, wi) => {
+        const chars = wm.content.reduce((s, p) => s + partChars(p), 0)
+        const tok = nat ? wm.content.reduce((s, p) => s + SessionCompaction.estimatePart(p), 0) : estimateTokens(chars)
+        const ref: SCU.ItemRef = { kind: "compaction", messageID: m.id, ...(wired.length > 1 ? { index: wi } : {}) }
+        makePut(items, `messages[${mi + wi}]`, toRole(wm.role))(
+          "compaction",
+          nat ? "Native compaction window" : "Compaction checkpoint",
+          chars,
+          tok,
+          ref,
         )
-        continue
+      })
+    } else if (m.type === "assistant") {
+      const tools = new Map(
+        m.content.filter((p): p is SessionMessage.AssistantTool => p.type === "tool").map((t) => [t.id, t]),
+      )
+      const rsnParts = wired.reduce((n, wm) => n + wm.content.filter((p) => p.type === "reasoning").length, 0)
+      const rsnTok = m.tokens ? nonNeg(m.tokens.reasoning) : 0
+      let rsnSeen = 0
+      const metaOf = (id: string) => {
+        const t = tools.get(id)
+        return t && (t.state.status === "completed" || t.state.status === "error") ? t.state.metadata : undefined
       }
+      wired.forEach((wm, wi) => {
+        const role = toRole(wm.role)
+        wm.content.forEach((p, pi) => {
+          const put = makePut(
+            items,
+            wm.content.length > 1 ? `messages[${mi + wi}].content[${pi}]` : `messages[${mi + wi}]`,
+            role,
+          )
+          if (p.type === "text") {
+            put("chat", snip(p.text) || "Assistant reply", p.text.length, estimateTokens(p.text.length), {
+              kind: "part",
+              messageID: m.id,
+              index: pi,
+            })
+          } else if (p.type === "reasoning") {
+            const tok =
+              rsnTok > 0 && rsnParts > 0
+                ? Math.floor(rsnTok / rsnParts) + (rsnSeen++ < rsnTok % rsnParts ? 1 : 0)
+                : estimateTokens(p.text.length)
+            put("reasoning", p.text ? snip(p.text) || "Reasoning" : "Encrypted thinking", p.text.length, tok, {
+              kind: "part",
+              messageID: m.id,
+              index: pi,
+              name: "reasoning",
+            })
+          } else if (p.type === "tool-call") {
+            const cls = classifyToolCall(p.name, p.input, metaOf(p.id))
+            const chars = p.name.length + safeJson(p.input).length
+            const ref: SCU.ItemRef = { kind: "part", messageID: m.id, partID: p.id, toolName: p.name }
+            put(cls.cat, cls.label, chars, estimateTokens(chars, 3.5), ref, {
+              gid: `${m.id}:${p.id}`,
+              dir: "in",
+              isCm: cls.isCm,
+            })
+          } else if (p.type === "tool-result") {
+            const cls = classifyToolCall(p.name, tools.get(p.id)?.state.input, metaOf(p.id))
+            const ref: SCU.ItemRef = { kind: "part", messageID: m.id, partID: p.id, toolName: p.name }
+            let textChars = 0
+            if (p.result.type === "content") {
+              p.result.value.forEach((c, ci) => {
+                if (c.type === "text") {
+                  textChars += c.text.length
+                  return
+                }
+                const blob = isToolFileRef(c) ? toolBlobs.get(SessionStored.refHash(c.uri)) : undefined
+                const comma = !blob && c.uri.startsWith("data:") ? c.uri.indexOf(",") : -1
+                const b64Len = blob
+                  ? blob.bytes > 0
+                    ? Math.ceil((blob.bytes * 4) / 3)
+                    : c.uri.length
+                  : comma >= 0
+                    ? c.uri.length - comma - 1
+                    : c.uri.length
+                const bytes = blob ? blob.bytes : comma >= 0 ? Math.round(b64Len * 0.75) : 0
+                const mime = blob?.mime || c.mime
+                const tok = SessionCompaction.estimateMedia(mime, b64Len)
+                if (tok <= 0) return
+                const dim = blob?.width && blob?.height ? { width: blob.width, height: blob.height, mime } : undefined
+                put(
+                  "media",
+                  c.name || mime,
+                  0,
+                  tok,
+                  { ...ref, index: ci, ...(c.name ? { name: c.name } : {}) },
+                  { meta: mime, media: { bytes, ...(dim ? { dim } : {}) } },
+                )
+              })
+            } else {
+              const v = p.result.value
+              textChars = typeof v === "string" ? v.length : safeJson(v).length
+            }
+            if (textChars > 0)
+              put(cls.cat, cls.label, textChars, estimateTokens(textChars, 3.5), ref, {
+                gid: `${m.id}:${p.id}`,
+                dir: "out",
+                isCm: cls.isCm,
+              })
+          }
+        })
+      })
     }
-    addTokens(b, s.tokens, "estimated")
+    mi += wired.length
+  }
+  return items
+}
+
+// Single-pass unscaled attribution stopped at the last measured assistant step so `buckets` and `estimatedTotal`
+// match the prompt sent to `lastStep`. Note: `toLLMMessages` preserves same-model reasoning across turns, though
+// some providers drop prior-turn reasoning server-side on a new user turn.
+function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, topItems: number) {
+  const buckets = new Map<SCU.BucketID, MutBucket>()
+  const getB = (id: SCU.BucketID) => {
+    let b = buckets.get(id)
+    if (!b) buckets.set(id, (b = { tokens: 0, count: 0, inTok: 0, outTok: 0, items: [] }))
+    return b
+  }
+  prompt.system.forEach((s, i) => {
+    if (s.tokens <= 0) return
+    const b = getB(s.category)
+    b.tokens += s.tokens
     b.count += 1
     b.items.push({
-      id: `sys-${++seq}-${s.source}`,
+      id: `sys:${i}:${s.source}`,
       label: s.label,
-      ...(s.meta ? { detail: s.meta } : {}),
       tokens: s.tokens,
+      chars: s.chars,
       ref: s.ref,
+      inTok: 0,
+      outTok: 0,
     })
+  })
+  if (prompt.tools.length > 0) {
+    const chars = toolsLen(prompt.tools)
+    const tokens = estimateTokens(chars, 3.5)
+    if (tokens > 0) {
+      const b = getB("cm_catalog")
+      b.tokens += tokens
+      b.count += 1
+      b.items.push({
+        id: "tools",
+        label: `Tool definitions (${prompt.tools.length})`,
+        tokens,
+        chars,
+        ref: { kind: "tools" },
+        inTok: 0,
+        outTok: 0,
+      })
+    }
   }
-  if (prompt.toolTokens > 0) {
-    addTokens(buckets.cm_catalog, prompt.toolTokens, "estimated")
-    buckets.cm_catalog.count += prompt.toolCount
-    buckets.cm_catalog.items.push({
-      id: `tools-schemas-${prompt.toolCount}`,
-      label: `Native tool schemas (${prompt.toolCount})`,
-      detail: "tool definitions",
-      tokens: prompt.toolTokens,
-      ref: { kind: "tools" },
-    })
-  }
-  return { skillIndexCount, rendered: prompt.available && prompt.system.length > 0 }
-}
 
-function attributeEpoch(epoch: ProjectedEpoch, prompt: DetailedPrompt, topItems: number) {
-  const empty = (): MutableBucket => ({ est: 0, count: 0, provTok: 0, deltaTok: 0, estOnlyTok: 0, items: [] })
-  const buckets: Record<BucketID, MutableBucket> = {
-    codemode: empty(),
-    files: empty(),
-    shell: empty(),
-    agents: empty(),
-    media: empty(),
-    compaction: empty(),
-    notices: empty(),
-    skills: empty(),
-    agents_global: empty(),
-    agents_local: empty(),
-    mcp: empty(),
-    cm_catalog: empty(),
-    baseline: empty(),
-    reasoning: empty(),
-    chat: empty(),
-  }
-  const base = seedBaseline(buckets, prompt)
-  let codeInTok = 0,
-    codeOutTok = 0,
-    execPure = 0,
-    execMixed = 0,
-    skillLoaded = 0,
-    cmUpdates = 0,
-    mcpUpdates = 0
-  let mediaMeasTok = 0,
-    mediaMeasCnt = 0,
-    turnRsnLive = 0,
-    calChars = 0,
-    calToks = 0,
-    rsnSeq = 0
-  let prevOut = 0,
-    prevRsn = 0,
-    totIn = 0,
-    totCr = 0,
-    totCw = 0,
-    misses = 0
-  let prevPrompt: number | undefined,
-    lastStep: StepEvent | undefined,
-    prevModel = "",
-    prevWasUser = false,
-    rsnDropped = false
-  let pendOut: PartItem[] = [],
-    pendIn: PartItem[] = [],
-    pendRsn: Array<Extract<EpochItem, { kind: "reasoning" }>> = []
-  let pendImgs = 0,
-    pendPdfs = 0,
-    pendImgLabel = "",
-    pendImgRef: ItemRef | undefined
-  const steps: Step[] = []
+  const lastIdx = items.findLastIndex((e) => e.kind === "step")
+  const merged = new Map<string, MutItem>()
+  const steps: SCU.Step[] = []
+  const pending = new Map<SCU.BucketID, number>()
+  let pendingEvs: WireEvent[] = []
+  const dims: SCU.MediaDim[] = []
+  let top = { tok: -1, label: "" }
+  let prevPrompt: number | undefined
+  let lastStep: StepEvent | undefined
+  let totIn = 0
+  let totCr = 0
+  let totCw = 0
+  let misses = 0
+  let mediaCount = 0
+  let mediaBytes = 0
+  let seq = 0
 
-  for (const ev of epoch.items) {
-    if (ev.kind === "user_boundary") {
-      prevWasUser = true
-      continue
-    }
-    if (ev.kind === "stat") {
-      execPure += ev.execPure ?? 0
-      execMixed += ev.execMixed ?? 0
-      skillLoaded += ev.skillLoaded ?? 0
-      cmUpdates += ev.cmUpdate ?? 0
-      mcpUpdates += ev.mcpUpdate ?? 0
-      continue
-    }
-    if (ev.kind === "part") {
-      if (!ev.skipUsage) (ev.isModelOutput ? pendOut : pendIn).push(ev)
-      continue
-    }
-    if (ev.kind === "reasoning") {
-      pendRsn.push(ev)
-      continue
-    }
-    if (ev.kind === "media") {
-      pendImgs += ev.count
-      pendPdfs += ev.pdfs
-      if (!pendImgLabel && ev.label) pendImgLabel = ev.label
-      if (!pendImgRef && ev.ref) pendImgRef = ev.ref
-      continue
-    }
-
-    const isFirst = prevPrompt === undefined,
-      delta = isFirst ? ev.prompt : ev.prompt - prevPrompt!
-    const mk = `${ev.model.providerID}/${ev.model.id}`,
-      switched = prevModel !== "" && mk !== prevModel,
-      stepIdx = steps.length + 1
-    const outEst = pendOut.reduce((s, e) => s + e.est, 0),
-      inEst = pendIn.reduce((s, e) => s + e.est, 0),
-      inChars = pendIn.reduce((s, e) => s + e.chars, 0)
-    let outAlloc = pendOut.map((e) => e.est),
-      inAlloc = pendIn.map((e) => e.est)
-    let outSrc: Measurement = "estimated",
-      inSrc: Measurement = "estimated",
-      imgSrc: Measurement = "estimated",
-      rsnAdd = 0,
-      imgAdd = 0
-
-    if (isFirst) {
-      rsnAdd = pendRsn.reduce((s, e) => s + e.est, 0)
-      if (pendImgs > 0) imgAdd = mediaEstFor(pendImgs, pendPdfs)
-    } else if (switched) {
-      if (delta < 0 && buckets.reasoning.est > 0) subtractBucket(buckets.reasoning, -delta + prevOut + inEst, "newest")
-      const pendMediaEst = pendImgs > 0 ? mediaEstFor(pendImgs, pendPdfs) : 0
-      const curSum = BUCKET_ORDER.reduce((s, id) => s + buckets[id].est, 0)
-      const target = Math.max(0, ev.prompt - outEst - inEst - pendMediaEst)
-      const ratio = curSum > 0 && target > 0 ? Math.max(0.45, Math.min(2.2, target / curSum)) : 1
-      if (Math.abs(ratio - 1) > 0.02) {
-        for (const id of BUCKET_ORDER) {
-          const b = buckets[id]
-          if (b.est <= 0) continue
-          b.est = Math.round(b.est * ratio)
-          b.provTok = Math.min(b.est, Math.round(b.provTok * ratio))
-          b.deltaTok = Math.min(Math.max(0, b.est - b.provTok), Math.round(b.deltaTok * ratio))
-          b.estOnlyTok = Math.max(0, b.est - b.provTok - b.deltaTok)
-          b.items = b.items.map((it) => scaleItem(it, ratio)).filter((it) => it.tokens > 0)
-          if (b.est === 0) b.count = 0
-        }
-        codeInTok = Math.round(codeInTok * ratio)
-        codeOutTok = Math.round(codeOutTok * ratio)
-        mediaMeasTok = Math.round(mediaMeasTok * ratio)
-      }
-      if (pendImgs > 0) imgAdd = pendMediaEst
-      turnRsnLive = 0
-      calChars = 0
-      calToks = 0
-    } else if (delta < 0) {
-      const drop = -delta
-      if (prevWasUser && turnRsnLive > 0) {
-        rsnDropped = true
-        subtractBucket(buckets.reasoning, Math.min(turnRsnLive, drop + prevOut + inEst), "newest")
-        turnRsnLive = 0
-      } else if (!prevWasUser && drop >= 800 && buckets.media.est > 0)
-        mediaMeasTok = Math.max(0, mediaMeasTok - subtractBucket(buckets.media, drop + prevOut + inEst, "oldest"))
-      if (prevOut > 0 && pendOut.length) {
-        outAlloc = distribute(
-          pendOut.map((e) => e.chars),
-          prevOut,
-        )
-        outSrc = "provider"
-      }
+  const commit = (ev: WireEvent, tokens: number) => {
+    if (tokens <= 0) return
+    const { category, title, chars, ref } = ev.part
+    const b = getB(category)
+    b.tokens += tokens
+    if (ev.isCm && ev.dir === "in") b.inTok += tokens
+    if (ev.isCm && ev.dir === "out") b.outTok += tokens
+    const hit = ev.gid ? merged.get(ev.gid) : undefined
+    if (hit) {
+      hit.tokens += tokens
+      hit.chars += chars
+      if (ev.dir === "in") hit.inTok += tokens
+      if (ev.dir === "out") hit.outTok += tokens
     } else {
-      const usedOut = Math.min(prevOut > 0 && pendOut.length ? prevOut : outEst, delta)
-      if (pendOut.length) {
-        outAlloc = distribute(
-          pendOut.map((e) => e.chars),
-          usedOut,
-        )
-        if (prevOut > 0) outSrc = "provider"
+      const it: MutItem = {
+        id: ev.gid ?? `item:${++seq}`,
+        label: title,
+        tokens,
+        chars,
+        ...(ref ? { ref } : {}),
+        inTok: ev.dir === "in" ? tokens : 0,
+        outTok: ev.dir === "out" ? tokens : 0,
       }
-      const remOut = Math.max(0, delta - usedOut),
-        rsnTarget = prevRsn > 0 ? prevRsn : pendRsn.reduce((s, e) => s + e.est, 0)
-      const inEstCal =
-        inChars > 0
-          ? Math.round(inChars / (calToks >= 2000 ? Math.max(1.8, Math.min(4.5, calChars / calToks)) : 3.1))
-          : 0
-      if (pendImgs === 0) {
-        if (rsnTarget > 0) {
-          const gap = remOut - inEstCal
-          if (prevWasUser && gap < rsnTarget * 0.35) {
-            rsnDropped = true
-            if (gap < -200 && turnRsnLive > 0) subtractBucket(buckets.reasoning, Math.min(turnRsnLive, -gap), "newest")
-            turnRsnLive = 0
-          } else rsnAdd = Math.min(rsnTarget, Math.max(0, remOut - Math.round(inChars / 6.5)))
-        }
-        if (prevWasUser && turnRsnLive > 0 && remOut < inEstCal - 200) {
-          subtractBucket(buckets.reasoning, Math.min(turnRsnLive, inEstCal - remOut), "newest")
-          rsnDropped = true
-          turnRsnLive = 0
-        }
-        if (prevWasUser) turnRsnLive = 0
-        const budget = Math.max(0, remOut - rsnAdd)
-        if (pendIn.length && inChars > 0 && budget > 0) {
-          const cpt = inChars / budget
-          if (cpt >= 0.9 && cpt <= 7.5) {
-            inAlloc = distribute(
-              pendIn.map((e) => e.chars),
-              budget,
-            )
-            inSrc = "delta"
-            if (inChars >= 400 && cpt >= 1.5 && cpt <= 5.0) {
-              calChars += inChars
-              calToks += budget
-            }
-          }
-        } else if (!pendIn.length && rsnTarget > 0 && remOut > rsnAdd && remOut <= rsnTarget * 1.15) rsnAdd = remOut
-      } else {
-        if (rsnTarget > 0 && (!prevWasUser || remOut > rsnTarget + inEstCal + pendImgs * 180))
-          rsnAdd = Math.min(rsnTarget, Math.max(0, remOut - inEstCal))
-        const rem = Math.max(0, remOut - rsnAdd),
-          textUse = Math.min(rem, inEstCal),
-          cand = rem - textUse
-        if (pendIn.length)
-          inAlloc = distribute(
-            pendIn.map((e) => e.chars),
-            textUse,
-          )
-        if (
-          cand / pendImgs >= 120 &&
-          cand <= (pendImgs - pendPdfs) * 6_000 + pendPdfs * 60_000 &&
-          textUse <= Math.max(4200, cand * 3.5)
-        ) {
-          imgAdd = cand
-          imgSrc = "delta"
-          mediaMeasTok += cand
-          mediaMeasCnt += pendImgs
-        } else imgAdd = mediaEstFor(pendImgs, pendPdfs)
-      }
+      b.count += 1
+      b.items.push(it)
+      if (ev.gid) merged.set(ev.gid, it)
     }
+    pending.set(category, (pending.get(category) ?? 0) + tokens)
+    if (tokens > top.tok) top = { tok: tokens, label: title }
+  }
 
-    const merged = new Map<
-      string,
-      {
-        id: string
-        cat: BucketID
-        label: string
-        detail: string
-        fixed: boolean
-        tokens: number
-        inTok: number
-        outTok: number
-        ref?: ItemRef
+  for (const ev of items.slice(0, lastIdx >= 0 ? lastIdx + 1 : items.length)) {
+    if (ev.kind === "wire") {
+      if (ev.media) {
+        mediaCount += 1
+        mediaBytes += ev.media.bytes
+        if (ev.media.dim) dims.push(ev.media.dim)
       }
-    >()
-    const record = (e: PartItem, tok: number, isModelOutput: boolean, src: Measurement) => {
-      if (tok <= 0) return
-      addTokens(buckets[e.cat], tok, src)
-      if (e.isCm) {
-        if (isModelOutput) codeInTok += tok
-        else codeOutTok += tok
-      }
-      const cur = merged.get(e.gid)
-      if (cur) {
-        cur.tokens += tok
-        if (isModelOutput) cur.inTok += tok
-        else cur.outTok += tok
-        return
-      }
-      merged.set(e.gid, {
-        id: e.gid,
-        cat: e.cat,
-        label: e.label,
-        detail: e.detail,
-        fixed: e.detailFixed ?? true,
-        tokens: tok,
-        inTok: isModelOutput ? tok : 0,
-        outTok: isModelOutput ? 0 : tok,
-        ...(e.ref ? { ref: e.ref } : {}),
-      })
+      if (ev.part.tokens > 0) pendingEvs.push(ev)
+      continue
     }
-    pendOut.forEach((e, i) => record(e, outAlloc[i] ?? 0, true, outSrc))
-    pendIn.forEach((e, i) => record(e, inAlloc[i] ?? 0, false, inSrc))
-
-    const catSum = new Map<BucketID, number>()
-    let topLabel = "",
-      topTok = -1
-    const track = (cat: BucketID, label: string, tok: number) => {
-      catSum.set(cat, (catSum.get(cat) ?? 0) + tok)
-      if (tok > topTok) {
-        topTok = tok
-        topLabel = label
+    const isFirst = prevPrompt === undefined
+    const delta = isFirst ? ev.prompt : ev.prompt - prevPrompt!
+    // When a provider drops prior-turn thinking on a new user turn, prompt tokens drop sharply.
+    if (!isFirst && delta < 0) {
+      const rsn = buckets.get("reasoning")
+      if (rsn && rsn.tokens > 0) {
+        const keep = Math.max(0, rsn.tokens + delta)
+        const scale = keep / rsn.tokens
+        rsn.tokens = keep
+        for (const it of rsn.items) it.tokens = Math.round(it.tokens * scale)
+        rsn.items = rsn.items.filter((it) => it.tokens > 0)
+        rsn.count = rsn.items.length
       }
     }
-    for (const m of merged.values()) {
-      buckets[m.cat].count += 1
-      const detail =
-        m.cat === "codemode" && m.inTok + m.outTok > 0 && !m.fixed
-          ? `${m.detail ? `${m.detail} · ` : ""}${Math.round((m.outTok / (m.inTok + m.outTok)) * 100)}% out`
-          : m.detail
-      buckets[m.cat].items.push({
-        id: m.id,
-        label: m.label,
-        ...(detail ? { detail } : {}),
-        tokens: m.tokens,
-        ...(m.inTok ? { inTok: m.inTok } : {}),
-        ...(m.outTok ? { outTok: m.outTok } : {}),
-        step: stepIdx,
-        ...(m.ref ? { ref: m.ref } : {}),
-      })
-      track(m.cat, m.label, m.tokens)
-    }
-    if (rsnAdd > 0) {
-      addTokens(buckets.reasoning, rsnAdd, prevRsn > 0 ? "provider" : "estimated")
-      buckets.reasoning.count += Math.max(1, pendRsn.length)
-      turnRsnLive += rsnAdd
-      const vis = pendRsn.find((r) => r.text.trim()),
-        first = vis ?? pendRsn[0]
-      const label = vis ? cleanReasoningLabel(vis.text) : "Encrypted thinking"
-      buckets.reasoning.items.push({
-        id: `rsn-${++rsnSeq}`,
-        label,
-        detail: prevRsn > 0 ? "provider measured" : "visible text",
-        tokens: rsnAdd,
-        outTok: rsnAdd,
-        step: stepIdx,
-        ...(first ? { ref: first.ref } : {}),
-      })
-      track("reasoning", label, rsnAdd)
-    }
-    if (imgAdd > 0) {
-      addTokens(buckets.media, imgAdd, imgSrc)
-      buckets.media.count += pendImgs
-      const allPdf = pendPdfs > 0 && pendPdfs === pendImgs,
-        per = Math.round(imgAdd / pendImgs)
-      const label =
-        pendImgLabel ||
-        (allPdf
-          ? `${pendPdfs} ${pendPdfs === 1 ? "PDF" : "PDFs"}`
-          : `${pendImgs} ${pendImgs === 1 ? "image" : "images"}`)
-      buckets.media.items.push({
-        id: `img-s-${stepIdx}`,
-        label,
-        detail: allPdf ? `~${per} tok/pdf` : `~${per} tok/img`,
-        tokens: imgAdd,
-        outTok: imgAdd,
-        step: stepIdx,
-        ...(pendImgRef ? { ref: pendImgRef } : {}),
-      })
-      track("media", label, imgAdd)
-    }
-
-    let primaryCat: BucketID = isFirst ? "baseline" : "codemode",
-      bestCat = -1
-    for (const [c, t] of catSum)
-      if (t > bestCat) {
-        bestCat = t
-        primaryCat = c
-      }
-    steps.push({
-      index: stepIdx,
-      messageID: ev.messageID,
-      prompt: ev.prompt,
-      delta,
-      cacheRead: ev.cacheRead,
-      cachePct: Math.round((ev.cacheRead / ev.prompt) * 100),
-      modelSwitched: switched,
-      afterCompaction: ev.afterCompaction && isFirst,
-      primaryCat,
-      label: (isFirst ? "initial request" : topLabel || (prevWasUser ? "user turn" : "continuation")).slice(0, 36),
+    // Auto-calibrate each post-initial step's pending items to the exact provider prompt delta
+    // when the ratio is plausible (handles Claude/Gemini/GPT tokenizers and media without model tables).
+    const estSum = pendingEvs.reduce((s, e) => s + e.part.tokens, 0)
+    const ratio = !isFirst && delta > 0 && estSum > 0 ? delta / estSum : 1
+    const useDelta = !isFirst && delta > 0 && estSum > 0 && ratio >= 0.3 && ratio <= 3.0
+    let rem = delta
+    pendingEvs.forEach((pe, idx) => {
+      const tok = useDelta
+        ? idx === pendingEvs.length - 1
+          ? Math.max(0, rem)
+          : Math.round(pe.part.tokens * ratio)
+        : pe.part.tokens
+      rem -= tok
+      commit(pe, tok)
     })
-
-    prevPrompt = ev.prompt
-    prevOut = ev.output
-    prevRsn = ev.reasoning
-    prevModel = mk
-    prevWasUser = false
-    lastStep = ev
+    let primary: SCU.BucketID | undefined
+    let best = -1
+    for (const [cat, tok] of pending) if (tok > best) [primary, best] = [cat, tok]
+    if (!primary && isFirst && prompt.system.length > 0) primary = "baseline"
+    const label = (top.label || (isFirst ? "initial request" : "continuation")).slice(0, 64)
+    const { kind: _k, ...nums } = ev
+    steps.push({
+      ...nums,
+      delta,
+      ...(primary ? { primary } : {}),
+      label,
+    })
     totIn += ev.input
     totCr += ev.cacheRead
     totCw += ev.cacheWrite
-    if (steps.length > 1 && ev.cacheRead / ev.prompt < 0.5) misses += 1
-    pendOut = []
-    pendIn = []
-    pendRsn = []
-    pendImgs = 0
-    pendPdfs = 0
-    pendImgLabel = ""
-    pendImgRef = undefined
+    if (steps.length > 1 && ev.prompt > 0 && ev.cacheRead / ev.prompt < 0.5) misses += 1
+    prevPrompt = ev.prompt
+    lastStep = ev
+    pending.clear()
+    pendingEvs = []
+    top = { tok: -1, label: "" }
   }
+  // If session has no measured assistant step yet, commit raw estimated items as-is.
+  if (lastIdx < 0) for (const pe of pendingEvs) commit(pe, pe.part.tokens)
 
-  const measured = lastStep?.prompt ?? 0,
-    estTotal = BUCKET_ORDER.reduce((s, id) => s + buckets[id].est, 0)
-  const over = measured > 0 && estTotal > measured ? (estTotal - measured) / measured : 0
-  const overPct = over > 0 ? Math.max(1, Math.round(over * 100)) : 0
-  const scale = over > 0 && over <= 0.15 ? measured / estTotal : 1
-  const reconcile: Reconcile =
-    measured <= 0
-      ? { kind: "no_request" }
-      : estTotal <= measured
-        ? { kind: "under", unattributed: measured - estTotal }
-        : over <= 0.05
-          ? { kind: "tolerance", overPct, scale }
-          : over <= 0.15
-            ? { kind: "drift", overPct, scale }
-            : { kind: "mismatch", overPct }
-  const scaled = reconcile.kind === "tolerance" || reconcile.kind === "drift"
-  const denom = measured > 0 && reconcile.kind !== "mismatch" ? measured : Math.max(1, estTotal)
+  const built: SCU.Bucket[] = [...buckets.entries()]
+    .filter(([, b]) => b.tokens > 0)
+    .map(([id, b]) => ({
+      id,
+      tokens: b.tokens,
+      count: b.count,
+      ...(id === "codemode" && b.inTok > 0 ? { inTok: b.inTok } : {}),
+      ...(id === "codemode" && b.outTok > 0 ? { outTok: b.outTok } : {}),
+      items: b.items
+        .toSorted((a, c) => c.tokens - a.tokens)
+        .slice(0, topItems)
+        .map(({ inTok, outTok, ...r }): SCU.BucketItem => ({
+          ...r,
+          ...(id === "codemode" && inTok > 0 ? { inTok } : {}),
+          ...(id === "codemode" && outTok > 0 ? { outTok } : {}),
+        })),
+    }))
+    .toSorted((a, b) => b.tokens - a.tokens)
 
-  const builtBuckets: Bucket[] = BUCKET_ORDER.flatMap((id): Bucket[] => {
-    const b = buckets[id]
-    if (b.est <= 0) return []
-    const tokens = scaled ? Math.round(b.est * scale) : b.est
-    const mKind: Measurement =
-      b.provTok > 0 && !b.deltaTok && !b.estOnlyTok
-        ? "provider"
-        : b.provTok + b.deltaTok > b.estOnlyTok
-          ? "delta"
-          : "estimated"
-    const meta: BucketMeta | undefined =
-      id === "codemode"
-        ? {
-            inTok: scaled ? Math.round(codeInTok * scale) : codeInTok,
-            outTok: scaled ? Math.round(codeOutTok * scale) : codeOutTok,
-            pureCount: execPure,
-            mixedCount: execMixed,
-          }
-        : id === "skills"
-          ? { indexCount: base.skillIndexCount, loadedCount: skillLoaded }
-          : id === "cm_catalog" && cmUpdates > 0
-            ? { updateCount: cmUpdates }
-            : id === "mcp" && mcpUpdates > 0
-              ? { updateCount: mcpUpdates }
-              : id === "baseline"
-                ? { rendered: base.rendered }
-                : undefined
-    const items = (scaled ? b.items.map((it) => scaleItem(it, scale)) : b.items)
-      .toSorted((a, c) => c.tokens - a.tokens)
-      .slice(0, topItems)
-    return [
-      {
-        id,
-        group: SETUP_BUCKETS.has(id) ? "setup" : "session",
-        tokens,
-        shareUsed: tokens / denom,
-        count: nonNegInt(b.count),
-        measured: mKind,
-        ...(meta ? { meta } : {}),
-        items,
-      },
-    ]
-  }).toSorted((a, b) => b.tokens - a.tokens || buckets[b.id].est - buckets[a.id].est)
-
-  const lastPct = measured > 0 ? Math.round(((lastStep?.cacheRead ?? 0) / measured) * 100) : 0
-  const sessSum = totIn + totCr + totCw
+  const last = {
+    input: lastStep?.input ?? 0,
+    cacheRead: lastStep?.cacheRead ?? 0,
+    cacheWrite: lastStep?.cacheWrite ?? 0,
+  }
   return {
     lastStep,
-    reconcile,
-    reasoningDroppedOnTurn: rsnDropped,
-    buckets: builtBuckets,
+    estimatedTotal: built.reduce((s, b) => s + b.tokens, 0),
+    buckets: built,
     steps: steps.slice(-200),
-    mediaMeasuredTok: scaled ? Math.round(mediaMeasTok * scale) : mediaMeasTok,
-    mediaMeasuredCount: mediaMeasCnt,
-    cache: {
-      lastPct,
-      sessionPct: sessSum > 0 ? Math.round((totCr / sessSum) * 10_000) / 100 : lastPct,
-      last: { input: lastStep?.input ?? 0, read: lastStep?.cacheRead ?? 0, write: lastStep?.cacheWrite ?? 0 },
-      session: { input: totIn, read: totCr, write: totCw },
-      misses,
-      steps: steps.length,
-    },
+    media: { count: mediaCount, bytes: mediaBytes, ...(dims.length > 0 ? { dims } : {}) },
+    cache: { last, session: { input: totIn, cacheRead: totCr, cacheWrite: totCw }, misses },
   }
 }
 
 const resolveWindowLimits = Effect.fnUntraced(function* (modelRef: Model.Ref | undefined) {
   const models = modelRef ? Option.getOrUndefined(yield* Effect.serviceOption(Model.Service)) : undefined
   const info = modelRef && models ? yield* models.get(modelRef.providerID, modelRef.id) : undefined
-  const limit = info ? nonNegInt(SessionCompaction.inputWindow(info.limit)) : 0
-  if (!info || limit <= 0) return {}
+  const limit = info ? nonNeg(SessionCompaction.inputWindow(info.limit)) : 0
+  if (!info || limit <= 0) return { limit: 0 }
   const cfg = Option.getOrUndefined(yield* Effect.serviceOption(Config.Service))
   let buffer: SessionCompaction.Settings["buffer"]
-  if (cfg)
+  if (cfg) {
     for (const e of (yield* cfg.entries()) as readonly Entry[])
       if (e.type === "document" && e.info.compaction?.buffer !== undefined) buffer = e.info.compaction.buffer
+  }
   const ceiling = SessionCompaction.calculateCeiling(info.limit, buffer)
   if (!Number.isFinite(ceiling)) return { limit }
   const compactionTrigger = Math.max(0, Math.min(limit, Math.round(ceiling)))
   return { limit, compactionTrigger, reserve: Math.max(0, limit - compactionTrigger) }
 })
 
-const globalPaths = Effect.fnUntraced(function* (): Effect.fn.Return<GlobalPaths> {
+const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, includeText: boolean) {
+  const { db } = yield* Database.Service
   const g = Option.getOrUndefined(yield* Effect.serviceOption(Global.Service))
-  return { home: g?.home ?? "", config: g?.config ?? "" }
+  const paths: GlobalPaths = { home: g?.home ?? "", config: g?.config ?? "" }
+
+  const header = yield* db
+    .select({
+      directory: SessionTable.directory,
+      workspaceID: SessionTable.workspace_id,
+      model: SessionTable.model,
+      epochStart: InstructionStateTable.epoch_start,
+      initialValues: InstructionStateTable.initial_values,
+    })
+    .from(SessionTable)
+    .leftJoin(InstructionStateTable, eq(InstructionStateTable.session_id, SessionTable.id))
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (!header) return yield* new SessionErrors.NotFoundError({ sessionID })
+
+  const byS = eq(SessionMessageTable.session_id, sessionID)
+  const modelCol = sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')`
+  const nativeCol = sql<number>`coalesce(json_extract(${SessionMessageTable.data}, '$.native.messages'), json_extract(${SessionMessageTable.data}, '$.providerContext')) is not null`
+  const completedComp = and(
+    byS,
+    eq(SessionMessageTable.type, "compaction"),
+    sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+  )
+  const [maxRow, lastAsst, compRows] = yield* Effect.all(
+    [
+      db
+        .select({ maxSeq: sql<number | null>`max(${SessionMessageTable.seq})` })
+        .from(SessionMessageTable)
+        .where(byS)
+        .get()
+        .pipe(Effect.orDie),
+      db
+        .select({ model: modelCol })
+        .from(SessionMessageTable)
+        .where(and(byS, eq(SessionMessageTable.type, "assistant")))
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie),
+      db
+        .select({ seq: SessionMessageTable.seq, model: modelCol, isNative: nativeCol })
+        .from(SessionMessageTable)
+        .where(completedComp)
+        .orderBy(desc(SessionMessageTable.seq))
+        .all()
+        .pipe(Effect.orDie),
+    ],
+    { concurrency: "unbounded" },
+  )
+
+  const model =
+    (lastAsst?.model ? Option.getOrUndefined(decodeModelJson(lastAsst.model)) : undefined) ??
+    (header.model ? toModelRef(header.model) : undefined)
+  const sameModel = (m: Model.Ref | undefined) => !model || (m?.providerID === model.providerID && m.id === model.id)
+  const canReplay = (m: SessionMessage.MediaInfo) =>
+    !isNative(m) || (sameModel(m.model) && Option.isSome(decodeNativeWindow(m.native.messages)))
+  const bounds = [
+    ...compRows
+      .filter((r) => !r.isNative || sameModel(r.model ? Option.getOrUndefined(decodeModelJson(r.model)) : undefined))
+      .map((r) => r.seq),
+    undefined,
+  ]
+
+  let active: Array<{ seq: number; message: SessionMessage.MediaInfo }> = []
+  for (const bound of bounds) {
+    const where = bound === undefined ? byS : and(byS, gte(SessionMessageTable.seq, bound))
+    const rows = yield* db
+      .select()
+      .from(SessionMessageTable)
+      .where(where)
+      .orderBy(asc(SessionMessageTable.seq))
+      .all()
+      .pipe(Effect.orDie)
+    const decoded = yield* SessionHistory.decodeMessageRowsWithRefs(db, rows)
+    if (bound !== undefined && decoded[0] && !canReplay(decoded[0])) continue
+    active = rows.map((row, i) => ({ seq: row.seq, message: decoded[i]! }))
+    break
+  }
+  const first = active[0]
+  if (first?.message.type === "compaction" && first.message.status === "completed")
+    active[0] = { ...first, message: yield* hydrateRecentText(db, sessionID, first.seq, first.message) }
+
+  const native = active.findLast((e) => isNative(e.message))
+  const epochStart = header.epochStart ?? Number.POSITIVE_INFINITY
+  const visible = active.filter(
+    (e) =>
+      !(e.message.type === "system" && native && e.seq < native.seq) &&
+      !(e.message.type === "system" && e.message.metadata?.notice === "instructions" && e.seq < epochStart) &&
+      canReplay(e.message),
+  )
+
+  const [rawValues, toolBlobs] = yield* Effect.all(
+    [
+      loadInstructionBlobs(db, header.initialValues),
+      loadToolBlobMeta(
+        db,
+        visible.map((e) => e.message),
+      ),
+    ],
+    { concurrency: "unbounded" },
+  )
+  const prompt = yield* resolvePrompt(
+    sessionID,
+    model,
+    header.directory,
+    header.workspaceID ?? undefined,
+    rawValues,
+    includeText,
+    paths,
+  )
+  const items = projectMessages(visible, model ?? FALLBACK_MODEL, toolBlobs, paths)
+  const lastStep = items.findLast((e): e is StepEvent => e.kind === "step")
+  return {
+    sessionID,
+    throughSeq: nonNeg(maxRow?.maxSeq),
+    compactionCount: compRows.length,
+    model,
+    prompt,
+    items,
+    measuredPrompt: lastStep?.prompt ?? 0,
+  }
 })
 
 export const get = Effect.fn("SessionContextUsage.get")(function* (
   input: Input,
-): Effect.fn.Return<Info, SessionErrors.NotFoundError | SessionErrors.MessageDecodeError, Database.Service> {
-  const { db } = yield* Database.Service
-  const paths = yield* globalPaths()
-  const { header, epoch } = yield* getEpoch(db, input.sessionID, paths)
-  const model = epoch.lastModel ?? epoch.sessionModel
-  const [limits, detailed] = yield* Effect.all(
-    [
-      resolveWindowLimits(model),
-      resolvePrompt({
-        db,
-        sessionID: input.sessionID,
-        agent: header.agent ?? undefined,
-        model,
-        sessionModel: epoch.sessionModel,
-        instEpoch: header.instEpoch,
-        instThrough: header.instThrough,
-        targetLocation: { directory: header.directory, workspaceID: header.workspaceID ?? undefined },
-        rawValues: epoch.rawValues,
-        includeText: input.includeText === true,
-        paths,
-      }),
-    ],
-    { concurrency: "unbounded" },
-  )
-  const attr = attributeEpoch(epoch, detailed, input.topItems ?? 12)
+): Effect.fn.Return<SCU.Info, SessionErrors.NotFoundError | SessionErrors.MessageDecodeError, Database.Service> {
+  const p = yield* loadAndPrepare(input.sessionID, input.includeText === true)
+  const limits = yield* resolveWindowLimits(p.model)
+  const attr = attributeEpoch(p.items, p.prompt, input.topItems ?? 12)
+  const system = p.prompt.system.map(({ label, source, chars, tokens, text }) => ({
+    label,
+    source,
+    chars,
+    tokens,
+    ...(text !== undefined ? { text } : {}),
+  }))
+  const window: SCU.Window = {
+    measured: attr.lastStep?.prompt ?? 0,
+    ...limits,
+    lastOutput: attr.lastStep?.output ?? 0,
+    lastReasoning: attr.lastStep?.reasoning ?? 0,
+    ...(p.model ? { model: p.model } : {}),
+  }
   return {
-    sessionID: epoch.sessionID,
-    throughSeq: epoch.throughSeq,
-    compacted: epoch.compactionCount > 0,
-    compactionCount: epoch.compactionCount,
-    window: {
-      measured: attr.lastStep?.prompt ?? 0,
-      ...limits,
-      lastOutput: attr.lastStep?.output ?? 0,
-      lastReasoning: attr.lastStep?.reasoning ?? 0,
-      ...(model ? { model } : {}),
-    },
+    sessionID: p.sessionID,
+    throughSeq: p.throughSeq,
+    compacted: p.compactionCount > 0,
+    compactionCount: p.compactionCount,
+    estimatedTotal: attr.estimatedTotal,
+    window,
     cache: attr.cache,
-    reconcile: attr.reconcile,
-    reasoningNativeBytes: epoch.reasoningNativeBytes,
-    reasoningDroppedOnTurn: attr.reasoningDroppedOnTurn,
-    media: { ...epoch.media, measuredTokens: attr.mediaMeasuredTok, measuredCount: attr.mediaMeasuredCount },
-    prompt: toPromptSummary(detailed),
+    media: attr.media,
+    prompt: { source: p.prompt.source, system, tools: p.prompt.tools },
     buckets: attr.buckets,
     steps: attr.steps,
   }
@@ -1617,37 +937,17 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
 /** Returns a lightweight, wire-ordered provider request index without embedding message bodies. */
 export const raw = Effect.fn("SessionContextUsage.raw")(function* (
   input: RawInput,
-): Effect.fn.Return<RawInfo, SessionErrors.NotFoundError | SessionErrors.MessageDecodeError, Database.Service> {
-  const { db } = yield* Database.Service
-  const paths = yield* globalPaths()
-  const includePrompt = input.includePrompt === true
-  const { header, epoch } = yield* getEpoch(db, input.sessionID, paths)
-  const model = epoch.lastModel ?? epoch.sessionModel
-  const detailed = yield* resolvePrompt({
-    db,
-    sessionID: input.sessionID,
-    agent: header.agent ?? undefined,
-    model,
-    sessionModel: epoch.sessionModel,
-    instEpoch: header.instEpoch,
-    instThrough: header.instThrough,
-    targetLocation: { directory: header.directory, workspaceID: header.workspaceID ?? undefined },
-    rawValues: epoch.rawValues,
-    includeText: includePrompt,
-    paths,
-  })
-
-  const parts: RawPart[] = []
+): Effect.fn.Return<SCU.RawInfo, SessionErrors.NotFoundError | SessionErrors.MessageDecodeError, Database.Service> {
+  const keep = input.includePrompt === true
+  const p = yield* loadAndPrepare(input.sessionID, keep)
+  const parts: SCU.RawPart[] = []
   let offsetTokens = 0
-  let totalChars = 0
-  const push = (part: Omit<RawPart, "index" | "offsetTokens">) => {
-    const tokens = nonNegInt(part.tokens)
-    const chars = nonNegInt(part.chars)
-    parts.push({ index: parts.length, ...part, chars, tokens, offsetTokens })
+  const push = (draft: RawDraft) => {
+    const tokens = nonNeg(draft.tokens)
+    parts.push({ index: parts.length, ...draft, chars: nonNeg(draft.chars), tokens, offsetTokens })
     offsetTokens += tokens
-    totalChars += chars
   }
-  for (const s of detailed.system) {
+  for (const s of p.prompt.system)
     push({
       slot: "system",
       wire: s.wire,
@@ -1656,74 +956,38 @@ export const raw = Effect.fn("SessionContextUsage.raw")(function* (
       title: s.label,
       chars: s.chars,
       tokens: s.tokens,
-      ...(s.meta ? { meta: s.meta } : {}),
       ref: s.ref,
-      ...(includePrompt && s.text !== undefined ? { text: s.text } : {}),
+      ...(keep && s.text !== undefined ? { text: s.text } : {}),
     })
-  }
-  if (detailed.toolCount > 0) {
-    const toolsJson = includePrompt ? `[${detailed.tools.map((t) => t.text ?? "").join(",")}]` : undefined
+  if (p.prompt.tools.length > 0) {
+    const n = p.prompt.tools.length
+    const text = keep
+      ? `[${p.prompt.tools
+          .map((t) => t.text)
+          .filter(Boolean)
+          .join(",")}]`
+      : undefined
+    const chars = text !== undefined ? text.length : toolsLen(p.prompt.tools)
     push({
       slot: "tools",
       wire: "tools.definitions[]",
       role: "tools",
       category: "cm_catalog",
-      title: `Tool definitions (${detailed.toolCount})`,
-      chars: detailed.toolChars,
-      tokens: detailed.toolTokens,
-      meta: `${detailed.toolCount} ${detailed.toolCount === 1 ? "tool" : "tools"}`,
+      title: `Tool definitions (${n})`,
+      chars,
+      tokens: estimateTokens(chars, 3.5),
+      meta: `${n} ${n === 1 ? "tool" : "tools"}`,
       ref: { kind: "tools" },
-      ...(toolsJson === undefined ? {} : { text: toolsJson }),
+      ...(text !== undefined ? { text } : {}),
     })
   }
-  for (const it of epoch.items) {
-    if (it.kind === "part" && !it.skipRaw) {
-      push({
-        slot: "messages",
-        wire: it.wire,
-        role: it.role,
-        category: it.cat,
-        title: it.label,
-        chars: it.chars,
-        tokens: it.rawTokens ?? it.est,
-        ...(it.meta ? { meta: it.meta } : {}),
-        ...(it.ref ? { ref: it.ref } : {}),
-      })
-    } else if (it.kind === "reasoning") {
-      push({
-        slot: "messages",
-        wire: it.wire,
-        role: "assistant",
-        category: "reasoning",
-        title: it.label,
-        chars: it.chars,
-        tokens: it.est,
-        ...(it.meta ? { meta: it.meta } : {}),
-        ref: it.ref,
-      })
-    } else if (it.kind === "media" && !it.skipRaw) {
-      push({
-        slot: "messages",
-        wire: it.wire,
-        role: it.role,
-        category: "media",
-        title: it.label || "media",
-        chars: 0,
-        tokens: it.est,
-        ...(it.meta ? { meta: it.meta } : {}),
-        ...(it.ref ? { ref: it.ref } : {}),
-      })
-    }
-  }
+  for (const it of p.items) if (it.kind === "wire") push(it.part)
   return {
-    sessionID: epoch.sessionID,
-    throughSeq: epoch.throughSeq,
-    source: detailed.source,
-    ...(model ? { model } : {}),
-    measuredPrompt: epoch.measuredPrompt,
-    messageCount: epoch.messageCount,
-    totalChars,
-    totalEstimatedTokens: offsetTokens,
+    sessionID: p.sessionID,
+    throughSeq: p.throughSeq,
+    source: p.prompt.source,
+    ...(p.model ? { model: p.model } : {}),
+    measuredPrompt: p.measuredPrompt,
     parts,
   }
 })
