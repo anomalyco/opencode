@@ -146,7 +146,12 @@ export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeT
  * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
  * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
  */
-export type Mode = { readonly full: boolean; readonly agents: boolean; readonly repl?: boolean }
+export type Mode = {
+  readonly full: boolean
+  readonly agents: boolean
+  readonly repl?: boolean
+  readonly subagent?: boolean
+}
 
 export const plain: Mode = { full: false, agents: false }
 
@@ -629,18 +634,19 @@ export const create = (
   /** Database for persisting session REPL state when `mode.repl` is enabled. */
   db?: Database.Interface["db"],
 ) => {
+  const locationInfo =
+    (services && Option.getOrUndefined(Context.getOption(services, Location.Service))) ??
+    (api && Option.getOrUndefined(Context.getOption(api, Location.Service)))
+  const location = locationInfo
+    ? { directory: locationInfo.directory, workspaceID: locationInfo.workspaceID }
+    : undefined
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
   const cancelSaved = (state: RunState, context: ToolContext) =>
     cancelWork({ state, context, tools: inventory.tools, durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
-  const launch = <E>(
-    runID: string,
-    context: ToolContext,
-    run: CodeMode.Program<RunServices, E>,
-    restored?: RunState,
-  ) =>
+  const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
     Effect.gen(function* () {
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
       const files = yield* Ref.make<Array<CollectedFiles>>(
@@ -914,6 +920,8 @@ export const create = (
               runtime: runtime(inventory),
               extensions: selected,
               modeKey: CodeModeRepl.modeKey(mode.agents),
+              location,
+              subagent: mode.subagent,
               state: bytes,
               onBeforeSuspend: checkLiveFetchResponses,
             })
@@ -958,6 +966,8 @@ export const create = (
               runtime: runtime(inventory),
               extensions: runExtensions(mode),
               modeKey: CodeModeRepl.modeKey(mode.agents),
+              location,
+              subagent: mode.subagent,
               code: blocks.code,
               bindings: blocks.inputs && { inputs: blocks.inputs },
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
