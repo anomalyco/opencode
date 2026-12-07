@@ -163,12 +163,12 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
 }
 
 /**
- * A fetch response's body is live host state that a snapshot cannot keep: a run whose saved state would still reach
- * the response, its body, or a reader or iterator taken from it, while the body can still deliver data, can't be
- * suspended. psychoscript decides that from what the snapshot reaches, so a response the script dropped never blocks.
+ * A fetch response's body is live host state that a snapshot cannot keep: psychoscript refuses to suspend a run whose
+ * saved state would still reach the response, its body, or a reader or iterator taken from it, while the body can still
+ * deliver data. It decides that from what the snapshot reaches, so a response the script dropped never blocks.
  */
 const streamingResponse = (response: Response, redirected: boolean) =>
-  new Extension.StreamingResponse(response, redirected, { blocksSuspend: true })
+  new Extension.StreamingResponse(response, redirected)
 
 export const extension = Extension.make({
   name: "fetch",
