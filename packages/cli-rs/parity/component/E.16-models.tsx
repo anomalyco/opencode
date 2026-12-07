@@ -161,12 +161,16 @@ async function capture(options: {
   dialog: () => JSX.Element
   ready: (frame: string) => boolean
   act?: (setup: Setup) => Promise<void> | void
+  // The workspace's Go allowance.
+  go?: Record<"rolling" | "weekly" | "monthly", { percent: number; limited: boolean; resetsAt: number }>
   // Whether the terminal reports 24-bit color, which picks the Go upsell art's glyphs (DLG07).
   rgb?: boolean
 }) {
   const state = await mkdtemp(path.join(tmpdir(), "opencode-e16-"))
   await Bun.write(path.join(state, "model.json"), JSON.stringify(preferences))
   const calls = createFetch((url) => {
+    if (options.go && url.pathname === "/api/experimental/usage/limits")
+      return json({ location, data: { ...server[url.pathname], go: options.go } })
     const data = server[url.pathname as keyof typeof server]
     if (data) return json({ location, data })
     if (url.pathname === "/api/config") return json([])
@@ -272,6 +276,17 @@ await capture({
   dialog: () => <DialogUsage />,
   ready: (f) => f.includes("left"),
   act: (setup) => setup.mockInput.pressArrow("down"),
+})
+await capture({
+  ...size,
+  fixture: "usage-go",
+  dialog: () => <DialogUsage />,
+  ready: (f) => f.includes("5-hour"),
+  go: {
+    rolling: { percent: 100, limited: true, resetsAt },
+    weekly: { percent: 61.5, limited: false, resetsAt },
+    monthly: { percent: 0.4, limited: false, resetsAt },
+  },
 })
 await capture({
   ...size,
