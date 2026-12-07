@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::wire::{
     Reply, Wire, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event,
     ephemeral_event, events, lock, permission_asked, shell_notice, start_session, step_ended, succeeded, text_delta,
-    tokens, tool_called, tool_started, tool_succeeded, turn,
+    tokens, tool_called, tool_progress, tool_started, tool_succeeded, turn,
 };
 
 fn child_work() -> WireOptions {
@@ -283,6 +283,71 @@ async fn sends_both_forms_to_clients_advertising_both_capabilities() {
         &children[0],
         &json!({ "childSessionId": "ses_child", "depth": 1, "type": "status", "status": "created" }),
     );
+}
+
+// Zed anchors its subagent card on `_meta.subagent_session_info` carried by the parent's `subagent` tool call,
+// so the running and completed updates link the child as soon as the tool's metadata names it.
+async fn subagent_link_updates(client: Value) -> Vec<Value> {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.count > 1 {
+                    return turn(session, &call.id, Vec::new());
+                }
+                turn(
+                    session,
+                    &call.id,
+                    vec![
+                        tool_started(session, "call_subagent", "subagent"),
+                        tool_called(session, "call_subagent", json!({ "description": "Map the auth flow" })),
+                        tool_progress(session, "call_subagent", json!({ "sessionID": "ses_child" })),
+                        child_created("ses_child", session, "Explore code"),
+                        tool_succeeded(
+                            session,
+                            "call_subagent",
+                            json!({ "sessionID": "ses_child", "status": "running" }),
+                            "background",
+                        ),
+                        succeeded(session),
+                    ],
+                )
+            })),
+            ..WireOptions::default()
+        },
+        client,
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+    acp.turn_updates()
+        .into_iter()
+        .map(|item| item["update"].clone())
+        .filter(|update| update["toolCallId"] == "call_subagent")
+        .collect()
+}
+
+#[tokio::test]
+async fn links_the_subagent_tool_call_with_the_child_session() {
+    let updates = subagent_link_updates(json!({ "subagents": {} })).await;
+    assert_eq!(updates.len(), 4);
+    // The pending and first running updates precede the metadata, so they carry no link yet.
+    assert!(updates[0].get("_meta").is_none());
+    assert!(updates[1].get("_meta").is_none());
+    for update in &updates[2..] {
+        assert_matches(
+            update,
+            &json!({ "_meta": { "subagent_session_info": { "session_id": "ses_child", "message_start_index": 0 } } }),
+        );
+    }
+}
+
+#[tokio::test]
+async fn sends_no_subagent_link_without_the_subagents_capability() {
+    for client in [json!({}), json!({ "_meta": { "opencode/child-session-updates": true } })] {
+        let updates = subagent_link_updates(client).await;
+        assert_eq!(updates.len(), 4);
+        assert!(updates.iter().all(|update| update.get("_meta").is_none()));
+    }
 }
 
 #[tokio::test]

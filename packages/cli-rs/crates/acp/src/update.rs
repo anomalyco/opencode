@@ -57,12 +57,26 @@ pub struct Meta<'a> {
     pub compaction: Option<Marker<'a>>,
     #[serde(rename = "opencode/child-session", skip_serializing_if = "Option::is_none", serialize_with = "shared")]
     pub child: Option<Arc<child::Session>>,
+    /// Zed renders a subagent card for any tool call carrying this (`acp_thread::SubagentSessionInfo`,
+    /// snake_case wire keys), so the `subagent` delegation tool call carries it once its metadata names the child.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_session_info: Option<SubagentSessionInfo>,
 }
 
 impl Meta<'_> {
     pub fn is_empty(&self) -> bool {
-        self.retry.is_none() && self.compaction.is_none() && self.child.is_none()
+        self.retry.is_none()
+            && self.compaction.is_none()
+            && self.child.is_none()
+            && self.subagent_session_info.is_none()
     }
+}
+
+/// The child a `subagent` tool call spawned, in Zed's `_meta.subagent_session_info` shape.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SubagentSessionInfo {
+    pub session_id: String,
+    pub message_start_index: u64,
 }
 
 fn shared<S: Serializer, T: Serialize>(value: &Option<Arc<T>>, serializer: S) -> Result<S::Ok, S::Error> {

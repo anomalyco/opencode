@@ -829,3 +829,78 @@ fn reports_child_lifecycle_as_standard_subagent_updates() {
         &json!([{ "childSessionId": "ses_child", "depth": 1, "type": "status", "status": "created" }]),
     );
 }
+
+// Zed renders its subagent card from `_meta.subagent_session_info` on the delegation tool call, so the link
+// rides the running and completed updates as soon as the tool's metadata names the child — but only for
+// `subagents` clients, only on a `subagent` tool, and only when the metadata has the session.
+#[test]
+fn links_the_subagent_tool_call_with_the_child_session() {
+    let mut standard = ctx(false);
+    standard.subagents = true;
+
+    let linked = run(
+        &live(vec![
+            tool_started(ROOT, "call_subagent", "subagent"),
+            tool_called(ROOT, "call_subagent", json!({ "description": "Map the auth flow" })),
+            tool_progress(ROOT, "call_subagent", json!({ "sessionID": "ses_child" })),
+            tool_succeeded(
+                ROOT,
+                "call_subagent",
+                json!({ "sessionID": "ses_child", "status": "running" }),
+                "background",
+            ),
+        ]),
+        &standard,
+    );
+    assert_eq!(linked.updates.len(), 4);
+    // The pending and first running updates precede the metadata, so they carry no link yet.
+    assert!(linked.updates[0].get("_meta").is_none());
+    assert!(linked.updates[1].get("_meta").is_none());
+    for update in &linked.updates[2..] {
+        assert_matches(
+            update,
+            &json!({ "_meta": { "subagent_session_info": { "session_id": "ses_child", "message_start_index": 0 } } }),
+        );
+    }
+
+    // A failed delegation links the same way, for the card a client may already have shown.
+    let failed_link = run(
+        &live(vec![
+            tool_started(ROOT, "call_subagent", "subagent"),
+            tool_progress(ROOT, "call_subagent", json!({ "sessionID": "ses_child" })),
+            tool_failed(ROOT, "call_subagent", json!({ "error": { "type": "tool.error", "message": "boom" } })),
+        ]),
+        &standard,
+    );
+    let failed_update = failed_link.updates.last().expect("failed tool call update");
+    assert_matches(
+        failed_update,
+        &json!({ "status": "failed", "_meta": { "subagent_session_info": { "session_id": "ses_child" } } }),
+    );
+
+    // No capability, another tool, or a childless metadata: no link.
+    for (events, ctx) in [
+        (
+            vec![
+                tool_started(ROOT, "call_subagent", "subagent"),
+                tool_progress(ROOT, "call_subagent", json!({ "sessionID": "ses_child" })),
+            ],
+            ctx(false),
+        ),
+        (
+            vec![
+                tool_started(ROOT, "call_read", "read"),
+                tool_progress(ROOT, "call_read", json!({ "sessionID": "ses_child" })),
+            ],
+            standard.clone(),
+        ),
+        (
+            vec![tool_started(ROOT, "call_subagent", "subagent"), tool_progress(ROOT, "call_subagent", json!({}))],
+            standard.clone(),
+        ),
+    ] {
+        let run = run(&live(events), &ctx);
+        assert_eq!(run.updates.len(), 2);
+        assert!(run.updates.iter().all(|update| update.get("_meta").is_none()));
+    }
+}
