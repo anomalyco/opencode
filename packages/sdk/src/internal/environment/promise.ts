@@ -1,4 +1,4 @@
-import type { EnvironmentDriver } from "@opencode/core/environment/driver"
+import { EnvironmentDriver } from "@opencode/core/environment/driver"
 import type { FilesImpl } from "@opencode/core/environment/files"
 import { makeMemoryDriver } from "@opencode/core/environment/memory"
 import { Identity } from "@opencode/core/machine/identity"
@@ -40,9 +40,6 @@ const toProviderError = (cause: unknown) =>
     ? cause
     : new Workspace.ProviderError({ message: errorMessage(cause), cause })
 
-const isLinkClosed = (cause: unknown) =>
-  cause !== null && typeof cause === "object" && "_tag" in cause && cause._tag === "Link.Closed"
-
 const toFileError = (path: string, cause: unknown): Environment.FileError => {
   if (
     cause instanceof Environment.NotFound ||
@@ -51,7 +48,11 @@ const toFileError = (path: string, cause: unknown): Environment.FileError => {
   ) {
     return cause
   }
-  return new Environment.Failed({ path, cause, ...(isLinkClosed(cause) ? { transient: true } : {}) })
+  return new Environment.Failed({
+    path,
+    cause,
+    ...(EnvironmentDriver.isTransientLinkFailure(cause) ? { transient: true } : {}),
+  })
 }
 
 const toPlatformError = (method: string, cause: unknown) =>

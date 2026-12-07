@@ -341,7 +341,9 @@ export const layer = Layer.effect(
           : summarize(selected, budget, settings.keep)
       return yield* compaction.pipe(
         Effect.matchEffect({
-          onSuccess: (result) => publish(selected, result),
+          // A window replays only on the model it is stamped with. One a hook supplied for a summary was not written by
+          // the compaction agent's model, so it belongs to the session's model.
+          onSuccess: (result) => publish(result.native === undefined ? selected : trigger, result),
           onFailure: (failure) => publish(selected, failure),
         }),
       )

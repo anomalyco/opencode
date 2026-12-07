@@ -1,7 +1,7 @@
-import { Refusal, type Transport } from "@opencode/schema/machine"
+import { Machine, Refusal, type Transport } from "@opencode/schema/machine"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { posix, win32 } from "node:path"
-import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
+import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream, Struct } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Failed, isValidReadRange, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
@@ -12,7 +12,6 @@ import {
   ReadResult,
   Signal,
   StatResult,
-  UpdateState,
   Version,
   WORKER_VERSION,
   type FileCall,
@@ -140,12 +139,7 @@ export class UpdateTimeout extends Schema.TaggedError<UpdateTimeout>()("Machine.
 }
 
 /** What a worker answered an update with: where the update is, and the work in progress it waits for. */
-export const UpdateResult = Schema.Struct({
-  version: Version,
-  state: UpdateState,
-  runningProcesses: Schema.optionalKey(Schema.Int),
-  activeForwards: Schema.optionalKey(Schema.Int),
-})
+export const UpdateResult = Schema.Struct(Struct.omit(Machine.UpdateResult.fields, ["machine"]))
 export type UpdateResult = typeof UpdateResult.Type
 
 export interface UpdateOptions {
@@ -794,9 +788,15 @@ export const make = (id: Environment.ID): Interface => {
           ).pipe(Sink.mapEffect(() => (input.endOnDone === false ? Effect.void : write(null))))
         : Sink.fail(unsupported("stdin is"))
       // Stop only when delivery was lost: unsent or unacknowledged input cannot be replayed.
+      // For producer failures before EOF, still close remote stdin unless `endOnDone` is false so the child does not hang.
       if (Stream.isStream(input.stream))
         yield* Effect.forkScoped(
-          Stream.run(input.stream, stdin).pipe(
+          Stream.run(
+            input.endOnDone === false
+              ? input.stream
+              : input.stream.pipe(Stream.tapError(() => write(null).pipe(Effect.ignore))),
+            stdin,
+          ).pipe(
             Effect.tapError((error) =>
               error.reason.cause instanceof NotSent || error.reason.cause instanceof Unknown ? stop() : Effect.void,
             ),
