@@ -65,6 +65,26 @@ describe("session target resolver", () => {
     expect(create).not.toHaveBeenCalled()
   })
 
+  test("does not fork a Session whose target preparation fails", async () => {
+    const client = OpenCode.make({ baseUrl: "https://opencode.test" })
+    const selected = session("ses_parent", "/project")
+    spyOn(client.session, "get").mockResolvedValue(selected)
+    spyOn(client.location, "get").mockResolvedValue(location("/project"))
+    const fork = spyOn(client.session, "fork").mockResolvedValue(session("ses_child", "/project"))
+
+    await expect(
+      resolveSessionTarget({
+        client,
+        session: selected.id,
+        fork: true,
+        prepare: async () => {
+          throw new Error("Model unavailable")
+        },
+      }),
+    ).rejects.toThrow("Model unavailable")
+    expect(fork).not.toHaveBeenCalled()
+  })
+
   test("paginates to continue the exact directory", async () => {
     const client = OpenCode.make({ baseUrl: "https://opencode.test" })
     spyOn(client.location, "get").mockResolvedValue(location("/project"))

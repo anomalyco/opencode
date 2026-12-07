@@ -32,8 +32,6 @@ type Input = {
   standalone: boolean
   /** Aborted on SIGINT or SIGTERM: the run cancels its Session and background jobs, then returns. */
   signal: AbortSignal
-  /** Bounded wait for a selected model to appear during cold plugin discovery. */
-  modelWait?: { timeoutMs?: number; pollMs?: number }
   renderTool: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError: (part: SessionMessageAssistantTool) => Promise<void>
 }
@@ -58,51 +56,6 @@ const QUESTION_CANCELLED_FEEDBACK =
 
 const PERMISSION_REJECTED_FEEDBACK =
   "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
-
-const MODEL_WAIT_TIMEOUT_MS = 10_000
-const MODEL_WAIT_POLL_MS = 50
-
-async function waitForModel(
-  client: OpenCodeClient,
-  location: LocationRef,
-  model: ModelRef,
-  signal: AbortSignal,
-  options?: { timeoutMs?: number; pollMs?: number },
-) {
-  const deadline = AbortSignal.timeout(options?.timeoutMs ?? MODEL_WAIT_TIMEOUT_MS)
-  const waitSignal = AbortSignal.any([signal, deadline])
-  const pollMs = options?.pollMs ?? MODEL_WAIT_POLL_MS
-  while (!waitSignal.aborted) {
-    const listed = await client.model.list({ location }, { signal: waitSignal }).catch((error: unknown) => {
-      // Older servers may not expose the catalog endpoint.
-      if (error instanceof ClientError && error.reason === "UnsupportedContentType") return null
-      return undefined
-    })
-    if (listed === null) return
-    if (
-      listed?.data.some(
-        (item) =>
-          item.providerID === model.providerID &&
-          (item.id === model.id ||
-            item.modelID === model.id ||
-            item.variants?.some((variant) => variant.settings?.acpModelID === model.id)),
-      )
-    )
-      return
-    if (waitSignal.aborted) break
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer)
-        waitSignal.removeEventListener("abort", done)
-        resolve()
-      }
-      const timer = setTimeout(done, pollMs)
-      waitSignal.addEventListener("abort", done, { once: true })
-    })
-  }
-  if (!signal.aborted)
-    throw new Error(`Model ${model.providerID}/${model.id} is unavailable; check agy and its available models`)
-}
 
 /**
  * Runs one prompt to completion:
@@ -258,12 +211,8 @@ export async function runNonInteractivePrompt(input: Input) {
   const lifecycle = async () => {
     // admitting
     if (input.agent) await input.client.session.switchAgent({ sessionID: input.sessionID, agent: input.agent })
-    if (input.model) {
-      if (input.model.providerID === "antigravity")
-        await waitForModel(input.client, input.location, input.model, input.signal, input.modelWait)
-      if (input.signal.aborted) return
-      await input.client.session.switchModel({ sessionID: input.sessionID, model: input.model })
-    }
+    if (input.signal.aborted) return
+    if (input.model) await input.client.session.switchModel({ sessionID: input.sessionID, model: input.model })
     if (input.signal.aborted) return
     // A failed stream rejects whatever wait is pending, since no further end could be seen.
     consume().catch((error) => state.ended.reject(error))
