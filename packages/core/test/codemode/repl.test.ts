@@ -524,185 +524,207 @@ describe("CodeModeRepl", () => {
       }).pipe(Effect.scoped),
   )
 
-  it.live(
-    "handles pre-resume dropResumed, monotonic visible_seq, pending markBackground, read-only isEmpty, and empty cell skip",
-    () =>
-      Effect.gen(function* () {
-        const { db, insertSession, insertMessage } = yield* setupDb
-        const sid = Session.ID.make("ses_hardening")
-        const emptySid = Session.ID.make("ses_empty_skip")
-        yield* Effect.all([insertSession(sid), insertSession(emptySid)])
-        const rt = CodeMode.make({})
-
-        try {
-          // 1. Zero-binding first cell skips writing an empty row to SQLite.
-          expect(
-            yield* CodeModeRepl.program({
-              db,
-              sessionID: emptySid,
-              messageID: undefined,
-              runID: "empty_1",
-              runtime: rt,
-              extensions: [],
-              modeKey: "full:plain",
-              code: "1 + 1",
-              bindings: undefined,
-            }).run(),
-          ).toMatchObject({ ok: true, value: 2 })
-          const emptyRow = yield* db
-            .select()
-            .from(CodeModeReplSessionTable)
-            .where(eq(CodeModeReplSessionTable.session_id, emptySid))
-            .get()
-            .pipe(Effect.orDie)
-          expect(emptyRow).toBeUndefined()
-
-          // 2. isEmpty is strictly read-only on mode mismatch (does not delete persisted rows).
-          const msgHigh = SessionMessage.ID.create()
-          yield* insertMessage(sid, msgHigh, 20)
+  it.live("skips persisting an empty row on a zero-binding first cell", () =>
+    Effect.gen(function* () {
+      const { db, insertSession } = yield* setupDb
+      const sid = Session.ID.make("ses_empty_skip")
+      yield* insertSession(sid)
+      try {
+        expect(
           yield* CodeModeRepl.program({
             db,
             sessionID: sid,
-            messageID: msgHigh,
-            runID: "seed",
-            runtime: rt,
-            extensions: [],
-            modeKey: "full:plain",
-            code: "const base = 7",
-            bindings: undefined,
-          }).run()
-          CodeModeRepl.forget(sid)
-          expect(yield* CodeModeRepl.isEmpty(db, sid, "full:agents")).toBe(true)
-          const stillThere = yield* db
-            .select()
-            .from(CodeModeReplSessionTable)
-            .where(eq(CodeModeReplSessionTable.session_id, sid))
-            .get()
-            .pipe(Effect.orDie)
-          expect(stillThere?.visible_seq).toBe(20)
-
-          // 3. markBackground called before program() starts promotes the run to bg, and unmarkBackground cleans up.
-          CodeModeRepl.markBackground(sid, "pre_bg")
-          expect(CodeModeRepl.backgroundRuns(sid)).toContain("pre_bg")
-          CodeModeRepl.unmarkBackground(sid, "pre_bg")
-          expect(CodeModeRepl.backgroundRuns(sid)).not.toContain("pre_bg")
-
-          // 4. Multi-cell suspend + dropResumed called BEFORE resume() prevents entry.resumed wedge and preserves visible_seq.
-          let releaseA!: () => void
-          let releaseB!: () => void
-          const startedA = Promise.withResolvers<void>()
-          const startedB = Promise.withResolvers<void>()
-          const gateA = new Promise<number>((resolve) => {
-            releaseA = () => resolve(10)
-          })
-          const gateB = new Promise<number>((resolve) => {
-            releaseB = () => resolve(20)
-          })
-          const suspRt = CodeMode.make({
-            tools: {
-              waitA: Tool.make({
-                description: "wait A",
-                input: Schema.Struct({}),
-                output: Schema.Number,
-                execute: Tool.idempotent(() => {
-                  startedA.resolve()
-                  return Effect.promise(() => gateA)
-                }),
-              }),
-              waitB: Tool.make({
-                description: "wait B",
-                input: Schema.Struct({}),
-                output: Schema.Number,
-                execute: Tool.idempotent(() => {
-                  startedB.resolve()
-                  return Effect.promise(() => gateB)
-                }),
-              }),
-            },
-          })
-          const progA = CodeModeRepl.program({
-            db,
-            sessionID: sid,
             messageID: undefined,
-            runID: "run_a",
-            runtime: suspRt,
+            runID: "empty_1",
+            runtime: CodeMode.make({}),
             extensions: [],
             modeKey: "full:plain",
-            code: "const a = await tools.waitA(); base + a",
+            code: "1 + 1",
             bindings: undefined,
-          })
-          const progB = CodeModeRepl.program({
-            db,
-            sessionID: sid,
-            messageID: undefined,
-            runID: "run_b",
-            runtime: suspRt,
-            extensions: [],
-            modeKey: "full:plain",
-            code: "const b = await tools.waitB(); base + b",
-            bindings: undefined,
-          })
-          const fibA = yield* progA.run().pipe(Effect.forkChild)
-          const fibB = yield* progB.run().pipe(Effect.forkChild)
-          yield* Effect.promise(() => Promise.all([startedA.promise, startedB.promise]))
-          const suspended = yield* progA.suspend()
-          expect(suspended.ok).toBe("suspended")
-          if (suspended.ok !== "suspended") return
-          yield* Fiber.join(fibA)
-          yield* Fiber.join(fibB)
-          const snapBytes = CodeMode.toBytes(suspended.state)
+          }).run(),
+        ).toMatchObject({ ok: true, value: 2 })
+        const row = yield* db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(row).toBeUndefined()
+      } finally {
+        CodeModeRepl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
 
-          // Simulate fresh process: drop run_b BEFORE run_a resumes!
-          CodeModeRepl.forget(sid)
-          yield* CodeModeRepl.dropResumed(sid, "run_b", snapBytes)
+  it.live("keeps isEmpty read-only on mode mismatch and ignores non-REPL background markers", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, insertMessage } = yield* setupDb
+      const sid = Session.ID.make("ses_readonly_empty")
+      yield* insertSession(sid)
+      const msg = SessionMessage.ID.create()
+      yield* insertMessage(sid, msg, 12)
+      try {
+        CodeModeRepl.markBackground(sid, "non_repl_run")
+        expect(CodeModeRepl.backgroundRuns(sid)).toEqual([])
+        CodeModeRepl.unmarkBackground("non_repl_run")
 
-          const msgLow = SessionMessage.ID.create()
-          yield* insertMessage(sid, msgLow, 5)
-          const resumeRt = CodeMode.make({
-            tools: {
-              waitA: Tool.make({
-                description: "wait A",
-                input: Schema.Struct({}),
-                output: Schema.Number,
-                execute: Tool.idempotent(() => Effect.succeed(10)),
-              }),
-              waitB: Tool.make({
-                description: "wait B",
-                input: Schema.Struct({}),
-                output: Schema.Number,
-                execute: Tool.idempotent(() => Effect.succeed(20)),
-              }),
-            },
-          })
-          const resumedA = yield* CodeModeRepl.resume({
-            db,
-            sessionID: sid,
-            messageID: msgLow,
-            runID: "run_a",
-            runtime: resumeRt,
-            extensions: [],
-            modeKey: "full:plain",
-            state: snapBytes,
-          }).run()
-          expect(resumedA).toMatchObject({ ok: true, value: 17 })
+        yield* CodeModeRepl.program({
+          db,
+          sessionID: sid,
+          messageID: msg,
+          runID: "seed",
+          runtime: CodeMode.make({}),
+          extensions: [],
+          modeKey: "full:plain",
+          code: "const base = 7",
+          bindings: undefined,
+        }).run()
+        CodeModeRepl.forget(sid)
+        expect(yield* CodeModeRepl.isEmpty(db, sid, "full:agents")).toBe(true)
+        const row = yield* db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(row?.visible_seq).toBe(12)
+      } finally {
+        CodeModeRepl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
 
-          // Because run_b was pre-dropped, entry committed cleanly AND visible_seq stayed monotonic (>= 20).
-          const afterRow = yield* db
-            .select()
-            .from(CodeModeReplSessionTable)
-            .where(eq(CodeModeReplSessionTable.session_id, sid))
-            .get()
-            .pipe(Effect.orDie)
-          expect(afterRow?.visible_seq).toBe(20)
-          // Entry is also not wedged busy: sweepIdle can evict it.
-          expect(CodeModeRepl.sweepIdle(Date.now() + CodeModeRepl.IDLE_TTL_MS + 100)).toBeGreaterThanOrEqual(1)
-          expect(CodeModeRepl.isWarm(sid)).toBe(false)
-          releaseA()
-          releaseB()
-        } finally {
-          CodeModeRepl.forget(sid)
-          CodeModeRepl.forget(emptySid)
-        }
-      }).pipe(Effect.scoped),
+  it.live("drops pre-discarded multi-cell siblings on resume without rewinding visible_seq", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, insertMessage } = yield* setupDb
+      const sid = Session.ID.make("ses_pre_drop")
+      yield* insertSession(sid)
+      const msgHigh = SessionMessage.ID.create()
+      const msgLow = SessionMessage.ID.create()
+      yield* Effect.all([insertMessage(sid, msgHigh, 20), insertMessage(sid, msgLow, 5)])
+
+      let releaseA!: () => void
+      let releaseB!: () => void
+      const startedA = Promise.withResolvers<void>()
+      const startedB = Promise.withResolvers<void>()
+      const gateA = new Promise<number>((resolve) => {
+        releaseA = () => resolve(10)
+      })
+      const gateB = new Promise<number>((resolve) => {
+        releaseB = () => resolve(20)
+      })
+      const suspRt = CodeMode.make({
+        tools: {
+          waitA: Tool.make({
+            description: "wait A",
+            input: Schema.Struct({}),
+            output: Schema.Number,
+            execute: Tool.idempotent(() => {
+              startedA.resolve()
+              return Effect.promise(() => gateA)
+            }),
+          }),
+          waitB: Tool.make({
+            description: "wait B",
+            input: Schema.Struct({}),
+            output: Schema.Number,
+            execute: Tool.idempotent(() => {
+              startedB.resolve()
+              return Effect.promise(() => gateB)
+            }),
+          }),
+        },
+      })
+      try {
+        yield* CodeModeRepl.program({
+          db,
+          sessionID: sid,
+          messageID: msgHigh,
+          runID: "seed",
+          runtime: suspRt,
+          extensions: [],
+          modeKey: "full:plain",
+          code: "const base = 7",
+          bindings: undefined,
+        }).run()
+        const progA = CodeModeRepl.program({
+          db,
+          sessionID: sid,
+          messageID: undefined,
+          runID: "run_a",
+          runtime: suspRt,
+          extensions: [],
+          modeKey: "full:plain",
+          code: "const a = await tools.waitA(); base + a",
+          bindings: undefined,
+        })
+        const progB = CodeModeRepl.program({
+          db,
+          sessionID: sid,
+          messageID: undefined,
+          runID: "run_b",
+          runtime: suspRt,
+          extensions: [],
+          modeKey: "full:plain",
+          code: "const b = await tools.waitB(); base + b",
+          bindings: undefined,
+        })
+        const fibA = yield* progA.run().pipe(Effect.forkChild)
+        const fibB = yield* progB.run().pipe(Effect.forkChild)
+        yield* Effect.promise(() => Promise.all([startedA.promise, startedB.promise]))
+        const suspended = yield* progA.suspend()
+        expect(suspended.ok).toBe("suspended")
+        if (suspended.ok !== "suspended") return
+        yield* Fiber.join(fibA)
+        yield* Fiber.join(fibB)
+        const snapBytes = CodeMode.toBytes(suspended.state)
+
+        // Drop run_b before run_a resumes, simulating restart recovery ordering.
+        CodeModeRepl.forget(sid)
+        yield* CodeModeRepl.dropResumed(sid, "run_b", snapBytes)
+
+        const resumeRt = CodeMode.make({
+          tools: {
+            waitA: Tool.make({
+              description: "wait A",
+              input: Schema.Struct({}),
+              output: Schema.Number,
+              execute: Tool.idempotent(() => Effect.succeed(10)),
+            }),
+            waitB: Tool.make({
+              description: "wait B",
+              input: Schema.Struct({}),
+              output: Schema.Number,
+              execute: Tool.idempotent(() => Effect.succeed(20)),
+            }),
+          },
+        })
+        const resumedA = yield* CodeModeRepl.resume({
+          db,
+          sessionID: sid,
+          messageID: msgLow,
+          runID: "run_a",
+          runtime: resumeRt,
+          extensions: [],
+          modeKey: "full:plain",
+          state: snapBytes,
+        }).run()
+        expect(resumedA).toMatchObject({ ok: true, value: 17 })
+
+        const afterRow = yield* db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(afterRow?.visible_seq).toBe(20)
+        expect(CodeModeRepl.sweepIdle(Date.now() + CodeModeRepl.IDLE_TTL_MS + 100)).toBeGreaterThanOrEqual(1)
+        expect(CodeModeRepl.isWarm(sid)).toBe(false)
+      } finally {
+        releaseA()
+        releaseB()
+        CodeModeRepl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
   )
 })

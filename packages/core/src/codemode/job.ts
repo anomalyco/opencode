@@ -189,7 +189,7 @@ const deliver = (input: {
     Effect.interruptible,
     Effect.ensuring(
       Effect.sync(() => {
-        CodeModeRepl.unmarkBackground(input.sessionID, input.id)
+        CodeModeRepl.unmarkBackground(input.id)
         active.delete(done)
         if (active.size === 0 && deliveries.get(input.sessionID) === active) deliveries.delete(input.sessionID)
         Deferred.doneUnsafe(done, Exit.void)
@@ -311,7 +311,7 @@ export const make = Effect.fnUntraced(function* (
         }
         const job = yield* jobs.background(id)
         if (!job?.notificationID) return yield* Effect.interrupt
-        CodeModeRepl.markBackground(sessionID, id)
+        if (yield* flags.enabled("codemode_repl")) CodeModeRepl.markBackground(sessionID, id)
         // Drain the last progress publication before the tool row becomes terminal.
         yield* progress.withPermit(Deferred.succeed(detached, undefined))
         yield* deliver({

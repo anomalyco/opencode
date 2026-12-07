@@ -576,10 +576,12 @@ const layer = Layer.effect(
       interrupt: sessions.operations.interrupt,
       revert: {
         stage: (input) =>
-          Effect.gen(function* () {
-            const staged = yield* sessions.operations.revert.stage(input.sessionID, input)
-            for (const runID of CodeModeRepl.backgroundRuns(input.sessionID)) yield* jobs.cancel(runID)
-            return staged
+          sessions.operations.revert.stage(input.sessionID, {
+            messageID: input.messageID,
+            files: input.files,
+            beforeRestore: Effect.forEach(CodeModeRepl.backgroundRuns(input.sessionID), (runID) => jobs.cancel(runID), {
+              discard: true,
+            }),
           }),
         clear: sessions.operations.revert.clear,
         commit: sessions.operations.revert.commit,

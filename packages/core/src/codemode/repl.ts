@@ -98,7 +98,7 @@ interface SessionLock {
   readonly semaphore: Semaphore.Semaphore
   readonly liveEntries: Set<WarmEntry>
   readonly consumedHashes: Set<string>
-  readonly pendingBackgroundRuns: Set<string>
+  readonly pendingRuns: Set<string>
   readonly pendingDroppedRuns: Map<string, Set<string>>
   acquiring: number
   epoch: number
@@ -106,6 +106,8 @@ interface SessionLock {
 
 const warm = new Map<SessionSchema.ID, WarmEntry>()
 const locks = new Map<SessionSchema.ID, SessionLock>()
+// Run IDs marked background before entering managedProgram; only exposed by backgroundRuns when the run is a REPL run.
+const pendingBackground = new Set<string>()
 let sweepTimer: ReturnType<typeof setTimeout> | undefined
 let sweepTargetAt: number | undefined
 
@@ -157,7 +159,7 @@ function lockFor(sessionID: SessionSchema.ID): SessionLock {
     semaphore: Semaphore.makeUnsafe(1),
     liveEntries: new Set(),
     consumedHashes: new Set(),
-    pendingBackgroundRuns: new Set(),
+    pendingRuns: new Set(),
     pendingDroppedRuns: new Map(),
     acquiring: 0,
     epoch: 0,
@@ -199,7 +201,7 @@ function dropLockIfIdle(sessionID: SessionSchema.ID, lock: SessionLock | undefin
   if (
     lock.acquiring === 0 &&
     lock.liveEntries.size === 0 &&
-    lock.pendingBackgroundRuns.size === 0 &&
+    lock.pendingRuns.size === 0 &&
     lock.pendingDroppedRuns.size === 0 &&
     !warm.has(sessionID)
   ) {
@@ -298,29 +300,30 @@ export function forget(sessionID: SessionSchema.ID) {
 
 /** Marks a running (or starting) REPL cell for `sessionID` as background so revert can cancel it. */
 export function markBackground(sessionID: SessionSchema.ID, runID: string) {
-  const lock = lockFor(sessionID)
-  for (const entry of lock.liveEntries) {
-    if (entry.runs.has(runID)) {
-      entry.runs.set(runID, "bg")
-      lock.pendingBackgroundRuns.delete(runID)
-      return
+  const lock = locks.get(sessionID)
+  if (lock !== undefined) {
+    for (const entry of lock.liveEntries) {
+      if (entry.runs.has(runID)) {
+        entry.runs.set(runID, "bg")
+        pendingBackground.delete(runID)
+        return
+      }
     }
   }
-  lock.pendingBackgroundRuns.add(runID)
+  pendingBackground.add(runID)
 }
 
 /** Clears a pending background marker once a job ends (including non-REPL jobs that never entered `managedProgram`). */
-export function unmarkBackground(sessionID: SessionSchema.ID, runID: string) {
-  const lock = locks.get(sessionID)
-  if (lock === undefined) return
-  if (lock.pendingBackgroundRuns.delete(runID)) dropLockIfIdle(sessionID, lock)
+export function unmarkBackground(runID: string) {
+  pendingBackground.delete(runID)
 }
 
 /** Returns all background job/run IDs currently executing (or starting) in `sessionID`'s REPL. */
 export function backgroundRuns(sessionID: SessionSchema.ID): ReadonlyArray<string> {
   const lock = locks.get(sessionID)
   if (lock === undefined) return []
-  const ids = new Set<string>(lock.pendingBackgroundRuns)
+  const ids = new Set<string>()
+  for (const id of lock.pendingRuns) if (pendingBackground.has(id)) ids.add(id)
   for (const entry of lock.liveEntries) {
     for (const [id, role] of entry.runs) if (role === "bg") ids.add(id)
   }
@@ -998,13 +1001,15 @@ function managedProgram<R>(input: {
         let blobFailed = false
         let released = false
         const removeRun = () => {
-          lock.pendingBackgroundRuns.delete(input.runID)
+          lock.pendingRuns.delete(input.runID)
+          pendingBackground.delete(input.runID)
           if (released || activeEntry === undefined) return
           released = true
           activeEntry.runs.delete(input.runID)
         }
         return Effect.gen(function* () {
           lock.acquiring++
+          lock.pendingRuns.add(input.runID)
           const active = yield* lock.semaphore
             .withPermit(
               Effect.gen(function* () {
@@ -1021,7 +1026,8 @@ function managedProgram<R>(input: {
                   )
                 activeEntry = prepared.entry
                 lock.liveEntries.add(prepared.entry)
-                const role: RunRole = lock.pendingBackgroundRuns.delete(input.runID) ? "bg" : "fg"
+                lock.pendingRuns.delete(input.runID)
+                const role: RunRole = pendingBackground.delete(input.runID) ? "bg" : "fg"
                 prepared.entry.runs.set(input.runID, role)
                 return prepared
               }),
