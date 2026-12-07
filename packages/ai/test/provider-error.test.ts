@@ -70,11 +70,59 @@ describe("provider error classification", () => {
     const failures = [
       classifyProviderFailure({ message: "request too large", status: 413 }),
       classifyProviderFailure({ message: "upstream request entity too large", status: 502 }),
+      classifyProviderFailure({
+        message: "Timed out reading request body. Try again, or use a smaller request size.",
+        rawBody:
+          '{"error":{"message":"Timed out reading request body. Try again, or use a smaller request size.","code":"user_request_timeout"}}',
+        status: 408,
+      }),
+      classifyProviderFailure({
+        message: "too many images: maximum allowed for model gemini-4-neon is 10, got 12",
+        status: 400,
+      }),
+      classifyProviderFailure({
+        message: "Exceeded maximum number of images (50) allowed in the request.",
+        status: 400,
+      }),
+      classifyProviderFailure({
+        message: "Exceeded the maximum number of images allowed in the request.",
+        status: 400,
+      }),
+      classifyProviderFailure({
+        message: "request failed",
+        rawBody: '{"error":{"code":"too_many_images","message":"request failed"}}',
+        status: 400,
+      }),
+      classifyProviderFailure({
+        message: "request contains 52 images, exceeding the maximum of 50 allowed per request",
+        status: 400,
+      }),
     ]
 
     expect(failures).toEqual(
       failures.map(() => expect.objectContaining({ _tag: "InvalidRequest", classification: "payload-too-large" })),
     )
+
+    expect(
+      classifyProviderFailure({
+        message: "Too many images per minute",
+        rawBody: '{"error":{"code":"too_many_images","message":"Too many images per minute"}}',
+        status: 429,
+      })._tag,
+    ).toBe("RateLimit")
+    expect(
+      classifyProviderFailure({
+        message: "Timed out waiting for client",
+        rawBody: '{"error":{"code":"user_request_timeout","message":"Timed out waiting for client"}}',
+        status: 408,
+      })._tag,
+    ).toBe("ProviderInternal")
+    expect(
+      classifyProviderFailure({
+        message: "upstream error: too many images",
+        status: 500,
+      })._tag,
+    ).toBe("ProviderInternal")
   })
 
   test("does not classify rate limits as context overflow", () => {

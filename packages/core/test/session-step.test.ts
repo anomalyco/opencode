@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { ai, LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { ai, AIError, InvalidRequestError, LanguageModel, StreamEvent } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -24,7 +24,7 @@ import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
-import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -836,3 +836,116 @@ for (const finish of ["stop", "content-filter"] as const) {
       }),
   )
 }
+
+it.effect("recovers from payload-too-large before output and skips blind retry when recovery declines", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    const sessionID = Session.ID.create()
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({
+        id: sessionID,
+        project_id: Project.ID.global,
+        slug: "step",
+        directory: "/project",
+        version: "test",
+      })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+
+    yield* llm.push(
+      Stream.fail(
+        new AIError({
+          reason: new InvalidRequestError({
+            message: "Provider request failed with HTTP 413: Request Entity Too Large",
+            classification: "payload-too-large",
+          }),
+        }),
+      ),
+    )
+    let recovered = 0
+    const compacted = yield* steps.attempt({
+      isLocationClosed: () => false,
+      sessionID,
+      assistantMessageID: SessionMessage.ID.create(),
+      agent: Agent.defaultID,
+      model,
+      prepared: {
+        retry: () => Effect.void,
+        request: ai.request({ model: model.model, prompt: "hello" }),
+        options: {},
+        executeTool: () => Effect.succeed({ content: [{ type: "text", text: "ok" }] }),
+      },
+      retry: () => Effect.succeed({ retry: true, attempt: 1, delay: 0 }),
+      recoverContinuation: false,
+      recoverOverflow: Effect.sync(() => {
+        recovered++
+        return true
+      }),
+      recoverSignature: Effect.succeed(false),
+    })
+    expect(compacted._tag).toBe("Compacted")
+    expect(recovered).toBe(1)
+
+    yield* llm.push(
+      Stream.fail(
+        new AIError({
+          reason: new InvalidRequestError({
+            message: "Provider request failed with HTTP 413: Request Entity Too Large",
+            classification: "payload-too-large",
+          }),
+        }),
+      ),
+    )
+    let retryCalls = 0
+    const failed = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID: SessionMessage.ID.create(),
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "hello" }),
+          options: {},
+          executeTool: () => Effect.succeed({ content: [{ type: "text", text: "ok" }] }),
+        },
+        retry: () =>
+          Effect.sync(() => {
+            retryCalls++
+            return { retry: true, attempt: 1, delay: 0 }
+          }),
+        recoverContinuation: false,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit)
+    expect(Exit.isFailure(failed)).toBe(true)
+    expect(retryCalls).toBe(0)
+  }),
+)

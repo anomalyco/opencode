@@ -168,3 +168,46 @@ test("prices cache reads from either token price spelling", async () => {
     await server.stop(true)
   }
 })
+
+test("omits pdf capability for Copilot models routed to /chat/completions", async () => {
+  const item = (id: string, supported_endpoints: string[]) => ({
+    model_picker_enabled: true,
+    id,
+    name: id,
+    version: `${id}-2026-08-01`,
+    supported_endpoints,
+    capabilities: {
+      family: id,
+      limits: {
+        max_output_tokens: 16384,
+        max_prompt_tokens: 180000,
+        vision: {
+          max_prompt_image_size: 3145728,
+          max_prompt_images: 10,
+          supported_media_types: ["image/png", "application/pdf"],
+        },
+      },
+      supports: { tool_calls: true, vision: true },
+    },
+  })
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json({
+        data: [
+          item("gemini-4-neon", ["/chat/completions", "/interactions"]),
+          item("gpt-6", ["/responses"]),
+          item("claude-sonnet", ["/v1/messages", "/chat/completions"]),
+        ],
+      }),
+  })
+
+  try {
+    const models = await run((http) => CopilotModels.get(http, server.url.origin, {}, []))
+    expect(models.get(Model.ID.make("gemini-4-neon"))?.capabilities.input).toEqual(["text", "image"])
+    expect(models.get(Model.ID.make("gpt-6"))?.capabilities.input).toEqual(["text", "image", "pdf"])
+    expect(models.get(Model.ID.make("claude-sonnet"))?.capabilities.input).toEqual(["text", "image", "pdf"])
+  } finally {
+    await server.stop(true)
+  }
+})

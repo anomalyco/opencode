@@ -59,7 +59,18 @@ const patterns = [
   /request_too_large/i,
 ]
 
-const payloadPatterns = [/request entity too large/i, /payload too large/i, /request too large/i]
+const payloadPatterns = [
+  /request entity too large/i,
+  /payload too large/i,
+  /request too large/i,
+  /use a smaller request size/i,
+]
+
+const imageLimitPatterns = [
+  /\btoo many images?\b(?!\s*(?:per\s+(?:minute|second|hour|day)|requests?|generations?|pixels?|px|bytes?))/i,
+  /\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:number|count) of images\b/i,
+  /\brequest contains \d+ images?,?\s*exceeding (?:the )?(?:max(?:imum)?|limit)\b/i,
+]
 
 const exclusions = [
   /^(throttling error|service unavailable):/i,
@@ -76,6 +87,7 @@ export const isContextOverflowMessage = (message: string) =>
   (patterns.some((pattern) => pattern.test(message)) || /^4(?:00|13)\s*(status code)?\s*\(no body\)/i.test(message))
 
 const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
+const isImageLimit = (message: string) => imageLimitPatterns.some((pattern) => pattern.test(message))
 
 // OpenCode Zen reports account caps as typed 429/402 errors that are not throttles.
 const QUOTA_CODES = new Set([
@@ -235,7 +247,14 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflowMessage(text)))
   )
     return new InvalidRequestError({ ...details, classification: "context-overflow" })
-  if (input.status === 413 || isPayloadTooLarge(text))
+  if (
+    input.status === 413 ||
+    (input.status !== 429 && isPayloadTooLarge(text)) ||
+    (clientScoped &&
+      input.status !== 429 &&
+      !codes.includes("throttlingexception") &&
+      (codes.includes("too_many_images") || isImageLimit(text)))
+  )
     return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (clientScoped && input.status !== 429 && THINKING_SIGNATURE_TEXT.test(input.message))
     return new InvalidRequestError({ ...details, classification: "invalid-reasoning" })
