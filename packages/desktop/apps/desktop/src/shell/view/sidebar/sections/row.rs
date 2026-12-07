@@ -64,7 +64,7 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
     let ink = if active || picked { p.text } else { p.faint };
     let title = match editing {
         Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).child(field),
-        None if active || status.is_some() || drag_count.is_some() => {
+        None if active || status.is_some() || drag_count.is_some() || session_view::style::hover_none() => {
             let label = text(face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
             row()
                 .key("title")

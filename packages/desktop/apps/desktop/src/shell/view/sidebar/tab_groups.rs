@@ -369,47 +369,73 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
         (true, None) => icon(&crate::view::tab_strip::DRAFT_PENCIL, 16.0).color(if active { p.icon } else { p.icon_muted }),
         (false, _) => crate::icons::tab_badge(s, p, face.project, &project_or_dir(face.project, face.dir), shortcut, show_hints),
     };
-    let title_el = match crate::session_menu_view::field(s, p, &target, UI_MED) {
-        Some(field) => field,
-        None => text(face.title.clone()).font(UI).color(if active || mark.is_some() { p.text } else { p.muted }).grow(1.0).shrink().min_w(0.0).truncate_fade().dir(rune::Direction::Auto),
-    };
     let status_el = match mark {
         Some(m @ (TabItemStatus::Busy | TabItemStatus::Attention)) => Some(super::sections::status_mark(p, m)),
         Some(m @ (TabItemStatus::Unread | TabItemStatus::Failed)) if !active => Some(super::sections::status_mark(p, m)),
         _ => None,
     };
-    let close_uid = uid.clone();
-    let close_btn = row()
-        .key(format!("tg-close-{uid}"))
-        .role("button")
-        .label_static(t!("common.closeTab"))
-        .focusable(true)
-        .absolute(0.0, 0.0)
-        .size(20.0, 20.0)
-        .center()
-        .radius(4.0)
-        .focus_inset(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
-        .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
-    // Status mark and close button share the same 20×20 slot (`tab-nav.css:1-8, 40-50`),
-    // both positioned at (0, 0) so the hover close button never pushes the spinner aside.
-    let mark_el = status_el.map(|m| {
-        row()
-            .key("mark")
+    let editing = crate::session_menu_view::field(s, p, &target, UI_MED);
+    let is_editing = editing.is_some();
+    let ink = if active || mark.is_some() { p.text } else { p.muted };
+    let make_title = || text(face.title.clone()).font(UI).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
+    let title_el = match editing {
+        Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).child(field),
+        None if status_el.is_some() || session_view::style::hover_none() => row()
+            .key("title")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h(28.0)
+            .center_y()
+            .mr(24.0)
+            .clip_fade_linear(0.0, 0.0, 16.0, 0.0)
+            .child(make_title().truncate_fade_width(0.0).mr(-24.0)),
+        None => {
+            let rest = row().key("rest").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center_y().child(make_title().truncate_fade_width(16.0 / UI.size)).group_opacity(1.0, 0.0);
+            let hov = row()
+                .key("emph")
+                .pin(Some(0.0), Some(0.0), Some(24.0), Some(0.0))
+                .center_y()
+                .clip_fade_linear(0.0, 0.0, 16.0, 0.0)
+                .child(make_title().truncate_fade_width(0.0).mr(-24.0))
+                .group_opacity(0.0, 1.0);
+            el().key("title").grow(1.0).shrink().min_w(0.0).h(28.0).child(rest).child(hov)
+        }
+    };
+    let tail = (!is_editing).then(|| {
+        let close_uid = uid.clone();
+        let close_btn = row()
+            .key(format!("tg-close-{uid}"))
+            .role("button")
+            .label_static(t!("common.closeTab"))
+            .focusable(true)
             .absolute(0.0, 0.0)
             .size(20.0, 20.0)
             .center()
-            .a11y_hidden()
-            .group_opacity(1.0, 0.0)
-            .child(m)
+            .radius(4.0)
+            .focus_inset(p)
+            .hover(p.hover)
+            .press(p.pressed)
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
+            .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
+        // Status mark and close button share the same out-of-flow 20×20 slot pinned 4 pt from
+        // the row's end (matching `sections/row.rs`) so idle titles lose zero width.
+        let mark_el = status_el.map(|m| {
+            row()
+                .key("mark")
+                .absolute(0.0, 0.0)
+                .size(20.0, 20.0)
+                .center()
+                .a11y_hidden()
+                .group_opacity(1.0, 0.0)
+                .child(m)
+        });
+        el().key("tail")
+            .pin(None, Some(4.0), Some(4.0), None)
+            .size(20.0, 20.0)
+            .children(mark_el)
+            .child(session_view::style::hover_reveal(close_btn))
     });
-    let tail = el()
-        .key("tail")
-        .size(20.0, 20.0)
-        .children(mark_el)
-        .child(session_view::style::hover_reveal(close_btn));
 
     let press_uid = uid.clone();
     let middle_uid = uid.clone();
@@ -434,8 +460,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
         .focus_selected(active)
         .w_full()
         .h(28.0)
-        .pl(8.0)
-        .pr(4.0)
+        .px(8.0)
         .gap(8.0)
         .center_y()
         .radius(6.0)
@@ -466,7 +491,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
         })
         .child(el().size(16.0, 16.0).center().child(avatar))
         .child(title_el)
-        .child(tail);
+        .children(tail);
 
     if let Some((color, _)) = combine {
         let c = tint(color, p.dark);
