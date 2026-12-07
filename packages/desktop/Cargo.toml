@@ -76,7 +76,7 @@ license = "MIT"
 # Rune's default features less two the app doesn't use: `embedded-fonts` (the app registers its own
 # faces, so Rune's bundled Inter was 1.25 MB nobody drew with) and `ogg-audio` (Ogg and Opus audio
 # for macOS video, which apps/desktop turns on for macOS alone).
-rune = { git = "https://github.com/anomalyco/rune", rev = "08c30955eaa347911f18d0ce50bfb1f1037fa8b3", default-features = false, features = ["accessibility", "dbus", "metal-backend", "svg", "x11"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "08c30955eaa347911f18d0ce50bfb1f1037fa8b3", default-features = false, features = ["accessibility", "dbus", "hunspell", "metal-backend", "svg", "x11"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "08c30955eaa347911f18d0ce50bfb1f1037fa8b3" }
 rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "08c30955eaa347911f18d0ce50bfb1f1037fa8b3" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "08c30955eaa347911f18d0ce50bfb1f1037fa8b3" }
