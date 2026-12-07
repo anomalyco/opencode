@@ -642,11 +642,11 @@
         write-head-glow var(--logo-reveal) linear both;
     }
 
-    /* ARCADE is set in the wordmark's own pixels, which makes it half the wordmark's size: 7 cells
-       tall against the wordmark's 15-cell capital, 35 across against its 64. It sits its own
-       height under the wordmark's baseline, 2 cells clear of the strokes that hang below it: the
-       last row of the wordmark's box holds only the tail of its A, off to the left, so ARCADE
-       starts on that row. */
+    /* ARCADE is set in the wordmark's own pixels and colour, which makes it half the wordmark's
+       size: 7 cells tall against the wordmark's 15-cell capital, 35 across against its 64. It sits
+       its own height under the wordmark's baseline, 2 cells clear of the strokes that hang below
+       it: the last row of the wordmark's box holds only the tail of its A, off to the left, so
+       ARCADE starts on that row. */
     .arcade-subtitle {
       height: calc(var(--logo-cell) * 7);
       margin-top: calc(var(--logo-cell) * -1);
@@ -659,10 +659,6 @@
       animation:
         title-appear 0s calc(var(--logo-reveal) + var(--arcade-delay) + 300ms) forwards,
         arcade-blink 1.2s steps(1, end) calc(var(--logo-reveal) + var(--arcade-delay) + 300ms) infinite;
-    }
-
-    .arcade-subtitle {
-      color: var(--phosphor);
     }
 
     &:focus-visible {
