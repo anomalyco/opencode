@@ -1,0 +1,498 @@
+//! Read-only version stamps and direct zero-allocation visible-tab resolution for `browser.poll`,
+//! keeping unchanged idle frames off `resolve_side_region()` / `surfaces_version_for()` and away
+//! from per-frame mutex locks, URL parsing, and tab-strip scans.
+
+use std::cell::Cell;
+use std::hash::{Hash, Hasher};
+
+use rune::Tracked;
+use rune::time::Instant;
+
+use super::PLUGIN;
+use crate::App;
+use crate::panels::{SESSION_PANES, SessionPane, SessionTabs, split_panel_key, tabs::session_tab_pane};
+use crate::plugin_host::ui::panel_cache::{ListedKeyRef, deps_may_reenter};
+use crate::plugin_host::ui::surfaces::stamp_surface_deps;
+
+#[inline]
+pub(super) fn cell<T>(t: &Tracked<T>) -> (u32, u64) {
+    (Tracked::id(t), Tracked::version(t))
+}
+
+#[inline]
+fn slot<T: 'static>(app: &App, s: &'static opencode_kernel::Slot<T>) -> (u32, u64) {
+    (app.kernel.slots.cell_id(s), app.kernel.slots.version(s))
+}
+
+/// Exact O(1) input snapshot for unambiguous `sync_visible_browser_tabs_inner` fast exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BrowserVisStamp {
+    browser: (u32, u64),
+    side: (u32, u64),
+    panel_surfaces_gen: u64,
+    route: (u32, u64),
+    tabs: (u32, u64),
+    sessions: (u32, u64),
+    launch: (u32, u64),
+    checkout: (u32, u64),
+    settings_screen: (u32, u64),
+    plugins: (u32, u64),
+    plugin_epoch: u64,
+    contrib_epoch: u64,
+    flags: u8,
+}
+
+/// Exact O(1) input snapshot for `App::sync_browser_openers`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpenersStamp {
+    browser: (u32, u64),
+    side: (u32, u64),
+    route: (u32, u64),
+    tabs: (u32, u64),
+    sessions: (u32, u64),
+    launch: (u32, u64),
+    checkout: (u32, u64),
+}
+
+/// Exact O(1) input snapshot for `App::tick_browser_residency_at` / `browser_residency_wake_at`
+/// when `active_app_reviews` is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResidencyWakeStamp {
+    browser: (u32, u64),
+    rpc: (u32, u64),
+    stops: (u32, u64),
+    running: (u32, u64),
+    inboxes: (u32, u64),
+    starts: (u32, u64),
+    transcripts: (u32, u64),
+    source: (u32, u64),
+    pending: (u32, u64),
+    sessions: (u32, u64),
+    unsent: (u32, u64),
+    connected: bool,
+}
+
+/// Exact O(1) input snapshot for `plugin_host::native::browser::version(app)` when
+/// `overlay` is `Idle` and `active_app_reviews` is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BrowserVersionStamp {
+    browser: (u32, u64),
+    status_seq: u64,
+    icons_finished: usize,
+    icons_sources_gen: usize,
+    cookies_counted: (Option<usize>, Option<usize>),
+    github_pr_gen: u64,
+    side: (u32, u64),
+    route: (u32, u64),
+    tabs: (u32, u64),
+    sessions: (u32, u64),
+    launch: (u32, u64),
+    checkout: (u32, u64),
+    embeds: (u32, u64),
+    flags: u8,
+}
+
+/// Interior-mutable idle poll caches stored on `BrowserVisibilityState` (zero fields on `App`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BrowserPollCache {
+    /// Monotonic counter bumped whenever `BrowserPane::panel_surfaces` changes.
+    pub(crate) panel_surfaces_gen: Cell<u64>,
+    /// Last settled unambiguous visibility stamp (valid only when `CloseSlide::Idle`,
+    /// `!side.closing`, and `EMBEDS.entries.is_empty()`).
+    pub(crate) vis_stamp: Cell<Option<BrowserVisStamp>>,
+    /// Last settled `sync_browser_openers` stamp.
+    pub(crate) openers_stamp: Cell<Option<OpenersStamp>>,
+    /// Last settled `prune_browser_unseen` stamp (used only when `hard_hidden` and `!unseen.is_empty()`).
+    pub(crate) unseen_stamp: Cell<Option<BrowserVisStamp>>,
+    /// Cached `(stamp, earliest_wake)` from `browser_residency_wake_at`.
+    pub(crate) residency_wake: Cell<Option<(ResidencyWakeStamp, Option<Instant>)>>,
+    /// Cached `(stamp, hash)` for `plugin_host::native::browser::version(app)`.
+    pub(crate) dep_version: Cell<Option<(BrowserVersionStamp, u64)>>,
+}
+
+impl BrowserPollCache {
+    pub(crate) fn bump_panel_surfaces(&self) {
+        self.panel_surfaces_gen.set(self.panel_surfaces_gen.get().wrapping_add(1));
+        self.vis_stamp.set(None);
+    }
+}
+
+pub(crate) fn vis_stamp(app: &App) -> BrowserVisStamp {
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let plugins = Tracked::untracked(&app.plugins);
+    let flags = u8::from(app.window.hidden)
+        | (u8::from(app.narrow()) << 1)
+        | (u8::from(Tracked::untracked(&app.settings).shared_side_panel) << 2)
+        | (u8::from(plugins.mcp_calls.borrow().is_empty()) << 3);
+    BrowserVisStamp {
+        browser: cell(&app.workspace_panes.browser),
+        side: slot(app, &crate::panels::SIDE),
+        panel_surfaces_gen: browser.visibility.cache.panel_surfaces_gen.get(),
+        route: cell(&app.route),
+        tabs: cell(&app.tabs),
+        sessions: cell(&app.sessions),
+        launch: cell(&app.launch),
+        checkout: cell(app.checkout.tracked()),
+        settings_screen: slot(app, &crate::settings::SETTINGS_SCREEN),
+        plugins: cell(&app.plugins),
+        plugin_epoch: crate::plugin_host::epoch(),
+        contrib_epoch: crate::plugin_host::contrib::epoch(),
+        flags,
+    }
+}
+
+pub(crate) fn openers_stamp(app: &App) -> OpenersStamp {
+    OpenersStamp {
+        browser: cell(&app.workspace_panes.browser),
+        side: slot(app, &crate::panels::SIDE),
+        route: cell(&app.route),
+        tabs: cell(&app.tabs),
+        sessions: cell(&app.sessions),
+        launch: cell(&app.launch),
+        checkout: cell(app.checkout.tracked()),
+    }
+}
+
+pub(crate) fn residency_wake_stamp(app: &App, connected: bool) -> ResidencyWakeStamp {
+    ResidencyWakeStamp {
+        browser: cell(&app.workspace_panes.browser),
+        rpc: slot(app, &super::rpc::BROWSER_RPC),
+        stops: cell(&app.stops),
+        running: cell(&app.running),
+        inboxes: cell(&app.inboxes),
+        starts: cell(&app.queue.starts),
+        transcripts: cell(&app.transcripts),
+        source: cell(&app.source),
+        pending: cell(&app.pending),
+        sessions: cell(&app.sessions),
+        unsent: cell(&app.unsent),
+        connected,
+    }
+}
+
+pub(crate) fn browser_version_stamp(app: &App, github_pr_gen: u64, browser_editor_focused: bool) -> BrowserVersionStamp {
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let flags = u8::from(Tracked::untracked(&app.composer).focused)
+        | (u8::from(browser_editor_focused) << 1);
+    BrowserVersionStamp {
+        browser: cell(&app.workspace_panes.browser),
+        status_seq: browser.host.status_seq(),
+        icons_finished: browser.app_icons.finished(),
+        icons_sources_gen: browser.app_icons.sources.generation(),
+        cookies_counted: browser.cookies.counted(),
+        github_pr_gen,
+        side: slot(app, &crate::panels::SIDE),
+        route: cell(&app.route),
+        tabs: cell(&app.tabs),
+        sessions: cell(&app.sessions),
+        launch: cell(&app.launch),
+        checkout: cell(app.checkout.tracked()),
+        embeds: slot(app, &crate::plugin_host::native::embeds::EMBEDS),
+        flags,
+    }
+}
+
+/// Inline small-buffer result from [`try_fast_visible_pane_tabs`] (zero heap allocations for the
+/// common case of at most 3 visible browser tabs across `Side`, `Split`, and `Bottom`).
+pub(super) struct FastVisibleTabs {
+    buf: [(Option<SessionPane>, u64); 3],
+    len: usize,
+    extra: Vec<(Option<SessionPane>, u64)>,
+    pub(super) cacheable: bool,
+}
+
+impl FastVisibleTabs {
+    fn new(cacheable: bool) -> Self {
+        Self { buf: [(None, 0); 3], len: 0, extra: Vec::new(), cacheable }
+    }
+
+    fn contains_id(&self, id: u64) -> bool {
+        self.buf[..self.len].iter().any(|&(_, x)| x == id)
+            || self.extra.iter().any(|&(_, x)| x == id)
+    }
+
+    fn push_unique(&mut self, pane: Option<SessionPane>, id: u64) {
+        if self.contains_id(id) {
+            return;
+        }
+        if self.len < self.buf.len() {
+            self.buf[self.len] = (pane, id);
+            self.len += 1;
+        } else {
+            self.extra.push((pane, id));
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (Option<SessionPane>, u64)> + Clone + '_ {
+        self.buf[..self.len].iter().copied().chain(self.extra.iter().copied())
+    }
+
+    pub(super) fn into_vec(self) -> Vec<(Option<SessionPane>, u64)> {
+        let mut out = Vec::with_capacity(self.len + self.extra.len());
+        out.extend_from_slice(&self.buf[..self.len]);
+        out.extend(self.extra);
+        out
+    }
+}
+
+/// Refreshes `pane_viewports` via interior mutability and returns `true` when visibility state
+/// is completely unchanged (read-only fast exit, zero `Tracked<BrowserPane>` write).
+pub(super) fn refresh_viewports_and_match_track<I>(
+    app: &App,
+    panes: super::poll::OpenPanes,
+    side_closing: bool,
+    current: I,
+) -> bool
+where
+    I: Iterator<Item = (Option<SessionPane>, u64)> + Clone,
+{
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let host_vis = browser.host.visible_tabs();
+    let mut vps = browser.visibility.pane_viewports.get();
+    let mut updated = false;
+    if let super::poll::PaneTrack::Observed { visible_panes, .. } = &browser.visibility.track {
+        for &(p, id) in visible_panes {
+            let slot_idx = super::poll::pane_index(p);
+            if host_vis.contains(&id)
+                && let Some(vp) = browser.host.tab(id).and_then(browser_pane::BrowserTab::laid_viewport)
+                && vps[slot_idx] != Some(vp)
+            {
+                vps[slot_idx] = Some(vp);
+                updated = true;
+            }
+        }
+    }
+    for (pane, id) in current.clone() {
+        if let Some(p) = pane {
+            let slot_idx = super::poll::pane_index(p);
+            if host_vis.contains(&id)
+                && let Some(vp) = browser.host.tab(id).and_then(browser_pane::BrowserTab::laid_viewport)
+                && vps[slot_idx] != Some(vp)
+            {
+                vps[slot_idx] = Some(vp);
+                updated = true;
+            }
+        }
+    }
+    if updated {
+        browser.visibility.pane_viewports.set(vps);
+    }
+    let vis = &browser.visibility;
+    let sid = app.panel_session_id();
+    let same_track = matches!(
+        &vis.track,
+        super::poll::PaneTrack::Observed { session_id: ps, panes: pp, visible: pv, visible_panes: pvp }
+            if ps.as_deref() == sid
+                && *pp == panes
+                && pv.iter().copied().eq(current.clone().map(|(_, id)| id))
+                && pvp.iter().copied().eq(current.clone().filter_map(|(p, id)| p.map(|p| (p, id))))
+    );
+    matches!(vis.slide, super::poll::CloseSlide::Idle)
+        && !side_closing
+        && same_track
+        && host_vis.iter().copied().eq(current.map(|(_, id)| id))
+}
+
+#[derive(Clone, Copy)]
+enum ListedKeyKind {
+    Browser(u64),
+    StaticNonBrowser,
+    CachedInstanceNonBrowser,
+}
+
+fn live_browser_tab_id(
+    app: &App,
+    host: &browser_pane::BrowserHost,
+    key: &str,
+) -> Option<u64> {
+    let (plugin, tid) = split_panel_key(key)?;
+    if plugin != PLUGIN {
+        return None;
+    }
+    let id = tid.parse::<u64>().ok()?;
+    (host.tab(id).is_some() && !crate::plugin_host::native::embeds::is_embed_tab(app, id))
+        .then_some(id)
+}
+
+fn pane_has_live_browser(
+    app: &App,
+    host: &browser_pane::BrowserHost,
+    tabs: &SessionTabs,
+    pane: SessionPane,
+) -> bool {
+    tabs.all
+        .iter()
+        .any(|k| session_tab_pane(tabs, k) == pane && live_browser_tab_id(app, host, k).is_some())
+}
+
+fn classify_listed_key(
+    app: &App,
+    plugins: &crate::plugin_host::PluginHost,
+    host: &browser_pane::BrowserHost,
+    view_sid: &str,
+    key: &str,
+    tabs: &SessionTabs,
+    builtin_browser_ok: bool,
+) -> Option<ListedKeyKind> {
+    if !tabs.all.iter().any(|k| k == key) {
+        return None;
+    }
+    let (plugin, id) = split_panel_key(key)?;
+    if plugin == PLUGIN {
+        if !builtin_browser_ok {
+            return None;
+        }
+        return live_browser_tab_id(app, host, key).map(ListedKeyKind::Browser);
+    }
+    let owner = plugins.list.iter().find(|p| p.manifest.id == plugin && p.running())?;
+    let script = owner.adopted_script()?;
+    // Collect candidate list panel IDs onto the stack under a short `contribs` borrow so
+    // `stamp_surface_deps` below never nests a second `RefCell` borrow on `contribs`.
+    let mut list_panels: [([u8; 64], usize); 4] = [([0u8; 64], 0); 4];
+    let mut list_len = 0usize;
+    let mut open_buf: [&str; 16] = [""; 16];
+    let mut open_len = 0usize;
+    {
+        let c = owner.half.contribs.borrow();
+        if c.panels.iter().any(|q| {
+            q.spec.id == id
+                && q.f("list").is_none()
+                && q.f("enabled").is_none()
+                && q.spec.enabled != Some(false)
+        }) {
+            return Some(ListedKeyKind::StaticNonBrowser);
+        }
+        // Single panel exists for `id` with dynamic `enabled` or `enabled == false`: fall back.
+        if c.panels.iter().any(|q| q.f("list").is_none() && q.spec.id == id) {
+            return None;
+        }
+        for q in &c.panels {
+            if q.f("list").is_some() && q.f("enabled").is_none() && q.spec.enabled != Some(false) {
+                let bytes = q.spec.id.as_bytes();
+                if list_len == list_panels.len() || bytes.len() > 64 {
+                    return None;
+                }
+                list_panels[list_len].0[..bytes.len()].copy_from_slice(bytes);
+                list_panels[list_len].1 = bytes.len();
+                list_len += 1;
+            }
+        }
+        if list_len == 0 {
+            return None;
+        }
+        for k in &tabs.all {
+            let Some((kp, kid)) = split_panel_key(k) else { continue };
+            if kp != plugin || c.panels.iter().any(|q| q.f("list").is_none() && q.spec.id == kid) {
+                continue;
+            }
+            if open_len == open_buf.len() {
+                return None;
+            }
+            open_buf[open_len] = kid;
+            open_len += 1;
+        }
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    (owner.half.surface_version(Some(script)), &open_buf[..open_len]).hash(&mut h);
+    let asked = h.finish();
+    let map = plugins.panel_listed.borrow();
+    for (buf, len) in &list_panels[..list_len] {
+        let Ok(panel_id) = std::str::from_utf8(&buf[..*len]) else { continue };
+        let lookup: &(dyn ListedKeyRef + '_) = &(plugin, panel_id, view_sid);
+        let Some(entry) = map.get(lookup) else { continue };
+        if entry.asked != asked || deps_may_reenter(&entry.reads) {
+            continue;
+        }
+        if stamp_surface_deps(app, plugins, &entry.reads) == entry.read
+            && entry.tabs.iter().any(|t| t.instance == id && t.pinned != Some(true))
+        {
+            return Some(ListedKeyKind::CachedInstanceNonBrowser);
+        }
+    }
+    None
+}
+
+/// Resolves visible browser tabs across open panes (`Side`, `Split`, `Bottom`) without calling
+/// `resolve_side_region()` / `surfaces_version_for()` when every open pane that could display a
+/// browser tab (or `ui.browserSurface`) has an unambiguous listed active tab. Returns `None` for
+/// fallback selection, dynamic `enabled` predicates, pinned instance tabs, cache misses, or active
+/// MCP tool calls so the caller falls back to `resolve_side_region()`.
+pub(super) fn try_fast_visible_pane_tabs(
+    app: &App,
+    side_is_open: bool,
+    bottom_is_open: bool,
+) -> Option<FastVisibleTabs> {
+    let (Some(sid), Some(view_sid)) = (app.panel_session_id(), app.active_session_id()) else {
+        return Some(FastVisibleTabs::new(true));
+    };
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let host = &browser.host;
+    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
+    let panel_surfaces = browser.panel_surfaces.borrow();
+    let has_panel_surface = panel_surfaces.keys().any(|(s, _)| s == sid);
+    let Some(tabs) = side.sessions.get(sid).map(|st| &st.tab_state.tabs) else {
+        return (!has_panel_surface).then(|| FastVisibleTabs::new(true));
+    };
+    let any_open_browser = SESSION_PANES.iter().any(|&pane| {
+        let open = match pane {
+            SessionPane::Side | SessionPane::Split => side_is_open,
+            SessionPane::Bottom => bottom_is_open,
+        };
+        open && pane_has_live_browser(app, host, tabs, pane)
+    });
+    if !has_panel_surface && !any_open_browser {
+        return Some(FastVisibleTabs::new(true));
+    }
+    let plugins = Tracked::untracked(&app.plugins);
+    let builtin_browser_ok = plugins.mcp_calls.borrow().is_empty()
+        && plugins
+            .list
+            .iter()
+            .any(|p| p.half.is_builtin(PLUGIN) && p.running() && p.adopted_script().is_some());
+    let act = tabs.active.as_deref()?;
+    let act_kind = classify_listed_key(app, plugins, host, view_sid, act, tabs, builtin_browser_ok)?;
+    let act_pane = session_tab_pane(tabs, act);
+    let mut out = FastVisibleTabs::new(!matches!(act_kind, ListedKeyKind::CachedInstanceNonBrowser));
+
+    for pane in SESSION_PANES {
+        let pane_open = match pane {
+            SessionPane::Side | SessionPane::Split => side_is_open,
+            SessionPane::Bottom => bottom_is_open,
+        };
+        if !pane_open {
+            continue;
+        }
+        if !has_panel_surface && !pane_has_live_browser(app, host, tabs, pane) {
+            continue;
+        }
+        let (pane_key, pane_kind) = if act_pane == pane {
+            (act, act_kind)
+        } else {
+            let sel = tabs.selected.get(&pane)?.as_str();
+            if session_tab_pane(tabs, sel) != pane {
+                return None;
+            }
+            let kind = classify_listed_key(app, plugins, host, view_sid, sel, tabs, builtin_browser_ok)?;
+            if matches!(kind, ListedKeyKind::CachedInstanceNonBrowser) {
+                out.cacheable = false;
+            }
+            (sel, kind)
+        };
+        if app.shown_new_tab(sid, pane, Some(pane_key)).is_some() {
+            continue;
+        }
+        if let ListedKeyKind::Browser(id) = pane_kind {
+            out.push_unique(Some(pane), id);
+        }
+        if has_panel_surface
+            && let Some((_, drawn)) = panel_surfaces.iter().find(|((s, k), _)| s == sid && k == pane_key)
+        {
+            for &id in drawn {
+                if host.tab(id).is_some() {
+                    out.push_unique(None, id);
+                }
+            }
+        }
+    }
+    Some(out)
+}

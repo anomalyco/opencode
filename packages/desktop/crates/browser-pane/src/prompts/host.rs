@@ -311,6 +311,22 @@ impl crate::BrowserHost {
             .any(|t| t.prompts.wake_at().is_some_and(|at| now >= at) || t.scroll_cursor.needs_tick(now))
     }
 
+    /// Single-pass combined check returning `(needs_tick, earliest_wake)` for idle polls.
+    /// When `needs_tick` is `true`, `earliest_wake` is `None` (caller runs `tick_prompts(now)`).
+    pub fn prompt_tick_or_wake(&self, now: Instant) -> (bool, Option<Instant>) {
+        let mut earliest: Option<Instant> = None;
+        for t in &self.tabs {
+            let pw = t.prompts.wake_at();
+            if pw.is_some_and(|at| now >= at) || t.scroll_cursor.needs_tick(now) {
+                return (true, None);
+            }
+            for at in [pw, t.scroll_cursor.wake_at()].into_iter().flatten() {
+                earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
+            }
+        }
+        (false, earliest)
+    }
+
     /// Arms guarded prompt buttons and expires timed-out agent permission prompts.
     /// Returns `(changed, next_wake_at)` so idle frames wake zero times.
     pub fn tick_prompts(&mut self, now: Instant) -> (bool, Option<Instant>) {

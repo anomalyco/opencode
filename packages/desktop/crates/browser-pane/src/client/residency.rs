@@ -32,6 +32,9 @@ impl BrowserHost {
         if visit_allowed {
             return true;
         }
+        if !self.site_permissions.has_any_allowed(PermissionKind::Notifications) {
+            return false;
+        }
         let Some(origin) = crate::policy::destination_origin(&t.url) else {
             return false;
         };

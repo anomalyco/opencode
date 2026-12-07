@@ -86,7 +86,7 @@ impl ListedKey {
     }
 }
 
-pub(super) trait ListedKeyRef {
+pub(crate) trait ListedKeyRef {
     fn parts(&self) -> (&str, &str, &str);
 }
 
@@ -133,14 +133,14 @@ pub(crate) type AnswerEntry = (u64, Option<Data>, Vec<cx::Dep>);
 /// An instance panel's `list` answer and what it was asked on: the script's version, the open
 /// tabs, and what the call read (`cx::Dep`) as it read it.
 pub(crate) struct Listed {
-    pub(super) asked: u64,
-    pub(super) reads: Vec<cx::Dep>,
-    pub(super) read: u64,
-    pub(super) tabs: Rc<[PanelTab]>,
+    pub(crate) asked: u64,
+    pub(crate) reads: Vec<cx::Dep>,
+    pub(crate) read: u64,
+    pub(crate) tabs: Rc<[PanelTab]>,
 }
 
 /// Whether stamping `deps` can re-enter `app.side_width` -> `panels::wide` -> `panels::answer`.
-pub(super) fn deps_may_reenter(deps: &[cx::Dep]) -> bool {
+pub(crate) fn deps_may_reenter(deps: &[cx::Dep]) -> bool {
     deps.iter().any(|d| matches!(d, cx::Dep::SideWidth | cx::Dep::Sidebar))
 }
 

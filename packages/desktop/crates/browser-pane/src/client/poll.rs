@@ -3,7 +3,36 @@
 use std::sync::PoisonError;
 
 use crate::installer::EngineStatus;
-use crate::machine::{EngineCaps, EngineEffect, EngineEvent};
+#[cfg(feature = "engine")]
+use crate::machine::LiveStage;
+use crate::machine::{EngineCaps, EngineEffect, EngineEvent, EnginePhase, SharedEngine};
+
+fn shared_is_ready(s: &SharedEngine) -> bool {
+    #[cfg(feature = "engine")]
+    if matches!(s.phase, EnginePhase::Connected { stage: LiveStage::Ready, .. }) {
+        return true;
+    }
+    matches!(
+        s.phase,
+        EnginePhase::Disconnected(EngineStatus::Ready)
+            | EnginePhase::Captured { status: EngineStatus::Ready, .. }
+    )
+}
+
+fn shared_status_eq(s: &SharedEngine, other: &EngineStatus) -> bool {
+    match (&s.phase, other) {
+        (EnginePhase::Disconnected(st) | EnginePhase::Captured { status: st, .. }, o) => st == o,
+        #[cfg(feature = "engine")]
+        (EnginePhase::Connected { stage: LiveStage::Ready, .. }, EngineStatus::Ready)
+        | (
+            EnginePhase::RetryFresh
+            | EnginePhase::Connected { stage: LiveStage::Connecting, .. },
+            EngineStatus::Connecting,
+        ) => true,
+        #[cfg(feature = "engine")]
+        _ => s.status() == *other,
+    }
+}
 use crate::protocol::{EngineMsg, HostMsg};
 
 use super::{BrowserHost, BrowserTab, CdpEvent, MAX_QUEUED_CDP_EVENTS, MAX_TAB_FILES};
@@ -26,22 +55,60 @@ impl BrowserHost {
     /// Whether poll would find nothing to do: no message, no download to connect for, the
     /// status as last polled. Reads only, so a caller that polls every frame writes nothing.
     pub fn quiet(&self) -> bool {
+        if !self.held.borrow().is_empty() || !self.pending_opens.is_empty() {
+            return false;
+        }
         if let Ok(msg) = self.inbox_rx.try_recv() {
             self.held.borrow_mut().push_back(msg);
+            return false;
         }
-        #[cfg(feature = "engine")]
-        let needs_fresh = self.shared.lock().unwrap_or_else(PoisonError::into_inner).needs_fresh_spawn();
-        #[cfg(not(feature = "engine"))]
-        let needs_fresh = false;
-        self.held.borrow().is_empty()
-            && self.pending_opens.is_empty()
-            && !needs_fresh
-            && self.status() == self.last_polled_status
+        let shared_quiet = {
+            let s = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            #[cfg(feature = "engine")]
+            let needs_fresh = s.needs_fresh_spawn();
+            #[cfg(not(feature = "engine"))]
+            let needs_fresh = false;
+            !needs_fresh && shared_status_eq(&s, &self.last_polled_status)
+        };
+        shared_quiet
             && self
                 .extensions
                 .filter_gate
                 .deadline()
                 .is_none_or(|d| rune::time::Instant::now() < d)
+    }
+
+    /// Single-lock poll probe returning `(is_quiet, is_connected, is_ready)` using the caller's `now`.
+    pub fn quiet_snapshot(&self, now: rune::time::Instant) -> (bool, bool, bool) {
+        let mut has_mail = !self.held.borrow().is_empty() || !self.pending_opens.is_empty();
+        if !has_mail && let Ok(msg) = self.inbox_rx.try_recv() {
+            self.held.borrow_mut().push_back(msg);
+            has_mail = true;
+        }
+        let (needs_fresh, status_same, connected, ready) = {
+            let s = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            #[cfg(feature = "engine")]
+            let needs_fresh = s.needs_fresh_spawn();
+            #[cfg(not(feature = "engine"))]
+            let needs_fresh = false;
+            (needs_fresh, shared_status_eq(&s, &self.last_polled_status), s.is_connected(), shared_is_ready(&s))
+        };
+        let quiet = !has_mail
+            && !needs_fresh
+            && status_same
+            && self.extensions.filter_gate.deadline().is_none_or(|d| now < d);
+        (quiet, connected, ready)
+    }
+
+    /// Returns `(is_connected, is_ready)` under a single shared-engine lock.
+    pub fn engine_state_flags(&self) -> (bool, bool) {
+        let s = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        (s.is_connected(), shared_is_ready(&s))
+    }
+
+    /// Monotonic counter bumped on every shared-engine state machine step.
+    pub fn status_seq(&self) -> u64 {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner).status_seq()
     }
 
     pub fn poll(&mut self) -> bool {

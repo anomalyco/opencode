@@ -262,6 +262,9 @@ pub fn clear_all_extensions(host: &mut dyn NotificationsHost) -> Vec<(String, St
 /// The extension toasts the cap pushed out that this window's engine posted, to tell it they
 /// closed (`notifications.onClosed`, and out of its `getAll`). A gone window's are dropped.
 pub fn take_extension_evicted(host: &dyn NotificationsHost) -> Vec<(String, String)> {
+    if COORDINATOR.with_borrow(|c| c.ext_evicted.is_empty()) {
+        return Vec::new();
+    }
     let window = host.window_id();
     COORDINATOR.with_borrow_mut(|c| {
         let mut mine = Vec::new();

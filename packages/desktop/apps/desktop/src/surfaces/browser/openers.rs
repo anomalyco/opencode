@@ -331,6 +331,16 @@ impl App {
     }
 
     pub(crate) fn sync_browser_openers(&mut self) -> bool {
+        let stamp = super::poll_fast::openers_stamp(self);
+        if rune::Tracked::untracked(&self.workspace_panes.browser)
+            .visibility
+            .cache
+            .openers_stamp
+            .get()
+            == Some(stamp)
+        {
+            return false;
+        }
         let mut changed = self.sync_browser_strip_tabs();
         if let Some(sid) = self.panel_session_id()
             && let Some(active) = self.active_browser_tab_id()
@@ -351,6 +361,13 @@ impl App {
             let browser: &mut super::BrowserPane = &mut self.workspace_panes.browser;
             changed |= browser.openers.sync_unnamed(&browser.host);
         }
+        // Store the pre-pass stamp so any mutation during this turn re-runs one settle pass
+        // (preserving `sync_unnamed`'s two-pass `had_error` resolution).
+        rune::Tracked::untracked(&self.workspace_panes.browser)
+            .visibility
+            .cache
+            .openers_stamp
+            .set(Some(stamp));
         changed
     }
 

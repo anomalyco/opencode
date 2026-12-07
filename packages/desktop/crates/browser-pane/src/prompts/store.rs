@@ -243,6 +243,12 @@ impl SitePermissions {
             .map(|d| d.setting)
     }
 
+    /// True if any persisted or session-scoped decision allows `permission`.
+    pub fn has_any_allowed(&self, permission: PermissionKind) -> bool {
+        self.decisions.iter().any(|d| d.permission == permission && d.setting == SiteSetting::Allow)
+            || self.session_decisions.iter().any(|((_, _, p), s)| *p == permission && *s == SiteSetting::Allow)
+    }
+
     /// Looks up a decision strictly inside `scope` (`Profile` persisted, `Session` in-RAM per remote
     /// server, `VisitOnly` never inherits).
     pub fn get_scoped(

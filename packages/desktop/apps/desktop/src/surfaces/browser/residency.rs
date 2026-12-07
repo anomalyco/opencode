@@ -321,11 +321,27 @@ impl App {
     /// `Hidden`/`Frozen` tabs reaching [`HIBERNATE_AFTER`]. Read-only fast exit when disconnected
     /// or when no tab is due so `Tracked<BrowserPane>` is never dirtied needlessly.
     pub fn tick_browser_residency(&mut self) {
-        let host = &self.workspace_panes.browser.host;
-        if !host.has_live_sidecar() || !host.engine_tab_hibernation() {
+        let connected = rune::Tracked::untracked(&self.workspace_panes.browser)
+            .host
+            .has_live_sidecar();
+        self.tick_browser_residency_at(Instant::now(), connected);
+    }
+
+    pub(crate) fn tick_browser_residency_at(&mut self, now: Instant, connected: bool) {
+        let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
+        let host = &browser.host;
+        if !connected || !host.engine_tab_hibernation() || host.tabs().is_empty() {
             return;
         }
-        let now = Instant::now();
+        if browser.active_app_reviews.borrow().is_empty() {
+            let stamp = super::poll_fast::residency_wake_stamp(self, connected);
+            if let Some((prev, wake)) = browser.visibility.cache.residency_wake.get()
+                && prev == stamp
+                && wake.is_none_or(|at| now < at)
+            {
+                return;
+            }
+        }
         let mut to_hibernate = Vec::new();
         let mut to_freeze = Vec::new();
         for t in host.tabs() {
@@ -362,27 +378,50 @@ impl App {
     /// or [`HIBERNATE_AFTER`]. Strictly gated on `has_live_sidecar() && engine_tab_hibernation()`
     /// and eligibility predicates so it never spins.
     pub fn browser_residency_wake(&self) -> Option<Instant> {
-        let host = &self.workspace_panes.browser.host;
-        if !host.has_live_sidecar() || !host.engine_tab_hibernation() {
+        let connected = rune::Tracked::untracked(&self.workspace_panes.browser)
+            .host
+            .has_live_sidecar();
+        self.browser_residency_wake_at(Instant::now(), connected)
+    }
+
+    pub(crate) fn browser_residency_wake_at(&self, now: Instant, connected: bool) -> Option<Instant> {
+        let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
+        let host = &browser.host;
+        if !connected || !host.engine_tab_hibernation() || host.tabs().is_empty() {
             return None;
         }
-        let now = Instant::now();
+        let reviews_empty = browser.active_app_reviews.borrow().is_empty();
+        let stamp = reviews_empty.then(|| super::poll_fast::residency_wake_stamp(self, connected));
+        if let Some(s) = stamp {
+            if let Some((prev, wake)) = browser.visibility.cache.residency_wake.get()
+                && prev == s
+                && wake.is_none_or(|at| now < at)
+            {
+                return wake;
+            }
+        } else {
+            browser.visibility.cache.residency_wake.set(None);
+        }
+        let floor = now + Duration::from_secs(1);
         let mut earliest: Option<Instant> = None;
         for t in host.tabs() {
-            if let Some(since) = t.residency().hidden_since()
-                && can_freeze_tab(self, t.id)
-            {
+            if let Some(since) = t.residency().hidden_since() {
                 // `tick_browser_residency` already ran on this turn; if a due tab could not
                 // transition yet, back off 1 s instead of spinning at 40 Hz.
-                let at = (since + FREEZE_AFTER).max(now + Duration::from_secs(1));
-                earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
+                let at = (since + FREEZE_AFTER).max(floor);
+                if earliest.is_none_or(|cur| at < cur) && can_freeze_tab(self, t.id) {
+                    earliest = Some(at);
+                }
             }
-            if let Some(since) = t.residency().inactive_since()
-                && can_hibernate_tab(self, t.id, false)
-            {
-                let at = (since + HIBERNATE_AFTER).max(now + Duration::from_secs(1));
-                earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
+            if let Some(since) = t.residency().inactive_since() {
+                let at = (since + HIBERNATE_AFTER).max(floor);
+                if earliest.is_none_or(|cur| at < cur) && can_hibernate_tab(self, t.id, false) {
+                    earliest = Some(at);
+                }
             }
+        }
+        if let Some(s) = stamp {
+            browser.visibility.cache.residency_wake.set(Some((s, earliest)));
         }
         earliest
     }

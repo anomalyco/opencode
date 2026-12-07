@@ -25,7 +25,7 @@ impl Landed {
     }
 
     fn take(&self) -> bool {
-        self.0.swap(false, Ordering::AcqRel)
+        self.0.load(Ordering::Acquire) && self.0.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -35,6 +35,7 @@ pub type Known = Option<Arc<AppIcon>>;
 #[derive(Default)]
 pub struct AppIcons {
     done: Arc<Mutex<HashMap<String, Known>>>,
+    done_count: Arc<AtomicUsize>,
     asked: RefCell<HashSet<String>>,
     landed: Landed,
     /// The other browsers and their profiles (`ImportSources`).
@@ -52,12 +53,14 @@ impl AppIcons {
             return None;
         }
         let done = self.done.clone();
+        let done_count = self.done_count.clone();
         let landed = self.landed.clone();
         let id = source_id.to_owned();
         let spawned = std::thread::Builder::new().name("browser-app-icon".into()).spawn(move || {
             let icon = application(&id).and_then(|path| application_icon(&path)).map(Arc::new);
             if let Ok(mut d) = done.lock() {
                 d.insert(id, icon);
+                done_count.store(d.len(), Ordering::Release);
             }
             landed.tell(&waker);
         });
@@ -65,13 +68,14 @@ impl AppIcons {
             && let Ok(mut d) = self.done.lock()
         {
             d.insert(source_id.to_owned(), None);
+            self.done_count.store(d.len(), Ordering::Release);
         }
         None
     }
 
     /// How many browsers' icons are read: part of `Dep::Browser`'s version.
     pub fn finished(&self) -> usize {
-        self.done.lock().map(|d| d.len()).unwrap_or(0)
+        self.done_count.load(Ordering::Acquire)
     }
 
     /// Whether an icon's read or a listing of the browsers ended since the last call: the poll

@@ -11,6 +11,7 @@
 //! (`jobs-machine.ts:87`; counted from the last batch answered), or at once when the engine goes away.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -103,6 +104,8 @@ struct CookieCount {
     read_at: Option<Instant>,
     stale: bool,
     disk: Arc<Mutex<DiskCount>>,
+    /// Lock-free gate: true while `disk.done || disk.reading || disk.value.is_some()`.
+    disk_active: Arc<AtomicBool>,
 }
 
 /// The on-disk count: whether a read finished since the engine last ran or a clear (`done`),
@@ -121,7 +124,12 @@ const COUNT_FRESH: Duration = Duration::from_secs(5);
 impl CookieJobs {
     /// The last count read: part of `Dep::Browser`'s version, so Settings > Browser draws it once it lands.
     pub fn counted(&self) -> (Option<usize>, Option<usize>) {
-        (self.count.value, self.count.disk.lock().ok().and_then(|d| d.value))
+        let disk = if self.count.disk_active.load(Ordering::Acquire) {
+            self.count.disk.lock().ok().and_then(|d| d.value)
+        } else {
+            None
+        };
+        (self.count.value, disk)
     }
 }
 
@@ -352,16 +360,19 @@ impl App {
     /// cookie is not counted, as its listing leaves it out. Read on a worker, once.
     fn disk_cookie_count(&self) -> Option<usize> {
         let disk = self.workspace_panes.browser.cookies.count.disk.clone();
+        let disk_active = self.workspace_panes.browser.cookies.count.disk_active.clone();
         let mut d = disk.lock().ok()?;
         if d.done || d.reading {
             return d.value;
         }
         let profile = self.workspace_panes.browser.host.engine_profile_dir()?;
         d.reading = true;
+        disk_active.store(true, Ordering::Release);
         let generation = d.generation;
         drop(d);
         let waker = (*self.waker).clone();
         let filled = disk.clone();
+        let active_flag = disk_active.clone();
         let spawned = std::thread::Builder::new().name("browser-cookie-count".into()).spawn(move || {
             let count = read_disk_count(&profile);
             if let Ok(mut d) = filled.lock() {
@@ -370,6 +381,7 @@ impl App {
                     d.done = true;
                     d.value = count;
                 }
+                active_flag.store(d.done || d.reading || d.value.is_some(), Ordering::Release);
             }
             if let Some(w) = &waker {
                 w();
@@ -379,6 +391,7 @@ impl App {
             && let Ok(mut d) = disk.lock()
         {
             d.reading = false;
+            disk_active.store(d.done || d.reading || d.value.is_some(), Ordering::Release);
         }
         None
     }
@@ -422,21 +435,24 @@ impl App {
     }
 
     /// Moves the cookie import, the clear and the count on. True when one of them changed.
-    pub(crate) fn pump_cookie_import(&mut self) -> bool {
+    pub(crate) fn pump_cookie_import_with_engine(&mut self, connected: bool, ready: bool) -> bool {
         let imported = self.pump_import();
         let cleared = self.pump_clear();
         let (stale, invalidated_disk) = {
             let pane = rune::Tracked::untracked(&self.workspace_panes.browser);
-            let running = engine_up(&pane.host);
+            let running = pane.host.engine_cookies() && connected && ready;
             let mut invalidated = false;
             // The engine runs (or a clear ran): what the disk said is old by the time it is idle again.
             if (cleared || running)
+                && pane.cookies.count.disk_active.load(Ordering::Acquire)
                 && let Ok(mut d) = pane.cookies.count.disk.lock()
-                && (d.done || d.reading)
             {
-                d.generation += 1;
-                d.done = false;
-                invalidated = d.value.take().is_some();
+                if d.done || d.reading {
+                    d.generation += 1;
+                    d.done = false;
+                    invalidated = d.value.take().is_some();
+                }
+                pane.cookies.count.disk_active.store(d.done || d.reading || d.value.is_some(), Ordering::Release);
             }
             (pane.cookies.count.stale, invalidated)
         };

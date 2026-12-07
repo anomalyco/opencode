@@ -515,8 +515,22 @@ pub(super) fn hash_engine_status(status: &EngineStatus, h: &mut impl Hasher) {
 /// What `Dep::Browser` reads now, as a number that changes with it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn version(app: &App) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
     let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
+    let gh_gen = github_pr::generation();
+    let editor_focused = super::super::editors::plugin_focused(app, "browser");
+    let can_cache = matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
+        && browser.active_app_reviews.borrow().is_empty();
+    let cache_key = can_cache.then(|| crate::surfaces::browser::poll_fast::browser_version_stamp(app, gh_gen, editor_focused));
+    if let Some(k) = cache_key && let Some((prev, hash)) = browser.visibility.cache.dep_version.get() && prev == k {
+        // Mirror miss-path Tracked reads: omit `Tracked<BrowserPane>` (#2554) and avoid
+        // subscribing to `app.sessions` on direct root tabs (`panel_session_id` reads it only for subagents).
+        let _ = (app.kernel.slots.get(&crate::panels::SIDE), app.panel_session_id());
+        if !browser.host.tabs().is_empty() || browser.host.focused_tab_id().is_some() {
+            let _ = app.kernel.slots.get(&super::embeds::EMBEDS);
+        }
+        return hash;
+    }
+    let mut h = std::hash::DefaultHasher::new();
     hash_engine_status(&browser.host.status(), &mut h);
     browser.host.engine_downloads().hash(&mut h);
     browser.host.engine_policy().hash(&mut h);
@@ -528,7 +542,7 @@ pub fn version(app: &App) -> u64 {
     browser.app_icons.finished().hash(&mut h);
     browser.app_icons.sources.generation().hash(&mut h);
     browser.cookies.counted().hash(&mut h);
-    github_pr::generation().hash(&mut h);
+    gh_gen.hash(&mut h);
     for t in browser
         .host
         .tabs()
@@ -600,14 +614,16 @@ pub fn version(app: &App) -> u64 {
         side.focus.is_focused(),
         side.active_pane_focus,
         app.active_browser_tab_id(),
-        super::super::editors::plugin_focused(app, "browser"),
+        editor_focused,
     )
         .hash(&mut h);
     app.panel_session_id()
         .and_then(|sid| side.sessions.get(sid))
         .map(|st| st.visibility.open())
         .hash(&mut h);
-    h.finish()
+    let out = h.finish();
+    browser.visibility.cache.dep_version.set(cache_key.map(|k| (k, out)));
+    out
 }
 
 /// Whether any non-embed page is visible to `Browser.Changed` (excluding the built-in plugin's
@@ -698,39 +714,36 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 /// The engine's messages, DevTools answers and picks.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = app.poll_browser();
     let now = Instant::now();
-    let requests: Vec<u64> = app.workspace_panes.browser.devtools.keys().copied().collect();
-    for request in requests {
-        let answer = match app.workspace_panes.browser.host.take_cdp_response(request) {
-            Some(Ok(v)) => map([("result", json_to_data(&v))]),
-            Some(Err(e)) => map([(
-                "error",
-                Data::String(e["message"].as_str().map(str::to_owned).unwrap_or_else(|| e.to_string())),
-            )]),
-            None if !app.workspace_panes.browser.host.has_live_sidecar() => {
-                map([("error", Data::String(not_running(&app.workspace_panes.browser.host.status())))])
+    let (mut changed, connected, ready) = app.poll_browser_at(now);
+    if !rune::Tracked::untracked(&app.workspace_panes.browser).devtools.is_empty() {
+        let requests: Vec<u64> = app.workspace_panes.browser.devtools.keys().copied().collect();
+        for request in requests {
+            let answer = match app.workspace_panes.browser.host.take_cdp_response(request) {
+                Some(Ok(v)) => map([("result", json_to_data(&v))]),
+                Some(Err(e)) => map([("error", Data::String(e["message"].as_str().map(str::to_owned).unwrap_or_else(|| e.to_string())))]),
+                None if !connected => map([("error", Data::String(not_running(&app.workspace_panes.browser.host.status())))]),
+                None if app.workspace_panes.browser.devtools.get(&request).is_some_and(|p| p.deadline <= now) => {
+                    map([("error", Data::String("Browser command timed out".into()))])
+                }
+                None => continue,
+            };
+            if let Some(pending) = app.workspace_panes.browser.devtools.remove(&request) {
+                pending.done.complete(answer);
+                changed = true;
             }
-            None if app.workspace_panes.browser.devtools.get(&request).is_some_and(|p| p.deadline <= now) => {
-                map([("error", Data::String("Browser command timed out".into()))])
-            }
-            None => continue,
-        };
-        if let Some(pending) = app.workspace_panes.browser.devtools.remove(&request) {
-            pending.done.complete(answer);
-            changed = true;
         }
     }
-    let (prompts_changed, prompts_wake) = crate::surfaces::browser::prompts::poll(app, tx, now);
+    let (prompts_changed, prompts_wake) = crate::surfaces::browser::prompts::poll(app, tx, now, ready);
     changed |= prompts_changed
         | crate::surfaces::browser::context_menu::poll(app, tx)
         | crate::surfaces::browser::comment::poll(app, tx)
         | crate::surfaces::browser::extensions::poll_popup_focus(app, tx);
     let earliest = [
         prompts_wake,
-        app.workspace_panes.browser.devtools.values().map(|p| p.deadline).min(),
+        rune::Tracked::untracked(&app.workspace_panes.browser).devtools.values().map(|p| p.deadline).min(),
         app.cookie_jobs_deadline(),
-        app.browser_visibility_wake(),
+        app.browser_visibility_wake_at(now, connected),
     ]
     .into_iter()
     .flatten()

@@ -29,6 +29,7 @@ mod openers;
 pub mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod poll;
+#[cfg(not(target_arch = "wasm32"))] pub(crate) mod poll_fast;
 #[cfg(not(target_arch = "wasm32"))]
 mod preview_pool;
 #[cfg(not(target_arch = "wasm32"))]

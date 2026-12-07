@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -167,6 +168,9 @@ pub struct BrowserExtensionsRuntime {
     pub core: Arc<Mutex<ExtInstallCore>>,
     pub integrity_failed: HashSet<String>,
     cache: Arc<Mutex<ExtCacheInner>>,
+    /// Lock-free gate: set under `cache` mutex when `pending_apply` becomes `Some`,
+    /// cleared under `cache` mutex right after `take()`.
+    has_pending_apply: Arc<AtomicBool>,
 }
 
 pub static BROWSER_EXTENSIONS: Slot<BrowserExtensionsRuntime> = Slot::new();
@@ -324,9 +328,10 @@ pub fn schedule_startup_sync(
     }
     let waker = (*app.waker).clone();
     let worker_cache = cache.clone();
+    let worker_pending = app.kernel.slots.untracked(&BROWSER_EXTENSIONS).has_pending_apply.clone();
     let spawned = std::thread::Builder::new()
         .name("browser-ext-verify".into())
-        .spawn(move || run_verify_worker(worker_cache, mgr, req, waker));
+        .spawn(move || run_verify_worker(worker_cache, worker_pending, mgr, req, waker));
     if spawned.is_err() {
         let mut inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
         inner.in_flight = false;
@@ -335,6 +340,7 @@ pub fn schedule_startup_sync(
 
 fn run_verify_worker(
     cache: Arc<Mutex<ExtCacheInner>>,
+    has_pending_apply: Arc<AtomicBool>,
     mgr: ExtensionManager,
     mut req: VerifyRequest,
     waker: Option<rune::Waker>,
@@ -426,6 +432,7 @@ fn run_verify_worker(
                     profiles_changed: profiles_changed || prev_prof,
                     restart_if_live: req.restart_if_live || prev_restart,
                 });
+                has_pending_apply.store(true, Ordering::Release);
                 true
             } else {
                 false
@@ -477,12 +484,18 @@ pub fn run_cleanup_effects(mgr: &ExtensionManager, effects: &[InstallEffect]) {
 /// Drains worker verification updates and engine extension events (integrity failures,
 /// extension-opened tabs, focus requests). Returns `true` only when visible state or startup specs
 /// actually changed (no spurious `Dep::Browser` invalidation).
-pub fn poll(app: &mut App) -> bool {
+pub fn poll(app: &mut App, mut engine_ready: bool) -> bool {
     let mut changed = false;
     let pending = {
-        let cache = &app.kernel.slots.get(&BROWSER_EXTENSIONS).cache;
-        let mut inner = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.pending_apply.take()
+        let rt = app.kernel.slots.untracked(&BROWSER_EXTENSIONS);
+        if rt.has_pending_apply.load(Ordering::Acquire) {
+            let mut inner = rt.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let taken = inner.pending_apply.take();
+            rt.has_pending_apply.store(false, Ordering::Release);
+            taken
+        } else {
+            None
+        }
     };
     if let Some(apply) = pending {
         let failed = app.kernel.slots.get(&BROWSER_EXTENSIONS).integrity_failed.clone();
@@ -502,13 +515,14 @@ pub fn poll(app: &mut App) -> bool {
             && app.workspace_panes.browser.host.engine_extensions()
         {
             app.workspace_panes.browser.host.restart_engine_for_extensions();
+            engine_ready = app.workspace_panes.browser.host.engine_state_flags().1;
         }
         changed |= specs_changed || apply.profiles_changed;
     }
 
     // Every tick, not only when another extension event arrived: the engine starts with
     // notifications off until told, and the Settings and engine-down clears can't wait.
-    poll_extension_notifications(app);
+    poll_extension_notifications(app, engine_ready);
     if !app.workspace_panes.browser.host.has_extension_events() {
         return changed;
     }
@@ -581,7 +595,7 @@ pub fn poll(app: &mut App) -> bool {
 
 /// Syncs app notification settings to the browser engine and delivers extension OS notifications
 /// (`chrome.notifications`, `extension-api/notifications.ts:18-92`) via `opencode-feature-notifications`.
-fn poll_extension_notifications(app: &mut App) {
+fn poll_extension_notifications(app: &mut App, engine_ready: bool) {
     let allowed = crate::notifications::extension_notifications_allowed(app);
     if rune::Tracked::untracked(&app.workspace_panes.browser)
         .host
@@ -596,7 +610,7 @@ fn poll_extension_notifications(app: &mut App) {
     // Settings > Notifications off takes this window's extension toasts down; an engine that
     // idled out or crashed can't hear their clicks, so its toasts go too.
     let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
-    let engine = host.engine_extensions() && matches!(host.status(), browser_pane::EngineStatus::Ready);
+    let engine = host.engine_extensions() && engine_ready;
     if !allowed || !engine {
         let cleared = crate::notifications::clear_all_extensions(app);
         if engine {
