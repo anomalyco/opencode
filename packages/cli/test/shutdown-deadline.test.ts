@@ -19,7 +19,7 @@ posix("a second signal during teardown reports and exits without waiting for the
   await hang(60_000, async (proc, pid) => {
     const start = Date.now()
     proc.kill("SIGTERM")
-    await Bun.sleep(200)
+    await Bun.sleep(50)
     proc.kill("SIGINT")
     const stderr = await new Response(proc.stderr).text()
     expect(stderr).toContain("received SIGINT again during shutdown")

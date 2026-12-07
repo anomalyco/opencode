@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Cause, Deferred, Duration, Effect, Exit, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import { it } from "../../core/test/lib/effect"
 import { makePersistentPtyHandoff } from "../src/handlers/persistent-pty-handoff"
 
@@ -59,10 +60,11 @@ describe("persistent PTY handoff endpoint", () => {
     }),
   )
 
-  it.effect("discards the scripts a failed handoff saved before clearing the signal", () =>
+  it.effect("clears the signal before it discards the scripts a failed handoff saved", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
       const order: string[] = []
+      const activeWhileDiscarding: boolean[] = []
       const endpoint = yield* make(
         () => Effect.fail(new PersistentPty.UnavailableError({ message: "daemon gone" })),
         signal,
@@ -71,14 +73,16 @@ describe("persistent PTY handoff endpoint", () => {
           discard: () =>
             Effect.sync(() => {
               order.push("discard")
-              // Saved runs are cancelled while the signal still says the next server is coming; only then is it cleared.
-              expect(signal.active()).toBe(true)
+              activeWhileDiscarding.push(signal.active())
             }),
         },
       )
 
       expect(Exit.isFailure(yield* Effect.exit(endpoint.handoff))).toBe(true)
       expect(order).toEqual(["prepare", "discard"])
+      // The signal is cleared first, so a run released by the discard settles as failed work rather than staying
+      // unsettled as if the next server were still taking it over.
+      expect(activeWhileDiscarding).toEqual([false])
       expect(signal.active()).toBe(false)
     }),
   )
@@ -137,11 +141,13 @@ describe("persistent PTY handoff endpoint", () => {
     }),
   )
 
-  it.live("caps the daemon handoff by default when Code Mode prepared scripts", () =>
+  it.effect("caps the daemon handoff by default when Code Mode prepared scripts", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
       const endpoint = yield* make(() => Effect.never, signal, { prepare: () => Effect.succeed(true) })
-      const exit = yield* Effect.exit(endpoint.handoff)
+      const fiber = yield* Effect.exit(endpoint.handoff).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("1 second")
+      const exit = yield* Fiber.join(fiber)
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("handoff preparation timed out")
       expect(signal.active()).toBe(false)
@@ -175,18 +181,18 @@ describe("persistent PTY handoff endpoint", () => {
     }),
   )
 
-  it.effect("shutdown cancels the scripts a handoff saved when the client falls back", () =>
+  it.effect("shutdown clears the signal before cancelling the scripts a handoff saved when the client falls back", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
-      let discarded = 0
+      const activeWhileDiscarding: boolean[] = []
       const endpoint = yield* make(() => Effect.succeed(handoff), signal, {
         prepare: () => Effect.void,
-        discard: () => Effect.sync(() => void (discarded += 1)),
+        discard: () => Effect.sync(() => void activeWhileDiscarding.push(signal.active())),
       })
 
       expect(yield* endpoint.handoff).toEqual({ handoff })
       yield* endpoint.shutdown
-      expect(discarded).toBe(1)
+      expect(activeWhileDiscarding).toEqual([false])
       expect(signal.active()).toBe(false)
     }),
   )

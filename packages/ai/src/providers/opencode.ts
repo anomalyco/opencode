@@ -17,6 +17,7 @@ import { XAIImages } from "../protocols/xai-images.js"
 import { XAIVideo } from "../protocols/xai-video.js"
 import { Provider } from "../provider.js"
 import { mergeRequestOptions } from "../schema/index.js"
+import catalog from "./catalog/opencode.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -32,14 +33,16 @@ const google = {
 const xai = { baseURL: "https://opencode.ai/inference/xai/v1" }
 
 /**
- * OpenCode's pay-as-you-go API. Each format is served under its own path with the auth header and `providerMetadata`
- * key of the provider it follows. Chat Completions is the default language API; pick another with `{ api }`.
+ * OpenCode's pay-as-you-go API. Each format is served under its own path with the auth header and `native`
+ * metadata key of the provider it follows. A bundled model uses the API models.dev recommends for it; any other model uses Chat
+ * Completions unless `{ api }` picks another.
  */
 export const opencode = Provider.make({
   id: "opencode",
   name: "OpenCode",
   baseURL: "https://opencode.ai/inference/openai/v1",
   auth: Provider.apiKey(env),
+  catalog,
   apis: {
     language: [
       OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),

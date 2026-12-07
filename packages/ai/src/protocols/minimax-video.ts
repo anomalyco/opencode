@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, QuotaExceededError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, lenient, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "minimax-video", name: "MiniMax Video", provider: "minimax" })
@@ -204,7 +204,7 @@ const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (
       }),
     ],
     usage: task.usage === undefined || task.usage === null ? undefined : toUsage(task.usage),
-    providerMetadata: {
+    native: {
       minimax: {
         taskId: context.token,
         model: task.model ?? undefined,

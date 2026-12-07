@@ -241,6 +241,13 @@ pub trait Host: 'static {
         let theme = self.theme();
         f(&node::Reader::new(&theme, self.theme_mode()));
     }
+    /// [`Host::read`] for a call of the built-in plugin `built_in`, in process; `None` for any other plugin, an
+    /// external one of a built-in's ID included. The host may answer a built-in reads it answers no other plugin. By
+    /// default the same reads.
+    fn read_by(&self, built_in: Option<&str>, f: &mut dyn FnMut(&dyn abi::Read)) {
+        let _ = built_in;
+        self.read(f);
+    }
     /// Calls `push` with what changes outside change batches, the host's own state (`local`) and the terminal size
     /// (`size`), until the disposer is dropped.
     fn watch(&self, _push: Rc<dyn Fn(&abi::Changed)>) -> Option<Disposer> {
@@ -1236,7 +1243,7 @@ impl Scope {
         let staged = self.call.borrow().as_ref().map(|call| call.staged.clone()).unwrap_or_default();
         let outer = self.call.replace(Some(Call { staged, ..Call::default() }));
         let (mut f, mut out) = (Some(f), None);
-        host.read(&mut |read| {
+        host.read_by((!self.external).then_some(self.id.as_str()), &mut |read| {
             if let Some(f) = f.take() {
                 out = Some(contain::catch(|| f(&Scoped { read, host, scope: self })));
             }

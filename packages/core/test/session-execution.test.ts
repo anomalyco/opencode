@@ -20,6 +20,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -48,7 +49,21 @@ import { Agent } from "@opencode/core/agent"
 import { ID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { daemonShells } from "./fixture/shell-daemon"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Schedule, Schema, Scope, Stream } from "effect"
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Schedule,
+  Schema,
+  Scope,
+  Stream,
+} from "effect"
 import { eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 
@@ -1144,6 +1159,51 @@ describe("SessionRestart background recovery", () => {
         expect(process && daemon.signals(process.id)).toContain("SIGTERM")
         expect(process?.pipe?.metadata).not.toHaveProperty("retain")
       }
+      expect(yield* store.listSuspended()).toEqual([])
+      expect((yield* jobs.pendingBackground).map((item) => item.id)).toEqual([])
+    }),
+  )
+
+  // A dead worker's script is discarded and its running part failed, but no notice is admitted: one would wake the
+  // worker for a turn nobody waits on.
+  it.live("does not wake a dead worker for its interrupted Code Mode call", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const snapshots = yield* CodeModeSnapshots.Service
+      const worker = Session.ID.make("ses_dead_worker_silent")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      const runID = "cm_dead_worker_silent"
+      yield* seedToolCall(bus, worker, "call-execute", "execute", { runID })
+      yield* jobs.start({
+        id: runID,
+        type: "codemode",
+        recovery: { kind: "codemode", sessionID: worker, jobID: runID },
+        run: Effect.never,
+      })
+      yield* jobs.background(runID)
+      yield* snapshots.write(runID, { fingerprint: "test", runID, sessionID: worker, state: {} }, new Uint8Array())
+
+      const drained: Session.ID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)))
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      // The worker stays asleep even though its script was interrupted: no notice sits in its inbox to wake it.
+      expect(yield* SessionInbox.list(database.db, worker)).toEqual([])
+      yield* Effect.sleep(50)
+      expect(drained).toEqual([])
+      expect(yield* shellCallState(store, worker)).toMatchObject({
+        status: "error",
+        error: { type: "aborted", message: "Interrupted by server restart." },
+      })
+      expect(Option.isNone(yield* snapshots.read(runID))).toBe(true)
       expect(yield* store.listSuspended()).toEqual([])
       expect((yield* jobs.pendingBackground).map((item) => item.id)).toEqual([])
     }),

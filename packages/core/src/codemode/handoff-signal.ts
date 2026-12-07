@@ -2,7 +2,6 @@ export * as ServerHandoff from "./handoff-signal.js"
 
 import { Context, Duration, Effect, Layer } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { CodeModeTool } from "./tool.js"
 
 /** The process daemon's ticket lifetime; a Code Mode handoff lasts as long as the ticket it replaces. */
 export const TTL = Duration.seconds(120)
@@ -41,14 +40,3 @@ export const make = (options: { readonly ttl?: Duration.Input; readonly now?: ()
 const layer = Layer.effect(Service, make())
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [] })
-
-/**
- * Prepares a planned handoff's Code Mode work: every running full Code Mode run gets one attempt to save itself for
- * the next server. The endpoint begins the signal first, so no new full script starts during the pass. Returns
- * whether there were scripts to save, which leaves the daemon the rest of the client's request budget.
- */
-// Lazy: this module and the Code Mode tool import each other.
-export const prepare: Effect.Effect<boolean> = Effect.suspend(() => CodeModeTool.suspendAll)
-
-/** A failed or abandoned handoff: the snapshots just written have no next server coming, so cancel those runs. */
-export const discard: Effect.Effect<void> = Effect.suspend(() => CodeModeTool.discardSaved)

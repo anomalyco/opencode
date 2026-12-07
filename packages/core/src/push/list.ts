@@ -170,7 +170,9 @@ const layer = Layer.effect(
 
       const existing = Option.filter(yield* readDevice(id), (stored) => stored.expiresAt > now)
       const settings =
-        input.settings ?? Option.getOrUndefined(existing)?.settings ?? ({ default: "all" } satisfies Push.DeviceSettings)
+        input.settings ??
+        Option.getOrUndefined(existing)?.settings ??
+        ({ default: "all" } satisfies Push.DeviceSettings)
       if (Option.isSome(existing) && existing.value.phoneKey === input.publicKey) {
         yield* kv.set(deviceKey(id), {
           ...existing.value,
@@ -305,7 +307,7 @@ const layer = Layer.effect(
 
     const forgetSession = Effect.fn("PushList.forgetSession")(function* (sessionID: string) {
       let found = (yield* kv.get(sessionKey(sessionID))) !== undefined
-      yield* kv.remove(sessionKey(sessionID))
+      if (found) yield* kv.remove(sessionKey(sessionID))
       for (const stored of yield* readDevices(yield* Clock.currentTimeMillis)) {
         if (!(sessionID in stored.sessions)) continue
         const { [sessionID]: _, ...sessions } = stored.sessions
@@ -334,12 +336,8 @@ const layer = Layer.effect(
     )
 
     const info = Effect.fn("PushList.info")(function* () {
-      const now = yield* Clock.currentTimeMillis
-      return {
-        settings: yield* readSettings(now),
-        devices: (yield* readDevices(now)).map(toDevice),
-        sessions: yield* readSessionBells(now),
-      }
+      const current = yield* targets()
+      return { ...current, devices: current.devices.map(toDevice) }
     })
 
     return Service.of({

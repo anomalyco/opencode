@@ -24,6 +24,8 @@ pub struct Args {
     pub environment: Option<IndexMap<String, String>>,
     /// `--no-plugins`: no external plugin loads, of any carrier; the built-ins do.
     pub no_plugins: bool,
+    /// `OPENCODE_FLAGS` when the client started, which decides feature flags above any setting.
+    pub flags: Option<String>,
 }
 
 impl Default for Args {
@@ -42,6 +44,7 @@ impl Default for Args {
             auto: false,
             environment: None,
             no_plugins: false,
+            flags: None,
         }
     }
 }

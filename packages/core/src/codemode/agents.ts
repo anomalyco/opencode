@@ -559,13 +559,7 @@ const AskOptions = Schema.Struct({
   retries: Schema.optional(Retries),
 })
 
-const AgentOptions = Schema.Struct({
-  agent: Schema.optional(Schema.String),
-  model: Schema.optional(Schema.String),
-  label: Schema.optional(Schema.String),
-  schema: Schema.optional(Schema.Unknown),
-  retries: Schema.optional(Retries),
-})
+const AgentOptions = Schema.Struct({ ...StartOptions.fields, ...AskOptions.fields })
 
 const LlmOptions = Schema.Struct({
   model: Schema.optional(Schema.String),

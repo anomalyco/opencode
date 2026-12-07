@@ -3,9 +3,9 @@ title: "Batch API"
 description: "Send up to 50,000 model requests in one call and read every result within 24 hours, at a model's batch price."
 ---
 
-The Batch API runs many model requests at once, at a discount, when you don't need the answers right away. Send them in
-one `POST` to `https://opencode.ai/inference/v1/batches`, then read every result when the batch ends. Most batches end
-within minutes, Grok batches can take an hour or more, and all end within 24 hours.
+The Batch API runs many model requests at once, at a discount, when you don't need the answers right away. Send them
+all in one request, then read every result when the batch ends. Most batches end within minutes, Grok batches can take
+an hour or more, and all end within 24 hours.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/v1/batches" \
@@ -20,8 +20,6 @@ curl -X POST "https://opencode.ai/inference/v1/batches" \
     ]
   }'
 ```
-
-The API has the same shape as [OpenRouter's batch API](https://openrouter.ai/docs/guides/features/batch-api).
 
 ## Authentication
 
@@ -296,13 +294,11 @@ Each charged result appears in **Activity › Logs** with the request ID `<batch
 | `custom_id`                | 1 to 64 characters, unique in the batch | `400`     |
 | Time to finish             | 24 hours                                | `expired` |
 
-## Availability
+Batches aren't available for:
 
-Some workspaces and models can't use batches.
-
-- **Your own provider keys.** Batches run on OpenCode's models only, so a model on a
-  [provider key](/console/providers) returns `400`.
-- **Compliance obligations.** A workspace with obligations such as HIPAA returns `403`. Providers keep a batch's
+- **Models on your own provider keys.** Batches run only on OpenCode's models, so a model you use through a
+  [provider key](/console/providers) can't be batched and returns `400`.
+- **Workspaces with compliance obligations**, such as HIPAA. They return `403`, because providers keep a batch's
   requests and results for up to about 30 days, outside zero data retention and BAAs.
 
 ## Data retention
@@ -315,9 +311,8 @@ them from it each time you ask.
 | Anthropic | 29 days           |
 | OpenAI    | About 30 days     |
 | xAI       | About 30 days     |
-| Gemini    | About 2 days      |
+| Gemini    | About 30 days     |
 
-- Gemini deletes a batch's result files after 48 hours, so read Gemini results soon after the batch ends.
 - Batches are never zero data retention at the provider, even for models whose regular requests are.
 - [Deleting a batch](#delete-a-batch) removes the provider's copy. xAI keeps a batch until it expires.
 

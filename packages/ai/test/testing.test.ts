@@ -386,7 +386,7 @@ describe("TestAI", () => {
           yield* Effect.exit(
             AI.Service.use((client) =>
               client.video.status(
-                XAI.xai({ apiKey: "fixture" }).model("grok-imagine-video-1.5", { api: "xai-video" }),
+                XAI.xai({ apiKey: "fixture" }).video("grok-imagine-video-1.5", { api: "xai-video" }),
                 "id",
               ),
             ),

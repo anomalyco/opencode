@@ -8,7 +8,6 @@ import {
   type LLMRequest,
   type ToolCall,
 } from "@opencode/ai/effect"
-import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -98,13 +97,13 @@ export const make = Effect.gen(function* () {
       "gen_ai.agent.name": input.agent,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
-    const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
+    const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
     const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
       model: input.model.ref,
-      providerMetadataKey,
+      metadataKey,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
@@ -255,7 +254,7 @@ export const make = Effect.gen(function* () {
           !publisher.record().outputStarted &&
           streamFailure instanceof AIError &&
           streamFailure.details.kind === "invalid-reasoning" &&
-          sendsEmptySignature(input.prepared.request, providerMetadataKey) &&
+          sendsEmptySignature(input.prepared.request, metadataKey) &&
           (yield* restore(input.recoverSignature))
         ) {
           yield* Effect.logWarning("provider rejected thinking with an empty signature; requiring signatures", {
@@ -414,8 +413,7 @@ const sendsEmptySignature = (request: LLMRequest, key: string) =>
     (message) =>
       message.role === "assistant" &&
       message.content.some(
-        (part) =>
-          part.type === "reasoning" && part.text.trim() !== "" && part.providerMetadata?.[key]?.signature === "",
+        (part) => part.type === "reasoning" && part.text.trim() !== "" && part.native?.[key]?.signature === "",
       ),
   )
 

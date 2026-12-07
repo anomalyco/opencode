@@ -23,6 +23,12 @@ const secretRequest = HttpClientRequest.post("https://provider.test/v1/chat?api_
 
 const sseRequest = HttpClientRequest.post("https://provider.test/v1/messages")
 
+const responseBody = (
+  executor: RequestExecutor.Interface,
+  request: HttpClientRequest.HttpClientRequest,
+  middleware?: HttpMiddleware,
+) => Stream.unwrap(Effect.map(executor.execute(request, middleware), RequestExecutor.responseStream))
+
 const expectAIError = (error: unknown) => {
   expect(error).toBeInstanceOf(AIError)
   if (!(error instanceof AIError)) throw new Error("expected AIError")
@@ -126,7 +132,7 @@ describe("RequestExecutor", () => {
   it.effect("parses response body failures at the executor seam", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe(
@@ -158,7 +164,7 @@ describe("RequestExecutor", () => {
   it.effect("unwraps native transport failure causes", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed")
@@ -196,7 +202,7 @@ describe("RequestExecutor", () => {
             new Response(body, { status: response.status, headers: response.headers }),
           )
         })
-      const error = yield* RequestExecutor.stream(executor, sseRequest, rewrap).pipe(
+      const error = yield* responseBody(executor, sseRequest, rewrap).pipe(
         Stream.runForEach((chunk) => Effect.sync(() => chunks.push(chunk))),
         Effect.flip,
       )
@@ -221,7 +227,7 @@ describe("RequestExecutor", () => {
   it.effect("does not report a body read failure without a native cause as a decode error", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response")
@@ -334,7 +340,7 @@ describe("RequestExecutor", () => {
     })
     return Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const body = yield* RequestExecutor.stream(executor, request).pipe(
+      const body = yield* responseBody(executor, request).pipe(
         Stream.decodeText(),
         Stream.mkString,
         RequestExecutor.withMiddleware(scoped),

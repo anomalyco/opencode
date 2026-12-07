@@ -111,7 +111,7 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
         reason: new UnsupportedOperationError({
           operation: "decision.media",
           provider: request.model.provider,
-          route: request.model.route.id,
+          route: request.model.api.name,
           message: `${NAME} takes images, audio, video and PDFs; got ${asset.mediaType}`,
         }),
       }),
@@ -167,8 +167,7 @@ export const protocol = DecisionRoute.protocol({
                 ),
                 ...ProviderShared.modalityUsage(data.usage.input_tokens_by_modality, undefined),
               }),
-        providerMetadata:
-          data.usage === undefined ? undefined : { [context.providerMetadataKey]: { usage: data.usage } },
+        native: data.usage === undefined ? undefined : { [context.metadataKey]: { usage: data.usage } },
       })
     }),
   },

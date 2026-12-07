@@ -1,9 +1,11 @@
 export * as WorkerClient from "./worker-client.js"
 
 import { Cause, Deferred, Effect, Queue, Result, Sink, Stream } from "effect"
+import type { Scope } from "effect"
 import { Environment } from "../environment/index.js"
 import type { Workspace } from "../workspace.js"
 import { Frames } from "./frames.js"
+import { Identity } from "./identity.js"
 import { Machine } from "./index.js"
 import { Link } from "./link.js"
 import type { ToWorker } from "./wire.js"
@@ -257,19 +259,50 @@ export const fromWebSocket = Effect.fn("WorkerClient.fromWebSocket")(function* (
   return held.carrier
 })
 
+export interface DialOptions {
+  readonly peerKey: Uint8Array
+  /** Explicit host-identity signer; when omitted, reads `Identity.Service` from context. */
+  readonly hostIdentity?: Identity.Signer
+  readonly fixed?: Link.Fixed
+  readonly machine?: Machine.Interface
+}
+
+const dialWithIdentity = Effect.fn("WorkerClient.dial")(function* (
+  id: Environment.ID | Workspace.ID,
+  carrier: Link.Carrier,
+  options: DialOptions & { readonly hostIdentity: Identity.Signer },
+) {
+  const environmentID = Environment.ID.make(id)
+  const served = yield* Link.serveDirect(
+    carrier,
+    { machine: environmentID, peerKey: options.peerKey, hostIdentity: options.hostIdentity },
+    options.fixed,
+  )
+  return yield* fromConnection(environmentID, served.connection, options.machine)
+})
+
 /**
  * Pull mode: attaches to a listening `opencode-worker serve` (or a relay-bridged worker) over any binary
  * `Link.Carrier`, authenticates via Noise XX against `peerKey`, and returns a scoped `Environment.Driver`.
  */
-export const dial = Effect.fn("WorkerClient.dial")(function* (
+export function dial(
   id: Environment.ID | Workspace.ID,
   carrier: Link.Carrier,
-  options: { readonly peerKey: Uint8Array; readonly fixed?: Link.Fixed; readonly machine?: Machine.Interface },
-) {
-  const environmentID = Environment.ID.make(id)
-  const served = yield* Link.serveDirect(carrier, { machine: environmentID, peerKey: options.peerKey }, options.fixed)
-  return yield* fromConnection(environmentID, served.connection, options.machine)
-})
+  options: DialOptions & { readonly hostIdentity: Identity.Signer },
+): Effect.Effect<Environment.Driver, Link.Refused, Scope.Scope>
+export function dial(
+  id: Environment.ID | Workspace.ID,
+  carrier: Link.Carrier,
+  options: DialOptions,
+): Effect.Effect<Environment.Driver, Link.Refused, Scope.Scope | Identity.Service>
+export function dial(
+  id: Environment.ID | Workspace.ID,
+  carrier: Link.Carrier,
+  options: DialOptions,
+): Effect.Effect<Environment.Driver, Link.Refused, Scope.Scope | Identity.Service> {
+  if (options.hostIdentity) return dialWithIdentity(id, carrier, { ...options, hostIdentity: options.hostIdentity })
+  return Effect.flatMap(Identity.Service, (hostIdentity) => dialWithIdentity(id, carrier, { ...options, hostIdentity }))
+}
 
 export interface StdioPipe {
   readonly stdin: Sink.Sink<void, Uint8Array, unknown, unknown>
