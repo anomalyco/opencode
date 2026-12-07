@@ -59,6 +59,20 @@
   }
 }
 
+/* A centered lane puts its pills right under the timeline's centered Jump to latest button, which sits 32px above the
+   composer region (timeline/virtualizer.tsx). While a pill shows there, the button rises past the pill (32px, 44px
+   without hover), the lane's 10px bottom padding and an 8px gap. */
+[data-slot="session-chat-panel"]:has(
+    [data-component="session-composer-lane"][data-alignment="center"] [data-composer-pill]
+  )
+  [data-slot="timeline-jump-latest"] {
+  margin-bottom: 18px;
+
+  @media (hover: none) {
+    margin-bottom: 30px;
+  }
+}
+
 /* A leading icon sits closer to the edge and to its label than text does. */
 [data-composer-pill]:has(> [data-composer-pill-icon]:first-child) {
   gap: 6px;

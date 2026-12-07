@@ -1178,6 +1178,7 @@ export function createTimelineVirtualizer(input: Input) {
     return (
       <div ref={setViewRoot} class="relative w-full h-full min-w-0">
         <div
+          data-slot="timeline-jump-latest"
           class="absolute left-1/2 -translate-x-1/2 z-[60] pointer-events-none transition-[opacity,translate]"
           classList={{
             "opacity-100 translate-y-0 duration-150 ease-[cubic-bezier(.2,.8,.2,1)]":
