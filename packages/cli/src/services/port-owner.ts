@@ -1,5 +1,5 @@
 import { AppProcess } from "@opencode/util/process"
-import { Effect } from "effect"
+import { Duration, Effect } from "effect"
 import { ChildProcess } from "effect/process"
 import net from "node:net"
 
@@ -7,13 +7,17 @@ export * as PortOwner from "./port-owner"
 
 // Best effort: names the process listening on a TCP port so a failed bind can say who holds it.
 // Windows has no cheap equivalent of lsof, so it keeps the generic message.
-export const describe = Effect.fnUntraced(function* (port: number, hostname?: string) {
+export const describe = Effect.fnUntraced(function* (
+  port: number,
+  hostname?: string,
+  timeout: Duration.Input = "1 second",
+) {
   if (process.platform === "win32") return undefined
   const appProcess = yield* AppProcess.Service
   const run = (command: string, args: ReadonlyArray<string>) =>
     appProcess
       .run(ChildProcess.make(command, args, { stdin: "ignore", killSignal: "SIGKILL" }), {
-        timeout: "1 second",
+        timeout,
         maxOutputBytes: 4096,
       })
       .pipe(

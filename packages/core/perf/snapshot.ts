@@ -11,7 +11,7 @@ import fs from "fs/promises"
 import { mkdirSync, realpathSync, rmSync } from "fs"
 import os from "os"
 import path from "path"
-import type { LLMEvent } from "@opencode/ai/effect"
+import type { StreamEvent } from "@opencode/ai/effect"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Layer, Logger, ManagedRuntime, Stream } from "effect"
@@ -236,7 +236,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   // Loaded here, not at the top: the snapshot cases then load at git refs whose session and model
   // APIs differ, and the first session call (a warmup run) pays for the import.
   const { ai, LanguageModel } = await import("@opencode/ai/effect")
-  const { OpenAIChat } = await import("@opencode/ai/protocols/openai-chat")
+  const { OpenAIChat } = await import("@opencode/ai/internal/protocols")
   const { TestLLM } = await import("@opencode/ai/testing")
   const { LayerNode } = await import("@opencode/util/effect/layer-node")
   const { Money } = await import("@opencode/schema/money")
@@ -254,7 +254,11 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   const { ToolOutput } = await import("../src/tool-output")
 
   const model = SessionRunnerModel.resolved(
-    LanguageModel.make({ id: "bench-model", provider: "test", route: OpenAIChat.route }),
+    LanguageModel.make({
+      id: "bench-model",
+      provider: "test",
+      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    }),
     {
       capabilities: { tools: true, input: ["text"], output: ["text"] },
       limit: { context: 100_000, output: 1_000 },
@@ -271,7 +275,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   const before = spawns
   const layer = snapshots === "on" ? snapshotLayer(state.data, state.dir) : Snapshot.noopLayer
   const delayed = (response: ReturnType<typeof TestLLM.stop>) =>
-    Stream.unwrap(Effect.sleep(ttft).pipe(Effect.as(Stream.fromIterable(response as Iterable<LLMEvent>))))
+    Stream.unwrap(Effect.sleep(ttft).pipe(Effect.as(Stream.fromIterable(response as Iterable<StreamEvent>))))
   await Effect.runPromise(
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
@@ -322,6 +326,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
           retry: () => Effect.succeed({ retry: false as const }),
           recoverContinuation: false,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
       }
     }).pipe(

@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createRenderEffect, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
+import { For, Show, createEffect, createMemo, createRenderEffect, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createEventListener } from "@solid-primitives/event-listener"
@@ -29,8 +29,8 @@ import { createSessionPanelMenuEntries, type SessionPanelMenuEntry } from "./pan
 import { RegionContent, type Region, type RegionPane } from "./panels"
 import { PluginSlot } from "./render"
 import { createTabStripScroll } from "./tab-strip-scroll"
-import { closedTabsModifier, type ClosedSideTab } from "./closed-tabs"
-import { ClosedTabsSection, createDeferredMenu, NewTabButton } from "./closed-tabs-view"
+import { createTabStripWidths } from "./tab-strip-widths"
+import { createDeferredMenu } from "./closed-tabs-view"
 import { selectDeferredMenuOpen } from "./deferred-menu-machine"
 import type { PaneDrag } from "./pane-drag"
 
@@ -51,6 +51,8 @@ export function SideRegion(props: {
    */
   contentWidth: Accessor<string>
   drag: PaneDrag
+  /** The session's review toggle, at the end of the first pane's strip. */
+  toggle?: JSX.Element
 }) {
   const layout = useLayout()
   const language = useLanguage()
@@ -102,6 +104,7 @@ export function SideRegion(props: {
       <aside
         ref={setRoot}
         id="review-panel"
+        data-focus-scope
         tabIndex={-1}
         aria-label={language.t("session.panel.reviewAndFiles")}
         aria-hidden={!tabsOpen()}
@@ -163,6 +166,7 @@ export function SideRegion(props: {
                       animate={() => !props.size.active()}
                       placeholder={index() === 0}
                       actions={index() === 0}
+                      toggle={index() === 0 ? props.toggle : undefined}
                       drag={props.drag}
                     />
                   </div>
@@ -195,24 +199,42 @@ export function PaneTabs(props: {
   actions?: boolean
   /** Controls after the strip, e.g. the bottom pane's hide button. */
   end?: JSX.Element
+  toggle?: JSX.Element
 }) {
   const language = useLanguage()
   const { tabs } = useSessionLayout()
   const menu = createSessionPanelMenuEntries()
   const primary = createMemo(() => menu().find((entry) => entry.item.primary))
   const launchers = createMemo(() => menu().filter((entry) => !entry.item.primary && !entry.item.opened))
+  const addItems = createMemo(() => (launchers().length > 0 ? launchers() : menu()))
+  const solo = createMemo(() => primary() ?? (menu().length === 1 ? menu()[0] : undefined))
 
   // The next tab of the chosen entry's plugin lands in this pane. Menu entries and tabs are both keyed `${plugin}:…`.
   const target = (key: string) => tabs().target(props.pane.id, key.slice(0, key.indexOf(":")))
 
-  const closed = {
-    get entries() {
-      return props.region.recent()
-    },
-    onReopen: (key: string) => props.region.reopen(key, props.pane.id),
-  }
+  let addTrigger: HTMLButtonElement | undefined
 
-  const modifier = closedTabsModifier()
+  createEffect(
+    on(
+      () => props.region.addMenuRequest(),
+      (request) => {
+        if (!request || request.pane !== props.pane.id) return
+
+        const single = solo()
+
+        if (single) {
+          target(single.key)
+          single.item.run()
+
+          return
+        }
+
+        // Kobalte opens Menu.Trigger on keydown (ArrowDown focuses the first menu item), not synthetic click().
+        addTrigger?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))
+      },
+      { defer: true },
+    ),
+  )
 
   // The tab a right click opened the tab menu on, and where. One menu serves the strip: a menu around each trigger
   // would register the tab in the menu's item collection instead of the strip's.
@@ -235,9 +257,7 @@ export function PaneTabs(props: {
     return keys.slice(index + 1).filter((key) => closable().includes(key))
   })
 
-  // Without a new tab item, "+" opens a host-owned new tab view listing the launchers, as ⌘T does inside the region.
   const current = createMemo(() => props.region.shownNewTab(props.pane.id))
-  const add = () => props.region.openNewTab(props.pane.id)
 
   let selectionEvent: Event | undefined
 
@@ -267,7 +287,12 @@ export function PaneTabs(props: {
             createEventListener(el, ["pointerdown", "click", "keydown"], (event) => (selectionEvent = event), {
               capture: true,
             })
+            // Kobalte moves Tab to the strip's last tabbable, which skips "+"; the browser's own order is right.
+            createEventListener(el, "keydown", (event) => event.key === "Tab" && event.stopPropagation(), {
+              capture: true,
+            })
             onCleanup(createTabStripScroll({ el, lead: props.pane.lead }))
+            onCleanup(createTabStripWidths(el))
           }}
           onContextMenu={(event: MouseEvent) => {
             const key =
@@ -332,39 +357,16 @@ export function PaneTabs(props: {
           </For>
           <div class="h-full shrink-0 sticky end-0 z-10 flex items-center justify-center bg-v2-background-bg-base">
             <Show
-              when={primary() ?? (launchers().length === 0 && menu().length === 1 ? menu()[0] : undefined)}
+              when={solo()}
               fallback={
-                <Show
-                  when={launchers().length > 0}
-                  fallback={
-                    <Show when={menu().length > 1}>
-                      <AddMenu items={menu()} onChoose={target} />
-                    </Show>
-                  }
-                >
-                  <Show
-                    when={modifier}
-                    fallback={
-                      <Tooltip value={language.t("session.tab.add")} placement="bottom" class="flex items-center">
-                        <IconButton
-                          icon={<Icon name="plus" />}
-                          variant="ghost-muted"
-                          size="large"
-                          onClick={add}
-                          aria-label={language.t("session.tab.add")}
-                        />
-                      </Tooltip>
-                    }
-                  >
-                    {(key) => (
-                      <NewTabButton
-                        modifier={key()}
-                        entries={closed.entries}
-                        onReopen={closed.onReopen}
-                        onNewTab={add}
-                      />
-                    )}
-                  </Show>
+                <Show when={addItems().length > 0}>
+                  <AddMenu
+                    items={addItems()}
+                    onChoose={target}
+                    triggerRef={(el) => {
+                      addTrigger = el
+                    }}
+                  />
                 </Show>
               }
             >
@@ -422,7 +424,7 @@ export function PaneTabs(props: {
           </Show>
           {props.end}
           <Show when={props.actions && props.present()}>
-            <div class="size-7 shrink-0" aria-hidden />
+            <div class="size-7 shrink-0">{props.toggle}</div>
           </Show>
         </div>
       </div>
@@ -430,21 +432,27 @@ export function PaneTabs(props: {
       <Show when={current()}>
         {(id) => (
           <Tabs.Content value={id()} class="flex flex-col h-full overflow-hidden contain-strict">
-            <Launchers items={launchers()} onChoose={target} closed={closed} />
+            <Launchers items={launchers()} onChoose={target} />
           </Tabs.Content>
         )}
       </Show>
       <Show when={props.placeholder && !current() && props.pane.active() === undefined}>
         <Tabs.Content value="empty" class="flex flex-col h-full overflow-hidden contain-strict">
-          {/* After + runs a primary item, its tab owns the empty pane until it arrives. The launchers list only in a
-              New tab, not in a pane with no tabs. */}
+          {/* True 0-tab empty state shows the flat launcher stack; after + runs a primary item its tab arrives in place. */}
           <Show when={!primary()}>
-            <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
-              <div class="h-full px-6 pb-42 -mt-4 flex flex-col items-center justify-center text-center gap-6">
-                <Mark class="w-14 opacity-10" />
-                <div class="text-14-regular text-text-weak max-w-56">{language.t("session.files.selectToOpen")}</div>
-              </div>
-            </div>
+            <Show
+              when={launchers().length > 0}
+              fallback={
+                <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
+                  <div class="h-full px-6 pb-42 -mt-4 flex flex-col items-center justify-center text-center gap-6">
+                    <Mark class="w-14 opacity-10" />
+                    <div class="text-14-regular text-text-weak max-w-56">{language.t("session.files.selectToOpen")}</div>
+                  </div>
+                </div>
+              }
+            >
+              <Launchers items={launchers()} onChoose={target} />
+            </Show>
           </Show>
         </Tabs.Content>
       </Show>
@@ -499,7 +507,11 @@ function AddButton(props: { item: SessionPanelMenuItem; onChoose: () => void }):
   )
 }
 
-function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (key: string) => void }): JSX.Element {
+function AddMenu(props: {
+  items: readonly SessionPanelMenuEntry[]
+  onChoose: (key: string) => void
+  triggerRef: (el: HTMLButtonElement | undefined) => void
+}): JSX.Element {
   const language = useLanguage()
   const command = useCommand()
   const keys = createMemo(() => props.items.map((entry) => entry.key), [], { equals: same })
@@ -508,21 +520,35 @@ function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (ke
   const menu = createDeferredMenu<SessionPanelMenuEntry>({
     onChoose: (entry) => {
       props.onChoose(entry.key)
-      entry.item.run()    },
+      entry.item.run()
+    },
   })
 
+  const open = () => selectDeferredMenuOpen(menu.state())
+
+  onCleanup(() => props.triggerRef(undefined))
+
   return (
-    <Tooltip value={language.t("session.tab.add")} placement="bottom" class="flex items-center">
+    <Tooltip
+      value={language.t("session.tab.add")}
+      placement="bottom"
+      class="flex items-center"
+      // Suppress the tooltip while the menu is open so it doesn't sit on top of the first item (#60831).
+      forceOpen={open() ? false : undefined}
+    >
       <Menu
         appearance="standard"
         modal={false}
         placement="bottom-start"
         gutter={4}
-        open={selectDeferredMenuOpen(menu.state())}
-        onOpenChange={(open) => menu.dispatch({ type: "open.change", open, available: true, defaultIntent: "menu" })}
+        open={open()}
+        onOpenChange={(next) =>
+          menu.dispatch({ type: "open.change", open: next, available: true, defaultIntent: "menu" })
+        }
       >
         <Menu.Trigger
           as={IconButton}
+          ref={(el: HTMLButtonElement) => props.triggerRef(el)}
           icon={<Icon name="plus" />}
           variant="ghost-muted"
           size="large"
@@ -530,9 +556,27 @@ function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (ke
           // The tablist redirects focus entering it to the selected
           // tab, which counts as focus-outside and closes the menu.
           onPointerDown={(event: PointerEvent) => event.preventDefault()}
+          onContextMenu={(event: MouseEvent) => {
+            event.preventDefault()
+            menu.dispatch({ type: "context.menu", available: true })
+          }}
         />
         <Menu.Portal>
-          <Menu.Content onCloseAutoFocus={() => menu.dispatch({ type: "close.autofocus" })}>
+          <Menu.Content
+            onCloseAutoFocus={() => menu.dispatch({ type: "close.autofocus" })}
+            onKeyDown={(event: KeyboardEvent) => {
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                !event.altKey &&
+                !event.shiftKey &&
+                event.key.toLowerCase() === "t"
+              ) {
+                event.preventDefault()
+                event.stopPropagation()
+                menu.dispatch({ type: "open.change", open: false, available: true, defaultIntent: "menu" })
+              }
+            }}
+          >
             <For each={keys()}>
               {(key) => (
                 <Show when={byKey().get(key)}>
@@ -570,17 +614,16 @@ function AddMenu(props: { items: readonly SessionPanelMenuEntry[]; onChoose: (ke
   )
 }
 
-/** The + menu items as rows, then the session's recently closed tabs, in the new tab view. */
+/** The flat launcher card stack shown in the empty 0-tab side panel. */
 function Launchers(props: {
   items: readonly SessionPanelMenuEntry[]
   onChoose: (key: string) => void
-  closed: { entries: readonly ClosedSideTab[]; onReopen: (key: string) => void }
 }): JSX.Element {
   const keys = createMemo(() => props.items.map((entry) => entry.key), [], { equals: same })
   const byKey = createMemo(() => new Map(props.items.map((entry) => [entry.key, entry.item])))
 
   return (
-    <div class="flex-1 min-h-0 overflow-y-auto px-6">
+    <div data-scrollable class="flex-1 min-h-0 overflow-y-auto px-6">
       <div class="mx-auto flex max-w-[560px] flex-col gap-3 pt-12 pb-10">
         <For each={keys()}>
           {(key) => (
@@ -589,7 +632,6 @@ function Launchers(props: {
             </Show>
           )}
         </For>
-        <ClosedTabsSection entries={props.closed.entries} onReopen={props.closed.onReopen} />
       </div>
     </div>
   )

@@ -9,6 +9,7 @@ import { Effect, Schedule, Schema } from "effect"
 import { Session } from "@opencode/schema/session"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { CallbackBindRetryDelay } from "@opencode/core/plugin/provider/openai"
 import { ServerFetch } from "../src/fetch"
 
 const options = {
@@ -170,7 +171,9 @@ function occupy(port: number, cancel = false) {
 // reach the network.
 const isolated = Effect.gen(function* () {
   const config = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-openai-oauth-")))
-  return yield* ServerFetch.make({ ...options, config: { ...options.config, directory: config.path } })
+  return yield* ServerFetch.make({ ...options, config: { ...options.config, directory: config.path } }).pipe(
+    Effect.provideService(CallbackBindRetryDelay, 5),
+  )
 })
 
 const connectOpenAI = (handler: Handler) =>
@@ -232,6 +235,16 @@ it.live("activates credentials through the HttpApi", () =>
     const handler = yield* ServerFetch.make(options)
     const response = yield* Effect.promise(() =>
       handler(new Request("http://opencode.local/api/credential/cred_missing/activate", { method: "POST" })),
+    )
+    expect(response.status).toBe(204)
+  }),
+)
+
+it.live("removes credentials through the HttpApi", () =>
+  Effect.gen(function* () {
+    const handler = yield* ServerFetch.make(options)
+    const response = yield* Effect.promise(() =>
+      handler(new Request("http://opencode.local/api/credential/cred_missing", { method: "DELETE" })),
     )
     expect(response.status).toBe(204)
   }),

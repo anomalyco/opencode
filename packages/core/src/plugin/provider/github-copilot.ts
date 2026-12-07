@@ -190,7 +190,7 @@ export const GithubCopilotPlugin = define({
       reload: ctx.provider.reload(),
       load: Effect.fn("GithubCopilotPlugin.load")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, "github-copilot")
-        if (!connection || credential?.type !== "oauth") return { connection, value: {} }
+        if (!connection || credential?.type !== "oauth") return { connection, value: {}, poll: false }
         // The account's API endpoint changes with its plan, so read it again on every refresh; the one stored at
         // login is the fallback.
         const endpoint = yield* cache
@@ -253,6 +253,12 @@ export const GithubCopilotPlugin = define({
 
     yield* ctx.integration.transform((editor) => {
       editor.method.remove("github-copilot", { type: "key" })
+      // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
+      // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
+      editor.method.update({
+        integrationID: Provider.ID.githubCopilot,
+        method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
+      })
       editor.method.update(oauth(ctx.app))
     })
     yield* ctx.provider.transform((evt) => {

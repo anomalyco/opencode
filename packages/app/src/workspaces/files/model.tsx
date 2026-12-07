@@ -6,14 +6,14 @@ import { isFileNotFoundError } from "@opencode/client/promise"
 import { createSimpleContext } from "@opencode/ui/context"
 import { showToast } from "@/shell/notifications/toast"
 import { useParams } from "@solidjs/router"
-import { getDirectory, getFilename } from "@opencode/util/path"
+import { getDirectory, getFilename, isMachinePath } from "@opencode/util/path"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
-import { createPathHelpers } from "./path"
+import { createPathHelpers, machineFileMatches, splitMachineFile } from "./path"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { usePlatform } from "@/runtime/platform/platform"
-import { fileStreamUrl } from "@/runtime/server/api"
+import { fileStreamUrl, machineFileStreamUrl, serverRelativeUrl } from "@/runtime/server/api"
 import { fileContentFromBytes, headStreamedFile, streamedFileContent, streamedKinds } from "./artifact"
 import { approxBytes, createFileContentCache } from "./content-cache"
 import {
@@ -28,7 +28,7 @@ import {
 } from "./content-machine"
 import { createFileViewCache } from "./view-cache"
 import { useServerSDK } from "@/runtime/server/client"
-import { useData } from "@/runtime/server/current"
+import { useData, useServer } from "@/runtime/server/current"
 import { formatServerError } from "@/runtime/server/errors"
 import { createFileTreeStore } from "./tree-store"
 import { invalidateFromWatcher } from "./watcher"
@@ -38,7 +38,7 @@ export type { FileSelection, SelectedLineRange, FileState }
 
 export { selectionFromLines }
 
-export const { use: useFile, provider: FileProvider } = createSimpleContext({
+export const { use: useFile, provider: FileProvider, context: FileContext } = createSimpleContext({
   name: "File",
   gate: false,
   init: () => {
@@ -46,12 +46,13 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const params = useParams()
     const serverSDK = useServerSDK()
     const data = useData()
+    const server = useServer()
     const platform = usePlatform()
     const language = useLanguage()
     const attachment = usePluginAttachment()
 
     const scope = createMemo(() => sdk().directory)
-    const path = createPathHelpers(scope)
+    const path = createPathHelpers(scope, () => server.ctx.sync.data.path.home)
 
     const cache = createFileContentCache()
     const [store, setStore] = createStore({ machine: createFileContentState(untrack(scope)) })
@@ -60,6 +61,21 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
     const reads = new Map<string, AbortController>()
 
     const waiters = new Map<string, PromiseWithResolvers<void>>()
+
+    const expiryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+    const clearExpiry = (file: string) => {
+      const timer = expiryTimers.get(file)
+
+      if (timer === undefined) return
+      clearTimeout(timer)
+      expiryTimers.delete(file)
+    }
+
+    const clearAllExpiries = () => {
+      expiryTimers.forEach(clearTimeout)
+      expiryTimers.clear()
+    }
 
     const tree = createFileTreeStore({
       normalizeDir: path.normalizeDir,
@@ -139,14 +155,25 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
         const active = attachment.files.active()
         const evicted = cache.evict(new Set(active ? [effect.path, active] : [effect.path]))
 
-        if (evicted.length > 0) dispatch({ type: "cache.evicted", paths: evicted })
+        if (evicted.length > 0) {
+          evicted.forEach(clearExpiry)
+          dispatch({ type: "cache.evicted", paths: evicted })
+        }
 
         return
       }
 
-      if (effect.type === "cache.remove") return cache.remove(effect.path)
+      if (effect.type === "cache.remove") {
+        clearExpiry(effect.path)
 
-      if (effect.type === "cache.reset") return cache.reset()
+        return cache.remove(effect.path)
+      }
+
+      if (effect.type === "cache.reset") {
+        clearAllExpiries()
+
+        return cache.reset()
+      }
 
       showToast({
         variant: "error",
@@ -224,23 +251,74 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
 
     // Media plays from the server's ranged reads, so only a HEAD runs here, for the file's size. A failed HEAD has no
     // body; the full read that follows reports the server's error. The API's request queue bounds the download's wait
-    // for a response, and its body may take as long as it needs.
+    // for a response, and its body may take as long as it needs. A file on a paired machine reads through the server,
+    // which with a password streams it from a URL carrying a ticket for that path; one it fails to issue downloads.
     const read = (file: string, request: { path: string; location: { directory: string } }, signal: AbortSignal) => {
+      const machine = isMachinePath(file)
+
       const download = () =>
-        serverSDK.api.file.read(request, { signal }).then((data) => fileContentFromBytes(file, data))
+        (machine
+          ? serverSDK.api.experimental.machine.file.read({ path: file }, { signal })
+          : serverSDK.api.file.read(request, { signal })
+        ).then((data) => fileContentFromBytes(file, data))
 
-      const url = streamedKinds.has(artifactKind(file))
-        ? fileStreamUrl(serverSDK.http, { path: request.path, directory: request.location.directory })
-        : undefined
+      // When the URL's ticket expires, a minute early so a load near the end still gets a working one.
+      let expires: number | undefined
 
-      if (!url) return download()
+      const streamUrl = (): Promise<string | undefined> => {
+        if (!streamedKinds.has(artifactKind(file))) return Promise.resolve(undefined)
 
-      return headStreamedFile(platform.fetch ?? fetch, url, signal).then((response) =>
-        response.ok ? streamedFileContent(file, url, response) : download(),
-      )
+        if (!machine)
+          return Promise.resolve(
+            fileStreamUrl(serverSDK.http, { path: request.path, directory: request.location.directory }),
+          )
+
+        if (!serverSDK.http.password) return Promise.resolve(machineFileStreamUrl(serverSDK.http, file))
+
+        return serverSDK.api.experimental.machine.file.ticket({ path: file }, { signal }).then(
+          (ticket) => {
+            expires = ticket.expires === undefined ? undefined : ticket.expires - 60_000
+
+            return serverRelativeUrl(serverSDK.http, ticket.url)
+          },
+          (error) => {
+            if (signal.aborted) throw error
+
+            return undefined
+          },
+        )
+      }
+
+      return streamUrl().then((url) => {
+        if (!url) return download()
+
+        return headStreamedFile(platform.fetch ?? fetch, url, signal).then((response) => {
+          if (!response.ok) return download()
+
+          const content = streamedFileContent(file, url, response)
+
+          // A ticketed URL stops working when its ticket expires, so mark it stale a minute early without interrupting
+          // active playback; the next load gets a fresh ticket. Use the server Date header when exposed to avoid skew.
+          if (expires !== undefined && !signal.aborted) {
+            clearExpiry(file)
+            const serverNow = Date.parse(response.headers.get("date") ?? "")
+            const delay = Math.max(0, expires - (Number.isFinite(serverNow) ? serverNow : Date.now()))
+
+            expiryTimers.set(
+              file,
+              setTimeout(() => {
+                expiryTimers.delete(file)
+                dispatch({ type: "content.expired", path: file, content })
+              }, delay),
+            )
+          }
+
+          return content
+        })
+      })
     }
 
-    // Built-in and virtual skills register `skill://` (or legacy `/builtin/`) paths whose content is inline in `/api/skill`.
+    // Built-in and virtual skills register `skill://` (or legacy `/builtin/`) paths.
     const isVirtualSkill = (file: string) => file.startsWith("skill://") || file.startsWith("/builtin/")
 
     const builtinSkill = async (file: string, directory: string) => {
@@ -251,10 +329,21 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       return (data.location.skill.list({ directory }) ?? data.location.skill.list())?.find((item) => item.path === file)
     }
 
-    const readBuiltin = (file: string, directory: string): Promise<FileContent | undefined> =>
-      builtinSkill(file, directory).then((skill) =>
+    // `skill://<id>/<file>` reads through the server, which loads files a skill serves on demand. Legacy `/builtin/`
+    // skills keep their content inline in `/api/skill`.
+    const readBuiltin = (file: string, directory: string): Promise<FileContent | undefined> => {
+      if (file.startsWith("skill://")) {
+        const [skillID, ...rest] = file.slice("skill://".length).split("/")
+
+        return serverSDK.api.experimental.skill
+          .file({ skillID, path: rest.join("/"), location: { directory } })
+          .then((data) => fileContentFromBytes(file, data))
+      }
+
+      return builtinSkill(file, directory).then((skill) =>
         skill ? { type: "text", content: skill.content, mimeType: artifactMime(file) } : undefined,
       )
+    }
 
     const load = (input: string, options?: { force?: boolean; silent?: boolean }) => {
       const file = path.normalize(input)
@@ -280,12 +369,23 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
         return builtinSkill(file, scope()).then(Boolean, () => false)
       }
 
-      const parent = /[\\/]/.test(file) ? getDirectory(file) : undefined
+      if (isMachinePath(file)) {
+        const target = splitMachineFile(file)
 
-      return serverSDK.api.file.list({ path: parent, location: { directory: scope() } }).then(
-        (x) => x.data.some((entry) => entry.type === "file" && getFilename(entry.path) === getFilename(file)),
-        () => false,
-      )
+        if (!target) return Promise.resolve(false)
+
+        return serverSDK.api.experimental.machine.file.list({ path: target.directory }).then(
+          (entries) => entries.some((entry) => entry.type === "file" && machineFileMatches(entry.path, target)),
+          () => false,
+        )
+      }
+
+      return serverSDK.api.file
+        .list({ path: /[\\/]/.test(file) ? getDirectory(file) : undefined, location: { directory: scope() } })
+        .then(
+          (x) => x.data.some((entry) => entry.type === "file" && getFilename(entry.path) === getFilename(file)),
+          () => false,
+        )
     }
 
     const search = (query: string, dirs: "true" | "false", options?: { limit?: number; signal?: AbortSignal }) =>

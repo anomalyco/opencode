@@ -1,8 +1,8 @@
-import { Effect, Fiber, Layer, Ref } from "effect"
+import { Effect, Fiber, Layer, Option, Ref } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { LLMClient, RequestExecutor } from "../../src/route.js"
-import type { Service as LLMClientService } from "../../src/route/client.js"
+import { AI } from "../../src/effect.js"
+import { RequestExecutor } from "../../src/route/executor.js"
 import type { Service as RequestExecutorService } from "../../src/route/executor.js"
 
 export type HandlerInput = {
@@ -40,8 +40,11 @@ export const json = (input: HandlerInput, value: unknown, init?: ResponseInit) =
 /** Fork the polling program, let the test clock cover `seconds` of polling, and join. */
 export const settle = <A, E, R>(program: Effect.Effect<A, E, R>, seconds: number) =>
   Effect.gen(function* () {
-    const fiber = yield* Effect.forkChild(program)
-    yield* TestClock.adjust(`${seconds} seconds`)
+    const fiber = yield* Effect.forkChild(program, { startImmediately: true })
+    for (let i = 0; i < seconds && fiber.pollUnsafe() === undefined; i++) {
+      yield* TestClock.withLive(Effect.sleep("1 millis"))
+      yield* TestClock.adjust("1 second")
+    }
     return yield* Fiber.join(fiber)
   })
 
@@ -61,7 +64,26 @@ export const handlerLayer = (handler: Handler): Layer.Layer<HttpClient.HttpClien
     ),
   )
 
-export type RuntimeEnv = RequestExecutorService | LLMClientService
+/** A `fetch` that answers through `handler`, for Promise clients built with `AI.make({ fetch })`. */
+export const handlerFetch = (handler: Handler): typeof globalThis.fetch =>
+  Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const web = new Request(input, init)
+      const text = await web.clone().text()
+      const request = HttpClientRequest.fromWeb(web)
+      const response = await Effect.runPromise(
+        handler({
+          request,
+          text,
+          respond: (body, init) => HttpClientResponse.fromWeb(request, new Response(body, init)),
+        }),
+      )
+      return Option.getOrThrow(HttpClientResponse.toWeb(response))
+    },
+    { preconnect: globalThis.fetch.preconnect },
+  )
+
+export type RuntimeEnv = RequestExecutorService | AI.Service
 
 export interface SystemError extends Error {
   readonly code: string
@@ -71,8 +93,7 @@ export const systemError = (code: string, message: string): SystemError => Objec
 
 export const runtimeLayer = (layer: Layer.Layer<HttpClient.HttpClient>): Layer.Layer<RuntimeEnv> => {
   const requestExecutorLayer = RequestExecutor.layer.pipe(Layer.provide(layer))
-  const llmClientLayer = LLMClient.layer.pipe(Layer.provide(requestExecutorLayer))
-  return Layer.mergeAll(requestExecutorLayer, llmClientLayer)
+  return Layer.mergeAll(requestExecutorLayer, AI.layer.pipe(Layer.provide(requestExecutorLayer)))
 }
 
 const SSE_HEADERS = { "content-type": "text/event-stream" } as const

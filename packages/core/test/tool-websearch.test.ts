@@ -13,16 +13,14 @@ import { Session } from "@opencode/core/session"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Tool } from "@opencode/core/tool"
 import { WebSearchTool } from "@opencode/core/tool/plugin/websearch"
+import { WebSearchMcp } from "@opencode/core/plugin/websearch/mcp"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNodeReplacements } from "./lib/tool"
 import { webSearchHost } from "./plugin/host"
 import { TestWebSearch } from "./lib/websearch"
-import type { SessionContext } from "@opencode/plugin/effect/session"
 
-// The plugin's `context` hook, which edits the tools offered to the model.
-const contextHooks: ((event: SessionContext) => Effect.Effect<void>)[] = []
 const webSearchToolNode = makeLocationNode({
   name: "test/websearch-tool-plugin",
   layer: Layer.effectDiscard(
@@ -30,13 +28,6 @@ const webSearchToolNode = makeLocationNode({
       const websearch = yield* WebSearch.Service
       yield* registerToolPlugin(WebSearchTool.Plugin, {
         websearch: webSearchHost(websearch),
-        session: {
-          hook: (name, callback) =>
-            Effect.sync(() => {
-              if (name === "context") contextHooks.push(callback as (event: SessionContext) => Effect.Effect<void>)
-              return { dispose: Effect.void }
-            }),
-        },
       })
     }),
   ),
@@ -56,13 +47,14 @@ class Fixture {
   formResponse: Form.TerminalState = { status: "cancelled" }
   formResponses: Form.TerminalState[] = []
   formWait = Effect.void
-  error: HttpClientError.HttpClientError | undefined
+  error: HttpClientError.HttpClientError | WebSearchMcp.ToolError | undefined
   results: readonly WebSearch.Result[] = [
     { url: "https://example.com", title: "Search results", content: "search results", time: {} },
   ]
 }
 
-const it = testEffect(TestWebSearch.layer)
+const it = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, undefined)))
+const codeModeIt = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, "full_codemode")))
 const setup = Effect.gen(function* () {
   const fixture = new Fixture()
   const websearch = yield* TestWebSearch.Service
@@ -148,6 +140,15 @@ describe("WebSearchTool registration", () => {
       ])
       expect(fixture.events).toEqual(["permission", "query"])
       expect(fixture.websearch.sessionIDs).toEqual([sessionID])
+    }),
+  )
+
+  codeModeIt.effect("pins websearch in the Code Mode catalog with full_codemode", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const snapshot = yield* fixture.registry.snapshot()
+      expect(snapshot.definitions.map((tool) => tool.name)).toEqual(["execute"])
+      expect(snapshot.codeModeCatalog?.tools).toMatchObject([{ type: "tool", name: "websearch", pinned: true }])
     }),
   )
 
@@ -358,23 +359,6 @@ describe("WebSearchTool registration", () => {
     }),
   )
 
-  it.effect("offers the tool to the model only while a provider remains", () =>
-    Effect.gen(function* () {
-      contextHooks.length = 0
-      const fixture = yield* setup
-      const offered = Effect.fnUntraced(function* () {
-        const event = { tools: { [WebSearchTool.name]: { description: "", input: {} } } }
-        yield* Effect.forEach(contextHooks, (hook) => hook(event as unknown as SessionContext))
-        return WebSearchTool.name in event.tools
-      })
-      expect(yield* offered()).toBe(true)
-
-      // As when policy denies every provider.
-      yield* fixture.websearch.transform((editor) => editor.list().forEach((provider) => editor.remove(provider.id)))
-      expect(yield* offered()).toBe(false)
-    }),
-  )
-
   it.effect("persists the choice to disable web search", () =>
     Effect.gen(function* () {
       const fixture = yield* setup
@@ -452,6 +436,27 @@ describe("WebSearchTool registration", () => {
       )
       expect(fixture.events.filter((event) => event === "query")).toHaveLength(2)
       expect(fixture.formRequests).toEqual([])
+    }),
+  )
+
+  it.effect("reports the provider message for MCP tool errors", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const tools = yield* fixture.registry.snapshot()
+      yield* fixture.websearch.select(WebSearch.ID.make("exa"))
+      fixture.error = new WebSearchMcp.ToolError({ message: "You've hit the free MCP rate limit." })
+      const error = yield* tools
+        .execute({
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-mcp-error", name: "websearch", input: { query: "effect" } },
+        })
+        .pipe(Effect.flip)
+      expect(toSessionError(error)).toEqual({
+        type: "tool.execution",
+        message: "Web search failed: You've hit the free MCP rate limit.",
+      })
+      expect(error.metadata).toEqual({ provider: "exa" })
     }),
   )
 

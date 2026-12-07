@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { createMemo, For, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, For, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQueries } from "@tanstack/solid-query"
 import type { SessionInfo } from "@opencode/client/promise"
@@ -20,8 +20,7 @@ import { ProjectIcon } from "@/shell/layout/project-icon"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import { tabKey, useTabs, type SessionTab, type Tab } from "@/shell/tabs/tabs"
 import { ProjectSessionRow } from "./project-session-row"
-import { createSidebarActivityListener } from "./sidebar-organized"
-import { mergeSidebarSessions } from "./sidebar-sessions"
+import { isSidebarSessionActivity, mergeSidebarSessions } from "./sidebar-sessions"
 import type { TabStripLeading, TabStripSection } from "./tab-strip"
 import { SidebarViewMenu } from "./sidebar-view-menu"
 import {
@@ -47,6 +46,20 @@ const ViewState = Persistence.struct({
   }),
   collapsed: Persistence.record(Schema.Boolean),
 })
+
+const DEFAULT_VIEW: typeof ViewState.Type = {
+  grouping: "project",
+  ordering: "manual",
+  show: { recent: true, subagents: false, serverLabels: true },
+  collapsed: {},
+}
+
+/** Customize's saved Show subagents choice, for New navigation's first-enable seeding. */
+export function createCustomizedSubagents() {
+  const [view] = persisted(Persist.global("sidebar.view"), ViewState, DEFAULT_VIEW)
+
+  return () => view.show.subagents
+}
 
 const RECENT_STEP = 5
 
@@ -122,12 +135,7 @@ export function SidebarCustomized(props: {
 
   createSidebarActivityListener()
 
-  const [view, setView] = persisted(Persist.global("sidebar.view"), ViewState, {
-    grouping: "project",
-    ordering: "manual",
-    show: { recent: true, subagents: false, serverLabels: true },
-    collapsed: {},
-  })
+  const [view, setView] = persisted(Persist.global("sidebar.view"), ViewState, DEFAULT_VIEW)
 
   // Filters narrow the list for this window only; they reset on reload.
   const [local, setLocal] = createStore<{ filters: SidebarFilters; limits: Record<string, number> }>({
@@ -136,7 +144,7 @@ export function SidebarCustomized(props: {
   })
 
   const connected = createMemo(() =>
-    global.servers.list().filter((conn) => {
+    servers.visible.filter((conn) => {
       const ctx = global.serverCtx(ServerConnection.key(conn))
 
       return ctx?.sdk.connection.status() === "connected"
@@ -157,7 +165,7 @@ export function SidebarCustomized(props: {
 
   // Server groupings only separate anything once a second server is added; the saved choice returns with it.
   const grouping = () =>
-    global.servers.list().length > 1 || (view.grouping !== "server" && view.grouping !== "server-project")
+    servers.visible.length > 1 || (view.grouping !== "server" && view.grouping !== "server-project")
       ? view.grouping
       : "project"
 
@@ -190,7 +198,7 @@ export function SidebarCustomized(props: {
     const isActive = (server: string, sessionID: string) =>
       current?.type === "session" && current.server === server && current.sessionId === sessionID
 
-    const openRows = tabs.store.map((tab, order): Row => {
+    const openRows = tabs.visible.map((tab, order): Row => {
       const ctx = ctxOf(tab.server)
 
       if (tab.type === "draft") {
@@ -250,8 +258,10 @@ export function SidebarCustomized(props: {
       if (!ctx) return []
       const recent = recentQueries[index]?.data?.() ?? []
 
-      // `apply` drops sessions being deleted or already deleted, which the fetched lists still hold until they refetch.
-      const indexed = ctx.data.session.apply(mergeSidebarSessions(recent, ctx.data.session.known()))
+      // `apply` drops sessions being deleted or already deleted and projects live archive events onto cached indexes.
+      const indexed = ctx.data.session
+        .apply(mergeSidebarSessions(recent, ctx.data.session.known()))
+        .filter((session) => session.time.archived === undefined)
 
       const children = view.show.subagents
         ? ctx.data.session.list().filter((session) => !!session.parentID && session.time.archived === undefined)
@@ -297,7 +307,7 @@ export function SidebarCustomized(props: {
   const projectLabels = createMemo(() => {
     const byID = new Map<string, Project>()
 
-    global.servers.list().forEach((conn) => {
+    servers.visible.forEach((conn) => {
       ctxOf(ServerConnection.key(conn))
         ?.projects.list()
         .forEach((project) => {
@@ -309,7 +319,7 @@ export function SidebarCustomized(props: {
   })
 
   const serverOptions = () =>
-    global.servers.list().map((conn) => ({ key: ServerConnection.key(conn), label: servers.label(conn) }))
+    servers.visible.map((conn) => ({ key: ServerConnection.key(conn), label: servers.label(conn) }))
 
   const projectOptions = () =>
     [...projectLabels().values()].map((project) => ({ id: project.id, label: displayName(project) }))
@@ -503,7 +513,6 @@ export function SidebarCustomized(props: {
 
       result().groups.forEach((parent) => {
         if (parent.collapsed) return
-
         ;(parent.children ?? [parent]).forEach((group) => {
           if (group.collapsed) return
 
@@ -542,9 +551,7 @@ export function SidebarCustomized(props: {
   }
 
   function GroupHeader(headerProps: { groupKey: string }) {
-    return (
-      <Show when={groupByKey().get(headerProps.groupKey)}>{(group) => <GroupHeaderView group={group()} />}</Show>
-    )
+    return <Show when={groupByKey().get(headerProps.groupKey)}>{(group) => <GroupHeaderView group={group()} />}</Show>
   }
 
   function GroupHeaderView(headerProps: { group: SidebarGroup<Row> }) {
@@ -588,6 +595,7 @@ export function SidebarCustomized(props: {
 
     return (
       <div
+        data-slot="sidebar-project-row"
         class="group/sidebar-group relative flex min-w-0 shrink-0 items-center rounded-[6px] pe-1"
         classList={{
           "h-7 hover:bg-v2-overlay-simple-overlay-hover has-[:focus-visible]:bg-v2-overlay-simple-overlay-hover":
@@ -612,10 +620,7 @@ export function SidebarCustomized(props: {
             <Show
               when={project()}
               fallback={
-                <Icon
-                  name={group().kind === "server" ? "server" : "outline-dots"}
-                  class="text-v2-icon-icon-muted"
-                />
+                <Icon name={group().kind === "server" ? "server" : "outline-dots"} class="text-v2-icon-icon-muted" />
               }
             >
               {(value) => <ProjectIcon project={value()} />}
@@ -713,4 +718,35 @@ export function SidebarCustomized(props: {
       </div>
     </div>
   )
+}
+
+/** Tracks session activity on every server, and keeps a preview tab once its session does something. */
+function createSidebarActivityListener() {
+  const tabs = useTabs()
+
+  const global = useGlobal()
+
+  // Keep a preview tab once its session shows activity. Ordering comes from the shared data layer, so this listener
+  // only decides when a preview has become worth keeping.
+  createEffect(() => {
+    global.servers.list().forEach((conn) => {
+      const server = ServerConnection.key(conn)
+      const ctx = global.serverCtx(server)
+
+      if (!ctx) return
+      onCleanup(
+        ctx.data.listen(({ details }) => {
+          if (!isSidebarSessionActivity(details)) return
+          const sessionID = details.data.sessionID
+          const preview = tabs.preview()
+
+          if (
+            preview?.server === server &&
+            (preview.sessionId === sessionID || preview.sessionId === ctx.data.session.root(sessionID))
+          )
+            tabs.keepPreview()
+        }),
+      )
+    })
+  })
 }

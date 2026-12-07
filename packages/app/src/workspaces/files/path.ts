@@ -1,3 +1,5 @@
+import { isMachinePath, parseMachinePath } from "@opencode/util/path"
+
 export function stripFileProtocol(input: string) {
   if (!input.startsWith("file://")) return input
 
@@ -88,8 +90,40 @@ export function decodeFilePath(input: string) {
   }
 }
 
-export function createPathHelpers(scope: () => string) {
+export function splitMachineFile(input: string) {
+  const parsed = parseMachinePath(input)
+
+  if (!parsed) return undefined
+  const windows = /^(?:[A-Za-z]:|~\\)/.test(parsed.path)
+  const trimmed = windows ? parsed.path.replace(/[\\/]+$/, "") : parsed.path.replace(/\/+$/, "")
+  const separator = windows ? Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) : trimmed.lastIndexOf("/")
+
+  if (separator === -1) return undefined
+  const parent = trimmed.slice(0, separator + 1)
+
+  return {
+    directory: `${parsed.machine}:${windows ? parent.replaceAll("\\", "/") : parent}`,
+    name: trimmed.slice(separator + 1),
+    windows,
+  }
+}
+
+export function machineFileMatches(entryPath: string, target: { readonly name: string; readonly windows: boolean }) {
+  const parsed = parseMachinePath(entryPath)
+
+  if (!parsed) return false
+  const slash = parsed.path.lastIndexOf("/")
+  const entryName = slash === -1 ? parsed.path : parsed.path.slice(slash + 1)
+
+  if (target.windows || /^[A-Za-z]:/.test(parsed.path)) return entryName.toLowerCase() === target.name.toLowerCase()
+
+  return entryName === target.name
+}
+
+export function createPathHelpers(scope: () => string, home: () => string = () => "") {
   const normalize = (input: string) => {
+    if (isMachinePath(input)) return input
+
     const root = scope()
 
     // file:///C:/dir becomes /C:/dir once the protocol is gone; restore the drive form.
@@ -97,6 +131,9 @@ export function createPathHelpers(scope: () => string) {
       /^[/\\]([A-Za-z]:)/,
       "$1",
     )
+
+    // `~` names the server's home folder, as it does in the paths agents write.
+    if (home() && /^~(?:[/\\]|$)/.test(path)) path = home().replace(/[/\\]+$/, "") + path.slice(1)
 
     // Separator-agnostic prefix stripping for Cygwin/native Windows compatibility
     // Only case-insensitive on Windows (drive letter or UNC paths)
@@ -120,9 +157,13 @@ export function createPathHelpers(scope: () => string) {
     return path
   }
 
-  /** Whether a normalized path points outside the workspace root. */
+  /** Whether a normalized path points outside the workspace root, including a file on a paired machine. */
   const absolute = (path: string) =>
-    path.startsWith("skill://") || /^[A-Za-z]:[/\\]/.test(path) || path.startsWith("/") || path.startsWith("\\\\")
+    path.startsWith("skill://") ||
+    /^[A-Za-z]:[/\\]/.test(path) ||
+    path.startsWith("/") ||
+    path.startsWith("\\\\") ||
+    isMachinePath(path)
 
   const normalizeDir = (input: string) => {
     const path = normalize(input)
