@@ -23,9 +23,9 @@ export const MAX_FRAME = 65_535
 /** Noise's largest message, 65,535 bytes, less its 16-byte tag and the frame's tag byte. */
 const PIECE = MAX_FRAME - MIN_FRAME - 1
 /**
- * The largest message either side sends or accepts, in bytes of JSON. The largest file the home reads whole is
- * video-generate's 100 MiB input (`MAX_INPUT_BYTES`), which base64 turns into about 133.4 MiB; the rest is headroom for
- * the JSON around it. A worker refuses a larger read with an `fs` error instead of sending it.
+ * The largest message either side sends or accepts, in bytes of JSON (160 MiB cap kept as headroom for single-message
+ * reads and wire-v3 framing parity with `opencode-worker`). A worker refuses a larger read with an `fs` error instead
+ * of sending it.
  */
 export const MAX_MESSAGE = 160 * 1024 * 1024
 
@@ -61,7 +61,15 @@ export const read = (carrier: Carrier, cipher: Ciphers["receive"]) =>
       size += frame.length - 1
       if (size > MAX_MESSAGE) return yield* Effect.fail("TooLong" as const)
       pieces.push(frame.subarray(1))
-      if (tag === FINAL) return pieces.length === 1 ? pieces[0] : new Uint8Array(Buffer.concat(pieces))
+      if (tag === FINAL) {
+        if (pieces.length === 1) return pieces[0]
+        const message = new Uint8Array(size)
+        pieces.reduce((offset, piece) => {
+          message.set(piece, offset)
+          return offset + piece.byteLength
+        }, 0)
+        return message
+      }
     }
   })
 
@@ -72,10 +80,10 @@ export const write = (carrier: Carrier, cipher: Ciphers["send"], message: Uint8A
     : Effect.forEach(
         Array.from({ length: Math.max(1, Math.ceil(message.length / PIECE)) }, (_, index) => index * PIECE),
         (offset) => {
-          const last = offset + PIECE >= message.length
-          const frame = new Uint8Array(
-            Buffer.concat([Uint8Array.of(last ? FINAL : MORE), message.subarray(offset, offset + PIECE)]),
-          )
+          const slice = message.subarray(offset, offset + PIECE)
+          const frame = new Uint8Array(1 + slice.byteLength)
+          frame[0] = offset + PIECE >= message.length ? FINAL : MORE
+          frame.set(slice, 1)
           return Effect.flatMap(Effect.fromResult(cipher.encrypt(frame)), carrier.send)
         },
         { discard: true },
@@ -115,7 +123,25 @@ export const open = <In, Out>(carrier: Carrier, ciphers: Ciphers, codec: Codec<I
         Effect.suspend(() =>
           Deferred.isDoneUnsafe(ended)
             ? Effect.fail("Ended" as const)
-            : Effect.flatMap(read(carrier, ciphers.receive), codec.decode),
+            : read(carrier, ciphers.receive).pipe(
+                Effect.tapError((error) =>
+                  typeof error !== "string" && error._tag === "Link.Closed"
+                    ? Effect.void
+                    : Effect.logWarning("Link frame read failed", error),
+                ),
+                Effect.flatMap((bytes) =>
+                  codec
+                    .decode(bytes)
+                    .pipe(
+                      Effect.tapError((error) =>
+                        Effect.logWarning("Link frame decode failed", {
+                          bytes: bytes.byteLength,
+                          error: String(error).slice(0, 512),
+                        }),
+                      ),
+                    ),
+                ),
+              ),
         ).pipe(Effect.onError(() => end)),
       ).pipe(Stream.interruptWhen(Deferred.await(ended)), Stream.ignore),
     }
