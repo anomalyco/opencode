@@ -206,9 +206,8 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
         .w_full()
         .child(
             el().key("guide")
-                .absolute(guide_x, 0.0)
+                .pin(Some(guide_x), Some(0.0), None, Some(6.0))
                 .w(1.0)
-                .h(22.0)
                 .fill(p.q.border_strong),
         )
         .child(
@@ -472,13 +471,15 @@ fn render_session_row(
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
     let has_child_next = next_depth.is_some_and(|d| d > sr.depth);
     let guide_continues = next_depth.is_some_and(|d| d >= sr.depth) || sr.more.iter().any(|m| m.depth == sr.depth);
+    // Start the parent stem 2 pt below the parent's leading icon/avatar (or subagent title)
+    // and pin to the row's bottom edge so it connects down to the first child at any row height.
     let stem_top = has_child_next.then(|| {
-        if !detailed {
-            Some(28.0)
-        } else if sr.depth > 0 {
-            Some(32.0)
+        if !detailed || sr.depth > 0 {
+            // 28 pt row with 16 pt icon/title centered at y = 6..22.
+            Some(24.0)
         } else if nesting == Nesting::Named && visible_line_count < 3 {
-            Some(54.0)
+            // Detailed root row: py 6 + line 1 (16) + gap 1 + line 2 project avatar (16) = 39.
+            Some(41.0)
         } else {
             None
         }
@@ -524,21 +525,19 @@ fn render_session_row(
     }
     let mut wrap = el().w_full().child(row_el);
     if sr.depth > 0 {
-        let guide_h = if guide_continues { h } else { (h - if detailed { 8.0 } else { 6.0 }).max(8.0) };
+        let guide_bottom = if guide_continues { 0.0 } else if detailed { 8.0 } else { 6.0 };
         wrap = wrap.child(
             el().key("guide")
-                .absolute(guide_for(nesting, sr.depth), 0.0)
+                .pin(Some(guide_for(nesting, sr.depth)), Some(0.0), None, Some(guide_bottom))
                 .w(1.0)
-                .h(guide_h)
                 .fill(p.q.border_strong),
         );
     }
     if let Some(top) = stem_top {
         wrap = wrap.child(
             el().key("stem")
-                .absolute(guide_for(nesting, sr.depth + 1), top)
+                .pin(Some(guide_for(nesting, sr.depth + 1)), Some(top), None, Some(0.0))
                 .w(1.0)
-                .h((h - top).max(0.0))
                 .fill(p.q.border_strong),
         );
     }
