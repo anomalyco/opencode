@@ -6,7 +6,7 @@ import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@opencode/ui/scrol
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
 import { Match } from "effect"
-import { createEffect, createMemo, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
+import { createEffect, createMemo, mapArray, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
 import { Composer } from "@/composer/composer"
 import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
@@ -493,21 +493,31 @@ export function ActiveSessionComposerRegion(props: {
     }
   }
 
-  const subagents = createMemo<SessionActivityItem[]>((previous = []) =>
-    reuseActivityItems(
-      previous,
-      props.model.region.state.background
-        .tasks()
-        .filter((task) => task.type === "subagent")
-        .map((task) => ({
-          ...task,
-          agent: task.agent ?? data.session.get(task.sessionID)?.agent,
-          model: activityModel(task.sessionID),
-          key: task.id,
-          target: task.id,
-        })),
-    ),
+  const subagentTasks = createMemo(() =>
+    props.model.region.state.background.tasks().filter((task) => task.type === "subagent"),
   )
+
+  // The tasks are listed again on every update to the parent or to any child, so each child resolves its model in a
+  // memo of its own, which runs again only when that child's session or messages change.
+  const subagentModels = mapArray(
+    () => subagentTasks().map((task) => task.sessionID),
+    (sessionID) => createMemo(() => activityModel(sessionID)),
+  )
+
+  const subagents = createMemo<SessionActivityItem[]>((previous = []) => {
+    const models = subagentModels()
+
+    return reuseActivityItems(
+      previous,
+      subagentTasks().map((task, index) => ({
+        ...task,
+        agent: task.agent ?? data.session.get(task.sessionID)?.agent,
+        model: models[index](),
+        key: task.id,
+        target: task.id,
+      })),
+    )
+  })
 
   const shells = createMemo<SessionActivityItem[]>((previous = []) =>
     reuseActivityItems(
