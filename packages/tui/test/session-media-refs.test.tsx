@@ -520,7 +520,7 @@ test("with rich media, each tile opens the viewer at its file in the session's m
       expect(tile.y).toBeGreaterThan(lines.findIndex((line) => line.includes("Rendered")))
   }
   app.mockInput.pressKey("x", { ctrl: true })
-  app.mockInput.pressKey("v")
+  app.mockInput.pressKey("i")
   await app.waitForFrame((frame) => showsHeader(frame, "image.png", "5 of 5"))
 })
 
