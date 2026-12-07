@@ -110,10 +110,11 @@ export type RestoreSessionOptions = RunOptions & {
 }
 
 /** A persistent interpreter session whose top-level bindings survive across sequential `eval` calls. */
-/** A restored REPL session along with its one-shot suspended cell program. */
+/** A restored REPL session along with its one-shot suspended cell program(s). */
 export type ResumedSession<R = never> = {
   readonly session: Session<R>
   readonly program: Program<R, SnapshotError>
+  readonly programs: ReadonlyArray<{ readonly runId: string; readonly program: Program<R, SnapshotError> }>
 }
 
 export type Session<R = never> = {
@@ -127,6 +128,7 @@ export type Session<R = never> = {
     bindings?: Readonly<Record<string, DataValue>>,
     options?: { readonly runId?: string },
   ) => Program<R, SnapshotError>
+  readonly suspend: (options?: SuspendOptions) => Effect.Effect<Suspended, SuspendError>
   readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
   readonly save: (options?: SuspendOptions) => Effect.Effect<Snapshot, SuspendError>
   readonly bindings: () => ReadonlyArray<SessionBinding>
@@ -391,10 +393,21 @@ export function make<
       resume: (state, restoreOptions) =>
         Effect.map(
           runtimeFor(restoreOptions?.extensions).experimental.resume(state, { store: restoreOptions?.store }),
-          (resumed) => ({
-            session: reportedSession(resumed.session),
-            program: reported(resumed.program, restoreOptions?.runId),
-          }),
+          (resumed) => {
+            const programs = resumed.programs.map((item) => ({
+              runId: item.runId,
+              program: reported(item.program, item.runId),
+            }))
+            return {
+              session: reportedSession(resumed.session),
+              program:
+                restoreOptions?.runId === undefined
+                  ? programs[0]!.program
+                  : (programs.find((item) => item.runId === restoreOptions.runId)?.program ??
+                    reported(resumed.program, restoreOptions.runId)),
+              programs,
+            }
+          },
         ),
     },
   }
@@ -543,6 +556,7 @@ const reportedSession = <R>(session: Language.Session<R>): Session<R> => ({
     const runId = evalOptions?.runId ?? crypto.randomUUID()
     return reported(session.program(code, { bindings, runId }), runId)
   },
+  suspend: (options) => session.suspend(options),
   unload: (names) => session.unload(names),
   save: (options) => session.save(options),
   bindings: () => session.bindings(),
@@ -552,7 +566,7 @@ const outcome = (ended: Language.Outcome, runId?: string): Outcome =>
   ended.ok === "suspended" ? ended : resultOf(ended, runId)
 const resultOf = (ended: Language.Result, runId?: string): Result => {
   const { metadata, ...result } = ended
-  const toolCalls = ToolRuntime.toolCalls(metadata, runId)
+  const toolCalls = runId === undefined ? ToolRuntime.toolCalls(metadata) : ToolRuntime.takeToolCalls(metadata, runId)
   if (!result.ok) return { ...result, error: diagnostic(result.error), toolCalls }
   const { warnings, ...value } = result
   return { ...value, ...(warnings && { warnings: warnings.map(diagnostic) }), toolCalls }

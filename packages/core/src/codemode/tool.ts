@@ -25,6 +25,7 @@ import {
 } from "@opencode/schema/tool"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { App } from "../app.js"
+import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
 import { Environment } from "../environment/index.js"
@@ -266,7 +267,7 @@ type Settled = { output: typeof ExecuteOutput.Type; content: Array<Content>; met
  */
 type LiveRun = {
   readonly status: "live"
-  readonly sessionID: string
+  readonly sessionID: SessionSchema.ID
   /** Whether this run has full Code Mode, the only mode a planned handoff saves. */
   readonly full: boolean
   /** Cancels this run through the execute call's own path, after it leaves this process. */
@@ -282,7 +283,7 @@ type LiveRun = {
 /** A run whose snapshot was written for the next server, kept so a failed handoff can still cancel it. */
 type SavedRun = {
   readonly status: "saved"
-  readonly sessionID: string
+  readonly sessionID: SessionSchema.ID
   /** Discards it: stops the work its calls still had in flight and removes its snapshot. */
   readonly cancel: Effect.Effect<void>
   /** A job waiting for a failed handoff to release it; see `parkSaved`. */
@@ -484,7 +485,11 @@ export const suspend: (
   const program = run.program
   // A response's methods and body cannot be snapshot; a run holding one that could still deliver data would resume
   // without them, so it ends interrupted at the restart instead.
-  if (CodeModeFetch.holdsLiveResponse(runID))
+  const sessionRunIDs = CodeModeRepl.activeRuns(run.sessionID)
+  if (
+    CodeModeFetch.holdsLiveResponse(runID) ||
+    (sessionRunIDs.includes(runID) && sessionRunIDs.some((id) => CodeModeFetch.holdsLiveResponse(id)))
+  )
     return yield* Effect.fail(
       new CodeMode.SuspendError({
         message: "The run can't be suspended while it holds a fetch response whose body is still live.",
@@ -920,12 +925,6 @@ export const create = (
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
         if (mode.full && mode.repl === true) {
-          const busy = CodeModeRepl.backgroundRun(context.sessionID)
-          if (busy !== undefined && busy !== runID) {
-            return yield* new ToolError({
-              message: `The session REPL is busy running background job ${busy}. Wait for it to finish or cancel it before running another script.`,
-            })
-          }
           const blocks = CodeModeInputBlocks.parse(code)
           if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
           yield* launch(
