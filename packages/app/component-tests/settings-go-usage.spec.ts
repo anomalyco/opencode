@@ -25,8 +25,8 @@ test("shows when Go serves again once a window is limited", async ({ mount }) =>
   await expect(meter).toContainText("Resets")
 })
 
-test("leaves the OpenCode Go row unchanged without the go_usage flag", async ({ mount }) => {
-  const component = await mount("app-dialog-settings--providers-go-flag-off")
+test("leaves the OpenCode Go row unchanged when the workspace reports no Go allowance", async ({ mount }) => {
+  const component = await mount("app-dialog-settings--providers-go-no-allowance")
 
   await expect(component.locator(".settings-provider-row", { hasText: "OpenCode Go" }).first()).toBeVisible()
   await expect(component.locator('[data-slot="go-meter-trigger"]')).toHaveCount(0)

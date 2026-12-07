@@ -20428,9 +20428,6 @@
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
-              "go_usage": {
-                "type": "boolean"
-              },
               "rich_media": {
                 "type": "boolean"
               },

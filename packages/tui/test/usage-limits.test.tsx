@@ -161,7 +161,7 @@ test("shows what the workspace's limits leave and why a refused turn stopped", a
   expect(picker).not.toContain("per 1M")
 })
 
-test("/usage lists the Go allowance above the Console limits only while the go_usage flag is on", async () => {
+test("/usage lists the Go allowance above the Console limits once the workspace reports one", async () => {
   const session = {
     id: "ses_go_usage",
     projectID: "proj_test",
@@ -179,7 +179,7 @@ test("/usage lists the Go allowance above the Console limits only while the go_u
     weekly: { percent: 61.6, limited: false, resetsAt },
     monthly: { percent: 30, limited: false, resetsAt },
   }
-  const open = async (flag: boolean) => {
+  const open = async (withGo: boolean) => {
     await using state = await tmpdir()
     await using setup = await createAppFixture({
       width: 110,
@@ -203,13 +203,12 @@ test("/usage lists the Go allowance above the Console limits only while the go_u
           return json({ location, data: [{ id: "opencode-go", integrationID: "opencode", name: "OpenCode Go" }] })
         if (url.pathname === "/api/model")
           return json({ location, data: [{ ...model("glm-5-go", "GLM-5", 1), providerID: "opencode-go" }] })
-        if (url.pathname === "/api/experimental/flag") return json({ location, data: { go_usage: flag } })
         if (url.pathname === "/api/experimental/usage/limits")
           return json({
             location,
             data: {
               workspace: { id: "wrk_1", name: "Acme", usageURL: "https://opencode.ai/wrk_1/activity/overview" },
-              go,
+              ...(withGo ? { go } : {}),
               budgets: [],
             },
           })

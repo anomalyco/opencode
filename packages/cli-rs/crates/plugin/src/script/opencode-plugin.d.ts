@@ -1457,7 +1457,6 @@ declare module "opencode:plugin" {
       sqlite_fts?: boolean
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
-      go_usage?: boolean
       rich_media?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {

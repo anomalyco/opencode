@@ -48,8 +48,8 @@ export function useUsageLimits() {
     },
     models: () => data.location.model.list(ref()) ?? [],
     usage,
-    /** The workspace's Go allowance, shown in `/usage` while the `go_usage` flag is on. */
-    go: () => (data.location.flag("go_usage", ref()) ? info()?.go : undefined),
+    /** The workspace's Go allowance, shown at the top of `/usage`. */
+    go: () => info()?.go,
     served: (providerID: string) => servedByConsole(providers().get(providerID)),
     /** A paid model OpenCode Console serves without any limit on it. */
     unlimited: (model: ModelInfo) =>

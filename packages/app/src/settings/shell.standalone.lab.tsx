@@ -34,7 +34,7 @@ function SettingsLab(props: {
   tab: SettingsRootTab
   subtab?: string
   locked?: boolean
-  go?: { usage: UsageLimitsInfo; flag: boolean }
+  usage?: UsageLimitsInfo
 }) {
   const history = createMemoryHistory()
 
@@ -48,9 +48,8 @@ function SettingsLab(props: {
   return (
     <DialogLabRuntime
       servers={props.locked ? [LAB_SERVER, LAB_LOCKED_SERVER] : undefined}
-      integrations={props.go ? [goIntegration] : undefined}
-      usageLimits={props.go?.usage}
-      flags={props.go ? { go_usage: props.go.flag } : undefined}
+      integrations={props.usage ? [goIntegration] : undefined}
+      usageLimits={props.usage}
     >
       <div class="h-full min-h-[640px] w-full overflow-hidden bg-v2-background-bg-base">
         <MemoryRouter
@@ -94,16 +93,16 @@ export const Plugins = {
 
 export const UnavailableServer = { render: () => <SettingsLab tab="providers" locked /> }
 
-/** The `go_usage` flag shows the Go allowance on the connected OpenCode Go row. */
+/** The Go allowance on the connected OpenCode Go row. */
 export const ProvidersGoUsage = {
-  render: () => <SettingsLab tab="providers" go={{ usage: goUsage([35, 62, 41]), flag: true }} />,
+  render: () => <SettingsLab tab="providers" usage={goUsage([35, 62, 41])} />,
 }
 
 export const ProvidersGoLimited = {
-  render: () => <SettingsLab tab="providers" go={{ usage: goUsage([100, 78, 52], true), flag: true }} />,
+  render: () => <SettingsLab tab="providers" usage={goUsage([100, 78, 52], true)} />,
 }
 
-/** Without the flag, as in releases, the row is unchanged. */
-export const ProvidersGoFlagOff = {
-  render: () => <SettingsLab tab="providers" go={{ usage: goUsage([35, 62, 41]), flag: false }} />,
+/** A Go connection whose workspace reports no allowance leaves the row unchanged. */
+export const ProvidersGoNoAllowance = {
+  render: () => <SettingsLab tab="providers" usage={{ ...goUsage([35, 62, 41]), go: undefined }} />,
 }
