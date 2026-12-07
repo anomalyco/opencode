@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import { sql } from "drizzle-orm"
 import { Context, Effect, Layer, Scope } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -136,6 +137,158 @@ describe("Session.remove", () => {
       expect(yield* Effect.result(session.remove(sessionID))).toMatchObject({
         _tag: "Failure",
         failure: { _tag: "Session.NotFoundError", sessionID },
+      })
+    }),
+  )
+
+  it.effect("deletes legacy pre-V2 session rows and cascading children when removing a session", () =>
+    Effect.gen(function* () {
+      const temporary = yield* tmpdirScoped()
+      const location = Location.Ref.make({ directory: AbsolutePath.make(temporary.path) })
+      const session = yield* Session.Service
+      const database = yield* Database.Service
+      const db = database.db
+      const parent = yield* session.create({ location })
+      const child = yield* session.create({ parentID: parent.id })
+      const other = yield* session.create({ location })
+      const now = 1_700_000_000_000
+
+      const seedLegacy = (info: Session.Info) =>
+        Effect.gen(function* () {
+          const messageID = `msg_${info.id}`
+          const partID = `prt_${info.id}`
+          yield* db.run(sql`
+            INSERT INTO session (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated)
+            VALUES (${info.id}, ${info.projectID}, ${info.parentID ?? null}, ${"legacy-slug"}, ${info.location.directory}, ${info.title ?? ""}, ${"1.19.5"}, ${now}, ${now})
+          `)
+          yield* db.run(sql`
+            INSERT INTO message (id, session_id, time_created, time_updated, data)
+            VALUES (${messageID}, ${info.id}, ${now}, ${now}, ${"{}"})
+          `)
+          yield* db.run(sql`
+            INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
+            VALUES (${partID}, ${messageID}, ${info.id}, ${now}, ${now}, ${"{}"})
+          `)
+          yield* db.run(sql`
+            INSERT INTO todo (session_id, content, status, priority, position, time_created, time_updated)
+            VALUES (${info.id}, ${"legacy todo"}, ${"pending"}, ${"medium"}, ${0}, ${now}, ${now})
+          `)
+          yield* db.run(sql`
+            INSERT INTO session_share (session_id, id, secret, url, time_created, time_updated)
+            VALUES (${info.id}, ${`shr_${info.id}`}, ${"secret"}, ${"https://example.test/share"}, ${now}, ${now})
+          `)
+        })
+
+      // Recreate the pre-split V1 table layout alongside `session_v2`, matching an upgraded V1 -> V2 database.
+      yield* db.run(sql`DROP TABLE IF EXISTS session_share`)
+      yield* db.run(sql`DROP TABLE IF EXISTS todo`)
+      yield* db.run(sql`DROP TABLE IF EXISTS part`)
+      yield* db.run(sql`DROP TABLE IF EXISTS message`)
+      yield* db.run(sql`DROP TABLE IF EXISTS session`)
+      yield* db.run(sql`
+        CREATE TABLE session (
+          id text PRIMARY KEY,
+          project_id text NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+          parent_id text,
+          slug text NOT NULL,
+          directory text NOT NULL,
+          title text NOT NULL,
+          version text NOT NULL,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL
+        )
+      `)
+      yield* db.run(sql`
+        CREATE TABLE message (
+          id text PRIMARY KEY,
+          session_id text NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL,
+          data text NOT NULL
+        )
+      `)
+      yield* db.run(sql`
+        CREATE TABLE part (
+          id text PRIMARY KEY,
+          message_id text NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+          session_id text NOT NULL,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL,
+          data text NOT NULL
+        )
+      `)
+      yield* db.run(sql`
+        CREATE TABLE todo (
+          session_id text NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+          content text NOT NULL,
+          status text NOT NULL,
+          priority text NOT NULL,
+          position integer NOT NULL,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL,
+          PRIMARY KEY(session_id, position)
+        )
+      `)
+      yield* db.run(sql`
+        CREATE TABLE session_share (
+          session_id text PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE,
+          id text NOT NULL,
+          secret text NOT NULL,
+          url text NOT NULL,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL
+        )
+      `)
+
+      yield* seedLegacy(parent)
+      yield* seedLegacy(child)
+      yield* seedLegacy(other)
+
+      yield* session.remove(parent.id)
+
+      const countFor = (sessionID: Session.ID) =>
+        Effect.all({
+          session: db
+            .get<{ count: number }>(sql`SELECT COUNT(*) AS count FROM session WHERE id = ${sessionID}`)
+            .pipe(Effect.map((row) => row?.count ?? 0)),
+          message: db
+            .get<{ count: number }>(sql`SELECT COUNT(*) AS count FROM message WHERE session_id = ${sessionID}`)
+            .pipe(Effect.map((row) => row?.count ?? 0)),
+          part: db
+            .get<{ count: number }>(sql`SELECT COUNT(*) AS count FROM part WHERE session_id = ${sessionID}`)
+            .pipe(Effect.map((row) => row?.count ?? 0)),
+          todo: db
+            .get<{ count: number }>(sql`SELECT COUNT(*) AS count FROM todo WHERE session_id = ${sessionID}`)
+            .pipe(Effect.map((row) => row?.count ?? 0)),
+          share: db
+            .get<{ count: number }>(sql`SELECT COUNT(*) AS count FROM session_share WHERE session_id = ${sessionID}`)
+            .pipe(Effect.map((row) => row?.count ?? 0)),
+        })
+
+      expect(yield* countFor(parent.id)).toEqual({ session: 0, message: 0, part: 0, todo: 0, share: 0 })
+      expect(yield* countFor(child.id)).toEqual({ session: 0, message: 0, part: 0, todo: 0, share: 0 })
+      expect(yield* countFor(other.id)).toEqual({ session: 1, message: 1, part: 1, todo: 1, share: 1 })
+    }),
+  )
+
+  it.effect("removes a session cleanly when the legacy session table does not exist", () =>
+    Effect.gen(function* () {
+      const temporary = yield* tmpdirScoped()
+      const location = Location.Ref.make({ directory: AbsolutePath.make(temporary.path) })
+      const session = yield* Session.Service
+      const database = yield* Database.Service
+      const db = database.db
+      const target = yield* session.create({ location })
+
+      expect(
+        yield* db.get(sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session'`),
+      ).toBeUndefined()
+
+      yield* session.remove(target.id)
+
+      expect(yield* Effect.result(session.get(target.id))).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Session.NotFoundError", sessionID: target.id },
       })
     }),
   )
