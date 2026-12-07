@@ -58,13 +58,18 @@ export const Plugin = define({
       const next: typeof sources.models = new Map()
       const configured = configuredProviders(loaded.entries)
       const antigravity = providers.get(Provider.ID.antigravity)
+      const discovered = new Set(antigravity?.provider.package === "" ? antigravity.models.keys() : [])
+      const removeAcpModels = () => {
+        for (const id of discovered) providers.models.remove(Provider.ID.antigravity, id)
+        discovered.clear()
+      }
       const override = configured.findLast(([id, item]) => id === Provider.ID.antigravity && item.package !== undefined)
       // ACP discoveries are not part of the catalog of a same-ID API provider.
-      if (antigravity?.provider.package === "" && override?.[1].package)
-        for (const id of antigravity.models.keys()) providers.models.remove(Provider.ID.antigravity, id)
+      if (override?.[1].package) removeAcpModels()
       for (const [id, item] of configured) {
         const providerID = id
         const { current, source, changed } = overlayProvider(providers, providerID, item)
+        if (providerID === Provider.ID.antigravity && providers.get(providerID)?.provider.package) removeAcpModels()
         const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
         for (const [id, config] of Object.entries(item.models ?? {})) {
           const base = source?.models.get(config.modelID ?? id) ?? source?.models.get(id)

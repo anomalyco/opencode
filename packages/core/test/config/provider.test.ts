@@ -35,6 +35,34 @@ function required<T>(value: T | undefined): T {
 const decode = Schema.decodeUnknownSync(Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  it.effect("drops discovered ACP models when a canonical API provider supplies the package", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const id = Provider.ID.antigravity
+      const discovered = Model.ID.make("discovered")
+      const customPackage = "@opencode/ai/providers/openai/chat"
+      yield* providers.transform((editor) =>
+        editor.add({
+          info: { id, name: "Antigravity", activation: "auto", package: "" },
+          models: [Model.Info.default(id, discovered)],
+        }),
+      )
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({ providers: { proxy: { package: customPackage, models: { api: {} } } } }),
+        }),
+        new Document({
+          type: "document",
+          info: decode({ providers: { antigravity: { canonical: "proxy", models: { api: {} } } } }),
+        }),
+      ])
+      expect(yield* models.get(id, discovered)).toBeUndefined()
+      expect(yield* models.get(id, Model.ID.make("api"))).toMatchObject({ package: customPackage })
+    }),
+  )
+
   it.effect("does not inherit discovered ACP routes when Antigravity is replaced by an API provider", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service

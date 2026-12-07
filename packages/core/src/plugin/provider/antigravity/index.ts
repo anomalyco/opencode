@@ -1,5 +1,6 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schedule, Schema } from "effect"
+import { isDeepStrictEqual } from "node:util"
 import { Environment } from "../../../environment/index.js"
 import { Flag } from "../../../flag.js"
 import { Model } from "../../../model.js"
@@ -237,7 +238,7 @@ export const AntigravityPlugin = define({
       Effect.flatMap((result) =>
         Effect.gen(function* () {
           const nextCatalog = { models: result.models, image: result.image }
-          const catalogChanged = JSON.stringify(discovered) !== JSON.stringify(nextCatalog)
+          const catalogChanged = !isDeepStrictEqual(discovered, nextCatalog)
           discovered = nextCatalog
           const verifiedChanged = yield* hydrateVerifiedLimits(result.models.map((model) => model.id))
           const nextProbed = new Map<string, number>(
