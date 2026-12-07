@@ -15,13 +15,15 @@
 //! Thoughts one after another with nothing between read as one thought (anomalyco/opencode#66349),
 //! and while the turn runs the thoughts it ends on read as Thinking until something else shows.
 
+mod blocks;
 mod labels;
 pub mod codemode;
 mod view;
 
+pub use blocks::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, subagent as subagent_row, thought_row, thoughts};
 pub use codemode::{output_after_from_script, script_output_for_blocks, script_output_for_steps, script_placement_locs};
 pub use labels::{Label, label};
-pub use view::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, group, group_disclosure_key, subagent as subagent_row, thought_row, thoughts};
+pub use view::{group, group_disclosure_key};
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolStatus};
 
