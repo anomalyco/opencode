@@ -7,6 +7,8 @@ import { and, eq, inArray, notExists, sql } from "drizzle-orm"
 import { Deferred, Effect, Exit, Fiber, Semaphore } from "effect"
 import { DatabaseBatch } from "../database/batch.js"
 import type { Database } from "../database/database.js"
+import type { Location } from "../location.js"
+import { LocationServiceMap } from "../location-service-map.js"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
 import { SessionMessageTable } from "../session/sql.js"
@@ -20,6 +22,10 @@ export const UNLOAD_AFTER_CELLS = 5
 export const MAX_WARM_SESSIONS = 64
 /** Soft byte budget (estimated interpreter baseline plus latest root snapshot size) for warm live interpreters. */
 export const MAX_WARM_BYTES = 256 * 1024 * 1024
+/** Idle time before a primary session's warm interpreter is evicted back to SQLite (matches model-transport). */
+export const IDLE_TTL_MS = 30 * 60_000
+/** Idle time before a subagent session's warm interpreter is evicted back to SQLite. */
+export const SUBAGENT_IDLE_TTL_MS = 5 * 60_000
 
 // Approximate JSC heap per idle interpreter with built-ins initialized (~38 MiB across 64 empty sessions).
 const WARM_SESSION_OVERHEAD_BYTES = 600 * 1024
@@ -63,6 +69,9 @@ interface WarmEntry {
   readonly backgroundRuns: Set<string>
   readonly pendingMessageIDs: Set<SessionMessage.ID>
   readonly db: DB | undefined
+  location: string | undefined
+  subagent: boolean
+  lastUsedAt: number
   bytes: number
   cellCounter: number
   epoch: number
@@ -88,6 +97,11 @@ interface SessionLock {
 
 const warm = new Map<SessionSchema.ID, WarmEntry>()
 const locks = new Map<SessionSchema.ID, SessionLock>()
+let sweepTimer: ReturnType<typeof setTimeout> | undefined
+let sweepTargetAt: number | undefined
+
+const locationKey = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
+const idleTtlMs = (entry: WarmEntry) => (entry.subagent ? SUBAGENT_IDLE_TTL_MS : IDLE_TTL_MS)
 
 function makeWarmEntry(init: {
   readonly session: CodeMode.Session<never>
@@ -95,6 +109,8 @@ function makeWarmEntry(init: {
   readonly modeKey: string
   readonly store: TrackedStore
   readonly db: DB | undefined
+  readonly location?: string | undefined
+  readonly subagent?: boolean | undefined
   readonly bytes: number
   readonly cellCounter: number
   readonly epoch: number
@@ -107,6 +123,9 @@ function makeWarmEntry(init: {
     modeKey: init.modeKey,
     store: init.store,
     db: init.db,
+    location: init.location,
+    subagent: init.subagent ?? false,
+    lastUsedAt: Date.now(),
     activeRuns: new Set(),
     backgroundRuns: new Set(),
     pendingMessageIDs: new Set(),
@@ -136,7 +155,9 @@ function lockFor(sessionID: SessionSchema.ID): SessionLock {
 
 function entryBusy(entry: WarmEntry | undefined): boolean {
   if (entry === undefined) return false
-  return entry.activeRuns.size > 0 || entry.committing > 0 || entry.resumed !== undefined || entry.suspending !== undefined
+  return (
+    entry.activeRuns.size > 0 || entry.committing > 0 || entry.resumed !== undefined || entry.suspending !== undefined
+  )
 }
 
 function dropLockIfIdle(sessionID: SessionSchema.ID, lock: SessionLock | undefined) {
@@ -149,8 +170,79 @@ function detachEntryIfIdle(lock: SessionLock, entry: WarmEntry) {
 }
 
 function touchWarm(sessionID: SessionSchema.ID, entry: WarmEntry) {
+  entry.lastUsedAt = Date.now()
   warm.delete(sessionID)
   warm.set(sessionID, entry)
+}
+
+function scheduleIdleSweep(now = Date.now()) {
+  let nextAt: number | undefined
+  for (const [id, entry] of warm) {
+    const lock = locks.get(id)
+    if (entryBusy(entry) || (lock !== undefined && lock.acquiring > 0)) continue
+    const due = entry.lastUsedAt + idleTtlMs(entry)
+    if (nextAt === undefined || due < nextAt) nextAt = due
+  }
+  if (nextAt === undefined) {
+    if (sweepTimer !== undefined) clearTimeout(sweepTimer)
+    sweepTimer = undefined
+    sweepTargetAt = undefined
+    return
+  }
+  if (sweepTimer !== undefined && sweepTargetAt !== undefined && sweepTargetAt <= nextAt) return
+  if (sweepTimer !== undefined) clearTimeout(sweepTimer)
+  sweepTargetAt = nextAt
+  sweepTimer = setTimeout(
+    () => {
+      sweepTimer = undefined
+      sweepTargetAt = undefined
+      sweepIdle()
+    },
+    Math.max(0, nextAt - now),
+  )
+  sweepTimer.unref()
+}
+
+function evictExpired(now: number, keep?: SessionSchema.ID): number {
+  let evicted = 0
+  for (const [id, entry] of [...warm.entries()]) {
+    if (id === keep) continue
+    const lock = locks.get(id)
+    if (entryBusy(entry) || (lock !== undefined && lock.acquiring > 0)) continue
+    if (now - entry.lastUsedAt < idleTtlMs(entry)) continue
+    warm.delete(id)
+    dropLockIfIdle(id, lock)
+    evicted++
+  }
+  return evicted
+}
+
+/** Evicts idle warm interpreters whose inactivity TTL elapsed without touching SQLite state. */
+export function sweepIdle(now = Date.now()): number {
+  const evicted = evictExpired(now)
+  scheduleIdleSweep(now)
+  return evicted
+}
+
+/** Drops idle warm interpreters last used at `ref` when its Location shuts down; persisted SQLite state stays intact. */
+export function forgetLocation(ref: Location.Ref): number {
+  const target = locationKey(ref)
+  let evicted = 0
+  for (const [id, entry] of [...warm.entries()]) {
+    if (entry.location !== target) continue
+    const lock = locks.get(id)
+    if (entryBusy(entry) || (lock !== undefined && lock.acquiring > 0)) continue
+    warm.delete(id)
+    dropLockIfIdle(id, lock)
+    evicted++
+  }
+  scheduleIdleSweep()
+  return evicted
+}
+
+/** Whether `sessionID` currently has a live interpreter cached in memory. */
+export function isWarm(sessionID: SessionSchema.ID): boolean {
+  return warm.has(sessionID)
 }
 
 function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
@@ -164,13 +256,15 @@ export function forget(sessionID: SessionSchema.ID) {
   const current = warm.get(sessionID)
   warm.delete(sessionID)
   const lock = locks.get(sessionID)
-  if (lock === undefined) return
-  lock.epoch++
-  if (current !== undefined) {
-    current.resumed = undefined
-    detachEntryIfIdle(lock, current)
+  if (lock !== undefined) {
+    lock.epoch++
+    if (current !== undefined) {
+      current.resumed = undefined
+      detachEntryIfIdle(lock, current)
+    }
+    dropLockIfIdle(sessionID, lock)
   }
-  dropLockIfIdle(sessionID, lock)
+  scheduleIdleSweep()
 }
 
 /** Marks a running REPL cell for `sessionID` as moved to background so revert can cancel it. */
@@ -211,7 +305,9 @@ export const dropResumed = (sessionID: SessionSchema.ID, runID: string): Effect.
   Effect.gen(function* () {
     const lock = locks.get(sessionID)
     if (lock === undefined) return
-    let target: { readonly entry: WarmEntry; readonly program: CodeMode.Program<never, CodeMode.SnapshotError> } | undefined
+    let target:
+      | { readonly entry: WarmEntry; readonly program: CodeMode.Program<never, CodeMode.SnapshotError> }
+      | undefined
     for (const entry of lock.liveEntries) {
       const program = entry.resumed?.programs.get(runID)
       if (program === undefined) continue
@@ -240,7 +336,9 @@ export function needsEmptyNotice(messages: ReadonlyArray<SessionMessage.Info>): 
     if (message.type === "compaction" && message.status === "completed") return true
     if (
       message.type === "assistant" &&
-      message.content.some((part) => part.type === "tool" && part.name === "execute" && part.state.status === "completed")
+      message.content.some(
+        (part) => part.type === "tool" && part.name === "execute" && part.state.status === "completed",
+      )
     ) {
       return true
     }
@@ -249,11 +347,7 @@ export function needsEmptyNotice(messages: ReadonlyArray<SessionMessage.Info>): 
 }
 
 /** True when `sessionID` has no usable persisted or warm REPL for `expectedModeKey`, deleting stale rows. */
-export const isEmpty = Effect.fnUntraced(function* (
-  db: DB,
-  sessionID: SessionSchema.ID,
-  expectedModeKey: string,
-) {
+export const isEmpty = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) {
   const lock = locks.get(sessionID)
   if (lock !== undefined && lock.acquiring > 0) return false
   if (entryBusy(warm.get(sessionID))) return false
@@ -362,7 +456,11 @@ const deletePersisted = Effect.fnUntraced(function* (db: DB, sessionID: SessionS
     .returning({ hash: CodeModeReplBlobRefTable.hash })
     .all()
     .pipe(Effect.orDie)
-  if (released.length > 0) yield* deleteOrphanBlobs(db, released.map((row) => row.hash))
+  if (released.length > 0)
+    yield* deleteOrphanBlobs(
+      db,
+      released.map((row) => row.hash),
+    )
 })
 
 /** Removes persisted REPL state and releases any blob refs owned exclusively by `sessionID`. */
@@ -454,12 +552,7 @@ const saveRow = Effect.fnUntraced(function* (
     .transaction(
       Effect.fnUntraced(function* (tx) {
         for (const batch of DatabaseBatch.batches(stagedBlobs, 3)) {
-          yield* tx
-            .insert(CodeModeReplBlobTable)
-            .values(batch)
-            .onConflictDoNothing()
-            .run()
-            .pipe(Effect.orDie)
+          yield* tx.insert(CodeModeReplBlobTable).values(batch).onConflictDoNothing().run().pipe(Effect.orDie)
         }
 
         yield* tx
@@ -539,6 +632,8 @@ const unloadCold = (entry: WarmEntry) =>
   })
 
 function evictIfNeeded(keep: SessionSchema.ID) {
+  const now = Date.now()
+  evictExpired(now, keep)
   let totalBytes = 0
   for (const entry of warm.values()) totalBytes += entry.bytes
   for (const [id, entry] of [...warm.entries()]) {
@@ -551,13 +646,10 @@ function evictIfNeeded(keep: SessionSchema.ID) {
     totalBytes -= entry.bytes
     dropLockIfIdle(id, lock)
   }
+  scheduleIdleSweep(now)
 }
 
-const flushPendingBlobs = Effect.fnUntraced(function* (
-  db: DB,
-  sessionID: SessionSchema.ID,
-  entry: WarmEntry,
-) {
+const flushPendingBlobs = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, entry: WarmEntry) {
   if (entry.store.pending.size === 0) return
   const liveKeys = new Set(
     entry.session.bindings().flatMap((item) => (item.storeKey === undefined ? [] : [item.storeKey])),
@@ -672,7 +764,9 @@ const commitEntryIfIdle = (lock: SessionLock, sessionID: SessionSchema.ID, entry
 /** Reports whether serialized snapshot bytes represent a suspended mid-cell REPL session. */
 export function isSuspendedSession(bytes: Uint8Array): boolean {
   try {
-    const parsed = CodeMode.fromBytes(bytes) as { readonly header?: { readonly session?: { readonly suspended?: unknown } } }
+    const parsed = CodeMode.fromBytes(bytes) as {
+      readonly header?: { readonly session?: { readonly suspended?: unknown } }
+    }
     return parsed?.header?.session?.suspended === true
   } catch {
     return false
@@ -812,14 +906,16 @@ function managedProgram<R>(input: {
             .withPermit(
               Effect.gen(function* () {
                 const startEpoch = lock.epoch
-                const prepared = yield* input.prepare(lock, startEpoch).pipe(
-                  Effect.tapError(() =>
-                    Deferred.fail(
-                      started,
-                      new CodeMode.SuspendError({ message: "The REPL cell did not start.", running: [] }),
+                const prepared = yield* input
+                  .prepare(lock, startEpoch)
+                  .pipe(
+                    Effect.tapError(() =>
+                      Deferred.fail(
+                        started,
+                        new CodeMode.SuspendError({ message: "The REPL cell did not start.", running: [] }),
+                      ),
                     ),
-                  ),
-                )
+                  )
                 activeEntry = prepared.entry
                 lock.liveEntries.add(prepared.entry)
                 prepared.entry.activeRuns.add(input.runID)
@@ -911,7 +1007,10 @@ function managedProgram<R>(input: {
                   return flush.pipe(
                     Effect.ensuring(
                       Effect.sync(() => {
-                        if (entry !== undefined) detachEntryIfIdle(lock, entry)
+                        if (entry !== undefined) {
+                          if (!entryBusy(entry)) entry.lastUsedAt = Date.now()
+                          detachEntryIfIdle(lock, entry)
+                        }
                         dropLockIfIdle(input.sessionID, lock)
                         evictIfNeeded(input.sessionID)
                       }),
@@ -960,6 +1059,8 @@ export function program<R>(input: {
   readonly runtime: CodeMode.Runtime<R>
   readonly extensions: ReadonlyArray<Extension.Extension>
   readonly modeKey: string
+  readonly location?: Location.Ref | undefined
+  readonly subagent?: boolean | undefined
   readonly code: string
   readonly bindings: Readonly<Record<string, CodeMode.DataValue>> | undefined
   readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
@@ -976,9 +1077,12 @@ export function program<R>(input: {
     prepare: (lock, initialEpoch) =>
       Effect.gen(function* () {
         let epoch = initialEpoch
+        const loc = input.location === undefined ? undefined : locationKey(input.location)
         const acquire = Effect.gen(function* () {
           const cached = warm.get(input.sessionID)
           if (cached !== undefined && cached.epoch === epoch && !cached.suspended && cached.suspending === undefined) {
+            if (loc !== undefined) cached.location = loc
+            if (input.subagent !== undefined) cached.subagent = input.subagent
             if (cached.runtime === input.runtime && cached.modeKey === input.modeKey) return cached
             if (cached.modeKey === input.modeKey && entryBusy(cached)) {
               // Defer runtime swap while another cell is actively running on this interpreter.
@@ -999,6 +1103,8 @@ export function program<R>(input: {
                     modeKey: input.modeKey,
                     store: cached.store,
                     db: input.db,
+                    location: loc ?? cached.location,
+                    subagent: input.subagent ?? cached.subagent,
                     bytes: cached.bytes,
                     cellCounter: cached.cellCounter,
                     epoch,
@@ -1031,9 +1137,7 @@ export function program<R>(input: {
               const tracked = makeStore(input.db, undefined)
               const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
               const restored =
-                raw._tag === "Some" &&
-                row.metadata?.mode === input.modeKey &&
-                row.metadata?.build === currentBuildId()
+                raw._tag === "Some" && row.metadata?.mode === input.modeKey && row.metadata?.build === currentBuildId()
                   ? yield* input.runtime.experimental
                       .restore(raw.value, { extensions: input.extensions, store: tracked.store })
                       .pipe(Effect.option)
@@ -1046,6 +1150,8 @@ export function program<R>(input: {
                   modeKey: input.modeKey,
                   store: tracked,
                   db: input.db,
+                  location: loc,
+                  subagent: input.subagent,
                   bytes: WARM_SESSION_OVERHEAD_BYTES + row.bytes,
                   cellCounter: maxLastCell(session.bindings()),
                   epoch,
@@ -1069,6 +1175,8 @@ export function program<R>(input: {
             modeKey: input.modeKey,
             store: tracked,
             db: input.db,
+            location: loc,
+            subagent: input.subagent,
             bytes: WARM_SESSION_OVERHEAD_BYTES,
             cellCounter: 0,
             epoch,
@@ -1100,6 +1208,8 @@ export function resume<R>(input: {
   readonly runtime: CodeMode.Runtime<R>
   readonly extensions: ReadonlyArray<Extension.Extension>
   readonly modeKey: string
+  readonly location?: Location.Ref | undefined
+  readonly subagent?: boolean | undefined
   readonly state: CodeMode.Snapshot | Uint8Array
   readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
 }): CodeMode.Program<R, CodeMode.SnapshotError> {
@@ -1112,12 +1222,15 @@ export function resume<R>(input: {
     onBeforeSuspend: input.onBeforeSuspend,
     prepare: (lock, initialEpoch) =>
       Effect.gen(function* () {
+        const loc = input.location === undefined ? undefined : locationKey(input.location)
         const stateBytes = input.state instanceof Uint8Array ? input.state : CodeMode.toBytes(input.state)
         const stateHash = sha256(stateBytes)
         for (const existing of lock.liveEntries) {
           if (existing.resumed?.hash !== stateHash) continue
           const pending = existing.resumed.programs.get(input.runID)
           if (pending === undefined) continue
+          if (loc !== undefined) existing.location = loc
+          if (input.subagent !== undefined) existing.subagent = input.subagent
           existing.resumed.programs.delete(input.runID)
           if (existing.resumed.programs.size === 0) existing.resumed = undefined
           return { entry: existing, cell: pending as unknown as CodeMode.Program<R, CodeMode.SnapshotError> }
@@ -1162,6 +1275,8 @@ export function resume<R>(input: {
           modeKey: input.modeKey,
           store: tracked,
           db: input.db,
+          location: loc,
+          subagent: input.subagent,
           bytes: WARM_SESSION_OVERHEAD_BYTES,
           cellCounter: maxLastCell(session.bindings()),
           epoch,
