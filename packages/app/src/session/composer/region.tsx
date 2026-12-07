@@ -2,7 +2,6 @@ import type { SessionUserActions } from "@opencode/session-ui/message"
 import type { ShellOutputInput } from "@opencode/client/promise"
 import { getFilename, sameDirectory } from "@opencode/util/path"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { hasProviderIcon } from "@opencode/ui/provider-icon"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@opencode/ui/scroll-view"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
@@ -54,6 +53,7 @@ import { useOpenSessionRoute } from "../session-identity-header"
 import { resolveSessionComposerSelection } from "./selection"
 import { composerModelLabelKey, composerModelLabels, composerProviderName } from "@/composer/model-label"
 import { useProviders } from "@/providers/catalog/providers"
+import { providerIconID } from "@/providers/provider-icon"
 import { SubagentBar } from "./subagent-bar"
 import { createSessionRequestModel } from "../requests/model"
 import type { Region } from "@/runtime/plugin/panels"
@@ -486,15 +486,8 @@ export function ActiveSessionComposerRegion(props: {
     const catalogModel = provider?.models?.[ref.id]
     const label = modelLabels().get(composerModelLabelKey(ref.providerID, ref.id))
 
-    const providerIcon = [
-      ref.id.includes("/") ? ref.id.split("/")[0] : undefined,
-      provider?.canonical,
-      provider?.canonical?.replace(/-token-plan$/, ""),
-      ref.providerID.replace(/^console-/, ""),
-    ].find((id): id is string => !!id && id !== "synthetic" && hasProviderIcon(id))
-
     return {
-      providerIcon,
+      providerIcon: providerIconID({ id: ref.providerID, canonical: provider?.canonical }, ref.id),
       name: label?.model ?? catalogModel?.name ?? ref.id,
       variant: ref.variant,
     }
