@@ -273,7 +273,7 @@ pub fn markdown_styled<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
     media: Option<crate::images::markdown::MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
-    code_links: Option<std::rc::Rc<std::collections::HashSet<String>>>,
+    code_links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>,
 ) -> El {
     markdown_styled_wrap::<S, H>(p, src, fade, streaming, style, highlights, copied, media, chips, tentative, code_links, CodeWrap::default())
 }
@@ -291,7 +291,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     media: Option<crate::images::markdown::MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
-    code_links: Option<std::rc::Rc<std::collections::HashSet<String>>>,
+    code_links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>,
     code_wrap: CodeWrap,
 ) -> El {
     use crate::user_parts::{session_of_link, session_of_raw_link};
@@ -345,19 +345,23 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
             // app-verified inline code spans present in `code_links` may use `CODE_LINK`.
             None if url
                 .strip_prefix(CODE_LINK)
-                .is_some_and(|code| !code_click.as_ref().is_some_and(|f| f.contains(code))) => {}
+                .is_some_and(|code| !code_click.as_ref().is_some_and(|f| f.contains_key(code))) => {}
             None => s.open_link(url, tx),
         })
-        // A path in code (verified by `code_links`) or raw unknown session ID has no tooltip;
-        // attacker-authored `opencode-code-path:` Markdown links NEVER suppress their hover URL.
+        // A verified inline-code path shows its resolved target when workspace suffix search
+        // redirected a bare/partial name (or when shadowed by an external path), and `None` when
+        // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
+        // NEVER suppress their hover URL.
         .link_help(move |url| {
-            let genuine_code = url
-                .strip_prefix(CODE_LINK)
-                .is_some_and(|code| code_help.as_ref().is_some_and(|f| f.contains(code)));
-            match genuine_code || session_of_raw_link(url).is_some() {
-                true => None,
-                false => tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url)),
+            if let Some(code) = url.strip_prefix(CODE_LINK)
+                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
+            {
+                return tip.clone();
             }
+            if session_of_raw_link(url).is_some() {
+                return None;
+            }
+            tips.iter().find(|(l, _)| l == url).map(|(_, t)| t.clone()).or_else(|| S::reply_link_help(url))
         });
     // Leave `Markdown::new`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
     // replies never register word-reveal state (`rune-kit/src/markdown/render/inline.rs:247`).
@@ -384,7 +388,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
             s.session_chip_menu(id, press, tx);
         } else if url
             .strip_prefix(CODE_LINK)
-            .is_some_and(|code| !code_menu.as_ref().is_some_and(|f| f.contains(code)))
+            .is_some_and(|code| !code_menu.as_ref().is_some_and(|f| f.contains_key(code)))
         {
             if let Some(mid) = &message {
                 let at = crate::images::menu::MenuAt {
@@ -404,7 +408,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     // A path a finished reply names that the host found is a link in `text-code-path`, without
     // its chip (`markdown.css:443-450`), underlined under the pointer; a press opens it.
     if let Some(found) = code_links {
-        md = md.code_link(p.v2.text_code_path, move |code| found.contains(code).then(|| format!("{CODE_LINK}{code}")));
+        md = md.code_link(p.v2.text_code_path, move |code| found.contains_key(code).then(|| format!("{CODE_LINK}{code}")));
     }
     // Each block reads the way its own words do, code always left to right; until a reply's
     // first words arrive it reads the way its prompt does.
@@ -535,7 +539,7 @@ pub fn markdown_with_highlights<S: TimelineHost>(
     media: Option<crate::images::markdown::MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
-    code_links: Option<std::rc::Rc<std::collections::HashSet<String>>>,
+    code_links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>,
 ) -> El {
     markdown_styled::<S, _>(p, src, fade, streaming, markdown_style(p, color, width), highlights, copied, media, chips, tentative, code_links)
 }

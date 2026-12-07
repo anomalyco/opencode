@@ -259,7 +259,7 @@ impl session_view::TimelineHost for App {
     fn context_menu(&mut self, at: session_view::images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
         popup::context::open(self, at, press, tx);
     }
-    fn code_links(&self, body: &str, live: bool) -> Option<std::rc::Rc<std::collections::HashSet<String>>> {
+    fn code_links(&self, body: &str, live: bool) -> Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>> {
         self.reply_code_links(body, live)
     }
     fn code_links_version(&self) -> u64 {

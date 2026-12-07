@@ -7,7 +7,7 @@ mod link_tip_stories;
 mod markdown_stories;
 mod stories;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
@@ -626,7 +626,7 @@ impl App {
         open_link(self, sid, from, href, tx);
     }
 
-    pub fn reply_code_links(&self, body: &str, live: bool) -> Option<Rc<HashSet<String>>> {
+    pub fn reply_code_links(&self, body: &str, live: bool) -> Option<Rc<HashMap<String, Option<String>>>> {
         reply_code_links(self, body, live)
     }
 

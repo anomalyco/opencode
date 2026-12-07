@@ -287,7 +287,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
             .key(format!("side-compact-tab-{}", safe_id(&entry.key)))
             .role("tab")
             .label(entry.tab.title.clone())
-            .help(entry.tab.title.clone())
+            .help(entry.tab.file.as_ref().unwrap_or(&entry.tab.title).clone())
             .size(22.0, 22.0)
             .radius(5.0)
             .center()
@@ -484,6 +484,9 @@ fn tab_trigger<H: PanelsHost + 'static>(
         .on_press_tx(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
         .on_double_press(move |s: &mut H| promote_preview_tab(s, &promote_key))
         .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| on_open_tab_menu(s, &menu_key, ev, tx));
+    if let Some(file) = &entry.tab.file {
+        pill = pill.help(file.clone());
+    }
     // A middle click closes a tab that can close, on its release over the tab
     // (`panel-trigger.tsx`'s `onMiddleClick`, Desktop's `auxclick`).
     if entry.tab.can_close() {
