@@ -68,6 +68,7 @@ import {
 } from "./machine"
 import { composerHistoryPreviewHeight, composerPopoverActiveID, isComposerPopoverOpen } from "../suggestions/machine"
 import { QuoteCommentEditor } from "./quote-comment"
+import { attachmentMentionExperiment } from "./attachment-mention-experiment"
 import { selectQuoteCommentView, type QuoteCommentController } from "../quote-comment-machine"
 import "../attachments/attachments.css"
 import "./editor.css"
@@ -397,9 +398,12 @@ export function ComposerEditor(props: ComposerEditorProps) {
               autocomplete="off"
               class="relative z-10 block w-full whitespace-pre-wrap bg-transparent ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=attachment]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
               classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell", "opacity-50": props.disabled }}
+              data-attachment-sizes={attachmentMentionExperiment.size ? "" : undefined}
+              data-attachment-replace-at={attachmentMentionExperiment.replaceAt ? "" : undefined}
               style={{
                 "unicode-bidi": mode() === "normal" ? "plaintext" : undefined,
                 "text-align": "start",
+                "--attachment-thumbnail-size": `${attachmentMentionExperiment.thumbnail}px`,
               }}
               onContextMenu={(event) => {
                 const target = event.target instanceof Element ? event.target : undefined
@@ -676,6 +680,14 @@ function renderComposerEditor(editor: HTMLDivElement, prompt: ComposerPrompt) {
       }
 
       if (part.type === "attachment") {
+        // The "@" gets its own node so the image preview can stand in for it; the pill's text stays the whole label.
+        if (part.content.startsWith("@")) {
+          const at = document.createElement("span")
+          at.dataset.mentionAt = ""
+          at.textContent = "@"
+          mention.replaceChildren(at, part.content.slice(1))
+        }
+
         mention.dataset.attachmentId = part.attachmentID
         mention.dataset.filename = part.filename
         mention.dataset.mime = part.mime

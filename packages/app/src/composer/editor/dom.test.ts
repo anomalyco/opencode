@@ -117,6 +117,17 @@ const attachmentMention = () => {
   return element
 }
 
+// As the editor renders one: the "@" in its own node, so an image preview can stand in for it.
+const splitAttachmentMention = () => {
+  const element = attachmentMention()
+  const at = document.createElement("span")
+  at.dataset.mentionAt = ""
+  at.textContent = "@"
+  element.replaceChildren(at, "a.png")
+
+  return element
+}
+
 const editor = (...nodes: Node[]) => {
   const element = document.createElement("div")
   element.append(...nodes)
@@ -170,6 +181,12 @@ test.each<{ name: string; dom: () => HTMLElement; prompt: ComposerPrompt; matche
     name: "an attachment mention",
     dom: () => editor(attachmentMention()),
     prompt: prompt(attachment, attachmentMentionPart),
+    matches: true,
+  },
+  {
+    name: "an attachment mention with its @ in its own node",
+    dom: () => editor(text("see "), splitAttachmentMention(), text(" now")),
+    prompt: prompt(part("see "), attachmentMentionPart, part(" now"), attachment),
     matches: true,
   },
   {
