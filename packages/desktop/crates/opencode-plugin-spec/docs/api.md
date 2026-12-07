@@ -5232,6 +5232,8 @@ A process reading stamped at acquisition. Missing counters are omitted; zero is 
 | `footprintBytes` | `number \| undefined` | macOS physical footprint. |
 | `footprintPeakBytes` | `number \| undefined` | macOS peak physical footprint. |
 | `heapLiveBytes` | `number \| undefined` | Counted allocator's signed live bytes, if installed. |
+| `allocatorCommittedBytes` | `number \| undefined` | Live mimalloc arena committed bytes (Windows native only; omitted on Unix release, web, and seeded scenes). Since 1.19. |
+| `allocatorReservedBytes` | `number \| undefined` | Live mimalloc arena reserved bytes (native mimalloc builds only; omitted on web and seeded scenes). Since 1.19. |
 
 ### PerfProcess
 

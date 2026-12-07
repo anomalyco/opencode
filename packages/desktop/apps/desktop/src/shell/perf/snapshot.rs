@@ -169,6 +169,12 @@ pub struct PerfMemoryPoint {
     pub footprint_bytes: Option<u64>,
     pub footprint_peak_bytes: Option<u64>,
     pub heap_live_bytes: Option<i64>,
+    /// Live `mimalloc` arena committed bytes (Windows native only; `None` on Unix release where
+    /// `madvise` purges leave `committed.current` undecremented, `wasm32`, and seeded scenes).
+    pub allocator_committed_bytes: Option<u64>,
+    /// Live `mimalloc` arena reserved bytes (native mimalloc builds only; `None` on `wasm32` and
+    /// seeded scenes).
+    pub allocator_reserved_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -555,7 +561,7 @@ fn caches_obj(ctx: &mut HostCtx<'_>, c: PerfCaches) -> Val {
 }
 
 fn mem_point_obj(ctx: &mut HostCtx<'_>, m: &PerfMemoryPoint) -> Val {
-    let o = ctx.new_object(8);
+    let o = ctx.new_object(10);
     ctx.obj_set_str(o, "atMs", Val::num(m.at_ms));
     set_opt_u64(ctx, o, "residentBytes", m.resident_bytes);
     set_opt_u64(ctx, o, "residentPeakBytes", m.resident_peak_bytes);
@@ -564,6 +570,8 @@ fn mem_point_obj(ctx: &mut HostCtx<'_>, m: &PerfMemoryPoint) -> Val {
     set_opt_u64(ctx, o, "footprintBytes", m.footprint_bytes);
     set_opt_u64(ctx, o, "footprintPeakBytes", m.footprint_peak_bytes);
     set_opt_i64(ctx, o, "heapLiveBytes", m.heap_live_bytes);
+    set_opt_u64(ctx, o, "allocatorCommittedBytes", m.allocator_committed_bytes);
+    set_opt_u64(ctx, o, "allocatorReservedBytes", m.allocator_reserved_bytes);
     o
 }
 

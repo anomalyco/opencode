@@ -2550,7 +2550,9 @@
       { "name": "anonymousResidentBytes", "type": "integer?", "doc": "Anonymous resident bytes, where reported." },
       { "name": "footprintBytes", "type": "integer?", "doc": "macOS physical footprint." },
       { "name": "footprintPeakBytes", "type": "integer?", "doc": "macOS peak physical footprint." },
-      { "name": "heapLiveBytes", "type": "integer?", "doc": "Counted allocator's signed live bytes, if installed." }
+      { "name": "heapLiveBytes", "type": "integer?", "doc": "Counted allocator's signed live bytes, if installed." },
+      { "name": "allocatorCommittedBytes", "type": "integer?", "since": "1.19", "doc": "Live mimalloc arena committed bytes (Windows native only; omitted on Unix release, web, and seeded scenes)." },
+      { "name": "allocatorReservedBytes", "type": "integer?", "since": "1.19", "doc": "Live mimalloc arena reserved bytes (native mimalloc builds only; omitted on web and seeded scenes)." }
     ] },
     { "name": "PerfProcess", "kind": "record", "doc": "Process-wide measurements as published for this window. A frozen window retains its process selection; other windows continue.", "fields": [
       { "name": "revision", "type": "integer", "doc": "Revision of the selected process data; independent of window.revision." },

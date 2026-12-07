@@ -9477,6 +9477,16 @@ interface PerfMemoryPoint {
     footprintPeakBytes?: number;
     /** Counted allocator's signed live bytes, if installed. */
     heapLiveBytes?: number;
+    /**
+     * Live mimalloc arena committed bytes (Windows native only; omitted on Unix release, web, and seeded scenes).
+     * @since 1.19
+     */
+    allocatorCommittedBytes?: number;
+    /**
+     * Live mimalloc arena reserved bytes (native mimalloc builds only; omitted on web and seeded scenes).
+     * @since 1.19
+     */
+    allocatorReservedBytes?: number;
 }
 
 /** Process-wide measurements as published for this window. A frozen window retains its process selection; other windows continue. */
