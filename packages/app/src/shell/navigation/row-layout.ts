@@ -1,4 +1,5 @@
 import {
+  DEFAULT_CUSTOM_LAYOUT,
   DEFAULT_ROW_LAYOUT,
   FORM_ITEMS,
   LANES,
@@ -26,6 +27,7 @@ export function moveItem(layout: RowLayout, item: RowItem, lane: Lane, index?: n
   const next: RowLayout = {
     line1: strip(layout.line1),
     line2: strip(layout.line2),
+    line3: strip(layout.line3),
     hidden: strip(layout.hidden),
     forms: { ...layout.forms },
   }
@@ -68,11 +70,16 @@ export function setForm(layout: RowLayout, item: FormItem, form: ItemForm): RowL
 }
 
 export function resetLayout() {
-  return structuredClone(DEFAULT_ROW_LAYOUT)
+  return structuredClone(DEFAULT_CUSTOM_LAYOUT)
 }
 
 /** Drops repeated items (first wins), appends missing ones to Hidden and moves a hidden Title to the end of Line 1. */
-export function normalizeLayout(layout: RowLayout | undefined) {
+/** Layouts saved before Line 3 existed have none. */
+type StoredLayout = Omit<RowLayout, "line3"> & { line3?: RowItem[] }
+
+const complete = (layout: StoredLayout): layout is RowLayout => layout.line3 !== undefined
+
+export function normalizeLayout(layout: StoredLayout | undefined): RowLayout {
   if (!layout) return resetLayout()
 
   // The settings schema already dropped values outside `ROW_ITEMS` and `ITEM_FORMS`; repeats and gaps remain.
@@ -90,6 +97,8 @@ export function normalizeLayout(layout: RowLayout | undefined) {
 
   const line2 = lane(layout.line2)
 
+  const line3 = lane(layout.line3 ?? [])
+
   const hidden = [...lane(layout.hidden), ...ROW_ITEMS.filter((item) => !seen.has(item))]
 
   const titleHidden = hidden.includes("title")
@@ -97,15 +106,16 @@ export function normalizeLayout(layout: RowLayout | undefined) {
   const next: RowLayout = {
     line1: titleHidden ? [...line1, "title"] : line1,
     line2,
+    line3,
     hidden: titleHidden ? hidden.filter((item) => item !== "title") : hidden,
     forms: { ...DEFAULT_ROW_LAYOUT.forms, ...layout.forms },
   }
 
-  return sameLayout(next, layout) ? layout : next
+  return complete(layout) && sameLayout(next, layout) ? layout : next
 }
 
 export function layoutLines(layout: RowLayout) {
-  return [layout.line1, layout.line2].filter((line) => line.length > 0)
+  return [layout.line1, layout.line2, layout.line3].filter((line) => line.length > 0)
 }
 
 export function shownLayout(settings: RowLayoutSettings): RowLayout | undefined {
@@ -113,18 +123,19 @@ export function shownLayout(settings: RowLayoutSettings): RowLayout | undefined 
 
   if (settings.rowDetails === "detailed") return DEFAULT_ROW_LAYOUT
 
-  return settings.rowLayout ?? DEFAULT_ROW_LAYOUT
+  return settings.rowLayout ?? DEFAULT_CUSTOM_LAYOUT
 }
 
 // A stored layout is a store proxy, which `structuredClone` rejects.
 export function editLayout(settings: RowLayoutSettings, change: (layout: RowLayout) => RowLayout) {
-  const layout = shownLayout(settings) ?? DEFAULT_ROW_LAYOUT
+  const layout = (settings.rowDetails === "custom" && settings.rowLayout) || DEFAULT_CUSTOM_LAYOUT
 
   return {
     rowDetails: "custom",
     rowLayout: change({
       line1: [...layout.line1],
       line2: [...layout.line2],
+      line3: [...layout.line3],
       hidden: [...layout.hidden],
       forms: { ...layout.forms },
     }),

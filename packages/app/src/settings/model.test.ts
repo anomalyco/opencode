@@ -281,6 +281,7 @@ describe("New navigation settings", () => {
       rowLayout: {
         line1: ["title"],
         line2: [],
+        line3: [],
         hidden: ["projectIcon", "time", "projectName", "branch", "worktree", "server", "subagents"],
         forms: { branch: "icon", server: "name" },
       },
@@ -295,6 +296,7 @@ describe("New navigation settings", () => {
         rowLayout: {
           line1: ["time", "time"],
           line2: ["branch"],
+          line3: [],
           hidden: ["title", "projectIcon", "projectName", "worktree", "server", "subagents"],
           forms: { branch: "icon", server: "name" },
         },
@@ -302,6 +304,7 @@ describe("New navigation settings", () => {
     ).toEqual({
       line1: ["time", "title"],
       line2: ["branch"],
+      line3: [],
       hidden: ["projectIcon", "projectName", "worktree", "server", "subagents"],
       forms: { branch: "icon", server: "name" },
     })
