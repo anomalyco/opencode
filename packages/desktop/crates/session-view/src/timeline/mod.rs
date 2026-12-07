@@ -240,10 +240,21 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         stack = stack.virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| marks.row(&r.key, r.build(s, p, t, &specs, e.word_fade, latest_copy).key(r.key.clone()))));
     } else if t.is_some() {
-        let layout = row_height::layout(s, p, &scroll_key);
+        let layout_info = row_height::layout(s, p, &scroll_key);
+        let layout = layout_info.hash;
         let focus_key = scroll_key.clone();
         let height_id = id.to_owned();
         let (height_marks, height_keys) = (marks.clone(), specs.clone());
+        let est_setup = layout_info.col_w.map(|col_w| {
+            (
+                col_w,
+                id.to_owned(),
+                specs.clone(),
+                s.fold_user_messages(),
+                s.wrap_code_blocks(),
+                t.and_then(|t| row_height::settling_from(s, t)),
+            )
+        });
         let keys = specs.clone();
         let id = id.to_owned();
         let p = *p;
@@ -252,13 +263,15 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         // A projection kept from the last build has the keys it had: the list needn't ask each
         // row's again.
         let version = specs.generation;
-        // Skip scanning `0..specs.len()` in `sync_known_heights_checked` on steady-state commits
-        // (composer typing, `plugin:perf` ticks, unchanged warm tab returns) for hosts that expose
-        // a transcript version. Unversioned hosts (e.g. storyboards) omit the stamp and keep
-        // per-commit scanning.
-        let heights_ver = s
-            .transcript_version(&id)
-            .map(|_| row_height::heights_version(s, &id, &specs, &marks, layout));
+        // Skip scanning `0..specs.len()` in `sync_known_heights_checked` and
+        // `sync_row_estimates_checked` on steady-state commits (composer typing, `plugin:perf`
+        // ticks, unchanged warm tab returns) for hosts that expose a transcript version.
+        // Unversioned hosts (e.g. storyboards) omit the stamps and keep per-commit scanning.
+        let has_version = s.transcript_version(&id).is_some();
+        let heights_ver = has_version
+            .then(|| row_height::heights_version(s, &id, &specs, &marks, layout));
+        let estimates_ver = has_version
+            .then(|| row_height::estimates_version(s, &id, &specs, layout));
         stack = stack.virtual_rows(
             n,
             80.0,
@@ -307,6 +320,24 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
             }).flatten());
         if let Some(hv) = heights_ver {
             stack = stack.virtual_row_heights_version(hv);
+        }
+        // Unmeasured-only conservative lower-bound estimates for cold opens (`rune#4183`): never
+        // clears `measured[r]`, skips already-measured rows, and sits strictly below `known[r]`.
+        if let Some((col_w, est_id, est_keys, fold_user, wrap_code, settling_from)) = est_setup {
+            stack = stack.virtual_row_estimates(move |s: &S, i| {
+                if i >= est_keys.stable_rows {
+                    return None;
+                }
+                let r = est_keys.get(i)?;
+                let _paused = rune::tracked::Paused::new();
+                s.with_transcript(&est_id, |t| {
+                    row_height::estimate(s, t, r, col_w, fold_user, wrap_code, settling_from)
+                })
+                .flatten()
+            });
+            if let Some(ev) = estimates_ver {
+                stack = stack.virtual_row_estimates_version(ev);
+            }
         }
     }
     if t.is_none() {
