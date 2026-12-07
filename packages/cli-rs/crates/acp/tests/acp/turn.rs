@@ -226,19 +226,34 @@ async fn sends_child_sessions_as_standard_subagent_updates() {
 
     assert_matches(&json!(subagent_updates(&acp)), &child_subagent_sequence(&acp.session_id));
     assert_matches(&json!(lock(&acp.child_updates).clone()), &json!([]));
-    let grandchild = json!({ "opencode/child-session": { "id": "ses_grandchild", "parentID": "ses_child", "depth": 2, "title": "Deeper" } });
-    let projected: Vec<Value> = acp
+    // Child content goes to the child session unprefixed (RFD), not projected onto the parent.
+    let parent_child_content: Vec<Value> = acp
         .turn_updates()
         .into_iter()
+        .filter(|item| {
+            item["sessionId"] == acp.session_id
+                && item["update"]["sessionUpdate"] != "subagent_update"
+                && item["update"]["sessionUpdate"] != "agent_message_chunk"
+        })
         .map(|item| item["update"].clone())
-        .filter(|update| update["sessionUpdate"] != "subagent_update")
+        .collect();
+    assert!(
+        parent_child_content.is_empty(),
+        "child tool calls must not be duplicated onto the parent: {parent_child_content:?}"
+    );
+
+    let child_session: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| item["sessionId"] == "ses_grandchild")
+        .map(|item| item["update"].clone())
         .collect();
     assert_matches(
-        &json!(projected),
+        &json!(child_session),
         &json!([
-            { "sessionUpdate": "tool_call", "toolCallId": "ses_grandchild:call_read", "title": "Deeper: read", "_meta": grandchild },
-            { "sessionUpdate": "tool_call_update", "toolCallId": "ses_grandchild:call_read", "status": "in_progress" },
-            { "sessionUpdate": "tool_call_update", "toolCallId": "ses_grandchild:call_read", "status": "completed" },
+            { "sessionUpdate": "tool_call", "toolCallId": "call_read", "title": "read" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_read", "status": "in_progress" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_read", "status": "completed" },
         ]),
     );
 }

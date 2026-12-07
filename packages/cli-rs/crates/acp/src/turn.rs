@@ -643,6 +643,7 @@ impl Turns {
                 permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
                 self.connection.session_update(&turn.ctx.session_id, &update)
             }
+            Output::SessionUpdateTo { session, update } => self.connection.session_update(&session, &update),
             Output::SubagentUpdate { session, update } => self.connection.session_update(&session, &update),
             Output::ChildUpdate { mut update, diff } => {
                 if let child::Event::Update(update) = &mut update.event {

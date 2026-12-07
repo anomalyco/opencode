@@ -178,12 +178,36 @@ impl Equivalent<(SessionID, String)> for ToolRef<'_> {
 
 #[derive(Debug, Clone)]
 pub enum Output<'a> {
-    SessionUpdate { update: Update<'a>, diff: Option<DiffSource> },
-    SubagentUpdate { session: String, update: Update<'a> },
-    ChildUpdate { update: child::Update<'a>, diff: Option<DiffSource> },
-    PermissionAsk { ask: PermissionAskedData, tool: Option<Tool>, child: Option<Arc<child::Session>> },
-    FormAsk { form: FormInfo, child: Option<Arc<child::Session>> },
-    AskSettled { id: &'a str },
+    SessionUpdate {
+        update: Update<'a>,
+        diff: Option<DiffSource>,
+    },
+    /// A normal session update delivered to a specific session (standard subagent child-session delivery).
+    SessionUpdateTo {
+        session: String,
+        update: Update<'a>,
+    },
+    /// A `subagent_update` lifecycle notification delivered to a parent session.
+    SubagentUpdate {
+        session: String,
+        update: Update<'a>,
+    },
+    ChildUpdate {
+        update: child::Update<'a>,
+        diff: Option<DiffSource>,
+    },
+    PermissionAsk {
+        ask: PermissionAskedData,
+        tool: Option<Tool>,
+        child: Option<Arc<child::Session>>,
+    },
+    FormAsk {
+        form: FormInfo,
+        child: Option<Arc<child::Session>>,
+    },
+    AskSettled {
+        id: &'a str,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -650,9 +674,19 @@ fn tool_mut<'s>(tools: &'s mut IndexMap<(SessionID, String), Tool>, session_id: 
 
 fn route<'a>(ctx: &'a TurnContext, child: Option<&Arc<child::Session>>, mut update: Update<'a>) -> Vec<Output<'a>> {
     let Some(child) = child else { return vec![Output::SessionUpdate { update, diff: None }] };
+    // Standard subagents: deliver the child's updates to the child's own session, unprefixed.
+    let to_child = ctx.subagents.then(|| Output::SessionUpdateTo { session: child.id.clone(), update: update.clone() });
     child::project(&mut update, child);
     if ctx.child_updates {
-        return child_status(ctx, child, child::Event::Update(update));
+        let mut outputs = child_status(ctx, child, child::Event::Update(update));
+        if let Some(out) = to_child {
+            outputs.push(out);
+        }
+        return outputs;
+    }
+    if let Some(out) = to_child {
+        // Standard subagents get child content on the child session; skip parent projection to avoid duplicates.
+        return vec![out];
     }
     if !project_child(ctx, child) {
         return Vec::new();
