@@ -470,9 +470,8 @@ pub fn mount(width: u16, height: u16, deps: Deps) -> Harness {
 }
 
 /// [`mount`] with the plugin monitor's clock stopped, for rows that count views or compare frames: on a slow runner the
-/// real clock can make a built-in slow mid-row, which tells every plugin and draws its claims again, or puts a "Plugin
-/// is slow" toast over one of two frames (previews 44303912167 and 44312154568, Windows). A row that measures time sets
-/// its own clock.
+/// real clock can make a built-in slow mid-row, which tells every plugin and draws its claims again (preview
+/// 44312154568, Windows). A row that measures time sets its own clock.
 pub fn mount_still(width: u16, height: u16, deps: Deps) -> Harness {
     let harness = mount(width, height, deps);
     let now = std::time::Instant::now();
