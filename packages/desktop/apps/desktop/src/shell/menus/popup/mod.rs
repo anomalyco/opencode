@@ -111,6 +111,10 @@ impl opencode_ui::popup::PopupHost for App {
         *self.clock
     }
 
+    fn native_menus(&self) -> bool {
+        cfg!(target_os = "macos") && !self.settings.styled_menus()
+    }
+
     fn on_focus_taken(&mut self) {
         self.composer.focused = false;
     }

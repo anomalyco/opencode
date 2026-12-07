@@ -8,7 +8,7 @@ use crate::palette::Pal;
 use crate::popover;
 
 use super::menu::{Entry, Look, Menu, key_at, row_key};
-use super::{NATIVE, PopupHost, SURFACE, Search, Shown, SubOpen, focus, native};
+use super::{PopupHost, SURFACE, Search, Shown, SubOpen, focus, native};
 
 /// Moves focus onto the lit row of the menu `level` deep, as Kobalte's items take focus; a
 /// searchable menu keeps it in its field.
@@ -58,7 +58,7 @@ pub fn open<S: PopupHost + 'static>(
     tx: &mut Tx,
     pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
 ) {
-    if NATIVE {
+    if s.native_menus() {
         let anchor = anchor.into();
         let keyed = match &anchor {
             PopupAnchor::Key(k) => Some(k.as_str()),

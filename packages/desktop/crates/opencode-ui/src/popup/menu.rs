@@ -269,6 +269,22 @@ pub(super) enum Look {
     Standard,
 }
 
+/// Memoized `hug_width` on [`Menu`] so open-spring and hover frames never re-shape row text.
+#[derive(Clone, Debug, Default)]
+pub(super) struct CachedWidth(std::cell::Cell<Option<f32>>);
+
+impl PartialEq for CachedWidth {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl CachedWidth {
+    fn clear(&self) {
+        self.0.set(None);
+    }
+}
+
 /// A menu's rows, where it opens beside an element, and how narrow it may be.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
@@ -303,6 +319,7 @@ pub struct Menu {
     /// Optional host-defined tag (e.g. `session.message:<sid>:<mid>`) so [`PopupHost::menu_footer`]
     /// can append contextual plugin slot rows to drawn menus.
     pub(super) tag: Option<String>,
+    pub(super) hug_w: CachedWidth,
 }
 
 impl Menu {
@@ -326,6 +343,31 @@ impl Menu {
             select: false,
             pointer_trigger: false,
             tag: None,
+            hug_w: CachedWidth::default(),
+        }
+    }
+
+    pub(super) fn list_look(&self) -> crate::popover::Look {
+        if self.card { super::CARD } else if self.select { super::SELECT } else { MENU }
+    }
+
+    pub(super) fn item_look(&self) -> crate::popover::Look {
+        if self.card {
+            super::CARD
+        } else if self.select {
+            super::SELECT
+        } else {
+            crate::popover::Look { pad_l: self.item_inset.unwrap_or(MENU.pad_l), pad_r: self.item_end.unwrap_or(MENU.pad_r), ..MENU }
+        }
+    }
+
+    pub(super) fn sub_look(&self) -> crate::popover::Look {
+        if self.card {
+            super::CARD
+        } else if self.select {
+            super::SELECT
+        } else {
+            crate::popover::Look { pad_r: self.item_end.unwrap_or(MENU.pad_r), ..MENU }
         }
     }
 
@@ -364,22 +406,26 @@ impl Menu {
     }
 
     pub fn item(mut self, item: Item) -> Menu {
+        self.hug_w.clear();
         self.entries.push(Entry::Item(item));
         self
     }
 
     pub fn items(mut self, items: impl IntoIterator<Item = Item>) -> Menu {
+        self.hug_w.clear();
         self.entries.extend(items.into_iter().map(Entry::Item));
         self
     }
 
     pub fn separator(mut self) -> Menu {
+        self.hug_w.clear();
         self.entries.push(Entry::Separator);
         self
     }
 
     /// A group's title above the rows that follow.
     pub fn group(mut self, title: impl Into<String>) -> Menu {
+        self.hug_w.clear();
         self.entries.push(Entry::Group(title.into()));
         self
     }
@@ -398,18 +444,21 @@ impl Menu {
 
     /// A row titled `title` that opens `menu` beside it; its items answer the same `pick`.
     pub fn submenu(mut self, id: impl Into<String>, title: impl Into<String>, menu: Menu) -> Menu {
+        self.hug_w.clear();
         self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled: true, split_at: None })));
         self
     }
 
     /// [`Menu::submenu`] that may be disabled (stays visible at disabled opacity and never opens).
     pub fn submenu_enabled(mut self, id: impl Into<String>, title: impl Into<String>, enabled: bool, menu: Menu) -> Menu {
+        self.hug_w.clear();
         self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled, split_at: None })));
         self
     }
 
     /// [`Menu::submenu`] led by `glyph`, as the location card's branch and folder rows are.
     pub fn submenu_icon(mut self, id: impl Into<String>, title: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu {
+        self.hug_w.clear();
         self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: Some(Glyph::Ink(glyph)), enabled: true, split_at: None })));
         self
     }
@@ -417,6 +466,7 @@ impl Menu {
     /// [`Menu::submenu_icon`] for a filesystem path that truncates parent folders while keeping
     /// the final separator + segment whole (`session-identity-header.tsx:404-407`).
     pub fn submenu_path(mut self, id: impl Into<String>, path: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu {
+        self.hug_w.clear();
         let title = path.into();
         let split_at = title.rfind(['/', '\\']).filter(|&i| i > 0);
         self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title, menu, glyph: Some(Glyph::Ink(glyph)), enabled: true, split_at })));
@@ -456,18 +506,21 @@ impl Menu {
 
     /// Its rows start `pad` in rather than the look's 12.
     pub fn item_inset(mut self, pad: f32) -> Menu {
+        self.hug_w.clear();
         self.item_inset = Some(pad);
         self
     }
 
     /// Its rows end `pad` in rather than the look's 6.
     pub fn item_end(mut self, pad: f32) -> Menu {
+        self.hug_w.clear();
         self.item_end = Some(pad);
         self
     }
 
     /// The location card's look (`session-location-card`).
     pub fn card(mut self) -> Menu {
+        self.hug_w.clear();
         self.card = true;
         self
     }
@@ -560,26 +613,39 @@ pub(super) fn key_at(menu: &Menu, n: usize) -> Option<String> {
 /// The widest row of `menu`, its glyph, label and shortcut with the row's padding and the
 /// surface's inset.
 pub(super) fn hug_width(menu: &Menu) -> f32 {
-    let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+    if let Some(cached) = menu.hug_w.0.get() {
+        return cached;
+    }
+    let list_look = menu.list_look();
+    let item_look = menu.item_look();
+    let sub_look = menu.sub_look();
+    let ui = crate::style::UI;
+    let ui_med = crate::style::UI_MED;
+    let diff_count = TextStyle::new(14.0, 440.0).mono().lh(21.0);
     let w = |s: &str, st| rune::text::measure(s, &[], st, None).0;
     let rows = menu.entries.iter().map(|e| match e {
         Entry::Item(i) => {
-            let words = |s: &Option<String>, prefix: &str, gap: f32| s.as_deref().map_or(0.0, |t| gap + w(&format!("{prefix}{t}"), label));
-            let check = if i.checked || matches!(i.glyph, Some(Glyph::Status(_))) { MENU.gap + 16.0 } else { 0.0 };
-            i.glyph.map_or(0.0, |_| 16.0 + MENU.gap)
-                + w(&i.title, label)
-                + if i.keycaps.is_empty() { 0.0 } else { MENU.gap + crate::keycap::chord_width(&i.keycaps, crate::keycap::Size::Md) }
-                + words(&i.hint, "· ", 4.0)
-                + words(&i.note, "", MENU.gap)
-                + check
+            let font = if i.medium { ui_med } else { ui };
+            let lead = if i.glyph.is_some() || i.project.is_some() { 16.0 + item_look.gap } else { 0.0 };
+            let check = if i.checked || matches!(i.glyph, Some(Glyph::Status(_))) { item_look.gap + 16.0 } else { 0.0 };
+            let keycaps = if i.keycaps.is_empty() { 0.0 } else { item_look.gap + crate::keycap::chord_width(&i.keycaps, crate::keycap::Size::Md) };
+            let hint = i.hint.as_deref().map_or(0.0, |t| 4.0 + w(&format!("· {t}"), ui));
+            let note = i.note.as_deref().map_or(0.0, |t| 2.0 * item_look.gap + w(t, ui));
+            let diff = i.diff.map_or(0.0, |(a, d)| item_look.gap + w("·", ui) + 8.0 + w(&format!("+{a}"), diff_count) + 8.0 + w(&format!("-{d}"), diff_count));
+            item_look.pad_l + lead + w(&i.title, font) + hint + note + diff + check + keycaps + item_look.pad_r
         }
-        Entry::Group(t) => w(t, GROUP),
-        Entry::Sub(sub) => sub.glyph.map_or(0.0, |_| 16.0 + MENU.gap) + w(&sub.title, label) + MENU.gap + 16.0,
+        Entry::Group(t) => MENU.pad_l + w(t, GROUP) + MENU.pad_r,
+        Entry::Sub(sub) => {
+            let lead = sub.glyph.and_then(Glyph::mono).map_or(0.0, |_| 16.0 + sub_look.gap);
+            sub_look.pad_l + lead + w(&sub.title, ui) + sub_look.gap + 16.0 + sub_look.pad_r
+        }
         Entry::Separator => 0.0,
     });
-    // `w-max` with no border (`menu.css:6-18`: the ring is the box shadow, outside the box). A label
-    // as wide as its text fits: text fades only past half a point over.
-    rows.fold(0.0, f32::max) + menu.item_inset.unwrap_or(MENU.pad_l) + menu.item_end.unwrap_or(MENU.pad_r) + 2.0 * MENU.inset
+    // `w-max` with no border (`menu.css:6-18`: the ring is the box shadow, outside the box);
+    // round up so sub-pixel glyph advances never trigger `truncate_fade` in tight layouts.
+    let total = (rows.fold(0.0, f32::max) + 2.0 * list_look.inset).ceil();
+    menu.hug_w.0.set(Some(total));
+    total
 }
 
 fn convert_popup_entries(mut menu: Menu, entries: &[PopupEntry], prefix: &str) -> Menu {

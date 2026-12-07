@@ -336,7 +336,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
 
 /// `lines` as the menu that shows them.
 pub fn menu(lines: &[Line]) -> Menu {
-    lines.iter().fold(Menu::new(opencode_i18n::t!("command.category.session")), |m, l| match l {
+    lines.iter().fold(Menu::new(opencode_i18n::t!("command.category.session")).min_width(160.0), |m, l| match l {
         Line::Item(i) => m.item(popup::Item::new(i.id, i.title.clone()).enabled(i.enabled).danger(i.danger)),
         Line::Sep => m.separator(),
         Line::Extra(i) => m.item(i.clone()),

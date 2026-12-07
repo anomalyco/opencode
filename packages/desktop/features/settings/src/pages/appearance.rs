@@ -1,6 +1,6 @@
 //! Settings › Appearance (`settings/appearance/appearance.tsx`): Color scheme, Theme (with Learn
-//! more), the UI, Code and Terminal fonts as 220 pt fields in their own faces, Zoom and Reduce
-//! motion, and this app's Text rendering.
+//! more), the UI, Code and Terminal fonts as 220 pt fields in their own faces, Zoom, Reduce
+//! motion, Smooth timeline, and this app's Text rendering.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -13,7 +13,7 @@ use opencode_ui::palette::Pal;
 use super::{BODY, header, page, select, select_some, text_field};
 use crate::host::SettingsHost;
 use crate::types::{CODE_FONTS, ReduceMotion, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
-use crate::{Settings, list, setting, setting_with};
+use crate::{Settings, change_settings, list, setting, setting_with, switch};
 
 /// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
 /// `terminalDefault`, `packages/app/src/settings/model.tsx:41-45`, `opencode#64797`).
@@ -125,6 +125,10 @@ fn pick_zoom(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
 
 fn pick_reduce_motion(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
     s.set_reduce_motion(ReduceMotion::parse(Some(id)));
+}
+
+fn toggle_smooth_timeline(s: &mut dyn SettingsHost) {
+    change_settings(s, |x| x.smooth_timeline = Some(!x.smooth_timeline()));
 }
 
 fn pick_text_renderer(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
@@ -260,6 +264,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                     st.reduce_motion.name(),
                     pick_reduce_motion,
                 ),
+            ),
+        ),
+        (
+            "settings-smooth-timeline",
+            setting(
+                p,
+                "settings-smooth-timeline",
+                t!("rune.settings.experimental.row.smoothTimeline.title"),
+                t!("rune.settings.experimental.row.smoothTimeline.description"),
+                switch(p, "smooth-timeline-switch", st.smooth_timeline()).on_press(|s: &mut H| toggle_smooth_timeline(s)),
             ),
         ),
         (

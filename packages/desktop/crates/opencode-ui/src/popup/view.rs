@@ -10,7 +10,7 @@ use super::menu::{Entry, Glyph, Look, Menu, hug_width, key_at, row_key};
 use super::rows::{self, CHEVRON, detail_row, diff_note};
 use super::search::{SEARCH_H, search_field};
 use super::state::{choose, choose_at, close, hover_row, left, moved, open_sub_at};
-use super::{CARD, CONTEXT_MIN_W, GAP, GROUP, GROUP_H, PRESS_ON_DOWN, PopupHost, SELECT, SURFACE, focus, standard};
+use super::{CONTEXT_MIN_W, GAP, GROUP, GROUP_H, PRESS_ON_DOWN, PopupHost, SURFACE, focus, standard};
 
 /// The drawn menu and the scrim under it that dismisses it, for the window's top layer.
 pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
@@ -93,8 +93,7 @@ pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
     };
     let search_placeholder = shown.search.as_ref().map(|x| x.placeholder.as_str());
     // A right-click menu is at least Desktop's context-menu width; one from a control hugs its rows.
-    let menu = drawn(s, p, listed, active, shown.subs.first().map(|o| o.at), search_placeholder);
-    let menu = if at_point { menu.min_w(CONTEXT_MIN_W.max(shown.menu.min_w)) } else { menu };
+    let menu = drawn(s, p, listed, active, shown.subs.first().map(|o| o.at), search_placeholder, at_point);
     // `shift={-4}` is Floating UI's cross-axis offset, which it negates for a top or bottom
     // placement in a right-to-left page: the card then sits 4 past its trigger's right edge.
     let shift = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { 4.0 } else { -4.0 };
@@ -106,7 +105,7 @@ pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
         let Some(Entry::Sub(sub)) = parent.entries.get(o.at) else { break };
         let open = shown.subs.get(k + 1).map(|o| o.at);
         let gap = sub.menu.gap.unwrap_or(4.0);
-        layer.push(popover::place(s.knobs(), build(Some(s), p, &sub.menu, o.active, open, k + 1, None), &row_key(&sub.id), Side::Right, Align::Start, gap));
+        layer.push(popover::place(s.knobs(), build(Some(s), p, &sub.menu, o.active, open, k + 1, None, false), &row_key(&sub.id), Side::Right, Align::Start, gap));
         parent = &sub.menu;
     }
     wrap_modal::<S>(over_modal, layer)
@@ -135,16 +134,25 @@ fn wrap_modal<S: PopupHost + 'static>(over_modal: bool, layer: Vec<El>) -> Vec<E
 /// `menu` as a drawn surface, row `active` lit. Its rows light and pick the open menu's, so a
 /// copy drawn while none is open (a storybook preview) stays still.
 pub fn surface<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active: Option<usize>) -> El {
-    build::<S>(None, p, menu, active, None, 0, None)
+    build::<S>(None, p, menu, active, None, 0, None, false)
 }
 
 /// [`surface`] with the host's project avatars, optional search field, and open submenu row.
-fn drawn<S: PopupHost + 'static>(s: &S, p: &Pal, menu: &Menu, active: Option<usize>, open: Option<usize>, search_placeholder: Option<&str>) -> El {
-    build(Some(s), p, menu, active, open, 0, search_placeholder)
+fn drawn<S: PopupHost + 'static>(
+    s: &S,
+    p: &Pal,
+    menu: &Menu,
+    active: Option<usize>,
+    open: Option<usize>,
+    search_placeholder: Option<&str>,
+    at_point: bool,
+) -> El {
+    build(Some(s), p, menu, active, open, 0, search_placeholder, at_point)
 }
 
 /// A menu's surface: the root's (`level` 0), or the submenu open `level` deep, whose rows light,
 /// pick and open their own submenus in it.
+#[allow(clippy::too_many_arguments)]
 fn build<S: PopupHost + 'static>(
     s: Option<&S>,
     p: &Pal,
@@ -153,6 +161,7 @@ fn build<S: PopupHost + 'static>(
     open: Option<usize>,
     level: usize,
     search_placeholder: Option<&str>,
+    at_point: bool,
 ) -> El {
     let nested = level > 0;
     // The first submenu keeps its keys; deeper ones number theirs.
@@ -161,18 +170,12 @@ fn build<S: PopupHost + 'static>(
         1 => sub.to_owned(),
         _ => format!("{sub}-{level}"),
     };
-    let mut list = popover::List::new(&name("popup-rows", "popup-sub-rows"), if menu.card { CARD } else if menu.select { SELECT } else { MENU });
+    let mut list = popover::List::new(&name("popup-rows", "popup-sub-rows"), menu.list_look());
     if let (Some(s), Some(placeholder)) = (s, search_placeholder) {
         list.other(search_field(s, p, placeholder), SEARCH_H);
     }
     let role = if menu.selected.is_some() { "menuitemradio" } else { "menuitem" };
-    let item_look = if menu.card {
-        CARD
-    } else if menu.select {
-        SELECT
-    } else {
-        popover::Look { pad_l: menu.item_inset.unwrap_or(MENU.pad_l), pad_r: menu.item_end.unwrap_or(MENU.pad_r), ..MENU }
-    };
+    let item_look = menu.item_look();
     for (n, entry) in menu.entries.iter().enumerate() {
         match entry {
             Entry::Item(i) if i.detail => list.other(detail_row(p, item_look, &row_key(&i.id), i), item_look.row_h),
@@ -283,7 +286,7 @@ fn build<S: PopupHost + 'static>(
                     Some(g) => o.lead(icon(g, 16.0).color(p.icon_muted)),
                     None => o,
                 };
-                let look = if menu.card { CARD } else if menu.select { SELECT } else { popover::Look { pad_r: menu.item_end.unwrap_or(MENU.pad_r), ..MENU } };
+                let look = menu.sub_look();
                 let row = popover::option_hover_tx::<S>(
                     p,
                     look,
@@ -295,8 +298,9 @@ fn build<S: PopupHost + 'static>(
             }
         }
     }
+    let min_w = if at_point { CONTEXT_MIN_W.max(menu.min_w) } else { menu.min_w };
     let surface = popover::surface::<S>(p, MENU, &name(SURFACE, "popup-submenu"), menu.label.clone())
-        .min_w(menu.min_w)
+        .min_w(min_w)
         .on_pointer_move_local(|s: &mut S, e: rune::PointerEvent, tx: &mut Tx| moved(s, [e.window_x, e.window_y], tx));
     // An open menu holds focus (`menu-v2-content`, tabindex -1) and takes the keys from there.
     // A menu under an editing field holds it too ([`super::open_with_field`]); a search field keeps it.
@@ -307,13 +311,18 @@ fn build<S: PopupHost + 'static>(
     };
     // A menu under an editing field is a Kobalte menu: the row the pointer lit goes dark as it leaves.
     let surface = if !nested && s.is_some_and(|s| s.popup().edits()) { surface.on_hover_change(|s: &mut S, inside, tx: &mut Tx| if !inside { left(s, tx) }) } else { surface };
-    // A submenu is as wide as its widest row (`w-max`), its rows laid out apart from it.
-    let width = menu.width.or_else(|| nested.then(|| hug_width(menu).max(menu.min_w)));
+    // Every non-searchable `menu-v2` surface (root, submenu, or standalone preview) hugs its widest
+    // row (`w-max`), floored at `min_w` and capped by the host's viewport ceiling when present.
+    let width = match menu.width {
+        Some(w) => Some(w.max(min_w)),
+        None if menu.look == Look::Menu && search_placeholder.is_none() => Some(hug_width(menu).max(min_w)),
+        None => None,
+    };
     let surface = match width {
         Some(w) => {
             let available = s.and_then(PopupHost::max_width).unwrap_or(w);
             let w = w.min(available);
-            surface.min_w(menu.min_w.min(w)).w(w).max_w(w)
+            surface.min_w(min_w.min(w)).w(w).max_w(w)
         }
         None => surface,
     };

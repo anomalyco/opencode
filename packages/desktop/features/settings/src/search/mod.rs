@@ -10,7 +10,6 @@ use opencode_i18n::{key, t};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::keymap::{self, Bind};
 use rune::{Icon, Key, KeyEvent, TextEdit, Tx};
-use rune_theme_opencode::icons as ic;
 
 use crate::host::SettingsHost;
 use crate::pages::{self, ExtensionsTab, Page};
@@ -420,9 +419,10 @@ const ROWS: &[Row] = &[
     (Page::Experimental, "settings-sidebar-sections", key!("rune.settings.experimental.row.sidebarSections.title"), None, Some(key!("rune.settings.experimental.row.sidebarSections.description")), "sections select multiple batch group headers collapse side tabs"),
     (Page::Experimental, "settings-question-composer", key!("settings.experimental.row.questionComposer.title"), None, Some(key!("settings.experimental.row.questionComposer.description")), "question answers composer dock redesign"),
     (Page::Experimental, "settings-new-code-mode-timeline", key!("settings.experimental.row.newCodeModeTimeline.title"), None, Some(key!("settings.experimental.row.newCodeModeTimeline.description")), "new code mode timeline flatten execute scripts tools"),
-    (Page::Experimental, "settings-smooth-timeline", key!("rune.settings.experimental.row.smoothTimeline.title"), None, Some(key!("rune.settings.experimental.row.smoothTimeline.description")), "motion animation pending working queue steer tray delivery"),
     (Page::Experimental, "settings-readability", key!("rune.settings.experimental.row.readability.title"), None, Some(key!("rune.settings.experimental.row.readability.description")), "readability contrast line width measure typography halation font"),
     (Page::Experimental, "settings-snooze-tabs", key!("rune.settings.experimental.row.snoozeTabs.title"), None, Some(key!("rune.settings.experimental.row.snoozeTabs.description")), "snooze later remind hide tabs away come back timer"),
+    #[cfg(target_os = "macos")]
+    (Page::Experimental, "settings-styled-menus", key!("rune.settings.experimental.row.styledMenus.title"), None, Some(key!("rune.settings.experimental.row.styledMenus.description")), "styled menus drawn popover native nsmenu context menu"),
     (Page::Experimental, "settings-sidebar-organize", key!("settings.experimental.row.sidebarOrganize.title"), None, Some(key!("settings.experimental.row.sidebarOrganize.description")), "vertical side tabs projects recents organize sidebar"),
     (Page::Appearance, "settings-color-scheme", key!("settings.general.row.colorScheme.title"), None, None, "dark mode light mode system"),
     (Page::Appearance, "settings-theme", key!("settings.general.row.theme.title"), None, None, ""),
@@ -431,6 +431,7 @@ const ROWS: &[Row] = &[
     (Page::Appearance, "settings-terminal-font", key!("settings.general.row.terminalFont.title"), None, None, "terminal typeface"),
     (Page::Appearance, "settings-zoom", key!("settings.appearance.row.zoom.title"), None, None, "scale size text font larger bigger accessibility"),
     (Page::Appearance, "settings-reduce-motion", key!("settings.appearance.row.reduceMotion.title"), None, None, "animation accessibility"),
+    (Page::Appearance, "settings-smooth-timeline", key!("rune.settings.experimental.row.smoothTimeline.title"), None, Some(key!("rune.settings.experimental.row.smoothTimeline.description")), "motion animation pending working queue steer tray delivery"),
     (Page::Appearance, "settings-text-renderer", key!("rune.textRendering.title"), None, Some(key!("rune.textRendering.description")), "font antialiasing smoothing windfoil directwrite cleartype retina"),
     (Page::Notifications, "settings-notifications-agent", key!("settings.general.notifications.agent.title"), NOTIFICATIONS, Some(key!("settings.general.notifications.agent.description")), "desktop notifications agent"),
     (Page::Notifications, "settings-notifications-permissions", key!("settings.general.notifications.permissions.title"), NOTIFICATIONS, Some(key!("settings.general.notifications.permissions.description")), "desktop notifications permissions"),

@@ -63,7 +63,6 @@ pub(super) fn open(s: &mut App, o: Options, tx: &mut Tx) {
         .separator()
         .item(Item::new("reset", t!("sidebar.view.resetFilters")).enabled(f.count() > 0))
         .item(Item::new("read", t!("sidebar.view.markAllRead")).enabled(o.can_mark_read));
-    tx.instant();
     let unread = o.unread;
     popup::open_drawn(s, menu, TRIGGER.to_owned(), tx, move |s: &mut App, picked, tx| {
         tx.instant();

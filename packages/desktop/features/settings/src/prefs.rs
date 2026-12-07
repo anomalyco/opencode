@@ -224,10 +224,9 @@ impl crate::Settings {
         self.question_composer_with_default(true)
     }
 
-    /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
-    /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on.
+    /// Appearance › Smooth timeline (`smoothTimelineV2`): on by default unless turned off.
     pub fn smooth_timeline(&self) -> bool {
-        self.smooth_timeline.unwrap_or(false)
+        self.smooth_timeline.unwrap_or(true)
     }
 
     /// Experimental › High-readability timeline: calibrated contrast, prose measure, and tuned typography.
@@ -235,11 +234,19 @@ impl crate::Settings {
         self.readability.unwrap_or(false)
     }
 
+    /// Experimental › Styled menus (`styledMenus`, macOS): draw themed `menu-v2` popups in-window
+    /// instead of native AppKit `NSMenu`s (off by default on macOS).
+    pub fn styled_menus(&self) -> bool {
+        self.styled_menus.unwrap_or(false)
+    }
+
     /// Experimental › Snooze tabs: a tab's menu offers Snooze (off by default).
     pub fn snooze_tabs(&self) -> bool {
         self.snooze_tabs.unwrap_or(false)
     }
 
+    /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
+    /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on.
     pub fn new_code_mode_timeline(&self) -> bool {
         self.new_code_mode_timeline.unwrap_or(false)
     }

@@ -505,7 +505,6 @@ pub fn open_menu(s: &mut App, trigger_key: String, tx: &mut Tx) {
         .item(Item::new("reset", t!("sidebar.recent.view.reset")).enabled(!view.is_default()))
         .item(Item::new("view-all", t!("sidebar.recent.view.viewAll")));
 
-    tx.instant();
     popup::open_drawn(s, menu, trigger_key, tx, |s: &mut App, picked, tx| {
         tx.instant();
         let Some(id) = picked else { return };

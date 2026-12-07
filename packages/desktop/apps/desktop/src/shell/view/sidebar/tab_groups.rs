@@ -152,7 +152,6 @@ fn open_grouping_menu(s: &mut App, tx: &mut Tx) {
     if tg::effective_mode(s) == Mode::None {
         menu = menu.separator().item(Item::new("new", t!("tabs.groups.new")).icon(&ic::PLUS));
     }
-    tx.instant();
     popup::open_drawn(s, menu, MENU_TRIGGER.to_owned(), tx, |s: &mut App, picked, tx| {
         tx.instant();
         match picked {
