@@ -2,12 +2,12 @@
   "generated_at": "2026-12-08",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "3d7498c78db12c0983081ba616f394d11ab5782a",
+  "upstream_head": "6fb0acca7900c5aff230de99267bdae50f994010",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "187243b350",
-  "post_1114_commit_count": 1488,
-  "post_1114_in_ledger": 488,
+  "rune_desktop_head": "9e4d8eafad",
+  "post_1114_commit_count": 1489,
+  "post_1114_in_ledger": 489,
   "post_1114_skipped": 1000,
   "post_1114_skipped_breakdown": {
     "test-only": 69,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 606
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 509,
+  "total_ledger_rows": 510,
   "status_counts": {
     "have it": 372,
-    "not applicable": 135,
+    "not applicable": 136,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -13434,6 +13434,36 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Server-side core SQLite migration and protocol/generated TypeScript client types only; Rune desktop has no /api/artifact client consumer.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-489",
+      "window": "post-1120",
+      "pr": 66227,
+      "sha": "6fb0acca79",
+      "title": "feat(core): artifact provider interface",
+      "merged": "2026-12-07",
+      "packages": [
+        "core",
+        "plugin",
+        "schema",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/core/src/artifact.ts",
+        "packages/core/src/tool/plugin/artifact.ts",
+        "packages/plugin/src/effect/artifact.ts",
+        "packages/plugin/src/promise/artifact.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Introduces the server-side artifact provider interface in packages/core and packages/plugin, adds an artifact provider SQLite migration, and regenerates TypeScript client API types.",
+      "size": "L",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side core/plugin artifact provider interface, SQLite migration, and generated TypeScript client types only; Rune desktop has no /api/artifact client consumer.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
