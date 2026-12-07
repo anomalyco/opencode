@@ -71,9 +71,41 @@ function normalizePassthroughInput(name: string, update: ToolCallUpdate, raw: Re
   const titleLower = title?.toLowerCase()
   const genericTitle = titleLower === name || titleLower === `run ${name}`
   if (title && !genericTitle && !("title" in input)) input.title = title
+  const description = passthroughDescription(name, input)
+  if (description && !("description" in input)) input.description = description
   if (update.locations?.length && !("locations" in input)) input.locations = update.locations
   if (raw === undefined && update.rawInput !== undefined) input.input = update.rawInput
   return input
+}
+
+function passthroughDescription(name: string, input: Record<string, unknown>) {
+  if (name === "invoke_subagent") {
+    const role = firstString(input, "role")
+    const type = firstString(input, "type")
+    if (role && type) return `${role} (${type})`
+    return role ?? type
+  }
+  if (name === "manage_subagents") {
+    const action = firstString(input, "action")
+    const count = Array.isArray(input.conversationIds) ? input.conversationIds.length : 0
+    if (action && count > 0) return `${action} · ${count}`
+    return action
+  }
+  if (name === "manage_task") {
+    const action = firstString(input, "action")
+    const taskId = firstString(input, "taskId")
+    if (action && taskId) return `${action} · ${taskId}`
+    return action ?? taskId
+  }
+  return undefined
+}
+
+function passthroughTitle(name: string, input: Record<string, unknown>) {
+  const detail = passthroughDescription(name, input)
+  if (name === "invoke_subagent") return detail ? `Launch subagent · ${detail}` : "Launch subagent"
+  if (name === "manage_subagents") return detail ? `Manage subagents (${detail})` : "Manage subagents"
+  if (name === "manage_task") return detail ? `Manage task (${detail})` : "Manage task"
+  return undefined
 }
 
 function hasNonEmptyOutput(update: ToolCallUpdate) {
@@ -377,11 +409,13 @@ function formatResult(
     }
   }
   const passthrough = passthroughTools.has(name)
+  const title = passthrough ? passthroughTitle(name, input) : undefined
+  const metadata = title ? { title } : undefined
   const contentText = extractText(update.content)
   const blankContent = contentText !== undefined && !contentText.trim()
   const readable = (blankContent ? undefined : contentText) ?? extractRawText(update.rawOutput)
   if (readable !== undefined && readable.trim()) {
-    return { text: readable }
+    return metadata ? { text: readable, metadata } : { text: readable }
   }
   if (update.status !== "failed" && (name === "edit" || name === "write") && typeof input.path === "string") {
     const file = relativeFile(input.path, cwd)
@@ -391,38 +425,36 @@ function formatResult(
     if (name === "invoke_subagent") {
       const role = typeof input.role === "string" && input.role.length > 0 ? input.role : undefined
       if (update.status === "failed") {
-        return {
-          text: role
-            ? `Subagent "${role}" failed inside Antigravity without returning output.`
-            : "Subagent failed inside Antigravity without returning output.",
-        }
+        const text = role
+          ? `Subagent "${role}" launch failed inside Antigravity without returning output.`
+          : "Subagent launch failed inside Antigravity without returning output."
+        return metadata ? { text, metadata } : { text }
       }
-      return {
-        text: role
-          ? `Subagent "${role}" started inside Antigravity. ACP v1 does not stream subagent activity.`
-          : "Subagent started inside Antigravity. ACP v1 does not stream subagent activity.",
-      }
+      const text = role
+        ? `Subagent "${role}" started inside Antigravity. ACP v1 does not stream subagent activity.`
+        : "Subagent started inside Antigravity. ACP v1 does not stream subagent activity."
+      return metadata ? { text, metadata } : { text }
     }
     const action = typeof input.action === "string" && input.action.length > 0 ? input.action : undefined
     if (update.status === "failed") {
-      return {
-        text: action
-          ? `Antigravity ${name} (${action}) failed without returning output.`
-          : `Antigravity ${name} failed without returning output.`,
-      }
+      const text = action
+        ? `Antigravity ${name} (${action}) failed without returning output.`
+        : `Antigravity ${name} failed without returning output.`
+      return metadata ? { text, metadata } : { text }
     }
-    return {
-      text: action
-        ? `Antigravity completed ${name} (${action}) without returning output over ACP v1.`
-        : `Antigravity completed ${name} without returning output over ACP v1.`,
-    }
+    const text = action
+      ? `Antigravity completed ${name} (${action}) without returning output over ACP v1.`
+      : `Antigravity completed ${name} without returning output over ACP v1.`
+    return metadata ? { text, metadata } : { text }
   }
   if (blankContent) {
     // Keep non-text blocks in the generic result without letting blank text mask structured output.
     const content = update.content?.filter((item) => item.type !== "content" || item.content.type !== "text")
-    return unmappedTools.format(name, { ...update, content: content?.length ? content : undefined }, input, cwd)
+    const formatted = unmappedTools.format(name, { ...update, content: content?.length ? content : undefined }, input, cwd)
+    return metadata ? { ...formatted, metadata: { ...formatted.metadata, ...metadata } } : formatted
   }
-  return unmappedTools.format(name, update, input, cwd)
+  const formatted = unmappedTools.format(name, update, input, cwd)
+  return metadata ? { ...formatted, metadata: { ...formatted.metadata, ...metadata } } : formatted
 }
 
 export const antigravityTools: ToolAdapter = {
@@ -431,4 +463,5 @@ export const antigravityTools: ToolAdapter = {
     return { ...translated, permission: permissionRequest(update, translated, cwd) }
   },
   format: formatResult,
+  title: (name, _update, input) => passthroughTitle(name, input),
 }

@@ -295,7 +295,16 @@ function toolError(ctx: ToolFrame): string {
   return ctx.raw.trim()
 }
 
+const titledFallbackTools = new Set(["invoke_subagent", "manage_subagents", "manage_task"])
+
+function fallbackTitle(ctx: ToolFrame) {
+  if (!titledFallbackTools.has(ctx.name)) return undefined
+  return typeof ctx.meta.title === "string" && ctx.meta.title.trim() ? ctx.meta.title.trim() : undefined
+}
+
 function fallbackStart(ctx: ToolFrame): string {
+  const title = fallbackTitle(ctx)
+  if (title) return `⚙ ${title}`
   const extra = primitiveInputSummary(ctx.input)
   if (!extra) {
     return `⚙ ${ctx.name}`
@@ -313,12 +322,13 @@ function fallbackFinal(ctx: ToolFrame): string {
     return ctx.raw.trim()
   }
 
+  const label = fallbackTitle(ctx) ?? ctx.name
   const time = span(ctx)
   if (!time) {
-    return `${ctx.name} completed`
+    return `${label} completed`
   }
 
-  return `${ctx.name} completed · ${time}`
+  return `${label} completed · ${time}`
 }
 
 export function toolPath(input?: string, opts: { home?: boolean; directory?: string } = {}): string {
@@ -334,6 +344,13 @@ function displayPath(p: ToolProps, input?: string, opts: { home?: boolean } = {}
 }
 
 function fallbackInline(ctx: ToolFrame): ToolInline {
+  const custom = fallbackTitle(ctx)
+  if (custom) {
+    return {
+      icon: "⚙",
+      title: custom,
+    }
+  }
   const title = Object.keys(ctx.input).length > 0 ? JSON.stringify(ctx.input) : "Unknown"
 
   return {

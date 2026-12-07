@@ -111,8 +111,8 @@ export function output(
     if (!entry.published && !fillsMissingTarget(entry.update, update)) entry.conflicting = true
     entry.update = mergeUpdate(entry.update, update)
     const terminal = entry.update.status === "completed" || entry.update.status === "failed"
+    const translated = adapter.normalize(entry.update, options?.cwd)
     if (!entry.published) {
-      const translated = adapter.normalize(entry.update, options?.cwd)
       const incomplete =
         !translated.permission &&
         (permissionKinds.has(entry.update.kind ?? "") ||
@@ -125,12 +125,14 @@ export function output(
       Object.assign(entry, translated, { published: true })
       emit(StreamEvent.toolCall({ id: entry.id, name: entry.name, providerExecuted: true, input: entry.input }))
     }
+    const currentInput = translated.name === entry.name ? translated.input : entry.input
     if (!terminal) {
-      progress(entry.id, entry.update)
+      const title = adapter.title?.(entry.name, entry.update, currentInput)
+      progress(entry.id, title ? { ...entry.update, title } : entry.update)
       return entry
     }
     entry.settled = true
-    const result = adapter.format(entry.name, entry.update, entry.input, options?.cwd)
+    const result = adapter.format(entry.name, entry.update, currentInput, options?.cwd)
     const formatted = unsupported.has(entry.id)
       ? {
           ...result,

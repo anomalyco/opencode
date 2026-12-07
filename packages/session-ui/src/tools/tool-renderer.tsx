@@ -160,6 +160,15 @@ export const toolInput = Schema.decodeUnknownSync(
     content: optional(Schema.String),
     id: optional(Schema.String),
     name: optional(Schema.String),
+    role: optional(Schema.String),
+    type: optional(Schema.String),
+    prompt: optional(Schema.String),
+    model: optional(Schema.String),
+    workspace: optional(Schema.String),
+    action: optional(Schema.String),
+    taskId: optional(Schema.String),
+    input: optional(Schema.Unknown),
+    conversationIds: optional(Schema.Array(Schema.Unknown)),
     questions: optional(Schema.Array(Schema.Unknown)),
   }).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some({})))),
 )
@@ -167,6 +176,7 @@ export const toolInput = Schema.decodeUnknownSync(
 export const toolMetadata = Schema.decodeUnknownSync(
   Schema.Struct({
     name: optional(Schema.String),
+    title: optional(Schema.String),
     provider: optional(Schema.String),
     sessionID: optional(Schema.String),
     command: optional(Schema.String),
@@ -1714,6 +1724,12 @@ export function toolErrorSubtitle(props: ToolProps, i18n: UiI18n) {
 
   if (props.tool === "skill") return skillToolName(input, metadata)
 
+  if (props.tool === "invoke_subagent") return invokeSubagentSubtitle(input)
+
+  if (props.tool === "manage_subagents") return manageSubagentsSubtitle(input)
+
+  if (props.tool === "manage_task") return manageTaskSubtitle(input)
+
   if (props.tool === "patch") {
     const count = new Set((metadata.files ?? []).flatMap((file) => (changedFileDiff(file) ? [file.file] : []))).size
 
@@ -3017,6 +3033,147 @@ ToolRegistry.register({
           </div>
         )}
       </Show>
+    )
+  },
+})
+
+function ScrollableToolOutput(props: { text: string }) {
+  const i18n = useI18n()
+
+  return (
+    <div
+      data-component="tool-output"
+      data-scrollable
+      tabIndex={-1}
+      role="region"
+      aria-label={i18n.t("ui.scrollView.ariaLabel")}
+    >
+      <Markdown text={props.text} />
+    </div>
+  )
+}
+
+function formatSectionList(sections: readonly (string | undefined)[]) {
+  const present = sections.flatMap((section) => {
+    const trimmed = section?.trim()
+
+    return trimmed ? [trimmed] : []
+  })
+
+  return present.length > 0 ? present.join("\n\n---\n\n") : undefined
+}
+
+function invokeSubagentSubtitle(input: ToolInput) {
+  if (input.role && input.type) return `${input.role} (${input.type})`
+
+  return input.role || input.type || undefined
+}
+
+function manageSubagentsSubtitle(input: ToolInput) {
+  const count = input.conversationIds?.length ?? 0
+
+  if (input.action && count > 0) return `${input.action} · ${count}`
+
+  return input.action || undefined
+}
+
+function manageTaskSubtitle(input: ToolInput) {
+  const parts = [input.action, input.taskId].filter((value): value is string => Boolean(value))
+
+  return parts.length > 0 ? parts.join(" · ") : undefined
+}
+
+ToolRegistry.register({
+  name: "invoke_subagent",
+  render(props) {
+    const i18n = useI18n()
+    const input = createMemo(() => toolInput(props.input))
+
+    const args = createMemo(() => {
+      const current = input()
+
+      return [
+        ...(current.model && current.model !== "inherit" ? [`model=${current.model}`] : []),
+        ...(current.workspace && current.workspace !== "inherit" ? [`workspace=${current.workspace}`] : []),
+      ]
+    })
+
+    const body = createMemo(() => formatSectionList([input().prompt, props.output]))
+
+    return (
+      <BasicTool
+        {...props}
+        icon="task"
+        hasContent={!!body()}
+        trigger={{
+          title: i18n.t("ui.tool.launchSubagent"),
+          subtitle: invokeSubagentSubtitle(input()),
+          args: args(),
+        }}
+      >
+        <Show when={body()}>{(text) => <ScrollableToolOutput text={text()} />}</Show>
+      </BasicTool>
+    )
+  },
+})
+
+ToolRegistry.register({
+  name: "manage_subagents",
+  render(props) {
+    const i18n = useI18n()
+    const input = createMemo(() => toolInput(props.input))
+
+    const body = createMemo(() => {
+      const ids = (input().conversationIds ?? []).flatMap((id) => Option.toArray(decodeString(id)))
+
+      return formatSectionList([ids.length > 0 ? ids.map((id) => `- \`${id}\``).join("\n") : undefined, props.output])
+    })
+
+    return (
+      <BasicTool
+        {...props}
+        icon="task"
+        hasContent={!!body()}
+        trigger={{
+          title: i18n.t("ui.tool.manageSubagents"),
+          subtitle: manageSubagentsSubtitle(input()),
+        }}
+      >
+        <Show when={body()}>{(text) => <ScrollableToolOutput text={text()} />}</Show>
+      </BasicTool>
+    )
+  },
+})
+
+ToolRegistry.register({
+  name: "manage_task",
+  render(props) {
+    const i18n = useI18n()
+    const input = createMemo(() => toolInput(props.input))
+
+    const body = createMemo(() => {
+      const payload = input().input
+
+      const serialized =
+        payload === undefined
+          ? undefined
+          : Option.getOrElse(decodeString(payload), () => `\`\`\`json\n${JSON.stringify(payload, null, 2)}\n\`\`\``)
+
+      return formatSectionList([serialized, props.output])
+    })
+
+    return (
+      <BasicTool
+        {...props}
+        icon="console"
+        hasContent={!!body()}
+        trigger={{
+          title: i18n.t("ui.tool.manageTask"),
+          subtitle: manageTaskSubtitle(input()),
+        }}
+      >
+        <Show when={body()}>{(text) => <ScrollableToolOutput text={text()} />}</Show>
+      </BasicTool>
     )
   },
 })

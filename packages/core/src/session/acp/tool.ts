@@ -19,6 +19,7 @@ export type ToolResult = { text: string; metadata?: Record<string, unknown> }
 export type ToolAdapter = {
   normalize: (update: ToolCallUpdate, cwd?: string) => NormalizedTool
   format: (name: string, update: ToolCallUpdate, input: Record<string, unknown>, cwd?: string) => ToolResult
+  title?: (name: string, update: ToolCallUpdate, input: Record<string, unknown>) => string | undefined
 }
 
 // Unmapped ACP tools avoid colliding with OpenCode's built-in tool renderers.

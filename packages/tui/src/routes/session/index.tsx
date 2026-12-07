@@ -3007,8 +3007,13 @@ type ToolProps = {
   output?: string
   part: SessionMessageAssistantTool
 }
+const titledGenericTools = new Set(["invoke_subagent", "manage_subagents", "manage_task"])
+
 function GenericTool(props: ToolProps) {
   const theme = useTheme()
+  const title = createMemo(() =>
+    titledGenericTools.has(props.tool) ? stringValue(props.metadata.title)?.trim() || undefined : undefined,
+  )
   const output = createMemo(() => stripAnsi(props.output?.trim() ?? ""))
   const input = createMemo(() => Object.entries(props.input))
   const [expanded, setExpanded] = createSignal(false)
@@ -3020,12 +3025,12 @@ function GenericTool(props: ToolProps) {
       <InlineTool
         icon={props.part.state.status === "error" ? "✗" : "✓"}
         complete={props.part.state.status === "completed"}
-        pending={props.tool}
+        pending={title() ?? props.tool}
         spinner={loading()}
         part={props.part}
         onClick={expandable() ? () => setExpanded((value) => !value) : undefined}
       >
-        {genericToolSummary(props.tool, props.input)}
+        {title() ?? genericToolSummary(props.tool, props.input)}
       </InlineTool>
       <Show when={expanded()}>
         <box paddingLeft={3 + INLINE_TOOL_ICON_WIDTH}>

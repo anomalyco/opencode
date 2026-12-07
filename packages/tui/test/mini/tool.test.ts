@@ -283,5 +283,55 @@ describe("Mini tool presentation", () => {
       type: "structured",
       snapshot: { kind: "todo", items: [{ content: "Run tests", status: "in_progress" }] },
     })
+
+    const subagentPart = part(
+      "invoke_subagent",
+      {
+        role: "Standards Reviewer",
+        type: "research",
+        prompt: "Review standards",
+        description: "Standards Reviewer (research)",
+      },
+      'Subagent "Standards Reviewer" started inside Antigravity. ACP v1 does not stream subagent activity.',
+      { title: "Launch subagent · Standards Reviewer (research)" },
+    )
+    expect(toolInlineInfo(subagentPart, dir)).toEqual({
+      icon: "⚙",
+      title: "Launch subagent · Standards Reviewer (research)",
+    })
+    expect(
+      toolScroll("start", {
+        directory: dir,
+        raw: "",
+        name: "invoke_subagent",
+        input: { role: "Standards Reviewer", type: "research" },
+        meta: { title: "Launch subagent · Standards Reviewer (research)" },
+        state: {},
+        status: "running",
+        error: "",
+        output: "",
+        time: {},
+      }),
+    ).toBe("⚙ Launch subagent · Standards Reviewer (research)")
+    expect(
+      toolScroll("final", {
+        directory: dir,
+        raw: "",
+        name: "invoke_subagent",
+        input: { role: "Standards Reviewer", type: "research" },
+        meta: { title: "Launch subagent · Standards Reviewer (research)" },
+        state: {},
+        status: "completed",
+        error: "",
+        output: "",
+        time: {},
+      }),
+    ).toBe("Launch subagent · Standards Reviewer (research) completed")
+
+    const customPart = part("custom_tool", { query: "abc" }, "ok", { title: "Custom title" })
+    expect(toolInlineInfo(customPart, dir)).toEqual({
+      icon: "⚙",
+      title: 'custom_tool {"query":"abc"}',
+    })
   })
 })

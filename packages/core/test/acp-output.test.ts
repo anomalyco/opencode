@@ -630,22 +630,26 @@ describe("ACP output translation", () => {
       rawOutput,
     }
     const tool = antigravityTools.normalize(update)
-    expect(antigravityTools.format(tool.name, update, tool.input)).toEqual({ text })
+    expect(antigravityTools.format(tool.name, update, tool.input)).toEqual({
+      text,
+      metadata: { title: "Manage subagents" },
+    })
   })
 
   test("formats Antigravity subagent and task tools while preserving structured inputs and outputs", () => {
     const events: StreamEvent[] = []
-    const completed: Array<{ name: string; text: string }> = []
-    const failed: Array<{ name: string; text: string }> = []
+    const progressed: Array<{ title?: string | null }> = []
+    const completed: Array<{ name: string; text: string; metadata?: Record<string, unknown> }> = []
+    const failed: Array<{ name: string; text: string; metadata?: Record<string, unknown> }> = []
     const turn = output(
       antigravityTools,
       (event) => events.push(event),
       async () => false,
-      () => {},
+      (_id, update) => progressed.push({ title: update.title }),
       new AbortController().signal,
       {
-        complete: (_id, name, result) => completed.push({ name, text: result.text }),
-        fail: (_id, name, result) => failed.push({ name, text: result.text }),
+        complete: (_id, name, result) => completed.push({ name, text: result.text, metadata: result.metadata }),
+        fail: (_id, name, result) => failed.push({ name, text: result.text, metadata: result.metadata }),
       },
     )
 
@@ -749,22 +753,23 @@ describe("ACP output translation", () => {
           prompt: "Review coding standards on this branch.",
           model: "inherit",
           workspace: "inherit",
+          description: "Standards Reviewer (research)",
         },
       }),
       expect.objectContaining({
         type: "tool-call",
         name: "manage_subagents",
-        input: { action: "list" },
+        input: { action: "list", description: "list" },
       }),
       expect.objectContaining({
         type: "tool-call",
         name: "manage_subagents",
-        input: { action: "list" },
+        input: { action: "list", description: "list" },
       }),
       expect.objectContaining({
         type: "tool-call",
         name: "manage_subagents",
-        input: { action: "kill", conversationIds: ["conv-1", "conv-2"] },
+        input: { action: "kill", conversationIds: ["conv-1", "conv-2"], description: "kill · 2" },
       }),
       expect.objectContaining({
         type: "tool-call",
@@ -775,6 +780,7 @@ describe("ACP output translation", () => {
           input: { confirm: true },
           Extra: 1,
           title: "Send confirmation",
+          description: "send_input · task-42",
         },
       }),
       expect.objectContaining({
@@ -784,14 +790,25 @@ describe("ACP output translation", () => {
       }),
     ])
 
+    expect(progressed).toEqual([
+      { title: "Launch subagent · Standards Reviewer (research)" },
+      { title: "Manage subagents (list)" },
+      { title: "Manage subagents (list)" },
+      { title: "Manage subagents (kill · 2)" },
+      { title: "Manage task (send_input · task-42)" },
+      { title: "Run manage_subagents" },
+    ])
+
     expect(completed).toEqual([
       {
         name: "invoke_subagent",
         text: 'Subagent "Standards Reviewer" started inside Antigravity. ACP v1 does not stream subagent activity.',
+        metadata: { title: "Launch subagent · Standards Reviewer (research)" },
       },
       {
         name: "manage_subagents",
         text: "Antigravity completed manage_subagents (list) without returning output over ACP v1.",
+        metadata: { title: "Manage subagents (list)" },
       },
       {
         name: "manage_subagents",
@@ -799,10 +816,12 @@ describe("ACP output translation", () => {
           title: "Run manage_subagents",
           output: { agents: [{ role: "Spec Reviewer", state: "running" }] },
         }),
+        metadata: { title: "Manage subagents (list)" },
       },
       {
         name: "manage_task",
         text: "Input delivered",
+        metadata: { title: "Manage task (send_input · task-42)" },
       },
       {
         name: "mcp_external",
@@ -810,12 +829,14 @@ describe("ACP output translation", () => {
           title: "Run manage_subagents",
           output: { ok: true },
         }),
+        metadata: undefined,
       },
     ])
     expect(failed).toEqual([
       {
         name: "manage_subagents",
         text: "Antigravity manage_subagents (kill) failed without returning output.",
+        metadata: { title: "Manage subagents (kill · 2)" },
       },
     ])
     expect(
@@ -826,6 +847,78 @@ describe("ACP output translation", () => {
         rawInput: { Role: "Researcher", TypeName: "research", Prompt: "Check" },
       }),
     ).toBeUndefined()
+  })
+
+  test("recomputes Antigravity passthrough titles and failure summaries when rawInput arrives in later updates", () => {
+    const progressed: Array<{ title?: string | null }> = []
+    const completed: Array<{ name: string; text: string; metadata?: Record<string, unknown> }> = []
+    const failed: Array<{ name: string; text: string; metadata?: Record<string, unknown> }> = []
+    const turn = output(
+      antigravityTools,
+      () => {},
+      async () => false,
+      (_id, update) => progressed.push({ title: update.title }),
+      new AbortController().signal,
+      {
+        complete: (_id, name, result) => completed.push({ name, text: result.text, metadata: result.metadata }),
+        fail: (_id, name, result) => failed.push({ name, text: result.text, metadata: result.metadata }),
+      },
+    )
+
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "late-1",
+      name: "invoke_subagent",
+      kind: "other",
+      title: "Run invoke_subagent",
+      status: "pending",
+    })
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "late-1",
+      rawInput: { Role: "Reviewer", TypeName: "research", Prompt: "Read the spec" },
+      status: "in_progress",
+    })
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "late-1",
+      status: "completed",
+    })
+
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "late-2",
+      name: "invoke_subagent",
+      kind: "other",
+      title: "Run invoke_subagent",
+      status: "pending",
+    })
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "late-2",
+      rawInput: { Role: "Verifier", TypeName: "research" },
+      status: "failed",
+    })
+
+    expect(progressed).toEqual([
+      { title: "Launch subagent" },
+      { title: "Launch subagent · Reviewer (research)" },
+      { title: "Launch subagent" },
+    ])
+    expect(completed).toEqual([
+      {
+        name: "invoke_subagent",
+        text: 'Subagent "Reviewer" started inside Antigravity. ACP v1 does not stream subagent activity.',
+        metadata: { title: "Launch subagent · Reviewer (research)" },
+      },
+    ])
+    expect(failed).toEqual([
+      {
+        name: "invoke_subagent",
+        text: 'Subagent "Verifier" launch failed inside Antigravity without returning output.',
+        metadata: { title: "Launch subagent · Verifier (research)" },
+      },
+    ])
   })
 
   test("ignores null ACP update fields during permission checks and preserves diffs", async () => {
