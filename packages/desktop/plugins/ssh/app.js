@@ -273,9 +273,8 @@ module.exports = plugin.defineApp((ctx) => {
     }
 
     // `bootstrap.ts`: the host's registered service, whatever its version, or the CLI installed
-    // and its service started. The app's version only picks which CLI to install.
+    // and its service started. The local server / bundled CLI version picks which CLI to install.
     async function bootstrap(attempt, target) {
-        const version = Server.Version() || "";
         const args = command.sshArgs(target);
         args.push(target.host, "sh -l -s");
         const found = await ssh(attempt, args, command.discoverScript(), 600);
@@ -291,6 +290,7 @@ module.exports = plugin.defineApp((ctx) => {
             await tunnel(attempt, target, r.url, r.password);
             return;
         }
+        const version = Server.Version() || "";
         if (!command.validVersion(version)) {
             fail(attempt, command.failure("unpublished", version));
             return;

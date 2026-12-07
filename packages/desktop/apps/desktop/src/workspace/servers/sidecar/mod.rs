@@ -97,6 +97,17 @@ pub fn cached_cli_command() -> Option<Vec<String>> {
     cli::resolve_fast(&env, isolated).filter(|c| !c.is_empty())
 }
 
+/// Non-blocking CLI version lookup for `Server.Version()` when the local sidecar's `/api/info`
+/// probe has not settled yet: uses the cached resolved CLI version or a cached read of the
+/// bundled `opencode-cli.version` without spawning `--version` on the UI thread.
+pub fn cached_cli_version() -> Option<String> {
+    let (reuse, isolated) = server_flags();
+    if reuse {
+        return None;
+    }
+    cli::resolve_version_fast(isolated)
+}
+
 /// Full user environment merged with the cached Unix login-shell environment, or `None` on
 /// Windows or when the login shell probe is unavailable.
 pub fn login_env() -> Option<BTreeMap<String, String>> {

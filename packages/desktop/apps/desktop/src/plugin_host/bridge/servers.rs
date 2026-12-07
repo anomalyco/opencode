@@ -89,7 +89,18 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
 /// Reads the app's own server's version (`/api/info`) for plugins that compare against it.
 pub fn read_own_version(app: &mut App) {
     let crate::Source::Live { server, .. } = &*app.source else { return };
-    let (server, deliver) = (server.clone(), app.deliverer());
+    #[cfg(not(target_arch = "wasm32"))]
+    let server = if crate::servers::sidecar::managed() {
+        // Deferred windowed launches hold the undiscovered default-port placeholder at boot;
+        // let `servers::health` probe the published sidecar rather than an unauthenticated port.
+        let Some(actual) = crate::servers::sidecar::current() else { return };
+        actual
+    } else {
+        server.clone()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let server = server.clone();
+    let deliver = app.deliverer();
     crate::plugin_host::tasks::run(move || {
         let info = server.get("/api/info").ok();
         let field = |k: &str| info.as_ref().and_then(|v| v[k].as_str().map(str::to_owned));

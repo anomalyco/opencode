@@ -604,10 +604,9 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         cx::read(Dep::Server);
         cx::read(Dep::Servers);
         let ver = with_app("Server.Version", |app| {
-            let own = app.plugins.shared.facts.server_version.clone();
             let active = crate::servers::runtime::active(app);
             if !window || active.is_sidecar() {
-                return Ok(own);
+                return Ok(own_server_version(app));
             }
             Ok(opencode_servers::health::version(crate::servers::health::get(active).as_ref())
                 .map(str::to_owned))
@@ -645,6 +644,31 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     });
     super::net::attach_server_asyncs(ctx, vmx, obj)?;
     lazy_signals(ctx, vmx, obj, "Server", &["Connected"])
+}
+
+/// The app's own server version: live sidecar health probe first (tracks restarts, dynamic ports,
+/// and upgrades), then the initial `/api/info` read (non-deferred or explicit `--server`), then
+/// the bundled/resolved CLI version when this process manages its own local sidecar.
+fn own_server_version(app: &App) -> Option<String> {
+    let non_empty = |s: &str| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    if let Some(ver) = opencode_servers::health::version(
+        crate::servers::health::get(&opencode_kit::servers::ServerKey::sidecar()).as_ref(),
+    )
+    .and_then(non_empty)
+    {
+        return Some(ver);
+    }
+    if let Some(ver) = app.plugins.shared.facts.server_version.as_deref().and_then(non_empty) {
+        return Some(ver);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::servers::sidecar::managed() {
+        return crate::servers::sidecar::cached_cli_version();
+    }
+    None
 }
 
 /// A cached read's key: its server's, then its path (`(ServerKey, path)`).

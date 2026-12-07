@@ -46,6 +46,7 @@ enum ResolveState {
 }
 
 static CLI_STATE: OnceLock<Mutex<ResolveState>> = OnceLock::new();
+static BUNDLED_VERSION_FILE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Resolves the CLI executable (caching successes, retrying failures on the next call).
 pub(super) fn resolve(env: &BTreeMap<String, String>, isolated: bool) -> Result<ResolvedCli, String> {
@@ -114,6 +115,25 @@ pub(super) fn resolve_fast(env: &BTreeMap<String, String>, isolated: bool) -> Op
         return Some(vec![bundled.to_string_lossy().into_owned()]);
     }
     find_system_or_official_cli(env)
+}
+
+/// Fast non-spawning CLI version lookup for `Server.Version()`: returns the cached resolved
+/// CLI version when already resolved, else caches a single read of `opencode-cli.version`
+/// beside a bundled CLI (including on the `beta` channel) without running `--version`.
+pub(super) fn resolve_version_fast(isolated: bool) -> Option<String> {
+    if let Some(lock) = CLI_STATE.get()
+        && let Ok(state) = lock.lock()
+        && let ResolveState::Resolved(cli) = &*state
+        && let Some(version) = cli.version.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    {
+        return Some(version.to_owned());
+    }
+    if isolated {
+        return find_bundled_cli(true).and_then(|p| read_bundled_version_file(&p));
+    }
+    BUNDLED_VERSION_FILE
+        .get_or_init(|| find_bundled_cli(false).and_then(|p| read_bundled_version_file(&p)))
+        .clone()
 }
 
 /// Synchronous read of opencode-cli.version beside a bundled CLI for the fast initial probe
