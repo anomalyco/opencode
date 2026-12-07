@@ -4,15 +4,29 @@
  * user cancellation, planned handoffs (with and without daemon ticket), failed handoff + /shutdown,
  * SIGKILL crashes, same-version relaunches, version-mismatch relaunches, second handoffs during
  * resume, new scripts during a handoff, session deletion, hourly snapshot sweeps, and concurrent
- * flag-off sessions on the same server.
+ * flag-off sessions on the same server. Scripts that hold, drop or read a fetch response while they wait
+ * check that a suspend is refused exactly when the saved state would still reach a live, unread body.
  */
 import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt"
 import type { Session } from "@opencode/core/session"
 import { RestartWorld, type WorldObservation } from "./codemode-restart-world"
 
 export const BUG_FLAG_ON = "duplicate-terminal-notice"
+/** A handoff that refuses a script which dropped its fetch response, as the collector-based check sometimes did. */
+export const BUG_DROPPED_RESPONSE = "dropped-response-blocks-suspend"
 
-export type InnerKind = "shell" | "get" | "post" | "agent" | "idempotent"
+export type InnerKind =
+  | "shell"
+  | "get"
+  | "post"
+  | "agent"
+  | "idempotent"
+  | "held-response"
+  | "dropped-response"
+  | "read-response"
+
+/** Kinds that fetch a response at once and then wait on `cm_idempotent`: holding it, having dropped it, or having read it. */
+const responseKinds: ReadonlySet<string> = new Set(["held-response", "dropped-response", "read-response"])
 
 export type Action =
   | { readonly op: "startScript"; readonly slot: 0 | 1; readonly background: boolean; readonly kind: InnerKind }
@@ -84,6 +98,9 @@ export interface ModelState {
 interface HostApp {
   readonly world: RestartWorld
   readonly bug: boolean
+  readonly bugDroppedResponse: boolean
+  /** Run IDs of the scripts that dropped their fetch response. */
+  readonly droppedResponseRuns: Set<string>
   onSessions: [Session.ID, Session.ID]
   allTrackedSessions: Session.ID[]
   offSession: Session.ID
@@ -128,7 +145,8 @@ type Reply =
   | { readonly op: "deletedSession"; readonly deletedID: string; readonly replacementID: string }
   | { readonly op: "swept" }
 
-const isSaveable = (kind: InnerKind) => kind !== "post"
+// A POST in flight can't be sent again, and a held response's body can't be saved.
+const isSaveable = (kind: InnerKind) => kind !== "post" && kind !== "held-response"
 
 async function refreshApp(app: HostApp) {
   const onCheck = await app.world.checkLocationFlag(app.world.dirOn)
@@ -147,7 +165,8 @@ function isCallStillOpen(app: HostApp, script: TrackedScript) {
   if (script.kind === "get") return !(app.world.http.gets.get(script.tag)?.resolved ?? false)
   if (script.kind === "post") return !(app.world.http.posts.get(script.tag)?.resolved ?? false)
   if (script.kind === "agent") return !(app.world.edges.agents.get(script.tag)?.resolved ?? false)
-  if (script.kind === "idempotent") return !(app.world.edges.idempotent.get(script.tag)?.resolved ?? false)
+  if (script.kind === "idempotent" || responseKinds.has(script.kind))
+    return !(app.world.edges.idempotent.get(script.tag)?.resolved ?? false)
   return false
 }
 
@@ -165,6 +184,8 @@ export const flagOnHost = host<HostApp, Action, Reply, WorldObservation>({
     return {
       world,
       bug: ctx.bug === BUG_FLAG_ON,
+      bugDroppedResponse: ctx.bug === BUG_DROPPED_RESPONSE,
+      droppedResponseRuns: new Set(),
       onSessions: [s0, s1],
       offSession,
       tempHandoffSession,
@@ -183,16 +204,24 @@ export const flagOnHost = host<HostApp, Action, Reply, WorldObservation>({
         const callID = `call_${tag}`
         const sessionID = app.onSessions[action.slot]
         const beforeDaemon = new Set(app.world.daemon.processes.map((p) => p.id))
+        const body = `fetch("${app.world.http.baseUrl}/body/${tag}")`
+        const wait = `tools.cm_idempotent({ tag: "${tag}" })`
         const code =
-          action.kind === "shell"
-            ? `const r = await tools.shell({ command: "echo ${tag}" }); return "sh-" + "${tag}" + "-" + String(r.exitCode)`
-            : action.kind === "get"
-              ? `const r = await fetch("${app.world.http.baseUrl}/get/${tag}"); return await r.text()`
-              : action.kind === "post"
-                ? `const r = await fetch("${app.world.http.baseUrl}/post/${tag}", { method: "POST", body: "${tag}" }); return await r.text()`
-                : action.kind === "agent"
-                  ? `return await agent("AGENT_TASK:${tag}", { agent: "general" })`
-                  : `return await tools.cm_idempotent({ tag: "${tag}" })`
+          action.kind === "held-response"
+            ? `const r = await ${body}; const v = await ${wait}; return [await r.text(), v]`
+            : action.kind === "dropped-response"
+              ? `await ${body}; return await ${wait}`
+              : action.kind === "read-response"
+                ? `const t = await (await ${body}).text(); return [t, await ${wait}]`
+                : action.kind === "shell"
+                  ? `const r = await tools.shell({ command: "echo ${tag}" }); return "sh-" + "${tag}" + "-" + String(r.exitCode)`
+                  : action.kind === "get"
+                    ? `const r = await fetch("${app.world.http.baseUrl}/get/${tag}"); return await r.text()`
+                    : action.kind === "post"
+                      ? `const r = await fetch("${app.world.http.baseUrl}/post/${tag}", { method: "POST", body: "${tag}" }); return await r.text()`
+                      : action.kind === "agent"
+                        ? `return await agent("AGENT_TASK:${tag}", { agent: "general" })`
+                        : `return await tools.cm_idempotent({ tag: "${tag}" })`
         const expectedText =
           action.kind === "shell"
             ? `sh-${tag}-0`
@@ -235,6 +264,7 @@ export const flagOnHost = host<HostApp, Action, Reply, WorldObservation>({
           runID = foundRun
           return action.background ? !s.active : true
         }, `script ${tag} runID`)
+        if (action.kind === "dropped-response") app.droppedResponseRuns.add(runID)
 
         return {
           op: "startedScript",
@@ -313,6 +343,7 @@ export const flagOnHost = host<HostApp, Action, Reply, WorldObservation>({
           .filter((p) => p.lifecycle.status === "running")
           .map((p) => p.id)
         await app.world.beginPlannedHandoff(action.withDaemon)
+        if (app.bugDroppedResponse) for (const runID of app.droppedResponseRuns) await app.world.removeSnapshot(runID)
         const unresolvedStayedOpen = runningDaemonBefore.every(
           (id) => app.world.daemon.processes.find((p) => p.id === id)?.lifecycle.status === "running",
         )
@@ -484,7 +515,16 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
       ] as const) {
         if (sess && sess.exists && !sess.active) {
           for (const background of [false, true]) {
-            for (const kind of ["shell", "get", "post", "agent", "idempotent"] as const) {
+            for (const kind of [
+              "shell",
+              "get",
+              "post",
+              "agent",
+              "idempotent",
+              "held-response",
+              "dropped-response",
+              "read-response",
+            ] as const) {
               out.push(choice<Action>({ op: "startScript", slot, background, kind }, 2))
             }
           }
@@ -644,7 +684,16 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
       for (const script of w.state.scripts) {
         if (script.sessionDeleted) continue
         if (script.phase === "live-fg" || script.phase === "live-bg" || script.phase === "resumed-bg") {
-          if (script.kind !== "during-handoff" && isSaveable(script.kind)) {
+          const saved = reply.savedSnapshots.includes(`${script.runID}.snapshot`)
+          if (responseKinds.has(script.kind)) {
+            // The script's own references decide: only a response the saved state still reaches, unread, is live.
+            assert(
+              saved === (script.kind !== "held-response"),
+              "suspend-refused-iff-live-response-reachable",
+              `${script.kind} script ${script.runID} was ${saved ? "saved" : "not saved"} on handoff`,
+            )
+            script.phase = saved ? "handoff-saved" : "handoff-unsaved"
+          } else if (script.kind !== "during-handoff" && isSaveable(script.kind)) {
             assert(
               reply.savedSnapshots.includes(`${script.runID}.snapshot`),
               "handoff-saves-saveable-script",
@@ -866,6 +915,11 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
           "post-never-sent-twice",
           `POST ${script.tag} sent ${app.world.http.postCount(script.tag)} times`,
         )
+      }
+
+      if (responseKinds.has(script.kind)) {
+        // The fetch settled before the script waited, so a resume continues past it instead of sending it again.
+        expect(app.world.http.bodies.get(script.tag) ?? 0, "settled-fetch-never-sent-again").toEqual(1)
       }
 
       if (script.kind === "get") {
