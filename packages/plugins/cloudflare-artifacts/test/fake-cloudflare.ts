@@ -72,7 +72,16 @@ export function fakeCloudflare() {
     }
 
     if (at === "workers/subdomain") return ok({ subdomain: "fake" })
+    // Names are unique per account, as Cloudflare enforces for databases, namespaces and buckets.
+    if (at === "d1/database" && request.method === "GET")
+      return ok(
+        [...state.d1]
+          .filter(([, database]) => database.name === url.searchParams.get("name"))
+          .map(([uuid, database]) => ({ uuid, name: database.name })),
+      )
     if (at === "d1/database" && request.method === "POST") {
+      if ([...state.d1.values()].some((database) => database.name === body.name))
+        return fail(400, "A database with that name already exists")
       const uuid = crypto.randomUUID()
       state.d1.set(uuid, { name: body.name, db: new Database(":memory:") })
       return ok({ uuid, name: body.name })
@@ -90,12 +99,23 @@ export function fakeCloudflare() {
         return fail(400, String(error))
       }
     }
+    const bucket = /^r2\/buckets\/([^/]+)$/.exec(at)
+    if (bucket && request.method === "GET")
+      return state.r2.has(bucket[1]!) ? ok({ name: bucket[1] }) : fail(404, "The specified bucket does not exist.")
     if (at === "r2/buckets" && request.method === "POST") {
       if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(body.name)) return fail(400, "invalid bucket name " + body.name)
+      if (state.r2.has(body.name)) return fail(409, "The bucket you tried to create already exists, and you own it.")
       state.r2.add(body.name)
       return ok({ name: body.name })
     }
+    if (at === "storage/kv/namespaces" && request.method === "GET") {
+      const size = Number(url.searchParams.get("per_page") ?? 20)
+      const page = Number(url.searchParams.get("page") ?? 1)
+      return ok([...state.kv].map(([id, title]) => ({ id, title })).slice((page - 1) * size, page * size))
+    }
     if (at === "storage/kv/namespaces" && request.method === "POST") {
+      if ([...state.kv.values()].includes(body.title))
+        return fail(400, "a namespace with this account ID and title already exists")
       const id = crypto.randomUUID().replaceAll("-", "")
       state.kv.set(id, body.title)
       return ok({ id, title: body.title })

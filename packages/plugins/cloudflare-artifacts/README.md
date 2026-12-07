@@ -31,7 +31,7 @@ A folder without `artifact.json` is uploaded as static assets. With `artifact.js
 - `server` is one bundled ES module whose default export is `{ fetch }` or a `WorkerEntrypoint` class. A generated entry module runs it.
 - Each binding gets its own D1 database (`sqlite`), KV namespace (`kv`) or R2 bucket (`blob`), pinned by binding name in the artifact's receipt.
 - `migrations` are applied before the new Worker uploads, each file atomically and once, recorded in `d1_migrations` the way `wrangler d1 migrations apply` does. A failed upload leaves the old Worker serving the migrated database, so migrations must be ones the old code tolerates.
-- `crons` become native Cron Triggers. A cron with a `path` sends a request to that path inside the Worker, and the path answers 404 from outside.
+- `crons` become native Cron Triggers. A cron with a `path` sends a request to that path inside the Worker. Only the trigger reaches it: from outside, the path answers 404 whatever its case, encoding or trailing slash.
 
 Secrets stay out of OpenCode. Set them with `npx wrangler secret put <NAME> --name <worker>`; every upload keeps them.
 

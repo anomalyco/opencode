@@ -35,6 +35,8 @@ type Deployment = { id: string; projectId: string; files: Record<string, Uint8Ar
 function fakeVercel() {
   const state = {
     teams: ["team_1"],
+    /** Fails every deployment, as a bad build or an outage would. */
+    failDeploy: false,
     requests: new Array<{ method: string; path: string; teamId: string | null; body: any; headers: Headers }>(),
     projects: new Map<string, Project>(),
     files: new Map<string, Uint8Array>(),
@@ -77,6 +79,8 @@ function fakeVercel() {
         state.projects.delete(project.id)
         return new Response(null, { status: 204 })
       }
+      if (project && projectRoute?.[2] && request.method === "GET")
+        return Response.json({ envs: Object.entries(project.env).map(([key, value]) => ({ key, value })) })
       if (project && projectRoute?.[2]) {
         project.env[body.key] = body.value
         return Response.json({})
@@ -91,7 +95,11 @@ function fakeVercel() {
         const storeId = connection[1] ?? ""
         state.connections.push({ storeId, body, oidc: request.headers.get("x-vercel-use-oidc") })
         const connected = state.projects.get(body.projectId)
-        if (connected) connected.env[`${body.envVarPrefix}_STORE_ID`] = storeId
+        const key = `${body.envVarPrefix}_STORE_ID`
+        // Vercel refuses a second connection whose variables would collide with ones already on the project.
+        if (connected && key in connected.env)
+          return Response.json({ error: { message: `${key} already exists` } }, { status: 400 })
+        if (connected) connected.env[key] = storeId
         return Response.json({})
       }
       if (route === "POST /v2/files") {
@@ -101,6 +109,7 @@ function fakeVercel() {
         return Response.json({})
       }
       if (route === "POST /v13/deployments") {
+        if (state.failDeploy) return Response.json({ error: { message: "Build failed" } }, { status: 400 })
         const target = state.projects.get(body.project)
         const files: { file: string; sha: string }[] = body.files
         if (!target || url.searchParams.get("prebuilt") !== "1" || files.some((file) => !state.files.has(file.sha)))
@@ -312,6 +321,28 @@ describe("Vercel artifacts", () => {
     ),
   )
 
+  it.live("reuses the store a failed update connected, so a retry recovers", () =>
+    withVercel((vercel) =>
+      Effect.gen(function* () {
+        yield* start(vercel)
+        const artifacts = yield* Artifact.Service
+        const info = yield* artifacts.create({
+          title: "Files",
+          provider,
+          ...ArtifactConformance.fixtures["fetch-echo"],
+        })
+        vercel.state.failDeploy = true
+        yield* artifacts.update(info.id, ArtifactConformance.fixtures.blob).pipe(Effect.flip)
+        vercel.state.failDeploy = false
+        yield* artifacts.update(info.id, ArtifactConformance.fixtures.blob)
+        expect(vercel.state.stores.size).toBe(1)
+        expect(vercel.state.connections).toHaveLength(1)
+        const project = [...vercel.state.projects.values()][0]
+        expect(project?.env.FILES_STORE_ID).toBe(vercel.state.connections[0]?.storeId)
+      }),
+    ),
+  )
+
   it.live("runs a cron's path only for Vercel's cron secret", () =>
     withVercel((vercel) =>
       Effect.gen(function* () {
@@ -324,7 +355,10 @@ describe("Vercel artifacts", () => {
         expect(JSON.parse(decoder.decode(deployment?.files["config.json"])).crons).toEqual(
           JSON.parse(ArtifactConformance.fixtures.cron.files["artifact.json"]).crons,
         )
-        expect((yield* read(vercel, info, "tasks/hourly")).status).toBe(401)
+        // However the app's router might normalize it, no spelling of the path skips the secret.
+        for (const path of ["tasks/hourly", "tasks/hourly/", "tasks/%68ourly", "TASKS/Hourly", "tasks//hourly"])
+          expect((yield* read(vercel, info, path)).status, path).toBe(401)
+        expect((yield* read(vercel, info, "tasks/%E0%A4%A")).status).toBe(400)
         const secret = project?.env.CRON_SECRET
         expect(secret).toBeString()
         const run = yield* read(vercel, info, "tasks/hourly", { headers: { authorization: `Bearer ${secret}` } })

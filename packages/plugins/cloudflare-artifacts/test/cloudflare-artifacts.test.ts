@@ -193,6 +193,46 @@ describe("Cloudflare artifacts", () => {
     ),
   )
 
+  it.effect("adopts the resources an update made before it failed, so a fixed republish recovers", () =>
+    withCloudflare((fake) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(fake)
+        const created = yield* artifacts.create({
+          title: "Notes",
+          provider: cloudflare,
+          files: app({ server: "server.js" }, { "server.js": echo(1) }),
+        })
+        const manifest = {
+          server: "server.js",
+          bindings: [
+            { name: "DB", kind: "sqlite", migrations: ["migrations"] },
+            { name: "CACHE", kind: "kv" },
+            { name: "FILES", kind: "blob" },
+          ],
+        }
+        const failed = yield* artifacts
+          .update(created.id, {
+            files: app(manifest, { "server.js": echo(2), "migrations/0001_init.sql": "CREATE TABLE note (" }),
+          })
+          .pipe(Effect.flip)
+        expect(String(failed)).toContain("Migration 0001_init.sql failed")
+        expect((yield* receipt(created.id)).bindings).toEqual({})
+        const made = [[...fake.state.d1.keys()], [...fake.state.kv.keys()], [...fake.state.r2]]
+
+        yield* artifacts.update(created.id, {
+          files: app(manifest, {
+            "server.js": echo(2),
+            "migrations/0001_init.sql": "CREATE TABLE note (id INTEGER PRIMARY KEY);",
+          }),
+        })
+        const bindings = (yield* receipt(created.id)).bindings
+        expect([[bindings.DB?.id], [bindings.CACHE?.id], [bindings.FILES?.id]]).toEqual(made)
+        expect(JSON.parse((yield* text(fake, created.url + "echo")).body)).toMatchObject({ version: 2 })
+      }),
+    ),
+  )
+
   it.effect("deletes the Worker and keeps its databases, namespaces and buckets", () =>
     withCloudflare((fake) =>
       Effect.gen(function* () {
@@ -242,7 +282,10 @@ describe("Cloudflare artifacts", () => {
               // A class default export, as a WorkerEntrypoint is, built per call with (ctx, env).
               "server.js": `export default class {
   constructor(ctx, env) { this.ctx = ctx }
-  fetch(request) { globalThis.cronRuns.push("fetch " + new URL(request.url).pathname); return new Response("ran") }
+  fetch(request) {
+    globalThis.cronRuns.push("fetch " + new URL(request.url).pathname + (request.headers.has("x-opencode-cron") ? " with the secret" : ""))
+    return new Response("ran")
+  }
   scheduled(controller) { this.ctx.waitUntil(Promise.resolve(globalThis.cronRuns.push("scheduled " + controller.cron))) }
 }`,
             },
@@ -250,7 +293,16 @@ describe("Cloudflare artifacts", () => {
         })
         const script = (yield* receipt(created.id)).script
         expect(fake.state.scripts.get(script)?.schedules).toEqual([{ cron: "0 * * * *" }, { cron: "*/5 * * * *" }])
-        expect(yield* text(fake, created.url + "tasks/hourly")).toEqual({ status: 404, body: "Not found" })
+        // However the app's router might normalize it, the path is the trigger's alone, forged header or not.
+        const refused = ["tasks/hourly", "tasks/hourly/", "tasks/%68ourly", "TASKS/Hourly", "/tasks//hourly"]
+        for (const path of refused)
+          expect(yield* text(fake, created.url + path), path).toEqual({ status: 404, body: "Not found" })
+        expect(yield* text(fake, created.url + "tasks/hourly", { headers: { "x-opencode-cron": "guess" } })).toEqual({
+          status: 404,
+          body: "Not found",
+        })
+        expect((yield* text(fake, created.url + "tasks/%E0%A4%A")).status).toBe(400)
+        expect(runs).toEqual([])
         yield* Effect.promise(() => fake.scheduled(script, "0 * * * *"))
         yield* Effect.promise(() => fake.scheduled(script, "*/5 * * * *"))
         expect(runs).toEqual(["fetch /tasks/hourly", "scheduled */5 * * * *"])

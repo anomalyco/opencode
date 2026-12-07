@@ -76,7 +76,24 @@ export default Plugin.define({
           : { id: previous.projectId }
 
       const stores = { ...previous?.stores }
-      for (const binding of manifest.bindings.filter((item) => stores[item.name] === undefined)) {
+      const missing = manifest.bindings.filter((item) => stores[item.name] === undefined)
+      // An update that failed after connecting a store left it on the project under its prefix, so reuse it.
+      const env =
+        previous !== undefined && missing.length > 0
+          ? (
+              await call<{ envs: { key: string; value?: string }[] }>(
+                "GET",
+                `/v10/projects/${project.id}/env?decrypt=true`,
+                { team, signal },
+              )
+            ).envs
+          : []
+      for (const binding of missing) {
+        const connected = env.find((item) => item.key === `${binding.name}_STORE_ID`)?.value
+        if (connected) {
+          stores[binding.name] = connected
+          continue
+        }
         const store = (
           await call<{ store: { id: string } }>("POST", "/v1/storage/stores/blob", {
             team,
@@ -245,15 +262,23 @@ function projectName(target: ArtifactTarget, prefix: string | undefined) {
 function launcher(crons: readonly string[]) {
   return `import server from "./server.js"
 
-const crons = ${JSON.stringify(crons)}
+// Compared as the app's router might normalize them, so no spelling of a cron path skips the secret.
+const normalize = (path) => decodeURIComponent(path).replace(/\\/+/g, "/").replace(/(.)\\/$/, "$1").toLowerCase()
+const crons = new Set(${JSON.stringify(crons)}.map(normalize))
 
 export default {
   fetch(request) {
     const routed = new URL(request.url)
     const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host")
     const url = new URL(routed.pathname + routed.search, (request.headers.get("x-forwarded-proto") ?? "https") + "://" + host)
+    let path
+    try {
+      path = normalize(url.pathname)
+    } catch {
+      return new Response("Bad request", { status: 400 })
+    }
     const secret = process.env.CRON_SECRET
-    if (crons.includes(url.pathname) && (!secret || request.headers.get("authorization") !== "Bearer " + secret))
+    if (crons.has(path) && (!secret || request.headers.get("authorization") !== "Bearer " + secret))
       return new Response("Unauthorized", { status: 401 })
     return server.fetch(new Request(url, request), process.env)
   },

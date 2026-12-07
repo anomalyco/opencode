@@ -29,7 +29,7 @@ A folder without artifact.json is served as static files. For more, add an artif
 - server: one bundled ES module, such as the output of "wrangler deploy --dry-run --outdir out", whose default export is { fetch(request, env, ctx) } or a WorkerEntrypoint class. It runs on workerd with nodejs_compat, and env.ASSETS.fetch(request) serves the assets.
 - bindings: env.<name> is a D1Database ("sqlite"), a KVNamespace ("kv") or an R2Bucket ("blob"), and keeps its data across updates.
 - migrations: folders of .sql files applied in name order before the new server deploys, each file once and atomically, recorded in d1_migrations as Wrangler does. If the deploy then fails, the old server keeps running on the migrated database, so only add tables and columns the old code can ignore; never rename or drop in the same publish.
-- crons: native Cron Triggers. With "path", the trigger sends GET <path> to the server inside the Worker, and that path answers 404 to the internet, so it needs no secret. Without one, the module's scheduled(controller, env, ctx) runs. A new or changed schedule can take up to 15 minutes to start firing.
+- crons: native Cron Triggers. With "path", the trigger sends GET <path> to the server inside the Worker. Only the trigger reaches that path: requests to it from the internet get 404, whatever its case, encoding or trailing slash. Without one, the module's scheduled(controller, env, ctx) runs. A new or changed schedule can take up to 15 minutes to start firing.
 - secrets: never put them in files. Ask the user to run "npx wrangler secret put <NAME> --name <worker>", where <worker> is the first label of the artifact's hostname. They survive updates and read as env.<NAME>.
 Deleting an artifact deletes its Worker only; its D1 databases, KV namespaces and R2 buckets stay in the account. A new Worker's URL can take a minute to answer.`
 
@@ -73,11 +73,41 @@ export function provider(options: Options): ArtifactProviderDefinition {
   const sql = (signal: AbortSignal, database: string, query: string) =>
     api<{ results: Record<string, unknown>[] }[]>(signal, "POST", `/d1/database/${database}/query`, { sql: query })
 
-  const provision = async (signal: AbortSignal, kind: Artifact.Binding["kind"], name: string) => {
+  // Names are fixed per artifact and binding, so one that exists is this artifact's own, left by an update that failed
+  // before its receipt was saved: adopt it.
+  const provision = (signal: AbortSignal, kind: Artifact.Binding["kind"], name: string) =>
+    create(signal, kind, name).catch(async (error) => (await find(signal, kind, name)) ?? Promise.reject(error))
+
+  const create = async (signal: AbortSignal, kind: Artifact.Binding["kind"], name: string) => {
     if (kind === "sqlite") return (await api<{ uuid: string }>(signal, "POST", "/d1/database", { name })).uuid
     if (kind === "kv") return (await api<{ id: string }>(signal, "POST", "/storage/kv/namespaces", { title: name })).id
     await api(signal, "POST", "/r2/buckets", { name })
     return name
+  }
+
+  const find = async (
+    signal: AbortSignal,
+    kind: Artifact.Binding["kind"],
+    name: string,
+  ): Promise<string | undefined> => {
+    if (kind === "sqlite")
+      return (
+        await api<{ uuid: string; name: string }[]>(signal, "GET", `/d1/database?name=${encodeURIComponent(name)}`)
+      ).find((database) => database.name === name)?.uuid
+    if (kind === "blob")
+      return api(signal, "GET", `/r2/buckets/${name}`).then(
+        () => name,
+        () => undefined,
+      )
+    for (let page = 1; ; page++) {
+      const namespaces = await api<{ id: string; title: string }[]>(
+        signal,
+        "GET",
+        `/storage/kv/namespaces?per_page=100&page=${page}`,
+      )
+      const found = namespaces.find((namespace) => namespace.title === name)
+      if (found || namespaces.length < 100) return found?.id
+    }
   }
 
   // Wrangler's own bookkeeping, so "wrangler d1 migrations apply" sees the same files as applied. Each file goes in one
@@ -242,8 +272,9 @@ export function provider(options: Options): ArtifactProviderDefinition {
 
 /**
  * The Worker's main module. It runs the app's fetch() and scheduled() as the runtime would, constructing a
- * WorkerEntrypoint class per call, and turns a cron with a path into a request to that path inside the Worker, which
- * the internet can't reach.
+ * WorkerEntrypoint class per call, and turns a cron with a path into a request to that path inside the Worker. That
+ * request carries a secret made for this upload, which the guard removes from every request before the app sees it,
+ * and a cron path, compared as the app's router might normalize it, answers 404 without it.
  */
 function entry(server: boolean, origin: string, crons: readonly Artifact.Cron[]) {
   if (!server) return "export default { fetch: (request, env) => env.ASSETS.fetch(request) };\n"
@@ -256,12 +287,26 @@ function entry(server: boolean, origin: string, crons: readonly Artifact.Cron[])
   return `import user from "./${APP}";
 const origin = ${JSON.stringify(origin)};
 const crons = ${JSON.stringify(targets)};
-const paths = new Set(Object.values(crons).flat().filter((path) => path !== null));
+const secret = ${JSON.stringify(crypto.randomUUID())};
+const header = "x-opencode-cron";
+const normalize = (path) => decodeURIComponent(path).replace(/\\/+/g, "/").replace(/(.)\\/$/, "$1").toLowerCase();
+const paths = new Set(Object.values(crons).flat().filter((path) => path !== null).map(normalize));
 const invoke = (method, input, env, ctx) =>
   typeof user === "function" ? new user(ctx, env)[method](input) : user[method](input, env, ctx);
-export default {
+const worker = {
   fetch(request, env, ctx) {
-    if (paths.has(new URL(request.url).pathname)) return new Response("Not found", { status: 404 });
+    const trusted = request.headers.get(header) === secret;
+    if (request.headers.has(header)) {
+      request = new Request(request);
+      request.headers.delete(header);
+    }
+    let path;
+    try {
+      path = normalize(new URL(request.url).pathname);
+    } catch {
+      return new Response("Bad request", { status: 400 });
+    }
+    if (!trusted && paths.has(path)) return new Response("Not found", { status: 404 });
     return invoke("fetch", request, env, ctx);
   },
   async scheduled(controller, env, ctx) {
@@ -270,11 +315,12 @@ export default {
         await invoke("scheduled", controller, env, ctx);
         continue;
       }
-      const response = await invoke("fetch", new Request(new URL(path, origin)), env, ctx);
+      const response = await worker.fetch(new Request(new URL(path, origin), { headers: { [header]: secret } }), env, ctx);
       if (!response.ok) throw new Error(path + " answered " + response.status);
     }
   },
 };
+export default worker;
 `
 }
 

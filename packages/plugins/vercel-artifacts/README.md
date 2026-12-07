@@ -32,7 +32,7 @@ Every artifact is public: anyone with its URL can open it.
 | Static files and `spa` | Served as uploaded. With `spa`, paths that match no file serve `index.html`.                                                                                                           |
 | `server`               | One self-contained ESM bundle on Vercel's Node.js runtime. Its default export's `fetch(request, env)` gets the public URL and `process.env`. Paths that match no static file go to it. |
 | `blob` bindings        | A private Vercel Blob store each, connected with OIDC. Use `@vercel/blob` with `storeId: process.env.<NAME>_STORE_ID`.                                                                 |
-| `crons`                | Vercel Cron Jobs. Each needs a `path`, which answers 401 to anything but Vercel's `CRON_SECRET`. Hobby teams run crons at most once a day.                                             |
+| `crons`                | Vercel Cron Jobs. Each needs a `path`, which answers 401 to anything but Vercel's `CRON_SECRET`, however it's spelled. Hobby teams run crons at most once a day.                       |
 
 There's no `sqlite` or `kv`: Vercel functions have no persistent disk.
 

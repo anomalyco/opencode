@@ -195,8 +195,10 @@ describe.skipIf(!account || !token)("Cloudflare artifacts, live", () => {
         expect(probe).toMatchObject({ version: 1, kv: "kv", r2: "r2", secret: null })
         expect(probe.tables).toContain("tick")
 
-        // The cron path is the Worker's own: a visitor gets 404, the trigger is set, and the trigger reaches it.
-        expect((yield* Effect.promise(() => fetch(new URL("/tasks/tick", created.url)))).status).toBe(404)
+        // The cron path is the Worker's own: a visitor gets 404 however it's spelled, the trigger is set, and the
+        // trigger reaches it.
+        for (const path of ["/tasks/tick", "/tasks/tick/", "/tasks/%74ick", "/TASKS/Tick", "/tasks//tick"])
+          expect((yield* Effect.promise(() => fetch(new URL(path, created.url)))).status, path).toBe(404)
         expect(
           yield* Effect.promise(() =>
             api<{ schedules: { cron: string }[] }>("GET", `/workers/scripts/${pinned.script}/schedules`),
