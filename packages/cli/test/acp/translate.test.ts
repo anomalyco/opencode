@@ -79,6 +79,23 @@ type Row = {
 
 const rows: Row[] = [
   {
+    name: "ignores an earlier execution failure but handles this prompt's automatic compaction before delivery",
+    ctx: { compaction: true },
+    events: [
+      failed(root, providerError),
+      durableEvent("session.inbox.enqueued", {
+        sessionID: root,
+        inboxID: "msg_input",
+        item: { type: "user", payload: { text: "next" }, delivery: "steer" },
+      }),
+      durableEvent("session.execution.started", { sessionID: root }),
+      durableEvent("session.compaction.started", { sessionID: root, reason: "auto" }),
+      compaction.failed(providerError, "auto"),
+      failed(root, providerError),
+    ],
+    expected: { terminal: "failed", failure: "ACPServiceFailureError" },
+  },
+  {
     name: "ignores a session's events until its own input is delivered",
     events: [textDelta(root, "msg_early", "early"), delivered(root, "msg_other_input"), succeeded(root)],
     expected: { updates: [], terminal: undefined },
