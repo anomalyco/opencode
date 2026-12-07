@@ -61,6 +61,7 @@ export const Plugin = {
     const registry = yield* CodeModeAgents.Service
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
+    const repl = yield* CodeModeRepl.Service
     const pluginScope = yield* Effect.scope
 
     const expectedOutput = (sessionID: SessionSchema.ID) =>
@@ -133,7 +134,7 @@ export const Plugin = {
             .pipe(Effect.ignore)
         }
         yield* stopTree(childID).pipe(Effect.ignore)
-        CodeModeRepl.forget(childID)
+        repl.forget(childID)
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.
