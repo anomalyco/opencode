@@ -1151,6 +1151,49 @@ describe("ReadTool", () => {
     }),
   )
 
+  it.effect("marks a directory page returned for a past-end offset", () =>
+    Effect.gen(function* () {
+      yield* Effect.forEach(
+        ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"],
+        (name) => seed(path.join(process.cwd(), "src", name)),
+        { discard: true },
+      )
+      yield* files.mkdir(AbsolutePath.make(path.join(process.cwd(), "single")))
+      yield* seed(path.join(process.cwd(), "single", "only.ts"))
+      yield* files.mkdir(AbsolutePath.make(path.join(process.cwd(), "empty")))
+      const registry = yield* Tool.Service
+      const read = (id: string, input: { path: string; offset: number; limit?: number }) =>
+        executeTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id, name: "read", input },
+        }).pipe(Effect.map((result) => (result.status === "completed" ? result.content : result)))
+
+      expect(yield* read("call-read-directory-past-end", { path: "src", offset: 100, limit: 2 })).toEqual([
+        {
+          type: "text",
+          text: "Read directory src, entries 4-5 (offset 100 is past the end; the listing has 5 entries)\nd.ts\ne.ts",
+        },
+      ])
+      // The page ends at the last entry, so there is no next page and the heading says where it starts.
+      expect(yield* read("call-read-directory-past-end-2", { path: "src", offset: 6, limit: 1 })).toEqual([
+        {
+          type: "text",
+          text: "Read directory src, entries 5-5 (offset 6 is past the end; the listing has 5 entries)\ne.ts",
+        },
+      ])
+      expect(yield* read("call-read-directory-singular", { path: "single", offset: 100 })).toEqual([
+        {
+          type: "text",
+          text: "Read directory single, entries 1-1 (offset 100 is past the end; the listing has 1 entry)\nonly.ts",
+        },
+      ])
+      expect(yield* read("call-read-directory-empty", { path: "empty", offset: 5 })).toEqual([
+        { type: "text", text: "Read directory empty, 0 entries" },
+      ])
+    }),
+  )
+
   it.effect("does not list a directory when permission is denied", () =>
     Effect.gen(function* () {
       allow = false
