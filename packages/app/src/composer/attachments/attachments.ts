@@ -92,7 +92,7 @@ export function createComposerAttachments(
     const sourcePath = input.getPathForFile?.(file) || undefined
 
     if (destination.local && sourcePath)
-      return addPath(target, { filename: file.name, mime, path: sourcePath }, options)
+      return addPath(target, { filename: file.name, mime, path: sourcePath, size: file.size }, options)
 
     const snapshot = options?.paste
       ? { text: inlineText(target.prompt.current()), cursor: target.prompt.cursor() ?? target.cursor }
@@ -157,7 +157,16 @@ export function createComposerAttachments(
       return true
     }
 
-    const attachment: ImageAttachmentPart = { type: "image", id: uuid(), filename: file.name, sourcePath, mime, blob }
+    const attachment: ImageAttachmentPart = {
+      type: "image",
+      id: uuid(),
+      filename: file.name,
+      sourcePath,
+      mime,
+      size: file.size,
+      blob,
+    }
+
     commitAttachment(target, attachment, options)
 
     return true
@@ -165,7 +174,7 @@ export function createComposerAttachments(
 
   const addPath = (
     target: NonNullable<ReturnType<typeof capture>>,
-    attachment: Pick<PathAttachmentPart, "filename" | "mime" | "path">,
+    attachment: Pick<PathAttachmentPart, "filename" | "mime" | "path" | "size">,
     options?: AddOptions,
   ) => {
     const existing = target.prompt
@@ -209,7 +218,7 @@ export function createComposerAttachments(
         return undefined
       })
 
-    if (path) addPath(target, { filename: file.name, mime, path }, options)
+    if (path) addPath(target, { filename: file.name, mime, path, size: file.size }, options)
   }
 
   // Callers start this without awaiting it, so a failure (for example a blob write on a full disk)

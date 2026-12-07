@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { extractPromptContext, extractPromptFromMessage, type PromptSource } from "./prompt"
-import { attachmentMentionLabels } from "./prompt-parts"
+import { attachmentMentionLabels, formatAttachmentSize, removeAttachmentParts } from "./prompt-parts"
 import { buildPromptRequest } from "./request"
 import { contextItemKey, Prompt } from "./schema"
 
@@ -493,5 +493,63 @@ describe("attachmentMentionLabels", () => {
       b: "shot-2.png",
       c: "shot.png",
     })
+  })
+})
+
+describe("removeAttachmentParts", () => {
+  const shot = { type: "path" as const, id: "shot", filename: "shot.png", mime: "image/png", path: "/shot.png" }
+  const other = { type: "path" as const, id: "other", filename: "other.png", mime: "image/png", path: "/other.png" }
+
+  const mention = (attachment: typeof shot) => ({
+    type: "attachment" as const,
+    attachmentID: attachment.id,
+    filename: attachment.filename,
+    mime: attachment.mime,
+    content: `@${attachment.filename}`,
+    start: 0,
+    end: 0,
+  })
+
+  const text = (content: string) => ({ type: "text" as const, content, start: 0, end: 0 })
+
+  test("removes the attachment with every mention of it and closes up the space each mention was padded with", () => {
+    expect(
+      removeAttachmentParts(
+        [
+          mention(shot),
+          text(" compare "),
+          mention(shot),
+          text(" with "),
+          mention(other),
+          text(" and "),
+          mention(shot),
+          shot,
+          other,
+        ],
+        "shot",
+      ),
+    ).toEqual([text("compare with "), mention(other), text(" and "), other])
+  })
+
+  test("keeps the space between words a mention was typed against", () => {
+    expect(removeAttachmentParts([text("see"), mention(shot), text(" here"), shot], "shot")).toEqual([text("see here")])
+  })
+
+  test("returns the prompt without the attachment when nothing mentions it", () => {
+    const prompt = [text("hello"), mention(other), shot, other]
+
+    expect(removeAttachmentParts(prompt, "shot")).toEqual([text("hello"), mention(other), other])
+  })
+})
+
+describe("formatAttachmentSize", () => {
+  test("uses decimal units from kilobytes up with one decimal place", () => {
+    expect(formatAttachmentSize(0, "en")).toBe("0.0 kB")
+    expect(formatAttachmentSize(420, "en")).toBe("0.4 kB")
+    expect(formatAttachmentSize(1_500, "en")).toBe("1.5 kB")
+    expect(formatAttachmentSize(999_990, "en")).toBe("1.0 MB")
+    expect(formatAttachmentSize(2_048_000, "en")).toBe("2.0 MB")
+    expect(formatAttachmentSize(3_200_000_000, "en")).toBe("3.2 GB")
+    expect(formatAttachmentSize(2_048_000, "de")).toBe("2,0 MB")
   })
 })

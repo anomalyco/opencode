@@ -174,7 +174,7 @@ describe("Composer store", () => {
     expect(prompt.state.cursor).toBe(19)
   })
 
-  test("degrades linked attachment mention pills to plain text when their attachment is removed", () => {
+  test("removes every mention of an attachment along with it", () => {
     const prompt = createPromptStore()
 
     prompt.addText(" @not")
@@ -212,6 +212,6 @@ describe("Composer store", () => {
 
     prompt.removeAttachment("attachment-1")
 
-    expect(prompt.state.prompt).toEqual([{ type: "text", content: "old @notes.txt done", start: 0, end: 19 }])
+    expect(prompt.state.prompt).toEqual([{ type: "text", content: "old done", start: 0, end: 8 }])
   })
 })

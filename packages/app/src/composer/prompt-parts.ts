@@ -47,6 +47,41 @@ export function mergeAdjacentText(prompt: Prompt): Prompt {
   }, [])
 }
 
+/**
+ * Removes an attachment with every mention of it. Inserting a mention pads it with spaces, so removing one also takes
+ * back the space after it when the text before it already ends in one (or the prompt starts there).
+ */
+export function removeAttachmentParts(prompt: Prompt, id: string): Prompt {
+  const mentioned = (part: ContentPart) => part.type === "attachment" && part.attachmentID === id
+  const remaining = prompt.filter((part) => !isAttachment(part) || part.id !== id)
+
+  if (!remaining.some(mentioned)) return remaining
+  const parts: Prompt = []
+  let last: string | undefined
+  let trim = false
+
+  for (const part of remaining) {
+    if (isAttachment(part)) {
+      parts.push(part)
+      continue
+    }
+
+    if (mentioned(part)) {
+      trim = last === undefined || /\s/.test(last)
+      continue
+    }
+
+    const content = trim && part.type === "text" && part.content.startsWith(" ") ? part.content.slice(1) : part.content
+    trim = false
+
+    if (!content && part.type === "text") continue
+    parts.push(content === part.content ? part : { ...part, content })
+    last = content.at(-1) ?? last
+  }
+
+  return mergeAdjacentText(parts)
+}
+
 export function withOffsets(prompt: Prompt): Prompt {
   let offset = 0
 
@@ -231,4 +266,26 @@ export function appendPrompt(prompt: Prompt, following: Prompt): Prompt {
       isAttachment(part) ? part : { ...part, start: part.start + offset, end: part.end + offset },
     ),
   ]
+}
+
+const SIZE_UNITS = ["kilobyte", "megabyte", "gigabyte"] as const
+
+/** An attachment's size the way file managers show it: decimal units from kilobytes up, with one decimal place. */
+export function formatAttachmentSize(bytes: number, locale: string) {
+  let value = bytes / 1000
+  let unit = 0
+
+  // 999.95 would round up to 1000.0 in the smaller unit.
+  while (value >= 999.95 && unit < SIZE_UNITS.length - 1) {
+    value /= 1000
+    unit++
+  }
+
+  return new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit: SIZE_UNITS[unit],
+    unitDisplay: "short",
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(value)
 }

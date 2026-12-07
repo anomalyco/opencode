@@ -50,7 +50,7 @@ import type {
   ComposerSuggestion,
 } from "../types"
 import type { ComposerEditorModel, ComposerSelectControl } from "./interaction"
-import { isAttachment, promptLength } from "../prompt-parts"
+import { formatAttachmentSize, isAttachment, promptLength } from "../prompt-parts"
 import {
   activeSuggestionOptionID,
   editorMatchesPrompt,
@@ -232,6 +232,31 @@ export function ComposerEditor(props: ComposerEditorProps) {
     sync = step.state
 
     if (step.render) renderComposerEditor(editor, parts)
+  })
+
+  // Image previews for attachment mentions, by attachment id, loaded the first time one is mentioned.
+  const [thumbnails, setThumbnails] = createStore<Record<string, string | undefined>>({})
+  const requestedThumbnails = new Set<string>()
+
+  // Runs after the sync above, so it decorates the pills the editor shows now, re-rendered or not.
+  createEffect(() => {
+    const parts = props.controller.parts()
+
+    if (!editor || !parts.some((part) => part.type === "attachment")) return
+
+    for (const part of parts) {
+      if (!isAttachment(part) || !part.mime.startsWith("image/") || requestedThumbnails.has(part.id)) continue
+
+      if (!parts.some((item) => item.type === "attachment" && item.attachmentID === part.id)) continue
+
+      requestedThumbnails.add(part.id)
+      void props.controller
+        .previewAttachment(part)
+        .catch(() => undefined)
+        .then((url) => (url ? setThumbnails(part.id, url) : requestedThumbnails.delete(part.id)))
+    }
+
+    decorateAttachmentMentions(editor, parts, thumbnails, (bytes) => formatAttachmentSize(bytes, i18n.locale()))
   })
 
   // Kept out of JSX: an inline ternary prop compiles to a memo created on every read, and the popover reads
@@ -677,6 +702,36 @@ function renderComposerEditor(editor: HTMLDivElement, prompt: ComposerPrompt) {
   range.collapse(false)
   selection?.removeAllRanges()
   selection?.addRange(range)
+}
+
+/**
+ * Shows each attachment mention's image preview and size around its label. Both are CSS (a background image and
+ * `attr(data-size)`), so the label stays the pill's whole text for the caret, the parser and copied text.
+ */
+function decorateAttachmentMentions(
+  editor: HTMLElement,
+  prompt: ComposerPrompt,
+  thumbnails: Record<string, string | undefined>,
+  formatSize: (bytes: number) => string,
+) {
+  for (const element of editor.querySelectorAll<HTMLElement>('[data-mention="attachment"]')) {
+    const id = element.dataset.attachmentId
+    const attachment = prompt.find((part): part is ComposerAttachment => isAttachment(part) && part.id === id)
+    const size = attachment?.size === undefined ? undefined : formatSize(attachment.size)
+    const thumbnail = id ? thumbnails[id] : undefined
+    const background = thumbnail ? `url(${JSON.stringify(thumbnail)})` : ""
+
+    if (element.dataset.size !== size) {
+      if (size === undefined) delete element.dataset.size
+      else element.dataset.size = size
+    }
+
+    if (element.style.getPropertyValue("--attachment-thumbnail") === background) continue
+
+    if (background) element.style.setProperty("--attachment-thumbnail", background)
+    else element.style.removeProperty("--attachment-thumbnail")
+    element.toggleAttribute("data-thumbnail", !!background)
+  }
 }
 
 function parseComposerEditor(editor: HTMLDivElement) {

@@ -9,7 +9,7 @@ import type {
   ComposerPersistedState,
   ComposerPrompt,
 } from "../types"
-import { isAttachment, mergeAdjacentText, promptLength, withOffsets } from "../prompt-parts"
+import { isAttachment, promptLength, removeAttachmentParts, withOffsets } from "../prompt-parts"
 
 type ComposerStateStore = [
   Store<ComposerPersistedState> | Accessor<Store<ComposerPersistedState>>,
@@ -99,21 +99,7 @@ export function createComposerEditorActions(input: ComposerStateStoreInput) {
       setStore()("cursor", start + mention.content.length + 1)
     },
     removeAttachment(id: string) {
-      setStore()("prompt", (parts) => {
-        const remaining = parts.filter((part) => !isAttachment(part) || part.id !== id)
-
-        if (!remaining.some((part) => part.type === "attachment" && part.attachmentID === id)) return remaining
-
-        return withOffsets(
-          mergeAdjacentText(
-            remaining.map((part) =>
-              part.type === "attachment" && part.attachmentID === id
-                ? { type: "text" as const, content: part.content, start: 0, end: 0 }
-                : part,
-            ),
-          ),
-        )
-      })
+      setStore()("prompt", (parts) => withOffsets(removeAttachmentParts(parts, id)))
     },
   }
 }
