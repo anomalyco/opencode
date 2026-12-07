@@ -41,7 +41,11 @@ const HueColorValue = Schema.Union([
   Schema.String.check(Schema.isPattern(/^\$hue\..+\.(?:100|200|300|400|500|600|700|800|900)$/)),
 ])
 
-const HueScaleDefinition = Schema.Record(HueStep, HexColor)
+// Keyed by the steps as strings, as JSON object keys are: JSON Schema output rejects numeric property names.
+const HueScaleDefinition = Schema.Record(
+  Schema.Literals(["100", "200", "300", "400", "500", "600", "700", "800", "900"]),
+  HexColor,
+)
 const HueValueDefinition = Schema.Union([
   Schema.String.check(Schema.isPattern(/^\$hue\..+$/)),
   HueScaleDefinition,
@@ -304,6 +308,8 @@ export const ModeDefinition = Schema.Struct({
   "@dialog": Schema.optional(DialogTokensDefinition),
 })
 export type ModeDefinition = Schema.Schema.Type<typeof ModeDefinition>
+
+export const SchemaURL = "https://opencode.ai/v2/theme.json"
 
 const FileMetadata = {
   $schema: Schema.optional(Schema.String),
