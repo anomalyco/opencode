@@ -109,5 +109,10 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
   return { spawner, spawnToFile, overrides, options: config.options }
 }
 
-const isTransientAcquireCause = (cause: unknown) =>
-  cause !== null && typeof cause === "object" && "_tag" in cause && cause._tag === "Link.Closed"
+const isTransientAcquireCause = (cause: unknown): boolean => {
+  if (cause instanceof Failed) return cause.transient === true
+  if (cause === null || typeof cause !== "object" || !("_tag" in cause)) return false
+  if (cause._tag === "Link.Closed") return true
+  if (cause._tag === "WorkspaceDriver.Error" && "cause" in cause) return isTransientAcquireCause(cause.cause)
+  return false
+}

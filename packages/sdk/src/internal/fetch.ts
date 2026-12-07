@@ -21,7 +21,7 @@ export function make(handler: (request: Request) => Promise<Response>, dispose: 
       }
       requests.set(controller, lifetime.promise)
 
-      const handled = handler(request)
+      const handled = new Promise<Response>((resolve) => resolve(handler(request)))
       return rejectOnAbort(handled, request.signal).then(
         (response) => trackResponse(response, request.signal, finish),
         (cause) => {

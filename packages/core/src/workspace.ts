@@ -528,11 +528,7 @@ const layer = (options: Options) =>
           const acquire = Effect.acquireRelease(
             Effect.gen(function* () {
               while (true) {
-                const connection = yield* locks.withLock(workspaceID)(
-                  Effect.gen(function* () {
-                    return yield* open(workspaceID)
-                  }),
-                )
+                const connection = yield* locks.withLock(workspaceID)(open(workspaceID))
                 if (connection) return connection
                 // Provision takes the same lock. Release it first, then recheck in case destroy/create raced again.
                 yield* provision(workspaceID)

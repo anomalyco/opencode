@@ -294,7 +294,10 @@ const layer = Layer.effect(
     const changed = (shared: SharedLink) => {
       const missing = [shared.fromID, shared.toID].find((id) => !instances.has(id))
       if (missing) return new NotFound({ machine: missing })
-      const repaired = keys.get(shared.fromID) !== shared.fromKey ? shared.fromID : shared.toID
+      const repaired =
+        instances.get(shared.fromID) !== shared.from || keys.get(shared.fromID) !== shared.fromKey
+          ? shared.fromID
+          : shared.toID
       return new Machine.PeerFailed({ machine: repaired, reason: "the machine was paired again while linking" })
     }
 
@@ -341,6 +344,19 @@ const layer = Layer.effect(
           { concurrency: "unbounded", discard: true },
         )
       }).pipe(Effect.uninterruptible)
+
+    const endPair = (ends: Pick<SharedLink, "fromID" | "toID" | "from" | "to">, link: Machine.PeerLink) =>
+      endLinks([
+        { id: ends.fromID, machine: ends.from, link },
+        { id: ends.toID, machine: ends.to, link },
+      ])
+
+    const forgetForwards = (machine: Machine.Interface | undefined) => {
+      if (!machine) return
+      forwards.forEach((forward, key) => {
+        if (forward.from === machine || forward.to === machine) forwards.delete(key)
+      })
+    }
 
     /** The links `id` had, each with the machine that stays on it, taken out of the map so none is reused meanwhile. */
     const takeLinks = (id: Environment.ID) =>
@@ -399,11 +415,7 @@ const layer = Layer.effect(
             const current = links.get(pair)
             if (current && from.machine.links().has(current) && to.machine.links().has(current))
               return { ...ends, id: current } satisfies SharedLink
-            if (current)
-              yield* endLinks([
-                { id: fromID, machine: from.machine, link: current },
-                { id: toID, machine: to.machine, link: current },
-              ])
+            if (current) yield* endPair(ends, current)
             links.delete(pair)
             const next = Machine.PeerLink.make(crypto.randomUUID())
             yield* Effect.all(
@@ -412,22 +424,12 @@ const layer = Layer.effect(
                 from.machine.peer({ type: "peer-connect", link: next, key: to.key }),
               ],
               { concurrency: "unbounded" },
-            ).pipe(
-              Effect.onError(() =>
-                endLinks([
-                  { id: fromID, machine: from.machine, link: next },
-                  { id: toID, machine: to.machine, link: next },
-                ]),
-              ),
-            )
+            ).pipe(Effect.onError(() => endPair(ends, next)))
             const shared: SharedLink = { ...ends, id: next }
             // A removal or re-pair while the workers were being linked leaves a link nothing tracks: close it on
             // whichever of them is still there instead of keeping a zombie for a worker that no longer belongs here.
             if (!unchanged(shared)) {
-              yield* endLinks([
-                { id: fromID, machine: from.machine, link: next },
-                { id: toID, machine: to.machine, link: next },
-              ])
+              yield* endPair(shared, next)
               return yield* changed(shared)
             }
             links.set(pair, next)
@@ -472,9 +474,7 @@ const layer = Layer.effect(
               endedLinks.delete(machine)
               machine.close(new NotFound({ machine: id }))
               yield* inviteLocks.withLock(id)(kv.remove(inviteKey(id)))
-              forwards.forEach((forward, key) => {
-                if (forward.from === machine || forward.to === machine) forwards.delete(key)
-              })
+              forgetForwards(machine)
               // Record before leaving the uninterruptible block so an interrupt cannot drop revocation of peer links.
               closing.push(...recordEndedLinks(takeLinks(id)))
               return true
@@ -592,9 +592,7 @@ const layer = Layer.effect(
               if (previous === undefined || previous === key) return
               const machine = instances.get(id)
               machine?.disconnect(new Machine.Unknown({ machine: id }))
-              forwards.forEach((forward, forwardID) => {
-                if (forward.from === machine || forward.to === machine) forwards.delete(forwardID)
-              })
+              forgetForwards(machine)
               // Record before leaving the uninterruptible block so an interrupt cannot drop revocation of peer links.
               closing.push(...recordEndedLinks(takeLinks(id)))
             }).pipe(Effect.uninterruptible),
@@ -647,10 +645,7 @@ const layer = Layer.effect(
             [shared.to, shared.from].map((machine) => revoke(machine, grant)),
             { concurrency: "unbounded", discard: true },
           )
-          yield* endLinks([
-            { id: shared.fromID, machine: shared.from, link: shared.id },
-            { id: shared.toID, machine: shared.to, link: shared.id },
-          ])
+          yield* endPair(shared, shared.id)
           return yield* changed(shared)
         }
         const id = crypto.randomUUID()
