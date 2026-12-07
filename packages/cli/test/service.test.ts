@@ -632,7 +632,8 @@ test.concurrent("port contender recognizes an incumbent registered during the bi
     port: 0,
     fetch() {
       requests.count += 1
-      if (requests.count === 2) recognizing.resolve()
+      // Probe 1 is preflight, probe 2 is the first bind-retry check, and probe 3 confirms a full retry cycle.
+      if (requests.count === 3) recognizing.resolve()
       return Response.json(
         { version: OPENCODE_VERSION, pid: process.pid, urls: [], paths: { tmp: "/tmp/opencode" } },
         { status: 503 },
@@ -659,10 +660,10 @@ test.concurrent("port contender recognizes an incumbent registered during the bi
     stderr: "pipe",
     stdout: "ignore",
   })
+  const stderr = new Response(contender.stderr).text()
 
   try {
     expect(await Promise.race([recognizing.promise.then(() => true), Bun.sleep(20_000).then(() => false)])).toBe(true)
-    await Bun.sleep(300)
     const info = {
       id: "incumbent",
       version: OPENCODE_VERSION,
@@ -672,7 +673,8 @@ test.concurrent("port contender recognizes an incumbent registered during the bi
     }
     await fs.writeFile(registration, JSON.stringify(info))
 
-    expect(await Promise.race([contender.exited, Bun.sleep(20_000).then(() => undefined)])).toBe(0)
+    const exitCode = await Promise.race([contender.exited, Bun.sleep(20_000).then(() => undefined)])
+    expect(exitCode, exitCode === undefined ? undefined : await stderr).toBe(0)
     expect(await Bun.file(registration).json()).toEqual(info)
   } finally {
     contender.kill("SIGTERM")
@@ -817,7 +819,6 @@ function serviceEnv(root: string) {
     OPENCODE_DB: path.join(root, "opencode.db"),
     OPENCODE_DISABLE_FILEWATCHER: "true",
     OPENCODE_DISABLE_MODELS_FETCH: "true",
-    OPENCODE_SERVICE_BIND_TIMEOUT_MS: "2000",
     OPENCODE_SERVICE_REGISTRATION_INTERVAL_MS: "100",
     OPENCODE_TEST_HOME: root,
     XDG_CACHE_HOME: path.join(root, "cache"),

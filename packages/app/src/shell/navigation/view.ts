@@ -5,7 +5,6 @@ import {
   type FamilyRequest,
   type ListView,
   type NavDraft,
-  type NavigationFilters,
   type NavigationKey,
   type NavigationSettings,
   type NavSession,
@@ -43,13 +42,9 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
 
   const listed = (session: NavSession) => settings.subagents || parentOf(session) === undefined
 
-  const shown = input.sessions.filter((session) => {
-    if (!listed(session)) return false
-
-    if (session.key !== input.selected && !active(session) && !settings.archived) return false
-
-    return sessionMatches(session, status(session), input.view.filters)
-  })
+  const shown = input.sessions.filter(
+    (session) => listed(session) && (session.key === input.selected || active(session) || settings.archived),
+  )
 
   const pins = new Set(input.pins)
 
@@ -148,10 +143,11 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
 
   const drafts = input.drafts
     .toSorted((a, b) => b.updated - a.updated)
-    .flatMap((draft): Entry[] =>
-      draft.key === input.selected || draftMatches(draft, input.view.filters)
-        ? [{ row: draftRow(draft, open.has(draft.key), input.selected === draft.key), parent: undefined }]
-        : [],
+    .map(
+      (draft): Entry => ({
+        row: draftRow(draft, open.has(draft.key), input.selected === draft.key),
+        parent: undefined,
+      }),
     )
 
   const unshelved = placed.filter((session) => !shelf.has(session.key))
@@ -218,7 +214,6 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     sections,
     order: sections.flatMap((section) => section.rows.map((item) => item.key)),
     empty: base.length === 0 && input.drafts.length === 0,
-    filteredOut: (base.length > 0 || input.drafts.length > 0) && shown.length === 0 && drafts.length === 0,
   }
 }
 
@@ -433,34 +428,6 @@ function bucketer(input: ViewInput, groupBy: "project" | "server"): (session: Na
       name,
     }
   }
-}
-
-function projectFilterKey(server: string, projectID: string | undefined) {
-  return projectID === undefined ? "none" : navigationKey(server, projectID)
-}
-
-function sessionMatches(session: NavSession, status: Status, filters: NavigationFilters) {
-  const query = filters.query.trim().toLowerCase()
-
-  if (query !== "" && !session.title.toLowerCase().includes(query)) return false
-
-  if (filters.status.length > 0 && !filters.status.includes(status)) return false
-
-  if (filters.server.length > 0 && !filters.server.includes(session.server)) return false
-
-  return filters.project.length === 0 || filters.project.includes(projectFilterKey(session.server, session.projectID))
-}
-
-function draftMatches(draft: NavDraft, filters: NavigationFilters) {
-  const query = filters.query.trim().toLowerCase()
-
-  if (filters.status.length > 0) return false
-
-  if (query !== "" && !draft.preview.toLowerCase().includes(query)) return false
-
-  if (filters.server.length > 0 && !filters.server.includes(draft.server)) return false
-
-  return filters.project.length === 0 || filters.project.includes(projectFilterKey(draft.server, draft.projectID))
 }
 
 function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Section {

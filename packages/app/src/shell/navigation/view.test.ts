@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test"
 import { ServerConnection } from "@/runtime/server/registry"
 import {
   DEFAULT_NAVIGATION,
-  EMPTY_FILTERS,
   EMPTY_NAVIGATION_GROUPS,
   draftKey,
   navigationKey,
@@ -81,7 +80,7 @@ const input = (patch: Partial<ViewInput> = {}): ViewInput => ({
     { server: LOCAL, id: "app", name: "App" },
     { server: REMOTE, id: "web", name: "Website" },
   ],
-  view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: {} },
+  view: { collapsed: {}, expanded: {} },
   ...patch,
 })
 
@@ -120,7 +119,7 @@ describe("navigationView", () => {
     expect(keys(section(week.sections, "main"))).not.toContain(key("loose"))
     expect(section(week.sections, "main")?.more).toBe(1)
 
-    const expanded = view({ view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: { main: 10 } } }, { show: "week" })
+    const expanded = view({ view: { collapsed: {}, expanded: { main: 10 } } }, { show: "week" })
 
     expect(keys(section(expanded.sections, "main"))).toContain(key("loose"))
   })
@@ -185,7 +184,7 @@ describe("navigationView", () => {
 
   test("Show more adds Show's step to a group and to the ungrouped list", () => {
     const result = view(
-      { view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: { [`project:${key("app")}`]: 5 } } },
+      { view: { collapsed: {}, expanded: { [`project:${key("app")}`]: 5 } } },
       { groupBy: "project", show: "5" },
     )
 
@@ -394,10 +393,7 @@ describe("navigationView", () => {
 
     const collapsed = { [`project:${key("app")}`]: true, [`project:${key("web", REMOTE)}`]: true }
 
-    const result = view(
-      { sessions, selected: key("app-8"), view: { filters: EMPTY_FILTERS, collapsed, expanded: {} } },
-      { groupBy: "project" },
-    )
+    const result = view({ sessions, selected: key("app-8"), view: { collapsed, expanded: {} } }, { groupBy: "project" })
 
     const app = section(result.sections, `project:${key("app")}`)
 
@@ -406,35 +402,10 @@ describe("navigationView", () => {
     expect(section(result.sections, `project:${key("web", REMOTE)}`)?.hiddenMark).toBe("attention")
   })
 
-  test("filters and search narrow sessions and drafts; filteredOut when nothing matches", () => {
-    const filters = { ...EMPTY_FILTERS, query: "WEB-", server: [REMOTE], project: [key("web", REMOTE)] }
-
-    const result = view({ drafts: [draft("d")], view: { filters, collapsed: {}, expanded: {} } }, { show: "all" })
-
-    expect(result.order).toHaveLength(8)
-    expect(result.filteredOut).toBe(false)
-
-    const none = view({
-      drafts: [draft("d")],
-      view: { filters: { ...EMPTY_FILTERS, status: ["failed"] }, collapsed: {}, expanded: {} },
-    })
-
-    expect(none.sections).toEqual([])
-    expect(none.filteredOut).toBe(true)
-    expect(none.empty).toBe(false)
-
-    const loose = view(
-      { view: { filters: { ...EMPTY_FILTERS, project: ["none"] }, collapsed: {}, expanded: {} } },
-      { show: "all" },
-    )
-
-    expect(loose.order).toEqual([key("loose")])
-  })
-
   test("empty when there is no session or draft", () => {
     const result = view({ sessions: [] })
 
-    expect(result).toEqual({ sections: [], order: [], empty: true, filteredOut: false })
+    expect(result).toEqual({ sections: [], order: [], empty: true })
   })
 
   test("rows know whether they are open, pinned and selected", () => {
@@ -486,7 +457,7 @@ describe("runningDescendants", () => {
         now: NOW,
         servers: [{ key: LOCAL, name: "Local" }],
         projects: [],
-        view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: {} },
+        view: { collapsed: {}, expanded: {} },
       },
       DEFAULT_NAVIGATION,
     )
