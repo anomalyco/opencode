@@ -362,7 +362,6 @@ pub fn collect_input(s: &App) -> ViewInput {
         now: s.now_minute_ms(),
         servers,
         projects,
-        filters: nav_state.filters.clone(),
         collapsed: nav_state.collapsed.clone(),
         expanded: nav_state.expanded.clone(),
     }

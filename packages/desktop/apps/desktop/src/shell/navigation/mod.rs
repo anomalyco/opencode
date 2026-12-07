@@ -83,7 +83,6 @@ pub struct NavState {
     pub groups: groups::Store,
     pub collapsed: HashSet<String>,
     pub expanded: HashMap<String, usize>,
-    pub filters: view_model::Filters,
     pub layout_editor: Option<RowLayout>,
     pub last_auto_archive: f64,
     pub(crate) session_cache: std::cell::RefCell<source::SessionCache>,

@@ -71,6 +71,7 @@ impl RowItem {
     pub fn form_item(self) -> Option<FormItem> {
         match self {
             Self::Branch => Some(FormItem::Branch),
+            Self::Worktree => Some(FormItem::Worktree),
             Self::Server => Some(FormItem::Server),
             _ => None,
         }
@@ -110,6 +111,7 @@ impl Lane {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormItem {
     Branch,
+    Worktree,
     Server,
 }
 
@@ -144,6 +146,7 @@ pub struct RowLayout {
     pub line3: Vec<RowItem>,
     pub hidden: Vec<RowItem>,
     pub branch_form: ItemForm,
+    pub worktree_form: ItemForm,
     pub server_form: ItemForm,
 }
 
@@ -155,6 +158,7 @@ impl Default for RowLayout {
             line3: Vec::new(),
             hidden: vec![RowItem::Subagents],
             branch_form: ItemForm::Name,
+            worktree_form: ItemForm::Icon,
             server_form: ItemForm::Name,
         }
     }
@@ -180,6 +184,7 @@ impl RowLayout {
             line3: Vec::new(),
             hidden: self.hidden.clone(),
             branch_form: self.branch_form,
+            worktree_form: self.worktree_form,
             server_form: self.server_form,
         }
     }
@@ -209,6 +214,7 @@ impl RowLayout {
     pub fn form(&self, item: FormItem) -> ItemForm {
         match item {
             FormItem::Branch => self.branch_form,
+            FormItem::Worktree => self.worktree_form,
             FormItem::Server => self.server_form,
         }
     }
@@ -217,6 +223,7 @@ impl RowLayout {
         let mut next = self.clone();
         match item {
             FormItem::Branch => next.branch_form = form,
+            FormItem::Worktree => next.worktree_form = form,
             FormItem::Server => next.server_form = form,
         }
         next
@@ -273,7 +280,7 @@ impl RowLayout {
             hidden.remove(pos);
             line1.push(RowItem::Title);
         }
-        Self { line1, line2, line3, hidden, branch_form: self.branch_form, server_form: self.server_form }
+        Self { line1, line2, line3, hidden, branch_form: self.branch_form, worktree_form: self.worktree_form, server_form: self.server_form }
     }
 
     pub fn to_json(&self) -> Value {
@@ -285,6 +292,7 @@ impl RowLayout {
             "hidden": list(&self.hidden),
             "forms": {
                 "branch": self.branch_form.name(),
+                "worktree": self.worktree_form.name(),
                 "server": self.server_form.name(),
             },
         })
@@ -308,6 +316,10 @@ impl RowLayout {
                 line3: parse_list(&v["line3"]),
                 hidden: parse_list(&v["hidden"]),
                 branch_form: ItemForm::parse(v["forms"]["branch"].as_str()),
+                worktree_form: match v["forms"]["worktree"].as_str() {
+                    Some("name") => ItemForm::Name,
+                    _ => ItemForm::Icon,
+                },
                 server_form: ItemForm::parse(v["forms"]["server"].as_str()),
             }
             .normalize(),

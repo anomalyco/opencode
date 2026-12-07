@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::{NavigationSettings, ShowCount};
-use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 
 use super::groups::{GroupsDoc, NavGroup};
@@ -18,61 +17,6 @@ pub enum Status {
     Failed,
     Unread,
     Idle,
-}
-
-impl Status {
-    pub const ALL: [Self; 6] = [Self::Approval, Self::Question, Self::Working, Self::Failed, Self::Unread, Self::Idle];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Approval => "approval",
-            Self::Question => "question",
-            Self::Working => "working",
-            Self::Failed => "failed",
-            Self::Unread => "unread",
-            Self::Idle => "idle",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Approval => t!("navigation.status.approval"),
-            Self::Question => t!("navigation.status.question"),
-            Self::Working => t!("navigation.status.working"),
-            Self::Failed => t!("navigation.status.failed"),
-            Self::Unread => t!("navigation.status.unread"),
-            Self::Idle => t!("navigation.status.idle"),
-        }
-    }
-
-    pub fn parse(v: &str) -> Option<Self> {
-        match v {
-            "approval" => Some(Self::Approval),
-            "question" => Some(Self::Question),
-            "working" => Some(Self::Working),
-            "failed" => Some(Self::Failed),
-            "unread" => Some(Self::Unread),
-            "idle" => Some(Self::Idle),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Filters {
-    pub status: Vec<Status>,
-    pub project: Vec<String>,
-    pub server: Vec<ServerKey>,
-}
-
-impl Filters {
-    pub fn active_count(&self) -> usize {
-        self.status.len() + self.project.len() + self.server.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.active_count() == 0
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,7 +81,6 @@ pub struct ViewInput {
     pub now: i64,
     pub servers: Vec<NavServer>,
     pub projects: Rc<[NavProject]>,
-    pub filters: Filters,
     pub collapsed: HashSet<String>,
     pub expanded: HashMap<String, usize>,
 }
@@ -150,7 +93,6 @@ impl ViewInput {
             && self.selected == other.selected
             && self.sessions.len() == other.sessions.len()
             && Rc::ptr_eq(&self.projects, &other.projects)
-            && self.filters == other.filters
             && self.pins == other.pins
             && self.drafts == other.drafts
             && self.servers == other.servers
@@ -275,7 +217,6 @@ pub struct ListView {
     pub sections: Vec<Section>,
     pub order: Vec<String>,
     pub empty: bool,
-    pub filtered_out: bool,
 }
 
 pub fn more_step(_kind: SectionKind, settings: &NavigationSettings) -> usize {

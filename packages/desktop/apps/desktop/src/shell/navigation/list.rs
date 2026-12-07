@@ -16,7 +16,7 @@ use rune_theme_opencode::icons as ic;
 use super::groups;
 use super::row::{render_row, render_section_rows};
 use super::view_model::{
-    Filters, HiddenMark, ListView, Section, SectionHeading, SectionKind, StatusBucket, more_step,
+    HiddenMark, ListView, Section, SectionHeading, SectionKind, StatusBucket, more_step,
 };
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -52,9 +52,20 @@ fn line_vkey(view: &ListView, line: NavLine) -> &str {
     }
 }
 
-fn space_above(lines: &[NavLine], i: usize) -> f32 {
+fn space_above(view: &ListView, lines: &[NavLine], i: usize) -> f32 {
     let Some(prev) = i.checked_sub(1).map(|j| lines[j]) else { return 0.0 };
-    if prev.sec() != lines[i].sec() { 12.0 } else { 2.0 }
+    if prev.sec() == lines[i].sec() {
+        return 2.0;
+    }
+    // Groups folded down to their headings sit 6 pt apart (half the 12 pt section gap;
+    // `navigation.css` `[data-kind="group"][data-collapsed] + [data-kind="group"]`, `opencode#68927`).
+    let prev_sec = &view.sections[prev.sec() as usize];
+    let cur_sec = &view.sections[lines[i].sec() as usize];
+    if prev_sec.kind == SectionKind::Group && prev_sec.collapsed && prev_sec.rows.is_empty() && cur_sec.kind == SectionKind::Group {
+        6.0
+    } else {
+        12.0
+    }
 }
 
 fn lines_version(view: &ListView, lines: &[NavLine]) -> u64 {
@@ -62,7 +73,10 @@ fn lines_version(view: &ListView, lines: &[NavLine]) -> u64 {
     lines.len().hash(&mut h);
     for &line in lines {
         match line {
-            NavLine::Header { .. } => 0u8.hash(&mut h),
+            NavLine::Header { sec } => {
+                0u8.hash(&mut h);
+                view.sections[sec as usize].collapsed.hash(&mut h);
+            }
             NavLine::Row { .. } => 1u8.hash(&mut h),
             NavLine::More { .. } => 2u8.hash(&mut h),
         }
@@ -253,7 +267,7 @@ pub fn view(s: &App, p: &Pal) -> El {
 
     let mut shelf_idx: Option<usize> = None;
     let mut lines: Vec<NavLine> = Vec::new();
-    if !list_view.empty && !list_view.filtered_out {
+    if !list_view.empty {
         for (sec_idx, sec) in list_view.sections.iter().enumerate() {
             if sec.kind == SectionKind::Working && settings.running_at_bottom {
                 shelf_idx = Some(sec_idx);
@@ -289,36 +303,6 @@ pub fn view(s: &App, p: &Pal) -> El {
                 .child(text(t!("navigation.empty.title")).font(UI_MED).color(p.muted))
                 .child(text(t!("navigation.empty.description")).font(UI_SMALL).color(p.faint)),
         )
-    } else if list_view.filtered_out {
-        col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0).child(
-            col()
-                .key("nav-filtered-empty")
-                .w_full()
-                .py(28.0)
-                .px(12.0)
-                .gap(8.0)
-                .center()
-                .child(text(t!("navigation.empty.noMatch")).font(UI_MED).color(p.muted))
-                .child(
-                    row()
-                        .key("nav-clear-filters")
-                        .role("button")
-                        .label_static(t!("navigation.filter.clear"))
-                        .h(26.0)
-                        .px(10.0)
-                        .radius(6.0)
-                        .center()
-                        .fill(p.layer1)
-                        .hover(p.hover)
-                        .press(p.pressed)
-                        .focus_inset(p)
-                        .on_press_tx(|s: &mut App, tx: &mut Tx| {
-                            tx.instant();
-                            super::state_mut(s).filters = Filters::default();
-                        })
-                        .child(text(t!("navigation.filter.clear")).font(UI_SMALL).color(p.text)),
-                ),
-        )
     } else if lines.is_empty() {
         col().key("nav-sessions-body").w_full().pb(8.0)
     } else {
@@ -341,8 +325,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                 estimate,
                 move |_: &App, i| line_vkey(&keys_view, keys_lines[i]).to_owned().into(),
                 move |s: &App, i| {
-                    let above = space_above(&built_lines, i);
-                    let child = match built_lines[i] {
+                    let line = built_lines[i];
+                    let above = space_above(&built_view, &built_lines, i);
+                    let child = match line {
                         NavLine::Header { sec } => {
                             render_section_header(s, &pal, &built_view.sections[sec as usize])
                         }
@@ -371,7 +356,37 @@ pub fn view(s: &App, p: &Pal) -> El {
                         }
                         NavLine::More { sec } => render_more_row(&pal, &built_view.sections[sec as usize]),
                     };
-                    el().w_full().pt(above).child(child).focus_return("nav-sessions-panes")
+                    // Manual group sessions indent 18 pt to align with the group name and carry a
+                    // 1 pt rail at x = 12.5 centered under the 10x10 group square (`opencode#68927`).
+                    let section = &built_view.sections[line.sec() as usize];
+                    let is_group_body = !matches!(line, NavLine::Header { .. })
+                        && matches!(section.heading, Some(SectionHeading::Group(_)));
+                    if is_group_body {
+                        let is_first = matches!(line, NavLine::Row { row: 0, .. })
+                            || (matches!(line, NavLine::More { .. }) && section.rows.is_empty());
+                        let is_last = match line {
+                            NavLine::Row { row, size, .. } => row + 1 == size && section.more == 0,
+                            NavLine::More { .. } => true,
+                            NavLine::Header { .. } => false,
+                        };
+                        let rail_top = if is_first { above } else { 0.0 };
+                        let rail_bottom = if is_last {
+                            if built_layout.is_some() { 8.0 } else { 6.0 }
+                        } else {
+                            0.0
+                        };
+                        el().w_full()
+                            .child(el().w_full().pt(above).pl(18.0).child(child))
+                            .child(
+                                el().key("group-rail")
+                                    .pin(Some(12.5), Some(rail_top), None, Some(rail_bottom))
+                                    .w(1.0)
+                                    .fill(pal.q.border_strong),
+                            )
+                            .focus_return("nav-sessions-panes")
+                    } else {
+                        el().w_full().pt(above).child(child).focus_return("nav-sessions-panes")
+                    }
                 },
             )
             .virtual_rows_version(version)
@@ -474,41 +489,36 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     };
     let title = section_title(heading);
     let sec_id = sec.id.clone();
-    // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): group color
-    // dot, project avatar, or server icon.
-    let dot = match heading {
-        SectionHeading::Group(g) => {
-            let initial = g.name.chars().next().map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string());
-            let tint = groups::swatch_color(p, g.color);
-            Some(
-                el().key("group-avatar")
-                    .size(16.0, 16.0)
-                    .radius(4.0)
-                    .center()
-                    .fill(tint.alpha(0.18))
-                    .child(text(initial).font(TextStyle::new(10.0, 600.0).lh(12.0)).color(tint)),
-            )
-        }
+    // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): 10x10 group
+    // square (`GroupSquare`), project avatar, or server icon, followed by title and chevron.
+    let leading = match heading {
+        SectionHeading::Group(g) => Some(crate::view::sidebar::pinned_area::group_square(g.color, p.dark)),
         SectionHeading::Project { project_id: Some(pid), name } => {
             let proj = s.project(pid);
             Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj, name)))
         }
-        SectionHeading::Server { .. } => Some(icon(&ic::SERVER, 12.0).color(p.icon_muted)),
+        SectionHeading::Server { .. } => Some(el().key("server-icon").size(16.0, 16.0).center().child(icon(&ic::SERVER, 12.0).color(p.icon_muted))),
         _ => None,
     };
+    let has_leading = leading.is_some();
     let hidden_dot = sec.hidden_mark.map(|m| {
         let col = match m { HiddenMark::Attention => p.v1_icon_warning, HiddenMark::Unread => p.bg_accent };
         el().size(6.0, 6.0).radius(3.0).fill(col)
     });
+    let title_el = if has_leading {
+        text(title.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate().ml(4.0)
+    } else {
+        text(title.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate()
+    };
     let mut hdr = row()
         .key(format!("nav-sec-hdr-{}", sec.id))
         .role("button")
-        .label(title.clone())
+        .label(title)
         .expanded(!sec.collapsed)
         .w_full()
         .h(24.0)
         .px(8.0)
-        .gap(6.0)
+        .gap(4.0)
         .center_y()
         .radius(4.0)
         .hover(p.hover)
@@ -520,14 +530,14 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 c.insert(sec_id.clone());
             }
         })
+        .children(leading)
+        .child(title_el)
         .child(
             icon(&ic::CHEVRON_DOWN, 12.0)
                 .color(p.icon_muted)
                 .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
                 .mirror_in_rtl(),
         )
-        .children(dot)
-        .child(text(title).font(SECTION_HEAD).color(p.faint).truncate())
         .child(spacer())
         .children(hidden_dot);
     if let SectionHeading::Group(g) = heading {

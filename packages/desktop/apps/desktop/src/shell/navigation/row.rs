@@ -15,7 +15,7 @@ use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, Sessi
 use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::tabs::pins::{self, PinRef};
-use crate::view::{INSTANT, UI_MED};
+use crate::view::{INSTANT, UI, UI_MED};
 
 const SUB_META: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
 const ACTION_BTN: f32 = 22.0;
@@ -131,7 +131,7 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
         .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
         .child(
             text(title)
-                .font(UI_MED)
+                .font(if d.selected { UI_MED } else { UI })
                 .color(p.text)
                 .grow(1.0)
                 .shrink()
@@ -304,7 +304,7 @@ fn render_layout_item(
         RowItem::ProjectIcon => None,
         RowItem::Title => Some(
             text(title.to_owned())
-                .font(UI_MED)
+                .font(if sr.selected { UI_MED } else { UI })
                 .color(if sr.archived { p.faint } else { p.text })
                 .grow(1.0)
                 .shrink()
@@ -352,13 +352,14 @@ fn render_layout_item(
             }
             r
         }),
-        // Worktree renders icon-only with its name as a tooltip (`row.tsx:648`, `opencode#68891`).
         RowItem::Worktree => info.worktree.as_ref().map(|wt| {
-            el().size(14.0, 14.0)
-                .center()
-                .help(wt.clone())
-                .help_above()
-                .child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted))
+            let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted));
+            if ctx.layout.form(FormItem::Worktree) == ItemForm::Name {
+                r = r.child(text(wt.clone()).font(SUB_META).color(p.faint).truncate());
+            } else {
+                r = r.help(wt.clone()).help_above();
+            }
+            r
         }),
         RowItem::Server => (!ctx.under_server && ctx.servers.len() > 1).then(|| {
             let name = server_name(s, ctx.servers, &info.server);
@@ -371,7 +372,7 @@ fn render_layout_item(
             r
         }),
         RowItem::Subagents => (info.running_children > 0).then(|| {
-            text(plural!("navigation.running", info.running_children)).font(SUB_META).color(p.faint)
+            text(plural!("navigation.running", info.running_children)).font(SUB_META).color(p.faint).shrink().min_w(0.0).truncate()
         }),
     }
 }
@@ -410,7 +411,7 @@ fn render_session_row(
     let mut visible_line_count = 1usize;
     let make_title = || {
         text(title.clone())
-            .font(UI_MED)
+            .font(if sr.selected { UI_MED } else { UI })
             .color(if sr.archived { p.faint } else { p.text })
             .grow(1.0)
             .shrink()

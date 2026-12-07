@@ -59,44 +59,6 @@ fn family_requests(sessions: &[Rc<NavSession>], subagents: bool) -> HashMap<usiz
     out
 }
 
-fn session_matches(s: &NavSession, st: Status, f: &Filters) -> bool {
-    if !f.status.is_empty() && !f.status.contains(&st) {
-        return false;
-    }
-    if !f.server.is_empty() && !f.server.contains(&s.server) {
-        return false;
-    }
-    if f.project.is_empty() {
-        return true;
-    }
-    match s.project_id.as_deref() {
-        Some(pid) => {
-            let srv = s.server.as_str();
-            f.project.iter().any(|pk| pk.strip_prefix(srv).and_then(|r| r.strip_prefix('\0')) == Some(pid))
-        }
-        None => f.project.iter().any(|pk| pk == "none"),
-    }
-}
-
-fn draft_matches(d: &NavDraft, f: &Filters) -> bool {
-    if !f.status.is_empty() {
-        return false;
-    }
-    if !f.server.is_empty() && !f.server.contains(&d.server) {
-        return false;
-    }
-    if f.project.is_empty() {
-        return true;
-    }
-    match d.project_id.as_deref() {
-        Some(pid) => {
-            let srv = d.server.as_str();
-            f.project.iter().any(|pk| pk.strip_prefix(srv).and_then(|r| r.strip_prefix('\0')) == Some(pid))
-        }
-        None => f.project.iter().any(|pk| pk == "none"),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone { Pinned, Archived, Active }
 
@@ -140,7 +102,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
 
     let mut zones: Vec<Option<Zone>> = Vec::with_capacity(n);
     let mut base_count = 0usize;
-    let mut shown_count = 0usize;
     for (idx, s) in input.sessions.iter().enumerate() {
         let is_listed = listed(s);
         let is_active = active(idx, s);
@@ -156,11 +117,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             zones.push(None);
             continue;
         }
-        if !session_matches(s, status_of(idx, s), &input.filters) {
-            zones.push(None);
-            continue;
-        }
-        shown_count += 1;
         let z = if pin_set.contains(s.key.as_str()) && (is_active || is_sel) {
             Zone::Pinned
         } else if !is_active && settings.archived {
@@ -326,7 +282,6 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     drafts_sorted.sort_by_key(|d| std::cmp::Reverse(d.updated));
     let draft_rows: Vec<DraftRow> = drafts_sorted
         .into_iter()
-        .filter(|d| selected_key == Some(d.key.as_str()) || draft_matches(d, &input.filters))
         .map(|d| DraftRow {
             selected: selected_key == Some(d.key.as_str()),
             uid: d.uid.clone(),
@@ -483,8 +438,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
     let empty = base_count == 0 && input.drafts.is_empty();
-    let filtered_out = (base_count > 0 || !input.drafts.is_empty()) && shown_count == 0 && total_rows == 0;
-    ListView { sections, order, empty, filtered_out }
+    ListView { sections, order, empty }
 }
 
 fn finish(

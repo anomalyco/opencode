@@ -3,7 +3,7 @@
 
 use opencode_feature_settings::new_navigation::RowDetails;
 use opencode_feature_settings::row_layout::{FormItem, ItemForm, Lane, RowItem, RowLayout};
-use opencode_i18n::t;
+use opencode_i18n::{plural, t};
 use opencode_ui::focus::FocusExt;
 use opencode_kernel::AppOverlays as _;
 use opencode_ui::palette::{Pal, kit};
@@ -69,7 +69,13 @@ fn sample_item_el(s: &App, p: &Pal, item: RowItem, layout: &RowLayout, sample: &
             }
             Some(r)
         }
-        RowItem::Worktree => Some(text("opencode-sidebar".to_owned()).font(SUB_META).color(p.faint).truncate()),
+        RowItem::Worktree => {
+            let mut r = row().gap(3.0).center_y().child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted));
+            if layout.form(FormItem::Worktree) == ItemForm::Name {
+                r = r.child(text("opencode-sidebar".to_owned()).font(SUB_META).color(p.faint).truncate());
+            }
+            Some(r)
+        }
         RowItem::Server => {
             let name = sample.server?;
             let mut r = row().gap(3.0).center_y().child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
@@ -78,7 +84,7 @@ fn sample_item_el(s: &App, p: &Pal, item: RowItem, layout: &RowLayout, sample: &
             }
             Some(r)
         }
-        RowItem::Subagents => (sample.subagents > 0).then(|| text(format!("+{}", sample.subagents)).font(SUB_META).color(p.faint)),
+        RowItem::Subagents => (sample.subagents > 0).then(|| text(plural!("navigation.running", sample.subagents)).font(SUB_META).color(p.faint)),
     }
 }
 
@@ -108,11 +114,12 @@ fn build_item_menu(layout: &RowLayout, item: RowItem) -> Menu {
     let lane = layout.lane_of(item);
     let items = layout.lane(lane);
     let pos = items.iter().position(|&x| x == item).unwrap_or(0);
+    let ordered = lane != Lane::Hidden;
     let mut menu = Menu::new(t!("navigation.layout.itemOptions", item = item.label()))
         .align(Align::Start)
         .min_width(176.0)
-        .item(Item::new("nle:left", t!("navigation.layout.moveLeft")).enabled(pos > 0))
-        .item(Item::new("nle:right", t!("navigation.layout.moveRight")).enabled(pos + 1 < items.len()))
+        .item(Item::new("nle:left", t!("navigation.layout.moveLeft")).enabled(ordered && pos > 0))
+        .item(Item::new("nle:right", t!("navigation.layout.moveRight")).enabled(ordered && pos + 1 < items.len()))
         .separator();
     for target in Lane::ALL {
         if target == lane {

@@ -257,6 +257,8 @@ pub(super) struct Sub {
     pub(super) enabled: bool,
     /// Optional byte offset splitting `title` into shrinking parent + fixed tail (`submenu_path`).
     pub(super) split_at: Option<usize>,
+    /// Optional muted trailing value before the chevron (drawn menus only; e.g. `Menu.SubTrigger shortcut`).
+    pub(super) note: Option<String>,
 }
 
 /// How a drawn menu looks.
@@ -445,21 +447,28 @@ impl Menu {
     /// A row titled `title` that opens `menu` beside it; its items answer the same `pick`.
     pub fn submenu(mut self, id: impl Into<String>, title: impl Into<String>, menu: Menu) -> Menu {
         self.hug_w.clear();
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled: true, split_at: None })));
+        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled: true, split_at: None, note: None })));
+        self
+    }
+
+    /// [`Menu::submenu`] with a muted trailing value label before the chevron (`Menu.SubTrigger shortcut`).
+    pub fn submenu_value(mut self, id: impl Into<String>, title: impl Into<String>, value: impl Into<String>, menu: Menu) -> Menu {
+        self.hug_w.clear();
+        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled: true, split_at: None, note: Some(value.into()) })));
         self
     }
 
     /// [`Menu::submenu`] that may be disabled (stays visible at disabled opacity and never opens).
     pub fn submenu_enabled(mut self, id: impl Into<String>, title: impl Into<String>, enabled: bool, menu: Menu) -> Menu {
         self.hug_w.clear();
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled, split_at: None })));
+        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: None, enabled, split_at: None, note: None })));
         self
     }
 
     /// [`Menu::submenu`] led by `glyph`, as the location card's branch and folder rows are.
     pub fn submenu_icon(mut self, id: impl Into<String>, title: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu {
         self.hug_w.clear();
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: Some(Glyph::Ink(glyph)), enabled: true, split_at: None })));
+        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title: title.into(), menu, glyph: Some(Glyph::Ink(glyph)), enabled: true, split_at: None, note: None })));
         self
     }
 
@@ -469,7 +478,7 @@ impl Menu {
         self.hug_w.clear();
         let title = path.into();
         let split_at = title.rfind(['/', '\\']).filter(|&i| i > 0);
-        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title, menu, glyph: Some(Glyph::Ink(glyph)), enabled: true, split_at })));
+        self.entries.push(Entry::Sub(Box::new(Sub { id: id.into(), title, menu, glyph: Some(Glyph::Ink(glyph)), enabled: true, split_at, note: None })));
         self
     }
 
@@ -637,7 +646,8 @@ pub(super) fn hug_width(menu: &Menu) -> f32 {
         Entry::Group(t) => MENU.pad_l + w(t, GROUP) + MENU.pad_r,
         Entry::Sub(sub) => {
             let lead = sub.glyph.and_then(Glyph::mono).map_or(0.0, |_| 16.0 + sub_look.gap);
-            sub_look.pad_l + lead + w(&sub.title, ui) + sub_look.gap + 16.0 + sub_look.pad_r
+            let note = sub.note.as_deref().map_or(0.0, |t| 2.0 * sub_look.gap + w(t, ui));
+            sub_look.pad_l + lead + w(&sub.title, ui) + note + sub_look.gap + 16.0 + sub_look.pad_r
         }
         Entry::Separator => 0.0,
     });

@@ -47,7 +47,7 @@ fn group_colors(c: PinColor, dark: bool) -> (Color, Color, Color) {
 }
 
 /// 10×10 rounded-2 colored square (`[data-slot="pinned-group-rect"]`).
-fn group_square(c: PinColor, dark: bool) -> El {
+pub(crate) fn group_square(c: PinColor, dark: bool) -> El {
     let (bg, border, _) = group_colors(c, dark);
     el().key("group-square")
         .size(10.0, 10.0)
