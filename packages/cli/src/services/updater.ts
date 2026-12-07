@@ -60,6 +60,12 @@ const installNames: Record<Method, string> = {
 }
 
 const wingetPackage = "Anomaly.OpenCode"
+const nexusRepository = process.env.NEXUS_REPOSITORY ?? "mrodrigueznav/nexus"
+
+type NexusRelease = {
+  readonly tag_name: string
+  readonly assets: ReadonlyArray<{ readonly name: string; readonly browser_download_url: string }>
+}
 const wingetArgs = [
   "--id",
   wingetPackage,
@@ -229,27 +235,11 @@ const make = Effect.gen(function* () {
 
   const curlPath = path.resolve(
     global.home,
-    ".opencode",
+    ".nexus",
     "bin",
-    process.platform === "win32" ? "opencode.exe" : "opencode",
+    process.platform === "win32" ? "nexus.exe" : "nexus",
   )
   const curlBinary = yield* fs.realPath(curlPath).pipe(Effect.orElseSucceed(() => curlPath))
-
-  // On Windows a bare `bash` may be the WSL launcher, which cannot run the installer against Windows paths.
-  const installerBash = Effect.fnUntraced(function* () {
-    if (process.platform !== "win32") return "bash"
-    if (process.env.OPENCODE_GIT_BASH_PATH) return process.env.OPENCODE_GIT_BASH_PATH
-    const git = yield* exec(["git", "--exec-path"]).pipe(Effect.orElseSucceed(() => undefined))
-    const bash = git?.code === 0 ? path.resolve(git.stdout.trim(), "..", "..", "..", "bin", "bash.exe") : undefined
-    if (bash && (yield* fs.exists(bash).pipe(Effect.orElseSucceed(() => false)))) return bash
-    return yield* Effect.fail(
-      new UpgradeError({
-        title: "Git Bash is required to update OpenCode",
-        detail: "The OpenCode installer runs with Git Bash on Windows, and it was not found.",
-        retry: "Install Git for Windows or set OPENCODE_GIT_BASH_PATH, then run opencode upgrade again.",
-      }),
-    )
-  })
 
   const method = Effect.fnUntraced(function* () {
     if (executable === curlBinary) return "curl"
@@ -313,6 +303,51 @@ const make = Effect.gen(function* () {
   }
 
   const release = Effect.fnUntraced(function* (method?: Method) {
+    if (method === "curl") {
+      const target = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`
+      const archive = `nexus-${target}${process.platform === "win32" ? ".zip" : ".tar.gz"}`
+      const response = yield* Effect.tryPromise({
+        try: (signal) =>
+          fetch(`https://api.github.com/repos/${nexusRepository}/releases/latest`, {
+            headers: { Accept: "application/vnd.github+json", "User-Agent": "nexus-updater" },
+            signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+          }),
+        catch: (cause) =>
+          new UpgradeError({
+            title: "Could not check for Nexus updates",
+            detail: errorDetail(cause),
+            retry: "Check your network, then run nexus upgrade again.",
+          }, { cause }),
+      })
+      if (!response.ok)
+        return yield* Effect.fail(
+          new UpgradeError({
+            title: "Could not check for Nexus updates",
+            detail: `The Nexus release service returned HTTP ${response.status}.`,
+            retry: "Try again in a few minutes.",
+          }),
+        )
+      const data = yield* Effect.tryPromise({
+        try: () => response.json() as Promise<NexusRelease>,
+        catch: (cause) =>
+          new UpgradeError({
+            title: "Could not read the Nexus release information",
+            detail: errorDetail(cause),
+            retry: "Try again in a few minutes.",
+          }, { cause }),
+      })
+      const version = data.tag_name.replace(/^nexus-/, "")
+      const asset = data.assets.find((item) => item.name === archive)
+      if (!parseReleaseVersion(version) || !asset)
+        return yield* Effect.fail(
+          new UpgradeError({
+            title: "Could not read the Nexus release information",
+            detail: `The release is missing ${archive} or has an invalid version.`,
+            retry: "Try again in a few minutes.",
+          }),
+        )
+      return { package: "nexus", version, asset: asset.browser_download_url }
+    }
     const distribution = method === "brew" ? "homebrew" : "npm"
     // Homebrew Core builds its formula on its own schedule, so the tap release does not describe it.
     const core = method === "brew" && installedFormula === "opencode"
@@ -533,24 +568,40 @@ const make = Effect.gen(function* () {
           )
         }
         if (method === "curl") {
-          const bash = yield* installerBash()
           yield* fs.makeDirectory(global.cache, { recursive: true })
           const directory = yield* temporaryDirectory("update-")
-          const installer = path.join(directory, "install")
+          const data = yield* release(method)
+          if (!data.asset) return yield* Effect.fail(new Error("The Nexus release did not include a download asset."))
+          const asset = data.asset
+          const archive = path.join(directory, path.basename(asset))
+          yield* retaining(
+            method,
+            runUpgrade({
+              method,
+              command: ["curl", "-fsSL", "-o", archive, asset],
+              displayCommand: ["curl", "-fsSL", asset],
+              title: "Could not download the Nexus release",
+              retry: "Check your network, then run nexus upgrade again.",
+            }),
+          )
           yield* runUpgrade({
             method,
-            command: ["curl", "-fsSL", "-o", installer, "https://opencode.ai/v2/install"],
-            displayCommand: ["curl", "-fsSL", "https://opencode.ai/v2/install"],
-            title: "Could not download the OpenCode installer",
-            retry: "Check your network, then run opencode upgrade again.",
+            command:
+              process.platform === "win32"
+                ? ["unzip", "-q", archive, "-d", directory]
+                : ["tar", "-xzf", archive, "-C", directory],
+            title: "Could not extract the Nexus release",
           })
           return yield* retaining(
             method,
             runUpgrade({
               method,
-              command: [bash, installer, "--version", version, "--no-modify-path"],
-              displayCommand: ["opencode", "upgrade", version, "--method", "curl"],
-              title: "The OpenCode installer failed",
+              command: [
+                "mv",
+                path.join(directory, process.platform === "win32" ? "nexus.exe" : "nexus"),
+                curlPath,
+              ],
+              title: "Could not install the Nexus release",
             }),
           )
         }

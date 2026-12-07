@@ -356,12 +356,12 @@ const directoryCases = [
     shared: [
       "OpenCode.exe",
       "Uninstall OpenCode.exe",
-      "OpenCode Beta.exe",
-      "Uninstall OpenCode Beta.exe",
+      "Nexus Beta.exe",
+      "Uninstall Nexus Beta.exe",
       "resources/app.asar",
     ],
     expected: "ai.opencode.desktop",
-    left: ["OpenCode Beta.exe", "Uninstall OpenCode Beta.exe", "resources/app.asar"],
+    left: ["Nexus Beta.exe", "Uninstall Nexus Beta.exe", "resources/app.asar"],
     uninstallKept: false,
   },
   {

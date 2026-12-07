@@ -18,8 +18,7 @@ await mkdir(archiveDir, { recursive: true })
 await packDistribution({
   root,
   name: pkg.name,
-  command: "opencode",
-  legacyCommand: "opencode2",
+  command: "nexus",
   binary: "opencode",
   packagePrefix: "@opencode/cli-",
   archive: (target) => target.startsWith("linux-"),
@@ -39,7 +38,6 @@ async function packDistribution(input: {
   root: string
   name: string
   command: string
-  legacyCommand?: string
   binary: string
   packagePrefix: string
   archive: (target: string) => boolean
@@ -75,7 +73,6 @@ async function packDistribution(input: {
         name: input.name,
         bin: {
           [input.command]: `./bin/${input.command}.exe`,
-          ...(input.legacyCommand ? { [input.legacyCommand]: `./bin/${input.command}.exe` } : {}),
         },
         ...(input.command !== input.binary ? { opencodeSourceBinary: input.binary } : {}),
         scripts: { postinstall: "node ./postinstall.mjs" },

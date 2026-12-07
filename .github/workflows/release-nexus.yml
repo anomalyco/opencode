@@ -1,0 +1,77 @@
+name: Release Nexus
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semver release version, for example 2.4.5-nexus.1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-14
+          - target: darwin-x64
+            runner: macos-13
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: windows-x64
+            runner: windows-2025
+          - target: windows-arm64
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd packages/cli build --skip-web-ui
+        env:
+          OPENCODE_TARGET: ${{ matrix.target }}
+          OPENCODE_VERSION: ${{ inputs.version }}
+          OPENCODE_CHANNEL: latest
+      - name: Package Unix artifact
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p artifact
+          cp "packages/cli/dist/cli-${{ matrix.target }}/bin/opencode" artifact/nexus
+          chmod +x artifact/nexus
+          tar -czf "nexus-${{ matrix.target }}.tar.gz" -C artifact nexus
+      - name: Package Windows artifact
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p artifact
+          cp "packages/cli/dist/cli-${{ matrix.target }}/bin/opencode.exe" artifact/nexus.exe
+          7z a "nexus-${{ matrix.target }}.zip" ./artifact/nexus.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-${{ matrix.target }}
+          path: nexus-${{ matrix.target }}.*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: nexus-*
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: Nexus v${{ inputs.version }}
+          generate_release_notes: true
+          files: release-assets/nexus-*
