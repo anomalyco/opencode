@@ -36,7 +36,7 @@ use serde_json::Value;
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{HOVER_FADE, TOOL_CODE, UI, arrow, readable};
+use crate::style::{HOVER_FADE, INSTANT, TOOL_CODE, UI, arrow, readable};
 
 pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
@@ -457,8 +457,9 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     let id = format!("tool-{}", c.id);
     let gap = if t.compact { 6.0 } else { 8.0 };
     // A row reads like a group's label (`timeline-next.css`, rows in an opened group): the tool
-    // muted, what it worked on bright, counts muted, all at one weight.
-    let mut words = row().key("words").gap(gap).center_y().shrink().min_w(0.0).child(title(s, p, &t.title, UI, d));
+    // muted, what it worked on bright, counts muted, all at one weight. `child_exit(none)` drops
+    // a collapsed shell/execute subtitle on the press frame instead of leaving a fading duplicate.
+    let mut words = row().key("words").gap(gap).center_y().shrink().min_w(0.0).child_exit(rune::Transition::none()).child(title(s, p, &t.title, UI, d));
     // Match official `basic-tool.css:107-110, 152-155` (`white-space: nowrap; overflow: hidden`)
     // by collapsing line breaks before `truncate_fade`, so multi-line inputs (such as MCP/plugin
     // tool args) cannot expand vertically out of this fixed 28 pt row and paint over neighbours.
@@ -496,9 +497,9 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
     if let Some(badge) = codemode::repeat_badge(p, crate::turns::codemode::repeat_count_of(c.metadata)) {
         words = words.child(badge);
     }
-    let mut button = row().key(id.clone()).h(28.0).gap(if t.compact { 6.0 } else { 0.0 }).center_y().shrink().min_w(0.0).child(words);
+    let mut button = row().key(id.clone()).h(28.0).gap(if t.compact { 6.0 } else { 0.0 }).center_y().shrink().min_w(0.0).frame_motion(INSTANT).child(words);
     if let Press::Toggle(k) = press {
-        let a = el().key("arrow").w(if t.compact { 16.0 } else { 24.0 }).h(24.0).center().child(arrow(p, d.open()));
+        let a = el().key("arrow").w(if t.compact { 16.0 } else { 24.0 }).h(24.0).center().frame_motion(INSTANT).child(arrow(p, d.open()));
         button = button
             .child(if d.open() || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) })
             .role("button")
@@ -507,16 +508,15 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
             .radius(4.0)
             .focus_default(p)
             .hover_group_focus()
-            // The arrow fades in under the pointer (`collapsible.css:26-29`).
             .hover_motion(HOVER_FADE, HOVER_FADE)
             .on_press_tx(crate::disclosure::set::<S>(k, default_open(s, c), id));
     }
     let code_act = source_execute_code_action(s, p, cx.session, c);
     let host = s.tool_row_action(p, cx.session, c);
     let actions: Vec<El> = action.into_iter().chain(code_act).chain(host).collect();
-    // The subtitle a shell or execute drops while open fades out as the arrow and the buttons
-    // beside it slide over.
-    let line = row().key("line").w_full().h(28.0).gap(2.0).center_y().animate_layout();
+    // Snap trigger layout when a shell or execute drops its inline command on open so the
+    // chevron lands beside "Shell" at once instead of gliding across the width of the row.
+    let line = row().key("line").w_full().h(28.0).gap(2.0).center_y();
     if actions.is_empty() {
         return line.child(button.grow(1.0));
     }
@@ -553,7 +553,7 @@ pub(super) fn source_execute_code_action<S: TimelineHost>(s: &S, p: &Pal, sessio
 
 /// A tool with nothing to open: its trigger line, the hover group its buttons follow.
 pub fn still(line: El) -> El {
-    col().w_full().hover_group_focus().child(line)
+    col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(line)
 }
 
 /// What an open call shows, under its trigger: `rail` insets it 12, as Desktop insets a tool's
@@ -566,7 +566,7 @@ pub fn body(content: El, rail: bool, gap: f32) -> El {
 /// A trigger line, and `content` under it while open, folding open and shut; the whole tool is
 /// the hover group its buttons follow.
 pub fn disclosure<S: TimelineHost>(s: &S, line: El, d: Display, content: impl FnOnce() -> El) -> El {
-    let c = col().w_full().hover_group_focus().child(line);
+    let c = col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(line);
     if !d.mounted() {
         return c;
     }

@@ -33,10 +33,10 @@ pub const FOLD_MOTION: Knob = Knob::choice("Timeline disclosures", &["0.20 s spr
     .hints(&["Smooth 0.20 s height spring", "Instant snap (no fold)"]);
 
 /// How far closing a fold may sweep the transcript at the timeline's pinned end before it snaps
-/// shut instead: collapsing a group of forty tools pulls 1,150 pt down in a fifth of a second
-/// (#1795, #1809). Opening stays pinned to the end and glides smoothly (Desktop's `anchorTo`:
-/// `"end"` while following, `packages/app/src/session/timeline/virtualizer.tsx:401-403`).
-pub const FOLD_TRAVEL_CAP: Knob = Knob::new("End sweep cap", 160.0, 900.0, 320.0).step(20.0)
+/// shut instead: ordinary visible groups (~1 viewport tall, including open shell consoles inside
+/// them) fold shut smoothly on the spring, while multi-screen groups of forty+ tools snap cleanly
+/// instead of pulling >1,000 pt down in a fifth of a second (#1795, #1809).
+pub const FOLD_TRAVEL_CAP: Knob = Knob::new("End sweep cap", 200.0, 2000.0, 1000.0).step(40.0)
     .about("Max pinned-end collapse travel before snapping shut");
 
 pub const GROUP: Group = Group::new("Tool groups", "tool-groups", &[FOLD_SPEED, FOLD_FEATHER, FOLD_MOTION, FOLD_TRAVEL_CAP]).under("Timeline");
@@ -391,6 +391,9 @@ pub fn springing<S: TimelineHost>(s: &S) -> bool {
 /// row's drawn rect (`recall::Marks`, written by `drawn_rect_into`), which answers in a press
 /// handler where `rune::memo::layout_with` is always `None`.
 fn travel<S: TimelineHost>(s: &S, row: &str, hint: f32) -> f32 {
+    if s.expanded().opening_tail_skip(row).is_some_and(|skip| skip > 0) {
+        return hint;
+    }
     let drawn = s.active_session_id().and_then(|id| s.ends().recall.marks(id).height(row));
     match drawn {
         // Less the 28 pt header the row keeps while shut (`turns::group`, `compaction`).

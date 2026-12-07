@@ -3,15 +3,15 @@
 
 use std::ops::Range;
 
-use rune::{Anim, Color, Curve, Easing, El, Icon, LocalTime, TextHighlight, TextStyle, col, el, icon};
+use rune::{Anim, Color, El, Icon, LocalTime, TextHighlight, TextStyle, col, el, icon};
 use rune_kit::MarkdownStyle;
 use rune_theme_opencode::icons as ic;
 
 use crate::palette::Pal;
 
 pub const INSTANT: Anim = Anim::INSTANT;
-/// Desktop's `transition: opacity 0.15s ease` on a hover-revealed control.
-pub const HOVER_FADE: Anim = Anim::new(Curve::tween(0.15, Easing::EASE));
+/// Hover-revealed controls appear and hide immediately rather than fading opacity on pointer hover.
+pub const HOVER_FADE: Anim = Anim::INSTANT;
 
 // Type: Inter variable (weights 440/530/670 are real instances) and IBM Plex Mono.
 pub const UI: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);

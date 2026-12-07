@@ -299,16 +299,10 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_h
     slot
 }
 
-/// A fold header's chevron and its turn (`transition-[transform,opacity]`: 150 ms, Tailwind's
-/// default ease).
-const CHEVRON: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
-
-/// A header's chevron that shows with the pointer over the header's row or with the keyboard's
-/// focus on its toggle (the ancestor keyed `toggle`), fading over 150 ms, and always where the
-/// pointer cannot hover (`pinned-area.tsx:376`, `recent-sessions.tsx:1222-1225`: `opacity-0
-/// transition-[transform,opacity] group-hover/row:opacity-100
-/// group-focus-visible/toggle:opacity-100 [@media(hover:none)]:opacity-100`, opencode#66265).
-/// It turns over the same 150 ms.
+/// A header's chevron that shows immediately with the pointer over the header's row or with the
+/// keyboard's focus on its toggle (the ancestor keyed `toggle`), and always where the pointer
+/// cannot hover (`pinned-area.tsx:376`, `recent-sessions.tsx:1222-1225`, opencode#66265).
+/// It rotates over 150 ms when toggled.
 pub(super) fn group_chevron(p: &Pal, open: bool, toggle: &str) -> El {
     let chevron = icon(&ic::FILL_TRIANGLE_DOWN, 14.0)
         .color(p.icon_muted)
@@ -318,7 +312,7 @@ pub(super) fn group_chevron(p: &Pal, open: bool, toggle: &str) -> El {
     if session_view::style::hover_none() {
         return chevron;
     }
-    chevron.group_opacity(0.0, 1.0).group_focus_within(toggle.to_owned()).group_motion(CHEVRON, CHEVRON)
+    chevron.group_opacity(0.0, 1.0).group_focus_within(toggle.to_owned()).group_motion(INSTANT, INSTANT)
 }
 
 fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], show_hints: bool) -> El {

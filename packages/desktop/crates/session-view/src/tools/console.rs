@@ -49,7 +49,7 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             // the slot so a zero-height closing wrapper leaves no flex gap behind.
             card=card.child(crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(),excerpt), d.shutting));
         }
-        return col().w_full().hover_group_focus().child(trigger(s,p,cx,c,d,t,Press::Toggle(super::key(c.id)),None)).child(card);
+        return col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(trigger(s,p,cx,c,d,t,Press::Toggle(super::key(c.id)),None)).child(card);
     }
     // Open, the console starts the small gap under the trigger's line, which ends 6 above the
     // trigger's foot (`timeline-next.css:395-402`, `:486-494`).
@@ -118,7 +118,6 @@ pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command
         .border_layout()
         .fill(p.bg_base)
         .hover_group_focus()
-        // Its Copy fades in and out over 0.15 s ease (`message-part.css:796-800`'s `bash-copy`).
         .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE);
     let inner = (RADIUS - ring).max(0.0);
     let result = !out.is_empty();

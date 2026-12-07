@@ -7,10 +7,12 @@ use opencode_ui::video_overlay::Event;
 use rune::{Align, Color, El, Icon, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 
 use super::{Clip, seek};
-use crate::{TimelineHost, palette::Pal, style::{HOVER_FADE, INSTANT, UI_SMALL}};
+use crate::{TimelineHost, palette::Pal, style::{INSTANT, UI_SMALL}};
 
 const SKIP: f64 = 15.0;
 const HUD_HEIGHT: f32 = 88.0;
+/// Auto-hide fade-out for the floating video transport once pointer activity settles.
+const HUD_HIDE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.15, rune::Easing::EASE));
 pub(super) const PLAY: Icon = Icon { name: "movie-play", view: 24.0, body: r#"<path d="M6 4.7c0-.95 1.03-1.54 1.85-1.05l12.07 7.3a1.22 1.22 0 0 1 0 2.1l-12.07 7.3C7.03 20.84 6 20.25 6 19.3z" fill="currentColor"/>"# };
 const PAUSE: Icon = Icon { name: "movie-pause", view: 24.0, body: r#"<rect x="5.4" y="3.7" width="4.7" height="16.6" rx="1.2" fill="currentColor"/><rect x="13.9" y="3.7" width="4.7" height="16.6" rx="1.2" fill="currentColor"/>"# };
 const BACK: Icon = Icon { name: "movie-back-15", view: 24.0, body: r#"<path d="M3.7 10.4a8.55 8.55 0 1 0 8.3-6.2H9.3m2.9-2.8L9.3 4.2l2.9 2.9" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>"# };
@@ -72,13 +74,13 @@ fn controls<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
     let shown = c.shown();
     let hud = el().key("controls").w_full().h(HUD_HEIGHT)
         .group_opacity(if shown { 1.0 } else { 0.0 }, 1.0)
-        .opacity_motion(if shown { INSTANT } else { HOVER_FADE })
+        .opacity_motion(if shown { INSTANT } else { HUD_HIDE })
         .child(material(el().key("material").pin(Some(0.0), Some(23.0), Some(0.0), Some(0.0)), 12.0)
             .on_background_press_tx(|_: &mut S, tx| tx.live_only()))
         .child(buttons)
         .child(seek::view::<S>(c, name).pin(Some(0.0), Some(0.0), Some(0.0), None));
     el().key("hud").pin(Some(10.0), None, Some(10.0), Some(8.0)).h(HUD_HEIGHT)
-        .hover_group_focus().hover_motion(INSTANT, HOVER_FADE).child(hud)
+        .hover_group_focus().hover_motion(INSTANT, HUD_HIDE).child(hud)
 }
 
 pub(super) fn stage<S: TimelineHost>(p: &Pal, c: Rc<Clip>, name: &str) -> El {

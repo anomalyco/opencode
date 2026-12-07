@@ -89,7 +89,7 @@ pub(crate) fn card(p: &Pal, key: &'static str, label: &'static str, sketch: Sket
         // `cursor: pointer` (`interface-mode.css:23`), which Desktop's cursor reset does not name.
         .cursor(rune::Cursor::Pointer)
         .hover_group()
-        .hover_motion(ease, ease)
+        .hover_motion(opencode_ui::style::INSTANT, opencode_ui::style::INSTANT)
         .child(body)
         .child(ring("border", c.border_muted, 1.0).group_opacity(1.0, 0.0))
         .child(ring("hover-border", c.border_strong, 1.0).group_opacity(0.0, 1.0))

@@ -18,8 +18,8 @@ use crate::search;
 /// `tabs-v2-trigger`: 13 on 16 at 440, -0.04 tracking.
 const TAB: rune::TextStyle = opencode_ui::style::UI;
 const BACK: rune::TextStyle = opencode_ui::style::UI;
-/// A page row's hover (`settings-nav-groups` `tabs-v2-trigger-wrapper`: 120 ms ease-in-out).
-const NAV_FADE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.12, rune::Easing::EASE_IN_OUT));
+/// A page row's hover lands immediately with no hover fade.
+const NAV_FADE: rune::Anim = opencode_ui::style::INSTANT;
 
 /// `RootSettings`'s groups: client preferences, server pages, plugin pages and about.
 pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {

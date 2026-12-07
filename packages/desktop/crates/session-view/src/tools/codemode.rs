@@ -329,7 +329,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     } else {
         text(called).key("title").font(UI).color(p.muted)
     };
-    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(title);
+    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child_exit(rune::Transition::none()).child(title);
     if split_tool_namespace(c.name).is_some() {
         words = words.child(called_chip(p, c.name));
     }
@@ -382,10 +382,10 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     if let Some(badge) = repeat_badge(p, repeat) {
         words = words.child(badge);
     }
-    let mut button = row().key(id.clone()).h(28.0).gap(6.0).center_y().shrink().min_w(0.0).child(words);
+    let mut button = row().key(id.clone()).h(28.0).gap(6.0).center_y().shrink().min_w(0.0).frame_motion(INSTANT).child(words);
     if expandable {
         let k = super::key(c.id);
-        let a = el().key("arrow").w(16.0).h(24.0).center().child(arrow(p, d.open()));
+        let a = el().key("arrow").w(16.0).h(24.0).center().frame_motion(INSTANT).child(arrow(p, d.open()));
         button = button
             .child(if d.open() || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) })
             .role("button")
@@ -402,9 +402,9 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         .chain(s.tool_row_action(p, cx.session, c))
         .collect();
     let line = if actions.is_empty() {
-        row().key("line").w_full().h(28.0).gap(2.0).center_y().animate_layout().child(button.grow(1.0))
+        row().key("line").w_full().h(28.0).gap(2.0).center_y().child(button.grow(1.0))
     } else {
-        row().key("line").w_full().h(28.0).gap(2.0).center_y().justify_between().animate_layout().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
+        row().key("line").w_full().h(28.0).gap(2.0).center_y().justify_between().child(button).child(row().key("actions").gap(2.0).center_y().children(actions))
     };
     if !expandable {
         return still(line);
