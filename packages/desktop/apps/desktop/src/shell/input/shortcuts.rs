@@ -111,6 +111,7 @@ const TABLE: &[Entry] = &[
         s.toggle_auto_accept(tx);
         true
     }),
+    cmd(Bind::SettingsWindow, Phase::AfterPlugins, true),
     cmd(Bind::Settings, Phase::AfterPlugins, true),
     cmd(Bind::TabReopen, Phase::AfterPlugins, true),
     direct(Bind::TabNew, Phase::AfterPlugins, true, |s, tx| {

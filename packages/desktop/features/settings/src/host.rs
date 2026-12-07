@@ -583,15 +583,6 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn is_settings_window(&self) -> bool {
         false
     }
-    /// Whether Settings can be popped out into a separate window (`surface.canPopOut()`).
-    fn can_pop_out_settings(&self) -> bool {
-        false
-    }
-    /// Moves (or opens) Settings in its own dedicated window (`surface.popOut()`).
-    fn pop_out_settings(&mut self, tx: &mut Tx) -> bool {
-        let _ = tx;
-        false
-    }
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         harness_log::open_url(tx, url);
     }

@@ -650,14 +650,6 @@ impl SettingsHost for App {
         self.window.is_settings()
     }
 
-    fn can_pop_out_settings(&self) -> bool {
-        App::can_pop_out_settings(self)
-    }
-
-    fn pop_out_settings(&mut self, tx: &mut Tx) -> bool {
-        App::pop_out_settings(self, tx)
-    }
-
     fn open_external(&mut self, url: &str, tx: &mut Tx) {
         let trimmed = url.trim();
         let is_http = trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))

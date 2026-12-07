@@ -49,6 +49,7 @@ pub enum Bind {
     SessionSearch,
     QuickOpen,
     Settings,
+    SettingsWindow,
     Home,
     Sidebar,
     SideToggle,
@@ -189,6 +190,7 @@ fn table() -> Vec<Binding> {
         // `quickOpenCommand` (`titlebar.tsx`): recent projects and sessions.
         row(QuickOpen, "quick.open", key!("command.quickOpen"), General, on("mod+o")),
         row(Settings, "settings.open", key!("command.settings.open"), General, on("mod+comma")),
+        row(SettingsWindow, "settings.openWindow", key!("command.settings.openWindow"), General, on("mod+shift+comma")),
         // `titlebar.tsx`: Windows keeps Ctrl+B for Move to background.
         row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
@@ -425,7 +427,9 @@ impl Bind {
         if let Some(fired) = sequence::fired_is(self.id()) {
             return fired;
         }
-        self.keybind().matches_tx(ev, tx) || control_char(ev).is_some_and(|ev| self.keybind().matches(&ev))
+        self.keybind().matches_tx(ev, tx)
+            || control_char(ev).is_some_and(|ev| self.keybind().matches(&ev))
+            || shifted_comma(ev, tx).is_some_and(|ev| self.keybind().matches_tx(&ev, tx))
     }
 
     /// The tab-number command `ev` is: 0 for the first tab, 8 for the last.
@@ -553,4 +557,16 @@ fn control_char(ev: &KeyEvent) -> Option<KeyEvent> {
     let c = chars.next().filter(|c| ('\u{1}'..='\u{1a}').contains(c) && chars.next().is_none())?;
     let letter = char::from(b'a' + (c as u8) - 1);
     ev.mods.ctrl.then(|| KeyEvent { key: Key::Text(letter.to_string()), mods: ev.mods })
+}
+
+/// Shift+Comma types `<` on US layouts (`shell/commands/keymap.ts` `physicalKey`, `opencode#67970`).
+fn shifted_comma(ev: &KeyEvent, tx: &Tx) -> Option<KeyEvent> {
+    if !ev.mods.shift || !tx.key_base().is_none_or(|b| b == ',') {
+        return None;
+    }
+    match &ev.key {
+        Key::Command('<') => Some(KeyEvent { key: Key::Command(','), mods: ev.mods }),
+        Key::Text(t) if t == "<" => Some(KeyEvent { key: Key::Text(",".into()), mods: ev.mods }),
+        _ => None,
+    }
 }

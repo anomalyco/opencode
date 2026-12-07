@@ -202,6 +202,7 @@ impl Feature<App> for SettingsFeature {
                     s.pop_out_settings(tx);
                 },
             )
+            .bind_id(Bind::SettingsWindow.id())
             .when(|s: &App| s.can_pop_out_settings()),
         );
         // Flips Text rendering from the palette, to compare renderers on the same screen.

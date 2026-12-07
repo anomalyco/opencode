@@ -131,23 +131,12 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .child(screen(row().w_full().px(24.0).justify_center().child(row().w_full().max_w(1056.0 - 48.0).items_start().child(rail).child(page))))
 }
 
-/// `.settings-nav`: Back / pop-out header, search, then page groups (`navigation.tsx`, `opencode#67759`).
+/// `.settings-nav`: Back button, search, then page groups (`navigation.tsx`, `opencode#67970`).
 /// A project's pages have Back to projects and their tabs, without the search.
 fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height: f32) -> El {
     let is_project = matches!(s.settings_pages().page, Page::Project(..));
     let show_back = is_project || !s.is_settings_window();
-    let can_pop_out = s.can_pop_out_settings();
-    let header = (show_back || can_pop_out).then(|| {
-        row()
-            .key("settings-nav-header")
-            .w_full()
-            .center_y()
-            .justify_between()
-            .gap(8.0)
-            .mb(28.0)
-            .child(if show_back { back_button::<H>(p, is_project) } else { el() })
-            .children(can_pop_out.then(|| pop_out_button::<H>(p)))
-    });
+    let header = show_back.then(|| back_button::<H>(p, is_project).mb(28.0));
     if let Page::Project(dir, _) = &s.settings_pages().page {
         let dir = dir.clone();
         let tabs = pages::project::Tab::ALL
@@ -287,31 +276,10 @@ fn pick_narrow_page(host: &mut dyn SettingsHost, picked: Option<&str>, tx: &mut 
     }
 }
 
-/// Pop-out Settings icon button (`navigation.tsx`, `opencode#67759`): 28 x 28 ghost-muted
-/// button with `square-arrow-top-right` icon and "Open in new window" tooltip.
-fn pop_out_button<H: SettingsHost + 'static>(p: &Pal) -> El {
-    let label = t!("settings.openInNewWindow");
-    el().key("settings-pop-out")
-        .role("button")
-        .label_static(label)
-        .help(label)
-        .size(28.0, 28.0)
-        .center()
-        .radius(6.0)
-        .focus_default(p)
-        .hover_group_focus()
-        .hover(p.layer1)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| {
-            s.pop_out_settings(tx);
-        })
-        .child(icon(&ic::SQUARE_ARROW_TOP_RIGHT, 16.0).color(p.icon_muted).group_color(p.icon))
-}
-
-/// `.settings-mobile-nav`: Back on the bar's start, pop-out and the open page's menu at its end.
+/// `.settings-mobile-nav`: Back on the bar's start, the open page's menu at its end.
 fn narrow_bar<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, inset: f32) -> El {
     let is_project = matches!(s.settings_pages().page, Page::Project(..));
     let show_back = is_project || !s.is_settings_window();
-    let can_pop_out = s.can_pop_out_settings();
     let current = label(s, &s.settings_pages().page);
     let trigger = row()
         .key("settings-mobile-menu")
@@ -337,7 +305,6 @@ fn narrow_bar<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, inset: f32)
         .key("settings-mobile-actions")
         .center_y()
         .gap(8.0)
-        .children(can_pop_out.then(|| pop_out_button::<H>(p)))
         .child(trigger);
     row()
         .key("settings-mobile-nav")

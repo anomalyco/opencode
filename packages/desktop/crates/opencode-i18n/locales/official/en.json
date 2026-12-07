@@ -1894,7 +1894,6 @@
   "settings.models.titleModel.description": "Model used to generate and regenerate session titles",
   "settings.models.titleModel.title": "Title generation model",
   "settings.notifications.description": "Choose when to receive notifications and hear sounds",
-  "settings.openInNewWindow": "Open in new window",
   "settings.permissions.autoAccept.default.description": "Approve permission requests without asking. Projects can override this in their settings.",
   "settings.permissions.tool.bash.description": "Run shell commands",
   "settings.permissions.tool.bash.title": "Bash",
