@@ -7,6 +7,7 @@ import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -65,6 +66,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
     deps: [
       Agent.node,
       CodeModeAgents.node,
+      CodeModeRepl.node,
       Config.node,
       Environment.node,
       FileAccess.node,
