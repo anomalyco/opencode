@@ -35,6 +35,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
 import { Instructions } from "../instructions/index.js"
 import { Mime } from "../mime.js"
+import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
 import { QuestionTool } from "../tool/plugin/question.js"
@@ -156,6 +157,7 @@ const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
 const unsupportedMedia = (
   input: string,
   name: string | undefined,
+  data: () => Uint8Array | undefined,
   capabilities: Model.Capabilities,
   provider: string | undefined,
   api: string | undefined,
@@ -171,8 +173,12 @@ const unsupportedMedia = (
       : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
         ? mime
         : undefined
-  if (!unsupported) return
-  return `ERROR: Cannot read ${name ? `"${name}"` : modality} (this model does not support ${unsupported} input). Inform the user.`
+  if (unsupported)
+    return `ERROR: Cannot read ${name ? `"${name}"` : modality} (this model does not support ${unsupported} input). Inform the user.`
+  // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
+  const bytes = modality === "pdf" ? data() : undefined
+  if (bytes && Pdf.needsPassword(bytes))
+    return `ERROR: Cannot read ${name ? `"${name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`
 }
 
 // The inline budget counts base64 characters, which are ASCII, so a string's length is its size without scanning it.
@@ -202,10 +208,26 @@ const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyAr
 /** Replaces media with the returned text; messages without replacements are returned unchanged. */
 const replaceMedia = (
   messages: LLMRequest["messages"],
-  replace: (media: { mime: string; name: string | undefined; bytes: () => number }) => string | undefined,
+  replace: (media: {
+    mime: string
+    name: string | undefined
+    bytes: () => number
+    data: () => Uint8Array | undefined
+  }) => string | undefined,
 ) => {
   const media = (part: MediaPart) => {
-    const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
+    const source = part.media.source
+    const text = replace({
+      mime: part.media.mediaType,
+      name: part.filename,
+      bytes: () => mediaBytes(part.media),
+      data: () =>
+        source.type === "bytes"
+          ? source.data
+          : source.type === "base64"
+            ? Buffer.from(source.data, "base64")
+            : undefined,
+    })
     return text === undefined ? part : TextPart.make(text)
   }
   const toolResult = (part: ToolResultPart) => {
@@ -213,7 +235,15 @@ const replaceMedia = (
     const result = part.result
     const value = mapChanged(result.value, (item): Content => {
       if (item.type !== "file") return item
-      const text = replace({ mime: item.mime, name: item.name, bytes: () => item.uri.length })
+      const text = replace({
+        mime: item.mime,
+        name: item.name,
+        bytes: () => item.uri.length,
+        data: () =>
+          /^data:[^,]*;base64,/i.test(item.uri)
+            ? Buffer.from(item.uri.slice(item.uri.indexOf(",") + 1), "base64")
+            : undefined,
+      })
       return text === undefined ? item : { type: "text", text }
     })
     return value === result.value ? part : { ...part, result: { ...result, value } }
@@ -246,7 +276,8 @@ export const unsupportedParts = (
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider, api))
+) =>
+  replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, media.data, capabilities, provider, api))
 
 /** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
 export const boundMedia = (messages: LLMRequest["messages"]) => {

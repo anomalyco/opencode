@@ -3,8 +3,9 @@ export * as CodeModeRepl from "./repl.js"
 import { createHash } from "node:crypto"
 import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { CodeMode, type Extension } from "@opencode/codemode"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { and, eq, inArray, notExists, sql } from "drizzle-orm"
-import { Deferred, Effect, Exit, Fiber, Semaphore } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Semaphore } from "effect"
 import { DatabaseBatch } from "../database/batch.js"
 import type { Database } from "../database/database.js"
 import type { Location } from "../location.js"
@@ -48,285 +49,7 @@ export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}
 const compress = (bytes: Uint8Array) => zstdCompressSync(bytes, zstdOptions)
 const decompress = (bytes: Uint8Array) => zstdDecompressSync(bytes)
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
-
-interface PendingBlob {
-  readonly bytes: number
-  readonly data: Buffer
-}
-
-interface TrackedStore {
-  readonly store: CodeMode.SessionStore
-  readonly pending: Map<string, PendingBlob>
-  committedRefs: Set<string> | undefined
-}
-
-interface WarmEntry {
-  readonly session: CodeMode.Session<never>
-  readonly runtime: unknown
-  readonly modeKey: string
-  readonly store: TrackedStore
-  readonly activeRuns: Set<string>
-  readonly backgroundRuns: Set<string>
-  readonly pendingMessageIDs: Set<SessionMessage.ID>
-  readonly db: DB | undefined
-  location: string | undefined
-  subagent: boolean
-  lastUsedAt: number
-  bytes: number
-  cellCounter: number
-  epoch: number
-  dirty: boolean
-  maxVisibleSeq: number
-  committing: number
-  suspended: boolean
-  suspending?: Effect.Effect<CodeMode.Suspended, CodeMode.SuspendError>
-  flushing?: Effect.Effect<void>
-  resumed?: {
-    readonly hash: string
-    readonly programs: Map<string, CodeMode.Program<never, CodeMode.SnapshotError>>
-  }
-}
-
-interface SessionLock {
-  readonly semaphore: Semaphore.Semaphore
-  readonly liveEntries: Set<WarmEntry>
-  readonly consumedHashes: Set<string>
-  acquiring: number
-  epoch: number
-}
-
-const warm = new Map<SessionSchema.ID, WarmEntry>()
-const locks = new Map<SessionSchema.ID, SessionLock>()
-let sweepTimer: ReturnType<typeof setTimeout> | undefined
-let sweepTargetAt: number | undefined
-
 const locationKey = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
-const idleTtlMs = (entry: WarmEntry) => (entry.subagent ? SUBAGENT_IDLE_TTL_MS : IDLE_TTL_MS)
-
-function makeWarmEntry(init: {
-  readonly session: CodeMode.Session<never>
-  readonly runtime: unknown
-  readonly modeKey: string
-  readonly store: TrackedStore
-  readonly db: DB | undefined
-  readonly location?: string | undefined
-  readonly subagent?: boolean | undefined
-  readonly bytes: number
-  readonly cellCounter: number
-  readonly epoch: number
-  readonly dirty?: boolean
-  readonly maxVisibleSeq?: number
-}): WarmEntry {
-  return {
-    session: init.session,
-    runtime: init.runtime,
-    modeKey: init.modeKey,
-    store: init.store,
-    db: init.db,
-    location: init.location,
-    subagent: init.subagent ?? false,
-    lastUsedAt: Date.now(),
-    activeRuns: new Set(),
-    backgroundRuns: new Set(),
-    pendingMessageIDs: new Set(),
-    bytes: init.bytes,
-    cellCounter: init.cellCounter,
-    epoch: init.epoch,
-    dirty: init.dirty ?? false,
-    maxVisibleSeq: init.maxVisibleSeq ?? 0,
-    committing: 0,
-    suspended: false,
-  }
-}
-
-function lockFor(sessionID: SessionSchema.ID): SessionLock {
-  const existing = locks.get(sessionID)
-  if (existing !== undefined) return existing
-  const created: SessionLock = {
-    semaphore: Semaphore.makeUnsafe(1),
-    liveEntries: new Set(),
-    consumedHashes: new Set(),
-    acquiring: 0,
-    epoch: 0,
-  }
-  locks.set(sessionID, created)
-  return created
-}
-
-function entryBusy(entry: WarmEntry | undefined): boolean {
-  if (entry === undefined) return false
-  return (
-    entry.activeRuns.size > 0 || entry.committing > 0 || entry.resumed !== undefined || entry.suspending !== undefined
-  )
-}
-
-function dropLockIfIdle(sessionID: SessionSchema.ID, lock: SessionLock | undefined) {
-  if (lock === undefined) return
-  if (lock.acquiring === 0 && lock.liveEntries.size === 0 && !warm.has(sessionID)) locks.delete(sessionID)
-}
-
-function detachEntryIfIdle(lock: SessionLock, entry: WarmEntry) {
-  if (!entryBusy(entry)) lock.liveEntries.delete(entry)
-}
-
-function touchWarm(sessionID: SessionSchema.ID, entry: WarmEntry) {
-  entry.lastUsedAt = Date.now()
-  warm.delete(sessionID)
-  warm.set(sessionID, entry)
-}
-
-function scheduleIdleSweep(now = Date.now()) {
-  let nextAt: number | undefined
-  for (const [id, entry] of warm) {
-    const lock = locks.get(id)
-    if (entryBusy(entry) || (lock !== undefined && lock.acquiring > 0)) continue
-    const due = entry.lastUsedAt + idleTtlMs(entry)
-    if (nextAt === undefined || due < nextAt) nextAt = due
-  }
-  if (nextAt === undefined) {
-    if (sweepTimer !== undefined) clearTimeout(sweepTimer)
-    sweepTimer = undefined
-    sweepTargetAt = undefined
-    return
-  }
-  if (sweepTimer !== undefined && sweepTargetAt !== undefined && sweepTargetAt <= nextAt) return
-  if (sweepTimer !== undefined) clearTimeout(sweepTimer)
-  sweepTargetAt = nextAt
-  sweepTimer = setTimeout(
-    () => {
-      sweepTimer = undefined
-      sweepTargetAt = undefined
-      sweepIdle()
-    },
-    Math.max(0, nextAt - now),
-  )
-  sweepTimer.unref()
-}
-
-function evictExpired(now: number, keep?: SessionSchema.ID): number {
-  let evicted = 0
-  for (const [id, entry] of [...warm.entries()]) {
-    if (id === keep) continue
-    const lock = locks.get(id)
-    if (entryBusy(entry) || (lock !== undefined && lock.acquiring > 0)) continue
-    if (now - entry.lastUsedAt < idleTtlMs(entry)) continue
-    warm.delete(id)
-    dropLockIfIdle(id, lock)
-    evicted++
-  }
-  return evicted
-}
-
-/** Evicts idle warm interpreters whose inactivity TTL elapsed without touching SQLite state. */
-export function sweepIdle(now = Date.now()): number {
-  const evicted = evictExpired(now)
-  scheduleIdleSweep(now)
-  return evicted
-}
-
-/** Drops idle warm interpreters last used at `ref` when its Location shuts down; persisted SQLite state stays intact. */
-export function forgetLocation(ref: Location.Ref): number {
-  const target = locationKey(ref)
-  let evicted = 0
-  for (const [id, entry] of [...warm.entries()]) {
-    if (entry.location !== target) continue
-    const lock = locks.get(id)
-    if (entryBusy(entry) || (lock !== undefined && lock.acquiring > 0)) continue
-    warm.delete(id)
-    dropLockIfIdle(id, lock)
-    evicted++
-  }
-  scheduleIdleSweep()
-  return evicted
-}
-
-/** Whether `sessionID` currently has a live interpreter cached in memory. */
-export function isWarm(sessionID: SessionSchema.ID): boolean {
-  return warm.has(sessionID)
-}
-
-function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
-  let max = 0
-  for (const item of bindings) if (item.lastCell > max) max = item.lastCell
-  return max
-}
-
-/** Drops any live in-memory interpreter for `sessionID` without touching persisted SQLite state. */
-export function forget(sessionID: SessionSchema.ID) {
-  const current = warm.get(sessionID)
-  warm.delete(sessionID)
-  const lock = locks.get(sessionID)
-  if (lock !== undefined) {
-    lock.epoch++
-    if (current !== undefined) {
-      current.resumed = undefined
-      detachEntryIfIdle(lock, current)
-    }
-    dropLockIfIdle(sessionID, lock)
-  }
-  scheduleIdleSweep()
-}
-
-/** Marks a running REPL cell for `sessionID` as moved to background so revert can cancel it. */
-export function markBackground(sessionID: SessionSchema.ID, runID: string) {
-  const lock = locks.get(sessionID)
-  if (lock === undefined) return
-  for (const entry of lock.liveEntries) {
-    if (entry.activeRuns.has(runID)) entry.backgroundRuns.add(runID)
-  }
-}
-
-/** Returns all background job/run IDs currently executing in `sessionID`'s REPL. */
-export function backgroundRuns(sessionID: SessionSchema.ID): ReadonlyArray<string> {
-  const lock = locks.get(sessionID)
-  if (lock === undefined) return []
-  const ids: Array<string> = []
-  for (const entry of lock.liveEntries) for (const id of entry.backgroundRuns) ids.push(id)
-  return ids
-}
-
-/** Returns active run IDs sharing the same live REPL entry as `runID` (or all active in `sessionID` if omitted). */
-export function activeRuns(sessionID: SessionSchema.ID, runID?: string): ReadonlyArray<string> {
-  const lock = locks.get(sessionID)
-  if (lock === undefined) return []
-  if (runID !== undefined) {
-    for (const entry of lock.liveEntries) {
-      if (entry.activeRuns.has(runID)) return [...entry.activeRuns]
-    }
-    return []
-  }
-  const ids: Array<string> = []
-  for (const entry of lock.liveEntries) for (const id of entry.activeRuns) ids.push(id)
-  return ids
-}
-
-/** Cancels and releases an unclaimed sibling program from a resumed multi-cell snapshot when its job is discarded. */
-export const dropResumed = (sessionID: SessionSchema.ID, runID: string): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const lock = locks.get(sessionID)
-    if (lock === undefined) return
-    let target:
-      | { readonly entry: WarmEntry; readonly program: CodeMode.Program<never, CodeMode.SnapshotError> }
-      | undefined
-    for (const entry of lock.liveEntries) {
-      const program = entry.resumed?.programs.get(runID)
-      if (program === undefined) continue
-      entry.resumed!.programs.delete(runID)
-      if (entry.resumed!.programs.size === 0) entry.resumed = undefined
-      target = { entry, program }
-      break
-    }
-    if (target === undefined) return
-    const fiber = yield* Effect.forkDetach(target.program.run().pipe(Effect.ignoreCause))
-    yield* Fiber.interrupt(fiber)
-    const entry = target.entry
-    if (entry.resumed === undefined && entry.activeRuns.size === 0 && entry.dirty && !entry.suspended) {
-      yield* commitEntryIfIdle(lock, sessionID, entry)
-    }
-    detachEntryIfIdle(lock, entry)
-    dropLockIfIdle(sessionID, lock)
-    evictIfNeeded(sessionID)
-  }).pipe(Effect.uninterruptible)
 
 /** True if history has a completed `execute` call or compaction since the last empty-REPL notice. */
 export function needsEmptyNotice(messages: ReadonlyArray<SessionMessage.Info>): boolean {
@@ -346,26 +69,205 @@ export function needsEmptyNotice(messages: ReadonlyArray<SessionMessage.Info>): 
   return false
 }
 
-/** True when `sessionID` has no usable persisted or warm REPL for `expectedModeKey`, deleting stale rows. */
-export const isEmpty = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) {
-  const lock = locks.get(sessionID)
-  if (lock !== undefined && lock.acquiring > 0) return false
-  if (entryBusy(warm.get(sessionID))) return false
-  if (warm.get(sessionID)?.modeKey === expectedModeKey) return false
-  const row = yield* db
-    .select({ metadata: CodeModeReplSessionTable.metadata })
-    .from(CodeModeReplSessionTable)
-    .where(eq(CodeModeReplSessionTable.session_id, sessionID))
-    .get()
-    .pipe(Effect.orDie)
-  if (row === undefined) return true
-  if (row.metadata?.mode !== expectedModeKey || row.metadata?.build !== currentBuildId()) {
-    forget(sessionID)
-    yield* deletePersisted(db, sessionID)
-    return true
+/** Reports whether serialized snapshot bytes represent a suspended mid-cell REPL session. */
+export function isSuspendedSession(bytes: Uint8Array): boolean {
+  try {
+    const parsed = CodeMode.fromBytes(bytes) as {
+      readonly header?: { readonly session?: { readonly suspended?: unknown } }
+    }
+    return parsed?.header?.session?.suspended === true
+  } catch {
+    return false
+  }
+}
+
+/** Reads pending cell runIds from a psychoscript suspended session snapshot (root 5 is session.pending). */
+export function snapshotContainsRun(snapshot: CodeMode.Snapshot, runID: string): boolean {
+  const pendingRef = snapshot.roots[5]
+  if (!Array.isArray(pendingRef) || pendingRef[0] !== "r" || typeof pendingRef[1] !== "number") return false
+  const records = snapshot.records as ReadonlyArray<{
+    readonly t?: unknown
+    readonly e?: ReadonlyArray<unknown>
+    readonly v?: ReadonlyArray<unknown>
+  }>
+  const pending = records[pendingRef[1]]
+  if (pending?.t !== "Map" || !Array.isArray(pending.e)) return false
+  let cellsRef: unknown
+  for (let i = 0; i < pending.e.length; i += 2) {
+    if (pending.e[i] === "cells") {
+      cellsRef = pending.e[i + 1]
+      break
+    }
+  }
+  if (!Array.isArray(cellsRef) || cellsRef[0] !== "r" || typeof cellsRef[1] !== "number") return false
+  const cells = records[cellsRef[1]]
+  if (cells?.t !== "Array" || !Array.isArray(cells.v)) return false
+  for (const itemRef of cells.v) {
+    if (!Array.isArray(itemRef) || itemRef[0] !== "r" || typeof itemRef[1] !== "number") continue
+    const item = records[itemRef[1]]
+    if (item?.t !== "Object" || !Array.isArray(item.e)) continue
+    for (let i = 0; i < item.e.length; i += 2) {
+      if (item.e[i] === "runId" && item.e[i + 1] === runID) return true
+    }
   }
   return false
-})
+}
+
+interface PendingBlob {
+  readonly bytes: number
+  readonly data: Buffer
+}
+
+interface TrackedStore {
+  readonly store: CodeMode.SessionStore
+  readonly pending: Map<string, PendingBlob>
+  committedRefs: Set<string> | undefined
+}
+
+type RunRole = "fg" | "bg"
+
+type SuspendState =
+  | { readonly _tag: "Live" }
+  | { readonly _tag: "Suspending"; readonly shared: Effect.Effect<CodeMode.Suspended, CodeMode.SuspendError> }
+  | { readonly _tag: "Suspended"; readonly shared?: Effect.Effect<CodeMode.Suspended, CodeMode.SuspendError> }
+
+interface WarmEntry {
+  readonly session: CodeMode.Session<never>
+  readonly runtime: unknown
+  readonly modeKey: string
+  readonly store: TrackedStore
+  readonly runs: Map<string, RunRole>
+  readonly pendingMessageIDs: Set<SessionMessage.ID>
+  readonly db: DB | undefined
+  location: string | undefined
+  subagent: boolean
+  lastUsedAt: number
+  bytes: number
+  cellCounter: number
+  epoch: number
+  dirty: boolean
+  persisted: boolean
+  pendingCleanup: boolean
+  maxVisibleSeq: number
+  committing: number
+  suspendState: SuspendState
+  flushing?: Effect.Effect<void>
+  resumed?: {
+    readonly hash: string
+    readonly programs: Map<string, CodeMode.Program<never, CodeMode.SnapshotError>>
+  }
+}
+
+interface SessionLock {
+  readonly semaphore: Semaphore.Semaphore
+  readonly liveEntries: Set<WarmEntry>
+  readonly consumedHashes: Set<string>
+  readonly pendingRuns: Set<string>
+  readonly pendingDroppedRuns: Map<string, Set<string>>
+  acquiring: number
+  epoch: number
+}
+
+interface ActiveCell<R> {
+  readonly entry: WarmEntry
+  readonly cell: CodeMode.Program<R, CodeMode.SnapshotError>
+}
+
+export interface ProgramInput<R> {
+  readonly db: DB | undefined
+  readonly sessionID: SessionSchema.ID
+  readonly messageID: SessionMessage.ID | undefined
+  readonly runID: string
+  readonly runtime: CodeMode.Runtime<R>
+  readonly extensions: ReadonlyArray<Extension.Extension>
+  readonly modeKey: string
+  readonly location?: Location.Ref | undefined
+  readonly subagent?: boolean | undefined
+  readonly code: string
+  readonly bindings: Readonly<Record<string, CodeMode.DataValue>> | undefined
+  readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
+  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
+}
+
+export interface ResumeInput<R> {
+  readonly db: DB | undefined
+  readonly sessionID: SessionSchema.ID
+  readonly messageID: SessionMessage.ID | undefined
+  readonly runID: string
+  readonly runtime: CodeMode.Runtime<R>
+  readonly extensions: ReadonlyArray<Extension.Extension>
+  readonly modeKey: string
+  readonly location?: Location.Ref | undefined
+  readonly subagent?: boolean | undefined
+  readonly state: CodeMode.Snapshot | Uint8Array
+  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
+}
+
+export interface Interface {
+  /** Wraps one REPL cell execution as a suspendable `CodeMode.Program`. */
+  readonly program: <R>(input: ProgramInput<R>) => CodeMode.Program<R, CodeMode.SnapshotError>
+  /** Resumes one or more co-suspended REPL cells from a serialized snapshot. */
+  readonly resume: <R>(input: ResumeInput<R>) => CodeMode.Program<R, CodeMode.SnapshotError>
+  /** Cancels and releases an unclaimed sibling program from a resumed multi-cell snapshot. */
+  readonly dropResumed: (sessionID: SessionSchema.ID, runID: string, snapshotBytes?: Uint8Array) => Effect.Effect<void>
+  /** Pure read-only check for whether `sessionID` has no live or restorable REPL state for `expectedModeKey`. */
+  readonly isEmpty: (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) => Effect.Effect<boolean>
+  /** Drops any live in-memory interpreter for `sessionID` without touching persisted SQLite state. */
+  readonly forget: (sessionID: SessionSchema.ID) => void
+  /** Drops idle warm interpreters last used at `ref` when its Location shuts down; SQLite state stays intact. */
+  readonly forgetLocation: (ref: Location.Ref) => number
+  /** Removes persisted REPL state and releases any blob refs owned exclusively by `sessionID` (runs in caller's tx). */
+  readonly releaseSession: (db: DB, sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Drops persisted REPL state if its latest cell lives at or after `seq` (runs in caller's tx). */
+  readonly releaseFrom: (db: DB, sessionID: SessionSchema.ID, seq: number) => Effect.Effect<void>
+  /** Shares the parent's persisted REPL snapshot and blob refs with `targetID` when forked at or after its latest cell. */
+  readonly fork: (
+    db: DB,
+    sourceID: SessionSchema.ID,
+    targetID: SessionSchema.ID,
+    throughSeq: number | undefined,
+  ) => Effect.Effect<void>
+  /** Marks a running (or starting) REPL cell for `sessionID` as background so revert can cancel it. */
+  readonly markBackground: (sessionID: SessionSchema.ID, runID: string) => void
+  /** Clears a pending background marker once a job ends. */
+  readonly unmarkBackground: (runID: string) => void
+  /** Returns all background job/run IDs currently executing (or starting) in `sessionID`'s REPL. */
+  readonly backgroundRuns: (sessionID: SessionSchema.ID) => ReadonlyArray<string>
+  /** Returns active run IDs sharing the same live REPL entry as `runID` (or all active in `sessionID` if omitted). */
+  readonly activeRuns: (sessionID: SessionSchema.ID, runID?: string) => ReadonlyArray<string>
+  /** Evicts idle warm interpreters whose inactivity TTL elapsed without touching SQLite state. */
+  readonly sweepIdle: (now?: number) => number
+  /** Whether `sessionID` currently has a live interpreter cached in memory. */
+  readonly isWarm: (sessionID: SessionSchema.ID) => boolean
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/CodeModeRepl") {}
+
+const idleTtlMs = (entry: WarmEntry) => (entry.subagent ? SUBAGENT_IDLE_TTL_MS : IDLE_TTL_MS)
+const isSuspended = (entry: WarmEntry) => entry.suspendState._tag === "Suspended"
+
+function entryBusy(entry: WarmEntry | undefined): boolean {
+  if (entry === undefined) return false
+  return (
+    entry.runs.size > 0 ||
+    entry.committing > 0 ||
+    entry.resumed !== undefined ||
+    entry.suspendState._tag === "Suspending"
+  )
+}
+
+function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
+  let max = 0
+  for (const item of bindings) if (item.lastCell > max) max = item.lastCell
+  return max
+}
+
+const cancelProgram = (program: CodeMode.Program<never, CodeMode.SnapshotError>) =>
+  Effect.gen(function* () {
+    const fiber = yield* Effect.forkDetach(program.run().pipe(Effect.ignoreCause), { startImmediately: true })
+    yield* Fiber.interrupt(fiber)
+  })
+
 function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): TrackedStore {
   const pending = new Map<string, PendingBlob>()
   if (db === undefined) {
@@ -444,7 +346,9 @@ const deleteOrphanBlobs = Effect.fnUntraced(function* (db: DB, candidates: Reado
   }
 })
 
-const deletePersisted = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
+// Callers already inside a transaction (such as SessionProjector) must use this directly because
+// Cloudflare Durable Object SQLite rejects nested transactions.
+const deletePersistedInTx = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
   yield* db
     .delete(CodeModeReplSessionTable)
     .where(eq(CodeModeReplSessionTable.session_id, sessionID))
@@ -463,71 +367,31 @@ const deletePersisted = Effect.fnUntraced(function* (db: DB, sessionID: SessionS
     )
 })
 
-/** Removes persisted REPL state and releases any blob refs owned exclusively by `sessionID`. */
-export const releaseSession = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
-  forget(sessionID)
-  yield* deletePersisted(db, sessionID)
-})
+const deletePersisted = (db: DB, sessionID: SessionSchema.ID) =>
+  db.transaction((tx) => deletePersistedInTx(tx as unknown as DB, sessionID)).pipe(Effect.orDie)
 
-/** Drops persisted REPL state if its latest cell lives at or after `seq`. */
-export const releaseFrom = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, seq: number) {
-  forget(sessionID)
-  const row = yield* db
-    .select({ visible_seq: CodeModeReplSessionTable.visible_seq })
-    .from(CodeModeReplSessionTable)
-    .where(eq(CodeModeReplSessionTable.session_id, sessionID))
-    .get()
-    .pipe(Effect.orDie)
-  if (row === undefined || row.visible_seq < seq) return
-  yield* deletePersisted(db, sessionID)
-})
+const clearPersistedIfIdle = (
+  db: DB | undefined,
+  lock: SessionLock,
+  sessionID: SessionSchema.ID,
+): Effect.Effect<"cleared" | "busy"> =>
+  Effect.gen(function* () {
+    if (lock.liveEntries.size > 0) return "busy" as const
+    if (db !== undefined) yield* deletePersisted(db, sessionID)
+    return "cleared" as const
+  })
 
-/** Shares the parent's persisted REPL snapshot and blob refs with `targetID` when forked at or after its latest cell. */
-export const fork = Effect.fnUntraced(function* (
-  db: DB,
-  sourceID: SessionSchema.ID,
-  targetID: SessionSchema.ID,
-  throughSeq: number | undefined,
-) {
-  if (throughSeq === undefined) return
-  forget(targetID)
-  const row = yield* db
-    .select()
-    .from(CodeModeReplSessionTable)
-    .where(eq(CodeModeReplSessionTable.session_id, sourceID))
-    .get()
-    .pipe(Effect.orDie)
-  if (row === undefined || row.visible_seq > throughSeq) return
-  yield* db
-    .insert(CodeModeReplSessionTable)
-    .values({ ...row, session_id: targetID })
-    .onConflictDoUpdate({
-      target: CodeModeReplSessionTable.session_id,
-      set: {
-        visible_seq: row.visible_seq,
-        root_blob: row.root_blob,
-        bytes: row.bytes,
-        metadata: row.metadata,
-        time_updated: row.time_updated,
-      },
-    })
-    .run()
-    .pipe(Effect.orDie)
-  const refs = yield* db
-    .select({ hash: CodeModeReplBlobRefTable.hash })
-    .from(CodeModeReplBlobRefTable)
-    .where(eq(CodeModeReplBlobRefTable.session_id, sourceID))
-    .all()
-    .pipe(Effect.orDie)
-  for (const batch of DatabaseBatch.batches(refs, 2)) {
-    yield* db
-      .insert(CodeModeReplBlobRefTable)
-      .values(batch.map((ref) => ({ session_id: targetID, hash: ref.hash })))
-      .onConflictDoNothing()
-      .run()
-      .pipe(Effect.orDie)
-  }
-})
+const unloadCold = (entry: WarmEntry) =>
+  Effect.gen(function* () {
+    const items = entry.session.bindings()
+    entry.cellCounter = Math.max(entry.cellCounter + 1, maxLastCell(items))
+    if (entry.cellCounter <= UNLOAD_AFTER_CELLS) return
+    const cutoff = entry.cellCounter - UNLOAD_AFTER_CELLS
+    const stale = items.filter((item) => item.loaded && item.lastCell <= cutoff).map((item) => item.name)
+    if (stale.length === 0) return
+    yield* entry.session.unload(stale).pipe(Effect.ignore)
+  })
+
 const saveRow = Effect.fnUntraced(function* (
   db: DB,
   input: {
@@ -538,6 +402,7 @@ const saveRow = Effect.fnUntraced(function* (
     readonly raw: Uint8Array
     readonly bindings: ReadonlyArray<CodeMode.SessionBinding>
     readonly store: TrackedStore
+    readonly now: number
   },
 ) {
   const compressed = compress(input.raw)
@@ -547,7 +412,6 @@ const saveRow = Effect.fnUntraced(function* (
   for (const [hash, blob] of input.store.pending) {
     if (nextKeys.has(hash)) stagedBlobs.push({ hash, bytes: blob.bytes, data: blob.data })
   }
-  const now = Date.now()
   yield* db
     .transaction(
       Effect.fnUntraced(function* (tx) {
@@ -563,16 +427,16 @@ const saveRow = Effect.fnUntraced(function* (
             root_blob: compressed,
             bytes: input.raw.byteLength,
             metadata,
-            time_updated: now,
+            time_updated: input.now,
           })
           .onConflictDoUpdate({
             target: CodeModeReplSessionTable.session_id,
             set: {
-              visible_seq: input.visibleSeq,
+              visible_seq: sql`MAX(${CodeModeReplSessionTable.visible_seq}, ${input.visibleSeq})`,
               root_blob: compressed,
               bytes: input.raw.byteLength,
               metadata,
-              time_updated: now,
+              time_updated: input.now,
             },
           })
           .run()
@@ -620,35 +484,6 @@ const saveRow = Effect.fnUntraced(function* (
   return WARM_SESSION_OVERHEAD_BYTES + input.raw.byteLength
 })
 
-const unloadCold = (entry: WarmEntry) =>
-  Effect.gen(function* () {
-    const items = entry.session.bindings()
-    entry.cellCounter = Math.max(entry.cellCounter + 1, maxLastCell(items))
-    if (entry.cellCounter <= UNLOAD_AFTER_CELLS) return
-    const cutoff = entry.cellCounter - UNLOAD_AFTER_CELLS
-    const stale = items.filter((item) => item.loaded && item.lastCell <= cutoff).map((item) => item.name)
-    if (stale.length === 0) return
-    yield* entry.session.unload(stale).pipe(Effect.ignore)
-  })
-
-function evictIfNeeded(keep: SessionSchema.ID) {
-  const now = Date.now()
-  evictExpired(now, keep)
-  let totalBytes = 0
-  for (const entry of warm.values()) totalBytes += entry.bytes
-  for (const [id, entry] of [...warm.entries()]) {
-    if (warm.size <= MAX_WARM_SESSIONS && totalBytes <= MAX_WARM_BYTES) break
-    if (id === keep) continue
-    const lock = locks.get(id)
-    if (entryBusy(entry) || (lock !== undefined && lock.acquiring > 0)) continue
-    // Completed idle entries were already checkpointed; cancelled cells may stay uncheckpointed within the cap.
-    warm.delete(id)
-    totalBytes -= entry.bytes
-    dropLockIfIdle(id, lock)
-  }
-  scheduleIdleSweep(now)
-}
-
 const flushPendingBlobs = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, entry: WarmEntry) {
   if (entry.store.pending.size === 0) return
   const liveKeys = new Set(
@@ -684,493 +519,935 @@ const flushPendingBlobs = Effect.fnUntraced(function* (db: DB, sessionID: Sessio
   entry.store.committedRefs = undefined
 })
 
-const commitEntry = Effect.fnUntraced(function* (input: {
-  readonly lock: SessionLock
-  readonly sessionID: SessionSchema.ID
-  readonly entry: WarmEntry
-}) {
-  const entry = input.entry
-  const isCurrent = () => input.lock.epoch === entry.epoch && warm.get(input.sessionID) === entry && !entry.suspended
-  if (!isCurrent()) return
-  yield* unloadCold(entry)
-  if (!isCurrent()) return
-  const snapshot = yield* entry.session.save().pipe(Effect.option)
-  if (!isCurrent()) return
-  if (snapshot._tag === "Some") {
-    const raw = CodeMode.toBytes(snapshot.value)
-    if (entry.db === undefined) {
-      entry.bytes = WARM_SESSION_OVERHEAD_BYTES + raw.byteLength
-    } else {
-      let visibleSeq = entry.maxVisibleSeq
-      const ids = [...entry.pendingMessageIDs]
-      if (ids.length > 0) {
-        const rows = yield* entry.db
-          .select({ seq: SessionMessageTable.seq })
-          .from(SessionMessageTable)
-          .where(and(eq(SessionMessageTable.session_id, input.sessionID), inArray(SessionMessageTable.id, ids)))
-          .all()
-          .pipe(Effect.orDie)
-        for (const row of rows) if (row.seq > visibleSeq) visibleSeq = row.seq
-      }
-      if (!isCurrent()) return
-      entry.maxVisibleSeq = visibleSeq
-      entry.bytes = yield* saveRow(entry.db, {
-        sessionID: input.sessionID,
-        modeKey: entry.modeKey,
-        build: snapshot.value.header.build,
-        visibleSeq,
-        raw,
-        bindings: entry.session.bindings(),
-        store: entry.store,
-      })
-    }
-    entry.dirty = false
-    entry.pendingMessageIDs.clear()
-  }
-  if (isCurrent()) touchWarm(input.sessionID, entry)
-  evictIfNeeded(input.sessionID)
-})
+/** Builds an isolated, scoped Code Mode REPL cache with a Clock-driven idle eviction fiber. */
+export const make = Effect.gen(function* () {
+  const clock = yield* Clock.Clock
+  const warm = new Map<SessionSchema.ID, WarmEntry>()
+  const locks = new Map<SessionSchema.ID, SessionLock>()
+  // Run IDs marked background before entering managedProgram; only exposed by backgroundRuns for real REPL runs.
+  const pendingBackground = new Set<string>()
+  const wake = yield* Queue.sliding<void>(1)
 
-const commitEntryIfIdle = (lock: SessionLock, sessionID: SessionSchema.ID, entry: WarmEntry): Effect.Effect<void> =>
-  Effect.suspend(() => {
-    entry.committing++
-    return lock.semaphore
-      .withPermit(
-        Effect.gen(function* () {
-          if (
-            lock.epoch !== entry.epoch ||
-            entry.activeRuns.size > 0 ||
-            entry.resumed !== undefined ||
-            entry.suspended ||
-            warm.get(sessionID) !== entry ||
-            !entry.dirty
-          ) {
-            return
-          }
-          yield* commitEntry({ lock, sessionID, entry })
-        }),
-      )
-      .pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            entry.committing--
-            detachEntryIfIdle(lock, entry)
-            dropLockIfIdle(sessionID, lock)
-          }),
-        ),
-      )
+  const nowMs = () => clock.currentTimeMillisUnsafe()
+  const notifySweep = () => {
+    Queue.offerUnsafe(wake, undefined)
+  }
+
+  const makeWarmEntry = (init: {
+    readonly session: CodeMode.Session<never>
+    readonly runtime: unknown
+    readonly modeKey: string
+    readonly store: TrackedStore
+    readonly db: DB | undefined
+    readonly location?: string | undefined
+    readonly subagent?: boolean | undefined
+    readonly bytes: number
+    readonly cellCounter: number
+    readonly epoch: number
+    readonly dirty?: boolean
+    readonly persisted?: boolean
+    readonly maxVisibleSeq?: number
+  }): WarmEntry => ({
+    session: init.session,
+    runtime: init.runtime,
+    modeKey: init.modeKey,
+    store: init.store,
+    db: init.db,
+    location: init.location,
+    subagent: init.subagent ?? false,
+    lastUsedAt: nowMs(),
+    runs: new Map(),
+    pendingMessageIDs: new Set(),
+    bytes: init.bytes,
+    cellCounter: init.cellCounter,
+    epoch: init.epoch,
+    dirty: init.dirty ?? false,
+    persisted: init.persisted ?? false,
+    pendingCleanup: false,
+    maxVisibleSeq: init.maxVisibleSeq ?? 0,
+    committing: 0,
+    suspendState: { _tag: "Live" },
   })
 
-/** Reports whether serialized snapshot bytes represent a suspended mid-cell REPL session. */
-export function isSuspendedSession(bytes: Uint8Array): boolean {
-  try {
-    const parsed = CodeMode.fromBytes(bytes) as {
-      readonly header?: { readonly session?: { readonly suspended?: unknown } }
+  const lockFor = (sessionID: SessionSchema.ID): SessionLock => {
+    const existing = locks.get(sessionID)
+    if (existing !== undefined) return existing
+    const created: SessionLock = {
+      semaphore: Semaphore.makeUnsafe(1),
+      liveEntries: new Set(),
+      consumedHashes: new Set(),
+      pendingRuns: new Set(),
+      pendingDroppedRuns: new Map(),
+      acquiring: 0,
+      epoch: 0,
     }
-    return parsed?.header?.session?.suspended === true
-  } catch {
-    return false
+    locks.set(sessionID, created)
+    return created
   }
-}
 
-interface ActiveCell<R> {
-  readonly entry: WarmEntry
-  readonly cell: CodeMode.Program<R, CodeMode.SnapshotError>
-}
+  const isWarmEvictable = (id: SessionSchema.ID, entry: WarmEntry): boolean => {
+    const lock = locks.get(id)
+    return !entryBusy(entry) && (lock === undefined || lock.acquiring === 0)
+  }
 
-/** Reads pending cell runIds from a psychoscript suspended session snapshot (root 5 is session.pending). */
-function snapshotContainsRun(snapshot: CodeMode.Snapshot, runID: string): boolean {
-  const pendingRef = snapshot.roots[5]
-  if (!Array.isArray(pendingRef) || pendingRef[0] !== "r" || typeof pendingRef[1] !== "number") return false
-  const records = snapshot.records as ReadonlyArray<{
-    readonly t?: unknown
-    readonly e?: ReadonlyArray<unknown>
-    readonly v?: ReadonlyArray<unknown>
-  }>
-  const pending = records[pendingRef[1]]
-  if (pending?.t !== "Map" || !Array.isArray(pending.e)) return false
-  let cellsRef: unknown
-  for (let i = 0; i < pending.e.length; i += 2) {
-    if (pending.e[i] === "cells") {
-      cellsRef = pending.e[i + 1]
-      break
+  const dropLockIfIdle = (sessionID: SessionSchema.ID, lock: SessionLock | undefined) => {
+    if (lock === undefined) return
+    if (
+      lock.acquiring === 0 &&
+      lock.liveEntries.size === 0 &&
+      lock.pendingRuns.size === 0 &&
+      lock.pendingDroppedRuns.size === 0 &&
+      !warm.has(sessionID)
+    ) {
+      locks.delete(sessionID)
     }
   }
-  if (!Array.isArray(cellsRef) || cellsRef[0] !== "r" || typeof cellsRef[1] !== "number") return false
-  const cells = records[cellsRef[1]]
-  if (cells?.t !== "Array" || !Array.isArray(cells.v)) return false
-  for (const itemRef of cells.v) {
-    if (!Array.isArray(itemRef) || itemRef[0] !== "r" || typeof itemRef[1] !== "number") continue
-    const item = records[itemRef[1]]
-    if (item?.t !== "Object" || !Array.isArray(item.e)) continue
-    for (let i = 0; i < item.e.length; i += 2) {
-      if (item.e[i] === "runId" && item.e[i + 1] === runID) return true
-    }
-  }
-  return false
-}
 
-function flushSuspendedOnce(sessionID: SessionSchema.ID, entry: WarmEntry): Effect.Effect<void> {
-  if (entry.flushing !== undefined) return entry.flushing
-  const gate = Deferred.makeUnsafe<void>()
-  const effect = Deferred.await(gate)
-  entry.flushing = effect
-  return Effect.gen(function* () {
-    if (warm.get(sessionID) === entry) warm.delete(sessionID)
-    entry.resumed = undefined
-    if (entry.db !== undefined) yield* flushPendingBlobs(entry.db, sessionID, entry)
-  }).pipe(
-    Effect.uninterruptible,
-    Effect.onExit((exit) =>
-      Effect.suspend(() => {
-        if (Exit.isFailure(exit) && entry.flushing === effect) entry.flushing = undefined
-        return Deferred.done(gate, exit)
-      }),
-    ),
+  const detachEntryIfIdle = (lock: SessionLock, entry: WarmEntry) => {
+    if (!entryBusy(entry)) lock.liveEntries.delete(entry)
+  }
+
+  const touchWarm = (sessionID: SessionSchema.ID, entry: WarmEntry) => {
+    entry.lastUsedAt = nowMs()
+    warm.delete(sessionID)
+    warm.set(sessionID, entry)
+  }
+
+  const evictWarmWhere = (predicate: (id: SessionSchema.ID, entry: WarmEntry) => boolean): number => {
+    let evicted = 0
+    for (const [id, entry] of [...warm.entries()]) {
+      if (!isWarmEvictable(id, entry) || !predicate(id, entry)) continue
+      warm.delete(id)
+      dropLockIfIdle(id, locks.get(id))
+      evicted++
+    }
+    return evicted
+  }
+
+  const evictExpired = (now: number, keep?: SessionSchema.ID): number =>
+    evictWarmWhere((id, entry) => id !== keep && now - entry.lastUsedAt >= idleTtlMs(entry))
+
+  const nextExpiryAt = (): number | undefined => {
+    let nextAt: number | undefined
+    for (const [id, entry] of warm) {
+      if (!isWarmEvictable(id, entry)) continue
+      const due = entry.lastUsedAt + idleTtlMs(entry)
+      if (nextAt === undefined || due < nextAt) nextAt = due
+    }
+    return nextAt
+  }
+
+  const evictIfNeeded = (keep: SessionSchema.ID) => {
+    const now = nowMs()
+    evictExpired(now, keep)
+    let totalBytes = 0
+    for (const entry of warm.values()) totalBytes += entry.bytes
+    evictWarmWhere((id, entry) => {
+      if (warm.size <= MAX_WARM_SESSIONS && totalBytes <= MAX_WARM_BYTES) return false
+      if (id === keep) return false
+      // Completed idle entries were already checkpointed; cancelled cells may stay uncheckpointed within the cap.
+      totalBytes -= entry.bytes
+      return true
+    })
+    notifySweep()
+  }
+
+  // Sleep until the earliest idle entry expires (or wake immediately when an earlier entry finishes).
+  // Stays completely parked on Queue.take when warm has no idle entries.
+  yield* Effect.gen(function* () {
+    while (true) {
+      yield* Queue.clear(wake)
+      const nextAt = nextExpiryAt()
+      if (nextAt === undefined) {
+        yield* Queue.take(wake)
+        continue
+      }
+      const waitMs = nextAt - nowMs()
+      if (waitMs > 0) {
+        yield* Effect.raceFirst(Effect.sleep(Duration.millis(waitMs)), Queue.take(wake))
+        continue
+      }
+      evictExpired(nowMs())
+    }
+  }).pipe(Effect.forkScoped({ startImmediately: true }))
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      warm.clear()
+      locks.clear()
+      pendingBackground.clear()
+    }),
   )
-}
 
-function suspendEntryOnce(
-  sessionID: SessionSchema.ID,
-  entry: WarmEntry,
-  options: CodeMode.SuspendOptions | undefined,
-  onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>,
-): Effect.Effect<CodeMode.Suspended, CodeMode.SuspendError> {
-  if (entry.suspending !== undefined) return entry.suspending
-  const gate = Deferred.makeUnsafe<CodeMode.Suspended, CodeMode.SuspendError>()
-  const shared = Deferred.await(gate)
-  entry.suspending = shared
-  const wasWarm = warm.get(sessionID) === entry
-  return Effect.suspend(() => {
-    const precheck = onBeforeSuspend === undefined ? Effect.void : onBeforeSuspend([...entry.activeRuns])
-    return precheck.pipe(
-      Effect.andThen(
+  const sweepIdle = (now = nowMs()): number => {
+    const evicted = evictExpired(now)
+    notifySweep()
+    return evicted
+  }
+
+  const forgetLocation = (ref: Location.Ref): number => {
+    const target = locationKey(ref)
+    const evicted = evictWarmWhere((_, entry) => entry.location === target)
+    notifySweep()
+    return evicted
+  }
+
+  const forget = (sessionID: SessionSchema.ID) => {
+    const current = warm.get(sessionID)
+    warm.delete(sessionID)
+    const lock = locks.get(sessionID)
+    if (lock !== undefined) {
+      lock.epoch++
+      lock.pendingDroppedRuns.clear()
+      if (current !== undefined) {
+        current.resumed = undefined
+        detachEntryIfIdle(lock, current)
+      }
+      dropLockIfIdle(sessionID, lock)
+    }
+    notifySweep()
+  }
+
+  const markBackground = (sessionID: SessionSchema.ID, runID: string) => {
+    const lock = locks.get(sessionID)
+    if (lock !== undefined) {
+      for (const entry of lock.liveEntries) {
+        if (entry.runs.has(runID)) {
+          entry.runs.set(runID, "bg")
+          pendingBackground.delete(runID)
+          return
+        }
+      }
+    }
+    pendingBackground.add(runID)
+  }
+
+  const unmarkBackground = (runID: string) => {
+    pendingBackground.delete(runID)
+  }
+
+  const backgroundRuns = (sessionID: SessionSchema.ID): ReadonlyArray<string> => {
+    const lock = locks.get(sessionID)
+    if (lock === undefined) return []
+    const ids = new Set<string>()
+    for (const id of lock.pendingRuns) if (pendingBackground.has(id)) ids.add(id)
+    for (const entry of lock.liveEntries) {
+      for (const [id, role] of entry.runs) if (role === "bg") ids.add(id)
+    }
+    return [...ids]
+  }
+
+  const activeRuns = (sessionID: SessionSchema.ID, runID?: string): ReadonlyArray<string> => {
+    const lock = locks.get(sessionID)
+    if (lock === undefined) return []
+    if (runID !== undefined) {
+      for (const entry of lock.liveEntries) {
+        if (entry.runs.has(runID)) return [...entry.runs.keys()]
+      }
+      return []
+    }
+    const ids: Array<string> = []
+    for (const entry of lock.liveEntries) for (const id of entry.runs.keys()) ids.push(id)
+    return ids
+  }
+
+  const commitEntry = Effect.fnUntraced(function* (input: {
+    readonly lock: SessionLock
+    readonly sessionID: SessionSchema.ID
+    readonly entry: WarmEntry
+  }) {
+    const entry = input.entry
+    const isCurrent = () =>
+      input.lock.epoch === entry.epoch && warm.get(input.sessionID) === entry && !isSuspended(entry)
+    if (!isCurrent()) return
+    const initialBindings = entry.session.bindings()
+    if (!entry.persisted && entry.cellCounter === 0 && initialBindings.length === 0) {
+      entry.dirty = false
+      entry.pendingMessageIDs.clear()
+      if (isCurrent()) touchWarm(input.sessionID, entry)
+      evictIfNeeded(input.sessionID)
+      return
+    }
+    yield* unloadCold(entry)
+    if (!isCurrent()) return
+    const snapshot = yield* entry.session.save().pipe(Effect.exit)
+    if (!isCurrent()) return
+    if (Exit.isFailure(snapshot)) {
+      yield* Effect.logWarning("failed to capture Code Mode REPL snapshot", {
+        sessionID: input.sessionID,
+        cause: String(snapshot.cause),
+      })
+      entry.dirty = false
+      entry.pendingMessageIDs.clear()
+    } else {
+      const raw = CodeMode.toBytes(snapshot.value)
+      if (entry.db === undefined) {
+        entry.bytes = WARM_SESSION_OVERHEAD_BYTES + raw.byteLength
+      } else {
+        let visibleSeq = entry.maxVisibleSeq
+        const ids = [...entry.pendingMessageIDs]
+        if (ids.length > 0) {
+          const rows = yield* entry.db
+            .select({ seq: SessionMessageTable.seq })
+            .from(SessionMessageTable)
+            .where(and(eq(SessionMessageTable.session_id, input.sessionID), inArray(SessionMessageTable.id, ids)))
+            .all()
+            .pipe(Effect.orDie)
+          for (const row of rows) if (row.seq > visibleSeq) visibleSeq = row.seq
+        }
+        if (!isCurrent()) return
+        entry.maxVisibleSeq = visibleSeq
+        const persisted = yield* saveRow(entry.db, {
+          sessionID: input.sessionID,
+          modeKey: entry.modeKey,
+          build: snapshot.value.header.build,
+          visibleSeq,
+          raw,
+          bindings: entry.session.bindings(),
+          store: entry.store,
+          now: nowMs(),
+        }).pipe(Effect.exit)
+        if (Exit.isSuccess(persisted)) {
+          entry.bytes = persisted.value
+          entry.persisted = true
+        } else {
+          yield* Effect.logWarning("failed to persist Code Mode REPL snapshot", {
+            sessionID: input.sessionID,
+            bytes: raw.byteLength,
+            cause: String(persisted.cause),
+          })
+        }
+      }
+      entry.dirty = false
+      entry.pendingMessageIDs.clear()
+    }
+    if (isCurrent()) touchWarm(input.sessionID, entry)
+    evictIfNeeded(input.sessionID)
+  })
+
+  const commitEntryIfIdle = (lock: SessionLock, sessionID: SessionSchema.ID, entry: WarmEntry): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      entry.committing++
+      return lock.semaphore
+        .withPermit(
+          Effect.gen(function* () {
+            if (
+              lock.epoch !== entry.epoch ||
+              entry.runs.size > 0 ||
+              entry.resumed !== undefined ||
+              isSuspended(entry) ||
+              warm.get(sessionID) !== entry ||
+              !entry.dirty
+            ) {
+              return
+            }
+            yield* commitEntry({ lock, sessionID, entry })
+          }),
+        )
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              entry.committing--
+              detachEntryIfIdle(lock, entry)
+              dropLockIfIdle(sessionID, lock)
+            }),
+          ),
+        )
+    })
+
+  const flushSuspendedOnce = (sessionID: SessionSchema.ID, entry: WarmEntry): Effect.Effect<void> => {
+    if (entry.flushing !== undefined) return entry.flushing
+    const gate = Deferred.makeUnsafe<void>()
+    const effect = Deferred.await(gate)
+    entry.flushing = effect
+    return Effect.gen(function* () {
+      if (warm.get(sessionID) === entry) warm.delete(sessionID)
+      entry.resumed = undefined
+      if (entry.db !== undefined) yield* flushPendingBlobs(entry.db, sessionID, entry)
+    }).pipe(
+      Effect.uninterruptible,
+      Effect.onExit((exit) =>
         Effect.suspend(() => {
-          // Detach from warm before session.suspend() starts so concurrent program() calls cannot pick it up.
-          entry.suspended = true
-          if (warm.get(sessionID) === entry) warm.delete(sessionID)
-          return entry.session.suspend(options)
+          if (Exit.isFailure(exit) && entry.flushing === effect) entry.flushing = undefined
+          return Deferred.done(gate, exit)
         }),
       ),
-      Effect.tap(() => flushSuspendedOnce(sessionID, entry)),
     )
-  }).pipe(
-    Effect.onExit((exit) =>
-      Effect.suspend(() => {
-        if (Exit.isFailure(exit)) {
-          entry.suspended = false
-          if (entry.suspending === shared) entry.suspending = undefined
-          const lock = locks.get(sessionID)
-          if (wasWarm && lock !== undefined && lock.epoch === entry.epoch && !warm.has(sessionID)) {
-            touchWarm(sessionID, entry)
+  }
+
+  const suspendEntryOnce = (
+    sessionID: SessionSchema.ID,
+    entry: WarmEntry,
+    options: CodeMode.SuspendOptions | undefined,
+    onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>,
+  ): Effect.Effect<CodeMode.Suspended, CodeMode.SuspendError> => {
+    if (entry.suspendState._tag === "Suspending") return entry.suspendState.shared
+    if (entry.suspendState._tag === "Suspended" && entry.suspendState.shared !== undefined) {
+      return entry.suspendState.shared
+    }
+    const gate = Deferred.makeUnsafe<CodeMode.Suspended, CodeMode.SuspendError>()
+    const shared = Deferred.await(gate)
+    entry.suspendState = { _tag: "Suspending", shared }
+    const wasWarm = warm.get(sessionID) === entry
+    return Effect.suspend(() => {
+      const precheck = onBeforeSuspend === undefined ? Effect.void : onBeforeSuspend([...entry.runs.keys()])
+      return precheck.pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            // Detach from warm before session.suspend() starts so concurrent program() calls cannot pick it up.
+            if (warm.get(sessionID) === entry) warm.delete(sessionID)
+            return entry.session.suspend(options)
+          }),
+        ),
+        Effect.tap(() => flushSuspendedOnce(sessionID, entry)),
+      )
+    }).pipe(
+      Effect.onExit((exit) =>
+        Effect.suspend(() => {
+          if (Exit.isSuccess(exit)) {
+            entry.suspendState = { _tag: "Suspended", shared }
+          } else {
+            if (entry.suspendState._tag === "Suspending" && entry.suspendState.shared === shared) {
+              entry.suspendState = { _tag: "Live" }
+            }
+            const lock = locks.get(sessionID)
+            if (wasWarm && lock !== undefined && lock.epoch === entry.epoch && !warm.has(sessionID)) {
+              touchWarm(sessionID, entry)
+            }
+          }
+          return Deferred.done(gate, exit)
+        }),
+      ),
+    )
+  }
+
+  const dropResumed = (sessionID: SessionSchema.ID, runID: string, snapshotBytes?: Uint8Array): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const lock = locks.get(sessionID)
+      let target:
+        | { readonly entry: WarmEntry; readonly program: CodeMode.Program<never, CodeMode.SnapshotError> }
+        | undefined
+      if (lock !== undefined) {
+        for (const entry of lock.liveEntries) {
+          const program = entry.resumed?.programs.get(runID)
+          if (program === undefined) continue
+          entry.resumed!.programs.delete(runID)
+          if (entry.resumed!.programs.size === 0) entry.resumed = undefined
+          target = { entry, program }
+          break
+        }
+      }
+      if (target === undefined) {
+        if (snapshotBytes !== undefined && isSuspendedSession(snapshotBytes)) {
+          const targetLock = lockFor(sessionID)
+          const hash = sha256(snapshotBytes)
+          if (!targetLock.consumedHashes.has(hash)) {
+            const pending = targetLock.pendingDroppedRuns.get(hash) ?? new Set<string>()
+            pending.add(runID)
+            targetLock.pendingDroppedRuns.set(hash, pending)
           }
         }
-        return Deferred.done(gate, exit)
-      }),
-    ),
-  )
-}
+        return
+      }
+      yield* cancelProgram(target.program)
+      const entry = target.entry
+      if (entry.resumed === undefined && entry.runs.size === 0 && entry.dirty && !isSuspended(entry)) {
+        yield* commitEntryIfIdle(lock!, sessionID, entry)
+      }
+      detachEntryIfIdle(lock!, entry)
+      dropLockIfIdle(sessionID, lock!)
+      evictIfNeeded(sessionID)
+    }).pipe(Effect.uninterruptible)
 
-function managedProgram<R>(input: {
-  readonly db: DB | undefined
-  readonly sessionID: SessionSchema.ID
-  readonly messageID: SessionMessage.ID | undefined
-  readonly runID: string
-  readonly modeKey: string
-  readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
-  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
-  readonly prepare: (lock: SessionLock, startEpoch: number) => Effect.Effect<ActiveCell<R>, CodeMode.SnapshotError>
-}): CodeMode.Program<R, CodeMode.SnapshotError> {
-  const started = Deferred.makeUnsafe<ActiveCell<R>, CodeMode.SuspendError>()
-  const formatOutcome = (raw: CodeMode.Outcome): CodeMode.Outcome =>
-    raw.ok === false && input.onParseError !== undefined ? { ...raw, error: input.onParseError(raw.error) } : raw
-  let finishedOutcome: CodeMode.Outcome | undefined
-  const currentOutcome = () => finishedOutcome
+  const isEmpty = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) {
+    const lock = locks.get(sessionID)
+    if (lock !== undefined && (lock.acquiring > 0 || lock.liveEntries.size > 0)) return false
+    const cached = warm.get(sessionID)
+    if (entryBusy(cached)) return false
+    if (cached?.modeKey === expectedModeKey) return false
+    const row = yield* db
+      .select({ metadata: CodeModeReplSessionTable.metadata })
+      .from(CodeModeReplSessionTable)
+      .where(eq(CodeModeReplSessionTable.session_id, sessionID))
+      .get()
+      .pipe(Effect.orDie)
+    if (row === undefined) return true
+    return row.metadata?.mode !== expectedModeKey || row.metadata?.build !== currentBuildId()
+  })
 
-  return {
-    run: () =>
-      Effect.suspend(() => {
-        const lock = lockFor(input.sessionID)
-        let activeEntry: WarmEntry | undefined
-        let blobFailed = false
-        let released = false
-        const removeRun = () => {
-          if (released || activeEntry === undefined) return
-          released = true
-          activeEntry.activeRuns.delete(input.runID)
-          activeEntry.backgroundRuns.delete(input.runID)
-        }
-        return Effect.gen(function* () {
-          lock.acquiring++
-          const active = yield* lock.semaphore
-            .withPermit(
-              Effect.gen(function* () {
-                const startEpoch = lock.epoch
-                const prepared = yield* input
-                  .prepare(lock, startEpoch)
-                  .pipe(
-                    Effect.tapError(() =>
-                      Deferred.fail(
+  const releaseSession = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
+    forget(sessionID)
+    yield* deletePersistedInTx(db, sessionID)
+  })
+
+  const releaseFrom = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, seq: number) {
+    forget(sessionID)
+    const row = yield* db
+      .select({ visible_seq: CodeModeReplSessionTable.visible_seq })
+      .from(CodeModeReplSessionTable)
+      .where(eq(CodeModeReplSessionTable.session_id, sessionID))
+      .get()
+      .pipe(Effect.orDie)
+    if (row === undefined || row.visible_seq < seq) return
+    yield* deletePersistedInTx(db, sessionID)
+  })
+
+  const fork = Effect.fnUntraced(function* (
+    db: DB,
+    sourceID: SessionSchema.ID,
+    targetID: SessionSchema.ID,
+    throughSeq: number | undefined,
+  ) {
+    if (throughSeq === undefined) return
+    forget(targetID)
+    const row = yield* db
+      .select()
+      .from(CodeModeReplSessionTable)
+      .where(eq(CodeModeReplSessionTable.session_id, sourceID))
+      .get()
+      .pipe(Effect.orDie)
+    if (row === undefined || row.visible_seq > throughSeq) return
+    yield* db
+      .insert(CodeModeReplSessionTable)
+      .values({ ...row, session_id: targetID })
+      .onConflictDoUpdate({
+        target: CodeModeReplSessionTable.session_id,
+        set: {
+          visible_seq: row.visible_seq,
+          root_blob: row.root_blob,
+          bytes: row.bytes,
+          metadata: row.metadata,
+          time_updated: row.time_updated,
+        },
+      })
+      .run()
+      .pipe(Effect.orDie)
+    const refs = yield* db
+      .select({ hash: CodeModeReplBlobRefTable.hash })
+      .from(CodeModeReplBlobRefTable)
+      .where(eq(CodeModeReplBlobRefTable.session_id, sourceID))
+      .all()
+      .pipe(Effect.orDie)
+    for (const batch of DatabaseBatch.batches(refs, 2)) {
+      yield* db
+        .insert(CodeModeReplBlobRefTable)
+        .values(batch.map((ref) => ({ session_id: targetID, hash: ref.hash })))
+        .onConflictDoNothing()
+        .run()
+        .pipe(Effect.orDie)
+    }
+  })
+
+  const managedProgram = <R>(input: {
+    readonly db: DB | undefined
+    readonly sessionID: SessionSchema.ID
+    readonly messageID: SessionMessage.ID | undefined
+    readonly runID: string
+    readonly modeKey: string
+    readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
+    readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
+    readonly prepare: (lock: SessionLock, startEpoch: number) => Effect.Effect<ActiveCell<R>, CodeMode.SnapshotError>
+  }): CodeMode.Program<R, CodeMode.SnapshotError> => {
+    const started = Deferred.makeUnsafe<ActiveCell<R>, CodeMode.SuspendError>()
+    const formatOutcome = (raw: CodeMode.Outcome): CodeMode.Outcome =>
+      raw.ok === false && input.onParseError !== undefined ? { ...raw, error: input.onParseError(raw.error) } : raw
+    let finishedOutcome: CodeMode.Outcome | undefined
+    const currentOutcome = () => finishedOutcome
+
+    return {
+      run: () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const lock = lockFor(input.sessionID)
+            let blobFailed = false
+
+            // Acquire a scoped run lease: release runs exactly once on completion, error, or interruption.
+            const active = yield* Effect.acquireRelease(
+              Effect.acquireUseRelease(
+                Effect.sync(() => {
+                  lock.acquiring++
+                  lock.pendingRuns.add(input.runID)
+                }),
+                () =>
+                  lock.semaphore.withPermit(
+                    Effect.gen(function* () {
+                      const prepared = yield* input
+                        .prepare(lock, lock.epoch)
+                        .pipe(
+                          Effect.tapError(() =>
+                            Deferred.fail(
+                              started,
+                              new CodeMode.SuspendError({ message: "The REPL cell did not start.", running: [] }),
+                            ),
+                          ),
+                        )
+                      lock.liveEntries.add(prepared.entry)
+                      lock.pendingRuns.delete(input.runID)
+                      const role: RunRole = pendingBackground.delete(input.runID) ? "bg" : "fg"
+                      prepared.entry.runs.set(input.runID, role)
+                      return prepared
+                    }),
+                  ),
+                (_, exit) =>
+                  Effect.sync(() => {
+                    if (Exit.isFailure(exit)) {
+                      Deferred.doneUnsafe(
                         started,
-                        new CodeMode.SuspendError({ message: "The REPL cell did not start.", running: [] }),
-                      ),
-                    ),
-                  )
-                activeEntry = prepared.entry
-                lock.liveEntries.add(prepared.entry)
-                prepared.entry.activeRuns.add(input.runID)
-                return prepared
-              }),
-            )
-            .pipe(Effect.ensuring(Effect.sync(() => void lock.acquiring--)))
-
-          const cellFiber = yield* active.cell.run().pipe(
-            Effect.catch((error) =>
-              Effect.gen(function* () {
-                blobFailed = true
-                yield* lock.semaphore.withPermit(
-                  Effect.gen(function* () {
-                    if (lock.epoch !== active.entry.epoch) return
-                    lock.epoch++
-                    if (warm.get(input.sessionID) === active.entry) warm.delete(input.sessionID)
-                    active.entry.resumed = undefined
-                    if (input.db !== undefined) yield* deletePersisted(input.db, input.sessionID)
+                        Exit.fail(new CodeMode.SuspendError({ message: "The REPL cell did not start.", running: [] })),
+                      )
+                    }
+                    lock.acquiring--
+                    lock.pendingRuns.delete(input.runID)
+                    dropLockIfIdle(input.sessionID, lock)
                   }),
-                )
-                return {
-                  ok: false as const,
-                  error: { kind: "ExecutionFailure" as const, message: error.message },
-                  toolCalls: [],
-                }
-              }),
-            ),
-            Effect.forkScoped,
-          )
-          // Let cell.run() enter psychoscript's prepareCell() synchronously before suspend() observes `started`.
-          yield* Effect.yieldNow
-          yield* Deferred.succeed(started, active)
-          const rawOutcome: CodeMode.Outcome = yield* Fiber.join(cellFiber)
-
-          if (rawOutcome.ok === "suspended") {
-            yield* flushSuspendedOnce(input.sessionID, active.entry)
-            finishedOutcome = rawOutcome
-            return rawOutcome
-          }
-
-          const outcome = formatOutcome(rawOutcome)
-          finishedOutcome = outcome
-          if (!blobFailed && lock.epoch === active.entry.epoch) {
-            active.entry.dirty = true
-            if (input.messageID !== undefined) active.entry.pendingMessageIDs.add(input.messageID)
-          }
-          const shouldCommit =
-            !blobFailed &&
-            lock.epoch === active.entry.epoch &&
-            active.entry.activeRuns.size === 1 &&
-            active.entry.resumed === undefined &&
-            !active.entry.suspended
-          if (shouldCommit) {
-            active.entry.committing++
-            removeRun()
-            yield* commitEntryIfIdle(lock, input.sessionID, active.entry).pipe(
-              Effect.ensuring(Effect.sync(() => void active.entry.committing--)),
-            )
-            return outcome
-          }
-          removeRun()
-          if ((blobFailed || lock.epoch !== active.entry.epoch) && active.entry.activeRuns.size === 0) {
-            if (warm.get(input.sessionID) === active.entry) warm.delete(input.sessionID)
-            active.entry.store.pending.clear()
-          }
-          return outcome
-        }).pipe(
-          Effect.scoped,
-          Effect.ensuring(
-            Deferred.fail(
-              started,
-              new CodeMode.SuspendError({ message: "The REPL cell ended before starting.", running: [] }),
-            ).pipe(
-              Effect.andThen(
+              ),
+              (lease) =>
                 Effect.suspend(() => {
-                  const entry = activeEntry
-                  removeRun()
-                  const needsDeferredCommit =
-                    entry !== undefined &&
-                    !blobFailed &&
+                  const entry = lease.entry
+                  pendingBackground.delete(input.runID)
+                  entry.runs.delete(input.runID)
+                  const invalidated = blobFailed || lock.epoch !== entry.epoch
+                  if (invalidated && entry.runs.size === 0) {
+                    if (warm.get(input.sessionID) === entry) warm.delete(input.sessionID)
+                    entry.store.pending.clear()
+                  }
+                  const needsCommit =
+                    !invalidated &&
                     entry.dirty &&
-                    !entry.suspended &&
-                    entry.activeRuns.size === 0 &&
+                    entry.suspendState._tag === "Live" &&
+                    entry.runs.size === 0 &&
                     entry.resumed === undefined &&
-                    lock.epoch === entry.epoch &&
                     warm.get(input.sessionID) === entry
-                  const flush = needsDeferredCommit ? commitEntryIfIdle(lock, input.sessionID, entry) : Effect.void
-                  return flush.pipe(
+                  const flush = needsCommit ? commitEntryIfIdle(lock, input.sessionID, entry) : Effect.void
+                  const deferredCleanup =
+                    entry.pendingCleanup &&
+                    entry.runs.size === 0 &&
+                    entry.db !== undefined &&
+                    warm.get(input.sessionID) === undefined
+                      ? lock.semaphore.withPermit(
+                          Effect.suspend(() => {
+                            if (!entry.pendingCleanup || entry.runs.size > 0 || lock.liveEntries.size > 1) {
+                              return Effect.void
+                            }
+                            entry.pendingCleanup = false
+                            return warm.get(input.sessionID) === undefined
+                              ? deletePersisted(entry.db!, input.sessionID)
+                              : Effect.void
+                          }),
+                        )
+                      : Effect.void
+                  return Deferred.fail(
+                    started,
+                    new CodeMode.SuspendError({ message: "The REPL cell ended before starting.", running: [] }),
+                  ).pipe(
+                    Effect.andThen(flush),
+                    Effect.andThen(deferredCleanup),
                     Effect.ensuring(
                       Effect.sync(() => {
-                        if (entry !== undefined) {
-                          if (!entryBusy(entry)) entry.lastUsedAt = Date.now()
-                          detachEntryIfIdle(lock, entry)
+                        if (
+                          entry.runs.size === 0 &&
+                          entry.resumed === undefined &&
+                          entry.suspendState._tag === "Suspended"
+                        ) {
+                          entry.suspendState = { _tag: "Suspended" }
                         }
+                        if (!entryBusy(entry)) entry.lastUsedAt = nowMs()
+                        detachEntryIfIdle(lock, entry)
                         dropLockIfIdle(input.sessionID, lock)
                         evictIfNeeded(input.sessionID)
                       }),
                     ),
                   )
                 }),
-              ),
-            ),
-          ),
-        )
-      }),
-    suspend: (options) =>
-      Effect.gen(function* () {
-        if (finishedOutcome !== undefined) return finishedOutcome
-        const active = yield* Deferred.await(started)
-        if (finishedOutcome !== undefined) return finishedOutcome
-        if (!active.entry.activeRuns.has(input.runID)) {
-          const outcome = yield* active.cell.suspend(options)
-          if (outcome.ok === "suspended") {
-            yield* flushSuspendedOnce(input.sessionID, active.entry)
-            return outcome
-          }
-          return formatOutcome(outcome)
-        }
-        const suspended = yield* suspendEntryOnce(input.sessionID, active.entry, options, input.onBeforeSuspend)
-        const settled = currentOutcome()
-        if (settled !== undefined && settled.ok !== "suspended") return settled
-        if (!snapshotContainsRun(suspended.state, input.runID)) {
-          const own = yield* active.cell.suspend(options)
-          return own.ok === "suspended" ? own : formatOutcome(own)
-        }
-        return suspended
-      }),
-  }
-}
+            )
 
-/**
- * Wraps one REPL cell execution as a `CodeMode.Program` so `CodeModeTool.launch` runs it with the
- * existing tool-call progress, permission nesting, file-diff tracking, handoff suspend, and job machinery.
- */
-export function program<R>(input: {
-  readonly db: DB | undefined
-  readonly sessionID: SessionSchema.ID
-  readonly messageID: SessionMessage.ID | undefined
-  readonly runID: string
-  readonly runtime: CodeMode.Runtime<R>
-  readonly extensions: ReadonlyArray<Extension.Extension>
-  readonly modeKey: string
-  readonly location?: Location.Ref | undefined
-  readonly subagent?: boolean | undefined
-  readonly code: string
-  readonly bindings: Readonly<Record<string, CodeMode.DataValue>> | undefined
-  readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
-  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
-}): CodeMode.Program<R, CodeMode.SnapshotError> {
-  return managedProgram({
-    db: input.db,
-    sessionID: input.sessionID,
-    messageID: input.messageID,
-    runID: input.runID,
-    modeKey: input.modeKey,
-    onParseError: input.onParseError,
-    onBeforeSuspend: input.onBeforeSuspend,
-    prepare: (lock, initialEpoch) =>
-      Effect.gen(function* () {
-        let epoch = initialEpoch
-        const loc = input.location === undefined ? undefined : locationKey(input.location)
-        const acquire = Effect.gen(function* () {
-          const cached = warm.get(input.sessionID)
-          if (cached !== undefined && cached.epoch === epoch && !cached.suspended && cached.suspending === undefined) {
-            if (loc !== undefined) cached.location = loc
-            if (input.subagent !== undefined) cached.subagent = input.subagent
-            if (cached.runtime === input.runtime && cached.modeKey === input.modeKey) return cached
-            if (cached.modeKey === input.modeKey && entryBusy(cached)) {
-              // Defer runtime swap while another cell is actively running on this interpreter.
-              return cached
+            const cellFiber = yield* active.cell.run().pipe(
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  blobFailed = true
+                  yield* lock.semaphore.withPermit(
+                    Effect.gen(function* () {
+                      if (lock.epoch !== active.entry.epoch) return
+                      lock.epoch++
+                      if (warm.get(input.sessionID) === active.entry) warm.delete(input.sessionID)
+                      active.entry.resumed = undefined
+                      // Defer deleting persisted blobs while a sibling cell can still fault them in.
+                      if (input.db !== undefined) {
+                        if (active.entry.runs.size <= 1 && lock.liveEntries.size <= 1) {
+                          yield* deletePersisted(input.db, input.sessionID)
+                        } else {
+                          active.entry.pendingCleanup = true
+                        }
+                      }
+                    }),
+                  )
+                  return {
+                    ok: false as const,
+                    error: { kind: "ExecutionFailure" as const, message: error.message },
+                    toolCalls: [],
+                  }
+                }),
+              ),
+              Effect.forkScoped,
+            )
+            // Let cell.run() enter psychoscript's prepareCell() synchronously before suspend() observes `started`.
+            yield* Effect.yieldNow
+            yield* Deferred.succeed(started, active)
+            const rawOutcome: CodeMode.Outcome = yield* Fiber.join(cellFiber)
+
+            if (rawOutcome.ok === "suspended") {
+              yield* flushSuspendedOnce(input.sessionID, active.entry)
+              finishedOutcome = rawOutcome
+              return rawOutcome
             }
-            if (cached.modeKey === input.modeKey) {
-              // Tool inventory changed (e.g. MCP added/removed): transfer state onto the new runtime.
-              yield* cached.session.unload().pipe(Effect.ignore)
-              const saved = yield* cached.session.save().pipe(Effect.option)
-              if (saved._tag === "Some") {
-                const restored = yield* input.runtime.experimental
-                  .restore(saved.value, { extensions: input.extensions, store: cached.store.store })
-                  .pipe(Effect.option)
+
+            const outcome = formatOutcome(rawOutcome)
+            finishedOutcome = outcome
+            if (!blobFailed && lock.epoch === active.entry.epoch) {
+              active.entry.dirty = true
+              if (input.messageID !== undefined) active.entry.pendingMessageIDs.add(input.messageID)
+            }
+            return outcome
+          }),
+        ),
+      suspend: (options) =>
+        Effect.gen(function* () {
+          if (finishedOutcome !== undefined) return finishedOutcome
+          const active = yield* Deferred.await(started)
+          if (finishedOutcome !== undefined) return finishedOutcome
+          if (!active.entry.runs.has(input.runID)) {
+            const outcome = yield* active.cell.suspend(options)
+            if (outcome.ok === "suspended") {
+              yield* flushSuspendedOnce(input.sessionID, active.entry)
+              return outcome
+            }
+            return formatOutcome(outcome)
+          }
+          const suspended = yield* suspendEntryOnce(input.sessionID, active.entry, options, input.onBeforeSuspend)
+          const settled = currentOutcome()
+          if (settled !== undefined && settled.ok !== "suspended") return settled
+          if (!snapshotContainsRun(suspended.state, input.runID)) {
+            const own = yield* active.cell.suspend(options)
+            return own.ok === "suspended" ? own : formatOutcome(own)
+          }
+          return suspended
+        }),
+    }
+  }
+
+  const program = <R>(input: ProgramInput<R>): CodeMode.Program<R, CodeMode.SnapshotError> =>
+    managedProgram({
+      db: input.db,
+      sessionID: input.sessionID,
+      messageID: input.messageID,
+      runID: input.runID,
+      modeKey: input.modeKey,
+      onParseError: input.onParseError,
+      onBeforeSuspend: input.onBeforeSuspend,
+      prepare: (lock, initialEpoch) =>
+        Effect.gen(function* () {
+          let epoch = initialEpoch
+          const loc = input.location === undefined ? undefined : locationKey(input.location)
+          const acquire = Effect.gen(function* () {
+            const cached = warm.get(input.sessionID)
+            if (cached !== undefined && cached.epoch === epoch && cached.suspendState._tag === "Live") {
+              if (loc !== undefined) cached.location = loc
+              if (input.subagent !== undefined) cached.subagent = input.subagent
+              if (cached.runtime === input.runtime && cached.modeKey === input.modeKey) return cached
+              if (cached.modeKey === input.modeKey && entryBusy(cached)) {
+                // Defer runtime swap while another cell is actively running on this interpreter.
+                return cached
+              }
+              if (cached.modeKey === input.modeKey) {
+                // Tool inventory changed (e.g. MCP added/removed): transfer state onto the new runtime.
+                yield* cached.session.unload().pipe(Effect.ignore)
+                const saved = yield* cached.session.save().pipe(Effect.option)
+                if (saved._tag === "Some") {
+                  const restored = yield* input.runtime.experimental
+                    .restore(saved.value, { extensions: input.extensions, store: cached.store.store })
+                    .pipe(Effect.option)
+                  if (restored._tag === "Some") {
+                    const next = makeWarmEntry({
+                      session: restored.value as unknown as CodeMode.Session<never>,
+                      runtime: input.runtime,
+                      modeKey: input.modeKey,
+                      store: cached.store,
+                      db: input.db,
+                      location: loc ?? cached.location,
+                      subagent: input.subagent ?? cached.subagent,
+                      bytes: cached.bytes,
+                      cellCounter: cached.cellCounter,
+                      epoch,
+                      dirty: cached.dirty,
+                      persisted: cached.persisted,
+                      maxVisibleSeq: cached.maxVisibleSeq,
+                    })
+                    for (const id of cached.pendingMessageIDs) next.pendingMessageIDs.add(id)
+                    touchWarm(input.sessionID, next)
+                    return next
+                  }
+                }
+              }
+              warm.delete(input.sessionID)
+              cached.resumed = undefined
+              detachEntryIfIdle(lock, cached)
+              epoch = ++lock.epoch
+              // Skip deleting persisted blobs while an older-epoch cell can still lazy-fault them; next save overwrites.
+              yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
+            }
+
+            let clearedState: "cleared" | "busy" = "cleared"
+            if (input.db !== undefined) {
+              const row = yield* input.db
+                .select()
+                .from(CodeModeReplSessionTable)
+                .where(eq(CodeModeReplSessionTable.session_id, input.sessionID))
+                .get()
+                .pipe(Effect.orDie)
+              if (row !== undefined) {
+                const tracked = makeStore(input.db, undefined)
+                const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
+                const restored =
+                  raw._tag === "Some" &&
+                  row.metadata?.mode === input.modeKey &&
+                  row.metadata?.build === currentBuildId()
+                    ? yield* input.runtime.experimental
+                        .restore(raw.value, { extensions: input.extensions, store: tracked.store })
+                        .pipe(Effect.option)
+                    : { _tag: "None" as const }
                 if (restored._tag === "Some") {
+                  const session = restored.value as unknown as CodeMode.Session<never>
                   const next = makeWarmEntry({
-                    session: restored.value as unknown as CodeMode.Session<never>,
+                    session,
                     runtime: input.runtime,
                     modeKey: input.modeKey,
-                    store: cached.store,
+                    store: tracked,
                     db: input.db,
-                    location: loc ?? cached.location,
-                    subagent: input.subagent ?? cached.subagent,
-                    bytes: cached.bytes,
-                    cellCounter: cached.cellCounter,
+                    location: loc,
+                    subagent: input.subagent,
+                    bytes: WARM_SESSION_OVERHEAD_BYTES + row.bytes,
+                    cellCounter: maxLastCell(session.bindings()),
                     epoch,
-                    dirty: cached.dirty,
-                    maxVisibleSeq: cached.maxVisibleSeq,
+                    persisted: true,
+                    maxVisibleSeq: row.visible_seq,
                   })
-                  for (const id of cached.pendingMessageIDs) next.pendingMessageIDs.add(id)
                   touchWarm(input.sessionID, next)
                   return next
                 }
+                clearedState = yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
               }
             }
-            warm.delete(input.sessionID)
-            const stillRunning = cached.activeRuns.size > 0
-            cached.resumed = undefined
-            detachEntryIfIdle(lock, cached)
-            epoch = ++lock.epoch
-            // Skip deleting persisted blobs while an older-epoch cell can still lazy-fault them; next save overwrites.
-            if (input.db !== undefined && !stillRunning) yield* deletePersisted(input.db, input.sessionID)
-          }
 
-          if (input.db !== undefined) {
-            const row = yield* input.db
-              .select()
-              .from(CodeModeReplSessionTable)
-              .where(eq(CodeModeReplSessionTable.session_id, input.sessionID))
-              .get()
-              .pipe(Effect.orDie)
-            if (row !== undefined) {
-              const tracked = makeStore(input.db, undefined)
-              const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
-              const restored =
-                raw._tag === "Some" && row.metadata?.mode === input.modeKey && row.metadata?.build === currentBuildId()
-                  ? yield* input.runtime.experimental
-                      .restore(raw.value, { extensions: input.extensions, store: tracked.store })
-                      .pipe(Effect.option)
-                  : { _tag: "None" as const }
-              if (restored._tag === "Some") {
-                const session = restored.value as unknown as CodeMode.Session<never>
-                const next = makeWarmEntry({
-                  session,
-                  runtime: input.runtime,
-                  modeKey: input.modeKey,
-                  store: tracked,
-                  db: input.db,
-                  location: loc,
-                  subagent: input.subagent,
-                  bytes: WARM_SESSION_OVERHEAD_BYTES + row.bytes,
-                  cellCounter: maxLastCell(session.bindings()),
-                  epoch,
-                  maxVisibleSeq: row.visible_seq,
-                })
-                touchWarm(input.sessionID, next)
-                return next
-              }
-              if (lock.liveEntries.size === 0) yield* deletePersisted(input.db, input.sessionID)
+            // When older-epoch rows may still remain in SQLite, pass undefined so the next save queries and prunes them.
+            const tracked = makeStore(input.db, clearedState === "cleared" ? new Set() : undefined)
+            const fresh = makeWarmEntry({
+              session: input.runtime.experimental.session(undefined, {
+                extensions: input.extensions,
+                runId: input.runID,
+                store: tracked.store,
+              }) as unknown as CodeMode.Session<never>,
+              runtime: input.runtime,
+              modeKey: input.modeKey,
+              store: tracked,
+              db: input.db,
+              location: loc,
+              subagent: input.subagent,
+              bytes: WARM_SESSION_OVERHEAD_BYTES,
+              cellCounter: 0,
+              epoch,
+            })
+            touchWarm(input.sessionID, fresh)
+            return fresh
+          })
+
+          const entry = yield* acquire
+          evictIfNeeded(input.sessionID)
+          const typedSession = entry.session as unknown as CodeMode.Session<R>
+          return {
+            entry,
+            cell: typedSession.program(input.code, input.bindings, { runId: input.runID }),
+          }
+        }),
+    })
+
+  const resume = <R>(input: ResumeInput<R>): CodeMode.Program<R, CodeMode.SnapshotError> =>
+    managedProgram({
+      db: input.db,
+      sessionID: input.sessionID,
+      messageID: input.messageID,
+      runID: input.runID,
+      modeKey: input.modeKey,
+      onBeforeSuspend: input.onBeforeSuspend,
+      prepare: (lock, initialEpoch) =>
+        Effect.gen(function* () {
+          const loc = input.location === undefined ? undefined : locationKey(input.location)
+          const stateBytes = input.state instanceof Uint8Array ? input.state : CodeMode.toBytes(input.state)
+          const stateHash = sha256(stateBytes)
+          for (const existing of lock.liveEntries) {
+            if (existing.resumed?.hash !== stateHash) continue
+            const pending = existing.resumed.programs.get(input.runID)
+            if (pending === undefined) continue
+            if (loc !== undefined) existing.location = loc
+            if (input.subagent !== undefined) existing.subagent = input.subagent
+            existing.resumed.programs.delete(input.runID)
+            if (existing.resumed.programs.size === 0) existing.resumed = undefined
+            return { entry: existing, cell: pending as unknown as CodeMode.Program<R, CodeMode.SnapshotError> }
+          }
+          if (lock.consumedHashes.has(stateHash)) {
+            return yield* Effect.fail(
+              new CodeMode.SnapshotError(`Suspended session snapshot for run ${input.runID} was already consumed.`),
+            )
+          }
+          const tracked = makeStore(input.db, undefined)
+          const resumed = yield* input.runtime.experimental.resume(input.state, {
+            extensions: input.extensions,
+            store: tracked.store,
+            runId: input.runID,
+          })
+          const remaining = new Map<string, CodeMode.Program<never, CodeMode.SnapshotError>>(
+            resumed.programs.map((item) => [
+              item.runId,
+              item.program as unknown as CodeMode.Program<never, CodeMode.SnapshotError>,
+            ]),
+          )
+          const matched = remaining.get(input.runID)
+          if (matched !== undefined) {
+            remaining.delete(input.runID)
+          } else if (resumed.programs.length === 1) {
+            remaining.clear()
+          } else {
+            return yield* Effect.fail(
+              new CodeMode.SnapshotError(`Suspended session snapshot does not contain run ${input.runID}.`),
+            )
+          }
+          const droppedForHash = lock.pendingDroppedRuns.get(stateHash)
+          if (droppedForHash !== undefined) {
+            lock.pendingDroppedRuns.delete(stateHash)
+            for (const droppedID of droppedForHash) {
+              const dropped = remaining.get(droppedID)
+              if (dropped === undefined) continue
+              remaining.delete(droppedID)
+              yield* cancelProgram(dropped)
             }
           }
-
-          const tracked = makeStore(input.db, new Set())
-          const fresh = makeWarmEntry({
-            session: input.runtime.experimental.session(undefined, {
-              extensions: input.extensions,
-              runId: input.runID,
-              store: tracked.store,
-            }) as unknown as CodeMode.Session<never>,
+          const prev = warm.get(input.sessionID)
+          const epoch = prev !== undefined || lock.liveEntries.size > 0 ? ++lock.epoch : initialEpoch
+          if (prev !== undefined) {
+            prev.resumed = undefined
+            detachEntryIfIdle(lock, prev)
+          }
+          const existingSeq =
+            input.db === undefined
+              ? 0
+              : ((yield* input.db
+                  .select({ seq: CodeModeReplSessionTable.visible_seq })
+                  .from(CodeModeReplSessionTable)
+                  .where(eq(CodeModeReplSessionTable.session_id, input.sessionID))
+                  .get()
+                  .pipe(Effect.orDie))?.seq ?? 0)
+          const session = resumed.session as unknown as CodeMode.Session<never>
+          const entry = makeWarmEntry({
+            session,
             runtime: input.runtime,
             modeKey: input.modeKey,
             store: tracked,
@@ -1178,118 +1455,42 @@ export function program<R>(input: {
             location: loc,
             subagent: input.subagent,
             bytes: WARM_SESSION_OVERHEAD_BYTES,
-            cellCounter: 0,
+            cellCounter: maxLastCell(session.bindings()),
             epoch,
+            persisted: existingSeq > 0,
+            maxVisibleSeq: existingSeq,
           })
-          touchWarm(input.sessionID, fresh)
-          return fresh
-        })
+          if (input.messageID !== undefined) entry.pendingMessageIDs.add(input.messageID)
+          if (remaining.size > 0) entry.resumed = { hash: stateHash, programs: remaining }
+          lock.consumedHashes.add(stateHash)
+          touchWarm(input.sessionID, entry)
+          evictIfNeeded(input.sessionID)
+          return {
+            entry,
+            cell: (matched ?? resumed.program) as unknown as CodeMode.Program<R, CodeMode.SnapshotError>,
+          }
+        }),
+    })
 
-        const entry = yield* acquire
-        evictIfNeeded(input.sessionID)
-        const typedSession = entry.session as unknown as CodeMode.Session<R>
-        return {
-          entry,
-          cell: typedSession.program(input.code, input.bindings, { runId: input.runID }),
-        }
-      }),
+  return Service.of({
+    program,
+    resume,
+    dropResumed,
+    isEmpty,
+    forget,
+    forgetLocation,
+    releaseSession,
+    releaseFrom,
+    fork,
+    markBackground,
+    unmarkBackground,
+    backgroundRuns,
+    activeRuns,
+    sweepIdle,
+    isWarm: (sessionID) => warm.has(sessionID),
   })
-}
+})
 
-/**
- * Resumes a suspended mid-cell REPL snapshot after a planned server handoff, committing the session's
- * updated idle snapshot once the resumed cell finishes (or supporting another chained suspend).
- */
-export function resume<R>(input: {
-  readonly db: DB | undefined
-  readonly sessionID: SessionSchema.ID
-  readonly messageID: SessionMessage.ID | undefined
-  readonly runID: string
-  readonly runtime: CodeMode.Runtime<R>
-  readonly extensions: ReadonlyArray<Extension.Extension>
-  readonly modeKey: string
-  readonly location?: Location.Ref | undefined
-  readonly subagent?: boolean | undefined
-  readonly state: CodeMode.Snapshot | Uint8Array
-  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
-}): CodeMode.Program<R, CodeMode.SnapshotError> {
-  return managedProgram({
-    db: input.db,
-    sessionID: input.sessionID,
-    messageID: input.messageID,
-    runID: input.runID,
-    modeKey: input.modeKey,
-    onBeforeSuspend: input.onBeforeSuspend,
-    prepare: (lock, initialEpoch) =>
-      Effect.gen(function* () {
-        const loc = input.location === undefined ? undefined : locationKey(input.location)
-        const stateBytes = input.state instanceof Uint8Array ? input.state : CodeMode.toBytes(input.state)
-        const stateHash = sha256(stateBytes)
-        for (const existing of lock.liveEntries) {
-          if (existing.resumed?.hash !== stateHash) continue
-          const pending = existing.resumed.programs.get(input.runID)
-          if (pending === undefined) continue
-          if (loc !== undefined) existing.location = loc
-          if (input.subagent !== undefined) existing.subagent = input.subagent
-          existing.resumed.programs.delete(input.runID)
-          if (existing.resumed.programs.size === 0) existing.resumed = undefined
-          return { entry: existing, cell: pending as unknown as CodeMode.Program<R, CodeMode.SnapshotError> }
-        }
-        if (lock.consumedHashes.has(stateHash)) {
-          return yield* Effect.fail(
-            new CodeMode.SnapshotError(`Suspended session snapshot for run ${input.runID} was already consumed.`),
-          )
-        }
-        const tracked = makeStore(input.db, undefined)
-        const resumed = yield* input.runtime.experimental.resume(input.state, {
-          extensions: input.extensions,
-          store: tracked.store,
-          runId: input.runID,
-        })
-        const remaining = new Map<string, CodeMode.Program<never, CodeMode.SnapshotError>>(
-          resumed.programs.map((item) => [
-            item.runId,
-            item.program as unknown as CodeMode.Program<never, CodeMode.SnapshotError>,
-          ]),
-        )
-        const matched = remaining.get(input.runID)
-        if (matched !== undefined) {
-          remaining.delete(input.runID)
-        } else if (resumed.programs.length === 1) {
-          remaining.clear()
-        } else {
-          return yield* Effect.fail(
-            new CodeMode.SnapshotError(`Suspended session snapshot does not contain run ${input.runID}.`),
-          )
-        }
-        const prev = warm.get(input.sessionID)
-        const epoch = prev !== undefined || lock.liveEntries.size > 0 ? ++lock.epoch : initialEpoch
-        if (prev !== undefined) {
-          prev.resumed = undefined
-          detachEntryIfIdle(lock, prev)
-        }
-        const session = resumed.session as unknown as CodeMode.Session<never>
-        const entry = makeWarmEntry({
-          session,
-          runtime: input.runtime,
-          modeKey: input.modeKey,
-          store: tracked,
-          db: input.db,
-          location: loc,
-          subagent: input.subagent,
-          bytes: WARM_SESSION_OVERHEAD_BYTES,
-          cellCounter: maxLastCell(session.bindings()),
-          epoch,
-        })
-        if (input.messageID !== undefined) entry.pendingMessageIDs.add(input.messageID)
-        if (remaining.size > 0) entry.resumed = { hash: stateHash, programs: remaining }
-        lock.consumedHashes.add(stateHash)
-        touchWarm(input.sessionID, entry)
-        evictIfNeeded(input.sessionID)
-        return {
-          entry,
-          cell: (matched ?? resumed.program) as unknown as CodeMode.Program<R, CodeMode.SnapshotError>,
-        }
-      }),
-  })
-}
+export const layer = Layer.effect(Service, make)
+
+export const node = makeGlobalNode({ service: Service, layer, deps: [] })

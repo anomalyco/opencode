@@ -141,6 +141,7 @@ const deliver = (input: {
   readonly closed?: Effect.Effect<boolean>
   readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
   readonly scope: Scope.Scope
+  readonly repl?: CodeModeRepl.Interface
 }) => {
   // Registered before the fork: a job that already settled, or was cancelled, completes synchronously inside
   // forkIn, so an entry added after it would leave a dead one that waitBackground waits on forever.
@@ -189,6 +190,7 @@ const deliver = (input: {
     Effect.interruptible,
     Effect.ensuring(
       Effect.sync(() => {
+        input.repl?.unmarkBackground(input.id)
         active.delete(done)
         if (active.size === 0 && deliveries.get(input.sessionID) === active) deliveries.delete(input.sessionID)
         Deferred.doneUnsafe(done, Exit.void)
@@ -217,8 +219,10 @@ export const resume = Effect.fnUntraced(function* (input: {
   readonly closed: Effect.Effect<boolean>
   readonly execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>
   readonly started: Effect.Effect<void>
+  readonly repl?: CodeModeRepl.Interface
 }) {
   const result = yield* Deferred.make<Tool.NormalizedResult, Tool.Error>()
+  input.repl?.markBackground(input.sessionID, input.background.id)
   yield* input.jobs.start({
     id: input.background.id,
     type: "codemode",
@@ -240,6 +244,7 @@ export const resume = Effect.fnUntraced(function* (input: {
     closed: input.closed,
     result,
     scope: input.scope,
+    repl: input.repl,
   })
 })
 
@@ -255,6 +260,7 @@ export const make = Effect.fnUntraced(function* (
   })
   if (Option.isNone(services)) return
   const { flags, output } = services.value
+  const repl = Option.getOrUndefined(yield* Effect.serviceOption(CodeModeRepl.Service))
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
     if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
@@ -309,7 +315,7 @@ export const make = Effect.fnUntraced(function* (
         }
         const job = yield* jobs.background(id)
         if (!job?.notificationID) return yield* Effect.interrupt
-        CodeModeRepl.markBackground(sessionID, id)
+        if (repl !== undefined && (yield* flags.enabled("codemode_repl"))) repl.markBackground(sessionID, id)
         // Drain the last progress publication before the tool row becomes terminal.
         yield* progress.withPermit(Deferred.succeed(detached, undefined))
         yield* deliver({
@@ -322,6 +328,7 @@ export const make = Effect.fnUntraced(function* (
           worker,
           result,
           scope,
+          repl,
         })
         const text = options?.background
           ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
