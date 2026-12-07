@@ -428,8 +428,7 @@ mod native {
                         if !running || s.active_session_id() != Some(sid.as_str()) {
                             return;
                         }
-                        tx.instant();
-                        let _ = open_target_now(s, &sid, target, driver);
+                        let _ = s.show_pane_tab(tx, |s| open_target_now(s, &sid, target, driver));
                     }));
                     Ok(Val::UNDEFINED)
                 })
@@ -496,8 +495,7 @@ mod native {
                         OWNED_TABS.with_borrow_mut(|tabs| tabs.remove(&handle_for_cb));
                         return;
                     }
-                    tx.instant();
-                    let host_id = open_target_now(s, &sid, target, driver);
+                    let host_id = s.show_pane_tab(tx, |s| open_target_now(s, &sid, target, driver));
                     let takeovers = s
                         .workspace_panes
                         .browser

@@ -10,14 +10,15 @@
 //! | the agent's words beside its activity, in a block               | `M` 20  |
 //! | two of the same kind (words, or lines of activity), in a block  | `S` 16  |
 //!
-//! Dividers, compactions, Changed files, the running turn's tail and a tool's pictures keep their
-//! own room; a row under one of them stands the room it was built with below it. A finished
-//! turn's footer (`TurnFooter`) holds its own height above the `L` (32 pt) inter-turn gap
-//! (`timeline-next/spacing.ts`, `timeline-next.css:20-22`).
+//! Dividers and compactions classify as `Who::Event` rows spaced `L` (32 pt) from prompts and
+//! agent blocks (`timeline-next/spacing.ts` `rowBlock`), while stacked dividers keep their own
+//! `DIVIDER_GAP` line-to-line (`compaction::side`). Changed files and the running turn's tail keep
+//! their own room. A finished turn's footer (`TurnFooter`) holds its own height above the `L`
+//! (32 pt) inter-turn gap (`timeline-next/spacing.ts`, `timeline-next.css:20-22`).
 //!
 //! A row holds the room over what it shows, so a row that arrives brings its own room and the
-//! settled row above it never grows after the fact; only a prompt's room is held by the row
-//! above it, as older history loads above prompts ([`space_at`]).
+//! settled row above it never grows after the fact; prompts and dividers place their top room on
+//! the row above them so older history loading above never shifts what is on screen ([`space_at`]).
 
 use opencode_kit::model::{Message, Part, Transcript};
 
@@ -206,15 +207,31 @@ pub fn block_edges(b: &Block) -> Edges {
     }
 }
 
+fn is_divider(t: &Transcript, row: &RowContent) -> bool {
+    match row {
+        RowContent::Notice { message, .. } => matches!(&t.messages[*message], Message::Notice(n) if crate::turn_errors::is_divider(n)),
+        RowContent::Compaction { message, piece, .. } => matches!(&t.messages[*message], Message::Compaction(_) if crate::compaction::is_divider(*piece)),
+        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => true,
+        _ => false,
+    }
+}
+
 fn edges_of(t: &Transcript, row: &RowContent) -> Option<Edges> {
     Some(match row {
-        RowContent::User { .. } | RowContent::Pending { .. } => edges(Who::User, Item::Line, 0.0),
+        RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. } => edges(Who::User, Item::Line, 0.0),
         RowContent::Notice { message, .. } => match &t.messages[*message] {
-            Message::Notice(n) if crate::turn_errors::is_divider(n) => return None,
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => Edges { reports: true, assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
             _ => edges(Who::Event, Item::Line, 0.0),
         },
+        RowContent::Compaction { piece, .. } => {
+            if crate::compaction::is_divider(*piece) {
+                edges(Who::Event, Item::Line, 0.0)
+            } else {
+                Edges { top: 10.0, bottom: 10.0, ..edges(Who::Event, Item::Prose, 0.0) }
+            }
+        }
+        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => edges(Who::Event, Item::Line, 0.0),
         RowContent::PendingNotice(_, subagent, _) => {
             if *subagent {
                 Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) }
@@ -277,11 +294,40 @@ pub(super) fn space_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
     for i in at.start.min(end)..end {
         let here = edges_of(t, &out[i].content);
         let Some((up, prev)) = above.replace((i, here)) else { continue };
+        let here_divider = is_divider(t, &out[i].content);
+        let up_divider = is_divider(t, &out[up].content);
+        if here_divider {
+            if let RowContent::Notice { pt, .. } = &mut out[i].content {
+                *pt = 0.0;
+            }
+            // Stacked dividers sit `DIVIDER_GAP` apart via `compaction::side`, and a divider under
+            // an active `TurnTail` carries its own `Over::Tail` gap so the running tail's height
+            // stays fixed; any other row above holds the block gap below itself (`Over::Above`).
+            out[up].under = if up_divider || matches!(out[up].content, RowContent::TurnTail { .. }) {
+                0.0
+            } else if let (Some(prev), Some(h)) = (prev, here) {
+                (gap(prev, h) - prev.bottom - h.top).max(0.0).round()
+            } else {
+                L
+            };
+            continue;
+        }
+        if matches!(out[i].content, RowContent::Compaction { piece: crate::compaction::Piece::Error, .. }) {
+            if let (Some(prev), Some(h)) = (prev, here) {
+                out[up].under = (gap(prev, h) - prev.bottom - h.top).max(0.0).round();
+            }
+            continue;
+        }
+        if up_divider && let RowContent::TurnDiff { pt, .. } = &mut out[i].content {
+            *pt = L;
+            continue;
+        }
         if let (Some(prev), Some(h)) = (prev, here) {
             let room = (gap(prev, h) - prev.bottom - h.top).max(0.0);
             match &mut out[i].content {
                 // Consecutive prompts hold together as a run (`TurnGap`), which spaces them.
                 RowContent::User { top, .. } | RowContent::Pending { top, .. } => if prev.who != Who::User && room > 0.0 { *top = room },
+                RowContent::UserImages { pt, .. } => if prev.who != Who::User && room > 0.0 { *pt = room },
                 RowContent::Notice { pt, .. } | RowContent::PendingNotice(_, _, pt) => *pt = room,
                 RowContent::Error { pt, .. } | RowContent::TurnText { pt, .. } | RowContent::Turn { pt, .. } => *pt = room,
                 _ => {}

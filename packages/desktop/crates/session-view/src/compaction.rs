@@ -175,26 +175,35 @@ pub enum Over {
     /// The divider: it starts the session, and nothing loads above it.
     #[default]
     Own,
+    /// The divider: it follows the running turn's tail (`Working` lane), so a queued compaction
+    /// arriving beneath the tail carries its own `L` clearance without altering the tail's height.
+    Tail,
     /// The row above it, under what that row shows.
     Above,
     /// Nobody yet: older messages are still to load above it, and the row that lands there will.
     Waiting,
 }
 
-/// The room a divider stands from `beside`: the turn's usual gap from other rows, none from a
-/// row that brings its own, and [`DIVIDER_GAP`] line to line within a stack.
+/// Stack half-gap when `beside` is another divider ([`DIVIDER_GAP`] line to line); non-divider
+/// block spacing (`L` 32 pt / `S` 16 pt) is owned by `timeline::rhythm` (`timeline-next/spacing.ts`,
+/// `separator.tsx`, `compaction.tsx`).
 pub fn side<S: TimelineHost>(s: &S, beside: Beside) -> f32 {
     match beside {
-        Beside::Other => 16.0,
-        Beside::Spaced => 0.0,
+        Beside::Other | Beside::Spaced => 0.0,
         Beside::Divider => (s.knobs().get(&DIVIDER_GAP).max(WORDS) - WORDS) / 2.0,
     }
 }
 
-/// The room over and under a divider's words at `run`, in its own row: none over them where
-/// the row above holds it ([`Over`]).
+/// The room over and under a divider's words at `run`, in its own row: 8 pt when it starts the
+/// session (`timeline_top` supplies the other 8 pt), `L - LANE_TEXT_BOTTOM` below an active turn
+/// tail, else none where the row above holds it ([`Over`]).
 pub fn space<S: TimelineHost>(s: &S, run: Run) -> (f32, f32) {
-    (if run.over == Over::Own { side(s, run.above) } else { 0.0 }, side(s, run.below))
+    let over = match run.over {
+        Over::Own => 8.0,
+        Over::Tail => (crate::timeline::rhythm::L - crate::working::LANE_TEXT_BOTTOM).max(0.0).round(),
+        Over::Above | Over::Waiting => 0.0,
+    };
+    (over, side(s, run.below))
 }
 
 /// Flat muted hairlines flank the label (OpenCode b181df309d, `timeline-separator.tsx`).
@@ -314,10 +323,15 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         // Shutting from there, the summary slides away under it, never over it.
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
         bar = bar.fill(p.bg_base).sticky_top(crate::style::sticky_top()).stuck_shadow(soft);
-        // Stuck, the bar keeps its fill over the room above its words, which the row above
-        // holds: it reaches up into that room, and the row is no taller for it.
+        // Stuck below the session header, the bar reaches up `rhythm::S` (16 pt, or the tighter
+        // stacked-divider gap) into the `L` (32 pt) room held by the row above so scrolling
+        // summary text stays covered above the words without changing unstuck row height.
         if run.over == Over::Above {
-            let room = side(s, run.above);
+            let room = if run.above == Beside::Divider {
+                side(s, Beside::Divider) * 2.0
+            } else {
+                crate::timeline::rhythm::S
+            };
             bar = bar.pt(room);
             out = out.mt(-room);
         }
@@ -327,9 +341,9 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         let summary = col()
             .key("summary")
             .w_full()
-            // The turn's usual gap under the divider's words, whatever row comes next.
-            .pt((16.0 - under).max(0.0))
-            .pb(8.0)
+            // Match official QuietCompaction (`compaction.tsx:176`, `gap-[var(--timeline-gap-m)]`).
+            .pt((crate::timeline::rhythm::M - under - crate::timeline::rhythm::prose_top_inset(body)).max(0.0).round())
+            .pb(if run.below == Beside::Divider { 8.0 } else { 0.0 })
             .transition(Transition::none())
             .child(markdown_tinted::<S>(p, body, 0.0, false, p.muted, crate::genui::width(s)))
             .children(usage(c).map(|u| text(u).key("usage").font(UI).color(p.faint).mt(8.0)));

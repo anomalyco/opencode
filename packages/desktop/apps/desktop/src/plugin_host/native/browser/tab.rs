@@ -310,10 +310,12 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         let o: opencode_plugin_spec::BrowserShowOptions =
             arg_opt_decode(ctx, args, 0, "BrowserShowOptions")?;
         let scope = scope::TabScope::capture(ctx);
-        later(ctx, id, "BrowserTab:Show", move |s, id, _| {
+        later(ctx, id, "BrowserTab:Show", move |s, id, tx| {
             let Some(sid) = scope.target_session(s, o.session_id.as_deref()) else { return };
-            s.register_existing_browser_tab_for_session(&sid, id, o.background != Some(true));
-            s.workspace_panes.browser.host.focus_tab(id);
+            s.show_pane_tab(tx, |s| {
+                s.register_existing_browser_tab_for_session(&sid, id, o.background != Some(true));
+                s.workspace_panes.browser.host.focus_tab(id);
+            });
         })?;
         Ok(Val::UNDEFINED)
     });

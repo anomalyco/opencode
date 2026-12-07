@@ -248,10 +248,22 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
                 .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted)),
         );
     } else if reserve_toggle {
-        // Reserves space at the end of the top tab bar for the floating `side-toggle` button (`size-7`).
-        // While the region is open the toggle sits in it, in the strip's Tab order.
-        let toggle = super::toggle_in_strip(host).then(|| super::strip_toggle(host, p)).flatten();
-        bar = bar.child(el().key("side-toggle-slot").size(28.0, 28.0).children(toggle));
+        // Reserves space at the end of the top tab bar for the persistent floating `side-toggle` button (`size-7`).
+        // While open, this slot owns the button's Tab stop right after `+` (`opencode#65213`, `UP-131`)
+        // while `side-toggle` paints unclipped above it and draws its `focus_ring_for` keyboard ring.
+        let mut slot = el().key("side-toggle-slot").size(28.0, 28.0);
+        if super::toggle_in_strip(host) {
+            slot = slot
+                .role("button")
+                .label_static(opencode_i18n::t!("command.review.toggle"))
+                .expanded(true)
+                .help(opencode_i18n::t!("command.review.toggle"))
+                .help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps())
+                .radius(6.0)
+                .no_focus_ring()
+                .on_press_tx(|s: &mut H, tx: &mut Tx| crate::state::press_side_toggle(s, tx));
+        }
+        bar = bar.child(slot);
     }
 
     bar

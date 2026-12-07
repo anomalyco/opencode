@@ -659,15 +659,12 @@ impl RowSpec {
             }
             RowContent::Notice { message, alongside, from, run, pt } => match &t.messages[*message] {
                 Message::Notice(n) => {
-                    let along_n = alongside.and_then(|j| match &t.messages[j] {
+                    let notice_at = |j| match &t.messages[j] {
                         Message::Notice(x) => Some(x),
                         _ => None,
-                    });
-                    let from_n = from.and_then(|j| match &t.messages[j] {
-                        Message::Notice(x) => Some(x),
-                        _ => None,
-                    });
-                    col().w_full().pt(*pt).child(crate::turn_errors::notice_with(s, p, n, along_n, from_n, *run))
+                    };
+                    let top = if crate::turn_errors::is_divider(n) { 0.0 } else { *pt };
+                    col().w_full().pt(top).child(crate::turn_errors::notice_with(s, p, n, alongside.and_then(notice_at), from.and_then(notice_at), *run))
                 }
                 _ => unreachable!(),
             },

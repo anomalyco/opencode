@@ -91,7 +91,7 @@ fn flush_switch_run(t: &Transcript, run: &[RowSpec], out: &mut Vec<RowSpec>) {
         let id = t.messages[message].id();
         RowSpec {
             key: format!("n-{id}"),
-            content: RowContent::Notice { message, alongside, from, run: Run::default(), pt: super::rhythm::NOTICE_PT },
+            content: RowContent::Notice { message, alongside, from, run: Run::default(), pt: 0.0 },
             streaming: false,
             under: 0.0,
             divider: None,
@@ -136,14 +136,19 @@ pub(super) fn stack(t: &Transcript, out: &mut [RowSpec]) {
             Some(Kind::Prompt | Kind::Roomy) | None => Beside::Spaced,
             Some(Kind::Other) => Beside::Other,
         };
-        // The row above holds the room over the divider's words (`Over`).
-        let over = if i > 0 { Over::Above } else { Over::Own };
+        // The row above holds the room over the divider's words (`Over`), except an active
+        // `TurnTail` whose height stays untouched while `Over::Tail` spaces the divider itself.
+        let over = match i.checked_sub(1).map(|j| &out[j].content) {
+            None => Over::Own,
+            Some(RowContent::TurnTail { .. }) => Over::Tail,
+            Some(_) => Over::Above,
+        };
         let run = Run { above, below, over };
         match &mut out[i].content {
             RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) => *r = run,
             _ => {}
         }
-        if i > 0 {
+        if i > 0 && over == Over::Above {
             out[i - 1].divider = Some(above);
         }
     }
@@ -166,12 +171,16 @@ pub(super) fn stack_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
             Some(Kind::Prompt | Kind::Roomy) | None => Beside::Spaced,
             Some(Kind::Other) => Beside::Other,
         };
-        let over = if i > 0 { Over::Above } else { Over::Own };
+        let over = match i.checked_sub(1).map(|j| &out[j].content) {
+            None => Over::Own,
+            Some(RowContent::TurnTail { .. }) => Over::Tail,
+            Some(_) => Over::Above,
+        };
         match &mut out[i].content {
             RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) => *r = Run { above, below, over },
             _ => {}
         }
-        if i > 0 {
+        if i > 0 && over == Over::Above {
             out[i - 1].divider = Some(above);
         }
     }

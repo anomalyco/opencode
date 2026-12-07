@@ -408,8 +408,8 @@ impl App {
         bottom_stored_open(self)
     }
 
-    pub fn show_pane_tab(&mut self, tx: &mut Tx, show: impl FnOnce(&mut Self)) {
-        show_pane_tab(self, tx, show);
+    pub fn show_pane_tab<R>(&mut self, tx: &mut Tx, show: impl FnOnce(&mut Self) -> R) -> R {
+        show_pane_tab(self, tx, show)
     }
 
     pub fn session_side(&self, session_id: &str) -> Option<&SessionSideState> {

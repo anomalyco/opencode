@@ -417,8 +417,10 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         // pointer on it shows the timeline's thumb, as the pointer on the header does.
         .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
             let toggle = match s.active_session_id() {
-                Some(id) => rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}")),
-                None => toggle,
+                Some(id) if !crate::panels::view::toggle_in_strip(s) => {
+                    rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
+                }
+                _ => toggle,
             };
             toggle.paint_order(1).paint_contained(main)
         }))

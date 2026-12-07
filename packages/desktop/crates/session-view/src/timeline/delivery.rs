@@ -68,7 +68,8 @@ pub(super) fn rows(
 ) {
     for i in span.clone() {
         if let Message::Notice(n) = &messages[i] && notice_placement(n, detail) == Placement::Separate {
-            out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: i, alongside: None, from: None, run: Run::default(), pt: rhythm::NOTICE_PT }, streaming: false, under: 0.0, divider: None });
+            let pt = if crate::turn_errors::is_divider(n) { 0.0 } else { rhythm::NOTICE_PT };
+            out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: i, alongside: None, from: None, run: Run::default(), pt }, streaming: false, under: 0.0, divider: None });
         }
     }
     let at_end = span.end == messages.len();

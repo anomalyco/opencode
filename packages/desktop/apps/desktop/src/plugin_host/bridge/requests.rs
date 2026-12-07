@@ -105,33 +105,39 @@ pub fn carry_out_bounded(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
 fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx) {
     match request {
         Request::OpenPanel { panel, session, instance, pane, background, mode, instant } => {
-            if instant {
-                tx.instant();
-            }
             let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
             let target_pane = pane.map(resolved_session_pane);
-            let open_it = |app: &mut App| match mode.unwrap_or_default() {
-                opencode_plugin_spec::OpenPanelMode::Select => {
-                    crate::panels::show_side_tab(app, &sid, &key, target_pane);
-                }
-                mode if background => {
-                    append_panel_in_background(app, &sid, &key, target_pane, mode == opencode_plugin_spec::OpenPanelMode::Preview);
-                }
-                opencode_plugin_spec::OpenPanelMode::Preview => {
-                    crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, true, false);
-                }
-                opencode_plugin_spec::OpenPanelMode::Append => {
-                    crate::panels::show_side_tab(app, &sid, &key, target_pane);
-                }
-                opencode_plugin_spec::OpenPanelMode::Open => {
-                    crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, false, false);
+            let run_open = |app: &mut App| {
+                let open_it = |app: &mut App| match mode.unwrap_or_default() {
+                    opencode_plugin_spec::OpenPanelMode::Select => {
+                        crate::panels::show_side_tab(app, &sid, &key, target_pane);
+                    }
+                    mode if background => {
+                        append_panel_in_background(app, &sid, &key, target_pane, mode == opencode_plugin_spec::OpenPanelMode::Preview);
+                    }
+                    opencode_plugin_spec::OpenPanelMode::Preview => {
+                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, true, false);
+                    }
+                    opencode_plugin_spec::OpenPanelMode::Append => {
+                        crate::panels::show_side_tab(app, &sid, &key, target_pane);
+                    }
+                    opencode_plugin_spec::OpenPanelMode::Open => {
+                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, false, false);
+                    }
+                };
+                if background {
+                    crate::panels::keeping_keyboard(app, open_it);
+                } else {
+                    open_it(app);
                 }
             };
-            if background {
-                crate::panels::keeping_keyboard(app, open_it);
+            if instant {
+                run_open(app);
+                crate::panels::state::flight::cancel(app);
+                tx.instant();
             } else {
-                open_it(app);
+                app.show_pane_tab(tx, run_open);
             }
             if key == "review:changes" {
                 crate::plugin_host::native::diff::open_review(app, &sid);
@@ -140,9 +146,6 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             }
         }
         Request::TogglePanel { panel, session, instance, pane, instant } => {
-            if instant {
-                tx.instant();
-            }
             let Some(active) = app.active_session_id().map(str::to_owned) else { return };
             let session = session.unwrap_or(active);
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
@@ -158,8 +161,21 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 });
             if app.tab_state(&session, &key) == 3 && !covered_by_new_tab {
                 app.close_side_tab(&key, tx);
+                if instant {
+                    crate::panels::state::flight::cancel(app);
+                    tx.instant();
+                }
             } else {
-                crate::panels::open_side_tab_for_session(app, &session, &key, pane.map(resolved_session_pane), false, false);
+                let target_pane = pane.map(resolved_session_pane);
+                if instant {
+                    crate::panels::open_side_tab_for_session(app, &session, &key, target_pane, false, false);
+                    crate::panels::state::flight::cancel(app);
+                    tx.instant();
+                } else {
+                    app.show_pane_tab(tx, |app| {
+                        crate::panels::open_side_tab_for_session(app, &session, &key, target_pane, false, false);
+                    });
+                }
                 if key == "review:changes" {
                     crate::plugin_host::native::diff::open_review(app, &session);
                 }
@@ -213,6 +229,10 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
                 }
             } else {
                 crate::panels::hide_side_tab(app, &key, tx);
+                if instant {
+                    crate::panels::state::flight::cancel(app);
+                    tx.instant();
+                }
             }
         }
         Request::ResizeSide(width) => {

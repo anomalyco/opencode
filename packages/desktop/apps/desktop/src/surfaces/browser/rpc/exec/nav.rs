@@ -147,16 +147,12 @@ fn start_tabs_open(
         crate::browser::preview::PreviewTarget::NotPreview => None,
     };
     let open = |app: &mut App| match preview {
-        Some((display_url, spec)) => Some(app.open_resolved_preview_tab(
-            Some(&sid),
-            &display_url,
-            spec,
-            None,
-            focus,
-            Some(browser_pane::TabDriver::Agent),
-        )),
+        Some((display_url, spec)) => {
+            Some(app.open_resolved_preview_tab(Some(&sid), &display_url, spec, None, focus, Some(browser_pane::TabDriver::Agent)))
+        }
         None => Some(app.open_new_agent_browser_tab_for_session(Some(&sid), &target_url, None, focus)),
     };
+    let was = crate::panels::panes_shown(app);
     let opened = if !focus {
         open_in_background(app, &sid, open)
     } else if shows_on_request(app, &sid) {
@@ -164,6 +160,9 @@ fn start_tabs_open(
     } else {
         open_in_background(app, &sid, |app| app.keeping_keyboard(open))
     };
+    if crate::panels::panes_shown(app) != was {
+        crate::panels::state::flight::note_moved(app);
+    }
     let Some(host_id) = opened else {
         return StepOutcome::Done(Outcome::fail(
             failure_code::NAVIGATION_FAILED,
