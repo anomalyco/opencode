@@ -577,8 +577,7 @@ const layer = Layer.effect(
       revert: {
         stage: (input) =>
           Effect.gen(function* () {
-            const backgroundRepl = CodeModeRepl.backgroundRun(input.sessionID)
-            if (backgroundRepl !== undefined) yield* jobs.cancel(backgroundRepl)
+            for (const runID of CodeModeRepl.backgroundRuns(input.sessionID)) yield* jobs.cancel(runID)
             return yield* sessions.forSession(input.sessionID).revert.stage(input)
           }),
         clear: (sessionID) => sessions.forSession(sessionID).revert.clear(),

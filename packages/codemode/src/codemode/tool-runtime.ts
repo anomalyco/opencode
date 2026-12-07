@@ -612,21 +612,14 @@ const diagnosed = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
  * calls whose `before` hook finished, so an idempotent call run again on resume doesn't fire it twice.
  */
 type State = {
-  runId?: string
   readonly maxToolCalls: number | null
   readonly calls: Array<{ readonly name: string; readonly key: string }>
   before?: Array<string>
 }
 
-const syncRun = (state: State, runId: string) => {
-  if (state.runId === undefined) {
-    state.runId = runId
-    return
-  }
-  if (state.runId === runId) return
-  state.runId = runId
-  state.calls.length = 0
-  delete state.before
+const runOfKey = (key: string): string | undefined => {
+  const index = key.lastIndexOf(":")
+  return index >= 0 ? key.slice(0, index) : undefined
 }
 
 /**
@@ -643,25 +636,63 @@ export const beforeOnce = <Call, R>(
   return (call) =>
     Effect.suspend(() => {
       const state = run.metadata as unknown as State | null
-      if (state !== null) syncRun(state, run.id)
       if (state?.before?.includes(key)) return Effect.void
       return Effect.tap(before(call), () =>
         Effect.sync(() => {
           const saved = run.metadata as unknown as State | null
           if (saved === null) return
-          syncRun(saved, run.id)
           ;(saved.before ??= []).push(key)
         }),
       )
     })
 }
 
-/** The tool calls a run admitted, from its `run.metadata`. */
+/** The tool calls a run admitted, from its `run.metadata`. When `runId` is given, filters to keys owned by `runId`. */
 export const toolCalls = (metadata: Json, runId?: string): Array<ToolCall> => {
   if (metadata === null) return []
   const state = metadata as unknown as State
-  if (runId !== undefined && state.runId !== undefined && state.runId !== runId) return []
-  return state.calls.map((call) => ({ name: call.name }))
+  const items = runId === undefined ? state.calls : state.calls.filter((call) => runOfKey(call.key) === runId)
+  return items.map((call) => ({ name: call.name }))
+}
+
+/** Reads `runId`'s admitted tool calls and drops its entries from shared session `run.metadata`. */
+export const takeToolCalls = (metadata: Json, runId: string): Array<ToolCall> => {
+  if (metadata === null) return []
+  const state = metadata as unknown as State
+  const matched: Array<ToolCall> = []
+  const kept: Array<{ readonly name: string; readonly key: string }> = []
+  for (const call of state.calls) {
+    if (runOfKey(call.key) === runId) matched.push({ name: call.name })
+    else kept.push(call)
+  }
+  state.calls.length = 0
+  state.calls.push(...kept)
+  if (state.before !== undefined) {
+    const remaining = state.before.filter((key) => runOfKey(key) !== runId)
+    if (remaining.length === 0) delete state.before
+    else state.before = remaining
+  }
+  return matched
+}
+
+/** Keeps only `calls` and `before` entries whose key prefix is in `activeRunIds`. */
+export const retainRuns = (metadata: Json, activeRunIds: ReadonlySet<string>): void => {
+  if (metadata === null) return
+  const state = metadata as unknown as State
+  const kept = state.calls.filter((call) => {
+    const owner = runOfKey(call.key)
+    return owner !== undefined && activeRunIds.has(owner)
+  })
+  state.calls.length = 0
+  state.calls.push(...kept)
+  if (state.before !== undefined) {
+    const remaining = state.before.filter((key) => {
+      const owner = runOfKey(key)
+      return owner !== undefined && activeRunIds.has(owner)
+    })
+    if (remaining.length === 0) delete state.before
+    else state.before = remaining
+  }
 }
 
 /**
@@ -675,21 +706,25 @@ export const globals = <R>(
   run: Run,
   maxToolCalls: number | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
-  const state = (run.metadata ??= { runId: run.id, maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
+  const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
   const runState = run
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
   const invocations = new Map<string, ToolInvocation>()
   const root = prepared.root
 
-  // Counts a call against `maxToolCalls`. An idempotent call run again on resume was counted when it first ran.
+  // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
   const admit = (name: string, key: string, idempotent: boolean): void => {
-    syncRun(state, runState.id)
     if (idempotent && state.calls.some((call) => call.key === key)) return
-    if (state.maxToolCalls !== null && state.calls.length >= state.maxToolCalls) {
-      throw toolRuntimeError(
-        "ToolCallLimitExceeded",
-        `Execution exceeded its tool-call limit of ${state.maxToolCalls}.`,
-      )
+    const owner = runOfKey(key) ?? runState.id
+    if (state.maxToolCalls !== null) {
+      let used = 0
+      for (const call of state.calls) if (runOfKey(call.key) === owner) used++
+      if (used >= state.maxToolCalls) {
+        throw toolRuntimeError(
+          "ToolCallLimitExceeded",
+          `Execution exceeded its tool-call limit of ${state.maxToolCalls}.`,
+        )
+      }
     }
     state.calls.push({ name, key })
   }
