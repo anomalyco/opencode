@@ -105,37 +105,85 @@ export function commentContextItem(comment: PromptComment): ContextItem {
 export function formatCommentNote(input: { path: string; selection?: FileSelection; comment: string }) {
   const start = input.selection ? Math.min(input.selection.startLine, input.selection.endLine) : undefined
   const end = input.selection ? Math.max(input.selection.startLine, input.selection.endLine) : undefined
+  const startVersion = versionName(input.selection?.side)
+  const endVersion = versionName(input.selection?.endSide ?? input.selection?.side)
 
   const range =
     start === undefined || end === undefined
       ? "this file"
       : start === end
-        ? `line ${start}`
-        : `lines ${start} through ${end}`
+        ? `line ${start}${startVersion ? ` (${startVersion} version)` : ""}`
+        : startVersion === endVersion
+          ? `lines ${start} through ${end}${startVersion ? ` (${startVersion} version)` : ""}`
+          : `lines ${start}${startVersion ? ` (${startVersion} version)` : ""} through ${end}${endVersion ? ` (${endVersion} version)` : ""}`
 
   return `The user made the following comment regarding ${range} of ${input.path}: ${input.comment}`
 }
 
+function versionName(side: FileSelection["side"]) {
+  if (side === "deletions") return "old" as const
+
+  if (side === "additions") return "new" as const
+
+  return undefined
+}
+
+function commentSide(version: string | undefined) {
+  if (version === "old") return "deletions" as const
+
+  if (version === "new") return "additions" as const
+
+  return undefined
+}
+
+function commentSelection(start: number, end: number, startVersion?: string, endVersion?: string): FileSelection {
+  const side = commentSide(startVersion)
+  const endSide = commentSide(endVersion)
+
+  const selection: FileSelection = {
+    startLine: start,
+    endLine: end,
+    startChar: 0,
+    endChar: 0,
+  }
+
+  if (side) selection.side = side
+
+  if (endSide && endSide !== side) selection.endSide = endSide
+
+  return selection
+}
+
 export function parseCommentNote(text: string) {
-  const match = text.match(
-    /^The user made the following comment regarding (this file|line (\d+)|lines (\d+) through (\d+)) of (.+?): ([\s\S]+)$/,
-  )
+  const match = text.match(/^The user made the following comment regarding (.*?) of (.+?): ([\s\S]+)$/)
 
   if (!match) return
-  const start = match[2] ? Number(match[2]) : match[3] ? Number(match[3]) : undefined
-  const end = match[2] ? Number(match[2]) : match[4] ? Number(match[4]) : undefined
+  const range = match[1]
+  const path = match[2]
+  const comment = match[3]
 
-  return {
-    path: match[5],
-    selection:
-      start !== undefined && end !== undefined
-        ? {
-            startLine: start,
-            startChar: 0,
-            endLine: end,
-            endChar: 0,
-          }
-        : undefined,
-    comment: match[6],
-  } satisfies PromptComment
+  if (range === "this file") return { path, comment } satisfies PromptComment
+
+  const line = range.match(/^line (\d+)(?: \((old|new) version\))?$/)
+
+  if (line)
+    return { path, selection: commentSelection(Number(line[1]), Number(line[1]), line[2]), comment } satisfies PromptComment
+
+  const same = range.match(/^lines (\d+) through (\d+)(?: \((old|new) version\))?$/)
+
+  if (same)
+    return {
+      path,
+      selection: commentSelection(Number(same[1]), Number(same[2]), same[3]),
+      comment,
+    } satisfies PromptComment
+
+  const mixed = range.match(/^lines (\d+) \((old|new) version\) through (\d+) \((old|new) version\)$/)
+
+  if (mixed)
+    return {
+      path,
+      selection: commentSelection(Number(mixed[1]), Number(mixed[3]), mixed[2], mixed[4]),
+      comment,
+    } satisfies PromptComment
 }

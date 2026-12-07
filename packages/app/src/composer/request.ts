@@ -60,8 +60,13 @@ const absolute = (directory: string, path: string) => {
   return `${directory.replace(/[\\/]+$/, "")}/${path}`
 }
 
-const fileQuery = (selection: FileSelection | undefined) =>
-  selection ? `?start=${selection.startLine}&end=${selection.endLine}` : ""
+// A deleted line belongs to the old side of the diff, so the current file at that line number is different content.
+// The note names the side; without a trustworthy slice, attach the whole file.
+const fileQuery = (selection: FileSelection | undefined) => {
+  if (!selection || selection.side === "deletions" || selection.endSide === "deletions") return ""
+
+  return `?start=${selection.startLine}&end=${selection.endLine}`
+}
 
 const mention = /(^|[\s([{"'])@(\S+)/g
 
