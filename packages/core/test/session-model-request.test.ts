@@ -216,20 +216,41 @@ describe("SessionModelRequest.unsupportedParts", () => {
 })
 
 describe("SessionModelRequest.unsupportedParts audio and video", () => {
-  test("refuses audio and video on protocols that cannot carry them, even when the model lists them", () => {
-    const messages = [
-      Message.user([
-        { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
-        { type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" },
-      ]),
-    ]
-    const accepts = capabilities(["text", "audio", "video"])
+  const clips = [
+    Message.user([
+      { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
+      { type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" },
+    ]),
+  ]
+  const accepts = capabilities(["text", "audio", "video"])
 
-    expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
-    expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
+  test("carries audio and video on protocols whose wire format has them", () => {
+    expect(unsupportedParts(clips, accepts, "google", "generate-content")).toEqual(clips)
+    expect(unsupportedParts(clips, accepts, "llama.cpp", "chat-completions")).toEqual(clips)
+  })
+
+  test("keeps video but refuses audio on the Responses protocol", () => {
+    // Responses carries video as `input_video` but has no audio input format.
+    expect(unsupportedParts(clips, accepts, "openai", "responses")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
+      clips[0]!.content[1],
+    ])
+  })
+
+  test("refuses audio and video on protocols that cannot carry them, even when the model lists them", () => {
+    expect(unsupportedParts(clips, accepts, "anthropic", "messages")[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
     ])
+  })
+
+  test("refuses audio and video the model does not list, on any protocol", () => {
+    expect(unsupportedParts(clips, capabilities(["text", "image"]), "llama.cpp", "chat-completions")[0]?.content).toEqual(
+      [
+        TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
+        TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
+      ],
+    )
   })
 })
 
@@ -297,6 +318,34 @@ describe("SessionModelRequest.boundMedia", () => {
       { result: { value: [{ type: "file", name: "d.mp4" }] } },
       { result: { value: [{ type: "file", name: "e.wav" }] } },
     ])
+  })
+
+  test("keeps a single long video for carriers without an inline limit, but drops it for Gemini", () => {
+    const clip = Message.tool(
+      ToolResultPart.make({
+        id: "call_1",
+        name: "read",
+        result: {
+          type: "content",
+          value: [
+            {
+              type: "file",
+              uri: `data:video/mp4;base64,${"a".repeat(61 * 1024 * 1024)}`,
+              mime: "video/mp4",
+              name: "long.mp4",
+            },
+          ],
+        },
+      }),
+    )
+    const messages = [clip]
+
+    // 61 MiB passes Gemini's 60 MiB audio and video trigger, so the clip is removed there.
+    expect(boundMedia(messages, "generate-content")[0]?.content[0]).toMatchObject({
+      result: { value: [{ type: "text", text: expect.stringContaining("This video was removed") }] },
+    })
+    // Carriers without a documented inline limit keep it within their larger budget.
+    expect(boundMedia(messages, "chat-completions")).toBe(messages)
   })
 
   test("replaces images nested in tool results", () => {

@@ -104,6 +104,66 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
+  it.effect("serializes user and tool audio as input_audio for compatible providers", () =>
+    Effect.gen(function* () {
+      const inline = "data:audio/wav;base64,AAEC"
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.make({
+            id: "audio-model",
+            provider: "custom",
+            api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+          }),
+          messages: [
+            Message.user([
+              MediaPart.make(Media.fromDataUrl(inline)),
+              // A MIME subtype that is not a format name itself maps to the documented one.
+              MediaPart.make(Media.base64("AAEC", "audio/mpeg")),
+            ]),
+            Message.assistant(ToolCallPart.make({ id: "call_audio", name: "read", input: {} })),
+            Message.tool({
+              id: "call_audio",
+              name: "read",
+              result: { type: "content", value: [{ type: "file", uri: inline, mime: "audio/wav", name: "clip.wav" }] },
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0]).toEqual({
+        role: "user",
+        content: [
+          { type: "input_audio", input_audio: { data: "AAEC", format: "wav" } },
+          { type: "input_audio", input_audio: { data: "AAEC", format: "mp3" } },
+        ],
+      })
+      expect(prepared.body.messages.slice(-2)).toEqual([
+        { role: "tool", tool_call_id: "call_audio", content: "" },
+        {
+          role: "user",
+          content: [{ type: "input_audio", input_audio: { data: "AAEC", format: "wav" } }],
+        },
+      ])
+    }),
+  )
+
+  it.effect("rejects URL-sourced audio, which input_audio cannot address", () =>
+    Effect.gen(function* () {
+      const error = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.make({
+            id: "audio-model",
+            provider: "custom",
+            api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+          }),
+          messages: [
+            Message.user(MediaPart.make(Media.url("https://example.com/clip.wav", { mediaType: "audio/wav" }))),
+          ],
+        }),
+      ).pipe(Effect.flip)
+      expect(error.message).toContain("OpenAI Chat requires inline media")
+    }),
+  )
+
   it.effect("prepares generic Chat target", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest({

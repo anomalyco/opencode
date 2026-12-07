@@ -239,7 +239,7 @@ describe("ReadTool", () => {
         signature: expect.not.stringContaining("lineCount"),
       })
       expect(inCodeMode.codeModeCatalog?.tools[0]?.description).toBe(
-        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `Bun.file` to read files without these limits.",
+        "Read a file or directory: text, images, PDFs, audio, and video. An image, PDF, audio or video is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `Bun.file` to read files without these limits.",
       )
       const demoted = yield* registry.snapshot(undefined, { tools: { direct: new Set(["read"]) } })
       expect(demoted.definitions.map((tool) => tool.name)).toEqual(["read", "execute"])
@@ -678,6 +678,55 @@ describe("ReadTool", () => {
             {
               type: "text",
               text: 'ERROR: Cannot read "clip.m4a" (this model does not support audio input). Inform the user.',
+            },
+          ],
+        },
+      })
+    }),
+  )
+
+  it.effect("returns video as native media that only reaches models accepting video", () =>
+    Effect.gen(function* () {
+      readBytes = Buffer.from("\0\0\0\0ftypisom", "latin1")
+      const registry = yield* Tool.Service
+      const result = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-video", name: "read", input: { path: "clip.mp4" } },
+      })
+      const file = {
+        type: "file",
+        uri: `data:video/mp4;base64,${Buffer.from(readBytes).toString("base64")}`,
+        mime: "video/mp4",
+        name: "clip.mp4",
+      }
+      expect(result).toMatchObject({
+        status: "completed",
+        content: [{ type: "text", text: "Video read successfully" }, file],
+      })
+      if (result.status !== "completed") return
+
+      const sent = (input: string[]) =>
+        unsupportedParts(
+          [
+            Message.tool(
+              ToolResultPart.make({
+                id: "call-video",
+                name: "read",
+                result: { type: "content", value: result.content },
+              }),
+            ),
+          ],
+          { tools: true, input, output: ["text"] },
+        )[0]?.content[0]
+      expect(sent(["text", "video"])).toMatchObject({ result: { value: [{ type: "text" }, file] } })
+      expect(sent(["text", "image"])).toMatchObject({
+        result: {
+          value: [
+            { type: "text", text: "Video read successfully" },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.',
             },
           ],
         },

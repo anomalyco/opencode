@@ -31,15 +31,16 @@ type Missing = { input: string; requested: FileAccess.Target; context: FileAcces
 const description = (codemode: boolean) =>
   codemode
     ? [
-        "Read a file or directory: text, images, and PDFs.",
-        "An image or PDF is attached to the execute result even if the program doesn't return it.",
+        "Read a file or directory: text, images, PDFs, audio, and video.",
+        "An image, PDF, audio or video is attached to the execute result even if the program doesn't return it.",
         `A call returns one page, at most ${ReadToolFileSystem.MAX_READ_LINES} lines or ${ReadToolFileSystem.MAX_READ_BYTES / 1024} KB, and \`next\` is where the following page starts.`,
         "Use `Bun.file` to read files without these limits.",
       ].join(" ")
     : [
-        "Read the contents of a file or directory. Supports text files, images, and PDFs.",
+        "Read the contents of a file or directory. Supports text files, images, PDFs, audio, and video.",
         "Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line.",
         "Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
+        `Images and PDFs attach as media up to ${ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES / 1024 / 1024} MB; audio and video up to ${ReadToolFileSystem.MAX_AV_INGEST_BYTES / 1024 / 1024} MB, for models that accept them.`,
       ].join(" ")
 
 export const Plugin = {

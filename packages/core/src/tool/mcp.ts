@@ -165,7 +165,7 @@ export const layer = Layer.effect(
 const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, toolOutput: ToolOutput.Interface) {
   if (part.type === "text") return { type: "text" as const, text: part.text }
   const mime = Mime.essence(part.mimeType)
-  if (ReadToolFileSystem.MEDIA_MIMES.has(mime))
+  if (ReadToolFileSystem.MEDIA_MIMES.has(mime) || Mime.audioVideo.has(mime))
     // Send the bare type: request lowering and capability checks match it exactly, so parameters would fail every turn.
     return { type: "file" as const, uri: `data:${mime};base64,${part.data}`, mime }
   const bytes = Buffer.from(part.data, "base64")

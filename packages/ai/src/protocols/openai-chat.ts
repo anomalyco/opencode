@@ -140,6 +140,7 @@ type OpenAIChatUserContent =
   | OpenAIChatTextContent
   | { readonly type: "image_url"; readonly image_url: { readonly url: string } }
   | { readonly type: "video_url"; readonly video_url: { readonly url: string } }
+  | { readonly type: "input_audio"; readonly input_audio: { readonly data: string; readonly format: string } }
   | { readonly type: "file"; readonly file: { readonly filename: string; readonly file_data: string } }
 
 export type OpenAIChatMessage =
@@ -421,6 +422,15 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
         file_data: (yield* ProviderShared.requireInlineMedia("OpenAI Chat", part.media)).dataUrl,
       },
     }
+  // `input_audio` carries base64 only, so audio has no URL form; compatible hosts take the MIME subtype as the format.
+  if (part.media.kind === "audio") {
+    const inline = yield* ProviderShared.requireInlineMedia("OpenAI Chat", part.media)
+    const format = inline.mime.slice("audio/".length)
+    return {
+      type: "input_audio" as const,
+      input_audio: { data: inline.base64, format: audioFormats[format] ?? format },
+    }
+  }
   if (part.media.kind !== "image" && part.media.kind !== "video")
     return yield* ProviderShared.invalidRequest(`OpenAI Chat does not support media type ${part.media.mediaType}`)
   const url =
@@ -428,6 +438,17 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
   if (part.media.kind === "video") return { type: "video_url" as const, video_url: { url } }
   return { type: "image_url" as const, image_url: { url } }
 })
+
+/** `input_audio` format names for MIME subtypes that are not one themselves; OpenAI itself documents wav and mp3. */
+const audioFormats: Readonly<Record<string, string>> = {
+  mpeg: "mp3",
+  "x-wav": "wav",
+  wave: "wav",
+  "vnd.wave": "wav",
+  "x-m4a": "m4a",
+  "x-aiff": "aiff",
+  "x-flac": "flac",
+}
 
 const reasoningField = (part: ReasoningPart, metadataKey: string) => {
   const field = part.native?.[metadataKey]?.reasoningField

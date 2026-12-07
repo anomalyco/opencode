@@ -4,6 +4,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Mcp } from "../../mcp/index.js"
+import { Mime } from "../../mime.js"
 import { Permission } from "../../permission.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 
@@ -78,7 +79,8 @@ export const Plugin = {
                 content: resource.contents.flatMap((part) =>
                   part.type === "blob" &&
                   part.mimeType !== undefined &&
-                  ReadToolFileSystem.MEDIA_MIMES.has(part.mimeType)
+                  (ReadToolFileSystem.MEDIA_MIMES.has(part.mimeType) ||
+                    Mime.audioVideo.has(Mime.essence(part.mimeType)))
                     ? [{ type: "file" as const, uri: `data:${part.mimeType};base64,${part.blob}`, mime: part.mimeType }]
                     : [],
                 ),

@@ -1000,15 +1000,31 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("rejects non-image media that cannot be lowered", () =>
+  it.effect("lowers audio as input_audio with the documented format name", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user({ type: "media", media: Media.base64("AAECAw==", "audio/mpeg"), filename: "clip.mp3" }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: [{ type: "input_audio", input_audio: { data: "AAECAw==", format: "mp3" } }] },
+      ])
+    }),
+  )
+
+  it.effect("rejects media that cannot be lowered", () =>
     Effect.gen(function* () {
       const error = yield* compileRequest(
         ai.request({
           model,
-          messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "audio/mpeg") })],
+          messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "application/octet-stream") })],
         }),
       ).pipe(Effect.flip)
-      expect(error.message).toContain("OpenAI Chat does not support media type audio/mpeg")
+      expect(error.message).toContain("OpenAI Chat does not support media type application/octet-stream")
     }),
   )
 

@@ -50,10 +50,15 @@ import type { SessionMessage } from "./message.js"
 
 const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
 const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
-// Audio and video are larger and fewer, so they keep a few of the newest within a budget of their own. Together with the
-// image budget a request stays under Gemini's 100 MB inline limit.
+// Audio and video are larger and fewer, so they keep a few of the newest within a budget of their own. Gemini counts
+// inline media against a 100 MB request limit, so its budgets stay small; together with the image budget a Gemini
+// request stays under it. Other carriers have no documented inline limit, so their budget matches what the read tool
+// ingests per file.
+const GEMINI_APIS = new Set(["generate-content", "interactions"])
 const AUDIO_VIDEO_TRIGGER = { bytes: 60 * 1024 * 1024, count: 4 }
 const AUDIO_VIDEO_TARGET = { bytes: 30 * 1024 * 1024, count: 2 }
+const AUDIO_VIDEO_TRIGGER_LARGE = { bytes: 256 * 1024 * 1024, count: 4 }
+const AUDIO_VIDEO_TARGET_LARGE = { bytes: 128 * 1024 * 1024, count: 2 }
 const IMAGE_REMOVED =
   "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
 // Used when the catalog has no output limit for the model.
@@ -149,9 +154,16 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
-// Only Gemini's protocols carry audio and video; other protocols reject them, even for a model that lists the modality
-// (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
+// The audio and video modalities each API's wire format carries. An API missing a modality refuses it even when the
+// model lists the modality, so the media becomes a visible error instead of a request the provider rejects. Chat
+// Completions carries video as `video_url` and audio as `input_audio`; the Gemini protocols carry both inline;
+// Responses carries video as `input_video` but has no audio input format.
+const AUDIO_VIDEO_APIS: Record<string, ReadonlySet<"audio" | "video">> = {
+  "generate-content": new Set(["audio", "video"]),
+  interactions: new Set(["audio", "video"]),
+  "chat-completions": new Set(["audio", "video"]),
+  responses: new Set(["video"]),
+}
 
 const unsupportedMedia = (
   input: string,
@@ -166,7 +178,7 @@ const unsupportedMedia = (
   if (!modality) return
   const unsupported =
     !capabilities.input.some((item) => item.startsWith(modality)) ||
-    ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS.has(api))
+    ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS[api]?.has(modality))
       ? modality
       : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
         ? mime
@@ -249,7 +261,7 @@ export const unsupportedParts = (
 ) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider, api))
 
 /** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"]) => {
+export const boundMedia = (messages: LLMRequest["messages"], api?: string) => {
   const imageSizes: Array<number> = []
   const avSizes: Array<number> = []
   const push = (mime: string, size: number) => {
@@ -271,6 +283,7 @@ export const boundMedia = (messages: LLMRequest["messages"]) => {
       }
     }
   }
+  const gemini = api !== undefined && GEMINI_APIS.has(api)
   return bound(
     bound(
       messages,
@@ -282,8 +295,8 @@ export const boundMedia = (messages: LLMRequest["messages"]) => {
     ),
     avSizes,
     isAudioVideo,
-    AUDIO_VIDEO_TRIGGER,
-    AUDIO_VIDEO_TARGET,
+    gemini ? AUDIO_VIDEO_TRIGGER : AUDIO_VIDEO_TRIGGER_LARGE,
+    gemini ? AUDIO_VIDEO_TARGET : AUDIO_VIDEO_TARGET_LARGE,
     (media) =>
       `[This ${media.mime.startsWith("audio/") ? "audio" : "video"} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`,
   )
@@ -423,6 +436,7 @@ export const layer = Layer.effect(
             model.model.provider,
             model.model.api.name,
           ),
+          model.model.api.name,
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
