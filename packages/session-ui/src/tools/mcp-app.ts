@@ -330,24 +330,24 @@ export function policy(csp: McpAppCsp) {
     directive("connect-src", csp.connectDomains.join(" ") || "'none'"),
     directive("frame-src", csp.frameDomains.join(" ") || "'none'"),
     "object-src 'none'",
+    // The frame allows forms for views that handle their own submit; nothing may submit anywhere.
+    "form-action 'none'",
     directive("base-uri", csp.baseUriDomains.join(" ") || "'self'"),
   ].join("; ")
 }
 
-/** Puts the CSP first in the document's head, before any script it would govern. */
+/**
+ * Puts the CSP first in the document, after any doctype. The parser moves a leading `<meta>` into the head it implies,
+ * ahead of every script, so markup before the document's own `<head>` (or a `<head>` in a comment) cannot run first.
+ */
 export function withPolicy(html: string, policy: string) {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`
-  const head = /<head\b[^>]*>/i.exec(html)
-
-  if (head) return insert(html, head.index + head[0].length, meta)
-
-  const root = /<html\b[^>]*>/i.exec(html)
-
-  if (root) return insert(html, root.index + root[0].length, `<head>${meta}</head>`)
-
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html)
 
-  return insert(html, doctype ? doctype[0].length : 0, meta)
+  return insert(
+    html,
+    doctype ? doctype[0].length : 0,
+    `<meta http-equiv="Content-Security-Policy" content="${policy}">`,
+  )
 }
 
 function insert(text: string, index: number, value: string) {

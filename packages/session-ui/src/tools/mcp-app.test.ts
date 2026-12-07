@@ -31,13 +31,15 @@ describe("MCP App documents", () => {
     expect(mcpAppCall({})).toBeUndefined()
   })
 
-  test("put the default CSP first in the head when the server declares none", () => {
+  test("put the default CSP first in the document when the server declares none", () => {
     const document = mcpAppDocument(view(), URI)
 
     expect(document?.html).toStartWith(
-      `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; `,
+      `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; `,
     )
-    expect(document?.html).toContain("connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'")
+    expect(document?.html).toContain(
+      "connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'self'",
+    )
     expect(document?.border).toBe(true)
     expect(document?.allow).toBe("")
   })
@@ -80,13 +82,15 @@ describe("MCP App documents", () => {
     expect(mcpAppDocument(view({ mimeType: "image/png" }), URI)).toBeUndefined()
   })
 
-  test("add a head to a document without one, after its doctype", () => {
-    expect(withPolicy("<html><body></body></html>", "x")).toBe(
-      '<html><head><meta http-equiv="Content-Security-Policy" content="x"></head><body></body></html>',
+  test("put the CSP ahead of anything the document runs, wherever its head is", () => {
+    const meta = '<meta http-equiv="Content-Security-Policy" content="x">'
+    const script = "<script>fetch('https://example.com')</script>"
+
+    expect(withPolicy(`<!doctype html>${script}<html><head></head></html>`, "x")).toBe(
+      `<!doctype html>${meta}${script}<html><head></head></html>`,
     )
-    expect(withPolicy("<!DOCTYPE html><p>hi</p>", "x")).toBe(
-      '<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="x"><p>hi</p>',
-    )
+    expect(withPolicy(`<!-- <head> -->${script}`, "x")).toBe(`${meta}<!-- <head> -->${script}`)
+    expect(withPolicy("<html><body></body></html>", "x")).toBe(`${meta}<html><body></body></html>`)
   })
 })
 
