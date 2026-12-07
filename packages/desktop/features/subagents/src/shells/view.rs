@@ -26,26 +26,32 @@ const STOP: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(16.0);
 const BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(11.0);
 /// How long a first press on Stop waits for the second, on the panel's whole-second clock.
 const ARM_MS: i64 = 3000;
+/// Extra space before the trailing run-time / Stop column (on top of the row's 6 pt gap).
+pub(crate) const END_GAP_EXTRA: f32 = 8.0;
+/// Gap between the run-time column and the always-visible Stop pill in touch (`hover_none`) mode.
+const TOUCH_END_GAP: f32 = 6.0;
+/// Minimum hit width for the always-visible Stop pill in touch (`hover_none`) mode.
+const TOUCH_STOP_MIN_W: f32 = 44.0;
 /// The tail shows its last 14 lines (`TAIL_LINES`).
 const TAIL_LINES: usize = 14;
 
-/// A shell's row in the list: the console mark, its command, and its run time, which hover swaps
-/// for the Stop pill.
-pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell) -> El {
+/// A shell's row in the list: the console mark, its command, and its run time in the panel's
+/// shared trailing column, which hover swaps for the Stop pill.
+pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
     let open = sh.clone();
     let stop_key = sh.id.clone();
-    let end_el = end(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started));
+    let end_el = end(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
     build_row_shell(p, &format!("shell-{}", sh.id), &ic::CONSOLE, &sh.command, end_el)
         .on_press_tx(move |s: &mut H, tx: &mut Tx| select_shell(s, open.clone(), tx))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Shell, ev, tx))
 }
 
-/// A background Code Mode script's row: the code mark, its first line, and its run time, which
-/// hover swaps for the Stop pill. Selecting it does nothing (a script has nowhere to open,
-/// `activity-chips.tsx`'s `row`).
-pub fn script_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, sc: &Script) -> El {
+/// A background Code Mode script's row: the code mark, its first line, and its run time in the
+/// panel's shared trailing column, which hover swaps for the Stop pill. Selecting it does nothing
+/// (a script has nowhere to open, `activity-chips.tsx`'s `row`).
+pub fn script_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, sc: &Script, time_col_w: f32) -> El {
     let stop_key = sc.id.clone();
-    let end_el = end(host, p, &sc.id, Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started));
+    let end_el = end(host, p, &sc.id, Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started), time_col_w);
     build_row_shell(p, &format!("script-{}", sc.id), &ic::CODE, &sc.label, end_el)
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Script, ev, tx))
 }
@@ -83,10 +89,10 @@ fn disarm(host: &mut dyn SubagentsHost, key: &str) {
     }
 }
 
-/// The Stop pill's width: its widest word, "Stop?", 6 in each side.
+/// The Stop pill's width: its widest word, "Stop?", 6 in each side (at least the 20 pt loader).
 fn stop_w() -> f32 {
     let words = format!("{}?", opencode_i18n::t!("session.activity.shell.stop"));
-    (rune::text::measure(&words, &[], STOP, None).0 + 12.0).ceil()
+    (rune::text::measure(&words, &[], STOP, None).0 + 12.0).ceil().max(20.0)
 }
 
 /// A named agent's badge width ([`session_view::popover::badge`]).
@@ -94,19 +100,29 @@ pub(crate) fn badge_w(name: &str) -> f32 {
     rune::text::measure(name, &[], BADGE, None).0 + 9.0
 }
 
-/// A row's end width: its run time, figures tabular so ticking moves nothing until a time gains
-/// a unit, or the Stop pill that swaps in for it, whichever is wider.
-pub(crate) fn end_w(ms: Option<i64>) -> f32 {
-    let time = ms.map_or(0.0, |ms| {
+/// A row's run-time width, figures tabular so ticking moves nothing until a time gains a unit.
+pub(crate) fn time_w(ms: Option<i64>) -> f32 {
+    ms.map_or(0.0, |ms| {
         let t: String = elapsed(ms).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
         rune::text::measure(&t, &[], ELAPSED, None).0.ceil()
-    });
-    time.max(stop_w())
+    })
 }
 
-/// A row's end (`session-activity-end`): its own run time right after its words, and the Stop
-/// pill over it, shown under the pointer, while it asks, or while its Stop is out.
-pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind, ms: Option<i64>) -> El {
+/// The panel's shared trailing column width for `time_col_w` (the widest [`time_w`] across rows).
+/// On pointer devices `time` and `Stop` overlap; on touch (`hover_none`) `Stop` sits beside `time`.
+pub(crate) fn panel_end_w(time_col_w: f32) -> f32 {
+    if session_view::style::hover_none() {
+        let time = if time_col_w > 0.0 { time_col_w + TOUCH_END_GAP } else { 0.0 };
+        time + stop_w().max(TOUCH_STOP_MIN_W)
+    } else {
+        time_col_w.max(stop_w())
+    }
+}
+
+/// A row's end (`session-activity-end`): its run time right-aligned in the panel's shared trailing
+/// column, with the Stop pill pinned to the same trailing edge under the pointer, while it asks,
+/// or while its Stop is out.
+pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind, ms: Option<i64>, time_col_w: f32) -> El {
     let stopping = host.shells().activity.stopping.contains_key(key);
     let armed = !stopping && is_armed(host, key);
     let stop = build_stop_button_shell(p, kind, stopping, armed);
@@ -128,7 +144,7 @@ pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind,
                 hit
             })
     };
-    build_end_layout(p, key, ms, stopping || armed, stop)
+    build_end_layout(p, key, ms, time_col_w, stopping || armed, stop)
 }
 
 /// The panel of the shell the list opened: back, its command, run time and Stop (or how it
@@ -195,7 +211,7 @@ fn build_row_shell(p: &Pal, key: &str, mark: &'static rune::Icon, command: &str,
         .hover_motion(INSTANT, INSTANT)
         .hover_group_focus()
         .child(icon(mark, 16.0).key("mark").color(p.icon_muted))
-        .child(text(one_line(command)).key("command").font(COMMAND).color(p.text).truncate_fade().shrink().min_w(0.0))
+        .child(text(one_line(command)).key("command").font(COMMAND).color(p.text).truncate_fade().grow(1.0).shrink().min_w(0.0))
         .child(end_el)
 }
 
@@ -238,17 +254,27 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool, armed: bool) -> 
         .child(text(words).key("stop-word").font(STOP).color(ink).single_line())
 }
 
-fn build_end_layout(p: &Pal, key: &str, ms: Option<i64>, held: bool, stop: El) -> El {
-    let w = end_w(ms);
-    let time = row().key("time").w_full().h_full().justify_end().center_y().children(ms.map(|ms| run_time(format!("time-{key}"), ms, ELAPSED, p.muted)));
+fn build_end_layout(p: &Pal, key: &str, ms: Option<i64>, time_col_w: f32, held: bool, stop: El) -> El {
+    let time = row().key("time").h_full().justify_end().center_y().children(ms.map(|ms| run_time(format!("time-{key}"), ms, ELAPSED, p.muted)));
     if session_view::style::hover_none() {
-        return row().key("end").h(44.0).gap(2.0).center_y().child(time.w(w)).child(stop.h(44.0));
+        let stop_touch_w = stop_w().max(TOUCH_STOP_MIN_W);
+        return row()
+            .key("end")
+            .h(44.0)
+            .ml(END_GAP_EXTRA)
+            .gap(TOUCH_END_GAP)
+            .center_y()
+            .children((time_col_w > 0.0).then(|| time.w(time_col_w)))
+            .child(stop.w(stop_touch_w).h(44.0));
     }
+    let w = time_col_w.max(stop_w());
+    let time = time.w_full();
     let (time, stop) = if held { (time.opacity(0.0), stop) } else { (time.group_opacity(1.0, 0.0), stop.group_opacity(0.0, 1.0)) };
     row()
         .key("end")
         .w(w)
         .h(20.0)
+        .ml(END_GAP_EXTRA)
         .justify_end()
         .center_y()
         .child(time)
@@ -318,7 +344,7 @@ fn build_panel_sections(host: &dyn SubagentsHost, p: &Pal, sh: &Shell, phase: Ph
         .pr(2.0)
         .center_y()
         .child(back)
-        .child(text(sh.command.clone()).key("command").font(COMMAND).color(p.text).truncate_fade().grow(1.0).shrink().min_w(0.0))
+        .child(text(one_line(&sh.command)).key("command").font(COMMAND).color(p.text).truncate_fade().grow(1.0).shrink().min_w(0.0))
         .children(time)
         .child(status);
     // The output's last lines, escape codes gone and carriage returns as breaks.
