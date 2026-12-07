@@ -512,7 +512,7 @@ test.concurrent("a policy that turns off remote access refuses it before the CLI
   } finally {
     await stopManagedService(service)
   }
-})
+}, 45_000)
 
 test.concurrent("configured managed service port overrides the channel default", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-port-"))

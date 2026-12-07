@@ -20,11 +20,8 @@ export default Runtime.handler(
     if (input.remote && Option.isSome(input.url))
       return yield* Effect.fail(new Error("--remote cannot be combined with --url"))
     const enable = input.remote && config.remote === undefined
-    // Without a terminal or --yes, a first enable fails here without starting the service.
-    if (enable && !input.yes && !terminalPrompt.interactive()) {
-      yield* remoteConsent(config, input)
-      return
-    }
+    // Without a terminal or --yes, an unaccepted first enable fails here without starting the service.
+    if (enable && !input.yes && !terminalPrompt.interactive() && !(yield* remoteConsent(config, input))) return
     // Before the prompt and any change, so a policy that turns off remote access fails with its message.
     const first = yield* ServiceConfig.pair()
     if (enable) {

@@ -163,9 +163,11 @@ To turn remote access off, add this statement to the system configuration file o
 OpenCode then refuses pairing links, devices that already paired, and connections from other machines, and doesn't start
 the tunnel. The CLI, desktop app and editors on the same machine keep working.
 
-Managed configuration holds from the moment the service starts, before it connects to the Console. A Console workspace
-policy applies once OpenCode has loaded it. After deploying or changing the statement, run `opencode service restart` as
-each user so it stops a running tunnel and closes open connections.
+Managed configuration holds from the moment the service starts, before it connects to the Console, and stops the tunnel
+from starting. A Console workspace policy loads asynchronously after startup: once loaded it blocks pairing, paired
+sessions, and non-loopback connections, but it will not prevent the tunnel from starting on restart — use managed
+configuration for that. After deploying or changing a managed statement, run `opencode service restart` as each user
+so it stops a running tunnel and closes open connections.
 
 Older clients ignore the statement, and service settings live in each user's configuration directory, where users can
 change them. Run these as each user too:

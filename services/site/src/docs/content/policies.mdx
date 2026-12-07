@@ -280,10 +280,11 @@ The CLI, desktop app and editors on the same machine keep working.
 }
 ```
 
-Put it in managed configuration to enforce it from the moment the service starts. A
-Console workspace policy applies once OpenCode has loaded it. Run
-`opencode service restart` after changing it, to stop a running tunnel and close open
-connections.
+Put it in managed configuration to enforce it from the moment the service starts and keep
+the tunnel from starting. A Console workspace policy loads asynchronously after startup,
+so once loaded it refuses pairing, paired sessions, and non-loopback connections without
+preventing the tunnel from starting. Run `opencode service restart` after changing managed
+configuration to stop a running tunnel and close open connections.
 
 ## Precedence
 
