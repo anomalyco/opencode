@@ -20,7 +20,9 @@ use crate::child;
 use crate::compaction;
 use crate::error::Failure;
 use crate::tools::{self, DiffSource, Part};
-use crate::update::{Chunk, Content, Id, Input, Kind, Meta, SubagentState, SubagentUpdate, Update};
+use crate::update::{
+    Chunk, Content, Id, Input, Kind, Meta, SubagentSessionInfo, SubagentState, SubagentUpdate, Update,
+};
 
 const RETRY_META: &str = "opencode/retry";
 
@@ -505,8 +507,14 @@ fn session_event<'a>(
                 return Folded::default();
             };
             tool.metadata = data.metadata.clone();
-            Kind::ToolCallUpdate(tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, cwd))
-                .into()
+            let mut update = Update::from(Kind::ToolCallUpdate(tools::running_tool_update(
+                Cow::Borrowed(&data.id),
+                &tool.name,
+                &tool.input,
+                cwd,
+            )));
+            update.meta.subagent_session_info = subagent_link(ctx, &tool.name, Some(&tool.metadata));
+            update
         }
         V2Event::SessionToolSuccess(success) => {
             let data = &success.data;
@@ -525,10 +533,18 @@ fn session_event<'a>(
             }
             let parts: Vec<Part> = data.content.iter().map(Part::of).collect();
             let id = Cow::Borrowed(data.id.as_str());
-            let update =
-                tools::completed_tool_update(id, &tool.name, &tool.input, &parts, metadata.map(Cow::Borrowed), cwd);
+            let link = subagent_link(ctx, &tool.name, metadata);
+            let mut update = Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
+                id,
+                &tool.name,
+                &tool.input,
+                &parts,
+                metadata.map(Cow::Borrowed),
+                cwd,
+            )));
+            update.meta.subagent_session_info = link;
             let source = DiffSource { tool_name: tool.name, input: tool.input, metadata: metadata.cloned() };
-            let outputs = route(ctx, child, Kind::ToolCallUpdate(update).into());
+            let outputs = route(ctx, child, update);
             return Folded::new(outputs.into_iter().map(|output| with_diff(output, &source)).collect());
         }
         V2Event::SessionToolFailed(failed) => {
@@ -540,8 +556,18 @@ fn session_event<'a>(
             let metadata = data.metadata.as_ref().map_or(Cow::Owned(tool.metadata), Cow::Borrowed);
             let parts: Vec<Part> = data.content.iter().flatten().map(Part::of).collect();
             let (id, message) = (Cow::Borrowed(data.id.as_str()), data.error.message.as_str());
-            let update = tools::error_tool_update(id, &tool.name, &tool.input, &parts, Some(metadata), message, cwd);
-            Kind::ToolCallUpdate(update).into()
+            let link = subagent_link(ctx, &tool.name, Some(metadata.as_ref()));
+            let mut update = Update::from(Kind::ToolCallUpdate(tools::error_tool_update(
+                id,
+                &tool.name,
+                &tool.input,
+                &parts,
+                Some(metadata),
+                message,
+                cwd,
+            )));
+            update.meta.subagent_session_info = link;
+            update
         }
         _ => return Folded::default(),
     };
@@ -551,6 +577,17 @@ fn session_event<'a>(
 /// The error an event carries as it arrived.
 fn forwarded(event: &Event) -> &Value {
     event.error.as_ref().unwrap_or(&Value::Null)
+}
+
+/// Zed turns any tool call whose `_meta` names a child session into a subagent card, so the `subagent`
+/// delegation tool call carries the link as soon as its metadata knows the child (`message_start_index`
+/// 0 scopes the card to the whole child transcript, matching Zed's own agents).
+fn subagent_link(ctx: &TurnContext, tool: &str, metadata: Option<&Input>) -> Option<SubagentSessionInfo> {
+    if !ctx.subagents || tool != "subagent" {
+        return None;
+    }
+    let session_id = metadata?.get("sessionID")?.as_str()?;
+    Some(SubagentSessionInfo { session_id: session_id.to_owned(), message_start_index: 0 })
 }
 
 /// The session an event is about, for the events the fold reads.
