@@ -1827,6 +1827,12 @@ describe("Automation", () => {
             `const t = await tools.slack.read_thread({}); return t.replies > 0 ? { state: t.replies } : "not-a-result"`,
           ),
         })
+        const oversized = yield* automations.create({
+          sessionID,
+          name: "oversized",
+          trigger: every("1 minute"),
+          action: code(`return { state: "x".repeat(40_000) }`),
+        })
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         const failed = yield* automations.get(automation.id)
@@ -1835,6 +1841,12 @@ describe("Automation", () => {
           runCount: 0,
           lastOutcome: "failed",
           lastOutput: expect.stringContaining("must return nothing or { state?, done?, send? }"),
+        })
+        expect(yield* automations.get(oversized.id)).toMatchObject({
+          status: "active",
+          runCount: 0,
+          lastOutcome: "failed",
+          lastOutput: expect.stringContaining("return value exceeded the 32768-byte output limit"),
         })
         expect(iso(failed.nextDueAt)).toBe(new Date(2 * 60_000).toISOString())
 

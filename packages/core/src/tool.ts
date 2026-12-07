@@ -35,6 +35,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { App } from "./app.js"
 import { Bus } from "./bus.js"
+import type { CodeModeAgents } from "./codemode/agents.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { CodeModeRepl } from "./codemode/repl.js"
@@ -103,7 +104,7 @@ export interface SnapshotOptions {
   /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
   readonly api?: Context.Context<CodeModeTool.Api>
   /** What runs Code Mode's agent() and llm() with `mode.agents`. */
-  readonly agents?: Context.Context<CodeModeTool.Agents>
+  readonly agents?: CodeModeAgents.Interface
   readonly tools?: Policy
 }
 
@@ -673,19 +674,20 @@ const layer = Layer.effect(
                   namespaces: data.namespaces,
                   definitions: data.definitions,
                 }
-                const tool = CodeModeTool.create(
+                const tool = CodeModeTool.create({
                   inventory,
                   mode,
-                  (name, item, input, context) => run(inventory.tools, item, name, input, context, reachable),
+                  executeTool: (name, item, input, context) =>
+                    run(inventory.tools, item, name, input, context, reachable),
                   permission,
-                  options?.services,
-                  options?.api,
-                  options?.agents,
-                  durableRunner(inventory.tools, reachable),
+                  services: options?.services,
+                  api: options?.api,
+                  agents: options?.agents,
+                  durable: durableRunner(inventory.tools, reachable),
                   handoff,
-                  database?.db,
+                  db: database?.db,
                   repl,
-                )
+                })
                 const entry = cached ?? {
                   inventory,
                   value: CodeModeTool.catalog(inventory),
