@@ -91,3 +91,27 @@ for (const flag of [undefined, "1"]) {
       ),
     )
 }
+
+it.effect("OPENCODE_DISABLE_FREE_MODELS=1 keeps non-chat models while dropping free chat and decision models", () =>
+  withEnv({ OPENCODE_DISABLE_FREE_MODELS: "1" }, () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const image = Model.ID.make("grok-imagine-image-2.0")
+      const decision = Model.ID.make("jev-1.13-free")
+      yield* providers.transform((editor) => {
+        editor.update(Provider.ID.opencode, () => {})
+        editor.models.update(Provider.ID.opencode, free, () => {})
+        editor.models.update(Provider.ID.opencode, decision, (model) => {
+          model.type = "decision"
+        })
+        editor.models.update(Provider.ID.opencode, image, (model) => {
+          model.type = "image"
+        })
+      })
+      expect(yield* models.get(Provider.ID.opencode, free)).toBeUndefined()
+      expect(yield* models.available(["decision"])).toEqual([])
+      expect((yield* models.available(["image"])).map((model) => model.id)).toEqual([image])
+    }).pipe(Effect.provide(layer)),
+  ),
+)

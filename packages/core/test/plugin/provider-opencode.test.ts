@@ -2288,6 +2288,75 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.effect("disables zero-cost non-chat models without credentials while keeping free decision models", () =>
+    withEnv({ OPENCODE_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Provider.Service
+        const models = yield* Model.Service
+        yield* catalog.transform((catalog) => {
+          catalog.update(Provider.ID.opencode, () => {})
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("zero-image"), (draft) => {
+            draft.type = "image"
+            draft.cost = cost(0, 0)
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("zero-video"), (draft) => {
+            draft.type = "video"
+            draft.cost = []
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("zero-realtime"), (draft) => {
+            draft.type = "realtime"
+            draft.cost = cost(0, 0)
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("zero-transcription"), (draft) => {
+            draft.type = "transcription"
+            draft.cost = cost(0, 0)
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("free-decision"), (draft) => {
+            draft.type = "decision"
+            draft.cost = cost(0, 0)
+          })
+        })
+        yield* addPlugin()
+        expect(required(yield* catalog.get(Provider.ID.opencode)).settings?.apiKey).toBe("public")
+        expect(yield* models.available(["image"])).toEqual([])
+        expect(yield* models.available(["video"])).toEqual([])
+        expect(yield* models.available(["realtime"])).toEqual([])
+        expect(yield* models.available(["transcription"])).toEqual([])
+        expect((yield* models.available(["decision"])).map((model) => model.id)).toContain(Model.ID.make("free-decision"))
+      }),
+    ),
+  )
+
+  it.effect("keeps non-chat models enabled when OPENCODE_API_KEY is set", () =>
+    withEnv({ OPENCODE_API_KEY: "test-key" }, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Provider.Service
+        const models = yield* Model.Service
+        const integrations = yield* Integration.Service
+        yield* integrations.transform((editor) =>
+          editor.method.update({
+            integrationID: Integration.ID.make("opencode"),
+            method: { type: "env", names: ["OPENCODE_API_KEY"] },
+          }),
+        )
+        yield* catalog.transform((catalog) => {
+          catalog.update(Provider.ID.opencode, () => {})
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("zero-image"), (draft) => {
+            draft.type = "image"
+            draft.cost = cost(0, 0)
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("zero-video"), (draft) => {
+            draft.type = "video"
+            draft.cost = []
+          })
+        })
+        yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, noRemoteConfig))
+        expect((yield* models.available(["image"])).map((model) => model.id)).toContain(Model.ID.make("zero-image"))
+        expect((yield* models.available(["video"])).map((model) => model.id)).toContain(Model.ID.make("zero-video"))
+      }),
+    ),
+  )
+
   it.effect("uses OPENCODE_API_KEY as credentials", () =>
     withEnv({ OPENCODE_API_KEY: "secret" }, () =>
       Effect.gen(function* () {
