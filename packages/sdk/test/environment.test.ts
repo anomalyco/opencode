@@ -371,10 +371,13 @@ describe("@opencode/sdk/environment — EnvironmentDriver", () => {
     expect(stderrCancelled).toBe(true)
   })
 
-  test("marks file override errors caused by Link.Closed as transient", async () => {
+  test("marks file override errors caused by Link.Closed (direct or wrapped in ProviderError) as transient", async () => {
     const handle = EnvironmentDriver.make({
       files: {
-        stat: async () => {
+        stat: async (target) => {
+          if (target === "/wrapped") {
+            throw new Workspace.ProviderError({ message: "transport closed", cause: new Link.Closed() })
+          }
           throw new Link.Closed()
         },
       },
@@ -388,9 +391,13 @@ describe("@opencode/sdk/environment — EnvironmentDriver", () => {
         Effect.gen(function* () {
           const core = yield* acquireDriver(handle)
           const files = makeFiles(core)
-          const err = yield* files.stat("/x").pipe(Effect.flip)
-          expect(err._tag).toBe("Environment.Failed")
-          expect(err._tag === "Environment.Failed" && err.transient).toBe(true)
+          const direct = yield* files.stat("/x").pipe(Effect.flip)
+          expect(direct._tag).toBe("Environment.Failed")
+          expect(direct._tag === "Environment.Failed" && direct.transient).toBe(true)
+
+          const wrapped = yield* files.stat("/wrapped").pipe(Effect.flip)
+          expect(wrapped._tag).toBe("Environment.Failed")
+          expect(wrapped._tag === "Environment.Failed" && wrapped.transient).toBe(true)
         }),
       ),
     )
