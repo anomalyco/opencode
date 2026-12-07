@@ -434,6 +434,7 @@ export const discard = (input: {
   readonly durable?: Durable
 }): Effect.Effect<void> =>
   Effect.gen(function* () {
+    yield* CodeModeRepl.dropResumed(input.context.sessionID, input.runID)
     const live = runs.get(input.runID)
     if (live?.status === "live") {
       if (live.sessionID !== input.context.sessionID) return
@@ -473,6 +474,16 @@ export const discard = (input: {
  * reports false: nothing was saved, so its call cancels it like any other unsaved run. False when the run isn't in this
  * process or already ended.
  */
+const checkLiveFetchResponses = (activeRunIDs: ReadonlyArray<string>): Effect.Effect<void, CodeMode.SuspendError> =>
+  activeRunIDs.some((id) => CodeModeFetch.holdsLiveResponse(id))
+    ? Effect.fail(
+        new CodeMode.SuspendError({
+          message: "The run can't be suspended while it holds a fetch response whose body is still live.",
+          running: [],
+        }),
+      )
+    : Effect.void
+
 export const suspend: (
   runID: string,
 ) => Effect.Effect<
@@ -485,11 +496,14 @@ export const suspend: (
   const program = run.program
   // A response's methods and body cannot be snapshot; a run holding one that could still deliver data would resume
   // without them, so it ends interrupted at the restart instead.
-  const sessionRunIDs = CodeModeRepl.activeRuns(run.sessionID)
-  if (
-    CodeModeFetch.holdsLiveResponse(runID) ||
-    (sessionRunIDs.includes(runID) && sessionRunIDs.some((id) => CodeModeFetch.holdsLiveResponse(id)))
-  )
+  const siblingIDs = CodeModeRepl.activeRuns(run.sessionID, runID)
+  const group: Array<readonly [string, LiveRun]> = [[runID, run]]
+  for (const id of siblingIDs) {
+    if (id === runID) continue
+    const sibling = runs.get(id)
+    if (sibling?.status === "live" && sibling.saving === undefined) group.push([id, sibling])
+  }
+  if (group.some(([id]) => CodeModeFetch.holdsLiveResponse(id)))
     return yield* Effect.fail(
       new CodeMode.SuspendError({
         message: "The run can't be suspended while it holds a fetch response whose body is still live.",
@@ -502,32 +516,37 @@ export const suspend: (
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
     Effect.gen(function* () {
-      // Set before the run stops, so its waiter learns whether it was saved.
-      run.saving = saving
+      // Set on every live sibling sharing this REPL entry before the run stops so join() never discards one early.
+      for (const [, entry] of group) entry.saving = saving
       const outcome = yield* program.suspend()
       if (outcome.ok !== "suspended") return false
-      const written = yield* Effect.exit(
-        store.write(
-          runID,
-          {
-            fingerprint: version,
-            runID,
-            sessionID: run.sessionID,
-            state: Schema.encodeSync(RunState)(run.state()) as Schema.Json,
-          },
-          CodeMode.toBytes(outcome.state),
-        ),
-      )
-      const saved = Exit.isSuccess(written)
-      if (saved) runs.set(runID, { status: "saved", sessionID: run.sessionID, cancel: run.cancel })
-      forget(runID, run)
+      const bytes = CodeMode.toBytes(outcome.state)
+      let primarySaved = false
+      for (const [id, entry] of group) {
+        const written = yield* Effect.exit(
+          store.write(
+            id,
+            {
+              fingerprint: version,
+              runID: id,
+              sessionID: entry.sessionID,
+              state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,
+            },
+            bytes,
+          ),
+        )
+        const ok = Exit.isSuccess(written)
+        if (ok) runs.set(id, { status: "saved", sessionID: entry.sessionID, cancel: entry.cancel })
+        forget(id, entry)
+        if (id === runID) primarySaved = ok
+      }
       yield* Deferred.succeed(saving, undefined)
-      return saved
+      return primarySaved
     }).pipe(
       // However the save ends, nothing is left blocked on it.
       Effect.ensuring(
         Effect.suspend(() => {
-          if (run.saving === saving) run.saving = undefined
+          for (const [, entry] of group) if (entry.saving === saving) entry.saving = undefined
           return Deferred.succeed(saving, undefined)
         }),
       ),
@@ -896,6 +915,7 @@ export const create = (
               extensions: selected,
               modeKey: CodeModeRepl.modeKey(mode.agents),
               state: bytes,
+              onBeforeSuspend: checkLiveFetchResponses,
             })
           : runtime(inventory).resume(bytes, { extensions: selected }),
         saved.value.state,
@@ -941,6 +961,7 @@ export const create = (
               code: blocks.code,
               bindings: blocks.inputs && { inputs: blocks.inputs },
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
+              onBeforeSuspend: checkLiveFetchResponses,
             }),
           )
           return { runID }

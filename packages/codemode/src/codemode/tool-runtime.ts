@@ -617,9 +617,9 @@ type State = {
   before?: Array<string>
 }
 
-const runOfKey = (key: string, fallback: string): string => {
+const runOfKey = (key: string): string | undefined => {
   const index = key.lastIndexOf(":")
-  return index > 0 ? key.slice(0, index) : fallback
+  return index >= 0 ? key.slice(0, index) : undefined
 }
 
 /**
@@ -651,7 +651,7 @@ export const beforeOnce = <Call, R>(
 export const toolCalls = (metadata: Json, runId?: string): Array<ToolCall> => {
   if (metadata === null) return []
   const state = metadata as unknown as State
-  const items = runId === undefined ? state.calls : state.calls.filter((call) => runOfKey(call.key, "") === runId)
+  const items = runId === undefined ? state.calls : state.calls.filter((call) => runOfKey(call.key) === runId)
   return items.map((call) => ({ name: call.name }))
 }
 
@@ -662,17 +662,37 @@ export const takeToolCalls = (metadata: Json, runId: string): Array<ToolCall> =>
   const matched: Array<ToolCall> = []
   const kept: Array<{ readonly name: string; readonly key: string }> = []
   for (const call of state.calls) {
-    if (runOfKey(call.key, "") === runId) matched.push({ name: call.name })
+    if (runOfKey(call.key) === runId) matched.push({ name: call.name })
     else kept.push(call)
   }
   state.calls.length = 0
   state.calls.push(...kept)
   if (state.before !== undefined) {
-    const remaining = state.before.filter((key) => runOfKey(key, "") !== runId)
+    const remaining = state.before.filter((key) => runOfKey(key) !== runId)
     if (remaining.length === 0) delete state.before
     else state.before = remaining
   }
   return matched
+}
+
+/** Keeps only `calls` and `before` entries whose key prefix is in `activeRunIds`. */
+export const retainRuns = (metadata: Json, activeRunIds: ReadonlySet<string>): void => {
+  if (metadata === null) return
+  const state = metadata as unknown as State
+  const kept = state.calls.filter((call) => {
+    const owner = runOfKey(call.key)
+    return owner !== undefined && activeRunIds.has(owner)
+  })
+  state.calls.length = 0
+  state.calls.push(...kept)
+  if (state.before !== undefined) {
+    const remaining = state.before.filter((key) => {
+      const owner = runOfKey(key)
+      return owner !== undefined && activeRunIds.has(owner)
+    })
+    if (remaining.length === 0) delete state.before
+    else state.before = remaining
+  }
 }
 
 /**
@@ -695,10 +715,10 @@ export const globals = <R>(
   // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
   const admit = (name: string, key: string, idempotent: boolean): void => {
     if (idempotent && state.calls.some((call) => call.key === key)) return
-    const owner = runOfKey(key, runState.id)
+    const owner = runOfKey(key) ?? runState.id
     if (state.maxToolCalls !== null) {
       let used = 0
-      for (const call of state.calls) if (runOfKey(call.key, owner) === owner) used++
+      for (const call of state.calls) if (runOfKey(call.key) === owner) used++
       if (used >= state.maxToolCalls) {
         throw toolRuntimeError(
           "ToolCallLimitExceeded",
