@@ -12,14 +12,19 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Image, ImageCache, Pixels, Waker};
 
-use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, dimensions, display_scale, live_weight, load_thumb, md_effective_pt, scaled_weight};
+use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, dimensions, display_scale, is_recent_frame, live_weight, load_thumb, md_effective_pt, scaled_weight, shrink_map};
 
-/// Maximum decoded CPU pixel bytes kept in `MdStore`.
-pub(super) const MD_PIXEL_BUDGET: usize = 32 << 20;
-/// Tighter decoded pixel budget kept when resting (leaves room for active viewport markdown images).
-pub(super) const MD_REST_PIXEL_BUDGET: usize = 24 << 20;
-/// Maximum encoded bytes kept in `MdStore` across `Decoding` and `Held` slots.
+/// Maximum decoded CPU pixel bytes kept in `MdStore` (recent-frame images are always pinned).
+pub(super) const MD_PIXEL_BUDGET: usize = 16 << 20;
+/// Tighter decoded pixel budget kept when resting (recent-frame images remain pinned).
+pub(super) const MD_REST_PIXEL_BUDGET: usize = 8 << 20;
+/// Maximum encoded bytes kept in `MdStore` across `Decoding` and `Held` slots while active or
+/// on mounted-tab rest (prevents refetch loops on large GIFs/images and keeps lightbox full-res).
 pub(super) const MD_BYTES_BUDGET: usize = 24 << 20;
+/// Tighter encoded bytes kept in `MdStore` when a server has zero open tabs (`MdStore::rest`).
+const MD_REST_BYTES_BUDGET: usize = 6 << 20;
+/// Cap on cached `Slot::Failed` records (e.g. dead favicons / missing paths).
+const MD_MAX_FAILED_ENTRIES: usize = 256;
 /// Maximum simultaneous markdown image fetch+decode worker tasks (bounds peak RAM).
 const MAX_READERS: usize = 4;
 
@@ -308,7 +313,7 @@ impl MdStore {
         None
     }
 
-    /// Drops all decoded CPU pixels, keeping encoded bytes within `MD_BYTES_BUDGET`.
+    /// Drops all decoded CPU pixels, keeping encoded bytes within `MD_REST_BYTES_BUDGET`.
     pub fn rest(&self) {
         self.land();
         for slot in self.slots.borrow_mut().values_mut() {
@@ -317,7 +322,8 @@ impl MdStore {
                 *slot = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used };
             }
         }
-        self.trim_pinned(0, MD_BYTES_BUDGET, None);
+        self.trim_pinned(0, MD_REST_BYTES_BUDGET, None);
+        shrink_map(&mut self.slots.borrow_mut(), 0);
     }
 
     pub(super) fn trim(&self, pixel_budget: usize, bytes_budget: usize) {
@@ -325,7 +331,7 @@ impl MdStore {
     }
 
     /// Enforces LRU budgets on decoded CPU pixels and retained encoded bytes, never evicting
-    /// `pin` or entries touched in the current render frame.
+    /// `pin` or entries touched in the current or previous render frame.
     fn trim_pinned(&self, pixel_budget: usize, bytes_budget: usize, pin: Option<&Source>) {
         let mut slots = self.slots.borrow_mut();
         let mut pixels: usize = slots
@@ -338,7 +344,7 @@ impl MdStore {
                 .iter()
                 .filter(|(k, _)| pin != Some(*k))
                 .filter_map(|(k, s)| match s {
-                    Slot::Decoding { last_used, last_frame, .. } if cur_frame != Some(*last_frame) => Some((k.clone(), *last_used)),
+                    Slot::Decoding { last_used, last_frame, .. } if !is_recent_frame(*last_frame, cur_frame) => Some((k.clone(), *last_used)),
                     _ => None,
                 })
                 .min_by_key(|(_, t)| *t)
@@ -362,7 +368,7 @@ impl MdStore {
                 .filter(|(k, _)| pin != Some(*k))
                 .filter_map(|(k, s)| match s {
                     Slot::Held { last_used, .. } => Some((k.clone(), false, *last_used)),
-                    Slot::Decoding { last_used, last_frame, .. } if cur_frame != Some(*last_frame) => Some((k.clone(), true, *last_used)),
+                    Slot::Decoding { last_used, last_frame, .. } if !is_recent_frame(*last_frame, cur_frame) => Some((k.clone(), true, *last_used)),
                     _ => None,
                 })
                 .min_by_key(|(_, active, t)| (*active, *t))
@@ -374,6 +380,11 @@ impl MdStore {
                 bytes_total = bytes_total.saturating_sub(bytes.len());
             }
         }
+        let failed = slots.values().filter(|s| matches!(s, Slot::Failed(_))).count();
+        if failed > MD_MAX_FAILED_ENTRIES {
+            slots.retain(|_, s| !matches!(s, Slot::Failed(_)));
+        }
+        shrink_map(&mut slots, 16);
     }
 
     /// Takes what the readers fetched: each picture already decoding.

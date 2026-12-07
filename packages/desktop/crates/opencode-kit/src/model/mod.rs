@@ -456,6 +456,24 @@ impl Parts {
         });
         gens.truncate(write);
     }
+
+    /// Trims excess doubling capacity on a settled step's part vectors and streamed text/reasoning
+    /// buffers without bumping `part_gen` (contents are unchanged).
+    pub(super) fn shrink_settled(&mut self) {
+        for part in &mut self.items {
+            match part {
+                Part::Text { text } | Part::Reasoning { text, .. } => shrink_string_slack(text),
+                Part::Tool { files, .. } if files.capacity() > files.len() => files.shrink_to_fit(),
+                Part::Tool { .. } => {}
+            }
+        }
+        if self.items.capacity() > self.items.len() {
+            self.items.shrink_to_fit();
+        }
+        if self.gens.capacity() > self.gens.len() {
+            self.gens.shrink_to_fit();
+        }
+    }
 }
 
 impl std::ops::Deref for Parts {
@@ -547,6 +565,16 @@ impl Assistant {
         self.parts.push(part);
     }
 
+    pub(super) fn shrink_settled(&mut self) {
+        self.parts.shrink_settled();
+        if self.text_phases.capacity() > self.text_phases.len() {
+            self.text_phases.shrink_to_fit();
+        }
+        if self.changed.capacity() > self.changed.len() {
+            self.changed.shrink_to_fit();
+        }
+    }
+
     pub fn text_phase(&self, part: usize) -> Option<TextPhase> {
         self.text_phases.iter().find_map(|&(idx, phase)| (idx == part).then_some(phase))
     }
@@ -575,9 +603,20 @@ pub(super) fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_owned()
 }
 
+/// Shrinks a settled `String` only when excess doubling capacity is significant
+/// (`cap >= len * 2` with `>= 256 B` slack, or `>= 4096 B` slack). Never called while streaming.
+pub(super) fn shrink_string_slack(s: &mut String) {
+    let slack = s.capacity().saturating_sub(s.len());
+    if slack >= 4096 || (slack >= 256 && s.capacity() >= s.len().saturating_mul(2)) {
+        s.shrink_to_fit();
+    }
+}
+
 /// A JSON array's strings.
 pub(super) fn strings(v: &Value) -> Vec<String> {
-    v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect()
+    let mut out: Vec<String> = v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+    out.shrink_to_fit();
+    out
 }
 
 pub(super) fn i(v: &Value) -> i64 {

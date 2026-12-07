@@ -82,6 +82,43 @@ impl<'a> From<&'a opencode_kit::model::Project> for Project<'a> {
 const RECHECK: Duration = Duration::from_secs(120);
 /// Repo icons' pixels per side: 16 pt at 2× is the 32 px mip; the full level covers 32 pt.
 const PX: u32 = 64;
+/// Caps on previously unbounded per-`Icons` render and lookup caches.
+const MAX_MARKS: usize = 256;
+const MAX_LIGHTS: usize = 64;
+const MAX_VECTORS: usize = 128;
+const MAX_FOUND: usize = 256;
+
+fn insert_capped<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, cap: usize, key: K, val: V) {
+    if map.len() >= cap && !map.contains_key(&key) {
+        map.clear();
+        map.shrink_to(cap / 4);
+    }
+    map.insert(key, val);
+}
+
+fn trim_found(found: &mut HashMap<String, Found>, incoming: &str) {
+    if found.len() < MAX_FOUND || found.contains_key(incoming) {
+        return;
+    }
+    let target = MAX_FOUND * 3 / 4;
+    let mut settled: Vec<(Instant, String)> = found
+        .iter()
+        .filter_map(|(k, v)| match v {
+            Found::Settled { checked, .. } => Some((*checked, k.clone())),
+            Found::Unchecked | Found::Checking { .. } => None,
+        })
+        .collect();
+    settled.sort_unstable_by_key(|(t, _)| *t);
+    for (_, k) in settled {
+        if found.len() < target {
+            break;
+        }
+        found.remove(&k);
+    }
+    if found.capacity() > found.len().saturating_mul(2).saturating_add(32) {
+        found.shrink_to(found.len().max(32));
+    }
+}
 
 /// Seed (empty for Desktop), dark, colour, pixels, look, finish, and whether its ring is left off.
 type MarkKey = (String, bool, usize, u32, (Style, i32, i32), Finish, bool);
@@ -314,6 +351,7 @@ impl Icons {
         self.with(|inner| {
             let job = {
                 let mut found = inner.found.lock().unwrap_or_else(PoisonError::into_inner);
+                trim_found(&mut found, &entry);
                 let f = found.entry(entry.clone()).or_default();
                 match f.step(FoundEvent::Check { stamp, now: Instant::now() }) {
                     FoundEffect::Run { previous } => Some(Job {
@@ -355,7 +393,7 @@ impl Icons {
         if self.sync {
             img.wait().ok();
         }
-        self.vectors.borrow_mut().insert((hash, px), img.clone());
+        insert_capped(&mut self.vectors.borrow_mut(), MAX_VECTORS, (hash, px), img.clone());
         img
     }
 
@@ -401,7 +439,7 @@ impl Icons {
             if self.sync {
                 img.wait().ok();
             }
-            self.lights.borrow_mut().insert(key, img.clone());
+            insert_capped(&mut self.lights.borrow_mut(), MAX_LIGHTS, key, img.clone());
             img
         });
         let light = el().key("light").absolute(0.0, 0.0).size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Fill);
@@ -480,7 +518,7 @@ impl Icons {
             if self.sync {
                 img.wait().ok();
             }
-            self.marks.borrow_mut().insert(key, img.clone());
+            insert_capped(&mut self.marks.borrow_mut(), MAX_MARKS, key, img.clone());
             img
         });
         let radius = size_pt * styles::RADIUS;

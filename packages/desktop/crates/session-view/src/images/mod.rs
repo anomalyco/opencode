@@ -23,8 +23,9 @@ use crate::palette::Pal;
 
 pub use cache::Media;
 use cache::{
-    MAX_META_ENTRIES, PIXEL_BUDGET, REF_BYTES_BUDGET, REST_PIXEL_BUDGET, RefSlot, THUMB_MAX_PT,
-    cap_map, dimensions, display_scale, load_thumb, scaled_weight, target_px,
+    PIXEL_BUDGET, REF_BYTES_BUDGET, REST_PIXEL_BUDGET, REST_REF_BYTES_BUDGET, RefSlot,
+    SINGLE_THUMB_MAX_PT, THUMB_MAX_PT, assistant_max_pt, cap_map, dimensions, display_scale,
+    load_thumb, prune_orphan_inline, scaled_weight, shrink_store_tables, slice_max_pt, target_px,
 };
 pub use drag::{Dragged, draggable};
 pub use viewer::{Strip, Viewing, opens, poll, shown, view_image, viewer};
@@ -116,36 +117,27 @@ impl PreparedImage {
 pub fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedImage> {
     use opencode_kit::model::{Part, user_files};
     let scale = display_scale();
-    let max_px = target_px(THUMB_MAX_PT, scale);
     let mut prepared = Vec::new();
     let mut weight = 0usize;
-    let mut add = |f: &Attachment| {
-        if !decodable(&f.mime) || f.media.is_some() || f.bytes.is_empty() || prepared.len() >= cache::PREPARE_MAX_IMAGES {
-            return;
+    let mut add_slice = |files: &[Attachment], max_pt: f32| {
+        let max_px = target_px(max_pt, scale);
+        for f in files.iter().rev() {
+            if !decodable(&f.mime) || f.media.is_some() || f.bytes.is_empty() || prepared.len() >= cache::PREPARE_MAX_IMAGES {
+                continue;
+            }
+            let size = dimensions(&f.bytes);
+            let w = scaled_weight(size, max_px);
+            if weight + w > cache::PREPARE_PIXEL_BUDGET { continue; }
+            weight += w;
+            prepared.push(PreparedImage::with_size(cache, f.bytes.clone(), &f.mime, size, max_pt, scale));
         }
-        let size = dimensions(&f.bytes);
-        let w = scaled_weight(size, max_px);
-        if weight + w > cache::PREPARE_PIXEL_BUDGET {
-            return;
-        }
-        weight += w;
-        prepared.push(PreparedImage::with_size(cache, f.bytes.clone(), &f.mime, size, THUMB_MAX_PT, scale));
     };
     for m in messages.iter().rev() {
         match m {
-            Message::User { id, .. } => {
-                for f in user_files(id).iter().rev() {
-                    add(f);
-                }
-            }
+            Message::User { id, .. } => { let files = user_files(id); add_slice(&files, slice_max_pt(&files)); }
             Message::Assistant(a) => {
-                for p in a.parts.iter().rev() {
-                    if let Part::Tool { files, .. } = p {
-                        for f in files.iter().rev() {
-                            add(f);
-                        }
-                    }
-                }
+                let max_pt = assistant_max_pt(&a.parts);
+                a.parts.iter().rev().for_each(|p| if let Part::Tool { files, .. } = p { add_slice(files, max_pt); });
             }
             _ => {}
         }
@@ -195,20 +187,7 @@ pub enum Fetched {
 /// What the cache decodes (the image types Desktop's `<img>` shows, `util/src/artifact.ts`);
 /// other types show as a named chip. GIF, WebP and APNG animate.
 pub fn decodable(mime: &str) -> bool {
-    matches!(
-        mime,
-        "image/png"
-            | "image/apng"
-            | "image/jpeg"
-            | "image/jpg"
-            | "image/gif"
-            | "image/webp"
-            | "image/avif"
-            | "image/bmp"
-            | "image/x-icon"
-            | "image/vnd.microsoft.icon"
-            | "image/svg+xml"
-    )
+    matches!(mime, "image/png" | "image/apng" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" | "image/x-icon" | "image/vnd.microsoft.icon" | "image/svg+xml")
 }
 
 impl MediaStore {
@@ -271,30 +250,28 @@ impl MediaStore {
     /// instead of hashing on the UI thread or self-evicting `PIXEL_BUDGET` while opening.
     pub fn transcript_ready(&self, t: &Transcript) -> bool {
         use opencode_kit::model::{Part, user_files};
-        let max_px = target_px(THUMB_MAX_PT, display_scale());
+        let scale = display_scale();
         let (mut ready, mut checked, mut weight) = (true, 0usize, 0usize);
-        let mut check = |f: &Attachment| {
-            if !decodable(&f.mime) || (f.media.is_none() && f.bytes.is_empty()) || checked >= cache::PREPARE_MAX_IMAGES {
-                return;
+        let mut check_slice = |files: &[Attachment], max_pt: f32| {
+            let max_px = target_px(max_pt, scale);
+            for f in files.iter().rev() {
+                if !decodable(&f.mime) || (f.media.is_none() && f.bytes.is_empty()) || checked >= cache::PREPARE_MAX_IMAGES {
+                    continue;
+                }
+                let w = scaled_weight(self.natural_size(f), max_px);
+                if weight + w > cache::PREPARE_PIXEL_BUDGET { continue; }
+                checked += 1;
+                weight += w;
+                ready &= self.image_sized(f, max_pt).is_some_and(|i| i.is_ready())
+                    || matches!(self.fetched(f), Some(Fetched::Failed(_)));
             }
-            let w = scaled_weight(self.natural_size(f), max_px);
-            if weight + w > cache::PREPARE_PIXEL_BUDGET {
-                return;
-            }
-            checked += 1;
-            weight += w;
-            ready &= self.image(f).is_some_and(|i| i.is_ready())
-                || matches!(self.fetched(f), Some(Fetched::Failed(_)));
         };
         for message in t.messages.iter().rev().take(LATEST) {
             match message {
-                Message::User { id, .. } => user_files(id).iter().rev().for_each(&mut check),
+                Message::User { id, .. } => { let files = user_files(id); check_slice(&files, slice_max_pt(&files)); }
                 Message::Assistant(a) => {
-                    for part in a.parts.iter().rev() {
-                        if let Part::Tool { files, .. } = part {
-                            files.iter().rev().for_each(&mut check);
-                        }
-                    }
+                    let max_pt = assistant_max_pt(&a.parts);
+                    a.parts.iter().rev().for_each(|p| if let Part::Tool { files, .. } = p { check_slice(files, max_pt); });
                 }
                 _ => {}
             }
@@ -314,21 +291,25 @@ impl MediaStore {
     /// Enforces active-session LRU budgets without shrinking below active viewport budgets
     /// (used by quiet periodic sweeps while tabs are actively viewed).
     pub fn trim_active(&self) {
-        self.images.borrow_mut().retain(|_, e| Arc::strong_count(&e.prepared.bytes) > 1);
+        prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &self.media.state);
         self.evict_pixels(PIXEL_BUDGET, cache::Pin::None);
-        self.evict_ref_bytes(REF_BYTES_BUDGET, None);
+        self.evict_ref_bytes(REF_BYTES_BUDGET, None, true);
         self.media.prune_orphaned_ready(&self.refs.borrow());
         self.markdown.trim(markdown::MD_PIXEL_BUDGET, markdown::MD_BYTES_BUDGET);
+        self.shrink_tables(16);
     }
 
     /// Drops orphaned inline entries and trims decoded pixels + encoded ref bytes down to rest
     /// budgets, regardless of how many background tabs remain open.
     pub fn rest(&self) {
-        self.images.borrow_mut().retain(|_, e| Arc::strong_count(&e.prepared.bytes) > 1);
+        prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &self.media.state);
         self.evict_pixels(REST_PIXEL_BUDGET, cache::Pin::None);
-        self.evict_ref_bytes(REF_BYTES_BUDGET, None);
+        // Keep encoded bytes within active 24 MiB budget while a tab is mounted so clicking a
+        // visible image after idle rest still opens full-resolution in the lightbox.
+        self.evict_ref_bytes(REF_BYTES_BUDGET, None, true);
         self.media.prune_orphaned_ready(&self.refs.borrow());
         self.markdown.trim(markdown::MD_REST_PIXEL_BUDGET, markdown::MD_BYTES_BUDGET);
+        self.shrink_tables(0);
     }
 
     /// Called on tab switch or shown-tab close: closes any open lightbox (releasing its
@@ -340,9 +321,10 @@ impl MediaStore {
     }
 
     /// Drops all decoded CPU pixels across inline attachments, `media:` refs, and markdown
-    /// pictures, keeping encoded bytes within budget so re-opening decodes without refetching.
+    /// pictures, keeping encoded bytes within rest budget so re-opening decodes without refetching.
     pub fn rest_pixels(&self) {
         self.images.borrow_mut().clear();
+        self.shas.borrow_mut().clear();
         let mut refs = self.refs.borrow_mut();
         let mut state = self.media.state.lock().unwrap_or_else(|e| e.into_inner());
         for (hash, slot) in refs.iter_mut() {
@@ -352,9 +334,14 @@ impl MediaStore {
         }
         drop(state);
         drop(refs);
-        self.evict_ref_bytes(REF_BYTES_BUDGET, None);
+        self.evict_ref_bytes(REST_REF_BYTES_BUDGET, None, false);
         self.media.prune_orphaned_ready(&self.refs.borrow());
         self.markdown.rest();
+        self.shrink_tables(0);
+    }
+
+    fn shrink_tables(&self, floor: usize) {
+        shrink_store_tables(&mut self.images.borrow_mut(), &mut self.refs.borrow_mut(), &mut self.ref_sizes.borrow_mut(), &mut self.shas.borrow_mut(), floor);
     }
 
     pub fn adopt(&self, prepared: &[PreparedImage]) {
@@ -473,9 +460,9 @@ impl MediaStore {
                     let (img, max_px) = load_thumb(&cache, p.bytes.clone(), &a.mime, p.size, max_pt, scale);
                     (img, max_px, scaled_weight(p.size, max_px))
                 };
-                self.adopt_ref(hash, img.clone(), p.size, p.bytes.clone(), max_px, weight, now);
+                self.adopt_ref(hash, img.clone(), p.size, p.bytes, max_px, weight, now);
                 self.evict_pixels(PIXEL_BUDGET, cache::Pin::Ref(hash));
-                self.evict_ref_bytes(REF_BYTES_BUDGET, Some(hash));
+                self.evict_ref_bytes(REF_BYTES_BUDGET, Some(hash), true);
                 return Some(img);
             }
             let Fetched::Ready(bytes) = self.media.get(hash, self.waker.as_ref()) else {
@@ -486,7 +473,7 @@ impl MediaStore {
             let (img, max_px) = load_thumb(&cache, bytes.clone(), &a.mime, size, max_pt, scale);
             self.adopt_ref(hash, img.clone(), size, bytes, max_px, scaled_weight(size, max_px), now);
             self.evict_pixels(PIXEL_BUDGET, cache::Pin::Ref(hash));
-            self.evict_ref_bytes(REF_BYTES_BUDGET, Some(hash));
+            self.evict_ref_bytes(REF_BYTES_BUDGET, Some(hash), true);
             return Some(img);
         }
 
@@ -504,7 +491,13 @@ impl MediaStore {
         let cache = self.image_cache();
         let prepared = PreparedImage::new(&cache, a.bytes.clone(), &a.mime, max_pt, scale);
         let img = prepared.image.clone();
-        self.images.borrow_mut().insert(key, InlineEntry { prepared, last_used: now, last_frame: cur_frame });
+        {
+            let mut images = self.images.borrow_mut();
+            if images.len() >= 4 {
+                images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > 1);
+            }
+            images.insert(key, InlineEntry { prepared, last_used: now, last_frame: cur_frame });
+        }
         self.evict_pixels(PIXEL_BUDGET, cache::Pin::Inline(key));
         Some(img)
     }
@@ -543,26 +536,15 @@ impl MediaStore {
     }
 
     /// Evicts oldest encoded `media:` ref bytes once total cached ref bytes exceed `budget`.
-    fn evict_ref_bytes(&self, budget: usize, pin: Option<&str>) {
-        let cur_frame = (self.frame.get() > 0).then(|| self.frame.get());
+    fn evict_ref_bytes(&self, budget: usize, pin: Option<&str>, protect_frame: bool) {
+        let cur_frame = (protect_frame && self.frame.get() > 0).then(|| self.frame.get());
         for hash in cache::evict_ref_bytes(&mut self.refs.borrow_mut(), budget, pin, cur_frame) {
             self.media.forget(&hash);
         }
     }
 
-    /// An inline image already held whose bytes are the ref's (the server's hash is SHA-256).
-    /// Each image is hashed once, and only when a ref misses.
     fn inline_copy(&self, hash: &str) -> Option<PreparedImage> {
-        use sha2::{Digest, Sha256};
-        let images = self.images.borrow();
-        let mut shas = self.shas.borrow_mut();
-        if shas.len() > MAX_META_ENTRIES {
-            shas.clear();
-        }
-        images
-            .values()
-            .find(|e| shas.entry(e.prepared.image.id()).or_insert_with(|| format!("{:x}", Sha256::digest(&e.prepared.bytes))) == hash)
-            .map(|e| e.prepared.clone())
+        cache::take_inline_copy(&mut self.images.borrow_mut(), &mut self.shas.borrow_mut(), hash)
     }
 
     /// An attachment's encoded bytes: inline ones as they are, a ref's once they've landed.
@@ -698,9 +680,10 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
     // (`tool-result-images.tsx:78-94`, `message-part.css:821`).
     let mut shown = Vec::new();
     let mut chips = Vec::new();
+    let max_pt = if images.len() == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT };
     for (i, f) in images.into_iter().enumerate() {
         let k = format!("img-{i}");
-        match store.image(f) {
+        match store.image_sized(f, max_pt) {
             Some(img) if img.error().is_none() => shown.push((i, k, f, TileState::Ready(img))),
             None if store.fetched(f) == Some(Fetched::Loading) => shown.push((i, format!("{k}-loading"), f, TileState::Loading)),
             _ if f.is_image() && f.unavailable().is_none() => shown.push((i, format!("{k}-failed"), f, TileState::Failed)),

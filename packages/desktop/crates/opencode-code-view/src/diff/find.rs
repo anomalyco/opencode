@@ -136,6 +136,10 @@ impl DiffDocState {
         let query = self.find.state.query().to_owned();
         if query.is_empty() {
             self.find.by_line.clear();
+            if !self.find_open() {
+                self.find.hits.shrink_to_fit();
+                self.find.by_line.shrink_to_fit();
+            }
             return;
         }
         if self.find.slab.as_ref().is_none_or(|(rev, ..)| *rev != self.keys_rev) {
@@ -151,6 +155,7 @@ impl DiffDocState {
                 let (row, line) = lines[m.row];
                 self.find.hits.push((row, line, m.bytes));
             });
+            crate::shrink_vec_slack(&mut self.find.hits, 32);
         }
         if self.find.state.active() >= self.find.hits.len() {
             self.find.state.step(DocFindEvent::Query(""));
@@ -166,6 +171,7 @@ impl DiffDocState {
         for (i, (_, line, range)) in self.find.hits.iter().enumerate() {
             self.find.by_line.entry(*line).or_default().push((range.clone(), i == active));
         }
+        crate::shrink_map_slack(&mut self.find.by_line, 16);
     }
 
     /// Each line the rows show, once, with its row.
@@ -192,6 +198,7 @@ impl DiffDocState {
                 DiffRow::File(_) | DiffRow::Note(_) | DiffRow::Gap { .. } => {}
             }
         }
+        crate::shrink_vec_slack(&mut out, 32);
         out
     }
 }

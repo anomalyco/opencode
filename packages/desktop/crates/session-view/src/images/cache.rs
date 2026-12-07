@@ -7,16 +7,21 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Condvar, Weak};
+use std::sync::Condvar;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use rune::{Image, ImageCache, Waker};
 
 use super::{Fetch, Fetched};
 
-/// Maximum logical side (points) for timeline gallery thumbnails (single tiles fit 320×240 pt;
-/// bento hero tiles up to ~480 pt). At 2× DPI this stays <= 960 px, packing into Rune's shared
-/// 1024×1024 atlas shelf pages instead of standalone exact-size CPU/GPU pages.
+/// Maximum logical side (points) for multi-image bento gallery thumbnails (hero tiles up to
+/// ~480 pt). At 2× DPI this stays <= 960 px, packing into Rune's shared 1024×1024 atlas shelf
+/// pages instead of standalone exact-size CPU/GPU pages.
 pub const THUMB_MAX_PT: f32 = 480.0;
+/// Maximum logical side (points) for single-image timeline tiles (matches `thumbnail_size`'s
+/// 320×240 pt cap, decoding ~55% fewer pixels than `THUMB_MAX_PT` with no visual loss).
+pub(super) const SINGLE_THUMB_MAX_PT: f32 = 320.0;
 /// Maximum logical side (points) for markdown reply images.
 pub const MD_MAX_PT: f32 = 720.0;
 /// Maximum logical side (points) for favicons.
@@ -27,16 +32,82 @@ pub const FAVICON_MAX_PT: f32 = 32.0;
 /// screenshot-heavy sessions never decode off-screen images on the UI thread or self-evict.
 pub(super) const PREPARE_MAX_IMAGES: usize = 6;
 /// Maximum decoded thumbnail pixel budget eagerly prepared/awaited on session open.
-pub(super) const PREPARE_PIXEL_BUDGET: usize = 12 << 20;
+pub(super) const PREPARE_PIXEL_BUDGET: usize = 8 << 20;
 
 /// Maximum decoded CPU pixel bytes kept in `MediaStore` (inline + `media:` refs combined).
-pub const PIXEL_BUDGET: usize = 48 << 20;
-/// Tighter decoded pixel budget kept when resting (leaves room for a full 2× viewport).
-pub const REST_PIXEL_BUDGET: usize = 24 << 20;
-/// Maximum encoded `media:` ref bytes kept in `MediaStore`.
+/// Current-frame images are always protected by `evict_pixels`, so visible tiles never flicker.
+pub const PIXEL_BUDGET: usize = 24 << 20;
+/// Tighter decoded pixel budget kept when resting (current-frame tiles remain pinned).
+pub const REST_PIXEL_BUDGET: usize = 8 << 20;
+/// Maximum encoded `media:` ref bytes kept in `MediaStore` while active or on mounted-tab rest
+/// (preserves full-resolution bytes for lightbox opens after idle rest without refetching).
 pub const REF_BYTES_BUDGET: usize = 24 << 20;
-/// Cap on auxiliary metadata caches (`ref_sizes`, `shas`).
-pub const MAX_META_ENTRIES: usize = 512;
+/// Tighter encoded `media:` ref bytes kept when a server has zero open tabs (`rest_pixels`).
+pub const REST_REF_BYTES_BUDGET: usize = 6 << 20;
+/// Cap on auxiliary metadata caches (`ref_sizes`, `shas`, and failed `Media.state` records).
+pub const MAX_META_ENTRIES: usize = 256;
+
+/// Idle grace period before `opencode-media` drains its thread-local mimalloc heap.
+#[cfg(not(target_arch = "wasm32"))]
+const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
+/// Minimum interval between consecutive `rune::task::idle()` runs on `opencode-media`.
+#[cfg(not(target_arch = "wasm32"))]
+const IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
+
+/// Explicit idle-heap collection state machine for `opencode-media` (matches #2592's worker pattern).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaIdle {
+    Clean { last: Option<rune::time::Instant> },
+    Dirty { last: Option<rune::time::Instant> },
+    Cooling { last: Option<rune::time::Instant>, deadline: rune::time::Instant },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum MediaIdleEvent {
+    Worked,
+    Empty { now: rune::time::Instant, timed_out: bool },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum MediaIdleStep {
+    WaitGrace(Duration),
+    CollectIdle,
+    Park,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn step_media_idle(state: &mut MediaIdle, event: MediaIdleEvent) -> MediaIdleStep {
+    match (*state, event) {
+        (
+            MediaIdle::Clean { last } | MediaIdle::Dirty { last } | MediaIdle::Cooling { last, .. },
+            MediaIdleEvent::Worked,
+        ) => {
+            *state = MediaIdle::Dirty { last };
+            MediaIdleStep::Park
+        }
+        (MediaIdle::Dirty { last }, MediaIdleEvent::Empty { now, .. }) => {
+            let quiet = now + IDLE_COLLECT_DELAY;
+            let deadline = last.map_or(quiet, |prev| (prev + IDLE_COLLECT_MIN_GAP).max(quiet));
+            *state = MediaIdle::Cooling { last, deadline };
+            MediaIdleStep::WaitGrace(deadline.saturating_duration_since(now))
+        }
+        (MediaIdle::Cooling { .. }, MediaIdleEvent::Empty { now, timed_out: true }) => {
+            *state = MediaIdle::Clean { last: Some(now) };
+            MediaIdleStep::CollectIdle
+        }
+        (MediaIdle::Cooling { deadline, .. }, MediaIdleEvent::Empty { now, timed_out: false }) => {
+            match deadline.checked_duration_since(now) {
+                Some(rem) if !rem.is_zero() => MediaIdleStep::WaitGrace(rem),
+                _ => {
+                    *state = MediaIdle::Clean { last: Some(now) };
+                    MediaIdleStep::CollectIdle
+                }
+            }
+        }
+        (MediaIdle::Clean { .. }, MediaIdleEvent::Empty { .. }) => MediaIdleStep::Park,
+    }
+}
 /// Maximum pixel count (width × height) for inline timeline animations kept animated via `load`.
 /// Above this (e.g. a 4K animated WebP that could allocate 256 MiB of mip frames), thumbnails
 /// decode frame 0 via `load_scaled` and full animation plays on demand in the lightbox viewer.
@@ -225,7 +296,25 @@ impl RefSlot {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type FetchQueue = (Mutex<Vec<String>>, Condvar);
+enum QueueState {
+    Open(Vec<String>),
+    Closed,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type FetchQueue = (Mutex<QueueState>, Condvar);
+
+/// Owning handle for `opencode-media`'s LIFO queue; marks it `Closed` and wakes the worker on drop.
+#[cfg(not(target_arch = "wasm32"))]
+struct FetcherQueue(Arc<FetchQueue>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for FetcherQueue {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = QueueState::Closed;
+        self.0.1.notify_all();
+    }
+}
 
 /// Explicit lifecycle state of `Media`'s ref-fetch worker.
 #[derive(Default)]
@@ -234,13 +323,13 @@ enum FetcherState {
     Unset,
     Ready { fetch: Fetch },
     #[cfg(not(target_arch = "wasm32"))]
-    Running { fetch: Fetch, queue: Arc<FetchQueue> },
+    Running { fetch: Fetch, queue: FetcherQueue },
 }
 
 enum FetcherEvent {
     SetFetch(Fetch),
     #[cfg(not(target_arch = "wasm32"))]
-    Start(Arc<FetchQueue>),
+    Start(FetcherQueue),
 }
 
 fn step_fetcher(state: FetcherState, event: FetcherEvent) -> FetcherState {
@@ -311,16 +400,18 @@ impl Media {
             let q = {
                 let mut f = self.fetcher.borrow_mut();
                 if let FetcherState::Running { queue, .. } = &*f {
-                    queue.clone()
+                    queue.0.clone()
                 } else {
-                    let q = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+                    let q = Arc::new((Mutex::new(QueueState::Open(Vec::new())), Condvar::new()));
                     let wake = waker.cloned().unwrap_or_else(|| Arc::new(|| {}));
-                    spawn_fetcher(Arc::downgrade(&q), self.state.clone(), self.landed.clone(), fetch, wake);
-                    *f = step_fetcher(std::mem::take(&mut *f), FetcherEvent::Start(q.clone()));
+                    spawn_fetcher(q.clone(), self.state.clone(), self.landed.clone(), fetch, wake);
+                    *f = step_fetcher(std::mem::take(&mut *f), FetcherEvent::Start(FetcherQueue(q.clone())));
                     q
                 }
             };
-            q.0.lock().unwrap_or_else(|e| e.into_inner()).push(hash.to_owned());
+            if let QueueState::Open(stack) = &mut *q.0.lock().unwrap_or_else(|e| e.into_inner()) {
+                stack.push(hash.to_owned());
+            }
             q.1.notify_one();
             Fetched::Loading
         }
@@ -331,38 +422,69 @@ impl Media {
     }
 
     /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
-    /// when a row scrolled away or a tab switched before the HTTP fetch completed).
+    /// when a row scrolled away or a tab switched before the HTTP fetch completed), bounds stale
+    /// `Fetched::Failed` entries to `MAX_META_ENTRIES`, and shrinks excess bucket capacity.
     pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|hash, v| !matches!(v, Fetched::Ready(_)) || refs.contains_key(hash));
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.retain(|hash, v| !matches!(v, Fetched::Ready(_)) || refs.contains_key(hash));
+        let failed = state.values().filter(|v| matches!(v, Fetched::Failed(_))).count();
+        if failed > MAX_META_ENTRIES {
+            state.retain(|_, v| !matches!(v, Fetched::Failed(_)));
+        }
+        shrink_map(&mut state, 16);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_fetcher(
-    queue: Weak<FetchQueue>,
+    queue: Arc<FetchQueue>,
     state: Arc<Mutex<HashMap<String, Fetched>>>,
     landed: Arc<AtomicBool>,
     fetch: Fetch,
     wake: Waker,
 ) {
     if let Err(e) = std::thread::Builder::new().name("opencode-media".into()).spawn(move || {
+        let mut idle = MediaIdle::Clean { last: None };
         loop {
-            let Some(q) = queue.upgrade() else { return };
-            let next = {
-                let mut stack = q.0.lock().unwrap_or_else(|e| e.into_inner());
-                if stack.is_empty() {
-                    stack = match q.1.wait_timeout(stack, std::time::Duration::from_secs(1)) {
-                        Ok((g, _)) => g,
-                        Err(e) => e.into_inner().0,
+            let hash = {
+                let mut st = queue.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut timed_out = false;
+                loop {
+                    let stack = match &mut *st {
+                        QueueState::Open(stack) => stack,
+                        QueueState::Closed => return,
                     };
+                    if let Some(hash) = stack.pop() {
+                        if stack.is_empty() && stack.capacity() > 64 {
+                            stack.shrink_to(16);
+                        }
+                        let _ = step_media_idle(&mut idle, MediaIdleEvent::Worked);
+                        break hash;
+                    }
+                    let step = step_media_idle(
+                        &mut idle,
+                        MediaIdleEvent::Empty { now: rune::time::now(), timed_out },
+                    );
+                    timed_out = false;
+                    match step {
+                        MediaIdleStep::CollectIdle => {
+                            // Release the queue mutex before draining this thread's mimalloc heap
+                            // so UI pushes never block on allocator collection.
+                            drop(st);
+                            rune::task::idle();
+                            st = queue.0.lock().unwrap_or_else(|e| e.into_inner());
+                        }
+                        MediaIdleStep::WaitGrace(rem) => {
+                            let (guard, wait) = queue.1.wait_timeout(st, rem).unwrap_or_else(|e| e.into_inner());
+                            st = guard;
+                            timed_out = wait.timed_out();
+                        }
+                        MediaIdleStep::Park => {
+                            st = queue.1.wait(st).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
                 }
-                stack.pop()
             };
-            drop(q);
-            let Some(hash) = next else { continue };
             let result = match fetch(&hash) {
                 Ok(bytes) => Fetched::Ready(bytes.into()),
                 Err(e) => Fetched::Failed(e),
@@ -376,11 +498,123 @@ fn spawn_fetcher(
     }
 }
 
-/// Clears `map` once it exceeds `MAX_META_ENTRIES` to bound auxiliary metadata memory.
-pub(crate) fn cap_map<K, V>(map: &mut HashMap<K, V>) {
+/// Clears `map` once it exceeds `MAX_META_ENTRIES` and releases its bucket table.
+pub(crate) fn cap_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
     if map.len() > MAX_META_ENTRIES {
         map.clear();
+        map.shrink_to_fit();
     }
+}
+
+/// Releases excess hash-table bucket capacity once a map shrinks well below its allocation.
+pub(crate) fn shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, floor: usize) {
+    if map.capacity() > map.len().saturating_mul(2).saturating_add(floor) {
+        map.shrink_to(map.len().max(floor));
+    }
+}
+
+/// Drops inline cache entries that have no external `Attachment` references left, discounting
+/// internal clones shared with `refs` or demoted `Fetched::Ready` slots (which otherwise pinned
+/// promoted composer pastes in `images` forever).
+pub(crate) fn prune_orphan_inline(
+    images: &mut HashMap<(usize, usize), super::InlineEntry>,
+    refs: &HashMap<String, RefSlot>,
+    media_state: &Mutex<HashMap<String, Fetched>>,
+) {
+    if images.is_empty() {
+        return;
+    }
+    let needs_ref_scan = !refs.is_empty()
+        && images.values().any(|e| {
+            let c = Arc::strong_count(&e.prepared.bytes);
+            c > 1 && c <= 3
+        });
+    if !needs_ref_scan {
+        images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > 1);
+        return;
+    }
+    let state = media_state.lock().unwrap_or_else(|e| e.into_inner());
+    images.retain(|_, e| {
+        let count = Arc::strong_count(&e.prepared.bytes);
+        if count <= 1 {
+            return false;
+        }
+        let in_refs = refs.values().filter(|s| Arc::ptr_eq(s.bytes(), &e.prepared.bytes)).count();
+        if in_refs == 0 {
+            return true;
+        }
+        let in_ready = state
+            .values()
+            .filter(|v| matches!(v, Fetched::Ready(b) if Arc::ptr_eq(b, &e.prepared.bytes)))
+            .count();
+        count > 1 + in_refs + in_ready
+    });
+}
+
+/// Looks up an inline entry whose SHA-256 matches `hash`, removing it on transfer when no
+/// external `Attachment` still owns its bytes so `images` and `refs` do not pin each other.
+pub(crate) fn take_inline_copy(
+    images: &mut HashMap<(usize, usize), super::InlineEntry>,
+    shas: &mut HashMap<rune::ImageId, String>,
+    hash: &str,
+) -> Option<super::PreparedImage> {
+    use sha2::{Digest, Sha256};
+    cap_map(shas);
+    let key = images.iter().find_map(|(&k, e)| {
+        let digest = shas
+            .entry(e.prepared.image.id())
+            .or_insert_with(|| format!("{:x}", Sha256::digest(&e.prepared.bytes)));
+        (digest == hash).then_some(k)
+    })?;
+    if Arc::strong_count(&images[&key].prepared.bytes) == 1 {
+        return images.remove(&key).map(|e| {
+            shas.remove(&e.prepared.image.id());
+            e.prepared
+        });
+    }
+    Some(images[&key].prepared.clone())
+}
+
+/// Shrinks `MediaStore`'s auxiliary hash tables back toward `floor`.
+pub(crate) fn shrink_store_tables(
+    images: &mut HashMap<(usize, usize), super::InlineEntry>,
+    refs: &mut HashMap<String, RefSlot>,
+    ref_sizes: &mut HashMap<String, [u32; 2]>,
+    shas: &mut HashMap<rune::ImageId, String>,
+    floor: usize,
+) {
+    shrink_map(images, floor);
+    shrink_map(refs, floor);
+    shrink_map(ref_sizes, floor);
+    shrink_map(shas, floor);
+}
+
+/// Thumbnail target logical size for a slice of attachments (320 pt for a lone image tile,
+/// matching `thumbnail_size`; 480 pt for multi-image bento grids).
+pub(crate) fn slice_max_pt(files: &[opencode_kit::model::Attachment]) -> f32 {
+    let count = files.iter().filter(|f| super::shows(std::slice::from_ref(f))).count();
+    if count == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
+}
+
+/// Thumbnail target logical size across an assistant message's tool parts (320 pt only when the
+/// whole message holds 1 shown image, since sibling tool calls merge into one bento gallery).
+pub(crate) fn assistant_max_pt(parts: &[opencode_kit::model::Part]) -> f32 {
+    let count: usize = parts
+        .iter()
+        .filter_map(|p| match p {
+            opencode_kit::model::Part::Tool { files, .. } => {
+                Some(files.iter().filter(|f| super::shows(std::slice::from_ref(f))).count())
+            }
+            _ => None,
+        })
+        .sum();
+    if count == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
+}
+
+/// Whether `last_frame` is the current or immediately preceding render frame (protects later
+/// visible rows that have not yet run on frame `N` when an earlier row triggers eviction).
+pub(crate) fn is_recent_frame(last_frame: u64, cur_frame: Option<u64>) -> bool {
+    cur_frame.is_some_and(|cur| last_frame > 0 && last_frame.saturating_add(1) >= cur)
 }
 
 pub(crate) enum Pin<'a> {
@@ -408,12 +642,12 @@ pub(crate) fn evict_pixels(
     while total > budget {
         let oldest_inline = images
             .iter()
-            .filter(|(k, e)| !matches!(pin, Pin::Inline(pk) if pk == **k) && cur_frame != Some(e.last_frame))
+            .filter(|(k, e)| !matches!(pin, Pin::Inline(pk) if pk == **k) && !is_recent_frame(e.last_frame, cur_frame))
             .min_by_key(|(_, e)| e.last_used)
             .map(|(&k, e)| (k, e.last_used));
         let oldest_ref = refs
             .iter()
-            .filter(|(k, s)| s.pixel_weight() > 0 && !matches!(pin, Pin::Ref(pr) if pr == k.as_str()) && cur_frame != Some(s.last_frame()))
+            .filter(|(k, s)| s.pixel_weight() > 0 && !matches!(pin, Pin::Ref(pr) if pr == k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
             .min_by_key(|(_, s)| s.last_used())
             .map(|(k, s)| (k.clone(), s.last_used()));
         let victim = match (oldest_inline, oldest_ref) {
@@ -455,7 +689,7 @@ pub(crate) fn evict_ref_bytes(
     while total > budget {
         let oldest = refs
             .iter()
-            .filter(|(k, s)| pin != Some(k.as_str()) && cur_frame != Some(s.last_frame()))
+            .filter(|(k, s)| pin != Some(k.as_str()) && !is_recent_frame(s.last_frame(), cur_frame))
             .min_by_key(|(_, s)| (s.pixel_weight() > 0, s.last_used()))
             .map(|(k, _)| k.clone());
         let Some(hash) = oldest else { break };

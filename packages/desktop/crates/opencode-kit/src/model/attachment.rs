@@ -95,7 +95,9 @@ pub fn parse_attachment(f: &Value) -> Option<Attachment> {
 }
 
 pub(super) fn parse_attachments(list: &Value) -> Vec<Attachment> {
-    list.as_array().into_iter().flatten().filter(|c| c["type"].as_str().is_none_or(|t| t == "file")).filter_map(parse_attachment).collect()
+    let mut out: Vec<Attachment> = list.as_array().into_iter().flatten().filter(|c| c["type"].as_str().is_none_or(|t| t == "file")).filter_map(parse_attachment).collect();
+    out.shrink_to_fit();
+    out
 }
 
 /// Parses a user message's `files[]`, deduplicating repeated entries emitted when the same inline
@@ -103,30 +105,31 @@ pub(super) fn parse_attachments(list: &Value) -> Vec<Attachment> {
 /// `packages/session-ui/src/components/message-file.ts`, `opencode#68157`).
 pub fn parse_user_attachments(list: &Value) -> Vec<Attachment> {
     use std::collections::HashSet;
-    let mut seen: HashSet<(String, String, String, String, String)> = HashSet::new();
+    let mut seen: HashSet<(&str, &str, &str, &str, &str)> = HashSet::new();
     let mut out = Vec::new();
     for item in list.as_array().into_iter().flatten().filter(|c| c["type"].as_str().is_none_or(|t| t == "file")) {
         let Some(att) = parse_attachment(item) else { continue };
         if let Some(mention_text) = item["mention"]["text"].as_str().filter(|t| !t.is_empty()) {
+            let mime = item["mime"].as_str().unwrap_or_else(|| {
+                item["uri"]
+                    .as_str()
+                    .and_then(|u| u.strip_prefix("data:")?.split_once(',')?.0.split(';').next())
+                    .unwrap_or("")
+            });
+            let name = item["name"].as_str().unwrap_or("");
+            let desc = item["description"].as_str().unwrap_or("");
             let payload = item["uri"]
                 .as_str()
                 .or_else(|| item["source"]["uri"].as_str())
                 .or_else(|| item["data"].as_str())
-                .unwrap_or("")
-                .to_owned();
-            let key = (
-                att.mime.clone(),
-                att.name.clone(),
-                item["description"].as_str().unwrap_or("").to_owned(),
-                mention_text.to_owned(),
-                payload,
-            );
-            if !seen.insert(key) {
+                .unwrap_or("");
+            if !seen.insert((mime, name, desc, mention_text, payload)) {
                 continue;
             }
         }
         out.push(att);
     }
+    out.shrink_to_fit();
     out
 }
 

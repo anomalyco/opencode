@@ -210,8 +210,9 @@ impl CodeDocState {
         let count = self.line_count();
         self.line_ids = if binary { std::sync::Arc::from([]) } else { fresh_line_ids(count) };
         self.row_keys = if binary { std::sync::Arc::from([]) } else { band_keys(count) };
+        crate::prepared::register_band_keys_rest(self.row_keys.len());
         self.digits = (count.max(1).ilog10() + 1).max(3);
-        self.chunks.borrow_mut().clear();
+        crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 16);
         self.heights.clear();
         self.slab = Slab::Absent;
         self.prepare_slab();
@@ -260,6 +261,7 @@ impl CodeDocState {
         let large = self.source.len() > 512 || !stale_chunks.is_empty();
         let old_source = std::mem::replace(&mut self.source, prepared.source);
         let old_ids = std::mem::replace(&mut self.line_ids, prepared.line_ids);
+        crate::prepared::register_band_keys_rest(prepared.row_keys.len());
         self.row_keys = prepared.row_keys;
         let old_slab = std::mem::replace(&mut self.slab, Slab::Absent);
         let old_matches = (std::mem::take(&mut self.matches), std::mem::take(&mut self.by_line_matches));
@@ -332,9 +334,11 @@ impl CodeDocState {
 
     fn step_content(&mut self, event: ContentEvent) {
         if self.content.step(event) == ContentEffect::ClearText {
-            self.slab = Slab::Absent;
-            self.source = SourceLines::default();
-            self.trailing = false;
+            (self.slab, self.source, self.trailing) = (Slab::Absent, SourceLines::default(), false);
+            (self.line_ids, self.row_keys) = (std::sync::Arc::from([]), std::sync::Arc::from([]));
+            crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 0);
+            self.heights.clear();
+            (self.matches, self.by_line_matches) = (Vec::new(), HashMap::new());
             self.bump_keys();
         }
     }
@@ -559,10 +563,11 @@ impl CodeDocState {
         self.matches.clear();
         let query = self.find.query();
         if !query.is_empty() && !self.source.is_empty() {
-            let slab = self.slab.ready(&self.source);
-            slab.find(query, |m| self.matches.push((m.row as u32 + 1, m.bytes)));
-        }
+            self.slab.ready(&self.source).find(query, |m| self.matches.push((m.row as u32 + 1, m.bytes)));
+            crate::shrink_vec_slack(&mut self.matches, 32);
+        } else if !self.find_open() { self.matches.shrink_to_fit(); }
         self.rebuild_line_match_index();
+        if !self.find_open() { self.by_line_matches.shrink_to_fit(); }
     }
 
     fn rebuild_line_match_index(&mut self) {
@@ -603,11 +608,7 @@ impl CodeDocState {
         let first_n = c * CHUNK_LINES + 1;
         let last_n = ((c + 1) * CHUNK_LINES).min(self.source.len().max(1));
         let built = HighlightChunk::lines(Some(lang), first_n, last_n, |m| self.source.line(m).unwrap_or(""));
-        let mut cache = self.chunks.borrow_mut();
-        if cache.len() > 512 {
-            cache.clear();
-        }
-        cache.insert(c, built.clone());
+        crate::insert_chunk(&mut self.chunks.borrow_mut(), c, built.clone(), |&k| k.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS);
         Some(built)
     }
 

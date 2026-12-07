@@ -55,6 +55,7 @@ impl Compaction {
         if ty == "session.compaction.failed" {
             self.status = CompactionStatus::Failed;
             self.error = Some((s(&d["error"]["type"]), s(&d["error"]["message"])));
+            super::shrink_string_slack(&mut self.summary);
         } else {
             self.status = CompactionStatus::Completed;
             self.summary = s(&d["text"]);

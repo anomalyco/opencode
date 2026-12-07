@@ -372,6 +372,7 @@ impl Transcript {
                             .find(|(_, m)| matches!(m, Message::Assistant(a) if a.completed.is_none()))
                         {
                             prev.completed = Some(now);
+                            prev.shrink_settled();
                             clear_streaming_message(&prev.id);
                             low = low.min(idx);
                         }
@@ -420,9 +421,9 @@ impl Transcript {
                     .enumerate()
                     .rev()
                     .find(|(_, m)| matches!(m, Message::Assistant(_)))
-                    && a.retry.take().is_some()
                 {
-                    low = Some(low.map_or(idx, |l| l.min(idx)));
+                    if ending { a.shrink_settled(); }
+                    if a.retry.take().is_some() { low = Some(low.map_or(idx, |l| l.min(idx))); }
                 }
                 low
             }
@@ -503,23 +504,17 @@ impl Transcript {
                 let idx = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
                 match idx.and_then(|k| a.parts.get(k).map(|p| (k, p))) {
                     Some((k, Part::Text { .. })) => {
-                        a.parts.update(k, |part| {
-                            if let (Part::Text { text }, Some(f)) = (part, full) {
-                                *text = f;
-                            }
+                        a.parts.update(k, |part| if let Part::Text { text } = part {
+                            if let Some(f) = full { *text = f; } else { super::shrink_string_slack(text); }
                         });
                         if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
                             a.set_text_phase(k, phase);
                         }
                     }
                     Some((k, Part::Reasoning { .. })) => {
-                        a.parts.update(k, |part| {
-                            if let Part::Reasoning { text, completed, .. } = part {
-                                if let Some(f) = full {
-                                    *text = f;
-                                }
-                                *completed = Some(now);
-                            }
+                        a.parts.update(k, |part| if let Part::Reasoning { text, completed, .. } = part {
+                            if let Some(f) = full { *text = f; } else { super::shrink_string_slack(text); }
+                            *completed = Some(now);
                         });
                     }
                     _ => {
@@ -636,6 +631,7 @@ impl Transcript {
                     a.error = Some(d["error"]["message"].as_str().unwrap_or("The step failed").to_owned());
                     a.failure = StepError::parse(&d["error"]);
                 }
+                a.shrink_settled();
                 Some(msg_at)
             }
             "session.compaction.started" | "session.compaction.delta" | "session.compaction.ended" | "session.compaction.failed" => {
@@ -648,6 +644,7 @@ impl Transcript {
                 }
                 clear_streaming_transcript(&self.messages[at..]);
                 self.messages.truncate(at);
+                if self.messages.capacity() > self.messages.len().saturating_add(32) { self.messages.shrink_to_fit(); }
                 Some(0)
             }
             _ => None,
@@ -789,8 +786,7 @@ fn clear_streaming_messages(ids: &HashSet<String>) {
 
 fn clear_streaming_transcript(messages: &[Message]) {
     let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
-    if set.is_empty() {
-        return;
-    }
+    if set.is_empty() { return; }
     set.retain(|(mid, _, _)| !messages.iter().rev().any(|m| matches!(m, Message::Assistant(a) if a.id == *mid)));
+    if set.is_empty() && set.capacity() > 64 { set.shrink_to_fit(); }
 }

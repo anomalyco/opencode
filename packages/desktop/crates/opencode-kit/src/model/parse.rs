@@ -132,6 +132,7 @@ pub fn parse_message(m: &Value) -> Option<Message> {
                     parts.push(part);
                 }
             }
+            text_phases.shrink_to_fit();
             Message::Assistant(Assistant {
                 id,
                 completed: m["time"]["completed"].as_i64(),
