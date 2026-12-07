@@ -186,11 +186,6 @@
   transform: none;
 }
 
-/* The whole sidebar edge is the hit target, so a pill would point at a spot that isn't special. */
-[data-slot="vertical-tabs-sidebar"] [data-component="resize-handle"]::after {
-  display: none;
-}
-
 /* Only visible trailing controls need room over the title. */
 @media (hover: hover) {
   [data-slot="vertical-tabs-sidebar"]
@@ -257,7 +252,8 @@
   background: var(--tab-separator);
 }
 
-[data-titlebar-tab-slot][data-active="true"] + [data-titlebar-tab-slot]::before {
+[data-titlebar-tab-slot][data-active="true"] + [data-titlebar-tab-slot]::before,
+[data-tab-group-separator] + [data-titlebar-tab-slot]::before {
   display: none;
 }
 

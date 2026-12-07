@@ -113,7 +113,6 @@ const collectBody = (response: HttpClientResponse.HttpClientResponse) =>
     () => new Error(`Response too large (exceeds ${MAX_RESPONSE_BYTES} byte limit)`),
   )
 
-const mimeFrom = (contentType: string) => contentType.split(";", 1)[0]?.trim().toLowerCase() ?? ""
 const isImageAttachment = (mime: string) =>
   mime.startsWith("image/") && mime !== "image/svg+xml" && mime !== "image/vnd.fastbidsheet"
 const convert = (content: string, contentType: string, format: Format) => {
@@ -150,7 +149,7 @@ export const Plugin = {
               yield* permission.assert({
                 action: name,
                 resources: [url],
-                save: ["*"],
+                save: Permission.site(url),
                 metadata: input,
                 ...Permission.invocation(context),
               })
@@ -167,7 +166,7 @@ export const Plugin = {
                   Effect.catchIf(isCloudflareChallenge, () => execute(http, check, url, input.format, "opencode")),
                 )
                 const contentType = response.headers["content-type"] || ""
-                const mime = mimeFrom(contentType)
+                const mime = Mime.essence(contentType)
                 if (isImageAttachment(mime))
                   return yield* Effect.fail(new Error(`Unsupported fetched image content type: ${mime}`))
                 if (!Mime.isTextual(mime))

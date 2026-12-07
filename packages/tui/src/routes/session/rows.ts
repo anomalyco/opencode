@@ -4,7 +4,7 @@ import { createStore, produce, reconcile } from "solid-js/store"
 import { useConfig } from "../../config"
 import { useData } from "../../context/data"
 import { useClient } from "../../context/client"
-import { abort as abortController } from "@opencode/util/abort"
+import { abort } from "@opencode/util/abort"
 import { retrySessionSync } from "../../util/session-sync"
 import { errorMessage } from "../../util/error"
 import {
@@ -128,7 +128,7 @@ export function createSessionRows(
     on([sessionID, () => client.connection.status()], ([id, status]) => {
       if (status !== "connected") return
       const controller = new AbortController()
-      onCleanup(() => abortController(controller))
+      onCleanup(() => abort(controller))
       rebuild()
       void data.session.pending.sync(id).catch(() => undefined)
       void retrySessionSync(() => data.session.message.sync(id), controller.signal)

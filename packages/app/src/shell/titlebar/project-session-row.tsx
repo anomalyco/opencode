@@ -18,6 +18,8 @@ import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { sessionLabel } from "@/session/title"
 import { createSessionExporter } from "@/session/commands/export-session"
 import { createSessionRenamer } from "@/session/commands/rename-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
+import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { notifySessionTabsRemoved } from "./session-events"
 import {
@@ -64,6 +66,8 @@ export function ProjectSessionRow(props: {
   const exporter = createSessionExporter()
 
   const rename = createSessionRenamer()
+
+  const titleRegenerator = useSessionTitleRegenerator()
 
   const exportTarget = () => ({ server: props.server, sessionID: props.session.id })
 
@@ -172,10 +176,7 @@ export function ProjectSessionRow(props: {
           <Show
             when={status.loading()}
             fallback={
-              <Show
-                when={!props.muted}
-                fallback={<MutedIcon class="text-v2-icon-icon-faint" />}
-              >
+              <Show when={!props.muted} fallback={<MutedIcon class="text-v2-icon-icon-faint" />}>
                 <Show when={status.unread() && !props.active}>
                   <span class="size-1.5 rounded-full bg-v2-text-text-base" />
                 </Show>
@@ -201,7 +202,7 @@ export function ProjectSessionRow(props: {
             )}
           </Show>
           <Menu.Item
-            disabled={!ctx()}
+            disabled={!ctx() || titleRegenerator.regenerating(exportTarget())}
             onSelect={() =>
               dialog.show(() => (
                 <RenameDialog
@@ -214,12 +215,20 @@ export function ProjectSessionRow(props: {
             {language.t("common.rename")}
           </Menu.Item>
           <Menu.Item
+            disabled={!ctx() || !!props.session.parentID || titleRegenerator.regenerating(exportTarget())}
+            onSelect={() => titleRegenerator.regenerate({ ...exportTarget(), previousTitle: props.session.title })}
+          >
+            {language.t("common.regenerateTitle")}
+          </Menu.Item>
+          <SessionReadMenuItem server={props.server} session={props.session} />
+          <Menu.Separator />
+          <SessionCopyMenu server={props.server} session={props.session} />
+          <Menu.Item
             disabled={!ctx() || exporter.exporting(exportTarget())}
             onSelect={() => exporter.export(exportTarget())}
           >
             {language.t("common.export")}…
           </Menu.Item>
-          <SessionReadMenuItem server={props.server} session={props.session} />
           <Menu.Separator />
           <Menu.Item disabled={!ctx()} onSelect={() => dialog.show(() => <DeleteDialog />)}>
             {language.t("common.delete")}…

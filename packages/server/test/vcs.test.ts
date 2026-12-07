@@ -3,6 +3,7 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { Effect, Layer, Schedule } from "effect"
+import { initGit } from "../../core/test/fixture/git"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
@@ -37,7 +38,8 @@ it.live(
       expect(location.status).toBe(200)
       const refreshed = yield* Effect.promise(() => location.json())
       expect(refreshed).toMatchObject({ project: { directory: tmp.path } })
-      expect(refreshed.project.id).not.toBe(original.project.id)
+      expect(refreshed.project.id).toBe(original.project.id)
+      expect(refreshed.project.id).not.toBe("global")
       const projects = yield* Effect.promise(() => server.fetch(new URL("/api/project", "http://opencode.local")))
       expect(yield* Effect.promise(() => projects.json())).toContainEqual(
         expect.objectContaining({ id: refreshed.project.id, vcs: "git" }),
@@ -228,10 +230,7 @@ it.live(
     Effect.gen(function* () {
       const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-endpoint-")))
       yield* Effect.promise(async () => {
-        await $`git init -b main`.cwd(tmp.path).quiet()
-        await $`git config commit.gpgsign false`.cwd(tmp.path).quiet()
-        await $`git config user.email test@opencode.test`.cwd(tmp.path).quiet()
-        await $`git config user.name Test`.cwd(tmp.path).quiet()
+        await initGit(tmp.path, "-b", "main")
         await Bun.write(path.join(tmp.path, "file.txt"), "base\n")
         await $`git add .`.cwd(tmp.path).quiet()
         await $`git commit -m initial`.cwd(tmp.path).quiet()

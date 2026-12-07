@@ -34,7 +34,7 @@ export const CurrentTls = Context.Reference<ClientTls | undefined>("@opencode/AI
 })
 
 /**
- * Per-phase HTTP timeouts for requests executed while it is set. Transports set it from `request.timeout`;
+ * Per-phase HTTP timeouts for requests executed while it is set. Transports set it from `request.http.timeout`;
  * `RequestExecutor` applies defaults (`DEFAULT_HTTP_TIMEOUT_MS` for headers, `DEFAULT_CHUNK_TIMEOUT_MS` between
  * response chunks) whenever a phase is left unset.
  */

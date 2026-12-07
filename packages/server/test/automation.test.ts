@@ -30,12 +30,7 @@ it.live(
       yield* Effect.promise(async () => {
         await Promise.all([global, enabled, ask].map((item) => fs.mkdir(item, { recursive: true })))
         await fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ automations: true }))
-        await fs.writeFile(
-          path.join(enabled, "opencode.json"),
-          JSON.stringify({
-            experimental: { mcp_events: true },
-          }),
-        )
+        await fs.writeFile(path.join(enabled, "opencode.json"), JSON.stringify({}))
         await fs.writeFile(path.join(ask, "opencode.json"), JSON.stringify({ permission: { execute: "ask" } }))
       })
       const handler = yield* ServerFetch.make({
@@ -223,7 +218,7 @@ it.live("runs due automations in standalone ServerProcess.start without lifecycl
       const created = await api.experimental.automation.create({
         sessionID: session.id,
         name: "models",
-        trigger: { type: "at", at: "in 150 millis" },
+        trigger: { type: "at", at: "in 30 millis" },
         action: {
           type: "code",
           code: 'const models = await tools.opencode.models({}); console.log("models=" + models.total); return { state: { total: models.total } }',
@@ -278,14 +273,14 @@ it.live("starts one child for a due automation when two servers share a database
           const created = await seededApi.experimental.automation.create({
             sessionID: parent.id,
             name: "single leader",
-            trigger: { type: "at", at: "in 80 millis" },
+            trigger: { type: "at", at: "in 20 millis" },
             action: { type: "prompt", prompt: "single leader check", to: { subagent: "general" } },
           })
           return created.id
         })
       }),
     )
-    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 120)))
+    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 40)))
 
     const boot = () =>
       ServerProcess.start<never, never>({
