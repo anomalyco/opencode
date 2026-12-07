@@ -1,5 +1,6 @@
 import {
   navigationKey,
+  SUBAGENT_LIMIT,
   type DraftRow,
   type FamilyRequest,
   type ListView,
@@ -100,10 +101,28 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     runningChildren: running.get(session.key),
   })
 
-  const flatten = (session: NavSession, depth: number): Entry[] => [
-    { row: row(session, depth), parent: depth > 0 ? parentOf(session) : undefined },
-    ...(children.get(session.key) ?? []).toSorted(compare).flatMap((child) => flatten(child, depth + 1)),
-  ]
+  const flatten = (session: NavSession, depth: number): Entry[] => {
+    const own = { row: row(session, depth), parent: depth > 0 ? parentOf(session) : undefined }
+
+    const all = (children.get(session.key) ?? []).toSorted(compare)
+
+    const active = all.filter(
+      (child) =>
+        needsYou(child) || child.key === input.selected || status(child) === "working" || running.has(child.key),
+    )
+
+    const kept = capChildren(active, (child) => needsYou(child) || child.key === input.selected)
+
+    const below = kept.flatMap((child) => flatten(child, depth + 1))
+
+    const last = below.at(-1)
+
+    if (kept.length === all.length || !last || last.row.kind !== "session") return [own, ...below]
+
+    const more = { parent: session.key, count: all.length, depth: depth + 1 }
+
+    return [own, ...below.slice(0, -1), { ...last, row: { ...last.row, more: [...(last.row.more ?? []), more] } }]
+  }
 
   const entries = (list: NavSession[], order = compare) =>
     list.toSorted(order).flatMap((session) => flatten(session, 0))
@@ -198,6 +217,17 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     empty: base.length === 0 && input.drafts.length === 0,
     filteredOut: (base.length > 0 || input.drafts.length > 0) && shown.length === 0 && drafts.length === 0,
   }
+}
+
+/** The newest `SUBAGENT_LIMIT` children, and any that must show, in their order. */
+function capChildren(children: NavSession[], must: (child: NavSession) => boolean) {
+  if (children.length <= SUBAGENT_LIMIT) return children
+
+  const forced = children.filter(must)
+
+  const rest = children.filter((child) => !must(child)).slice(0, Math.max(0, SUBAGENT_LIMIT - forced.length))
+
+  return children.filter((child) => forced.includes(child) || rest.includes(child))
 }
 
 /** Running sessions below each session, at any depth. Sessions with none are left out. */

@@ -285,7 +285,7 @@ describe("navigationView", () => {
     const sessions = [
       ...SESSIONS,
       session("child", { parentID: "app-0", status: "approval", requestSince: NOW - 5 * minute, activity: NOW }),
-      session("grandchild", { parentID: "child", activity: NOW - 20 * day }),
+      session("grandchild", { parentID: "child", status: "working", activity: NOW - 20 * day }),
     ]
 
     const result = view({ sessions }, { subagents: true, show: "10" })
@@ -296,6 +296,23 @@ describe("navigationView", () => {
     expect(main?.rows.slice(0, 3).map((row) => (row.kind === "session" ? row.depth : -1))).toEqual([0, 1, 2])
     expect(main?.rows[0]).toMatchObject({ status: "idle", request: undefined })
     expect(main?.rows[1]).toMatchObject({ status: "approval" })
+  })
+
+  test("a parent shows its three newest running subagents and any that need you, then View all", () => {
+    const sessions = [
+      ...SESSIONS,
+      ...[1, 2, 3, 4, 5].map((index) =>
+        session(`sub-${index}`, { parentID: "app-0", status: "working", activity: NOW - index * minute }),
+      ),
+      session("done", { parentID: "app-0", activity: NOW }),
+      session("waiting", { parentID: "app-0", status: "approval", requestSince: NOW - day, activity: NOW - day }),
+    ]
+
+    const main = section(view({ sessions }, { subagents: true, show: "30" }).sections, "main")
+
+    expect(keys(main)?.slice(0, 5)).toEqual([key("app-0"), key("sub-1"), key("sub-2"), key("waiting"), key("app-1")])
+    expect(main?.rows[3]).toMatchObject({ more: [{ parent: key("app-0"), count: 7, depth: 1 }] })
+    expect(main?.rows[2]).not.toHaveProperty("more")
   })
 
   test("a child that needs you keeps its parents past the limit", () => {

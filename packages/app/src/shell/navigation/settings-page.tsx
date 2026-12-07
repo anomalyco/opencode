@@ -13,7 +13,7 @@ import "@/settings/settings.css"
 import "@/settings/general/interface-mode.css"
 import {
   AUTO_ARCHIVES,
-  DEFAULT_ROW_LAYOUT,
+  DEFAULT_CUSTOM_LAYOUT,
   GROUP_BYS,
   NAVIGATION_MODES,
   ROW_ACTIONS,
@@ -41,7 +41,7 @@ export function NavigationSettingsSection() {
   const editLayout = () =>
     dialog.show(() => (
       <NavigationLayoutDialog
-        layout={navigation().rowLayout ?? DEFAULT_ROW_LAYOUT}
+        layout={navigation().rowLayout ?? DEFAULT_CUSTOM_LAYOUT}
         onSave={(rowLayout) => settings.navigation.set({ rowDetails: "custom", rowLayout })}
       />
     ))

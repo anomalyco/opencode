@@ -169,8 +169,8 @@ describe("nextAfterRemoval", () => {
     const nested = view(
       [
         ...sessions,
-        session("a-child", { parentID: "a", activity: NOW - 1500 }),
-        session("a-grandchild", { parentID: "a-child", activity: NOW - 1600 }),
+        session("a-child", { parentID: "a", status: "working", activity: NOW - 1500 }),
+        session("a-grandchild", { parentID: "a-child", status: "working", activity: NOW - 1600 }),
       ],
       { subagents: true },
     )

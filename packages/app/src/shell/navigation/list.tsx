@@ -17,6 +17,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Keybind } from "@opencode/ui/keybind"
 import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
+import { ProjectAvatar } from "@opencode/ui/project-avatar"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useGlobal } from "@/runtime/server/runtime"
@@ -43,6 +44,7 @@ import {
   NARROW_WIDTH,
   NavigationDraftRow,
   NavigationSessionRow,
+  NavigationSubagentMore,
   ROW_LINK,
   type NavigationRowActions,
   type NavigationRowContext,
@@ -319,7 +321,7 @@ export function NavigationList(props: NavigationListProps) {
         role="region"
         class="no-scrollbar flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pb-1 outline-none"
       >
-        <div class="flex shrink-0 flex-col gap-2.5 pb-2.5">
+        <div class="flex shrink-0 flex-col gap-3 pb-2.5">
           <Switch>
             <Match when={props.view.empty && props.loading}>
               <div class="flex justify-center p-2">
@@ -435,7 +437,7 @@ function SectionView(props: {
   const leading = () => {
     const heading = props.section.heading
 
-    if (heading?.type === "group") return <GroupSquare color={heading.group.color} />
+    if (heading?.type === "group") return <ProjectAvatar fallback={heading.group.name} variant={heading.group.color} />
 
     if (heading?.type === "project") return projectLeading(heading)
 
@@ -475,7 +477,7 @@ function SectionView(props: {
               label={text()}
               leading={leading()}
               count={
-                ["status", "pinned", "group"].includes(props.section.heading?.type ?? "")
+                ["status", "pinned", "group", "server"].includes(props.section.heading?.type ?? "")
                   ? undefined
                   : props.section.total
               }
@@ -495,7 +497,14 @@ function SectionView(props: {
             {(key) => (
               <Switch>
                 <Match when={sessionRow(props.rows.get(key))}>
-                  {(row) => <NavigationSessionRow ctx={props.ctx} row={row()} section={props.section} />}
+                  {(row) => (
+                    <>
+                      <NavigationSessionRow ctx={props.ctx} row={row()} section={props.section} />
+                      <For each={row().more?.toSorted((a, b) => b.depth - a.depth)}>
+                        {(more) => <NavigationSubagentMore ctx={props.ctx} section={props.section} more={more} />}
+                      </For>
+                    </>
+                  )}
                 </Match>
                 <Match when={draftRow(props.rows.get(key))}>
                   {(row) => <NavigationDraftRow ctx={props.ctx} row={row()} />}
@@ -585,7 +594,7 @@ function SectionHeader(props: {
         fallback={
           <div
             id={props.id}
-            class="flex h-6 min-w-0 flex-1 items-center gap-2 ps-2 text-[13px] leading-4 font-medium text-v2-text-text-muted"
+            class="flex h-6 min-w-0 flex-1 items-center gap-2 ps-2 text-[13px] leading-4 font-medium text-v2-text-text-faint"
             classList={{ "pe-2": !props.menu, "pe-8": !!props.menu }}
           >
             {leading()}
@@ -597,7 +606,7 @@ function SectionHeader(props: {
           type="button"
           id={props.id}
           aria-expanded={!props.collapsed}
-          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 pe-8 text-start text-[13px] leading-4 font-medium text-v2-text-text-muted hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 pe-8 text-start text-[13px] leading-4 font-medium text-v2-text-text-faint hover:text-v2-text-text-base focus-visible:-outline-offset-2"
           onClick={() => props.onToggle()}
         >
           {leading()}
