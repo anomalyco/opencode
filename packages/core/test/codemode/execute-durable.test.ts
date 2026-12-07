@@ -1076,6 +1076,36 @@ describe("execute as a durable tool", () => {
     }
   })
 
+  test("a body reader the script read to the end does not block a suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const reader = (await fetch(${JSON.stringify(server.url.href)})).body.getReader(); let n = 0; for (let step = await reader.read(); !step.done; step = await reader.read()) n += step.value.byteLength; await tools.slow({ value: 1 }); return n`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // The reader came back done, so the body it still holds has nothing left to deliver.
+      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe("6")
+    } finally {
+      server.stop(true)
+    }
+  })
+
   test("invalid JSON consumes the body, so it does not block a later suspend", async () => {
     const store = CodeModeSnapshots.memory()
     const server = Bun.serve({ port: 0, fetch: () => new Response("not json") })
