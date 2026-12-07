@@ -80,6 +80,27 @@ test("agent and model drafts are isolated across sessions and survive navigation
   expect(setup.local.model.selection()).toEqual({ providerID: "provider", modelID: "first", variant: "low" })
 })
 
+test("switching to an agent without a session choice keeps the session model", async () => {
+  await using setup = await renderLocal({
+    models: [model("fable", ["low", "high"]), model("opus"), model("haiku")],
+    agents: [agent("plan"), agent("build"), agent("explore", { providerID: "provider", id: "haiku" })],
+    sessions: [session("ses_first", { providerID: "provider", id: "fable", variant: "high" }, "plan")],
+  })
+  await setup.data.session.sync("ses_first")
+  // A pick for a new session on the home route must not leak into existing sessions.
+  setup.local.agent.set("build")
+  setup.local.model.set({ providerID: "provider", modelID: "opus" }, { recent: true })
+  setup.local.agent.set("explore")
+  setup.local.model.set({ providerID: "provider", modelID: "opus" })
+  setup.route.navigate({ type: "session", sessionID: "ses_first" })
+  expect(setup.local.agent.current()?.id).toBe("plan")
+  expect(setup.local.model.selection()).toEqual({ providerID: "provider", modelID: "fable", variant: "high" })
+  setup.local.agent.set("build")
+  expect(setup.local.model.selection()).toEqual({ providerID: "provider", modelID: "fable", variant: "high" })
+  setup.local.agent.set("explore")
+  expect(setup.local.model.current()?.modelID).toBe("haiku")
+})
+
 test("retains an unavailable saved session model instead of selecting a fallback", async () => {
   const selected = { providerID: "provider", id: "missing", variant: "high" }
   await using setup = await renderLocal({
