@@ -82,7 +82,7 @@ const fetch = (input: string | URL, given: Init = {}) =>
       })
       const location = response.headers.get("location")
       if (!redirectStatuses.has(response.status) || location === null)
-        return watchedResponse(response, redirects > 0)
+        return streamingResponse(response, redirects > 0)
       yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
       if (redirects >= MAX_REDIRECTS)
         return yield* Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
@@ -140,7 +140,7 @@ const fetchOpencode = (url: string, init: Init) =>
         signal: execution.signal,
       }),
     )
-    return watchedResponse(response, false)
+    return streamingResponse(response, false)
   })
 
 // The request a browser sends after a redirect: 303, and 301/302 after a POST, become a GET without a body, and
@@ -167,7 +167,7 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
  * the response, its body, or a reader or iterator taken from it, while the body can still deliver data, can't be
  * suspended. psychoscript decides that from what the snapshot reaches, so a response the script dropped never blocks.
  */
-const watchedResponse = (response: Response, redirected: boolean) =>
+const streamingResponse = (response: Response, redirected: boolean) =>
   new Extension.StreamingResponse(response, redirected, { blocksSuspend: true })
 
 export const extension = Extension.make({

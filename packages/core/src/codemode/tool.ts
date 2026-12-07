@@ -492,8 +492,6 @@ export const suspend: (
   const run = runs.get(runID)
   if (run?.status !== "live" || run.saving !== undefined) return false
   const program = run.program
-  // A run whose state still reaches a fetch response with a live body fails in program.suspend, since it would resume
-  // without the body; it ends interrupted at the restart instead.
   const siblingIDs = run.repl?.activeRuns(run.sessionID, runID) ?? []
   const group: Array<readonly [string, LiveRun]> = [[runID, run]]
   for (const id of siblingIDs) {
@@ -509,6 +507,8 @@ export const suspend: (
     Effect.gen(function* () {
       // Set on every live sibling sharing this REPL entry before the run stops so join() never discards one early.
       for (const [, entry] of group) entry.saving = saving
+      // Fails while the state still reaches a fetch response with a live body, which a resumed run would find lost; the
+      // run then ends interrupted at the restart instead.
       const outcome = yield* program.suspend()
       if (outcome.ok !== "suspended") return false
       const bytes = CodeMode.toBytes(outcome.state)
