@@ -9,8 +9,8 @@ OpenCode: запити до них із Hermes повертають HTTP `403`.
 
 <Callout>
   [Console CLI](/console/harnesses#console-cli) налаштовує Hermes однією командою, включно з політиками, MCP-серверами,
-  навичками та інструкціями робочого простору. Виконайте `npx @opencode/console setup hermes`. Кроки нижче показують
-  ручне налаштування.
+  навичками та інструкціями робочого простору. Потрібен Hermes v0.22.6 або новіший. Виконайте
+  `npx @opencode/console setup hermes`, а потім `hermes gateway restart`. Кроки нижче показують ручне налаштування.
 </Callout>
 
 | Провайдер      | Тариф         | Змінна ключа           |
@@ -55,7 +55,7 @@ hermes mcp add opencode-console --url https://opencode.ai/console/mcp --auth oau
 hermes mcp login opencode-console
 ```
 
-Або додайте його в `~/.hermes/config.yaml` і виконайте `/reload-mcp` у сесії.
+Або додайте його в `~/.hermes/config.yaml` і виконайте `/reload mcp` у сесії.
 
 ```yaml title="~/.hermes/config.yaml"
 mcp_servers:

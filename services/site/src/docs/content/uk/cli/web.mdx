@@ -75,6 +75,26 @@ $ opencode pair --remote
 погодитися. Після згоди наступні запуски пропускають запит, навіть якщо віддалений доступ
 вимкнено командою `opencode service set remote false`.
 
+Віддалений доступ використовує публічний релей на `opentunnel.xyz`. Щоб натомість
+використовувати власний сервер OpenTunnel, задайте `OPENTUNNEL_API` на його URL.
+`pair --remote` створює тунель із вашої оболонки, а фоновий сервіс його підключає, тож
+обом потрібна змінна:
+
+```bash
+$ opencode service set env OPENTUNNEL_API https://tunnel.example.com
+$ OPENTUNNEL_API=https://tunnel.example.com opencode pair --remote
+```
+
+Пристрій тримає один тунель на релеї, який його створив. Щоб перейти на інший
+релей, спершу видаліть цей тунель засобом
+[OpenTunnel CLI](https://github.com/anomalyco/opentunnel) з `OPENTUNNEL_API`, що
+вказує на старий релей (для `opentunnel.xyz` змінну не задавайте), а потім увімкніть
+віддалений доступ знову, як описано вище:
+
+```bash
+$ opentunnel delete --yes
+```
+
 ## Налаштування
 
 Задайте будь-який параметр за допомогою `opencode service set`:

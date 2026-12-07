@@ -851,11 +851,29 @@ const entries = await ctx.session.instructions.entry.list({ sessionID })
 await ctx.session.instructions.entry.remove({ sessionID, key: "deploy-target" })
 ```
 
+Попросіть у користувача структуровані дані за допомогою `form`. Форма належить сесії, у якій ви її створили: `list`
+повертає її форми, що очікують відповіді, `get` включає поточний стан, а `reply` або `cancel` одноразово завершує її.
+Відповіді перевіряються за полями форми, а `get`, `reply` і `cancel` знаходять лише форми, що належать `sessionID`.
+
+```ts
+const form = await ctx.session.form.create({
+  sessionID,
+  title: "Deploy target",
+  fields: [{ key: "region", type: "string", required: true }],
+})
+const pending = await ctx.session.form.list({ sessionID })
+const detail = await ctx.session.form.get({ sessionID, formID: form.id })
+await ctx.session.form.reply({ sessionID, formID: form.id, answer: { region: "us-east-1" } })
+// Or settle it without an answer:
+// await ctx.session.form.cancel({ sessionID, formID: form.id, message: "No longer needed" })
+```
+
 #### Довідка
 
 Схеми: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
 [`Session.Inbox.User`](/build/api#schema-Session.Inbox.User), [`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info)
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info), [`Form.Info`](/build/api#schema-Form.Info),
+[`Form.Detail`](/build/api#schema-Form.Detail)
 
 ```ts
 interface SessionContext {
@@ -863,6 +881,13 @@ interface SessionContext {
   get(input: SessionGetInput, requestOptions?: RequestOptions): Promise<SessionInfo>
   remove(input: SessionRemoveInput, requestOptions?: RequestOptions): Promise<void>
   context(input: SessionContextInput, requestOptions?: RequestOptions): Promise<readonly SessionMessageInfo[]>
+  form: {
+    list(input: SessionFormListInput, requestOptions?: RequestOptions): Promise<readonly FormInfo[]>
+    create(input: SessionFormCreateInput, requestOptions?: RequestOptions): Promise<FormInfo>
+    get(input: SessionFormGetInput, requestOptions?: RequestOptions): Promise<FormDetail>
+    reply(input: SessionFormReplyInput, requestOptions?: RequestOptions): Promise<void>
+    cancel(input: SessionFormCancelInput, requestOptions?: RequestOptions): Promise<void>
+  }
   instructions: {
     entry: {
       list(
@@ -1773,6 +1798,95 @@ interface PermissionEvaluation {
   readonly source?: { type: "tool"; messageID: string; id: string }
   effect: "allow" | "ask" | "deny"
   message?: string
+}
+```
+
+### Push (експериментально)
+
+Надсилайте власні сповіщення на телефон і редагуйте або відкидайте будь-яке сповіщення, перш ніж OpenCode його надішле.
+Хук `send` викликається один раз для кожного сповіщення, яке надсилає OpenCode, для плагінів Location сесії
+верхнього рівня, і лише доти, доки цей Location працює. Власні сповіщення плагіна замість цього викликають хуки
+Location плагіна, який їх надсилає.
+
+```ts
+await ctx.experimental.push.hook("send", (event) => {
+  if (event.type === "turn" && event.data.outcome === "succeeded") event.skip = true
+  if (event.type === "turn" && event.data.outcome === "failed") event.attention = true
+  event.title = `[work] ${event.title}`
+})
+```
+
+Хуки Push дотримуються таких правил:
+
+- Змінювати можна лише `title`, `body`, `attention`, `data` і `skip`; зміни інших полів ігноруються. Встановіть `skip`
+  у `true`, щоб не надсилати сповіщення, або `attention` у `true`, щоб таке сповіщення також доходило до телефонів,
+  які хочуть лише сповіщення, що потребують уваги людини.
+- Для відомого `type` телефон будує те, що показує, із `data`, а за його відсутності повертається до `title` і `body`,
+  тому зміна того, що показує відомий тип, означає редагування `data`. Замініть об'єкт цілком:
+  `event.data = { ...event.data, text: summary }`.
+- Хук викликається перед перевіркою паузи та рівня сповіщень, тому він може викликатися для сповіщення, яке жоден
+  телефон зрештою не отримає.
+- Хук, що викидає виняток, відкидає це сповіщення.
+- Сповіщення, яке очищено, поки його хук досі виконується, не надсилається: на його запит уже відповіли, завершений
+  хід переглянули або за ним пішов новий промпт, або його сесію заархівували або видалили.
+
+Щоб надіслати сповіщення, вкажіть сесію; натискання на сповіщення відкриває її. Повторне надсилання того самого `id`,
+для будь-якої сесії, замінює сповіщення на телефоні.
+
+```ts
+await ctx.experimental.push.send({
+  id: "ci-failed-123",
+  sessionID: session.id,
+  body: "3 tests failed on main",
+  attention: true, // also reaches phones whose level is "attention"; defaults to false
+})
+
+await ctx.experimental.push.clear(["ci-failed-123"])
+```
+
+Надсилання дотримується таких правил:
+
+- OpenCode заповнює решту: `type` дорівнює `"plugin"`, `title` за замовчуванням дорівнює назві сесії, а `data` порожня.
+- Невідома сесія призводить до помилки `send`. Якщо жоден телефон не зареєстровано, нічого не відбувається. Інакше
+  сповіщення проходить через паузи, рівні сповіщень і дзвіночки сесій так само, як власні сповіщення OpenCode.
+- `send` викликає хуки `send` вашого власного Location, включно з вашим, і чекає на них. Вони можуть
+  змінювати ті самі поля, що й у сповіщеннях OpenCode, і очищення під час їхньої роботи не зупиняє сповіщення. Хук,
+  що викидає виняток, спричиняє помилку `send`.
+- Хук `send`, який викликає `send` для кожного сповіщення, потрапляє в нескінченний цикл.
+- OpenCode очищає сповіщення плагіна лише тоді, коли його сесію заархівовано або видалено, або коли сам очищає цей id
+  з власних причин, як це робить з id сесії під час нового промпту. Викликайте `clear`, коли сповіщення більше не
+  актуальне. `clear` приймає будь-які id, включно з власними id OpenCode.
+
+#### Довідка
+
+```ts
+interface ExperimentalPushContext {
+  hook(name: "send", callback: (event: PushSend) => Promise<void> | void): Promise<Registration>
+  send(notification: PushNotification): Promise<void>
+  clear(ids: ReadonlyArray<string>): Promise<void>
+}
+
+interface PushNotification {
+  readonly id: string
+  readonly sessionID: string
+  readonly title?: string
+  readonly body: string
+  readonly attention?: boolean
+}
+
+interface PushSend {
+  readonly id: string
+  readonly type: "turn" | "form" | "permission" | "plugin"
+  readonly sessionID: string
+  readonly directory: string
+  readonly time: number
+  attention: boolean
+  // What the phone app needs to show and answer the notification. The fields depend on `type`; see `Push.Data` in
+  // `@opencode/schema/push`.
+  data: Push.Data
+  title: string
+  body: string
+  skip: boolean
 }
 ```
 
