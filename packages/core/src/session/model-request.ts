@@ -29,7 +29,7 @@ import type {
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
-import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
+import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
@@ -42,6 +42,7 @@ import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionHookMessage } from "./hook-message.js"
+import { MediaLimit } from "./media-limit.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -279,30 +280,71 @@ export const unsupportedParts = (
 ) =>
   replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, media.data, capabilities, provider, api))
 
-/** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"]) => {
+const removedNote = (media: { mime: string; name: string | undefined }) => {
+  if (isImage(media.mime)) return IMAGE_REMOVED
+  const label = isPdf(media.mime) ? "PDF" : isAudio(media.mime) ? "audio" : isVideo(media.mime) ? "video" : "attachment"
+  return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
+}
+
+const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, size: number) => void) => {
+  for (const message of messages) {
+    for (const part of message.content) {
+      if (part.type === "media") {
+        visit(part.media.mediaType, mediaBytes(part.media))
+        continue
+      }
+      if (part.type !== "tool-result" || part.result.type !== "content") continue
+      for (const item of part.result.value) {
+        if (item.type === "file") visit(item.mime, item.uri.length)
+      }
+    }
+  }
+}
+
+const collectSizes = (messages: LLMRequest["messages"], matches: (mime: string) => boolean) => {
+  const sizes: Array<number> = []
+  forEachMedia(messages, (mime, size) => {
+    if (matches(mime)) sizes.push(size)
+  })
+  return sizes
+}
+
+/** Counts sendable media parts per kind in the shaped request messages. */
+export const countMedia = (messages: LLMRequest["messages"]): MediaLimit.MediaCounts => {
+  let image = 0
+  let pdf = 0
+  let video = 0
+  let audio = 0
+  forEachMedia(messages, (mime) => {
+    if (isImage(mime)) image++
+    else if (isPdf(mime)) pdf++
+    else if (isVideo(mime)) video++
+    else if (isAudio(mime)) audio++
+  })
+  return { image, pdf, video, audio }
+}
+
+/** Sums inline media payload size using the same units enforced by `boundMedia`. */
+export const totalMediaBytes = (messages: LLMRequest["messages"]) => {
+  let total = 0
+  forEachMedia(messages, (mime, size) => {
+    if (isAnyMedia(mime)) total += size
+  })
+  return total
+}
+
+/** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
+export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLimit.Bounds) => {
   const imageSizes: Array<number> = []
   const avSizes: Array<number> = []
-  const push = (mime: string, size: number) => {
+  forEachMedia(messages, (mime, size) => {
     if (isImage(mime)) {
       imageSizes.push(size)
       return
     }
     if (isAudioVideo(mime)) avSizes.push(size)
-  }
-  for (const message of messages) {
-    for (const part of message.content) {
-      if (part.type === "media") {
-        push(part.media.mediaType, mediaBytes(part.media))
-        continue
-      }
-      if (part.type !== "tool-result" || part.result.type !== "content") continue
-      for (const item of part.result.value) {
-        if (item.type === "file") push(item.mime, item.uri.length)
-      }
-    }
-  }
-  return bound(
+  })
+  const base = bound(
     bound(
       messages,
       imageSizes,
@@ -315,13 +357,44 @@ export const boundMedia = (messages: LLMRequest["messages"]) => {
     isAudioVideo,
     AUDIO_VIDEO_TRIGGER,
     AUDIO_VIDEO_TARGET,
-    (media) =>
-      `[This ${media.mime.startsWith("audio/") ? "audio" : "video"} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`,
+    removedNote,
+  )
+  if (overrides === undefined) return base
+  const counted = KIND_MATCHERS.reduce((current, [kind, matches]) => {
+    const cap = overrides.counts?.[kind]
+    if (cap === undefined) return current
+    return bound(
+      current,
+      collectSizes(current, matches),
+      matches,
+      { bytes: Infinity, count: cap.trigger },
+      { bytes: Infinity, count: cap.target },
+      removedNote,
+    )
+  }, base)
+  if (overrides.totalBytes === undefined) return counted
+  return bound(
+    counted,
+    collectSizes(counted, isAnyMedia),
+    isAnyMedia,
+    { bytes: overrides.totalBytes.trigger },
+    { bytes: overrides.totalBytes.target },
+    removedNote,
   )
 }
 
 const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
-const isAudioVideo = (mime: string) => /^(audio|video)\//i.test(mime)
+const isPdf = (mime: string) => Mime.essence(mime) === "application/pdf"
+const isAudio = (mime: string) => mime.toLowerCase().startsWith("audio/")
+const isVideo = (mime: string) => mime.toLowerCase().startsWith("video/")
+const isAudioVideo = (mime: string) => isAudio(mime) || isVideo(mime)
+const isAnyMedia = (mime: string) => isImage(mime) || isPdf(mime) || isAudioVideo(mime)
+const KIND_MATCHERS: ReadonlyArray<readonly [MediaLimit.MediaKind, (mime: string) => boolean]> = [
+  ["image", isImage],
+  ["pdf", isPdf],
+  ["video", isVideo],
+  ["audio", isAudio],
+]
 
 type Budget = { readonly bytes: number; readonly count?: number }
 
@@ -371,6 +444,7 @@ export const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -454,6 +528,7 @@ export const layer = Layer.effect(
             model.model.provider,
             model.model.api.name,
           ),
+          mediaLimits?.bounds(session.id, model),
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
@@ -580,5 +655,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node],
+  deps: [PluginHooks.node, SessionModelTransport.node, App.node, MediaLimit.node],
 })

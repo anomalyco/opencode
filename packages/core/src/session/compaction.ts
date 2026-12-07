@@ -709,8 +709,9 @@ export const layer = Layer.effect(
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
         const tooLarge = cause.details.kind === "payload-too-large"
+        const mediaLimit = cause.details.kind === "media-limit"
 
-        if (tooLarge && (request === prepared.request || request === shrink.history)) {
+        if ((tooLarge || mediaLimit) && !asText && (request === prepared.request || request === shrink.history)) {
           asText = true
           continue
         }

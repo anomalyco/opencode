@@ -59,12 +59,44 @@ const patterns = [
   /request_too_large/i,
 ]
 
-const payloadPatterns = [/request entity too large/i, /payload too large/i, /request too large/i]
+const payloadPatterns = [
+  /request entity too large/i,
+  /payload too large/i,
+  /request too large/i,
+  /\bdecoded body exceeds \d+ bytes\b/i,
+  /\brequest bodies must be at most \d+(?:\.\d+)?\s*(?:b|bytes|kb|kib|mb|mib|gb|gib)\b/i,
+  /\bmessage size \(\d+ bytes\) exceeds [\d.]+\s*mb limit\b/i,
+  /\brequest body(?: is)? too large\b/i,
+  /\brequest size exceeds the limit of\b/i,
+  /\bexceeds the body size limit\b/i,
+  /\brequest exceeds the maximum (?:size|number of bytes)\b/i,
+]
+
+const MEDIA_LIMIT_CODES = new Set(["too_many_images", "too_many_videos", "too_many_pdfs", "too_many_audios"])
+
+const mediaLimitPatterns = [
+  /\btoo many (?:images?|pdfs?|videos?|audios?|media files?)\b/i,
+  /\btoo much media\b/i,
+  /\b(?:image|pdf|video|audio) count exceeds (?:the )?(?:max(?:imum)?|limit)\b/i,
+  /\brequest contains \d+ (?:images?|pdfs?|videos?|audios?),?\s*exceeding (?:the )?(?:max(?:imum)?|limit)\b/i,
+  /\b(?:total )?number of (?:the )?(?:input )?(?:images?|pdfs?|videos?|audios?)\b.{0,20}\bexceeds?\b.{0,25}\b(?:max(?:imum)?|limit)\b/i,
+  /\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:number of )?(?:images?|pdfs?|videos?|audios?)\b/i,
+  /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b/i,
+  /\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b/i,
+  /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
+  /\blimit of \d+ (?:images?|pdfs?|videos?|audios?)\b/i,
+]
+
+// Groq reports per-minute token caps as HTTP 413 ("Request too large ... on input tokens per minute (ITPM)").
+const TPM_LIMIT_TEXT = /\b(?:input |output )?tokens per minute\b|\((?:i|o)?tpm\)/i
 
 const exclusions = [
   /^(throttling error|service unavailable):/i,
   /rate limit/i,
   /too many requests/i,
+  // Request-body byte caps such as Z.ai's and Console's 64 MiB 413 are payload-too-large, not token overflow.
+  /\brequest size exceeds the limit of\b/i,
+  /\brequest bodies must be at most\b/i,
   // Cohere reports an output limit above the model maximum as "too many tokens"; compaction cannot fix it.
   /max[_ ]tokens must be less than/i,
   // Bedrock phrases throttling as "Too many tokens[, per day], please wait..."; it is a 429 to retry, not overflow.
@@ -75,7 +107,10 @@ export const isContextOverflowMessage = (message: string) =>
   !exclusions.some((pattern) => pattern.test(message)) &&
   (patterns.some((pattern) => pattern.test(message)) || /^4(?:00|13)\s*(status code)?\s*\(no body\)/i.test(message))
 
-const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
+const isPayloadTooLarge = (message: string) =>
+  !TPM_LIMIT_TEXT.test(message) && payloadPatterns.some((pattern) => pattern.test(message))
+
+const isMediaLimit = (message: string) => mediaLimitPatterns.some((pattern) => pattern.test(message))
 
 // OpenCode Zen reports account caps as typed 429/402 errors that are not throttles.
 const QUOTA_CODES = new Set([
@@ -225,6 +260,19 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   const text = [input.message, body].filter((value) => value.length > 0).join("\n")
   const clientScoped = input.status === undefined || (input.status >= 400 && input.status < 500)
 
+  if (input.status === 413 && TPM_LIMIT_TEXT.test(text))
+    return new RateLimitError({
+      ...details,
+      retryAfterMs: input.retryAfterMs,
+      rateLimit: input.rateLimit,
+    })
+  if (
+    clientScoped &&
+    input.status !== 429 &&
+    !codes.includes("throttlingexception") &&
+    (codes.some((code) => MEDIA_LIMIT_CODES.has(code)) || isMediaLimit(text))
+  )
+    return new InvalidRequestError({ ...details, classification: "media-limit" })
   if (
     clientScoped &&
     (codes.includes("context_length_exceeded") ||
@@ -235,7 +283,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflowMessage(text)))
   )
     return new InvalidRequestError({ ...details, classification: "context-overflow" })
-  if (input.status === 413 || isPayloadTooLarge(text))
+  if (input.status === 413 || (input.status !== 429 && isPayloadTooLarge(text)))
     return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (clientScoped && input.status !== 429 && THINKING_SIGNATURE_TEXT.test(input.message))
     return new InvalidRequestError({ ...details, classification: "invalid-reasoning" })
