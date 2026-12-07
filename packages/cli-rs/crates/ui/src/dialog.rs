@@ -76,6 +76,8 @@ struct Inner {
     theme: RefCell<Theme>,
     host: View,
     backdrop: View,
+    /// Told when the backdrop shows or goes ([`Dialogs::on_backdrop`]).
+    on_backdrop: RefCell<Option<Box<dyn Fn()>>>,
     panel: View,
     stack: RefCell<Vec<Entry>>,
     size: Cell<DialogSize>,
@@ -117,6 +119,7 @@ impl Dialogs {
             theme: RefCell::new(theme),
             host,
             backdrop,
+            on_backdrop: RefCell::default(),
             panel,
             stack: RefCell::new(Vec::new()),
             size: Cell::new(DialogSize::Medium),
@@ -336,9 +339,21 @@ impl Dialogs {
         }
         self.0.mode.borrow_mut().take();
         self.0.backdrop.visible(false);
+        self.told();
         let focus = self.0.focus.borrow_mut().take();
         if let Some(widget) = focus.filter(|widget| widget.is_shown()) {
             widget.focus();
+        }
+    }
+
+    /// Calls `told` after the backdrop showed or went, and at times when it did neither.
+    pub fn on_backdrop(&self, told: impl Fn() + 'static) {
+        *self.0.on_backdrop.borrow_mut() = Some(Box::new(told));
+    }
+
+    fn told(&self) {
+        if let Some(told) = &*self.0.on_backdrop.borrow() {
+            told();
         }
     }
 
@@ -365,6 +380,7 @@ impl Dialogs {
             None => self.0.theme.borrow().surface(Surface::Dialog).background.base,
         };
         self.0.panel.width(self.0.size.get().width()).max_width(i32::from(width) - 2).bg(background);
+        self.told();
     }
 
     pub fn is_open(&self) -> bool {

@@ -74,19 +74,27 @@ export function sameDirectory(a: string, b: string) {
 }
 
 const MACHINE_NAME = /^[a-z][a-z0-9-]{1,62}$/
+const WORKSPACE_ID = /^wrk_[A-Za-z0-9_-]+$/
 
 /**
- * Splits a machine path, `gpu:/work/a.png`, `gpu:~/a.png` or `win:C:\a.png`, into its machine and path, as the
- * server's `EnvironmentPath.parse` reads it. A Windows drive (`C:\a`), a URL, `local:` or a relative rest is not one, nor
- * a rest that starts with two slashes or backslashes, a network share or device path the server refuses.
+ * Splits a machine path, `gpu:/work/a.png`, `gpu:~/a.png` or `win:C:\a.png`, or a workspace one, `wrk_…:/a.png`, into
+ * its machine and path, as the server's `EnvironmentPath.parse` reads it. A Windows drive (`C:\a`), a URL, `local:` or a
+ * relative rest is not one, nor a rest that starts with two slashes or backslashes, a network share or device path the
+ * server refuses. `test/fixtures/machine-paths.json` holds the cases every client checks against.
  */
 export function parseMachinePath(text: string) {
   const colon = text.indexOf(":")
   if (colon <= 1) return
   const machine = text.slice(0, colon)
   const path = text.slice(colon + 1)
-  if (machine === "local" || !MACHINE_NAME.test(machine) || /^[\\/]{2}/.test(path)) return
-  if (!/^(?:\/|~|[A-Za-z]:[\\/]|\\)/.test(path)) return
+  if (machine === "local" || /^[\\/]{2}/.test(path)) return
+  // As the server roots them: a workspace takes `/`, `~` and `~/`; a machine also a drive and `~\`, on Windows.
+  if (
+    WORKSPACE_ID.test(machine)
+      ? !/^(?:\/|~(?:$|\/))/.test(path)
+      : !MACHINE_NAME.test(machine) || !/^(?:\/|~(?:$|[\\/])|[A-Za-z]:[\\/])/.test(path)
+  )
+    return
   return { machine, path }
 }
 

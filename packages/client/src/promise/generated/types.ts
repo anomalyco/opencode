@@ -200,8 +200,6 @@ export type ModelMediaInput = "assets" | "state" | "root"
 
 export type ToolFreeformFormat = "text" | "regex" | "lark"
 
-export type ModelSpeed = { base: string; id: string; faster: boolean }
-
 export type MoneyUSDPerMillionTokens = number
 
 export type GenerateTextResponse = { data: { text: string } }
@@ -392,6 +390,8 @@ export type MachineReach = { type: "url"; url: string }
 export type MachineVersion = string
 
 export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
+
+export type MachineFileTicket = { url: string; expires?: number | undefined }
 
 export type MachineFileEntry = { path: string; type: "file" | "directory" }
 
@@ -1141,7 +1141,7 @@ export type MachineInvite = {
   name: string
   join: string
   expires: number
-  reach: Array<MachineReach | { type: "iroh" }>
+  reach: Array<MachineReach | { type: "iroh"; relays?: Array<string> }>
 }
 
 export type MachineUpdateResult = {
@@ -2607,7 +2607,6 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
-  experimental?: { speed?: ModelSpeed }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -2862,8 +2861,8 @@ export type ConfigEntry =
           media_blob?: boolean
           artifacts?: boolean
           console_watches?: boolean
-          model_speeds?: boolean
           full_codemode?: boolean
+          codemode_repl?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
@@ -2874,6 +2873,7 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
+          rich_media?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -2883,6 +2883,7 @@ export type ConfigEntry =
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number
           location_idle_timeout?: string | false
+          machine_relays?: Array<string> | false
           policies?: Array<{
             action:
               | "provider.use"
@@ -3031,6 +3032,7 @@ export type AutomationInfo = {
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
 }
@@ -4986,6 +4988,7 @@ export type ExperimentalMediaGetOutput = globalThis.Uint8Array
 
 export type ExperimentalBlobListInput = {
   readonly sessionID?: string | undefined
+  readonly mime?: string | undefined
   readonly limit?: number | undefined
   readonly cursor?: string | undefined
 }
@@ -5171,7 +5174,11 @@ export type ExperimentalMachineUpdateInput = {
 
 export type ExperimentalMachineUpdateOutput = { data: MachineUpdateResult }["data"]
 
-export type ExperimentalMachineFileReadInput = { readonly path: string }
+export type ExperimentalMachineFileTicketInput = { readonly path: string }
+
+export type ExperimentalMachineFileTicketOutput = { data: MachineFileTicket }["data"]
+
+export type ExperimentalMachineFileReadInput = { readonly path: string; readonly ticket?: string | undefined }
 
 export type ExperimentalMachineFileReadOutput = globalThis.Uint8Array
 

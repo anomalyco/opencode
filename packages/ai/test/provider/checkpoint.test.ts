@@ -76,7 +76,7 @@ testEffect(
       affinity: "session-key",
       tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object", properties: {} } }],
       toolChoice: { type: "tool", name: "lookup" },
-      providerOptions: {
+      native: {
         store: true,
         reasoningEffort: "high",
         reasoningSummary: "auto",
@@ -138,7 +138,7 @@ testEffect(
     ai.request({
       model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
       prompt: "Hello.",
-      providerOptions: { textVerbosity: "low" },
+      native: { textVerbosity: "low" },
       http: { body: { text: { format: { type: "json_object" } } } },
     }),
     trigger,
@@ -162,7 +162,7 @@ testEffect(
       model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
       prompt: "Hello.",
       maxTokens: 20_000,
-      providerOptions: { textVerbosity: "low" },
+      native: { textVerbosity: "low" },
       http: { body: { text: { verbosity: "high", format: { type: "json_object" } } } },
     }),
     trigger,

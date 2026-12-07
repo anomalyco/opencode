@@ -1,3 +1,5 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
@@ -16,8 +18,12 @@ it.effect("Moonshot composes shared protocols with explicit endpoints and bearer
   Effect.gen(function* () {
     const moonshot = Moonshot.moonshot()
     expect(moonshot.model("kimi-k3").api.name).toBe("chat-completions")
-    expect(moonshot.model("kimi-k3", { api: "messages" }).api.protocol.body).toBe(AnthropicMessages.protocol.body)
-    expect(moonshot.model("kimi-k3", { api: "responses" }).api.protocol.body).toBe(OpenResponses.protocol.body)
+    expect(internal(moonshot.model("kimi-k3", { api: "messages" }).api).protocol.body).toBe(
+      AnthropicMessages.protocol.body,
+    )
+    expect(internal(moonshot.model("kimi-k3", { api: "responses" }).api).protocol.body).toBe(
+      OpenResponses.protocol.body,
+    )
     for (const item of [
       { model: moonshot.model("kimi-k3"), path: "/v1/chat/completions" },
       { model: moonshot.model("kimi-k3", { api: "messages" }), path: "/anthropic/v1/messages" },
@@ -25,11 +31,11 @@ it.effect("Moonshot composes shared protocols with explicit endpoints and bearer
     ]) {
       const request = ai.request({ model: item.model, prompt: "Hello" })
       const compiled = yield* compileRequest(request)
-      const url = Endpoint.render(item.model.api, { request, body: compiled.body }).toString()
+      const url = Endpoint.render(internal(item.model.api), { request, body: compiled.body }).toString()
       expect(url).toBe(`https://api.moonshot.ai${item.path}`)
       expect(item.model.provider).toBe("moonshotai")
       expect(item.model.api.metadataKey).toBe("moonshot")
-      const headers = yield* item.model.api.auth.apply({
+      const headers = yield* resolve(internal(item.model.api).auth, item.model.auth).apply({
         request,
         method: "POST",
         url,
@@ -61,7 +67,7 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
       expect(compiled.body.thinking).toBeUndefined()
       expect(compiled.body.reasoning_effort).toBeUndefined()
       expect(model.api.baseURL).toBe("https://gateway.example/v1")
-      const headers = yield* model.api.auth.apply({
+      const headers = yield* resolve(internal(model.api).auth, model.auth).apply({
         request,
         method: "POST",
         url: "https://gateway.example/v1/chat/completions",
@@ -80,7 +86,7 @@ it.effect("Moonshot honors fallback credentials and final HTTP body overlays", (
       ai.request({
         model: Moonshot.moonshot({ reasoningEffort: "high" }).model("kimi-k3", { api: "responses" }),
         prompt: "Hello",
-        providerOptions: { reasoningEffort: "low" },
+        native: { reasoningEffort: "low" },
         http: { body: { reasoning: { effort: "max" }, future_option: true } },
       }),
     )
@@ -105,27 +111,27 @@ it.effect("Moonshot lowers API-specific reasoning options without adding unrelat
     const moonshot = Moonshot.moonshot({ apiKey: "fixture" })
     for (const thinking of [{ type: "disabled" }, { type: "enabled", keep: "all" }, { type: "enabled", keep: null }]) {
       const result = yield* compileRequest(
-        ai.request({ model: moonshot.model("kimi-k2.6"), prompt: "Hello", providerOptions: { thinking } }),
+        ai.request({ model: moonshot.model("kimi-k2.6"), prompt: "Hello", native: { thinking } }),
       )
       expect(result.body.thinking).toEqual(thinking)
       expect(result.body.reasoning_effort).toBeUndefined()
     }
     for (const effort of ["low", "high", "max", "future-effort"]) {
       const chat = yield* compileRequest(
-        ai.request({ model: moonshot.model("kimi-k3"), prompt: "Hello", providerOptions: { reasoningEffort: effort } }),
+        ai.request({ model: moonshot.model("kimi-k3"), prompt: "Hello", native: { reasoningEffort: effort } }),
       )
       const messages = yield* compileRequest(
         ai.request({
           model: moonshot.model("kimi-k3", { api: "messages" }),
           prompt: "Hello",
-          providerOptions: { effort },
+          native: { effort },
         }),
       )
       const responses = yield* compileRequest(
         ai.request({
           model: moonshot.model("kimi-k3", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       expect(chat.body.reasoning_effort).toBe(effort)
@@ -160,7 +166,7 @@ it.effect("Moonshot retains unsigned and signed Messages reasoning and projects 
           Message.assistant([
             ReasoningPart.make("Unsigned"),
             ReasoningPart.make("Signed", {
-              providerMetadata: { moonshot: { signature: "opaque-signature" } },
+              native: { moonshot: { signature: "opaque-signature" } },
             }),
           ]),
         ],

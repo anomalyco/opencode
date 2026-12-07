@@ -1,11 +1,12 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
@@ -22,6 +23,10 @@ const callbackPort = 1455
 const callbackFallbackPort = 1457
 const callbackBindAttempts = 10
 const callbackBindRetryDelay = 200
+
+export const CallbackBindRetryDelay = Context.Reference<number>("@opencode/OpenAI/CallbackBindRetryDelay", {
+  defaultValue: () => callbackBindRetryDelay,
+})
 const pollingSafetyMargin = 3000
 const codexBaseURL = "https://chatgpt.com/backend-api/codex"
 const browserMethodID = Integration.MethodID.make("chatgpt-browser")
@@ -31,11 +36,6 @@ const headlessMethodID = Integration.MethodID.make("chatgpt-headless")
 const codexDisallowed = new Set(["gpt-5.6"])
 // The image models the Codex client generates and edits with on the Codex login.
 const codexImageModels = new Set(["gpt-image-2"])
-
-type Pkce = {
-  verifier: string
-  challenge: string
-}
 
 type TokenResponse = {
   id_token: string
@@ -65,8 +65,8 @@ const browser = (app: App.Info) =>
     },
     authorize: () =>
       Effect.gen(function* () {
-        const pkce = yield* Effect.promise(generatePKCE)
-        const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
+        const pkce = yield* OauthLoopback.pkce()
+        const state = OauthLoopback.random()
         const code = yield* Deferred.make<string, Error>()
         // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
         const { createServer } = yield* Effect.promise(() => import("node:http"))
@@ -120,21 +120,23 @@ const browser = (app: App.Info) =>
   }) satisfies IntegrationOAuthMethodRegistration
 
 function listen(server: Server) {
-  return bind(server, callbackPort).pipe(
-    Effect.as(callbackPort),
-    Effect.catchIf(addressInUse, () =>
-      cancel(callbackPort).pipe(
-        Effect.ignore,
-        Effect.andThen(Effect.sleep(callbackBindRetryDelay)),
-        Effect.andThen(bindWithRetry(server, callbackPort, callbackBindAttempts - 1)),
-        Effect.as(callbackPort),
-        Effect.catchIf(addressInUse, () =>
-          bindWithRetry(server, callbackFallbackPort, callbackBindAttempts).pipe(
-            Effect.as(callbackFallbackPort),
-            Effect.catchIf(addressInUse, () =>
-              Effect.fail(
-                new Error(
-                  `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+  return Effect.flatMap(CallbackBindRetryDelay, (retryDelay) =>
+    bind(server, callbackPort).pipe(
+      Effect.as(callbackPort),
+      Effect.catchIf(addressInUse, () =>
+        cancel(callbackPort).pipe(
+          Effect.ignore,
+          Effect.andThen(Effect.sleep(retryDelay)),
+          Effect.andThen(bindWithRetry(server, callbackPort, callbackBindAttempts - 1, retryDelay)),
+          Effect.as(callbackPort),
+          Effect.catchIf(addressInUse, () =>
+            bindWithRetry(server, callbackFallbackPort, callbackBindAttempts, retryDelay).pipe(
+              Effect.as(callbackFallbackPort),
+              Effect.catchIf(addressInUse, () =>
+                Effect.fail(
+                  new Error(
+                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+                  ),
                 ),
               ),
             ),
@@ -145,11 +147,11 @@ function listen(server: Server) {
   )
 }
 
-function bindWithRetry(server: Server, port: number, attempts: number): Effect.Effect<void, Error> {
+function bindWithRetry(server: Server, port: number, attempts: number, retryDelay: number): Effect.Effect<void, Error> {
   return bind(server, port).pipe(
     Effect.catchIf(
       (error) => addressInUse(error) && attempts > 1,
-      () => Effect.sleep(callbackBindRetryDelay).pipe(Effect.andThen(bindWithRetry(server, port, attempts - 1))),
+      () => Effect.sleep(retryDelay).pipe(Effect.andThen(bindWithRetry(server, port, attempts - 1, retryDelay))),
     ),
   )
 }
@@ -354,7 +356,7 @@ function headers(contentType: string, app: App.Info) {
   return { "Content-Type": contentType, "User-Agent": App.useragent(app) }
 }
 
-function exchange(code: string, redirect: string, pkce: Pkce, app: App.Info) {
+function exchange(code: string, redirect: string, pkce: OauthLoopback.Pkce, app: App.Info) {
   return request<TokenResponse>(`${issuer}/oauth/token`, {
     method: "POST",
     headers: headers("application/x-www-form-urlencoded", app),
@@ -408,18 +410,7 @@ function credential(methodID: Integration.MethodID, tokens: TokenResponse) {
   })
 }
 
-async function generatePKCE(): Promise<Pkce> {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-  const verifier = Array.from(crypto.getRandomValues(new Uint8Array(43)), (byte) => chars[byte % chars.length]).join("")
-  const challenge = base64UrlEncode(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
-  return { verifier, challenge }
-}
-
-function base64UrlEncode(buffer: ArrayBuffer) {
-  return Buffer.from(buffer).toString("base64url")
-}
-
-function authorizeURL(redirect: string, pkce: Pkce, state: string) {
+function authorizeURL(redirect: string, pkce: OauthLoopback.Pkce, state: string) {
   return `${issuer}/oauth/authorize?${new URLSearchParams({
     response_type: "code",
     client_id: clientID,

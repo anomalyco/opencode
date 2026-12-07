@@ -4,7 +4,7 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { Provider } from "../provider.js"
 import { DecisionRoute } from "../route/decision.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 export interface BasetenDecisionOptions {
   readonly [key: string]: unknown
@@ -29,7 +29,7 @@ export const baseten = Provider.make({
   baseURL: "https://inference.baseten.co/v1",
   auth: Provider.apiKey("BASETEN_API_KEY"),
   apis: {
-    language: OpenAIChat.api.with<OpenAIProviderOptionsInput>({}),
+    language: OpenAIChat.api.with<OpenAINativeOptionsInput>({}),
     decision: Api.http({
       name: "baseten-system-one",
       kind: "decision",

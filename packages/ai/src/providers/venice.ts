@@ -1,7 +1,7 @@
 import { OpenResponses } from "../protocols/open-responses.js"
 import { VeniceChat } from "../protocols/venice-chat.js"
 import { Provider } from "../provider.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export type ChatOptionsInput = VeniceChat.OptionsInput
 
@@ -16,7 +16,7 @@ export const venice = ({
     apis: {
       language: [
         VeniceChat.api.with<ChatOptionsInput>({ query: queryParams, compatibility: VeniceChat.compatibility }),
-        OpenResponses.api.with<OpenResponsesProviderOptionsInput>({ query: queryParams, options: statelessResponses }),
+        OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ query: queryParams, options: statelessResponses }),
       ],
     },
   })(settings)

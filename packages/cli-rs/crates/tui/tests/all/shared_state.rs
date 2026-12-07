@@ -289,7 +289,7 @@ fn a_prompt_appended_before_the_history_loads_is_kept() {
     let app = TestApp::new(20, 5);
     let history = History::load(&app, Some(state.path().to_owned()));
     let entry = json!({ "text": "early", "pasted": [] });
-    history.append(&app, None, entry.clone());
+    history.append(&app, None, entry.clone(), String::new());
     let saved = app.wait_until(WAIT, || {
         std::fs::read_to_string(&file)
             .is_ok_and(|text| text == "{\"text\":\"old\",\"pasted\":[]}\n{\"text\":\"early\",\"pasted\":[]}\n")
@@ -306,7 +306,7 @@ fn a_recalled_entry_leaves_its_session_behind() {
     let app = TestApp::new(20, 5);
     let history = History::default();
     let session = SessionID("ses_a".into());
-    history.append(&app, Some(&session), json!({ "text": "sent", "pasted": [], "mode": "normal" }));
+    history.append(&app, Some(&session), json!({ "text": "sent", "pasted": [], "mode": "normal" }), String::new());
     let recalled = history.step(Some(&session), &Cursor::default(), -1, "", opencode_local::jsonl::empty_prompt);
     let prompt = json!({ "text": "sent", "files": [], "agents": [], "skills": [], "pasted": [], "mode": "normal" });
     assert_eq!(recalled, Some(prompt));
@@ -316,7 +316,12 @@ fn a_recalled_entry_leaves_its_session_behind() {
 fn down_in_another_scope_returns_to_the_draft_only_while_recalling() {
     let app = TestApp::new(20, 5);
     let history = History::default();
-    history.append(&app, Some(&SessionID("ses_other".into())), json!({ "text": "elsewhere", "pasted": [] }));
+    history.append(
+        &app,
+        Some(&SessionID("ses_other".into())),
+        json!({ "text": "elsewhere", "pasted": [] }),
+        String::new(),
+    );
     let session = SessionID("ses_a".into());
     let cursor = Cursor::default();
     let step = |scope, direction, input| {

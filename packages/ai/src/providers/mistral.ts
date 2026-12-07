@@ -1,13 +1,13 @@
 import { MistralChat } from "../protocols/mistral-chat.js"
 import { Provider } from "../provider.js"
 
-export type ProviderOptions = MistralChat.ProviderOptionsInput
+export type NativeOptions = MistralChat.NativeOptionsInput
 
 export const mistral = Provider.make({
   id: "mistral",
   baseURL: MistralChat.DEFAULT_BASE_URL,
   auth: Provider.apiKey("MISTRAL_API_KEY"),
-  apis: { language: MistralChat.api.with<ProviderOptions>({}) },
+  apis: { language: MistralChat.api.with<NativeOptions>({}) },
 })
 
 export type Settings = Provider.SettingsOf<typeof mistral>

@@ -37,7 +37,6 @@ export const goModels: GoModel[] = [
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", requests: 1050, allowance: 15 },
   { id: "hy4", name: "Hy4", requests: 2710, allowance: 60 },
   { id: "hy4-flash", name: "Hy4 flash", requests: 60700, allowance: 100, featured: true, fresh: true },
-  { id: "hy4-preview", name: "Hy4 preview", requests: 1350, allowance: 30 },
   { id: "gpt-5.6-luna", name: "GPT 5.6 Luna", requests: 2050, allowance: 15 },
   { id: "minimax-m4", name: "MiniMax M4", requests: 790, allowance: 15, featured: true, fresh: true },
   { id: "minimax-m3", name: "MiniMax M3", requests: 3200, allowance: 60 },
@@ -46,7 +45,6 @@ export const goModels: GoModel[] = [
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", requests: 3850, allowance: 15, featured: true },
   { id: "qwen3.7-plus", name: "Qwen3.7 Plus", requests: 4300, allowance: 60 },
   { id: "gpt-6-luna", name: "GPT 6 Luna", requests: 4230, allowance: 15, featured: true },
-  { id: "hy3", name: "Hy3", requests: 4300, allowance: 60 },
   { id: "qwen3.8-flash", name: "Qwen3.8 Flash", requests: 5400, allowance: 30, featured: true },
   { id: "glm-5.3-flash", name: "GLM-5.3-Flash", requests: 6320, allowance: 60 },
   {
@@ -93,6 +91,15 @@ export const goModels: GoModel[] = [
     allowance: Infinity,
     limitedTime: true,
   },
+  {
+    id: "subq-savant-1.4-free",
+    name: "SubQ Savant 1.4 Free",
+    requests: Infinity,
+    allowance: Infinity,
+    featured: true,
+    fresh: true,
+    limitedTime: true,
+  },
 ].sort((a, b) => a.requests - b.requests)
 
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
@@ -110,7 +117,6 @@ const plusLimits: Record<string, [number, number]> = {
   "deepseek-v4-pro": [4200, 60],
   hy4: [10840, 240],
   "hy4-flash": [121000, 200],
-  "hy4-preview": [5400, 120],
   "gpt-5.6-luna": [8200, 60],
   "minimax-m4": [3160, 60],
   "minimax-m3": [9600, 180],
@@ -119,7 +125,6 @@ const plusLimits: Record<string, [number, number]> = {
   "qwen3.7-plus": [12900, 180],
   "gpt-6-luna": [16920, 60],
   "claude-haiku-5-5": [15380, 60],
-  hy3: [17200, 240],
   "qwen3.8-flash": [16200, 90],
   "glm-5.3-flash": [18960, 180],
   "deepseek-v4.1-flash": [86670, 200],
@@ -129,6 +134,7 @@ const plusLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [90600, 120],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
+  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 const teamsLimits: Record<string, [number, number]> = {
@@ -145,7 +151,6 @@ const teamsLimits: Record<string, [number, number]> = {
   "deepseek-v4-pro": [1400, 20],
   hy4: [2936, 65],
   "hy4-flash": [63700, 105],
-  "hy4-preview": [1575, 35],
   "gpt-5.6-luna": [2733, 20],
   "minimax-m4": [1053, 20],
   "minimax-m3": [3467, 65],
@@ -154,7 +159,6 @@ const teamsLimits: Record<string, [number, number]> = {
   "qwen3.7-plus": [4658, 65],
   "gpt-6-luna": [5640, 20],
   "claude-haiku-5-5": [5133, 20],
-  hy3: [4658, 65],
   "qwen3.8-flash": [6300, 35],
   "glm-5.3-flash": [6847, 65],
   "deepseek-v4.1-flash": [45500, 105],
@@ -164,6 +168,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [49075, 65],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
+  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 // A bonus multiplies a model's usual allowance, which is shown crossed out beside the current limits.

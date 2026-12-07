@@ -55,7 +55,7 @@ const isRpcType = (type: string): type is RpcEvent["type"] => type.startsWith("r
 const isRpcEvent = (event: Event.Payload): event is RpcEvent => isRpcType(event.type)
 const isPublicEvent = (event: Event.Payload): event is EventManifest.ServerEvent | RpcEvent =>
   EventManifest.isServer(event) || isRpcEvent(event)
-export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interface, "list">, pluginID: string) {
+export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin: Pick<Interface, "list">) {
   const app = yield* App.Service
   const agents = yield* Agent.Service
   const artifacts = yield* Artifact.Service
@@ -154,7 +154,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   )
 
   // Keep the instance graph's inferred types independent of Session handles.
-  const context: Plugin.Context = {
+  const baseContext: Omit<Plugin.Context, "event" | "storage"> = {
     app,
     location: locationInfo(),
     options: {},
@@ -293,24 +293,6 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
     },
     credential: {
       activate: (input) => integration.connection.activate(input.credentialID),
-    },
-    event: {
-      // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
-      subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
-        if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
-        const unknown = new Array<string>()
-        const [first, ...rest] = input.types.flatMap((type) => {
-          if (isRpcType(type)) return [Rpc.eventDefinition(type)]
-          const definition = EventManifest.Server.get(type)
-          if (!definition) unknown.push(type)
-          return definition ? [definition] : []
-        })
-        const events = first ? bus.subscribe([first, ...rest]) : Stream.never
-        if (unknown.length === 0) return events
-        return Stream.unwrap(
-          Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
-        )
-      }) as Plugin.Context["event"]["subscribe"],
     },
     experimental: {
       terminal: {
@@ -565,7 +547,6 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           })
         }),
     },
-    storage: storage(kv, pluginID),
     shell: {
       hook: (name, callback) => hooks.register("shell", name, callback),
     },
@@ -730,7 +711,32 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
       },
     },
   }
-  return context
+  return (pluginID: string): Plugin.Context => ({
+    ...baseContext,
+    event: {
+      // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
+      subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
+        if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
+        const unknown = new Array<string>()
+        const [first, ...rest] = input.types.flatMap((type) => {
+          if (isRpcType(type)) return [Rpc.eventDefinition(type)]
+          const definition = EventManifest.Server.get(type)
+          if (!definition) unknown.push(type)
+          return definition ? [definition] : []
+        })
+        const events = first ? bus.subscribe([first, ...rest]) : Stream.never
+        if (unknown.length === 0) return events
+        return Stream.unwrap(
+          Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
+        )
+      }) as Plugin.Context["event"]["subscribe"],
+    },
+    storage: storage(kv, pluginID),
+  })
+})
+
+export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interface, "list">, pluginID: string) {
+  return (yield* makeFactory(plugin))(pluginID)
 })
 
 export const requirements = LayerNode.group([

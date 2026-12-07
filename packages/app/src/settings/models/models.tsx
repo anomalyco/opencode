@@ -104,7 +104,7 @@ export const SettingsModels: Component<{
   const sections = new Map<string, HTMLElement>()
 
   const list = useFilteredList<ModelItem>({
-    items: (_filter) => models.listed(),
+    items: (_filter) => models.list(),
     key: (x) => `${x.provider.id}:${x.id}`,
     filterKeys: ["provider.name", "name", "id"],
     sortBy: (a, b) => a.name.localeCompare(b.name),

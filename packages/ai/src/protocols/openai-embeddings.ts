@@ -43,12 +43,12 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
       reason: new UnsupportedOperationError({
         operation: "embedding.media",
         provider: request.model.provider,
-        route: request.model.route.id,
+        route: request.model.api.name,
         message: `${NAME} embeds text only; pass media values to a host with a multimodal embedding API`,
       }),
     })
   return {
-    ...mergeJsonRecords({ encoding_format: "float", ...request.providerOptions }, request.http?.body),
+    ...mergeJsonRecords({ encoding_format: "float", ...request.native }, request.http?.body),
     model: request.model.id,
     input,
     ...(request.dimensions === undefined ? {} : { dimensions: request.dimensions }),
@@ -83,8 +83,8 @@ export const protocol = EmbeddingRoute.protocol({
           usage?.prompt_tokens === undefined
             ? undefined
             : new Usage({ inputTokens: usage.prompt_tokens, totalTokens: usage.total_tokens }),
-        providerMetadata: {
-          [context.providerMetadataKey]: {
+        native: {
+          [context.metadataKey]: {
             ...(output.value.model === undefined ? {} : { model: output.value.model }),
             ...(usage === undefined ? {} : { usage }),
           },

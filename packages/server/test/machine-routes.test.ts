@@ -14,12 +14,16 @@ import loadBinding from "@opencode/core/machine/iroh-binding"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
+import { Global } from "@opencode/util/global"
 import { Cause, Effect, Option, Queue, Stream } from "effect"
 import { HttpServer } from "effect/http"
 import { randomBytes } from "node:crypto"
+import { tempGlobalLayer } from "../../core/test/fixture/global"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { ServerAuth } from "../src/auth"
 import { ServerProcess } from "../src/process"
+import { serveRoutes } from "./fixture/routes"
 
 const authorization = `Basic ${btoa("opencode:secret")}`
 
@@ -125,9 +129,9 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
     const decoded = Option.getOrThrow(Join.decode(first.join))
     expect(first.name).toBe("gpu")
     expect(first.expires).toBe(decoded.expires)
-    // The home's Iroh endpoint is bound by the first join string, which puts it ahead of the URLs.
-    expect(decoded.reach).toEqual([{ type: "iroh" }, ...reach])
-    expect(first.reach).toEqual(decoded.reach)
+    // The home's Iroh endpoint is bound by the first join string, which appends it after explicit URLs.
+    expect(decoded.reach).toEqual([...reach, { type: "iroh" }])
+    expect(first.reach).toEqual([...reach, { type: "iroh" }])
     expect(yield* Effect.promise(() => server.api.experimental.machine.list())).toEqual([
       { id: "gpu", status: { type: "unpaired" } },
     ])
@@ -547,5 +551,174 @@ it.live("rejects every machine management route with 403 ForbiddenError while ma
       ),
     )
     expect(results.map(isForbiddenError)).toEqual([true, true, true, true])
+  }),
+)
+
+it.live("a file ticket reads its one path without credentials and authenticates nothing else", () =>
+  Effect.gen(function* () {
+    const server = yield* start(true)
+    const reach = [{ type: "url" as const, url: server.link.href }]
+    const invite = Option.getOrThrow(
+      Join.decode((yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach }))).join),
+    )
+    // Added and never joined: a ticket is issued without asking the machine.
+    yield* Effect.promise(() => server.api.experimental.machine.add({ name: "laptop", reach }))
+    const socket = yield* dial(server.link)
+    const linked = yield* Link.connect(socket, {
+      home: invite.home,
+      identity: Identity.fromSeed(randomBytes(32)),
+      secret: invite.secret,
+    })
+    linked.send({
+      type: "hello",
+      protocol: 3,
+      os: "linux",
+      arch: "x64",
+      home: "/home/worker",
+      instance: Machine.Instance.make(crypto.randomUUID()),
+      processes: [],
+      version: "0.2.0",
+    })
+    const content = new TextEncoder().encode("0123456789")
+    yield* linked.messages.pipe(
+      Stream.runForEach((message) =>
+        Effect.sync(() => {
+          if (message.type !== "fs") return
+          if (message.call === "list")
+            return linked.send({ type: "fs", req: message.req, ok: true, result: [{ name: "clip.mp4", type: "file" }] })
+          if (message.call !== "read") return
+          const offset = message.range?.offset ?? 0
+          const bytes = content.subarray(offset, offset + (message.range?.length ?? content.length))
+          linked.send({
+            type: "fs",
+            req: message.req,
+            ok: true,
+            result: { info: { type: "file", size: content.length, mtimeMs: 1 }, bytes },
+          } as Machine.FromWorker)
+        }),
+      ),
+      Effect.forkScoped,
+    )
+    yield* Effect.gen(function* () {
+      while (true) {
+        const machines = yield* Effect.promise(() => server.api.experimental.machine.list())
+        if (machines.some((machine) => machine.id === "gpu" && machine.status.type === "online")) return
+        yield* Effect.sleep("10 millis")
+      }
+    }).pipe(Effect.timeout("3 seconds"))
+
+    const path = "gpu:~/clip.mp4"
+    const before = Date.now()
+    const issued = yield* Effect.promise(() => server.api.experimental.machine.file.ticket({ path }))
+    const url = new URL(issued.url, server.base)
+    const ticket = url.searchParams.get("ticket") ?? ""
+    expect(url.pathname).toBe("/api/experimental/machine/file/read")
+    expect(url.searchParams.get("path")).toBe(path)
+    expect(issued.expires).toBeGreaterThan(before + (ServerAuth.FILE_TICKET_TTL_SECONDS - 5) * 1000)
+    expect(issued.expires).toBeLessThanOrEqual(Date.now() + ServerAuth.FILE_TICKET_TTL_SECONDS * 1000)
+    const offline = yield* Effect.promise(() => server.api.experimental.machine.file.ticket({ path: "laptop:~/a.png" }))
+    expect(offline.url).toContain("ticket=")
+    const invalid = yield* Effect.promise(() =>
+      server.api.experimental.machine.file.ticket({ path: "/tmp/a.png" }).catch((error) => error),
+    )
+    expect(isInvalidRequestError(invalid)).toBe(true)
+    // Issuing takes credentials like any other route.
+    expect(
+      (yield* Effect.promise(() =>
+        fetch(`${server.base}/api/experimental/machine/file/ticket?${new URLSearchParams({ path })}`, {
+          method: "POST",
+        }),
+      )).status,
+    ).toBe(401)
+
+    const get = (target: string, headers: Record<string, string> = {}) =>
+      Effect.promise(() =>
+        fetch(new URL(target, server.base), { headers }).then(async (response) => ({
+          status: response.status,
+          body: await response.text(),
+        })),
+      )
+    const read = (query: Record<string, string>) => `/api/experimental/machine/file/read?${new URLSearchParams(query)}`
+
+    // The same ticket serves the whole file and then a range, with no credentials.
+    const full = yield* Effect.promise(() => fetch(new URL(issued.url, server.base)))
+    expect(full.status).toBe(200)
+    expect(full.headers.get("cache-control")).toBe("private, no-cache, no-transform")
+    expect(full.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(yield* Effect.promise(() => full.text())).toBe("0123456789")
+    expect(yield* get(issued.url, { range: "bytes=2-5" })).toEqual({ status: 206, body: "2345" })
+
+    // Another path, a tampered, expired or rotated-password ticket, and a session token are each a 401.
+    const config = { password: Option.some("secret"), username: "opencode" }
+    const expired = ServerAuth.issueFileTicket(config, path, Date.now() - 2 * ServerAuth.FILE_TICKET_TTL_SECONDS * 1000)
+    const rotated = ServerAuth.issueFileTicket({ ...config, password: Option.some("rotated") }, path)
+    const rejected = [
+      read({ path: "gpu:~/other.mp4", ticket }),
+      read({ path: "gpu:/home/worker/clip.mp4", ticket }),
+      read({ path, ticket: `${ticket}x` }),
+      read({ path, ticket: expired?.ticket ?? "" }),
+      read({ path, ticket: rotated?.ticket ?? "" }),
+      read({ path, ticket: ServerAuth.issueSession(config) ?? "" }),
+    ]
+    for (const target of rejected) {
+      const response = yield* get(target)
+      expect(response.status).toBe(401)
+      expect(JSON.parse(response.body)).toMatchObject({ _tag: "UnauthorizedError" })
+    }
+
+    // Semicolon matrix parameters, duplicate path/ticket parameters, and non-GET/HEAD methods are rejected.
+    const smuggled = [
+      yield* get(`/api/experimental/machine/file/read;path=${encodeURIComponent(path)}&a=?ticket=1`),
+      yield* get(`/api/experimental/machine/file/read?path=${encodeURIComponent(path)}&path=gpu%3A~%2Fother.mp4&ticket=${encodeURIComponent(ticket)}`),
+      yield* get(`/api/experimental/machine/file/read?path=${encodeURIComponent(path)}&ticket=bad&ticket=${encodeURIComponent(ticket)}`),
+      yield* Effect.promise(() =>
+        fetch(new URL(read({ path, ticket: "bogus" }), server.base), { method: "POST" }).then((response) => ({
+          status: response.status,
+          body: "",
+        })),
+      ),
+    ]
+    expect(smuggled.map((response) => response.status)).toEqual([401, 401, 401, 401])
+
+    // A ticket authenticates no other route, and is no Basic password.
+    const elsewhere = [
+      yield* get(`/api/experimental/machine/file/list?${new URLSearchParams({ path, ticket })}`),
+      yield* get(`/api/experimental/machine?${new URLSearchParams({ ticket })}`),
+      yield* get(read({ path }), { authorization: `Basic ${btoa(`opencode:${ticket}`)}` }),
+      yield* get(`/api/experimental/machine/file/list?${new URLSearchParams({ path })}`, {
+        authorization: `Basic ${btoa(`opencode:${ticket}`)}`,
+      }),
+    ]
+    expect(elsewhere.map((response) => response.status)).toEqual([401, 401, 401, 401])
+    // Credentials still read as before, including with an empty ticket parameter.
+    expect(yield* get(read({ path }), { authorization })).toEqual({ status: 200, body: "0123456789" })
+    expect(yield* get(read({ path, ticket: "" }), { authorization })).toEqual({ status: 200, body: "0123456789" })
+  }),
+)
+
+it.live("without a password a file ticket is the plain read URL", () =>
+  Effect.gen(function* () {
+    const directory = (yield* tmpdirScoped("opencode-machine-routes-")).path
+    const server = yield* serveRoutes(
+      {
+        app: { version: "test-version" },
+        database: { path: ":memory:" },
+        models: { fetch: false },
+        config: { directory, project: false, content: JSON.stringify({ experimental: { machines: true } }) },
+        fs: { filewatcher: false },
+      },
+      [Global.node.replace(tempGlobalLayer)],
+    )
+    const response = yield* Effect.promise(() =>
+      server
+        .fetch(
+          `http://opencode.local/api/experimental/machine/file/ticket?${new URLSearchParams({ path: "gpu:~/a b.png" })}`,
+          {
+            method: "POST",
+          },
+        )
+        .then((response) => response.json()),
+    )
+    expect(response).toEqual({ data: { url: "/api/experimental/machine/file/read?path=gpu%3A%7E%2Fa+b.png" } })
   }),
 )

@@ -7,22 +7,22 @@ Alibaba.model("qwen3.8-max", { region: "eu-central-1", workspaceID: "llm-workspa
 ai.request({
   model: provider.model("qwen3.8-max", { api: "chat-completions" }),
   prompt: "Hello",
-  providerOptions: { reasoningEffort: "future", enableThinking: true, preserveThinking: false, toolStream: true },
+  native: { reasoningEffort: "future", enableThinking: true, preserveThinking: false, toolStream: true },
 })
 ai.request({
   model: provider.model("qwen3.8-max", { api: "messages" }),
   prompt: "Hello",
-  providerOptions: { effort: "xhigh", thinking: { type: "enabled" } },
+  native: { effort: "xhigh", thinking: { type: "enabled" } },
 })
 ai.request({
   model: provider.model("qwen3.7-plus", { api: "messages" }),
   prompt: "Hello",
-  providerOptions: { thinking: { type: "enabled", budgetTokens: 512 } },
+  native: { thinking: { type: "enabled", budgetTokens: 512 } },
 })
 ai.request({
   model: provider.model("qwen3.8-max", { api: "responses" }),
   prompt: "Hello",
-  providerOptions: { reasoningEffort: "low", enableThinking: true, store: true, previousResponseId: "resp_previous" },
+  native: { reasoningEffort: "low", enableThinking: true, store: true, previousResponseId: "resp_previous" },
 })
 // @ts-expect-error Region or complete base URL is required.
 Alibaba.model("qwen3.8-max", { apiKey: "fixture" })
@@ -30,17 +30,17 @@ ai.request({
   model: provider.model("qwen3.8-max", { api: "chat-completions" }),
   prompt: "Hello",
   // @ts-expect-error Thinking toggle is a boolean.
-  providerOptions: { enableThinking: "true" },
+  native: { enableThinking: "true" },
 })
 ai.request({
   model: provider.model("qwen3.8-max", { api: "messages" }),
   prompt: "Hello",
   // @ts-expect-error Messages uses effort.
-  providerOptions: { reasoningEffort: "high" },
+  native: { reasoningEffort: "high" },
 })
 ai.request({
   model: provider.model("qwen3.8-max", { api: "responses" }),
   prompt: "Hello",
   // @ts-expect-error Responses does not use Chat thinking budgets.
-  providerOptions: { thinkingBudget: 512 },
+  native: { thinkingBudget: 512 },
 })

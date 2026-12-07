@@ -23,9 +23,9 @@ Azure.azure({ resourceName: "resource", apiVersion: "v1", reasoningEffort: "high
 OpenAI.openai({ organization: "org", reasoningEffort: "high" })
 Anthropic.anthropic({ authToken: "token", effort: "high" })
 
-// Options a provider doesn't declare go in `providerOptions`.
-Groq.groq({ providerOptions: { custom: true } })
-local({ providerOptions: { temperature: 1 } })
+// Options a provider doesn't declare go in `native`.
+Groq.groq({ native: { custom: true } })
+local({ native: { temperature: 1 } })
 
 // @ts-expect-error `baseURL` is the setting's name.
 Groq.groq({ baseUrl: "https://proxy.test/v1" })

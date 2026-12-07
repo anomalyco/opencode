@@ -1,24 +1,14 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
-import { type LLMResponse } from "../../src/schema/index.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { ZAI } from "../../src/providers/zai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const apiKey = process.env.ZAI_API_KEY ?? "fixture"
 const recorded = recordedTests({ prefix: "zai-chat", provider: "zai", protocol: "zai-chat", requires: ["ZAI_API_KEY"] })
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
 
 for (const effort of [undefined, "low", "high", "max"] as const) {
   recorded.effect.with(
@@ -57,7 +47,7 @@ recorded.effect.with(
         }).model("glm-5.3", { api: "chat-completions" }),
         prompt:
           "We have a budget of 38000 dollars for 219 trips costing 173 dollars each. Calculate whether that is affordable. If it is, use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.",
-        tools: [weather],
+        tools: [parisWeatherTool],
         maxTokens: 4096,
       })
       const first = yield* generateResponse(request)
@@ -109,9 +99,3 @@ recorded.effect.with(
     }),
   180_000,
 )
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
-}

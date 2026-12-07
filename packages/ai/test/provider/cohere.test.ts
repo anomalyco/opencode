@@ -34,7 +34,7 @@ it.effect("Cohere lowers native history, thinking, tools, and sampling", () =>
         ],
         tools: [{ name: "lookup", description: "Look up a city", inputSchema: { type: "object", properties: {} } }],
         toolChoice: "required",
-        providerOptions: { thinking: { tokenBudget: 128 } },
+        native: { thinking: { tokenBudget: 128 } },
         maxTokens: 2048,
         topP: 0.9,
         topK: 10,
@@ -73,7 +73,7 @@ it.effect("Cohere compatibility omits unsupported OpenAI fields", () =>
       ai.request({
         model: cohere.model("command-a-reasoning-08-2025", { api: "chat-completions" }),
         prompt: "Hello",
-        providerOptions: { reasoningEffort: "high" },
+        native: { reasoningEffort: "high" },
         maxTokens: 64,
       }),
     )
@@ -123,7 +123,7 @@ it.effect("Cohere maps inclusive usage while retaining distinct billed units", (
       outputTokens: 20,
       reasoningTokens: 10,
       totalTokens: 120,
-      providerMetadata: { cohere: { billed_units: { input_tokens: 30, output_tokens: 15 } } },
+      native: { cohere: { billed_units: { input_tokens: 30, output_tokens: 15 } } },
     })
     expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
   }),
@@ -222,7 +222,7 @@ it.effect("Cohere thinking budgets must be positive integers", () =>
       ai.request({
         model: cohere.model("command-a-reasoning-08-2025"),
         prompt: "Hello",
-        providerOptions: { thinking: { tokenBudget: 0 } },
+        native: { thinking: { tokenBudget: 0 } },
       }),
     ).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidRequest")
@@ -235,7 +235,7 @@ it.effect("Cohere fits thinking budgets under the output limit", () =>
       ai.request({
         model: cohere.model("command-a-reasoning-08-2025"),
         prompt: "Hi",
-        providerOptions: { thinking: { tokenBudget: 31_999 } },
+        native: { thinking: { tokenBudget: 31_999 } },
         maxTokens: 4096,
       }),
     )

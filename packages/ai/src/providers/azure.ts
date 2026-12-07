@@ -10,7 +10,7 @@ import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { mergeRequestOptions, ProviderConfigurationError, ProviderID } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
-import { openAIDefaultOptions, type OpenAIProviderOptionsInput } from "./openai-options.js"
+import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 55 * 60 * 1000
 
@@ -43,7 +43,7 @@ const responses = Api.http({
   }),
 })
 
-const options = (modelID: string) => ({ providerOptions: openAIDefaultOptions(modelID) })
+const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID) })
 
 /**
  * Azure OpenAI on `resourceName` (or a `baseURL`): Responses, Chat, images and embeddings on the resource's
@@ -57,7 +57,7 @@ export const azure = ({
   useDeploymentBasedUrls,
   baseURL,
   ...settings
-}: Provider.Settings<OpenAIProviderOptionsInput> &
+}: Provider.Settings<OpenAINativeOptionsInput> &
   // The customer's resource URL: `resourceName` builds it, or `baseURL` gives it.
   AtLeastOne<{ readonly resourceName: string; readonly baseURL: string }> & {
     readonly apiVersion?: string
@@ -96,16 +96,16 @@ export const azure = ({
     id: "azure",
     apis: {
       language: [
-        responses.with<OpenAIProviderOptionsInput>({
+        responses.with<OpenAINativeOptionsInput>({
           ...openai,
           options: (modelID) => mergeRequestOptions(statelessResponses, options(modelID)),
         }),
-        OpenAIChat.api.with<OpenAIProviderOptionsInput>({
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({
           ...openai,
           options,
           capabilities: { cache: { affinity: true } },
         }),
-        AnthropicMessages.api.with<AnthropicMessages.ProviderOptionsInput>({
+        AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({
           baseURL:
             baseURL !== undefined
               ? Endpoint.trimBaseUrl(baseURL)

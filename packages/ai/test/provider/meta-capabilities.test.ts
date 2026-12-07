@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -16,7 +17,7 @@ it.effect("Meta selects Messages and lowers native search alongside ordinary fun
     const model = Meta.meta({ apiKey: "fixture", baseURL: "https://gateway.example/v1" }).model("muse-spark-1.3", {
       api: "messages",
     })
-    expect(model.api).toMatchObject({ baseURL: "https://gateway.example/v1", path: "/messages" })
+    expect(internal(model.api)).toMatchObject({ baseURL: "https://gateway.example/v1", path: "/messages" })
     expect(MetaMessages.protocol.stream).toBe(AnthropicMessages.protocol.stream)
     const compiled = yield* compileRequest(
       ai.request({
@@ -26,7 +27,7 @@ it.effect("Meta selects Messages and lowers native search alongside ordinary fun
           Meta.webSearch({ userLocation: { country: "US" } }),
           ToolDefinition.make({ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }),
         ],
-        providerOptions: { effort: "low" },
+        native: { effort: "low" },
         maxTokens: 1024,
       }),
     )
@@ -82,11 +83,11 @@ it.effect("Meta Images preserves request overlays, bearer auth, JSON edit inputs
         apiKey: "fixture",
         baseURL: "https://gateway.example/v1",
         headers: { "x-client": "test" },
-      }).model("muse-image-1.0", { api: "meta-images" }),
+      }).image("muse-image-1.0", { api: "meta-images" }),
       prompt: "Edit",
       images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")],
       format: "webp",
-      providerOptions: {
+      native: {
         responseFormat: "url",
         reasoningStrength: "low",
         toolEnablement: { enable_web_search: false },
@@ -135,7 +136,7 @@ it.effect("Meta Images validates the final output format before sending the requ
   Effect.gen(function* () {
     const error = yield* ai.image
       .generate({
-        model: Meta.meta({ apiKey: "fixture" }).model("muse-image-1.0", { api: "meta-images" }),
+        model: Meta.meta({ apiKey: "fixture" }).image("muse-image-1.0", { api: "meta-images" }),
         prompt: "Draw",
         format: "png",
         http: { body: { output_format: 42 } },

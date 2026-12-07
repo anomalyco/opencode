@@ -1,3 +1,5 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
@@ -13,8 +15,10 @@ describe("MiniMax provider", () => {
   test("composes the baseline Messages and Responses protocols", () => {
     const minimax = MiniMax.minimax()
     expect(minimax.model("MiniMax-M3").api.name).toBe("messages")
-    expect(minimax.model("MiniMax-M3").api.protocol.body).toBe(AnthropicMessages.protocol.body)
-    expect(minimax.model("MiniMax-M3", { api: "responses" }).api.protocol.body).toBe(OpenResponses.protocol.body)
+    expect(internal(minimax.model("MiniMax-M3").api).protocol.body).toBe(AnthropicMessages.protocol.body)
+    expect(internal(minimax.model("MiniMax-M3", { api: "responses" }).api).protocol.body).toBe(
+      OpenResponses.protocol.body,
+    )
   })
 
   it.effect("owns API endpoints, provider identity and environment bearer authentication", () =>
@@ -31,7 +35,7 @@ describe("MiniMax provider", () => {
         expect(item.model.api.metadataKey).toBe("minimax")
         expect(item.model.api.baseURL).toBe(`https://api.minimax.io${item.base}`)
         const url = `${item.model.api.baseURL}${item.path}`
-        const headers = yield* item.model.api.auth.apply({
+        const headers = yield* resolve(internal(item.model.api).auth, item.model.auth).apply({
           request,
           method: "POST",
           url,
@@ -53,8 +57,8 @@ describe("MiniMax provider", () => {
       const request = ai.request({ model, prompt: "Hello" })
       yield* compileRequest(request)
       expect(model.api.baseURL).toBe("https://gateway.example/anthropic/v1")
-      expect(model.api.headers?.({ request })).toEqual({ "anthropic-version": "2023-06-01" })
-      const headers = yield* model.api.auth.apply({
+      expect(internal(model.api).headers?.({ request })).toEqual({ "anthropic-version": "2023-06-01" })
+      const headers = yield* resolve(internal(model.api).auth, model.auth).apply({
         request,
         method: "POST",
         url: "https://gateway.example/anthropic/v1/messages",
@@ -73,7 +77,7 @@ describe("MiniMax provider", () => {
         ai.request({
           model: minimax.model("MiniMax-M3"),
           prompt: "Hello",
-          providerOptions: { thinking: { type: "adaptive" } },
+          native: { thinking: { type: "adaptive" } },
         }),
       )
       expect(messages.body.thinking).toEqual({ type: "adaptive" })
@@ -83,7 +87,7 @@ describe("MiniMax provider", () => {
           model: minimax.model("MiniMax-M3", { api: "chat-completions" }),
           prompt: "Hello",
           maxTokens: 128,
-          providerOptions: { thinking: { type: "disabled" }, reasoningSplit: false },
+          native: { thinking: { type: "disabled" }, reasoningSplit: false },
         }),
       )
       expect(chat.body).toMatchObject({
@@ -97,7 +101,7 @@ describe("MiniMax provider", () => {
         ai.request({
           model: minimax.model("MiniMax-M3", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: "minimal" },
+          native: { reasoningEffort: "minimal" },
         }),
       )
       expect(responses.body.reasoning).toEqual({ effort: "minimal" })

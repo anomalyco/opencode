@@ -38,7 +38,7 @@ for (const model of [
       const request = ai.request({
         model,
         prompt: "hello",
-        providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
+        native: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
       })
       const first = yield* generateResponse(request)
       expect(first.message.content).toHaveLength(1)
@@ -51,7 +51,7 @@ for (const model of [
         .generate({
           ...request,
           model: XAI.xai({ apiKey: "test" }).model("grok-4.6"),
-          providerOptions: {},
+          native: {},
           messages: [message],
         })
         .pipe(Effect.flip)

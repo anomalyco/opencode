@@ -8,11 +8,11 @@ import { claudeVersion } from "../protocols/utils/claude-model.js"
 import { Provider } from "../provider.js"
 import { ProviderConfigurationError, ProviderID, mergeRequestOptions, type RequestOptions } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
-import { openAIDefaultOptions, type OpenAIProviderOptionsInput } from "./openai-options.js"
+import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 export type { Credentials as BedrockCredentials } from "../protocols/utils/bedrock-auth.js"
-export type OpenAIOptionsInput = OpenAIProviderOptionsInput
-export type MessagesOptionsInput = AnthropicMessages.ProviderOptionsInput
+export type OpenAIOptionsInput = OpenAINativeOptionsInput
+export type MessagesOptionsInput = AnthropicMessages.NativeOptionsInput
 
 const mantleMessages = {
   ...AnthropicMessages.api,
@@ -86,7 +86,7 @@ export const amazonBedrock = (
     { service: "bedrock-mantle", name: "Bedrock Mantle", mode },
   )
   const sampling: RequestOptions | undefined = topP === undefined ? undefined : { topP }
-  const openai = (modelID: string) => mergeRequestOptions(sampling, { providerOptions: openAIDefaultOptions(modelID) })
+  const openai = (modelID: string) => mergeRequestOptions(sampling, { native: openAIDefaultOptions(modelID) })
   const mantleURL = (path: string) =>
     at("Amazon Bedrock Mantle", (region) => `https://bedrock-mantle.${region}.api.aws${path}`)
   return Provider.make({
@@ -99,19 +99,19 @@ export const amazonBedrock = (
           metadataKey: "bedrock",
           options: sampling,
         }),
-        OpenResponses.api.with<OpenAIProviderOptionsInput>({
+        OpenResponses.api.with<OpenAINativeOptionsInput>({
           baseURL: mantleURL("/v1"),
           auth: mantle,
           metadataKey: "mantle",
           options: (modelID) => mergeRequestOptions(statelessResponses, openai(modelID)),
         }),
-        OpenAIChat.api.with<OpenAIProviderOptionsInput>({
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({
           baseURL: mantleURL("/v1"),
           auth: mantle,
           metadataKey: "mantle",
           options: openai,
         }),
-        mantleMessages.with<AnthropicMessages.ProviderOptionsInput>({
+        mantleMessages.with<AnthropicMessages.NativeOptionsInput>({
           baseURL: mantleURL("/anthropic/v1"),
           auth: mantle,
           metadataKey: "mantle",

@@ -4,7 +4,7 @@ import { Venice } from "../../src/providers/venice.js"
 ai.request({
   model: Venice.model("qwen3-6-27b"),
   prompt: "Hello",
-  providerOptions: {
+  native: {
     reasoningEffort: "high",
     reasoning: { summary: "concise" },
     veniceParameters: { includeVeniceSystemPrompt: false },
@@ -13,7 +13,7 @@ ai.request({
 ai.request({
   model: Venice.model("future-model", { reasoningEffort: "future-effort" }),
   prompt: "Hello",
-  providerOptions: {
+  native: {
     reasoning: { enabled: false },
     promptCacheRetention: "future-retention",
     parallelToolCalls: false,
@@ -23,17 +23,17 @@ ai.request({
   model: Venice.model("qwen3-6-27b"),
   prompt: "Hello",
   // @ts-expect-error Thinking toggles are boolean.
-  providerOptions: { reasoning: { enabled: "false" } },
+  native: { reasoning: { enabled: "false" } },
 })
 ai.request({
   model: Venice.model("qwen3-6-27b"),
   prompt: "Hello",
   // @ts-expect-error Venice uses nested reasoning, not Anthropic thinking controls.
-  providerOptions: { thinking: { type: "disabled" } },
+  native: { thinking: { type: "disabled" } },
 })
 ai.request({
   model: Venice.model("qwen3-6-27b"),
   prompt: "Hello",
   // @ts-expect-error Venice's system-prompt toggle is boolean.
-  providerOptions: { veniceParameters: { includeVeniceSystemPrompt: "false" } },
+  native: { veniceParameters: { includeVeniceSystemPrompt: "false" } },
 })

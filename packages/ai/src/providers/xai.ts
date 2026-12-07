@@ -7,7 +7,7 @@ import type { LLMRequest } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
 import type { OpenAIOptionsInput } from "./openai-options.js"
 
-export type XAIProviderOptionsInput = OpenAIOptionsInput &
+export type XAINativeOptionsInput = OpenAIOptionsInput &
   XAIResponses.OptionsInput & { readonly contextManagement?: never }
 
 export type { XAIImageOptions } from "../protocols/xai-images.js"
@@ -19,12 +19,12 @@ export const xai = Provider.make({
   auth: Provider.apiKey("XAI_API_KEY"),
   apis: {
     language: [
-      XAIResponses.api.with<XAIProviderOptionsInput>({ options: statelessResponses }),
+      XAIResponses.api.with<XAINativeOptionsInput>({ options: statelessResponses }),
       {
         ...OpenAIChat.api,
         headers: ({ request }: { readonly request: LLMRequest }): Record<string, string> =>
           request.affinity ? { "x-grok-conv-id": request.affinity } : {},
-      }.with<XAIProviderOptionsInput>({}),
+      }.with<XAINativeOptionsInput>({}),
     ],
     image: XAIImages.api,
     video: XAIVideo.api,

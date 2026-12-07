@@ -20,16 +20,12 @@ export type OptionsInput = typeof Options.Type & Pick<AnthropicMessages.OptionsI
 export const protocol = Protocol.make({
   id: "alibaba-messages",
   body: {
-    schema: Schema.Struct({
-      ...AnthropicMessages.AnthropicMessagesBody.fields,
-      thinking: Schema.optional(Schema.Struct({ type: Schema.String, budget_tokens: Schema.optional(Schema.Int) })),
-    }),
     from: Effect.fn("AlibabaMessages.fromRequest")(function* (req) {
-      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.providerOptions ?? {})
+      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
       // Model Studio accepts enabled thinking without Anthropic's mandatory token budget.
       const body = yield* AnthropicMessages.protocol.body.from({
         ...req,
-        providerOptions: { ...req.providerOptions, thinking: undefined },
+        native: { ...req.native, thinking: undefined },
       })
       const budget = opts.thinking?.budgetTokens ?? opts.thinking?.budget_tokens
       return {

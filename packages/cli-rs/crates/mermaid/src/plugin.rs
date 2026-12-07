@@ -15,15 +15,19 @@ pub fn plugin() -> Plugin {
     Plugin { id: ID, setup }
 }
 
-/// The `mermaid` fence render. It remembers the kind each block shows, by fence key, so a fence whose newest text
-/// does not parse keeps its last diagram of the same kind while it streams, and forgets it once the block goes.
+/// The kind each block shows and the text that drew it, by fence key.
+type Shown = Rc<RefCell<HashMap<u64, (Kind, String)>>>;
+
+/// The `mermaid` fence render. It remembers what each block shows, so a fence whose newest text does not parse keeps
+/// its last diagram of the same kind while it streams, and forgets it once the block goes. The text that drew the
+/// diagram draws it again, at the width the block has now.
 fn setup(setup: &mut Setup) -> Result<(), String> {
     register(setup, Rc::default());
     Ok(())
 }
 
-fn register(setup: &mut Setup, kinds: Rc<RefCell<HashMap<u64, Kind>>>) {
-    let forget = kinds.clone();
+fn register(setup: &mut Setup, shown: Shown) {
+    let forget = shown.clone();
     setup.on_fence_gone(move |key| {
         forget.borrow_mut().remove(&key);
     });
@@ -54,21 +58,21 @@ fn register(setup: &mut Setup, kinds: Rc<RefCell<HashMap<u64, Kind>>>) {
         matches!(render(code, width, &PALETTE), Rendered::Diagram(_) | Rendered::Syntax { prefix: Some(_), .. })
     });
     setup.code_block("mermaid", move |read, fence| {
-        let mut kinds = kinds.borrow_mut();
-        let previous = kinds.remove(&fence.key);
+        let mut shown = shown.borrow_mut();
+        let previous = shown.remove(&fence.key);
         let diagram = match render(&fence.code, fence.width, &Palette::read(read)) {
             Rendered::Diagram(diagram) => diagram,
             Rendered::Code => return Fenced::Code,
             Rendered::Syntax { kind, prefix } => {
-                if previous == Some(kind) {
-                    kinds.insert(fence.key, kind);
+                if let Some(previous) = previous.filter(|(last, code)| *last == kind && *code != fence.code) {
+                    shown.insert(fence.key, previous);
                     return Fenced::Keep;
                 }
                 let Some(prefix) = prefix else { return Fenced::Code };
                 prefix
             }
         };
-        kinds.insert(fence.key, diagram.kind);
+        shown.insert(fence.key, (diagram.kind, fence.code.clone()));
         fenced(&diagram)
     });
 }
@@ -108,9 +112,9 @@ mod tests {
     fn removed_diagrams_leave_no_kinds() {
         let app = TestApp::new(80, 200);
         let theme = Catalog::default().load("opencode", ThemeMode::Dark).unwrap().theme;
-        let kinds: Rc<RefCell<HashMap<u64, Kind>>> = Rc::default();
+        let shown = Shown::default();
         let mut registered = opencode_plugin_abi::Registered::new(ID, None);
-        register(&mut registered.setup(), kinds.clone());
+        register(&mut registered.setup(), shown.clone());
         let registered = Rc::new(registered);
         let gone = registered.clone();
         let fences = Fences::new(Some(Rc::new(move |key| gone.fence_gone().iter().for_each(|run| run(key)))));
@@ -119,8 +123,8 @@ mod tests {
         renderers.register(
             "mermaid",
             Rc::new(move |block| {
-                fences
-                    .render(block, &reader_theme, |fence| render(&Reader::new(&reader_theme, ThemeMode::Dark), &fence))
+                let (render, theme) = (render.clone(), reader_theme.clone());
+                fences.render(block, &reader_theme, move |fence| render(&Reader::new(&theme, ThemeMode::Dark), fence))
             }),
         );
         let syntax = opencode_ui::code::syntax_theme(&theme);
@@ -130,10 +134,10 @@ mod tests {
             (0..5).map(|at| format!("```mermaid\nflowchart LR\n  A{at} --> B{at}\n```\n")).collect::<String>();
         view.set_markdown(&diagrams);
         app.render();
-        assert_eq!(kinds.borrow().len(), 5);
+        assert_eq!(shown.borrow().len(), 5);
         app.root().clear();
         drop(view);
         app.render();
-        assert!(kinds.borrow().is_empty(), "{:?}", kinds.borrow());
+        assert!(shown.borrow().is_empty(), "{:?}", shown.borrow());
     }
 }

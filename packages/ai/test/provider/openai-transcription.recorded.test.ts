@@ -19,7 +19,7 @@ describe("OpenAI Transcription recorded", () => {
   recorded.effect("transcribes with a language hint", () =>
     Effect.gen(function* () {
       const response = yield* Transcription.generate({
-        model: openai.model("gpt-transcribe", { api: "openai-transcription" }),
+        model: openai.transcription("gpt-transcribe", { api: "openai-transcription" }),
         audio: yield* audio,
         language: "en",
       })
@@ -35,7 +35,7 @@ describe("OpenAI Transcription recorded", () => {
       const events = Array.from(
         yield* Stream.runCollect(
           Transcription.stream({
-            model: openai.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
+            model: openai.transcription("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
             audio: yield* audio,
           }),
         ),
@@ -51,7 +51,7 @@ describe("OpenAI Transcription recorded", () => {
         inputTokens: expect.any(Number),
         outputTokens: expect.any(Number),
         audio: { input: { tokens: expect.any(Number) } },
-        providerMetadata: { openai: { input_token_details: { audio_tokens: expect.any(Number) } } },
+        native: { openai: { input_token_details: { audio_tokens: expect.any(Number) } } },
       })
     }),
   )
@@ -59,7 +59,7 @@ describe("OpenAI Transcription recorded", () => {
   recorded.effect("diarizes speakers into segments", () =>
     Effect.gen(function* () {
       const response = yield* Transcription.generate({
-        model: openai.model("gpt-4o-transcribe-diarize", { api: "openai-transcription" }),
+        model: openai.transcription("gpt-4o-transcribe-diarize", { api: "openai-transcription" }),
         audio: yield* audio,
         diarize: true,
       })
@@ -80,7 +80,7 @@ describe("OpenAI Transcription recorded", () => {
   recorded.effect("returns whisper word timestamps", () =>
     Effect.gen(function* () {
       const response = yield* Transcription.generate({
-        model: openai.model("whisper-1", { api: "openai-transcription" }),
+        model: openai.transcription("whisper-1", { api: "openai-transcription" }),
         audio: yield* audio,
         timestamps: "word",
       })

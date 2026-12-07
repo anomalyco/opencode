@@ -1,11 +1,9 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { OpenAI } from "../../src/providers/openai.js"
-import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { OpenAICompatibleResponses } from "../../src/protocols/openai-compatible-responses.js"
-import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
@@ -15,10 +13,6 @@ import { generateResponse } from "../lib/response.js"
 describe("Open Responses-compatible route", () => {
   it.effect("uses the Open Responses baseline for a configured deployment", () =>
     Effect.gen(function* () {
-      expect(OpenAICompatibleResponses.api.protocol.body).toBe(OpenResponses.protocol.body)
-      expect(OpenAICompatibleResponses.api.transport).toBe(OpenResponses.httpTransport)
-      expect(OpenAICompatibleResponses.api.protocol.body).not.toBe(OpenAIResponses.protocol.body)
-
       const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
@@ -40,9 +34,9 @@ describe("Open Responses-compatible route", () => {
         api: {
           name: "responses",
           baseURL: "https://responses.example.test/v1",
-          path: "/responses",
         },
       })
+      expect(internal(prepared.model.api).path).toBe("/responses")
       expect(prepared.body).toEqual({
         model: "example-model",
         input: [
@@ -64,7 +58,7 @@ describe("Open Responses-compatible route", () => {
         provider: "example",
       }).model("example-model")
       const prepared = yield* compileRequest(
-        ai.request({ model, prompt: "Say hello.", providerOptions: { store: true, include: [] } }),
+        ai.request({ model, prompt: "Say hello.", native: { store: true, include: [] } }),
       )
 
       expect(prepared.body.store).toBe(true)
@@ -287,19 +281,19 @@ describe("Open Responses-compatible route", () => {
           model,
           messages: [
             Message.assistant([
-              { type: "text", text: "Kept.", providerMetadata: { "openai-compatible": { itemId: "history_1" } } },
+              { type: "text", text: "Kept.", native: { "openai-compatible": { itemId: "history_1" } } },
               {
                 type: "text",
                 text: "Long.",
-                providerMetadata: { "openai-compatible": { itemId: `history_${"a".repeat(64)}` } },
+                native: { "openai-compatible": { itemId: `history_${"a".repeat(64)}` } },
               },
               {
                 type: "text",
                 text: "Opaque.",
-                providerMetadata: { "openai-compatible": { itemId: "provider_value/with+symbols" } },
+                native: { "openai-compatible": { itemId: "provider_value/with+symbols" } },
               },
-              { type: "text", text: "No suffix.", providerMetadata: { "openai-compatible": { itemId: "msg_" } } },
-              { type: "text", text: "No prefix.", providerMetadata: { "openai-compatible": { itemId: "_item" } } },
+              { type: "text", text: "No suffix.", native: { "openai-compatible": { itemId: "msg_" } } },
+              { type: "text", text: "No prefix.", native: { "openai-compatible": { itemId: "_item" } } },
             ]),
           ],
         }),
@@ -363,7 +357,7 @@ describe("Open Responses-compatible route", () => {
               name: item.type,
               result: { type: "json", value: item },
               providerExecuted: true,
-              providerMetadata: { example: { itemId: item.id } },
+              native: { example: { itemId: item.id } },
             }),
           ),
         }),
@@ -398,7 +392,7 @@ describe("Open Responses-compatible route", () => {
       )
 
       expect(response.message.content).toEqual([
-        { type: "text", text: "Indexed", providerMetadata: { "openai-compatible": { itemId: "msg_1" } } },
+        { type: "text", text: "Indexed", native: { "openai-compatible": { itemId: "msg_1" } } },
       ])
     }),
   )
@@ -440,7 +434,7 @@ describe("Open Responses-compatible route", () => {
         {
           type: "reasoning",
           text: "Thinking",
-          providerMetadata: {
+          native: {
             "openai-compatible": { itemId: "rs-added", reasoningEncryptedContent: "opaque" },
           },
         },
@@ -497,7 +491,11 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
-      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: 0.04473525 })
+      expect(response.usage).toMatchObject({
+        inputTokens: 5,
+        outputTokens: 2,
+        cost: { usd: 0.04473525, source: "provider" },
+      })
     }),
   )
 
@@ -598,7 +596,7 @@ describe("Open Responses-compatible route", () => {
                     id: "call_1",
                     name: "lookup",
                     input: { query: "Preserved" },
-                    providerMetadata: metadata,
+                    native: metadata,
                   }),
                 ])
                 return
@@ -608,7 +606,7 @@ describe("Open Responses-compatible route", () => {
                   {
                     type: "reasoning",
                     text: "Preserved",
-                    providerMetadata: {
+                    native: {
                       "openai-compatible": { itemId: routing.id, reasoningEncryptedContent: "encrypted-state" },
                     },
                   },
@@ -616,11 +614,9 @@ describe("Open Responses-compatible route", () => {
                 expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
                 return
               }
-              expect(response.message.content).toEqual([
-                { type: "text", text: "Preserved", providerMetadata: metadata },
-              ])
+              expect(response.message.content).toEqual([{ type: "text", text: "Preserved", native: metadata }])
               expect(response.events.filter((event) => event.type === "text-end")).toEqual([
-                expect.objectContaining({ id: routing.id, providerMetadata: metadata }),
+                expect.objectContaining({ id: routing.id, native: metadata }),
               ])
             }),
           )
@@ -661,12 +657,12 @@ describe("Open Responses-compatible route", () => {
             {
               type: "reasoning",
               text: "First.",
-              providerMetadata: { "openai-compatible": { itemId: routing.id } },
+              native: { "openai-compatible": { itemId: routing.id } },
             },
             {
               type: "reasoning",
               text: "Second.",
-              providerMetadata: {
+              native: {
                 "openai-compatible": { itemId: routing.id, reasoningEncryptedContent: null },
               },
             },
@@ -676,7 +672,7 @@ describe("Open Responses-compatible route", () => {
               type: "reasoning-end",
               id: `${routing.id}:0`,
               text: undefined,
-              providerMetadata: { "openai-compatible": { itemId: routing.id } },
+              native: { "openai-compatible": { itemId: routing.id } },
             },
             { type: "reasoning-end", id: `${routing.id}:1` },
           ])
@@ -707,7 +703,7 @@ describe("Open Responses-compatible route", () => {
             id: "call_1",
             name: "lookup",
             input: { query: "complete" },
-            providerMetadata: { "openai-compatible": { itemId: "" } },
+            native: { "openai-compatible": { itemId: "" } },
           }),
         ])
       }),
@@ -734,7 +730,7 @@ describe("Open Responses-compatible route", () => {
         )
 
         expect(response.message.content).toEqual([
-          { type: "text", text: "Before after", providerMetadata: { "openai-compatible": { itemId: "msg_1" } } },
+          { type: "text", text: "Before after", native: { "openai-compatible": { itemId: "msg_1" } } },
         ])
         expect(response.events.map((event) => event.type)).toEqual([
           "text-start",
@@ -908,7 +904,7 @@ describe("Open Responses-compatible route", () => {
 
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
         input: { query: "complete" },
-        providerMetadata: { example: { itemId: "item_1" } },
+        native: { example: { itemId: "item_1" } },
       })
     }),
   )
@@ -990,7 +986,7 @@ describe("Open Responses-compatible route", () => {
             Message.assistant({
               type: "text",
               text: "Unclassified.",
-              providerMetadata: { "openai-compatible": { phase: null } },
+              native: { "openai-compatible": { phase: null } },
             }),
           ],
         }),
@@ -1049,7 +1045,7 @@ describe("Open Responses-compatible route", () => {
         {
           type: "text",
           text: "I can't help with that.",
-          providerMetadata: { example: { itemId: "msg_refusal" } },
+          native: { example: { itemId: "msg_refusal" } },
         },
       ])
 
@@ -1138,7 +1134,7 @@ describe("Open Responses-compatible route", () => {
 
       expect(response.toolCalls).toEqual([])
       expect(response.events.find((event) => event.type === "finish")).toMatchObject({
-        providerMetadata: { example: { responseId: "resp_1" } },
+        native: { example: { responseId: "resp_1" } },
       })
     }),
   )

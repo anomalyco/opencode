@@ -73,7 +73,7 @@ export const stepMessages = (
       name: item.call.name,
       namespace: item.call.namespace,
       result: results[i].result,
-      providerMetadata: item.call.providerMetadata,
+      native: item.call.native,
     }),
   ),
 ]
@@ -109,8 +109,7 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
       | "cacheWriteInputTokens"
       | "reasoningTokens"
       | "totalTokens"
-      | "webSearches"
-      | "cost",
+      | "webSearches",
   ) => addCount(total[key], step[key])
   return new Usage({
     // Context size describes the latest call, not a running total.
@@ -127,9 +126,18 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
     audio: addFlow(total.audio, step.audio),
     video: addFlow(total.video, step.video),
     experimental: addCounts(total.experimental, step.experimental),
-    cost: sum("cost"),
+    cost: addCost(total.cost, step.cost),
   })
 }
+
+// A total is the host's charge only when every step's is.
+const addCost = (left: Usage["cost"], right: Usage["cost"]): Usage["cost"] =>
+  left === undefined || right === undefined
+    ? (left ?? right)
+    : {
+        usd: left.usd + right.usd,
+        source: left.source === "provider" && right.source === "provider" ? "provider" : "estimate",
+      }
 
 const addCount = (left: number | undefined, right: number | undefined) =>
   left === undefined && right === undefined ? undefined : (left ?? 0) + (right ?? 0)
@@ -214,7 +222,7 @@ export function collect<E, R>(
               name: event.name,
               namespace: event.namespace,
               result: event.result,
-              providerMetadata: event.providerMetadata,
+              native: event.native,
             }),
           )
           return

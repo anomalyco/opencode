@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect"
-import { ExtractionAnswers, ExtractionModel, ExtractionResponse, type ExtractionRequest } from "./extraction.js"
+import { ExtractionAnswers, ExtractionResponse, type ExtractionModel, type ExtractionRequest } from "./extraction.js"
 import { JsonObject, ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { CloudflareShared } from "../providers/cloudflare-shared.js"
@@ -7,7 +7,13 @@ import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
-import { Usage, mergeJsonRecords } from "../schema/index.js"
+import {
+  ModelID,
+  Usage,
+  mergeJsonRecords,
+  type NativeOptions,
+  type TransportOptions,
+} from "../schema/index.js"
 
 const route = MediaProtocol.identity({
   id: "cloudflare-run-extraction",
@@ -41,7 +47,7 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
     from: (request) =>
       Effect.succeed(
         MediaProtocol.json({
-          ...mergeJsonRecords(request.providerOptions, request.http?.body),
+          ...mergeJsonRecords(request.native, request.http?.body),
           model: request.model.id,
           state: request.input,
           fields: Object.fromEntries(
@@ -83,9 +89,9 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
                   result.usage.output_tokens,
                   undefined,
                 ),
-                providerMetadata: { [route.provider]: result.usage },
+                native: { [route.provider]: result.usage },
               }),
-        providerMetadata: {
+        native: {
           [route.provider]: {
             model: result.model,
             ...(result.truncated === undefined ? {} : { truncated: result.truncated }),
@@ -98,9 +104,15 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
 })
 
 /** `baseURL` is the Run API base, `.../client/v4/accounts/{account}/ai/run`. */
-export const model = (input: MediaRoute.ModelInput) =>
-  new ExtractionModel({
-    id: input.id,
+export const model = (input: {
+  readonly id: string
+  readonly auth: Auth.Definition
+  readonly baseURL?: Endpoint.BaseURL
+  readonly transport?: TransportOptions
+  readonly native?: NativeOptions
+}): ExtractionModel => ({
+    kind: "extraction",
+    id: ModelID.make(input.id),
     provider: route.provider,
     transport: input.transport,
     route: MediaRoute.inline({

@@ -5,9 +5,9 @@ import { MetaResponses } from "../protocols/meta-responses.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { Provider } from "../provider.js"
 import { ToolDefinition, type OpenString } from "../schema/index.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
-export type ProviderOptionsInput = OpenResponsesProviderOptionsInput &
+export type NativeOptionsInput = OpenResponsesNativeOptionsInput &
   Pick<AnthropicMessages.OptionsInput, "thinking" | "effort">
 export type MessagesOptionsInput = Pick<
   AnthropicMessages.OptionsInput,
@@ -73,13 +73,13 @@ export const meta = Provider.make({
   auth: Provider.apiKey("META_API_KEY"),
   apis: {
     language: [
-      MetaResponses.api.with<OpenResponsesProviderOptionsInput>({ options: statelessResponses }),
-      OpenAIChat.api.with<OpenResponsesProviderOptionsInput>({
+      MetaResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
+      OpenAIChat.api.with<OpenResponsesNativeOptionsInput>({
         compatibility: { maxTokensField: "max_completion_tokens" },
         capabilities: { cache: { affinity: true } },
       }),
       MetaMessages.api.with<MessagesOptionsInput>({
-        options: { providerOptions: { thinking: { type: "adaptive", display: "omitted" } } },
+        options: { native: { thinking: { type: "adaptive", display: "omitted" } } },
       }),
     ],
     image: MetaImages.api,

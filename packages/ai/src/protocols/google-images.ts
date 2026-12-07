@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { ProviderShared } from "./shared.js"
@@ -82,7 +82,7 @@ const GoogleImageResponse = Schema.Struct({
 // ---------------------------------------------------------------------------
 
 const generationConfig = (request: Request) => {
-  const { thinkingLevel, includeThoughts, ...native } = request.providerOptions ?? {}
+  const { thinkingLevel, includeThoughts, ...native } = request.native ?? {}
   // Google names the half tier `512` and rejects `0.5K`.
   const imageSize = request.resolution?.toUpperCase() === "0.5K" ? "512" : request.resolution?.toUpperCase()
   const imageConfig = { aspectRatio: request.aspect, imageSize }
@@ -172,7 +172,7 @@ const decodeResponse = Effect.fn("GoogleImages.decodeResponse")(function* (
       item.inlineData.data,
       item.inlineData.mimeType,
       {
-        providerMetadata: {
+        native: {
           google: {
             candidateIndex: item.candidate.index ?? item.candidateIndex,
             partIndex: item.partIndex,
@@ -217,9 +217,9 @@ const decodeResponse = Effect.fn("GoogleImages.decodeResponse")(function* (
             reasoningTokens: usage.thoughtsTokenCount,
             totalTokens: ProviderShared.totalTokens(usage.promptTokenCount, outputTokens, usage.totalTokenCount),
             ...GeminiGenerateContent.modalityUsage(usage.promptTokensDetails, usage.candidatesTokensDetails),
-            providerMetadata: { google: usage },
+            native: { google: usage },
           }),
-    providerMetadata: {
+    native: {
       google: {
         modelVersion: decoded.modelVersion,
         responseId: decoded.responseId,

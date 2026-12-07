@@ -100,6 +100,7 @@ API 金鑰，即可在 OpenCode 或其他編碼 agent 中使用它們。
 | Qwen3.8 Flash | qwen3.8-flash | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
 | Qwen3.6 Plus | qwen3.6-plus | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
 | Qwen3.5 Plus | qwen3.5-plus | `https://opencode.ai/inference/anthropic/v1/messages` | `@ai-sdk/anthropic` |
+| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash | deepseek-v4.1-flash | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro | deepseek-v4-pro | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | MiniMax M3 | minimax-m3 | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
@@ -133,6 +134,7 @@ API 金鑰，即可在 OpenCode 或其他編碼 agent 中使用它們。
 | Qwen3 Embedding 8B | qwen3-embedding-8b | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | BGE M3 | bge-m3 | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | Big Pickle | big-pickle | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free   | tinsel-alpha-free   | `https://opencode.ai/inference/openai/v1/responses`        | `@ai-sdk/openai`            |
 | Tidepool Alpha Free | tidepool-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free | seaglass-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Iceman Free | iceman-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
@@ -298,6 +300,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | 模型 | 輸入 | 輸出 | 快取讀取 | 快取寫入 |
 | --- | --- | --- | --- | --- |
 | Big Pickle | 免費 | 免費 | 免費 | - |
+| Tinsel Alpha Free   | 免費 | 免費 | 免費 | - |
 | Tidepool Alpha Free | 免費 | 免費 | 免費 | - |
 | Seaglass Alpha Free | 免費 | 免費 | 免費 | - |
 | Iceman Free | 免費 | 免費 | 免費 | - |
@@ -328,6 +331,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Qwen3.8 Flash | $0.15 | $0.47 | $0.016 | $0.20 |
 | Qwen3.6 Plus | $0.50 | $3.00 | $0.05 | $0.625 |
 | Qwen3.5 Plus | $0.20 | $1.20 | $0.02 | $0.25 |
+| DeepSeek V4.1 Flash Ultra Fast | $1.20 | $4.80 | $0.024 | - |
 | DeepSeek V4.1 Flash（60% 折扣） | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48 | ~~$0.006~~ $0.0024 | - |
 | DeepSeek V4 Pro | $1.74 | $3.48 | $0.145 | - |
 | Claude Fable 5.2 | $8.00 | $40.00 | $0.20 | $10.00 |
@@ -410,6 +414,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 **Gemini 3.8 Flash、Gemini 3.7 Flash 與 Gemini 3.6 Flash：** 50% 折扣適用至 2026 年 12 月 31 日。
 
+**DeepSeek V4.1 Flash Ultra Fast：** 此超快版本為暫時提供，僅限時可用。
+
 你可能會在用量記錄中看到[低成本模型](/models)，例如 Haiku、Nano 或 Flash。OpenCode 會使用這些
 模型產生工作階段標題。
 
@@ -451,6 +457,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Nemotron 3.5 Lightning Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋並改進模型。
 - Nemotron 3.5 Super VL Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋並改進模型。
 - Big Pickle 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
+- Tinsel Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。僅在部分地區提供。
 - Tidepool Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Seaglass Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Iceman Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
@@ -503,6 +510,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 我們所有的模型都託管在美國與歐盟。我們的供應商遵循零保留政策，不會將你的資料用於模型訓練，但下列例外：
 
 - Big Pickle：在免費期間，收集的資料可能用於改進模型。
+- Tinsel Alpha Free：資料不會用於模型訓練。資料保留 30 天。
 - Tidepool Alpha Free：在免費期間，收集的資料會保留並用於改進模型。
 - Seaglass Alpha Free：在免費期間，收集的資料會保留並用於改進模型。
 - Iceman Free：在免費期間，收集的資料會保留並用於改進模型。

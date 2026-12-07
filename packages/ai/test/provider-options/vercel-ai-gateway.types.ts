@@ -9,17 +9,17 @@ const gateway = VercelAIGateway.vercelAIGateway({
 ai.request({
   model: gateway.model("meta/muse-spark-1.3", { api: "chat-completions" }),
   prompt: "Hello",
-  providerOptions: { reasoningEffort: "max" },
+  native: { reasoningEffort: "max" },
 })
 ai.request({
   model: gateway.model("anthropic/claude-sonnet-5.5", { api: "messages" }),
   prompt: "Hello",
-  providerOptions: { thinking: { type: "enabled", budgetTokens: 2048 } },
+  native: { thinking: { type: "enabled", budgetTokens: 2048 } },
 })
 ai.request({
   model: gateway.model("openai/gpt-6-luna", { api: "responses" }),
   prompt: "Hello",
-  providerOptions: { reasoningSummary: "detailed", cacheTTL: "1h" },
+  native: { reasoningSummary: "detailed", cacheTTL: "1h" },
 })
 VercelAIGateway.vercelAIGateway({
   gateway: { byok: { anthropic: [{ apiKey: "fixture" }] } },

@@ -63,13 +63,18 @@ export const Plugin = {
       }
       const busy =
         active.has(child.id) || (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
-      if (!busy) return "finished" as const
+      // A report already admitted waits in the caller's inbox while this call runs, and is delivered after it.
+      const reported = sessions.inbox(callerID).pipe(
+        Effect.orElseSucceed(() => []),
+        Effect.map((inbox) =>
+          inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.childID === child.id),
+        ),
+      )
+      // Idle: either its report is still on the way, or nothing is coming, as when it was already cancelled.
+      if (!busy) return (yield* reported) ? ("finished" as const) : ("missing" as const)
+      // Stopping marks the tree first, so a report not yet admitted is dropped.
       yield* stopTree(child.id)
-      // Stopping marks the tree first, so a report not yet admitted is dropped. One admitted earlier still waits in the
-      // caller's inbox while this call runs.
-      const inbox = yield* sessions.inbox(callerID).pipe(Effect.orElseSucceed(() => []))
-      const reported = inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.childID === child.id)
-      return reported ? ("finished" as const) : ("cancelled" as const)
+      return (yield* reported) ? ("finished" as const) : ("cancelled" as const)
     })
 
     yield* ctx.tool

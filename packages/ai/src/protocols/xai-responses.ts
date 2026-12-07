@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import type { CompactOperation } from "../route/client.js"
-import type { LLMRequest } from "../schema/index.js"
+import type { AIError, LLMRequest } from "../schema/index.js"
 import { OpenResponses } from "./open-responses.js"
 import { OpenResponsesChannel } from "./open-responses-channel.js"
 import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
@@ -40,11 +40,7 @@ const Options = Schema.Struct({
 })
 export type OptionsInput = typeof Options.Type
 
-const Body = Schema.Struct({
-  ...OpenResponses.OpenResponsesBody.fields,
-  top_k: Schema.optional(Schema.Number),
-  min_p: Schema.optional(Schema.Number),
-})
+type Body = OpenResponses.OpenResponsesBody & { readonly top_k?: number; readonly min_p?: number }
 
 const adapter = {
   id: ADAPTER,
@@ -59,15 +55,17 @@ const adapter = {
   restoreHostedToolItem: (item: unknown) => (Schema.is(XAIResponsesHostedToolItem)(item) ? item : undefined),
 } satisfies OpenResponses.ProviderAdapter
 
-const fromRequest = Effect.fn("XAIResponses.fromRequest")(function* (request: LLMRequest) {
-  if (request.providerOptions?.contextManagement !== undefined)
+const fromRequest = Effect.fn("XAIResponses.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<Body, AIError> {
+  if (request.native?.contextManagement !== undefined)
     return yield* ProviderShared.unsupportedOperation({
       operation: "in-band-compaction",
       provider: request.model.provider,
       route: request.model.api.name,
       message: "xAI requires explicit compaction through ai.compact; automatic context management is not supported",
     })
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenResponses.fromRequestWithAdapter(request, adapter)
   // xAI Responses does not support penalties (they are ignored), but does support top_k.
   return {
@@ -90,7 +88,6 @@ const HOSTED_TOOLS = {
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: Body,
     from: fromRequest,
   },
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS),
@@ -106,7 +103,7 @@ const compactFlat = ResponsesCompaction.make(adapter, (request) =>
 export const compact: CompactOperation = (request, executor, options) =>
   compactFlat(ProviderShared.flattenRequest(request), executor, options)
 
-export const transport = OpenResponsesChannel.transport<typeof Body.Type>({
+export const transport = OpenResponsesChannel.transport<Body>({
   id: ADAPTER,
   name: NAME,
   rotateAfterMs: 24 * 60 * 1000,

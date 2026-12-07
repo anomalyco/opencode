@@ -1,34 +1,18 @@
-import { Effect, Option, Schema, Stream } from "effect"
+import {
+  type DirEntry,
+  Failed,
+  type FileError,
+  type FileInfo,
+  FileType,
+  NotFound,
+  WrongKind,
+} from "@opencode/schema/environment"
+import { Effect, Option, Stream } from "effect"
 
-export const FileType = Schema.Literals(["file", "directory", "symlink", "other"])
-export type FileType = typeof FileType.Type
+export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFound, WrongKind }
 
-export interface FileInfo {
-  readonly type: FileType
-  readonly size: number
-  readonly mtimeMs: number
-}
-
-export interface DirEntry {
-  readonly name: string
-  readonly type: FileType
-}
-
-export class NotFound extends Schema.TaggedError<NotFound>()("Environment.NotFound", {
-  path: Schema.String,
-}) {}
-
-export class WrongKind extends Schema.TaggedError<WrongKind>()("Environment.WrongKind", {
-  path: Schema.String,
-  actual: FileType,
-}) {}
-
-export class Failed extends Schema.TaggedError<Failed>()("Environment.Failed", {
-  path: Schema.String,
-  cause: Schema.Defect(),
-  /** True when the failure came from a temporary link or transport drop rather than the target path itself. */
-  transient: Schema.optionalKey(Schema.Boolean),
-}) {}
+export const isValidReadRange = (range: { readonly offset: number; readonly length: number }) =>
+  Number.isSafeInteger(range.offset) && range.offset >= 0 && Number.isSafeInteger(range.length) && range.length >= 0
 
 export interface FilesImpl {
   /**
@@ -103,14 +87,15 @@ const REMOTE_CHUNK_BYTES = 4 * 1024 * 1024
 
 export const paginate = <E>(
   options: StreamOptions | undefined,
-  chunkBytes: number,
+  chunkBytes: number | (() => number),
   read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
 ): Stream.Stream<Uint8Array, E> => {
   const start = Math.max(0, options?.offset ?? 0)
   const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
   if (end <= start) return Stream.empty
   return Stream.paginate(start, (offset) => {
-    const length = Math.min(chunkBytes, end - offset)
+    const size = typeof chunkBytes === "function" ? chunkBytes() : chunkBytes
+    const length = Math.min(size, end - offset)
     return Effect.map(read(offset, length), (bytes) => {
       const next = offset + bytes.length
       const done = bytes.length < length || next >= end

@@ -13,8 +13,8 @@ import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Framing } from "../route/framing.js"
 import type { Protocol } from "../route/protocol.js"
-import { type LLMRequest, ProviderMetadata, ReasoningEffort } from "../schema/index.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { type LLMRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export interface GatewayOptions {
   /** Service-owned options added by the Gateway without requiring an SDK update. */
@@ -68,7 +68,7 @@ export interface GatewayOptions {
   }
 }
 
-export type ProviderOptionsInput = OpenResponsesProviderOptionsInput &
+export type NativeOptionsInput = OpenResponsesNativeOptionsInput &
   Omit<AnthropicMessages.OptionsInput, "thinking"> & {
     /** Reasoning configuration for Messages (`thinking`) or Chat (`reasoning.enabled` + `reasoning.max_tokens`). */
     readonly thinking?:
@@ -90,7 +90,7 @@ export type ProviderOptionsInput = OpenResponsesProviderOptionsInput &
 
 const GatewayOptionsSchema = Schema.Struct({
   gateway: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  upstream: Schema.optional(ProviderMetadata),
+  upstream: Schema.optional(NativeMetadata),
   reasoningEffort: Schema.optional(ReasoningEffort),
   thinking: Schema.optional(
     Schema.Struct({
@@ -106,7 +106,7 @@ const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Gat
 
 const prepare = (api: "messages" | "responses" | "chat") =>
   Effect.fnUntraced(function* (request: LLMRequest) {
-    const options = yield* decodeOptions(request.providerOptions ?? {})
+    const options = yield* decodeOptions(request.native ?? {})
     const providerOptions = (() => {
       if (!options.upstream && !options.gateway) return undefined
       if (!options.gateway) return options.upstream
@@ -117,11 +117,11 @@ const prepare = (api: "messages" | "responses" | "chat") =>
         const effort = options.reasoningEffort
         if (effort === undefined) return { request, body: { providerOptions } }
         const enabled = effort !== "none"
-        const thinking = request.providerOptions?.thinking ?? { type: enabled ? "adaptive" : "disabled" }
+        const thinking = request.native?.thinking ?? { type: enabled ? "adaptive" : "disabled" }
         const next = {
           ...request,
-          providerOptions: {
-            ...request.providerOptions,
+          native: {
+            ...request.native,
             effort: enabled ? effort : undefined,
             thinking,
           },
@@ -187,7 +187,7 @@ export const vercelAIGateway = Provider.make({
         api: "messages",
         path: "/messages",
         framing: AnthropicMessages.framing,
-      }).with<ProviderOptionsInput>({
+      }).with<NativeOptionsInput>({
         options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
         // Recorded Gateway translations for non-Claude models return thinking with empty signatures.
         compatibility: (modelID) => ({ requireSignature: modelID.startsWith("anthropic/") }),
@@ -200,7 +200,7 @@ export const vercelAIGateway = Provider.make({
         api: "responses",
         path: "/responses",
         framing: Framing.sse,
-      }).with<ProviderOptionsInput>({ options: statelessResponses }),
+      }).with<NativeOptionsInput>({ options: statelessResponses }),
       api({
         name: "chat-completions",
         id: "vercel-ai-gateway-chat",
@@ -208,7 +208,7 @@ export const vercelAIGateway = Provider.make({
         api: "chat",
         path: "/chat/completions",
         framing: OpenAIChat.framing,
-      }).with<ProviderOptionsInput>({ compatibility: { reasoningField: "reasoning" } }),
+      }).with<NativeOptionsInput>({ compatibility: { reasoningField: "reasoning" } }),
     ],
     image: OpenAIImages.variant({ sizing: imageSizing }),
     decision: OpenAIDecisions.api,
@@ -219,7 +219,7 @@ export const vercelAIGateway = Provider.make({
 export type Settings = Provider.SettingsOf<typeof vercelAIGateway>
 
 /** Each family uses the API whose Gateway translation carries its reasoning state across turns. */
-export const model: ProviderPackage.Model<Settings, ProviderOptionsInput> = (modelID, settings) =>
+export const model: ProviderPackage.Model<Settings, NativeOptionsInput> = (modelID, settings) =>
   vercelAIGateway(settings).model(modelID, {
     api: /^(openai\/gpt-|spacexai\/grok-)/.test(modelID)
       ? "responses"

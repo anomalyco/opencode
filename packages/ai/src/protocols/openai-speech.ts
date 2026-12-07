@@ -3,7 +3,7 @@ import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage } from "../schema/index.js"
-import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -94,7 +94,7 @@ const fromRequest = Effect.fn("OpenAISpeech.fromRequest")(function* (request: Me
         speed: request.speed,
         stream_format: request.mode === "stream" && supportsSse(request.model.id) ? "sse" : undefined,
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )
@@ -123,7 +123,7 @@ const onEvent = Effect.fnUntraced(function* (state: State, frame: string) {
               outputTokens: usage.output_tokens,
               totalTokens: usage.total_tokens,
               audio: ProviderShared.tokenFlow(undefined, usage.output_tokens),
-              providerMetadata: { openai: usage },
+              native: { openai: usage },
             }),
     },
     [],
@@ -132,7 +132,7 @@ const onEvent = Effect.fnUntraced(function* (state: State, frame: string) {
 
 const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) => {
   if (isSse(context.body) && !state.done) return Effect.fail(route.incomplete())
-  // The sent body reflects `providerOptions` and `http.body` overrides of `format`.
+  // The sent body reflects `native` and `http.body` overrides of `format`.
   const sent = context.body.type === "json" ? context.body.value.response_format : undefined
   const format = typeof sent === "string" ? sent : "mp3"
   return SpeechStream.finish(route, state, {

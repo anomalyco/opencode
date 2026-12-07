@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
-import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { GoogleInteractions } from "./google-interactions.js"
 import { lenient, optionalNull, ProviderShared } from "./shared.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
@@ -159,7 +159,7 @@ const fromRequest = Effect.fn("GoogleInteractionsVideo.fromRequest")(function* (
           : undefined,
         generation_config: videoTask === undefined ? undefined : { video_config: { task: videoTask } },
       },
-      request.providerOptions,
+      request.native,
       request.http?.body,
     ) ?? {},
   )
@@ -229,7 +229,7 @@ const decodeResult = Effect.fn("GoogleInteractionsVideo.decodeResult")(function*
   return new VideoResponse({
     videos,
     usage: usage === undefined ? undefined : toUsage(usage),
-    providerMetadata: {
+    native: {
       google: {
         interactionId: decoded.id,
         model: decoded.model ?? undefined,
@@ -257,7 +257,7 @@ const toUsage = (usage: Schema.Schema.Type<typeof NativeUsage>) => {
       modality(usage.input_tokens_by_modality),
       modality(usage.output_tokens_by_modality),
     ),
-    providerMetadata: { google: usage },
+    native: { google: usage },
   })
 }
 

@@ -1,5 +1,5 @@
-import type { LanguageModel, ProviderOptions } from "./schema/index.js"
-import type { CompactionOperations } from "./route/client.js"
+import type { LanguageModel, NativeOptions } from "./schema/index.js"
+import type { CompactionCapability } from "./api.js"
 
 /**
  * Flat, serializable settings for `model(modelID, settings)`. Each entrypoint declares the connection keys it
@@ -18,8 +18,8 @@ export type Arguments<ProviderSettings> = {} extends ProviderSettings
 
 export interface Definition<
   ProviderSettings extends object = Settings,
-  Options extends ProviderOptions = ProviderOptions,
-  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
+  Options extends NativeOptions = NativeOptions,
+  Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
 > {
   readonly model: (modelID: string, settings: ProviderSettings & Settings) => LanguageModel<Options, Compact>
 }
@@ -27,8 +27,8 @@ export interface Definition<
 /** A provider's `model` export. */
 export type Model<
   ProviderSettings extends object = Settings,
-  Options extends ProviderOptions = ProviderOptions,
-  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
+  Options extends NativeOptions = NativeOptions,
+  Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
 > = (modelID: string, ...settings: Arguments<ProviderSettings>) => LanguageModel<Options, Compact>
 
 export * as ProviderPackage from "./provider-package.js"

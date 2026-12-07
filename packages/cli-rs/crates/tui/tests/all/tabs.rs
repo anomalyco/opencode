@@ -765,11 +765,18 @@ fn vertical_rail_scrolls_only_on_overflow() {
     let memory = Memory::new(routes());
     let config = support::config(support::decode(r#"{ "animations": false, "tabs": { "layout": "vertical" } }"#));
     let h = support::mount(120, 30, Deps { config, ..support::deps(Arc::new(memory.clone())) });
+    // Settled once no task is alive, a frame has drawn what the last ones handed over, and none is wanted. The memory
+    // server's in-flight count is not enough: it drops when the client takes a response, before the store's task hands
+    // the read to this thread, so a session's messages could land after the capture and want a frame of their own.
+    let tasks = h.app.runtime().metrics();
     let settle = |height: u16| {
         h.app.resize(120, height);
         assert!(h.app.wait_until(WAIT, || {
+            if tasks.num_alive_tasks() != 0 {
+                return false;
+            }
             h.app.render();
-            memory.in_flight() == 0 && !h.app.needs_frame()
+            tasks.num_alive_tasks() == 0 && !h.app.needs_frame()
         }));
     };
     h.wait_for("Fix the parser");

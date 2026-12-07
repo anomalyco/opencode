@@ -3,6 +3,7 @@ import { layerWith, type Services } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
 import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
+import type { JobOptions } from "./generation.js"
 import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { Media } from "./promise-media.js"
 import {
@@ -299,10 +300,13 @@ const make = (options: ClientOptions = {}) => {
       start: <const Model extends ImageModel>(input: ImageRequestInput<Model> | ImageRequest, options?: RunOptions) =>
         run(Image.start(input), options),
       /** One status read for a job ID. */
-      status: (model: ImageModel, id: string, options?: RunOptions) => run(Image.status(model, id), options),
+      status: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Image.status(model, id, options), options),
       /** The finished images; fails while the job is still running. */
-      result: (model: ImageModel, id: string, options?: RunOptions) => run(Image.result(model, id), options),
-      cancel: (model: ImageModel, id: string, options?: RunOptions) => run(Image.cancel(model, id), options),
+      result: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Image.result(model, id, options), options),
+      cancel: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Image.cancel(model, id, options), options),
     },
     decision: {
       request: Decision.request,
@@ -332,10 +336,13 @@ const make = (options: ClientOptions = {}) => {
       start: <const Model extends VideoModel>(input: VideoRequestInput<Model> | VideoRequest, options?: RunOptions) =>
         run(Video.start(input), options),
       /** One status read for a job ID. */
-      status: (model: VideoModel, id: string, options?: RunOptions) => run(Video.status(model, id), options),
+      status: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Video.status(model, id, options), options),
       /** The finished videos; fails while the job is still running. */
-      result: (model: VideoModel, id: string, options?: RunOptions) => run(Video.result(model, id), options),
-      cancel: (model: VideoModel, id: string, options?: RunOptions) => run(Video.cancel(model, id), options),
+      result: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Video.result(model, id, options), options),
+      cancel: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Video.cancel(model, id, options), options),
     },
     speech: {
       request: Speech.request,
@@ -364,13 +371,13 @@ const make = (options: ClientOptions = {}) => {
         options?: RunOptions,
       ) => run(Transcription.start(input), options),
       /** One status read for a job ID. */
-      status: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-        run(Transcription.status(model, id), options),
+      status: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Transcription.status(model, id, options), options),
       /** The finished transcript; fails while the job is still running. */
-      result: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-        run(Transcription.result(model, id), options),
-      cancel: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-        run(Transcription.cancel(model, id), options),
+      result: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Transcription.result(model, id, options), options),
+      cancel: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+        run(Transcription.cancel(model, id, options), options),
     },
     dispose: () => runtime.dispose(),
   }

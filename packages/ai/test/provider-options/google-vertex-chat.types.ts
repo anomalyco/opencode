@@ -5,5 +5,5 @@ const model = GoogleVertex.googleVertex({ accessToken: "test", project: "project
   api: "chat-completions",
 })
 
-ai.request({ model, prompt: "Hello", providerOptions: { serviceTier: "priority" } })
-ai.request({ model, prompt: "Hello", providerOptions: { serviceTier: "future-tier" } })
+ai.request({ model, prompt: "Hello", native: { serviceTier: "priority" } })
+ai.request({ model, prompt: "Hello", native: { serviceTier: "future-tier" } })

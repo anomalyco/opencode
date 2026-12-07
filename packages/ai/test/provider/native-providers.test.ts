@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -90,7 +91,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(together.api.name).toBe("chat-completions")
     expect(together.api.metadataKey).toBe("togetherai")
-    expect(together.api.protocol.id).toBe("openai-chat")
+    expect(internal(together.api).protocol.id).toBe("openai-chat")
     expect(together.api.baseURL).toBe("https://api.together.xyz/v1")
     expect(cerebras).toMatchObject({
       provider: "cerebras",
@@ -98,7 +99,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(cerebras.api.name).toBe("chat-completions")
     expect(cerebras.api.metadataKey).toBe("cerebras")
-    expect(cerebras.api.protocol.id).toBe("openai-chat")
+    expect(internal(cerebras.api).protocol.id).toBe("openai-chat")
     expect(cerebras.api.baseURL).toBe("https://api.cerebras.ai/v1")
   })
 
@@ -118,7 +119,7 @@ describe("native OpenAI-compatible providers", () => {
         expect(String(selected.provider)).toBe(id)
         expect(selected.api.name).toBe("chat-completions")
         expect(selected.api.metadataKey).toBe(id)
-        expect(selected.api.protocol.id).toBe("openai-chat")
+        expect(internal(selected.api).protocol.id).toBe("openai-chat")
         expect(selected.api.baseURL).toBe(settings.baseURL)
         const input = {
           prompt: "Use a tool.",
@@ -145,7 +146,7 @@ describe("native OpenAI-compatible providers", () => {
     })
     expect(deepinfra.api.name).toBe("chat-completions")
     expect(deepinfra.api.metadataKey).toBe("deepinfra")
-    expect(deepinfra.api.protocol.id).toBe("openai-chat")
+    expect(internal(deepinfra.api).protocol.id).toBe("openai-chat")
     expect(deepinfra.api.baseURL).toBe("https://api.deepinfra.com/v1/openai")
   })
 
@@ -228,7 +229,7 @@ describe("native OpenAI-compatible providers", () => {
       expect(selected.api.baseURL).toBe("https://gateway.example/v1")
       expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
-      expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(selected.options?.native).toEqual({ reasoningEffort: "high" })
     }
   })
 

@@ -390,7 +390,7 @@ test(
   },
 )
 
-test("⌘T inside the browser pane opens the side panel's New tab, and a session everywhere else", async ({ page }) => {
+test("opens a browser tab with ⌘T inside the pane and a session everywhere else", async ({ page }) => {
   const root = page.getByTestId("browser-region-fixture")
   const mac = await page.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.platform))
   const mod = mac ? "Meta" : "Control"
@@ -399,7 +399,6 @@ test("⌘T inside the browser pane opens the side panel's New tab, and a session
   const editor = page.frameLocator('iframe[title="Browser page"]').getByRole("textbox", { name: "Editor page input" })
   const opens = root.getByTestId("browser-opens")
   const sessions = root.getByTestId("new-sessions")
-  const newTabs = root.getByTestId("side-new-tabs")
   await expect(root.getByText("Registrations: 1", { exact: true })).toBeVisible()
   await outside.click()
   await expect(root.getByText("Registrations: 2", { exact: true })).toBeVisible()
@@ -410,12 +409,12 @@ test("⌘T inside the browser pane opens the side panel's New tab, and a session
   await outside.focus()
   await outside.press(`${mod}+t`)
   await expect(sessions).toHaveText("1")
-  await expect(newTabs).toHaveText("0")
+  await expect(opens).toHaveText("0")
 
-  // Inside the pane, as anywhere in the side panel, it opens a New tab rather than a blank browser tab.
+  // Inside the pane it opens a browser tab directly.
   await address.focus()
   await address.press(`${mod}+t`)
-  await expect(newTabs).toHaveText("1")
+  await expect(opens).toHaveText("1")
 
   // Dvorak's T sits on the physical K key: the shortcut follows the character, not the key position.
   await address.evaluate((element, meta) => {
@@ -430,47 +429,34 @@ test("⌘T inside the browser pane opens the side panel's New tab, and a session
       }),
     )
   }, mac)
-  await expect(newTabs).toHaveText("2")
+  await expect(opens).toHaveText("2")
 
   // A focused page hands the reserved chord to the pane before it sees it.
   await editor.focus()
   await editor.press(`${mod}+t`)
-  await expect(newTabs).toHaveText("3")
+  await expect(opens).toHaveText("3")
   await expect(sessions).toHaveText("1")
-  await expect(opens).toHaveText("0")
 
   // The browser's own chord, which opens a blank browser tab, reaches the app from the page too.
   await editor.focus()
   await editor.press(mac ? "Control+Meta+b" : "Control+Alt+b")
-  await expect(opens).toHaveText("1")
+  await expect(opens).toHaveText("4")
 })
 
-test("the side panel's New tab opens what its address field names in a browser tab", async ({ page }) => {
+test("the side panel's New tab view does not mount the browser address bar", async ({ page }) => {
   const root = page.getByTestId("browser-region-fixture")
   const mod = (await page.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.platform))) ? "Meta" : "Control"
   const panel = page.locator("#review-panel")
   const field = root.getByTestId("side-new-tab-view").getByRole("combobox", { name: "Browser address", exact: true })
-  const opens = root.getByTestId("browser-opens")
   await expect(root.getByText("Registrations: 1", { exact: true })).toBeVisible()
   await root.getByRole("button", { name: "Beta", exact: true }).click()
   await root.getByRole("button", { name: "First inventory", exact: true }).click()
   await expect(root.getByTestId("selected")).toHaveText(/^browser:/)
-  await expect(field).toHaveCount(0)
 
   await panel.getByTestId("selected").click()
   await page.keyboard.press(`${mod}+t`)
   await expect(root.getByTestId("side-new-tab")).toHaveText("shown")
-
-  // An address opens as typed; main adds the scheme. Other text searches the web.
-  await field.fill("example.com")
-  await field.press("Enter")
-  await expect(opens).toHaveText("1")
-  await expect(root.getByRole("status").getByText("example.com", { exact: true })).toBeVisible()
-
-  await field.fill("solid signals")
-  await field.press("Enter")
-  await expect(opens).toHaveText("2")
-  await expect(root.getByRole("status").getByText("https://www.google.com/search?q=solid%20signals", { exact: true })).toBeVisible()
+  await expect(field).toHaveCount(0)
 })
 
 test("⌘T and ⌘W follow focus: side tabs inside the side panel, session tabs elsewhere", async ({ page }) => {
@@ -497,16 +483,14 @@ test("⌘T and ⌘W follow focus: side tabs inside the side panel, session tabs 
   await editor.click()
   await expect(panel).toHaveAttribute("data-focused")
   await editor.press(`${mod}+t`)
-  await expect(newTab).toHaveText("shown")
-  await expect(opens).toHaveText("0")
+  await expect(opens).toHaveText("1")
+  await expect(newTab).toHaveText("none")
   await expect(sessions).toHaveText("1")
 
-  // A click on the side panel's own surface, nothing focusable, leaves focus on the panel: ⌘W closes the new tab view
-  // and ⌘T opens another, then ⌘W closes that view, then the selected tab.
+  // A click on the side panel's own surface, nothing focusable, leaves focus on the panel: ⌘T opens the side panel's
+  // new tab hook, then ⌘W closes that view, then the selected tab.
   await panel.getByTestId("selected").click()
   await expect(panel).toHaveAttribute("data-focused")
-  await page.keyboard.press(`${mod}+w`)
-  await expect(newTab).toHaveText("none")
   await page.keyboard.press(`${mod}+t`)
   await expect(newTab).toHaveText("shown")
   await page.keyboard.press(`${mod}+w`)
@@ -604,16 +588,15 @@ test("keeps blank browser tabs when adding tabs and selecting another panel", as
   const tabs = root.getByRole("tab", { name: "New tab", exact: true })
   await expect(tabs).toHaveAttribute("aria-selected", "true")
 
-  // The side panel's New tab opens over the blank browser tab and leaves it in the strip.
   await address.press(`${mac ? "Meta" : "Control"}+t`)
-  await expect(root.getByTestId("side-new-tabs")).toHaveText("1")
-  await expect(tabs).toHaveCount(1)
+  await expect(tabs).toHaveCount(2)
+  await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true")
   await expect(root.getByTestId("browser-closes")).toHaveText("[]")
 
   // Selecting a different panel must not treat blank browser tabs as disposable placeholders.
   await address.press(`${mac ? "Meta" : "Control"}+1`)
   await expect(root.getByRole("tab", { name: "beta.ts", exact: true })).toHaveAttribute("aria-selected", "true")
-  await expect(tabs).toHaveCount(1)
+  await expect(tabs).toHaveCount(2)
   await expect(root.getByTestId("browser-closes")).toHaveText("[]")
 })
 

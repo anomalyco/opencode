@@ -1,7 +1,7 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, QuotaExceededError, mergeJsonRecords, type OpenString } from "../schema/index.js"
@@ -115,7 +115,7 @@ const sizing = (request: Request) => {
   return Effect.fail(
     route.unsupported(
       request.resolution === undefined ? "media.aspect" : "media.resolution",
-      `${request.model.id} can't render ${[request.aspect, request.resolution].filter((value) => value !== undefined).join(" at ")}; the closest size it takes is ${closest.width}x${closest.height} (${name}). Change aspect or resolution, or set aspect_ratio in providerOptions`,
+      `${request.model.id} can't render ${[request.aspect, request.resolution].filter((value) => value !== undefined).join(" at ")}; the closest size it takes is ${closest.width}x${closest.height} (${name}). Change aspect or resolution, or set aspect_ratio in native`,
     ),
   )
 }
@@ -132,9 +132,9 @@ const subject = (asset: Media.Asset) =>
 const fromRequest = Effect.fn("MiniMaxImages.fromRequest")(function* (request: Request) {
   if ((request.images?.length ?? 0) > 1)
     return yield* route.unsupported("media.images", `${route.name} takes one subject reference image`)
-  if (isNativeSize(request.providerOptions) && ImageSizing.isRequested(request))
+  if (isNativeSize(request.native) && ImageSizing.isRequested(request))
     return yield* ProviderShared.invalidRequest(
-      "MiniMax providerOptions aspect_ratio, width and height replace aspect and resolution; set one or the other",
+      "MiniMax native aspect_ratio, width and height replace aspect and resolution; set one or the other",
     )
   const references = yield* Effect.forEach(request.images ?? [], subject)
   return MediaProtocol.json(
@@ -146,7 +146,7 @@ const fromRequest = Effect.fn("MiniMaxImages.fromRequest")(function* (request: R
         n: request.n,
         ...(yield* sizing(request)),
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -187,7 +187,7 @@ const decodeResponse = Effect.fn("MiniMaxImages.decodeResponse")(function* (
   if (images.length === 0) return yield* output.invalid(`${route.name} returned no images`)
   return new ImageResponse({
     images,
-    providerMetadata: {
+    native: {
       minimax: {
         id: decoded.id ?? undefined,
         successCount: decoded.metadata?.success_count ?? undefined,

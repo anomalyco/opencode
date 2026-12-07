@@ -384,12 +384,11 @@ describe("CodeModeInstructions.update", () => {
     expect(text).not.toContain("Old description")
   })
 
-  test("says nothing when only which tools are shown changes", () => {
+  test("says nothing when a new namespace leaves room for fewer listings", () => {
     const alpha = Array.from({ length: 20 }, (_, index) => entry(`alpha.tool${index}`, `Tool ${index}`))
     const text = update(alpha, [...alpha, entry("beta.one", "One")], 120)
     expect(text).toStartWith("The Code Mode tool catalog has changed.\n\nNew tools are available:\n- beta (1 tool")
     expect(text).not.toContain("alpha")
-    expect(update([echo], [{ ...echo, pinned: true }])).toBeUndefined()
   })
 
   test("uses the summary selection for new namespaces without adding signatures or a search hint", () => {

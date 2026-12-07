@@ -38,6 +38,8 @@ impl History {
         let file = state.clone();
         writer.run(move || {
             let mut history = jsonl::History::load(&file);
+            // The kept videos no entry names go once both files are read and rewritten.
+            super::media::prune_prompt_media(&file, std::time::SystemTime::now());
             let Ok(mut memory) = slot.lock() else { return };
             for entry in memory.early.take().unwrap_or_default() {
                 history.append(entry);
@@ -61,8 +63,9 @@ impl History {
     }
 
     /// `append(target, entry)`: records `entry` under the session `target`, which for a home submit is the session
-    /// it creates. In memory at once, and written after the load and every earlier entry.
-    pub fn append(&self, _app: &App, target: Option<&SessionID>, mut entry: Value) {
+    /// it creates. In memory at once, and written after the load and every earlier entry. The written entry keeps its
+    /// videos as files (`persistablePrompt`), which replaces the one in memory once they are written.
+    pub fn append(&self, _app: &App, target: Option<&SessionID>, mut entry: Value, server: String) {
         if let Some(fields) = entry.as_object_mut() {
             match target {
                 Some(target) => fields.insert("sessionID".into(), Value::String(target.0.clone())),
@@ -76,8 +79,15 @@ impl History {
         }
         drop(memory);
         let Some((state, writer)) = self.file.clone().filter(|_| added) else { return };
+        let memory = self.memory.clone();
         writer.run(move || {
-            if let Err(error) = jsonl::save_history(&state, &entry) {
+            let persisted = super::media::persistable(&entry, &state, &server);
+            if persisted != entry
+                && let Ok(mut memory) = memory.lock()
+            {
+                memory.history.replace(&entry, persisted.clone());
+            }
+            if let Err(error) = jsonl::save_history(&state, &persisted) {
                 log::warn!("prompt-history.jsonl: {error}");
             }
         });

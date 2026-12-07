@@ -768,12 +768,13 @@ impl Fences {
         Self { keys: Rc::default(), gone }
     }
 
-    /// Renders `block` through `render`, which gets the block with its key.
+    /// Renders `block` through `render`, which gets the block with its key, and again at each new width the block is
+    /// laid out at.
     pub fn render(
         &self,
         block: &CodeBlock<'_>,
         theme: &Theme,
-        render: impl FnOnce(Fence) -> Fenced,
+        render: impl Fn(&Fence) -> Fenced + 'static,
     ) -> Option<AnyWidget> {
         // Keys are unique across registrations, so a plugin that renders several languages keeps one map.
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -788,14 +789,17 @@ impl Fences {
             streaming: block.streaming,
             closed: block.closed,
             key,
-            width: block.app.size().0,
+            // Before its first layout, a guess: `fitted` draws the block again if it is laid out at another.
+            width: match block.previous.map(|widget| widget.rect().width as u16) {
+                Some(width) if width > 0 => width,
+                _ => crate::claim::fence_width(block.app),
+            },
         };
-        let widget = match render(fence) {
+        let widget = match render(&fence) {
             Fenced::Code => None,
             Fenced::Keep => shown.and_then(|_| block.previous.cloned()),
-            Fenced::Lines { lines, fg, drag } => {
-                let scroll = if drag { Scroll::Drag } else { Scroll::Wheel };
-                let widget = lines_widget(block.app, theme, &lines, fg.as_ref(), scroll);
+            drawn @ Fenced::Lines { .. } => {
+                let widget = fitted(block.app, theme, fence, drawn, render);
                 // A focus handler, which never runs on these rows, is what drops with the widget.
                 let forget = Forget { keys: Rc::downgrade(&self.keys), id: widget.id(), gone: self.gone.clone() };
                 widget.on_focus(move |_, _| {
@@ -814,6 +818,44 @@ impl Fences {
         self.keys.borrow_mut().insert(widget.id(), key);
         Some(widget)
     }
+}
+
+/// The widget of the rows `drawn` for `fence`, which `render` draws again when the block is laid out at another width.
+/// A render that gives no rows there leaves the last ones, and the same rows keep their place under a sideways scroll.
+fn fitted(
+    app: &App,
+    theme: &Theme,
+    mut fence: Fence,
+    mut drawn: Fenced,
+    render: impl Fn(&Fence) -> Fenced + 'static,
+) -> AnyWidget {
+    let theme = theme.clone();
+    let rows = move |app: &App, drawn: &Fenced| {
+        let Fenced::Lines { lines, fg, drag } = drawn else { return None };
+        let scroll = if *drag { Scroll::Drag } else { Scroll::Wheel };
+        Some(lines_widget(app, &theme, lines, fg.as_ref(), scroll))
+    };
+    // The handler holds the slot and not the widget it is on, which it would keep alive.
+    let slot = View::new(app).column().shrink(0.0);
+    if let Some(rows) = rows(app, &drawn) {
+        slot.add(&rows);
+    }
+    let widget = View::new(app).column().width(Length::percent(100.0)).shrink(0.0).child(&slot);
+    widget.on_resize(move |cx, rect| {
+        let width = rect.width as u16;
+        if width == 0 || width == fence.width {
+            return;
+        }
+        fence.width = width;
+        let next = render(&fence);
+        if next != drawn
+            && let Some(rows) = rows(cx.app(), &next)
+        {
+            slot.clear().add(&rows);
+            drawn = next;
+        }
+    });
+    widget.as_any()
 }
 
 /// The host as a render reads it in process: the theme it draws in, and the theme's mode.
@@ -913,6 +955,15 @@ fn drag(app: &App, text: Text, height: f32, content_width: f64) -> View {
     let scroll = Rc::new(Cell::new(0.0));
     let this = text.clone();
     let view = View::new(app).width(Length::percent(100.0)).height(height).child(&text);
+    // A wider view has less to scroll.
+    let (resized, offset) = (text.clone(), scroll.clone());
+    view.on_resize(move |_, rect| {
+        let max = (content_width - f64::from(rect.width)).max(0.0);
+        if offset.get() > max {
+            offset.set(max);
+            resized.scroll_to(max, 0.0);
+        }
+    });
     view.on_mouse(move |cx, event| match event.kind {
         MouseEventKind::Down(MouseButton::Left) => {
             cx.app().clear_selection();
@@ -1130,14 +1181,16 @@ mod tests {
             }
         }
         let lines = || Fenced::Lines { lines: vec![vec![abi::Span::new("a")]], fg: None, drag: false };
-        let key = Cell::new(0);
-        let first = fences.render(&block(&app, None), &theme, |fence| {
-            key.set(fence.key);
+        let key = Rc::new(Cell::new(0));
+        let seen = key.clone();
+        let first = fences.render(&block(&app, None), &theme, move |fence| {
+            seen.set(fence.key);
             lines()
         });
         let first = first.unwrap();
-        let second = fences.render(&block(&app, Some(&first)), &theme, |fence| {
-            assert_eq!(fence.key, key.get());
+        let seen = key.get();
+        let second = fences.render(&block(&app, Some(&first)), &theme, move |fence| {
+            assert_eq!(fence.key, seen);
             lines()
         });
         drop(first);
@@ -1146,9 +1199,10 @@ mod tests {
         drop(second);
         assert!(fences.keys.borrow().is_empty(), "a freed widget keeps its fence key");
         assert_eq!(*gone.borrow(), [key.get()]);
-        let shown = fences.render(&block(&app, None), &theme, |_| lines()).unwrap();
-        let code = fences.render(&block(&app, Some(&shown)), &theme, |fence| {
-            key.set(fence.key);
+        let shown = fences.render(&block(&app, None), &theme, move |_| lines()).unwrap();
+        let seen = key.clone();
+        let code = fences.render(&block(&app, Some(&shown)), &theme, move |fence| {
+            seen.set(fence.key);
             Fenced::Code
         });
         assert!(code.is_none());
@@ -1166,5 +1220,40 @@ mod tests {
         let foreign = opentui::widget::Text::new(&app, "foreign").as_any();
         assert!(fences.render(&block(&app, Some(&foreign)), &theme, |_| Fenced::Keep).is_none());
         assert_eq!(gone.borrow().len(), 2);
+    }
+
+    /// At each width it is resized to, a fence shows what a fresh one shows there, also after a drag at the last width.
+    #[test]
+    fn a_resized_fence_matches_a_fresh_one() {
+        let theme = Catalog::default().load("opencode", ThemeMode::Dark).unwrap().theme;
+        let shown = |widths: &[u16]| {
+            let app = TestApp::new(widths[0], 20);
+            let (fences, dark) = (Fences::default(), theme.clone());
+            let mut renderers = opencode_ui::markdown::CodeBlockRenderers::default();
+            let render = move |block: &CodeBlock<'_>| {
+                fences.render(block, &dark, |fence| {
+                    // Folds once, as a diagram does: some widths give the same rows, and a narrow one cuts them.
+                    let cells: Vec<char> = ('!'..='~').collect();
+                    let rows = cells.chunks(if fence.width < 70 { 40 } else { 80 });
+                    let lines = rows.map(|row| vec![abi::Span::new(row.iter().collect::<String>())]).collect();
+                    Fenced::Lines { lines, fg: None, drag: true }
+                })
+            };
+            renderers.register("x", Rc::new(render));
+            let syntax = opencode_ui::code::syntax_theme(&theme);
+            let view = opencode_ui::markdown::view(&app, &theme, &syntax, &renderers, true, false);
+            app.root().add(&view.set_markdown("```x\n```\n\n> ```x\n> ```"));
+            app.render();
+            for width in &widths[1..] {
+                app.drag((20, 0), (2, 0));
+                app.resize(*width, 20);
+                app.render();
+            }
+            app.text()
+        };
+        let widths = [60, 30, 90, 50, 24, 60, 120, 30, 90];
+        for at in 1..widths.len() {
+            assert_eq!(shown(&widths[..=at]), shown(&widths[at..=at]), "{:?}", &widths[..=at]);
+        }
     }
 }

@@ -2454,6 +2454,7 @@ export type ExperimentalPersistentPtyConnectTokenOperation<E = never> = (
 
 export type ExperimentalBlobListInput = {
   readonly sessionID?: Session.ID | undefined
+  readonly mime?: string | undefined
   readonly limit?: number | undefined
   readonly cursor?: BlobStore.ListCursor | undefined
 }
@@ -2678,7 +2679,9 @@ export type ExperimentalMachineAddOutput = {
   readonly name: string
   readonly join: string
   readonly expires: number
-  readonly reach: ReadonlyArray<{ readonly type: "url"; readonly url: string } | { readonly type: "iroh" }>
+  readonly reach: ReadonlyArray<
+    { readonly type: "url"; readonly url: string } | { readonly type: "iroh"; readonly relays?: ReadonlyArray<string> }
+  >
 }
 export type ExperimentalMachineAddOperation<E = never> = (
   input: ExperimentalMachineAddInput,
@@ -2706,7 +2709,13 @@ export type ExperimentalMachineUpdateOperation<E = never> = (
   input: ExperimentalMachineUpdateInput,
 ) => Effect.Effect<ExperimentalMachineUpdateOutput, E>
 
-export type ExperimentalMachineFileReadInput = { readonly path: string }
+export type ExperimentalMachineFileTicketInput = { readonly path: string }
+export type ExperimentalMachineFileTicketOutput = { readonly url: string; readonly expires?: number | undefined }
+export type ExperimentalMachineFileTicketOperation<E = never> = (
+  input: ExperimentalMachineFileTicketInput,
+) => Effect.Effect<ExperimentalMachineFileTicketOutput, E>
+
+export type ExperimentalMachineFileReadInput = { readonly path: string; readonly ticket?: string | undefined }
 export type ExperimentalMachineFileReadOutput = globalThis.Uint8Array
 export type ExperimentalMachineFileReadOperation<E = never> = (
   input: ExperimentalMachineFileReadInput,
@@ -2900,6 +2909,7 @@ export interface ExperimentalApi<E = never> {
     readonly remove: ExperimentalMachineRemoveOperation<E>
     readonly update: ExperimentalMachineUpdateOperation<E>
     readonly file: {
+      readonly ticket: ExperimentalMachineFileTicketOperation<E>
       readonly read: ExperimentalMachineFileReadOperation<E>
       readonly list: ExperimentalMachineFileListOperation<E>
     }

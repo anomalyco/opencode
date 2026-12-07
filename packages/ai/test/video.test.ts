@@ -10,7 +10,7 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const xai = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" })
-const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
+const model = xai.video("grok-imagine-video-1.5", { api: "xai-video" })
 const done = { status: "done", video: { url: "https://vidgen.x.ai/out.mp4" } }
 
 // ---------------------------------------------------------------------------
@@ -35,7 +35,7 @@ describe("ai.video.start / xAI", () => {
           aspect: "16:9",
           resolution: "720p",
           sound: false,
-          providerOptions: { future_option: true },
+          native: { future_option: true },
           http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
@@ -85,13 +85,13 @@ describe("ai.video.start / xAI", () => {
     }),
   )
 
-  it.effect("sends a native source video to edits or extensions through providerOptions.mode", () =>
+  it.effect("sends a native source video to edits or extensions through native.mode", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const video = { url: "https://example.test/in.mp4" }
       yield* Effect.gen(function* () {
-        yield* ai.video.start({ model, prompt: "brighter", providerOptions: { mode: "edit", video } })
-        yield* ai.video.start({ model, prompt: "keep going", providerOptions: { mode: "extend", video } })
+        yield* ai.video.start({ model, prompt: "brighter", native: { mode: "edit", video } })
+        yield* ai.video.start({ model, prompt: "keep going", native: { mode: "extend", video } })
       }).pipe(
         Effect.provide(
           layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, { request_id: "req_2" })))),
@@ -241,7 +241,7 @@ describe("ai.video.status / result / cancel", () => {
         mediaType: "video/mp4",
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 10 })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         xai: { requestId: "req_1", model: "grok-imagine-video-1.5", respectModeration: true },
       })
     }).pipe(
@@ -321,7 +321,7 @@ describe("ai.video.status / result / cancel", () => {
             ),
           ),
         )
-      expect(flagged.providerMetadata).toEqual({ xai: { requestId: "req_1", respectModeration: false } })
+      expect(flagged.native).toEqual({ xai: { requestId: "req_1", respectModeration: false } })
       const withheld = yield* ai.video
         .result(model, "req_1")
         .pipe(

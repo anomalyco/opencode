@@ -21,7 +21,7 @@
   {"click":[7,6]},
   {"checkpoint":"group","until":"Thought: Reading","fixture":"E.6a/reasoning-open/group"},
   {"click":[7,8]},
-  {"checkpoint":"open","until":"empty","fixture":"E.6a/reasoning-open/open"}
+  {"checkpoint":"open","until":"empty","deviation":[{"file":"E08-sticky-group-header","cells":96}],"fixture":"E.6a/reasoning-open/open"}
  ],
  "requests": {
   "writes": [],

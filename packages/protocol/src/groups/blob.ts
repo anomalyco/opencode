@@ -26,12 +26,16 @@ const annotations = (identifier: string, summary: string, description: string) =
 
 export const ListQuery = Schema.Struct({
   sessionID: Schema.optional(Session.ID).annotate({ description: "Only blobs made in this session." }),
+  mime: Schema.optional(Schema.String).annotate({
+    description:
+      "Only blobs whose mime type starts with this, matched case-sensitively: video/ for every video, image/png for PNGs.",
+  }),
   limit: Schema.NumberFromString.pipe(Schema.decodeTo(PositiveInt), Schema.optional).annotate({
     description: "Maximum number of blobs to return. Defaults to 50.",
   }),
   cursor: BlobStore.ListCursor.pipe(Schema.optional).annotate({
     description:
-      "Opaque cursor from a previous page's cursor.next or cursor.previous. It carries that page's filter, so sessionID is ignored.",
+      "Opaque cursor from a previous page's cursor.next or cursor.previous. It carries that page's filter, so sessionID and mime are ignored.",
   }),
 }).annotate({ identifier: "Blob.ListQuery" })
 export type ListQuery = typeof ListQuery.Type
@@ -68,7 +72,7 @@ export const BlobEndpoints = [
     annotations(
       "list",
       "List blobs",
-      "List stored blobs newest first, one session's or every blob. Use cursor.next or cursor.previous to move through the pages.",
+      "List stored blobs newest first, one session's or every blob, or those whose mime type starts with a prefix. Use cursor.next or cursor.previous to move through the pages.",
     ),
   ),
   // Raw, so the body streams into the store and its content-type can serve as a hint.

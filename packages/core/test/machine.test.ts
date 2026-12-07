@@ -145,6 +145,22 @@ describe("machine driver", () => {
     }),
   )
 
+  it.effect("serves no connection that arrives after the machine is closed", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const worker = yield* makeWorker(machine)
+      yield* worker.restore
+      machine.close(new Error("gone"))
+      yield* worker.restore
+      expect(machine.status()._tag).toBe("Disconnected")
+      expect(yield* machine.connected.pipe(Effect.flip)).toBeInstanceOf(Machine.NotSent)
+      expect((yield* machine.environment.files.stat("/work").pipe(Effect.flip))._tag).toBe("Environment.Failed")
+      // Nothing the dropped connection could answer was asked of it.
+      expect(worker.received).toEqual([])
+      yield* worker.cut
+    }),
+  )
+
   it.effect("reports NotSent when the worker never received the start", () =>
     Effect.gen(function* () {
       const { worker, environment } = yield* connected
@@ -497,11 +513,13 @@ describe("machine driver", () => {
       worker.drop("home", "fs")
       const waiting = yield* Effect.forkChild(environment.files.stat("/work"), { startImmediately: true })
       const closeOld = yield* worker.redial
-      const error = yield* Fiber.join(waiting).pipe(Effect.flip)
-      expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
+      // New work routes to the new connection right away while the same-instance old link is still draining.
       yield* run.print("b")
       yield* environment.files.write("/work/on-new.txt", bytes("new"))
+      expect(waiting.pollUnsafe()).toBeUndefined()
       yield* closeOld
+      const error = yield* Fiber.join(waiting).pipe(Effect.flip)
+      expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
       yield* run.print("c")
       yield* run.exit(0)
       expect(yield* text(handle.all)).toBe("abc")
@@ -665,6 +683,91 @@ describe("machine driver", () => {
       expect(worker.received.filter((m) => m.type === "attach" && m.id === second.id)).toEqual([
         { type: "attach", id: second.id, from: 0 },
       ])
+    }),
+  )
+})
+
+describe("machine file replies", () => {
+  /** A machine served one connection whose messages the test writes, recording what it sends. */
+  const serving = Effect.gen(function* () {
+    const machine = Machine.make(Environment.ID.make("gpu"))
+    const sent: Machine.ToWorker[] = []
+    const replies = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+    yield* Effect.forkChild(
+      machine.connect({
+        hello: hello(),
+        send: (message) => void sent.push(message),
+        messages: Stream.fromQueue(replies),
+      }),
+      { startImmediately: true },
+    )
+    return { machine, sent, replies }
+  })
+
+  it.effect("fails a call whose answer carries another call's result, and keeps serving", () =>
+    Effect.gen(function* () {
+      const link = yield* serving
+      const stat = yield* Effect.forkChild(link.machine.environment.files.stat("/work"), { startImmediately: true })
+      expect(link.sent).toEqual([{ type: "fs", req: 1, call: "stat", path: "/work" }])
+      Queue.offerUnsafe(link.replies, { type: "fs", req: 1, ok: true, result: null })
+      const error = yield* Fiber.join(stat).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(Environment.Failed)
+      if (error instanceof Environment.Failed) expect(String(error.cause)).toContain("unexpected result")
+
+      // One bad answer fails its own call, not the link.
+      const next = yield* Effect.forkChild(link.machine.environment.files.stat("/work"), { startImmediately: true })
+      Queue.offerUnsafe(link.replies, {
+        type: "fs",
+        req: 2,
+        ok: true,
+        result: { type: "directory", size: 0, mtimeMs: 0 },
+      })
+      expect(yield* Fiber.join(next)).toEqual({ type: "directory", size: 0, mtimeMs: 0 })
+    }),
+  )
+
+  it.effect("reports a refusal the call cannot express as Failed, and the ones it can as themselves", () =>
+    Effect.gen(function* () {
+      const writing = yield* serving
+      const write = yield* Effect.forkChild(writing.machine.environment.files.write("/work/a", bytes("x")), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(writing.replies, {
+        type: "fs",
+        req: 1,
+        ok: false,
+        error: { kind: "not_found", message: "gone" },
+      })
+      const refused = yield* Fiber.join(write).pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(Environment.Failed)
+      if (refused instanceof Environment.Failed) expect(String(refused.cause)).toContain("gone")
+
+      const stating = yield* serving
+      const stat = yield* Effect.forkChild(stating.machine.environment.files.stat("/work"), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(stating.replies, {
+        type: "fs",
+        req: 1,
+        ok: false,
+        error: { kind: "not_found", message: "gone" },
+      })
+      expect(yield* Fiber.join(stat).pipe(Effect.flip)).toBeInstanceOf(Environment.NotFound)
+
+      const listing = yield* serving
+      const list = yield* Effect.forkChild(listing.machine.environment.files.list("/work"), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(listing.replies, {
+        type: "fs",
+        req: 1,
+        ok: false,
+        error: { kind: "wrong_kind", message: "a file", actual: "file" },
+      })
+      expect(yield* Fiber.join(list).pipe(Effect.flip)).toMatchObject({
+        _tag: "Environment.WrongKind",
+        actual: "file",
+      })
     }),
   )
 })
@@ -929,6 +1032,25 @@ describe("machine stdio", () => {
       yield* Fiber.join(yield* Deferred.await(writer))
       expect(worker.runs[0].input).toEqual([bytes("stream")])
       expect(worker.runs[0].inputClosed).toBe(false)
+      yield* worker.runs[0].exit(0)
+      expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+    }),
+  )
+
+  it.effect("closes remote stdin on piped input stream failure when endOnDone is not false", () =>
+    Effect.gen(function* () {
+      const { worker, environment } = yield* ready
+      const writer = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>()
+      const failing = Stream.concat(
+        Stream.make(bytes("head")),
+        Stream.fail(
+          PlatformError.systemError({ _tag: "Unknown", module: "test", method: "stdin", description: "boom" }),
+        ),
+      ).pipe(Stream.onStart(Effect.withFiber((fiber) => Deferred.succeed(writer, fiber))))
+      const handle = yield* environment.spawner.spawn(ChildProcess.make("cat", { cwd: "/work", stdin: failing }))
+      yield* Fiber.await(yield* Deferred.await(writer))
+      expect(worker.runs[0].input).toEqual([bytes("head")])
+      expect(worker.runs[0].inputClosed).toBe(true)
       yield* worker.runs[0].exit(0)
       expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
     }),
@@ -1343,6 +1465,160 @@ describe("machine wire", () => {
         same(fromWorker, json)
 
       expect(Object.hasOwn(Schema.decodeUnknownSync(Machine.Hello)(hello()), "capabilities")).toBe(false)
+    }),
+  )
+
+  const openLink = (machine: Machine.Interface, overrides?: Partial<Machine.Hello>) =>
+    Effect.gen(function* () {
+      const queue = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+      const sent: Machine.ToWorker[] = []
+      const busy: boolean[] = []
+      const fiber = yield* Effect.forkChild(
+        machine.connect({
+          hello: { ...hello(), ...overrides },
+          send: (message) => void sent.push(message),
+          messages: Stream.fromQueue(queue),
+          busy: (value) => void busy.push(value),
+        }),
+        { startImmediately: true },
+      )
+      return {
+        sent,
+        busy,
+        fiber,
+        reply: (message: Exclude<Machine.FromWorker, Machine.Hello>) => Queue.offerUnsafe(queue, message),
+        close: () => {
+          Queue.endUnsafe(queue)
+          return Fiber.join(fiber)
+        },
+      }
+    })
+
+  it.effect(
+    "drains in-flight RPCs on the previous link after a same-instance replacement while routing new calls to current",
+    () =>
+      Effect.gen(function* () {
+        const machine = Machine.make(Environment.ID.make("gpu"))
+        const first = yield* openLink(machine)
+        const oldStat = yield* Effect.forkChild(machine.environment.files.stat("/old"), { startImmediately: true })
+        const oldReq = first.sent[0]?.type === "fs" ? first.sent[0].req : -1
+
+        // Same worker instance switches transport while /old is still in flight on `first`.
+        const second = yield* openLink(machine)
+        expect(second.busy).toEqual([true])
+        expect(oldStat.pollUnsafe()).toBeUndefined()
+        expect(first.fiber.pollUnsafe()).toBeUndefined()
+
+        // New RPCs immediately route to `second`.
+        const newStat = yield* Effect.forkChild(machine.environment.files.stat("/new"), { startImmediately: true })
+        const newReq = second.sent[0]?.type === "fs" ? second.sent[0].req : -1
+        second.reply({ type: "fs", req: newReq, ok: true, result: { type: "file", size: 7, mtimeMs: 1 } })
+        expect(yield* Fiber.join(newStat)).toEqual({ type: "file", size: 7, mtimeMs: 1 })
+
+        // Reply for `/old` arrives on `first`: settles oldStat, ends `first` cleanly, and keeps `second` connected.
+        first.reply({ type: "fs", req: oldReq, ok: true, result: { type: "file", size: 42, mtimeMs: 2 } })
+        expect(yield* Fiber.join(oldStat)).toEqual({ type: "file", size: 42, mtimeMs: 2 })
+        yield* Fiber.join(first.fiber)
+        expect(second.fiber.pollUnsafe()).toBeUndefined()
+        expect(second.busy).toEqual([true, false])
+        expect(machine.status()._tag).toBe("Connected")
+        yield* second.close()
+      }),
+  )
+
+  it.effect("records peer links on the active link when a peer-accept reply arrives on a draining link", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const first = yield* openLink(machine)
+      const linkID = Machine.PeerLink.make("link-drain")
+      const accepting = yield* Effect.forkChild(
+        machine.peer({ type: "peer-accept", link: linkID, key: "peer-key" }),
+        { startImmediately: true },
+      )
+      const peerReq = first.sent[0]?.type === "peer-accept" ? first.sent[0].req : -1
+
+      const second = yield* openLink(machine)
+      first.reply({ type: "peer", req: peerReq, ok: true })
+      yield* Fiber.join(accepting)
+      yield* Fiber.join(first.fiber)
+
+      expect(machine.links().has(linkID)).toBe(true)
+      expect(second.busy).toEqual([true])
+      yield* second.close()
+    }),
+  )
+
+  it.effect("fails unanswered RPCs on a draining link after 5 seconds without disconnecting the current link", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const first = yield* openLink(machine)
+      const oldStat = yield* Effect.forkChild(machine.environment.files.stat("/stuck"), { startImmediately: true })
+      const second = yield* openLink(machine)
+      yield* Effect.yieldNow
+
+      yield* TestClock.adjust("4999 millis")
+      expect(oldStat.pollUnsafe()).toBeUndefined()
+      expect(first.fiber.pollUnsafe()).toBeUndefined()
+
+      yield* TestClock.adjust("1 millis")
+      const error = yield* Fiber.join(oldStat).pipe(Effect.flip)
+      expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
+      yield* Fiber.join(first.fiber)
+      expect(second.fiber.pollUnsafe()).toBeUndefined()
+      expect(machine.status()._tag).toBe("Connected")
+
+      // `second` continues serving RPCs after `first` timed out.
+      const probe = yield* Effect.forkChild(machine.environment.files.stat("/after"), { startImmediately: true })
+      const probeReq = second.sent[0]?.type === "fs" ? second.sent[0].req : -1
+      second.reply({ type: "fs", req: probeReq, ok: true, result: { type: "file", size: 1, mtimeMs: 3 } })
+      expect(yield* Fiber.join(probe)).toEqual({ type: "file", size: 1, mtimeMs: 3 })
+      yield* second.close()
+    }),
+  )
+
+  it.effect("fails previous pending RPCs immediately when a restarted worker instance connects", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const first = yield* openLink(machine)
+      const oldStat = yield* Effect.forkChild(machine.environment.files.stat("/old"), { startImmediately: true })
+      const second = yield* openLink(machine, { instance: Machine.Instance.make("restarted") })
+
+      const error = yield* Fiber.join(oldStat).pipe(Effect.flip)
+      expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
+      yield* Fiber.join(first.fiber)
+      expect(second.fiber.pollUnsafe()).toBeUndefined()
+      yield* second.close()
+    }),
+  )
+
+  it.effect("does not report busy on a draining link while reconciling missing processes", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const first = yield* openLink(machine)
+
+      const started = yield* Effect.forkChild(machine.environment.spawner.spawn(command), { startImmediately: true })
+      const startMsg = first.sent.find((message) => message.type === "start")
+      expect(startMsg?.type).toBe("start")
+      if (startMsg?.type === "start") first.reply({ type: "started", id: startMsg.id, pid: 100 })
+      const handle = yield* Fiber.join(started)
+      const oldStat = yield* Effect.forkChild(machine.environment.files.stat("/old"), { startImmediately: true })
+      const statMsg = first.sent.find((message) => message.type === "fs")
+      const oldReq = statMsg?.type === "fs" ? statMsg.req : -1
+      // Snapshot busy count before replacement: `first` must not receive any callback while reconciling.
+      const beforeReplace = first.busy.length
+
+      // Same-instance reconnect without listing the running process deletes it during reconciliation while `first` drains.
+      const second = yield* openLink(machine)
+      expect(first.busy.slice(beforeReplace)).toEqual([])
+      expect(second.busy).toEqual([true])
+      expect(cause(yield* handle.exitCode.pipe(Effect.flip))).toBeInstanceOf(Machine.ProcessLost)
+
+      first.reply({ type: "fs", req: oldReq, ok: true, result: { type: "file", size: 9, mtimeMs: 1 } })
+      expect(yield* Fiber.join(oldStat)).toEqual({ type: "file", size: 9, mtimeMs: 1 })
+      yield* Fiber.join(first.fiber)
+      expect(first.busy.slice(beforeReplace)).toEqual([])
+      expect(second.busy).toEqual([true, false])
+      yield* second.close()
     }),
   )
 })

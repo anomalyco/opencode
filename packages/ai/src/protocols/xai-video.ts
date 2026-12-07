@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "xai-video", name: "xAI Video", provider: "xai" })
@@ -122,7 +122,7 @@ const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Reques
         resolution: request.resolution,
         generate_audio: request.sound,
       },
-      nativeOptions(request.providerOptions),
+      nativeOptions(request.native),
       request.http?.body,
     ) ?? {},
   )
@@ -184,7 +184,7 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
     ],
     // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds.
     usage: ProviderShared.xaiUsage(decoded.usage),
-    providerMetadata: {
+    native: {
       xai: {
         requestId: context.token,
         model: decoded.model ?? undefined,
@@ -208,10 +208,10 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   result: { path: statusPath, decode: decodeResult },
 })
 
-// `providerOptions.mode` sends the native `video` source to the edit or extension endpoint.
+// `native.mode` sends the native `video` source to the edit or extension endpoint.
 const startPath = (request: Request) => {
-  if (request.providerOptions?.mode === "edit") return EDIT_PATH
-  if (request.providerOptions?.mode === "extend") return EXTEND_PATH
+  if (request.native?.mode === "edit") return EDIT_PATH
+  if (request.native?.mode === "extend") return EXTEND_PATH
   return PATH
 }
 
