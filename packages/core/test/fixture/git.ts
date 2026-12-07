@@ -26,23 +26,44 @@ export async function initGit(directory: string, ...args: string[]) {
   await fs.appendFile(path.join(directory, ".git", "config"), repositoryConfig)
 }
 
+let remoteTemplate: Promise<{ readonly root: string; readonly originUrl: string }> | undefined
+
+function getRemoteTemplate() {
+  if (!remoteTemplate) {
+    remoteTemplate = (async () => {
+      const dir = await tmpdir("opencode-git-remote-tpl-")
+      const origin = path.join(dir.path, "origin.git")
+      const source = path.join(dir.path, "source")
+      const originUrl = pathToFileURL(origin).href
+      await git(dir.path, "init", "--bare", origin)
+      await initGit(source)
+      await fs.writeFile(path.join(source, "README.md"), "one\n")
+      await git(source, "add", "README.md")
+      await git(source, "commit", "-m", "initial")
+      await git(source, "branch", "-M", "main")
+      await git(source, "remote", "add", "origin", originUrl)
+      await git(source, "push", "-u", "origin", "main")
+      await git(dir.path, "--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/main")
+      return { root: dir.path, originUrl }
+    })()
+  }
+  return remoteTemplate
+}
+
 export async function gitRemote(root: string) {
+  const tpl = await getRemoteTemplate()
   const origin = path.join(root, "origin.git")
   const source = path.join(root, "source")
-  await git(root, "init", "--bare", origin)
-  await initGit(source)
-  await fs.writeFile(path.join(source, "README.md"), "one\n")
-  await git(source, "add", "README.md")
-  await git(source, "commit", "-m", "initial")
-  await git(source, "branch", "-M", "main")
-  await git(source, "remote", "add", "origin", pathToFileURL(origin).href)
-  await git(source, "push", "-u", "origin", "main")
-  await git(root, "--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/main")
+  await fs.cp(tpl.root, root, { recursive: true })
+  const remote = pathToFileURL(origin).href
+  const cfgPath = path.join(source, ".git", "config")
+  const cfg = await fs.readFile(cfgPath, "utf8")
+  await fs.writeFile(cfgPath, cfg.replace(tpl.originUrl, remote))
   return {
     root,
     source,
-    remote: pathToFileURL(origin).href,
-    reference: { ...Repository.parseRemote("owner/repo"), remote: pathToFileURL(origin).href },
+    remote,
+    reference: { ...Repository.parseRemote("owner/repo"), remote },
   }
 }
 

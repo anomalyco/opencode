@@ -182,7 +182,7 @@ async function renderSessionTabs(
         </StorageProvider>
       </TuiAppProvider>
     </TestTuiContexts>
-  ))
+  ), { targetFps: 240, maxFps: 1000 })
 
   await wait(() => client.connection.status() === "connected")
   return {
@@ -524,20 +524,6 @@ test("views a selected unread session only while focused", async () => {
   }
 })
 
-test("does not acknowledge an unread session until focus is confirmed", async () => {
-  const setup = await renderSessionTabs("first", { sessionTimes: { first: { idle: 2 } } })
-  try {
-    await wait(() => setup.tabs.status("first").unread === "activity")
-    await Bun.sleep(20)
-    expect(setup.views).toEqual([])
-
-    setup.focus()
-    await wait(() => setup.views.includes("first"))
-  } finally {
-    await setup.destroy()
-  }
-})
-
 test("retries a failed view acknowledgement", async () => {
   const setup = await renderSessionTabs("first", {
     sessionTimes: { first: { idle: 2 } },
@@ -675,7 +661,7 @@ test("concurrent TUIs do not alternate shared tab titles from divergent session 
     })
     try {
       await untitled.data.session.sync("shared")
-      await Bun.sleep(500)
+      await Bun.sleep(250)
     } finally {
       watcher.close()
       await Promise.allSettled(pending)

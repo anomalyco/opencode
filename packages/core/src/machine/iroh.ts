@@ -3,7 +3,7 @@ export * as Iroh from "./iroh.js"
 import type { BiStream, Endpoint, Incoming } from "@number0/iroh"
 import { Context, Effect, Option, Semaphore } from "effect"
 import { Identity } from "./identity.js"
-import loadBinding from "./iroh-binding.js"
+import loadBinding, { type Binding } from "./iroh-binding.js"
 import { Link } from "./link.js"
 import { Machines } from "./machines.js"
 
@@ -21,6 +21,8 @@ const MAX_HANDSHAKES = 32
 const DEADLINE = "10 seconds"
 /** As on the WebSocket route: how long a send waits on a peer that reads nothing before the connection is dropped. */
 const STALL = "60 seconds"
+/** As on the WebSocket route: how long `hello-refused` waits for the peer to acknowledge the stream before closing. */
+const CLOSING = "5 seconds"
 /** The WebSocket route's close: policy violation, no reason, for every connection the home ends. */
 const CLOSE = 1008n
 
@@ -34,28 +36,40 @@ export const Testing = Context.Reference<{
   readonly watch: (endpoint: Endpoint) => void
 }>("@opencode/MachineIroh/Testing", { defaultValue: () => ({ offline: false, load: loadBinding, watch: () => {} }) })
 
+export interface ListenOptions {
+  /**
+   * Custom Iroh relay server URLs (`http://` or `https://`), `false` or `[]` to disable relays (direct UDP only),
+   * or `undefined` to use n0's public relays.
+   */
+  readonly relays?: ReadonlyArray<string> | false
+}
+
 /**
  * Binds the home's endpoint with the home key and serves every link that arrives on it, each as the WebSocket route
  * serves one, until the scope closes. `admit` is asked before each connection, as the route reads its flag on each
  * upgrade. Fails when the binding is missing or cannot bind; links then keep coming over WebSockets only.
  */
-export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<boolean>) {
+export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<boolean>, options?: ListenOptions) {
   const testing = yield* Testing
   const identity = yield* Identity.Service
   const services = yield* Effect.context<Machines.Service | Identity.Service>()
   const binding = yield* Effect.tryPromise(() => testing.load())
   if (!binding) return yield* Effect.fail(new Error("no Iroh build for this platform"))
-  const builder = binding.Endpoint.builder()
-  // The development default: n0's public relays and address lookup.
-  if (testing.offline) {
-    builder.applyMinimal()
-    builder.bindAddr("127.0.0.1:0")
-  } else builder.applyN0()
-  builder.secretKey(Array.from(yield* identity.seed()))
-  builder.alpns([ALPN])
+  const seed = Array.from(yield* identity.seed())
+  const builder = yield* Effect.try(() => {
+    const builder = binding.Endpoint.builder()
+    configureBuilder(builder, binding, testing.offline, options?.relays)
+    builder.secretKey(seed)
+    builder.alpns([ALPN])
+    return builder
+  })
   const endpoint = yield* Effect.acquireRelease(
     Effect.tryPromise(() => builder.bind()),
     (endpoint) => Effect.promise(() => endpoint.close()),
+  )
+  const machines = yield* Machines.Service
+  machines.configureRelays(
+    !testing.offline && Array.isArray(options?.relays) && options.relays.length > 0 ? "custom" : "public",
   )
   testing.watch(endpoint)
   const handshakes = Semaphore.makeUnsafe(MAX_HANDSHAKES)
@@ -71,35 +85,84 @@ export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<b
   return endpoint
 })
 
+function configureBuilder(
+  builder: ReturnType<Binding["Endpoint"]["builder"]>,
+  binding: Binding,
+  offline: boolean,
+  relays: ReadonlyArray<string> | false | undefined,
+) {
+  if (offline) {
+    builder.applyMinimal()
+    builder.bindAddr("127.0.0.1:0")
+    return
+  }
+  if (relays === false || (Array.isArray(relays) && relays.length === 0)) {
+    builder.applyN0DisableRelay()
+    return
+  }
+  // applyN0() must precede relayMode(): Endpoint.builder() starts empty without a crypto provider or pkarr discovery,
+  // and calling applyN0() afterwards silently overwrites the custom relay map with n0 defaults.
+  builder.applyN0()
+  if (relays !== undefined) builder.relayMode(binding.RelayMode.customFromUrls([...relays]))
+}
+
+const flush = (stream: BiStream) =>
+  Effect.tryPromise(async () => {
+    await stream.send.finish()
+    await stream.send.stopped()
+  }).pipe(Effect.timeoutOption(CLOSING), Effect.ignore)
+
 /** One connection, from its QUIC handshake to the end of its link, as the WebSocket route serves an upgrade. */
 const serve = (incoming: Incoming, handshakes: Semaphore.Semaphore, admit: Effect.Effect<boolean>) =>
   Effect.gen(function* () {
     const on = yield* admit
     if (!on) return yield* Effect.promise(() => incoming.refuse())
-    const admitted = yield* handshakes.withPermitsIfAvailable(1)(
-      Effect.gen(function* () {
-        const connection = yield* Effect.acquireRelease(
-          Effect.tryPromise(async (signal) => {
-            const connection = await (await incoming.accept()).connect()
-            // The native handshake keeps running after Effect abandons it.
-            if (signal.aborted) connection.close(CLOSE, [])
-            return connection
-          }).pipe(Effect.timeout(DEADLINE)),
-          (connection) => Effect.sync(() => connection.close(CLOSE, [])),
-        )
-        const stream = yield* Effect.tryPromise(() => connection.acceptBi()).pipe(Effect.timeout(DEADLINE))
-        return yield* Link.serve({
-          ...carrier(stream, () => connection.close(CLOSE, [])),
-          describe: () => {
-            const path = connection.paths().find((path) => path.isSelected)
-            return {
-              kind: "iroh",
-              ...(path ? { path: path.isRelay ? "relayed" : "direct", rtt: path.rttMs } : {}),
-            }
-          },
-        })
-      }),
-    )
+    const state: { refused?: BiStream } = {}
+    const admitted = yield* handshakes
+      .withPermitsIfAvailable(1)(
+        Effect.gen(function* () {
+          const connection = yield* Effect.acquireRelease(
+            Effect.tryPromise(async (signal) => {
+              const connection = await (await incoming.accept()).connect()
+              // The native handshake keeps running after Effect abandons it.
+              if (signal.aborted) connection.close(CLOSE, [])
+              return connection
+            }).pipe(Effect.timeout(DEADLINE)),
+            (connection) => Effect.sync(() => connection.close(CLOSE, [])),
+          )
+          const stream = yield* Effect.tryPromise(() => connection.acceptBi()).pipe(Effect.timeout(DEADLINE))
+          return yield* Link.serve(
+            {
+              ...carrier(stream, () => connection.close(CLOSE, [])),
+              describe: () => {
+                // Iroh selects one path per remote key, not per connection: when a worker dials again while its old
+                // connection is still open (a restart, or a redial before the idle timeout), the old connection's path
+                // stays selected and the home never selects one on the new connection. Fall back to direct before relayed,
+                // then the lowest round trip.
+                const paths = connection.paths()
+                const path =
+                  paths.find((path) => path.isSelected) ??
+                  paths.toSorted((a, b) => Number(a.isRelay) - Number(b.isRelay) || a.rttMs - b.rttMs)[0]
+                return {
+                  type: "iroh",
+                  ...(path ? { route: { path: path.isRelay ? "relayed" : "direct", rtt: path.rttMs } } : {}),
+                }
+              },
+            },
+            {},
+            {
+              helloRefused: () => {
+                state.refused = stream
+              },
+            },
+          )
+        }),
+      )
+      .pipe(
+        Effect.catch((error) =>
+          (state.refused ? flush(state.refused) : Effect.void).pipe(Effect.andThen(Effect.fail(error))),
+        ),
+      )
     if (Option.isNone(admitted)) return yield* Effect.promise(() => incoming.refuse())
     const machines = yield* Machines.Service
     yield* machines.connect(admitted.value.machine, admitted.value.connection)

@@ -21,13 +21,13 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
         Effect.gen(function* () {
           const path = yield* decodeRequestPath(ctx.request.url)
           const fs = yield* FileSystem.Service
-          const file = yield* fs
-            .read({ path })
-            .pipe(
-              Effect.mapError(
-                (error) => new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` }),
-              ),
-            )
+          const file = yield* fs.read({ path }).pipe(
+            Effect.catchTags({
+              "FileSystem.NotFoundError": (error) =>
+                Effect.fail(new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` })),
+              "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
+            }),
+          )
           return serveFile(ctx.request, file, ContentHeaders.download({ path, mime: file.mime }))
         }),
       )
@@ -35,13 +35,15 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
         response(
           Effect.gen(function* () {
             const fs = yield* FileSystem.Service
-            return yield* fs
-              .list(ctx.query)
-              .pipe(
-                Effect.mapError(
-                  (error) => new FileNotFoundError({ path: error.path, message: `Directory not found: ${error.path}` }),
-                ),
-              )
+            return yield* fs.list(ctx.query).pipe(
+              Effect.catchTags({
+                "FileSystem.NotFoundError": (error) =>
+                  Effect.fail(
+                    new FileNotFoundError({ path: error.path, message: `Directory not found: ${error.path}` }),
+                  ),
+                "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
+              }),
+            )
           }),
         ),
       )
@@ -49,7 +51,7 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
         response(
           Effect.gen(function* () {
             const fs = yield* FileSystem.Service
-            return yield* fs.find(ctx.query)
+            return yield* fs.find(ctx.query).pipe(Effect.mapError(serviceUnavailable))
           }),
         ),
       )
@@ -57,7 +59,9 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
         response(
           Effect.gen(function* () {
             const fs = yield* FileSystem.Service
-            return yield* fs.write({ path: ctx.query.path, data: ctx.payload })
+            return yield* fs
+              .write({ path: ctx.query.path, data: ctx.payload })
+              .pipe(Effect.mapError(serviceUnavailable))
           }),
         ),
       )
@@ -72,13 +76,13 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
           const fs = yield* FileSystem.Service
           const location = yield* Location.Service
           // Same confinement as read: the file must exist inside the location.
-          yield* fs
-            .read({ path: RelativePath.make(ctx.payload.path) })
-            .pipe(
-              Effect.mapError(
-                (error) => new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` }),
-              ),
-            )
+          yield* fs.read({ path: RelativePath.make(ctx.payload.path) }).pipe(
+            Effect.catchTags({
+              "FileSystem.NotFoundError": (error) =>
+                Effect.fail(new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` })),
+              "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
+            }),
+          )
           yield* fileWatch
             .watch({
               location: { directory: location.directory, workspaceID: location.workspaceID },
@@ -105,6 +109,9 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
   }),
 )
 
+const serviceUnavailable = (error: FileSystem.UnavailableError) =>
+  new ServiceUnavailableError({ message: error.message, service: "filesystem" })
+
 function decodeRequestPath(url: string) {
   const raw = new URL(url, "http://localhost").pathname.slice(13)
   return Effect.try({
@@ -113,7 +120,7 @@ function decodeRequestPath(url: string) {
   })
 }
 
-function serveFile(
+export function serveFile(
   request: HttpServerRequest.HttpServerRequest,
   file: FileSystem.File,
   content: ReturnType<typeof ContentHeaders.download>,
@@ -123,9 +130,10 @@ function serveFile(
     onSome: (mtime) => mtime.getTime().toString(16),
   })}"`
   const lastModified = Option.getOrUndefined(Option.map(file.mtime, (mtime) => mtime.toUTCString()))
-  // Clients must revalidate after agent edits; no-transform keeps compression from changing Content-Length.
+  // Clients must revalidate after agent edits; private keeps shared proxies from caching ticketed/auth files,
+  // and no-transform keeps compression from changing Content-Length.
   const validators = {
-    "cache-control": "no-cache, no-transform",
+    "cache-control": "private, no-cache, no-transform",
     etag,
     ...(lastModified === undefined ? {} : { "last-modified": lastModified }),
   }
@@ -140,7 +148,11 @@ function serveFile(
   if (range === "unsatisfiable")
     return HttpServerResponse.empty({
       status: 416,
-      headers: { "accept-ranges": "bytes", "content-range": `bytes */${file.size}` },
+      headers: {
+        "accept-ranges": "bytes",
+        "cache-control": "private, no-store",
+        "content-range": `bytes */${file.size}`,
+      },
     })
 
   const offset = range?.start ?? 0

@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test"
 import type { ComposerPrompt } from "../types"
-import { editorMatchesPrompt, getCursorPosition, isEditorDomBlank, isPromptInlineBlank, setCursorPosition } from "./dom"
+import {
+  activeSuggestionOptionID,
+  editorMatchesPrompt,
+  getCursorPosition,
+  isEditorDomBlank,
+  isPromptInlineBlank,
+  setCursorPosition,
+  suggestionOptionID,
+} from "./dom"
 
 const br = () => document.createElement("br")
 
@@ -79,11 +87,32 @@ const part = (content: string) => ({ type: "text" as const, content, start: 0, e
 
 const filePart = { type: "file" as const, path: "src/a.ts", content: "@file", start: 0, end: 0 }
 
+const attachmentMentionPart = {
+  type: "attachment" as const,
+  attachmentID: "att",
+  filename: "a.png",
+  mime: "image/png",
+  content: "@a.png",
+  start: 0,
+  end: 0,
+}
+
 const attachment = { type: "path" as const, id: "att", filename: "a.png", mime: "image/png", path: "/tmp/a.png" }
 
 const fileMention = () => {
   const element = pill()
   element.dataset.path = "src/a.ts"
+
+  return element
+}
+
+const attachmentMention = () => {
+  const element = document.createElement("span")
+  element.dataset.mention = "attachment"
+  element.dataset.attachmentId = "att"
+  element.dataset.filename = "a.png"
+  element.dataset.mime = "image/png"
+  element.textContent = "@a.png"
 
   return element
 }
@@ -137,6 +166,18 @@ test.each<{ name: string; dom: () => HTMLElement; prompt: ComposerPrompt; matche
     prompt: prompt({ ...filePart, path: "src/b.ts" }),
     matches: false,
   },
+  {
+    name: "an attachment mention",
+    dom: () => editor(attachmentMention()),
+    prompt: prompt(attachment, attachmentMentionPart),
+    matches: true,
+  },
+  {
+    name: "an attachment mention with another id",
+    dom: () => editor(attachmentMention()),
+    prompt: prompt(attachment, { ...attachmentMentionPart, attachmentID: "other" }),
+    matches: false,
+  },
   { name: "a break where the prompt has text", dom: () => editor(br()), prompt: prompt(part("a")), matches: false },
 ])("matches the editor against the prompt: $name", (row) => {
   expect(editorMatchesPrompt(row.dom(), row.prompt)).toBe(row.matches)
@@ -165,4 +206,13 @@ test("reads no caret for a range or a selection outside the editor", () => {
 
   container.remove()
   outside.remove()
+})
+
+test("the active suggestion option ID is a valid IDREF for aria-activedescendant", () => {
+  const items = [{ id: "file:My Notes/plan.md" }, { id: "agent:build" }]
+
+  expect(activeSuggestionOptionID("list", items, "file:My Notes/plan.md")).toBe("list-option-0")
+  expect(activeSuggestionOptionID("list", items, "agent:build")).toBe(suggestionOptionID("list", 1))
+  expect(activeSuggestionOptionID("list", items, "missing")).toBeUndefined()
+  expect(activeSuggestionOptionID("list", items)).toBeUndefined()
 })

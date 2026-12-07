@@ -22,14 +22,14 @@ unicode-width.workspace = true
 opencode-api-types.workspace = true
 url.workspace = true
 ring.workspace = true
-mlua = { workspace = true, optional = true }
+psychoscript = { workspace = true, optional = true }
 
 [features]
 # Disable the JS host at runtime with `OPENCODE_PLUGIN_JS=0`.
-default = ["ts", "luau"]
+default = ["ts", "script"]
 ts = []
-# Disable Luau at runtime with `OPENCODE_PLUGIN_LUAU=0`.
-luau = ["dep:mlua"]
+# Disable script plugins at runtime with `OPENCODE_PLUGIN_SCRIPT=0`.
+script = ["dep:psychoscript"]
 
 [target.'cfg(unix)'.dependencies]
 # Who owns the approvals file, and opening it without following a link.

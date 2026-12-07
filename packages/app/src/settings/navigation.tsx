@@ -1,7 +1,10 @@
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
 import { Tabs } from "@opencode/ui/tabs"
+import { Tooltip } from "@opencode/ui/tooltip"
+import { createMediaQuery } from "@solid-primitives/media"
 import {
   createEffect,
   ErrorBoundary,
@@ -14,6 +17,7 @@ import {
   type ParentProps,
 } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
 import { ErrorPage } from "@/shell/errors/error"
 import { CollapsedSidebarToggleSpace } from "@/shell/sidebar-toggle"
 import { useSettingsSurface } from "./surface"
@@ -52,14 +56,20 @@ export function SettingsNavigation(props: {
   value: string
   groups: readonly SettingsNavGroup[]
   backLabel: string
+  hideBack?: boolean
   onBack: () => void
   onChange: (value: string) => void
   mobileAction?: JSX.Element
   children: JSX.Element
 }) {
   const surface = useSettingsSurface()
+  const platform = usePlatform()
+  const mobile = createMediaQuery("(max-width: 767px)")
   const searchable = () => surface.view().type === "root"
   const language = useLanguage()
+
+  const showBack = () => surface.search.canReturn() || !props.hideBack
+  const canPopOut = () => surface.canPopOut() && (!mobile() || platform.platform === "desktop")
 
   const back = () => {
     if (surface.search.canReturn()) return surface.search.back()
@@ -67,6 +77,20 @@ export function SettingsNavigation(props: {
   }
 
   const backLabel = () => (surface.search.canReturn() ? language.t("settings.backToSettings") : props.backLabel)
+
+  const popOutButton = () => (
+    <Tooltip placement="bottom" value={language.t("settings.openInNewWindow")}>
+      <IconButton
+        type="button"
+        variant="ghost-muted"
+        size="normal"
+        data-action="settings-pop-out"
+        icon={<Icon name="square-arrow-top-right" />}
+        aria-label={language.t("settings.openInNewWindow")}
+        onClick={() => void surface.popOut()}
+      />
+    </Tooltip>
+  )
 
   const current = () => props.groups.flatMap((group) => group.items).find((item) => item.value === props.value)
 
@@ -116,13 +140,16 @@ export function SettingsNavigation(props: {
           {/* Starts after the shell's 8px inset and this row's 16px padding. Its 32px height makes the row 48px tall,
               like the session header, so the back button centers on the collapsed sidebar toggle's line. */}
           <CollapsedSidebarToggleSpace start={24} class="h-8" />
-          <button type="button" class="settings-back" onClick={back}>
-            <Icon name="arrow-left" class="settings-back-icon" />
-            <span>{backLabel()}</span>
-          </button>
+          <Show when={showBack()}>
+            <button type="button" class="settings-back" onClick={back}>
+              <Icon name="arrow-left" class="settings-back-icon" />
+              <span>{backLabel()}</span>
+            </button>
+          </Show>
         </div>
         <div class="settings-mobile-actions">
           {props.mobileAction}
+          <Show when={canPopOut()}>{popOutButton()}</Show>
           <Menu placement="bottom-end" gutter={8}>
             <Menu.Trigger as={Button} size="normal" variant="outline" class="settings-mobile-menu-trigger">
               <span>{current()?.label}</span>
@@ -165,10 +192,17 @@ export function SettingsNavigation(props: {
       </div>
       <aside class="settings-sidebar" data-searchable={searchable()}>
         <div class="settings-nav">
-          <button type="button" class="settings-back" onClick={back}>
-            <Icon name="arrow-left" class="settings-back-icon" />
-            <span>{backLabel()}</span>
-          </button>
+          <Show when={showBack() || canPopOut()}>
+            <div class="settings-nav-header">
+              <Show when={showBack()} fallback={<span />}>
+                <button type="button" class="settings-back" onClick={back}>
+                  <Icon name="arrow-left" class="settings-back-icon" />
+                  <span>{backLabel()}</span>
+                </button>
+              </Show>
+              <Show when={canPopOut()}>{popOutButton()}</Show>
+            </div>
+          </Show>
           <Show when={searchable()}>
             <SettingsSearch />
           </Show>

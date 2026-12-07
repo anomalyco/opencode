@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect } from "bun:test"
 import { createECDH, createDecipheriv, hkdfSync } from "node:crypto"
-import { DateTime, Effect, Layer } from "effect"
+import { Context, DateTime, Deferred, Duration, Effect, Layer } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import type { Instance } from "@opencode/core/instance"
+import { Job } from "@opencode/core/job"
+import type { Recovery } from "@opencode/core/job/recovery"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { PushCrypto } from "@opencode/core/push/crypto"
@@ -22,11 +27,16 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import { testEffect } from "./lib/effect"
 import { waitUntil } from "./lib/eventually"
 
 let boxes: string[] = []
+/** The directories of Locations that have shut down. */
+let closed: string[] = []
 let silent: unknown[] = []
+let active = new Set<Session.ID>()
+let background: Recovery[] = []
 
 const relay = async (input: Request | string | URL, init?: RequestInit) => {
   const text = input instanceof Request ? await input.text() : String(init?.body)
@@ -39,8 +49,13 @@ const relay = async (input: Request | string | URL, init?: RequestInit) => {
 const parentID = Session.ID.make("ses_push_parent")
 const childID = Session.ID.make("ses_push_child")
 const grandchildID = Session.ID.make("ses_push_grandchild")
+const messageID = SessionMessage.ID.create()
 
-const session = (id: Session.ID, title: string, parent?: Session.ID) =>
+const idleID = Session.ID.make("ses_push_idle")
+const running = Location.Ref.make({ directory: AbsolutePath.make("/tmp/push") })
+const idle = Location.Ref.make({ directory: AbsolutePath.make("/tmp/push-idle") })
+
+const session = (id: Session.ID, title: string, parent?: Session.ID, location = running) =>
   Session.Info.make({
     id,
     parentID: parent,
@@ -49,27 +64,71 @@ const session = (id: Session.ID, title: string, parent?: Session.ID) =>
     cost: Money.USD.zero,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
-    location: Location.Ref.make({ directory: AbsolutePath.make("/tmp/push") }),
+    location,
   })
 
 const sessions = new Map([
   [parentID, session(parentID, "Fix the login bug")],
-  [childID, session(childID, "Look for the cause", parentID)],
+  [childID, session(childID, "Look for the cause", parentID, idle)],
   [grandchildID, session(grandchildID, "Read the logs", childID)],
+  [idleID, session(idleID, "Tidy the docs", undefined, idle)],
 ])
 
+const nodes = LayerNode.group([
+  PushWatcher.node,
+  PushSender.node,
+  PushList.node,
+  KV.node,
+  Bus.node,
+  LocationServiceMap.node,
+])
 const it = testEffect(
-  LayerNode.compile(LayerNode.group([PushWatcher.node, PushSender.node, PushList.node, KV.node, Bus.node]), {
+  LayerNode.compile(nodes, {
     replacements: [
       LayerNodePlatform.httpFetch.replace(LayerNodePlatform.fetchLayer(relay)),
       Session.node.replace(
         Layer.mock(Session.Service, {
           get: (id) => Effect.succeed(sessions.get(id)!),
+          active: Effect.sync(() => active),
+          messages: () =>
+            Effect.succeed([
+              SessionMessage.Assistant.make({
+                id: messageID,
+                type: "assistant",
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
+                content: [
+                  { type: "reasoning", text: "Check the session code", time: { created: DateTime.makeUnsafe(0) } },
+                  { type: "text", text: "Fixed the login bug." },
+                ],
+                time: { created: DateTime.makeUnsafe(0) },
+              }),
+            ]),
           revert: {
             stage: () => Effect.die(new Error("unused")),
             clear: () => Effect.die(new Error("unused")),
             commit: () => Effect.die(new Error("unused")),
           },
+        }),
+      ),
+      // Each Location has only its plugin hooks, kept until invalidated like in production.
+      LocationServiceMap.node.replace(
+        Layer.effect(
+          LocationServiceMap.Service,
+          makeLocationServiceMap(
+            (ref) =>
+              Layer.merge(
+                LayerNode.compile(PluginHooks.node),
+                Layer.effectDiscard(Effect.addFinalizer(() => Effect.sync(() => closed.push(ref.directory)))),
+              ) as unknown as Layer.Layer<Instance.Services, Instance.Error>,
+            { idleTimeToLive: Duration.infinity },
+          ),
+        ),
+      ),
+      Job.node.replace(
+        Layer.mock(Job.Service, {
+          get: () => Effect.succeed(undefined),
+          runningBackground: Effect.sync(() => background),
         }),
       ),
     ],
@@ -83,7 +142,7 @@ const phone = Effect.fn(function* () {
   const keys = createECDH("prime256v1")
   keys.generateKeys()
   const registered = yield* list.register(Push.DeviceID.make(id), {
-    callbackURL: `${PushList.relays[0]}/v2/notify/ok`,
+    callbackURL: "https://relay.example.com/v2/notify/ok",
     expiresAt: Date.now() + 86_400_000,
     publicKey: keys.getPublicKey("base64"),
     platform: "android",
@@ -117,7 +176,10 @@ const step = (sessionID: Session.ID) =>
 
 beforeEach(() => {
   boxes = []
+  closed = []
   silent = []
+  active = new Set()
+  background = []
 })
 
 describe("PushWatcher", () => {
@@ -133,33 +195,75 @@ describe("PushWatcher", () => {
       yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID: parentID, reason: "user" })
       yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
       yield* step(parentID)
-      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      const succeeded = yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
       yield* waitUntil(Effect.sync(() => boxes.length === 1))
-      yield* bus.publish(SessionEvent.Execution.Failed, {
+      const failed = yield* bus.publish(SessionEvent.Execution.Failed, {
         sessionID: parentID,
-        error: { type: "unknown", message: "x" },
+        error: { type: "provider.rate-limit", message: "x", status: 429, retryAfterMs: 30_000 },
       })
       yield* waitUntil(Effect.sync(() => boxes.length === 2))
 
       expect(boxes.map((box) => open(key, box))).toEqual([
         {
           v: 1,
+          type: "turn",
           id: parentID,
-          type: "session.idle",
+          time: succeeded.created,
           sessionID: parentID,
+          directory: "/tmp/push",
           title: "Fix the login bug",
           body: "Finished",
-          data: { outcome: "succeeded" },
+          data: {
+            outcome: "succeeded",
+            messageID,
+            idleMessageID: SessionMessage.ID.fromEvent(succeeded.id),
+            text: "Fixed the login bug.",
+          },
         },
         {
           v: 1,
+          type: "turn",
           id: parentID,
-          type: "session.idle",
+          time: failed.created,
           sessionID: parentID,
+          directory: "/tmp/push",
           title: "Fix the login bug",
           body: "Failed",
-          data: { outcome: "failed" },
+          data: {
+            outcome: "failed",
+            idleMessageID: SessionMessage.ID.fromEvent(failed.id),
+            error: { type: "provider.rate-limit", message: "x", status: 429, retryAfterMs: 30_000 },
+          },
         },
+      ])
+    }),
+  )
+
+  it.live("holds a finished turn while a subagent runs, and counts the background work still running", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const key = yield* phone()
+
+      active = new Set([parentID, childID])
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Failed, {
+        sessionID: parentID,
+        error: { type: "unknown", message: "x" },
+      })
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+
+      // A grandchild reports to the child, and a shell may never end, so neither holds the push.
+      active = new Set([parentID, grandchildID])
+      background = [{ kind: "shell", sessionID: parentID, shellID: "sh_1", command: "bun dev" }]
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => boxes.length === 2))
+
+      expect(boxes.map((box) => open(key, box).data)).toMatchObject([
+        { outcome: "failed", background: { subagent: 1 } },
+        { outcome: "succeeded", background: { shell: 1, subagent: 1 } },
       ])
     }),
   )
@@ -172,40 +276,90 @@ describe("PushWatcher", () => {
         id: Form.ID.make(id),
         sessionID,
         title: "Questions",
-        metadata: { kind },
-        fields: [{ key: "q0", title: "Database", description: "Which database?", type: "string" }],
+        metadata: { kind, tool: { messageID: "msg_1", id: "call_1" } },
+        fields: [
+          {
+            key: "q0",
+            title: "Database",
+            description: "Which database?",
+            type: "string",
+            options: [
+              { value: "Postgres", label: "Postgres", description: "The production database" },
+              { value: "sqlite", label: "SQLite" },
+            ],
+            custom: true,
+          },
+          { key: "q1", title: "Seed", type: "boolean" },
+        ],
       })
 
       yield* bus.publish(Form.Event.Created, { form: form("frm_other", childID, "elicitation") })
       yield* bus.publish(Form.Event.Created, { form: form("frm_global", "global", "question") })
-      yield* bus.publish(Form.Event.Created, { form: form("frm_1", grandchildID, "question") })
+      const created = yield* bus.publish(Form.Event.Created, { form: form("frm_1", grandchildID, "question") })
       yield* waitUntil(Effect.sync(() => boxes.length === 1))
-      yield* bus.publish(Permission.Event.Asked, {
+      const asked = yield* bus.publish(Permission.Event.Asked, {
         id: Permission.ID.make("per_1"),
         sessionID: childID,
         action: "bash",
         resources: ["git push"],
+        save: ["git push *"],
+        source: { type: "tool", messageID: "msg_2", id: "call_2" },
+        message: "Pushes to main",
       })
       yield* waitUntil(Effect.sync(() => boxes.length === 2))
 
       expect(boxes.map((box) => open(key, box))).toEqual([
         {
           v: 1,
+          type: "form",
           id: "frm_1",
-          type: "question",
+          time: created.created,
           sessionID: parentID,
+          directory: "/tmp/push",
+          attention: true,
           title: "Fix the login bug",
           body: "Which database?",
-          data: { formID: "frm_1", sessionID: grandchildID },
+          data: {
+            formID: "frm_1",
+            replySessionID: grandchildID,
+            kind: "question",
+            fieldCount: 2,
+            source: { type: "tool", messageID: "msg_1", id: "call_1" },
+            fields: [
+              {
+                key: "q0",
+                type: "string",
+                title: "Database",
+                description: "Which database?",
+                custom: true,
+                options: [
+                  { label: "Postgres", description: "The production database" },
+                  { label: "SQLite", value: "sqlite" },
+                ],
+              },
+            ],
+          },
         },
         {
           v: 1,
-          id: "per_1",
           type: "permission",
+          id: "per_1",
+          time: asked.created,
           sessionID: parentID,
+          directory: "/tmp/push",
+          attention: true,
           title: "Fix the login bug",
           body: "Needs permission: bash",
-          data: { requestID: "per_1", sessionID: childID, action: "bash", resources: ["git push"] },
+          data: {
+            requestID: "per_1",
+            replySessionID: childID,
+            action: "bash",
+            resources: ["git push"],
+            save: ["git push *"],
+            decisions: ["once", "always", "reject"],
+            message: "Pushes to main",
+            source: { type: "tool", messageID: "msg_2", id: "call_2" },
+          },
         },
       ])
     }),
@@ -239,7 +393,9 @@ describe("PushWatcher", () => {
 
       yield* ask("per_1")
       yield* waitUntil(Effect.sync(() => boxes.length === 1))
-      yield* bus.publish(Permission.Event.Replied, {
+      // Nothing to save, so "always" isn't offered.
+      expect(open(key, boxes[0]!).data.decisions).toEqual(["once", "reject"])
+      const replied = yield* bus.publish(Permission.Event.Replied, {
         sessionID: childID,
         requestID: Permission.ID.make("per_1"),
         reply: "once",
@@ -252,24 +408,33 @@ describe("PushWatcher", () => {
           sessionID: childID,
           title: "Questions",
           metadata: { kind: "question" },
-          fields: [{ key: "q0", title: "Database", type: "string" }],
+          fields: [{ key: "q0", title: "Database", type: "string", custom: true }],
         },
       })
       yield* waitUntil(Effect.sync(() => boxes.length === 3))
-      yield* bus.publish(Form.Event.Cancelled, { id: Form.ID.make("frm_1"), sessionID: childID })
+      // A form with one field can be answered from the notification.
+      expect(open(key, boxes[2]!).data).toEqual({
+        formID: "frm_1",
+        replySessionID: childID,
+        kind: "question",
+        fieldCount: 1,
+        inlineReply: true,
+        fields: [{ key: "q0", type: "string", title: "Database", custom: true }],
+      })
+      const cancelled = yield* bus.publish(Form.Event.Cancelled, { id: Form.ID.make("frm_1"), sessionID: childID })
       yield* waitUntil(Effect.sync(() => boxes.length === 4))
 
       // An interrupted request gets no reply.
       yield* ask("per_2")
       yield* waitUntil(Effect.sync(() => boxes.length === 5))
-      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID: childID, reason: "user" })
+      const interrupted = yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID: childID, reason: "user" })
       yield* waitUntil(Effect.sync(() => boxes.length === 6))
 
       yield* step(parentID)
       yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
       yield* waitUntil(Effect.sync(() => boxes.length === 7))
       yield* prompt("synthetic")
-      yield* prompt("user")
+      const prompted = yield* prompt("user")
       yield* waitUntil(Effect.sync(() => boxes.length === 8))
 
       // Archiving or deleting the session removes whatever is still showing for it.
@@ -284,17 +449,17 @@ describe("PushWatcher", () => {
         expect(
           cleared()
             .slice(-2)
-            .map((item) => item.id)
+            .map((item) => item.ids[0])
             .sort(),
         ).toEqual([parentID, "per_3"].sort())
       }
 
       expect(silent.slice(0, 8)).toEqual([undefined, true, undefined, true, undefined, true, undefined, true])
       expect(cleared().slice(0, 4)).toEqual([
-        { v: 1, id: "per_1", type: "clear", sessionID: parentID },
-        { v: 1, id: "frm_1", type: "clear", sessionID: parentID },
-        { v: 1, id: "per_2", type: "clear", sessionID: parentID },
-        { v: 1, id: parentID, type: "clear", sessionID: parentID },
+        { v: 1, type: "clear", ids: ["per_1"], time: replied.created },
+        { v: 1, type: "clear", ids: ["frm_1"], time: cancelled.created },
+        { v: 1, type: "clear", ids: ["per_2"], time: interrupted.created },
+        { v: 1, type: "clear", ids: [parentID], time: prompted.created },
       ])
     }),
   )
@@ -347,13 +512,170 @@ describe("PushWatcher", () => {
         boxes
           .slice(3)
           .map((box) => open(key, box))
-          .map((item) => [item.type, item.id]),
+          .map((item) => [item.type, item.id ?? item.ids[0]]),
       ).toEqual([
         ["permission", "per_2"],
         ["clear", "per_2"],
         ["permission", "per_3"],
         ["clear", parentID],
       ])
+    }),
+  )
+
+  it.live("lets a running Location's push hooks edit or drop a notification, each on its own fiber", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const list = yield* PushList.Service
+      const locations = yield* LocationServiceMap.Service
+      const key = yield* phone()
+      const ask = (id: string) =>
+        bus.publish(Permission.Event.Asked, {
+          id: Permission.ID.make(id),
+          sessionID: childID,
+          action: "bash",
+          resources: ["git push"],
+        })
+      // Boot the Location without holding it.
+      const hooks = Context.get(yield* Effect.scoped(locations.contextEffect(running)), PluginHooks.Service)
+
+      yield* ask("per_0")
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+
+      const release = yield* Deferred.make<void>()
+      const seen: string[] = []
+      yield* hooks.register("push", "send", (event) =>
+        Effect.gen(function* () {
+          seen.push(event.id)
+          if (event.id === "per_slow") yield* Deferred.await(release)
+          if (event.id === "per_skip") event.skip = true
+          if (event.id === "per_throw") throw new Error("boom")
+          event.title = `${event.type}: ${event.title}`
+          event.body = "Edited"
+          if (event.type === "turn") event.attention = true
+          if (event.id === "per_1") {
+            event.data = { ...event.data, action: "deploy" }
+            // An in-place edit, as a JavaScript plugin could make, changes only the notification.
+            ;(event.data.resources as string[])[0] = "redacted"
+            // Read-only, so ignored.
+            Object.assign(event, { id: "per_forged", sessionID: "ses_forged", time: 0 })
+          }
+        }),
+      )
+      yield* ask("per_slow")
+      yield* ask("per_skip")
+      yield* ask("per_throw")
+      const asked = yield* ask("per_1")
+      yield* waitUntil(Effect.sync(() => boxes.length === 2))
+      // A promoted turn reaches a phone that only wants what needs the person.
+      yield* list.setSessionBell(parentID, { level: "attention" })
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => boxes.length === 3))
+      // The slow hook keeps its Location until it returns.
+      yield* locations.invalidate(running)
+      expect(closed).toEqual([])
+      yield* Deferred.succeed(release, undefined)
+      yield* waitUntil(Effect.sync(() => boxes.length === 4 && closed.length === 1))
+
+      expect(seen.toSorted()).toEqual(["per_1", "per_skip", "per_slow", "per_throw", parentID])
+      expect(asked.data.resources).toEqual(["git push"])
+      expect(boxes.map((box) => open(key, box))).toMatchObject([
+        { id: "per_0", title: "Fix the login bug", body: "Needs permission: bash" },
+        {
+          id: "per_1",
+          sessionID: parentID,
+          time: asked.created,
+          title: "permission: Fix the login bug",
+          body: "Edited",
+          data: { requestID: "per_1", action: "deploy", resources: ["redacted"] },
+        },
+        { type: "turn", id: parentID, attention: true },
+        { id: "per_slow", title: "permission: Fix the login bug", body: "Edited" },
+      ])
+    }),
+  )
+
+  it.live("does not send a notification that is cleared while its hook runs", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const locations = yield* LocationServiceMap.Service
+      const key = yield* phone()
+      const ask = (id: string) =>
+        bus.publish(Permission.Event.Asked, {
+          id: Permission.ID.make(id),
+          sessionID: childID,
+          action: "bash",
+          resources: ["git push"],
+        })
+      const hooks = Context.get(yield* Effect.scoped(locations.contextEffect(running)), PluginHooks.Service)
+      const gates = new Map<string, Deferred.Deferred<void>>([
+        ["per_slow", yield* Deferred.make<void>()],
+        [parentID, yield* Deferred.make<void>()],
+      ])
+      const started: string[] = []
+      const returned: string[] = []
+      yield* hooks.register("push", "send", (event) =>
+        Effect.gen(function* () {
+          started.push(event.id)
+          const gate = gates.get(event.id)
+          if (gate) yield* Deferred.await(gate)
+          returned.push(event.id)
+        }),
+      )
+
+      const reply = (id: string) =>
+        bus.publish(Permission.Event.Replied, { sessionID: childID, requestID: Permission.ID.make(id), reply: "once" })
+
+      // A request answered while its hook runs, cleared by id. The clear of per_1, answered next, shows the answer landed.
+      yield* ask("per_1")
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+      yield* ask("per_slow")
+      yield* waitUntil(Effect.sync(() => started.includes("per_slow")))
+      yield* reply("per_slow")
+      yield* reply("per_1")
+      yield* waitUntil(Effect.sync(() => boxes.length === 2))
+      yield* Deferred.succeed(gates.get("per_slow")!, undefined)
+      yield* waitUntil(Effect.sync(() => returned.includes("per_slow")))
+      yield* ask("per_2")
+      yield* waitUntil(Effect.sync(() => boxes.length === 3))
+
+      // A finished turn whose session is archived while its hook runs, cleared by session. The archive also clears per_2.
+      yield* step(parentID)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => started.includes(parentID)))
+      yield* bus.publish(SessionEvent.Archived, { sessionID: parentID })
+      yield* waitUntil(Effect.sync(() => boxes.length === 4))
+      yield* Deferred.succeed(gates.get(parentID)!, undefined)
+      yield* waitUntil(Effect.sync(() => returned.includes(parentID)))
+      yield* ask("per_3")
+      yield* waitUntil(Effect.sync(() => boxes.length === 5))
+
+      expect(boxes.map((box) => open(key, box)).map((item) => [item.type, item.id ?? item.ids[0]])).toEqual([
+        ["permission", "per_1"],
+        ["clear", "per_1"],
+        ["permission", "per_2"],
+        ["clear", "per_2"],
+        ["permission", "per_3"],
+      ])
+    }),
+  )
+
+  it.live("sends a notification unchanged when its session's Location is not running", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const locations = yield* LocationServiceMap.Service
+      const key = yield* phone()
+
+      yield* bus.publish(Permission.Event.Asked, {
+        id: Permission.ID.make("per_1"),
+        sessionID: idleID,
+        action: "bash",
+        resources: ["git push"],
+      })
+      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+
+      expect(open(key, boxes[0]!)).toMatchObject({ title: "Tidy the docs", body: "Needs permission: bash" })
+      expect(yield* locations.has(idle)).toBe(false)
     }),
   )
 })

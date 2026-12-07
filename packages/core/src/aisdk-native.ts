@@ -5,6 +5,10 @@ import { isRecord } from "@opencode/util/record"
 import type { Provider } from "./provider.js"
 
 export const AISDK_PREFIX = "aisdk:"
+export const SAP_AI_CORE_PACKAGES: readonly string[] = [
+  "@jerome-benoit/sap-ai-provider-v2",
+  "@jerome-benoit/sap-ai-provider",
+]
 export const isAISDK = (value: string | undefined): value is string => value?.startsWith(AISDK_PREFIX) ?? false
 export const aisdk = (value: string) => (isAISDK(value) ? value : `${AISDK_PREFIX}${value}`)
 export function packageName(value: string): string
@@ -177,11 +181,12 @@ const HOSTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
 }
 
 export function native(npm: string, context: Context & { readonly settings?: Provider.Settings }): string | undefined {
-  const host = HOSTS[context.providerID]?.[npm]
+  const hosts = Object.hasOwn(HOSTS, context.providerID) ? HOSTS[context.providerID] : undefined
+  const host = hosts && Object.hasOwn(hosts, npm) ? hosts[npm] : undefined
   if (host) return host
   if (npm === "@ai-sdk/amazon-bedrock/mantle") return mantle(context.modelID)
   if (npm === "@ai-sdk/azure" && azureChat(context)) return "@opencode/ai/providers/azure/chat"
-  return PACKAGES[npm]
+  return Object.hasOwn(PACKAGES, npm) ? PACKAGES[npm] : undefined
 }
 
 const azureChat = (context: Context & { readonly settings?: Provider.Settings }) =>
@@ -207,10 +212,15 @@ function resolve(
   context: Context & { readonly settings?: Provider.Settings; readonly builtins: ReadonlySet<string> },
 ): string | undefined {
   const npm = packageName(specifier)
-  if (isAISDK(specifier) || npm in PACKAGES || npm in (HOSTS[context.providerID] ?? {})) return native(npm, context)
+  if (
+    isAISDK(specifier) ||
+    Object.hasOwn(PACKAGES, npm) ||
+    (Object.hasOwn(HOSTS, context.providerID) && Object.hasOwn(HOSTS[context.providerID], npm))
+  )
+    return native(npm, context)
   if (npm === "@opencode/ai/providers/amazon-bedrock/mantle" || npm === "@opencode/ai/providers/amazon-bedrock-mantle")
     return mantle(context.modelID)
-  if (npm in LEGACY_VERTEX) return LEGACY_VERTEX[npm]
+  if (Object.hasOwn(LEGACY_VERTEX, npm)) return LEGACY_VERTEX[npm]
   if (
     (npm === "@opencode/ai/providers/azure" || npm === "@opencode/ai/providers/azure/responses") &&
     azureChat(context)

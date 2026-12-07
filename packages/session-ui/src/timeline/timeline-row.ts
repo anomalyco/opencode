@@ -1,4 +1,5 @@
 import { Data, Match, Predicate } from "effect"
+import { isScriptFilePartID } from "./facts"
 
 export type PartRef = {
   messageID: string
@@ -37,9 +38,15 @@ export namespace TimelineRow {
     messageID: string
   }> {}
 
+  /**
+   * `alongside` is a second notice drawn in the same row: the model switched to with the agent before one prompt.
+   * `from` is the first model switch of a run that later ones replaced, which the row names the change since.
+   */
   export class Notice extends Data.TaggedClass("Notice")<{
     userMessageID: string
     messageID: string
+    alongside?: string
+    from?: string
   }> {}
 
   export class TurnDivider extends Data.TaggedClass("TurnDivider")<{
@@ -152,7 +159,11 @@ export namespace TimelineRow {
     TurnGap: () => (other: TimelineRow) => Predicate.isTagged(other, "TurnGap"),
     UserMessage: () => (other: TimelineRow) => Predicate.isTagged(other, "UserMessage"),
     Shell: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Shell") && other.messageID === row.messageID,
-    Notice: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Notice") && other.messageID === row.messageID,
+    Notice: (row) => (other: TimelineRow) =>
+      Predicate.isTagged(other, "Notice") &&
+      other.messageID === row.messageID &&
+      other.alongside === row.alongside &&
+      other.from === row.from,
     TurnDivider: () => (other: TimelineRow) => Predicate.isTagged(other, "TurnDivider"),
     AssistantPart: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "AssistantPart") &&
@@ -185,6 +196,17 @@ export namespace TimelineRow {
     Worked: () => (other: TimelineRow) => Predicate.isTagged(other, "Worked"),
     Activity: () => (other: TimelineRow) => Predicate.isTagged(other, "Activity"),
   })
+
+  /**
+   * A row of the changes a script made, drawn as their own cards, which belongs to the script's block above it. Changes
+   * grouped into a summary row with other edits stand apart from the script, as any other block does.
+   */
+  export function scriptChanges(row: TimelineRow) {
+    if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "file") return false
+    const refs = row.group.refs
+
+    return refs.length > 0 && refs.every((ref) => isScriptFilePartID(ref.partID))
+  }
 
   export function equals(a: TimelineRow, b: TimelineRow) {
     return a === b || (a.userMessageID === b.userMessageID && sameFields(a)(b))
