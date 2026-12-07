@@ -6,7 +6,6 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
-import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
@@ -64,7 +63,6 @@ export const Plugin = {
     const jobs = yield* Job.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
-    const flags = yield* Flag.Service
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
@@ -88,7 +86,7 @@ export const Plugin = {
                     (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
                   ),
                 )
-              const limit = yield* SubagentDepth.reached(parent, sessions, config, flags).pipe(
+              const limit = yield* SubagentDepth.reached(parent, sessions, config).pipe(
                 Effect.mapError(
                   (error) => new ToolFailure({ message: `Parent session not found: ${error.sessionID}`, error }),
                 ),

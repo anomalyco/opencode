@@ -52,7 +52,6 @@ import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
 import { FileSystem } from "./filesystem.js"
-import { Flag } from "./flag.js"
 import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
 import { Location } from "./location.js"
@@ -286,8 +285,7 @@ const layer = Layer.effect(
         if (location.project.id !== owner.projectID)
           return yield* new InvalidError({ reason: "The creating session's location is no longer in its project" })
         const config = yield* Config.Service
-        const flags = yield* Flag.Service
-        const limit = yield* SubagentDepth.reached(owner, sessions, config, flags)
+        const limit = yield* SubagentDepth.reached(owner, sessions, config)
         if (limit !== undefined) return yield* new InvalidError({ reason: `Subagent depth limit reached (${limit})` })
         const agents = yield* Agent.Service
         const agent = yield* agents.resolve(id)
