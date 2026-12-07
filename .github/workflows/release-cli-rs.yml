@@ -85,6 +85,8 @@ jobs:
             echo "CXX_${triple,,}=$PWD/zig-c++"; echo "CXXSTDLIB_${triple,,}=c++"; } >> "$GITHUB_ENV"
       # rustup reads rust-toolchain.toml; `bun run cargo` first fetches OpenTUI's native library from its release.
       - run: rustup toolchain install
+      # Before the long build: it fails when a linked crate has no licence text.
+      - run: bun run script/notices.ts ${{ matrix.target }} target/notices
       - run: bun run cargo build --locked --profile dist --bin opencode-native
       - name: Check glibc 2.17 and no libstdc++
         if: matrix.zig
@@ -105,8 +107,8 @@ jobs:
           mkdir -p "dist/$name"
           cp "target/dist/opencode-native${{ matrix.exe }}" "../cli/dist/cli-${{ matrix.ts }}/bin/opencode${{ matrix.exe }}" "dist/$name/"
           if [[ $RUNNER_OS == macOS ]]; then codesign --force --sign - "dist/$name/opencode"; fi
-          # Our licence, and OpenTUI's licences (FFmpeg's among them) from its native release zip.
-          cp ../../LICENSE "dist/$name/"
+          # Our licence, the linked crates' and Rust's, and OpenTUI's (FFmpeg's among them) from its native release zip.
+          cp ../../LICENSE target/notices/* "dist/$name/"
           cp -r .opentui/*/host/licenses "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -l "dist/$name" "dist/$name.tar.gz"
