@@ -506,30 +506,29 @@ const deleteOrphanBlobs = Effect.fnUntraced(function* (db: DB, candidates: Reado
   }
 })
 
-const deletePersisted = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
+// Callers already inside a transaction (such as SessionProjector) must use this directly because
+// Cloudflare Durable Object SQLite rejects nested transactions.
+const deletePersistedInTx = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
   yield* db
-    .transaction(
-      Effect.fnUntraced(function* (tx) {
-        yield* tx
-          .delete(CodeModeReplSessionTable)
-          .where(eq(CodeModeReplSessionTable.session_id, sessionID))
-          .run()
-          .pipe(Effect.orDie)
-        const released = yield* tx
-          .delete(CodeModeReplBlobRefTable)
-          .where(eq(CodeModeReplBlobRefTable.session_id, sessionID))
-          .returning({ hash: CodeModeReplBlobRefTable.hash })
-          .all()
-          .pipe(Effect.orDie)
-        if (released.length > 0)
-          yield* deleteOrphanBlobs(
-            tx as unknown as DB,
-            released.map((row) => row.hash),
-          )
-      }),
-    )
+    .delete(CodeModeReplSessionTable)
+    .where(eq(CodeModeReplSessionTable.session_id, sessionID))
+    .run()
     .pipe(Effect.orDie)
+  const released = yield* db
+    .delete(CodeModeReplBlobRefTable)
+    .where(eq(CodeModeReplBlobRefTable.session_id, sessionID))
+    .returning({ hash: CodeModeReplBlobRefTable.hash })
+    .all()
+    .pipe(Effect.orDie)
+  if (released.length > 0)
+    yield* deleteOrphanBlobs(
+      db,
+      released.map((row) => row.hash),
+    )
 })
+
+const deletePersisted = (db: DB, sessionID: SessionSchema.ID) =>
+  db.transaction((tx) => deletePersistedInTx(tx as unknown as DB, sessionID)).pipe(Effect.orDie)
 
 const clearPersistedIfIdle = (
   db: DB | undefined,
@@ -545,7 +544,7 @@ const clearPersistedIfIdle = (
 /** Removes persisted REPL state and releases any blob refs owned exclusively by `sessionID`. */
 export const releaseSession = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
   forget(sessionID)
-  yield* deletePersisted(db, sessionID)
+  yield* deletePersistedInTx(db, sessionID)
 })
 
 /** Drops persisted REPL state if its latest cell lives at or after `seq`. */
@@ -558,7 +557,7 @@ export const releaseFrom = Effect.fnUntraced(function* (db: DB, sessionID: Sessi
     .get()
     .pipe(Effect.orDie)
   if (row === undefined || row.visible_seq < seq) return
-  yield* deletePersisted(db, sessionID)
+  yield* deletePersistedInTx(db, sessionID)
 })
 
 /** Shares the parent's persisted REPL snapshot and blob refs with `targetID` when forked at or after its latest cell. */
