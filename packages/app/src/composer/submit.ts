@@ -115,6 +115,8 @@ type ComposerSubmitInput = {
   notify: {
     missingSelection: () => void
     unqueueable: () => void
+    queued: () => void
+    steered: () => void
     // oxlint-disable-next-line anti-slop/no-unknown-parameters -- a rejected send is opaque; the notifier formats it
     failed: (kind: "shell" | "command" | "prompt", error: unknown) => void
   }
@@ -718,6 +720,10 @@ function dispatchPrompt(
         const admitted = result.ok || failSubmission(input, session, "prompt", result.error, restore, value.id)
 
         if (!admitted) return false
+
+        if (value.delivery === "queue") input.notify.queued()
+
+        if (value.delivery !== "queue" && working) input.notify.steered()
 
         if (value.first) input.queueFirst?.(value.id)
 

@@ -18,6 +18,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { showToast } from "@/shell/notifications/toast"
+import { formKind } from "@/shell/notifications/notification"
 import { errorMessage } from "@/shell/layout/helpers"
 import { useLocal } from "@/providers/models/selection"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -66,6 +67,7 @@ export function createActiveSessionRegion(input: {
   const command = useCommand()
   const data = useData()
   const server = useServerSDK()
+  const connection = useServer()
   const dialog = useDialog()
   const language = useLanguage()
   const local = useLocal()
@@ -76,6 +78,44 @@ export function createActiveSessionRegion(input: {
   const state = createSessionRequestModel()
   const controls = createComposerControls({ sessionID: () => input.session.identity.params.id })
   let promptRef: HTMLDivElement | undefined
+
+  // Keyed by request so a pending approval or question is announced once when it appears or the session is shown.
+  const pendingRequest = createMemo(
+    () => {
+      const sessionID = input.session.identity.params.id
+
+      if (!input.visible() || !sessionID || !connection.ctx.notification.announcement.enabled(sessionID)) return
+
+      const permission = state.permissionRequest()
+
+      if (permission)
+        return {
+          kind: "permission" as const,
+          id: permission.id,
+          sessionID,
+        }
+
+      const form = state.websearch.request() ?? state.questionRequest() ?? state.elicitationRequest()
+
+      if (!form) return
+
+      return {
+        kind: formKind(form.metadata?.kind),
+        id: form.id,
+        sessionID,
+      }
+    },
+    undefined,
+    { equals: (previous, next) => previous?.id === next?.id && previous?.sessionID === next?.sessionID },
+  )
+
+  createEffect(() => {
+    const request = pendingRequest()
+
+    if (!request) return
+
+    onCleanup(connection.ctx.notification.announcement.request(request.sessionID, request.kind, request.id))
+  })
 
   createEffect(
     on(
@@ -291,7 +331,7 @@ export function createActiveSessionRegion(input: {
     showToast({ title: language.t("common.requestFailed") })
   }
 
-  const handoffs = useServer().ctx.handoff
+  const handoffs = connection.ctx.handoff
 
   const pendingSteer: TimelinePendingActions = {
     // A prompt held for its Location's agents and models shows as sending until it has a server row.

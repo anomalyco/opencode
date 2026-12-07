@@ -30,21 +30,21 @@ const request = (input: { channel: "dev" | "latest"; overrides?: string; project
     return { status: response.status, body: yield* Effect.promise(() => response.json()), project }
   })
 
-it.live("reports full_codemode on by default in dev builds", () =>
+it.live("reports flags on by default in dev builds", () =>
   Effect.gen(function* () {
     const result = yield* request({ channel: "dev" })
     expect(result.status).toBe(200)
     expect(result.body).toEqual({
       location: expect.objectContaining({ directory: result.project }),
-      data: { full_codemode: true },
+      data: { full_codemode: true, chat_status_announcements: true },
     })
   }),
 )
 
-it.live("reports full_codemode off by default in releases", () =>
+it.live("reports flags off by default in releases", () =>
   Effect.gen(function* () {
     const result = yield* request({ channel: "latest" })
-    expect(result.body.data).toEqual({ full_codemode: false })
+    expect(result.body.data).toEqual({ full_codemode: false, chat_status_announcements: false })
   }),
 )
 
@@ -52,8 +52,8 @@ it.live("follows the project's opencode.json", () =>
   Effect.gen(function* () {
     const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: true } } })
     const off = yield* request({ channel: "dev", project: { experimental: { full_codemode: false } } })
-    expect(on.body.data).toEqual({ full_codemode: true })
-    expect(off.body.data).toEqual({ full_codemode: false })
+    expect(on.body.data.full_codemode).toBe(true)
+    expect(off.body.data.full_codemode).toBe(false)
   }),
 )
 
@@ -65,14 +65,14 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       project: { experimental: { full_codemode: false } },
     })
     const off = yield* request({ channel: "dev", overrides: "-full_codemode" })
-    expect(on.body.data).toEqual({ full_codemode: true })
-    expect(off.body.data).toEqual({ full_codemode: false })
+    expect(on.body.data.full_codemode).toBe(true)
+    expect(off.body.data.full_codemode).toBe(false)
   }),
 )
 
 it.live("only reports allowlisted flags", () =>
   Effect.gen(function* () {
     const result = yield* request({ channel: "dev", overrides: "all" })
-    expect(Object.keys(result.body.data)).toEqual(["full_codemode"])
+    expect(Object.keys(result.body.data).toSorted()).toEqual(["chat_status_announcements", "full_codemode"])
   }),
 )

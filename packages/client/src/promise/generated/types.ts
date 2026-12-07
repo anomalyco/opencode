@@ -2868,6 +2868,7 @@ export type ConfigEntry =
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
+          chat_status_announcements?: boolean
           mcp_skills?: boolean
           compaction_jobs?: boolean
           sqlite_fts?: boolean

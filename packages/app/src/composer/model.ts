@@ -26,7 +26,7 @@ import { parseSessionMention } from "@opencode/util/session-mention"
 import { createKnownServerSessions, createServerSessionEntries } from "@/shell/commands/palette"
 import { rankSessionTitle } from "./session-match"
 import { useTabs } from "@/shell/tabs/tabs"
-import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
+import type { ComposerAdapter, ComposerControls, ComposerQueue, QueueStatus } from "./adapter"
 import { attachmentMentionLabels, isAttachment } from "./prompt-parts"
 import { isCommentItem, type AttachmentMentionPart } from "./state"
 import type { ComposerAttachment } from "./types"
@@ -87,6 +87,11 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
   const available = () =>
     server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
+
+  const announce = (status: Extract<QueueStatus, "queued" | "steered">) => {
+    if (adapter.kind !== "active-session") return
+    server.ctx.notification.announcement.queue(adapter.session().id, status)
+  }
 
   const files = useFile()
   const links = usePluginHost().links
@@ -401,6 +406,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     queueFirst: (inboxID) => options?.queue?.first(inboxID),
     ready: (sessionID) => plugins.ready(server.key, sessionID),
     notify: {
+      queued: () => announce("queued"),
+      steered: () => announce("steered"),
       missingSelection: () =>
         showToast({
           title: language.t("prompt.toast.modelAgentRequired.title"),

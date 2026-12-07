@@ -9,7 +9,7 @@ import { buildPromptRequest } from "@/composer/request"
 import { type BlobReference, blobDataUrl } from "@/runtime/persistence/drafts"
 import { pinPromptMedia } from "@/composer/media"
 import { extractPromptContext, extractPromptFromMessage } from "@/composer/prompt"
-import { useData } from "@/runtime/server/current"
+import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -41,6 +41,7 @@ export function createSessionQueue(input: {
   background: NonNullable<ComposerSession["background"]>
 }) {
   const data = useData()
+  const connection = useServer()
   const server = useServerSDK()
   const location = useWorkspaceLocation()
   const language = useLanguage()
@@ -196,6 +197,12 @@ export function createSessionQueue(input: {
       timers.clear()
       clearTimeout(mutationTimer)
       mutationTimer = undefined
+
+      return
+    }
+
+    if (effect.type === "announcement") {
+      connection.ctx.notification.announcement.queue(input.sessionID, effect.status)
 
       return
     }

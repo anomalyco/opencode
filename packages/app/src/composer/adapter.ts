@@ -44,6 +44,9 @@ export type ComposerSelection = {
 
 export type ComposerDelivery = "steer" | "queue"
 
+/** What the prompt queue announces: a prompt added, sent next, removed, returned to the composer, or changed. */
+export type QueueStatus = "queued" | "steered" | "queueRemoved" | "queueRestored" | "queueUpdated"
+
 // Contract between the composer and the session prompt queue. The session
 // owns the queue (pending inbox items); the composer only asks which delivery
 // a submit should use and delegates edit confirmation while a queued prompt

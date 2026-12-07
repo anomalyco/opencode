@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect"
 import type { PromptAttachment, SessionInboxInfo } from "@opencode/client/promise"
-import type { ComposerDelivery } from "@/composer/adapter"
+import type { ComposerDelivery, QueueStatus } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ContextItem, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
 import { extractPromptFromMessage } from "@/composer/prompt"
@@ -179,6 +179,15 @@ export type QueueEvent =
 
 export type QueueToastKey = "common.requestFailed" | "session.queue.reverted" | "session.queue.undoShell"
 
+export type QueueAnnouncement = Exclude<QueueStatus, "queued">
+
+// What an accepted operation is announced as; an edit or reorder is a plain queue update.
+const ANNOUNCED_OPERATIONS: Partial<Record<ActiveOperation["type"], QueueAnnouncement>> = {
+  steer: "steered",
+  remove: "queueRemoved",
+  undo: "queueRestored",
+}
+
 export type QueueEffect =
   | { readonly type: "draft.load"; readonly prompt: Prompt; readonly cursor: number }
   // `keep` is the prompt the edit was loaded from: changes made to it join the restored draft.
@@ -204,6 +213,7 @@ export type QueueEffect =
   | { readonly type: "timer.start"; readonly expiry: number }
   | { readonly type: "timer.clear"; readonly expiry: number }
   | { readonly type: "timer.clearAll" }
+  | { readonly type: "announcement"; readonly status: QueueAnnouncement }
   | { readonly type: "toast"; readonly key: QueueToastKey }
 
 export type QueueTransition = { readonly state: QueueState; readonly effects: readonly QueueEffect[] }
@@ -621,6 +631,7 @@ function settle(
       { type: "draft.merge", prompt: event.prompt, context: event.context },
       ...hidden.effects,
       ...next.effects,
+      { type: "announcement", status: "queueRestored" },
     ])
   }
 
@@ -640,7 +651,12 @@ function settle(
       moved,
     )
 
-    return changed(next.state, [...hidden.effects, ...next.effects])
+    const status =
+      active.type === "edit" && active.delivery === "steer"
+        ? "steered"
+        : (ANNOUNCED_OPERATIONS[active.type] ?? "queueUpdated")
+
+    return changed(next.state, [...hidden.effects, ...next.effects, { type: "announcement", status }])
   }
 
   const hidden = hide(state, event.hidden)

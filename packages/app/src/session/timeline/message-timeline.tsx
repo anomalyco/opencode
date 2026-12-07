@@ -176,6 +176,10 @@ function MessageTimelineView(
   const projection = props.data.projection
   const sessionDirectory = createMemo(() => props.session.data.info()?.location.directory ?? sdk().directory)
 
+  const sharedAnnouncements = createMemo(() =>
+    server.ctx.notification.announcement.enabled(props.session.data.info()?.id),
+  )
+
   const project = createMemo(() => {
     const session = props.session.data.info()
     const projects = server.ctx.sync.data.project
@@ -566,7 +570,7 @@ function MessageTimelineView(
         fallback={
           <div class={`flex h-9 items-center gap-2 pt-3 text-[13px] font-[530] leading-text-compact ${turnPadding()}`}>
             <Show when={live() && showWorking()}>
-              <div data-component="session-working" role="status">
+              <div data-component="session-working" role="status" aria-live={sharedAnnouncements() ? "off" : undefined}>
                 <TextShimmer text={language.t("session.timeline.working")} active />
               </div>
             </Show>
@@ -578,6 +582,7 @@ function MessageTimelineView(
             thought the model is writing takes the lane's place, so the lane folds away under it. */}
         <StatusLane
           class={turnPadding()}
+          ariaLive={sharedAnnouncements() ? "off" : undefined}
           spacing={laneSpacing()}
           inRow={inRow}
           label={live() && working() ? language.t(`session.timeline.status.${nextStatus() ?? "working"}`) : undefined}

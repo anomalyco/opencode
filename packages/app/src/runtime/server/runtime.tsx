@@ -128,7 +128,7 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
       },
       models,
       sessionPreferences,
-      /** Runs each keyed sound and system notification once across windows; notifications only while none has focus. */
+      /** Coordinates screen-reader announcements, sounds and system notifications across windows. */
       notifications: notificationCoordinator,
       /** The live controller of a server, or undefined while it is unlisted or rejects our credentials. Reactive. */
       serverCtx(key: ServerConnection.Key) {
@@ -267,6 +267,16 @@ function createServerController(
     data,
     key: connKey,
     coordinator: notificationCoordinator,
+    activeSession: () => {
+      const route = currentRoute()
+
+      return route.type === "session" && route.server === connKey ? route.sessionId : undefined
+    },
+    announcementEnabled: (sessionID) => {
+      const session = data.session.get(sessionID) ?? data.session.get(data.session.root(sessionID))
+
+      return !!session && data.location.flags.list(session.location)?.chat_status_announcements === true
+    },
     muted: (id) => sessionPreferences.muted(connKey, id),
     hidden: () => servers.isHidden(connKey),
     preferencesLoaded: sessionPreferences.ready.promise,
