@@ -1077,11 +1077,13 @@ declare module "opencode:plugin" {
     type: "busy"
   }
 
-  export type ArtifactCapability = "static" | "server-code" | "sqlite" | "durable-objects"
+  export type ArtifactCapability = "static" | "spa" | "server-code" | "sqlite" | "kv" | "blob" | "cron" | "durable-objects"
 
   export type ArtifactContent = {
     info: ArtifactInfo
     files: Record<string, string>
+    omitted: Record<string, number>
+    source: "live" | "snapshot"
   }
 
   export type ArtifactID = string
@@ -1093,6 +1095,7 @@ declare module "opencode:plugin" {
     title: string
     entry: string
     url: string
+    visibility?: ArtifactVisibility
     time: ArtifactTime
   }
 
@@ -1100,6 +1103,8 @@ declare module "opencode:plugin" {
     id: ArtifactProviderIDEncoded
     name: string
     capabilities: ArtifactCapability[]
+    audiences: ArtifactVisibility[]
+    defaultAudience: ArtifactVisibility
     default: boolean
   }
 
@@ -1111,6 +1116,8 @@ declare module "opencode:plugin" {
   }
 
   export type ArtifactUpdated = _Event1<"artifact.updated", unknown>
+
+  export type ArtifactVisibility = "local" | "private" | "public"
 
   export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
@@ -1161,6 +1168,7 @@ declare module "opencode:plugin" {
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    running?: boolean
     state?: unknown
     time: {
       created: number
@@ -1446,8 +1454,8 @@ declare module "opencode:plugin" {
       media_blob?: boolean
       artifacts?: boolean
       console_watches?: boolean
-      model_speeds?: boolean
       full_codemode?: boolean
+      codemode_repl?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
@@ -1458,6 +1466,7 @@ declare module "opencode:plugin" {
       sqlite_fts?: boolean
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
+      rich_media?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -1475,6 +1484,7 @@ declare module "opencode:plugin" {
       }
       subagent_depth?: number
       location_idle_timeout?: string | false
+      machine_relays?: string[] | false
       policies?: Array<{
         action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
         resource: string
@@ -2399,6 +2409,7 @@ declare module "opencode:plugin" {
     expires: number
     reach: Array<MachineReach | {
       type: "iroh"
+      relays?: string[]
     }>
   }
 
@@ -2610,9 +2621,6 @@ declare module "opencode:plugin" {
     body?: Record<string, unknown>
     capabilities: ModelCapabilities
     variants: ModelVariant[]
-    experimental?: {
-      speed?: ModelSpeed
-    }
     time: {
       released: number
     }
@@ -2639,12 +2647,6 @@ declare module "opencode:plugin" {
   }
 
   export type ModelSettings = Record<string, unknown>
-
-  export type ModelSpeed = {
-    base: string
-    id: string
-    faster: boolean
-  }
 
   export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | string
 
@@ -4624,6 +4626,7 @@ declare module "opencode:plugin" {
           files: Record<string, string>
           entry?: string
           provider?: string
+          visibility?: ArtifactVisibility
           sessionID?: SessionID
         }) => Promise<{
           location: LocationPublicRef

@@ -88,7 +88,7 @@ for (const item of [
         }),
       )
       expect(response.toolCalls).toMatchObject([{ name: "run", input: { code: expect.stringContaining("print(1)") } }])
-      expect(response.toolCalls[0]?.providerMetadata).toMatchObject({ [item.provider]: { custom: true } })
+      expect(response.toolCalls[0]?.native).toMatchObject({ [item.provider]: { custom: true } })
       expect(response.finish.reason).toBe("tool-calls")
     }),
   )

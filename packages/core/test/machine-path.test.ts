@@ -349,6 +349,103 @@ describe("EnvironmentPath", () => {
       EnvironmentPath.NotAbsolute,
     )
   })
+
+  test("resolvePrefixed expands ~, checks Windows drive roots, and optionally refuses UNC/device shares", async () => {
+    const gpu = Environment.ID.make("gpu")
+    const win = Environment.ID.make("win")
+
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: gpu,
+          written: "~/sub/../file.txt",
+          rules: path.posix,
+          home: Effect.succeed("/home/worker"),
+        }),
+      ),
+    ).toBe("/home/worker/file.txt")
+
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: win,
+          written: "~\\Docs\\a.txt",
+          rules: path.win32,
+          home: Effect.succeed("C:\\Users\\worker"),
+        }),
+      ),
+    ).toBe("C:\\Users\\worker\\Docs\\a.txt")
+
+    // POSIX does not expand backslash tilde; missing home refuses `~`.
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: gpu,
+          written: "~\\x",
+          rules: path.posix,
+          home: Effect.succeed("/home/worker"),
+        }).pipe(Effect.flip),
+      ),
+    ).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: gpu,
+          written: "~/x",
+          rules: path.posix,
+          home: Effect.undefined,
+        }).pipe(Effect.flip),
+      ),
+    ).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+
+    // Windows UNC shares are allowed by default (for FileAccess) and refused when rejectWindowsShare is true (HTTP routes).
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: win,
+          written: "\\\\server\\share\\a.png",
+          rules: path.win32,
+        }),
+      ),
+    ).toBe("\\\\server\\share\\a.png")
+    const shareErr = await Effect.runPromise(
+      EnvironmentPath.resolvePrefixed({
+        machine: win,
+        written: "\\\\server\\share\\a.png",
+        text: "win:\\\\server\\share\\a.png",
+        rules: path.win32,
+        rejectWindowsShare: true,
+      }).pipe(Effect.flip),
+    )
+    expect(shareErr).toBeInstanceOf(EnvironmentPath.WindowsShareNotAllowed)
+    expect(shareErr.message).toContain("Windows network shares and device paths are not read")
+
+    // Bare Windows drives (`C:sub`) are always refused even when requireAbsolute is false.
+    const driveRelativeErr = await Effect.runPromise(
+      EnvironmentPath.resolvePrefixed({
+        machine: win,
+        written: "C:sub",
+        rules: path.win32,
+        origin: "D:\\work",
+        requireAbsolute: false,
+      }).pipe(Effect.flip),
+    )
+    expect(driveRelativeErr).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+    expect(driveRelativeErr instanceof EnvironmentPath.NotAbsolute && driveRelativeErr.windows).toBe(true)
+
+    // Relative and drive-root-relative paths resolve against origin when requireAbsolute is false.
+    expect(
+      await Effect.runPromise(
+        EnvironmentPath.resolvePrefixed({
+          machine: win,
+          written: "\\x",
+          rules: path.win32,
+          origin: "D:\\work",
+          requireAbsolute: false,
+        }),
+      ),
+    ).toBe("D:\\x")
+  })
 })
 
 off.effect("resolves a machine-shaped path exactly as a local path with the flag off", () =>

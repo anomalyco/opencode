@@ -16,15 +16,15 @@ import { sseEvents } from "./lib/sse.js"
 // call it, or as a local helper.
 
 const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
-const video = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" }).model("grok-imagine-video-1.5", {
+const video = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" }).video("grok-imagine-video-1.5", {
   api: "xai-video",
 })
-const transcription = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model(
+const transcription = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).transcription(
   "universal-2",
   { api: "assemblyai-transcription" },
 )
 const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
-const image = openai.model("gpt-image-2", { api: "openai-images" })
+const image = openai.image("gpt-image-2", { api: "openai-images" })
 const chat = { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }
 
 type Client = ReturnType<typeof AI.make>
@@ -47,7 +47,7 @@ const providerCalls: Record<string, Call> = {
   "decision.generate": (ai, middleware) =>
     ai.decision.generate(
       {
-        model: openai.model("gpt-6-luna", { api: "openai-decisions" }),
+        model: openai.decision("gpt-6-luna", { api: "openai-decisions" }),
         input: "Is this a greeting? hello",
         questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
       },
@@ -55,7 +55,7 @@ const providerCalls: Record<string, Call> = {
     ),
   "embedding.generate": (ai, middleware) =>
     ai.embedding.generate(
-      { model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }), values: ["hello"] },
+      { model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }), values: ["hello"] },
       { middleware },
     ),
   "video.generate": (ai, middleware) => ai.video.generate({ model: video, prompt: "A balloon" }, { middleware }),
@@ -66,12 +66,12 @@ const providerCalls: Record<string, Call> = {
   "video.cancel": (ai, middleware) => ai.video.cancel(video, "job", { middleware }),
   "speech.generate": (ai, middleware) =>
     ai.speech.generate(
-      { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
+      { model: openai.speech("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
       { middleware },
     ),
   "speech.stream": (ai, middleware) =>
     ai.speech.stream(
-      { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
+      { model: openai.speech("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
       { middleware },
     ),
   "transcription.generate": (ai, middleware) =>

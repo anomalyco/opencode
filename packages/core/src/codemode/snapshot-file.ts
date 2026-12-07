@@ -26,17 +26,7 @@ const HEADER_OFFSET = LENGTH_OFFSET + 4
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
 
-export const Header = Schema.Struct({
-  fingerprint: Schema.String,
-  runID: Schema.String,
-  sessionID: Schema.String,
-  /** Opaque run state: step rows, the call.key -> row map and diff baselines. */
-  state: Schema.Json,
-})
-
-export type Header = typeof Header.Type
-
-const decodeHeader = Schema.decodeUnknownOption(Schema.fromJsonString(Header))
+const decodeHeader = Schema.decodeUnknownOption(Schema.fromJsonString(CodeModeSnapshots.Header))
 
 const layer = Layer.effect(
   CodeModeSnapshots.Service,

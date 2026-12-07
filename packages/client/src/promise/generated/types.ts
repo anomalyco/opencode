@@ -200,8 +200,6 @@ export type ModelMediaInput = "assets" | "state" | "root"
 
 export type ToolFreeformFormat = "text" | "regex" | "lark"
 
-export type ModelSpeed = { base: string; id: string; faster: boolean }
-
 export type MoneyUSDPerMillionTokens = number
 
 export type GenerateTextResponse = { data: { text: string } }
@@ -375,7 +373,17 @@ export type AutomationStatus = "active" | "paused" | "done"
 
 export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
-export type ArtifactCapability = "static" | "server-code" | "sqlite" | "durable-objects"
+export type ArtifactCapability =
+  | "static"
+  | "spa"
+  | "server-code"
+  | "sqlite"
+  | "kv"
+  | "blob"
+  | "cron"
+  | "durable-objects"
+
+export type ArtifactVisibility = "local" | "private" | "public"
 
 export type ArtifactID = string
 
@@ -1121,7 +1129,14 @@ export type SpaceEntry = { key: SpaceKey; value: SpaceValue }
 
 export type AutomationTriggerEvery = { type: "every"; every: AutomationDuration; tz?: string }
 
-export type ArtifactProvider = { id: string; name: string; capabilities: Array<ArtifactCapability>; default: boolean }
+export type ArtifactProvider = {
+  id: string
+  name: string
+  capabilities: Array<ArtifactCapability>
+  audiences: Array<ArtifactVisibility>
+  defaultAudience: ArtifactVisibility
+  default: boolean
+}
 
 export type ArtifactInfo = {
   id: ArtifactID
@@ -1130,6 +1145,7 @@ export type ArtifactInfo = {
   title: string
   entry: string
   url: string
+  visibility?: ArtifactVisibility
   time: ArtifactTime
 }
 
@@ -1143,7 +1159,7 @@ export type MachineInvite = {
   name: string
   join: string
   expires: number
-  reach: Array<MachineReach | { type: "iroh" }>
+  reach: Array<MachineReach | { type: "iroh"; relays?: Array<string> }>
 }
 
 export type MachineUpdateResult = {
@@ -2525,7 +2541,12 @@ export type AutomationTrigger =
   | AutomationTriggerCron
   | AutomationTriggerEvent
 
-export type ArtifactContent = { info: ArtifactInfo; files: { [x: string]: string } }
+export type ArtifactContent = {
+  info: ArtifactInfo
+  files: { [x: string]: string }
+  omitted: { [x: string]: number }
+  source: "live" | "snapshot"
+}
 
 export type MachineInfo = { id: string; status: MachineStatus }
 
@@ -2611,7 +2632,6 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
-  experimental?: { speed?: ModelSpeed }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -2866,8 +2886,8 @@ export type ConfigEntry =
           media_blob?: boolean
           artifacts?: boolean
           console_watches?: boolean
-          model_speeds?: boolean
           full_codemode?: boolean
+          codemode_repl?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
@@ -2878,6 +2898,7 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
+          rich_media?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -2887,6 +2908,7 @@ export type ConfigEntry =
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number
           location_idle_timeout?: string | false
+          machine_relays?: Array<string> | false
           policies?: Array<{
             action:
               | "provider.use"
@@ -3035,6 +3057,7 @@ export type AutomationInfo = {
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
 }
@@ -5103,6 +5126,7 @@ export type ExperimentalArtifactsCreateInput = {
   readonly files: { readonly [x: string]: string }
   readonly entry?: string | undefined
   readonly provider?: string | undefined
+  readonly visibility?: ("local" | "private" | "public") | undefined
   readonly sessionID?: string | undefined
 }
 

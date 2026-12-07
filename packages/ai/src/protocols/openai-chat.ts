@@ -24,7 +24,7 @@ import {
   type UserMessage,
 } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
-import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
+import { type JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { placesMarkers, requestTTL } from "../cache-policy.js"
 import * as Cache from "./utils/cache.js"
 import { resolveParallelToolCalls } from "./open-responses.js"
@@ -39,45 +39,37 @@ export const DEFAULT_BASE_URL = "https://api.openai.com/v1"
 export const PATH = "/chat/completions"
 
 // =============================================================================
-// Request Body Schema
+// Request Body
 // =============================================================================
-// The body schema is the provider-native JSON body. `fromRequest` below builds
-// this shape from the common `LLMRequest`, then the text runtime validates and
-// JSON-encodes it before transport.
-const OpenAIChatCacheControl = Schema.Struct({
-  type: Schema.Literal("ephemeral"),
-  ttl: Schema.optional(Schema.String),
-})
-type OpenAIChatCacheControl = Schema.Schema.Type<typeof OpenAIChatCacheControl>
+// The provider-native JSON body. `fromRequest` below builds this shape from the
+// common `LLMRequest`, then the text runtime JSON-encodes it before transport.
+type OpenAIChatCacheControl = { readonly type: "ephemeral"; readonly ttl?: string }
 
-const OpenAIChatTool = Schema.Union([
-  Schema.Struct({
-    type: Schema.tag("function"),
-    function: Schema.Struct({
-      name: Schema.String,
-      description: Schema.String,
-      parameters: JsonObject,
-      strict: Schema.optional(Schema.Boolean),
-    }),
-    cache_control: Schema.optional(OpenAIChatCacheControl),
-  }),
-  Schema.Struct({
-    type: Schema.tag("custom"),
-    custom: Schema.Struct({
-      name: Schema.String,
-      description: Schema.String,
-      format: Schema.Union([
-        Schema.Struct({ type: Schema.tag("text") }),
-        Schema.Struct({
-          type: Schema.tag("grammar"),
-          grammar: Schema.Struct({ syntax: Schema.Literals(["lark", "regex"]), definition: Schema.String }),
-        }),
-      ]),
-    }),
-    cache_control: Schema.optional(OpenAIChatCacheControl),
-  }),
-])
-type OpenAIChatTool = Schema.Schema.Type<typeof OpenAIChatTool>
+type OpenAIChatTool =
+  | {
+      readonly type: "function"
+      readonly function: {
+        readonly name: string
+        readonly description: string
+        readonly parameters: JsonObject
+        readonly strict?: boolean
+      }
+      readonly cache_control?: OpenAIChatCacheControl
+    }
+  | {
+      readonly type: "custom"
+      readonly custom: {
+        readonly name: string
+        readonly description: string
+        readonly format:
+          | { readonly type: "text" }
+          | {
+              readonly type: "grammar"
+              readonly grammar: { readonly syntax: "lark" | "regex"; readonly definition: string }
+            }
+      }
+      readonly cache_control?: OpenAIChatCacheControl
+    }
 
 // Gemini's OpenAI-compatible surface carries thought signatures in tool call
 // `extra_content` and rejects replayed parallel calls without them:
@@ -87,27 +79,14 @@ const ExtraContent = Schema.Struct({
 })
 const decodeExtraContent = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(ExtraContent)(value))
 
-export const OpenAIChatAssistantToolCall = Schema.Struct({
-  id: Schema.String,
-  type: Schema.tag("function"),
-  function: Schema.Struct({
-    name: Schema.String,
-    arguments: Schema.String,
-  }),
-  extra_content: Schema.optional(ExtraContent),
-})
-
-export const OpenAIChatAssistantCustomToolCall = Schema.Struct({
-  id: Schema.String,
-  type: Schema.tag("custom"),
-  custom: Schema.Struct({
-    name: Schema.String,
-    input: Schema.String,
-  }),
-})
-type OpenAIChatAssistantToolCall = Schema.Schema.Type<
-  typeof OpenAIChatAssistantToolCall | typeof OpenAIChatAssistantCustomToolCall
->
+export type OpenAIChatAssistantToolCall =
+  | {
+      readonly id: string
+      readonly type: "function"
+      readonly function: { readonly name: string; readonly arguments: string }
+      readonly extra_content?: typeof ExtraContent.Type
+    }
+  | { readonly id: string; readonly type: "custom"; readonly custom: { readonly name: string; readonly input: string } }
 
 // `reasoning_details` carries two dialects. OpenRouter's `reasoning.*` entries
 // must be replayed unmodified (`index` included), so they keep every field they
@@ -151,101 +130,69 @@ const decodeReasoningDetail = Schema.decodeUnknownOption(ReasoningDetail)
 const knownReasoningDetails = (details: ReadonlyArray<unknown>) =>
   details.flatMap((detail) => Option.toArray(decodeReasoningDetail(detail)))
 
-const OpenAIChatTextContent = Schema.Struct({
-  type: Schema.Literal("text"),
-  text: Schema.String,
-  cache_control: Schema.optional(OpenAIChatCacheControl),
-})
-type OpenAIChatTextContent = Schema.Schema.Type<typeof OpenAIChatTextContent>
-
-const OpenAIChatUserContent = Schema.Union([
-  OpenAIChatTextContent,
-  Schema.Struct({
-    type: Schema.Literal("image_url"),
-    image_url: Schema.Struct({ url: Schema.String }),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("video_url"),
-    video_url: Schema.Struct({ url: Schema.String }),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("file"),
-    file: Schema.Struct({ filename: Schema.String, file_data: Schema.String }),
-  }),
-])
-type OpenAIChatUserContent = Schema.Schema.Type<typeof OpenAIChatUserContent>
-
-export const OpenAIChatMessage = Schema.Union([
-  Schema.Struct({
-    role: Schema.Literal("system"),
-    content: Schema.Union([Schema.String, Schema.Array(OpenAIChatUserContent)]),
-  }),
-  Schema.Struct({
-    role: Schema.Literal("user"),
-    content: Schema.Union([Schema.String, Schema.Array(OpenAIChatUserContent)]),
-  }),
-  Schema.StructWithRest(
-    Schema.Struct({
-      role: Schema.Literal("assistant"),
-      content: Schema.NullOr(Schema.Union([Schema.String, Schema.Array(OpenAIChatTextContent)])),
-      tool_calls: optionalArray(Schema.Union([OpenAIChatAssistantToolCall, OpenAIChatAssistantCustomToolCall])),
-      reasoning_content: Schema.optional(Schema.String),
-      reasoning: Schema.optional(Schema.String),
-      reasoning_text: Schema.optional(Schema.String),
-      reasoning_details: Schema.optional(Schema.Unknown),
-      reasoning_opaque: Schema.optional(Schema.String),
-    }),
-    [Schema.Record(Schema.String, Schema.Unknown)],
-  ),
-  Schema.Struct({
-    role: Schema.Literal("tool"),
-    tool_call_id: Schema.String,
-    content: Schema.Union([Schema.String, Schema.Array(OpenAIChatTextContent)]),
-  }),
-]).pipe(Schema.toTaggedUnion("role"))
-type OpenAIChatMessage = Schema.Schema.Type<typeof OpenAIChatMessage>
-
-const OpenAIChatToolChoice = Schema.Union([
-  Schema.Literals(["auto", "none", "required"]),
-  Schema.Struct({
-    type: Schema.tag("function"),
-    function: Schema.Struct({ name: Schema.String }),
-  }),
-  Schema.Struct({
-    type: Schema.tag("custom"),
-    custom: Schema.Struct({ name: Schema.String }),
-  }),
-])
-
-export const bodyFields = {
-  model: Schema.String,
-  messages: Schema.Array(OpenAIChatMessage),
-  tools: optionalArray(OpenAIChatTool),
-  tool_choice: Schema.optional(OpenAIChatToolChoice),
-  stream: Schema.Literal(true),
-  stream_options: Schema.optional(Schema.Struct({ include_usage: Schema.Boolean })),
-  store: Schema.optional(Schema.Boolean),
-  prompt_cache_key: Schema.optional(Schema.String),
-  prompt_cache_retention: Schema.optional(Schema.String),
-  prompt_cache_options: Schema.optional(Schema.Struct({ ttl: Schema.optional(Schema.String) })),
-  reasoning_effort: Schema.optional(OpenResponsesOptions.ReasoningEffort),
-  verbosity: Schema.optional(OpenResponsesOptions.TextVerbositySchema),
-  service_tier: Schema.optional(OpenResponsesOptions.ServiceTierSchema),
-  parallel_tool_calls: Schema.optional(Schema.Boolean),
-  metadata: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  safety_identifier: Schema.optional(Schema.String),
-  tool_stream: Schema.optional(Schema.Boolean),
-  max_completion_tokens: Schema.optional(Schema.Number),
-  max_tokens: Schema.optional(Schema.Number),
-  temperature: Schema.optional(Schema.Number),
-  top_p: Schema.optional(Schema.Number),
-  frequency_penalty: Schema.optional(Schema.Number),
-  presence_penalty: Schema.optional(Schema.Number),
-  seed: Schema.optional(Schema.Number),
-  stop: optionalArray(Schema.String),
+type OpenAIChatTextContent = {
+  readonly type: "text"
+  readonly text: string
+  readonly cache_control?: OpenAIChatCacheControl
 }
-const OpenAIChatBody = Schema.Struct(bodyFields)
-export type OpenAIChatBody = Schema.Schema.Type<typeof OpenAIChatBody>
+
+type OpenAIChatUserContent =
+  | OpenAIChatTextContent
+  | { readonly type: "image_url"; readonly image_url: { readonly url: string } }
+  | { readonly type: "video_url"; readonly video_url: { readonly url: string } }
+  | { readonly type: "file"; readonly file: { readonly filename: string; readonly file_data: string } }
+
+export type OpenAIChatMessage =
+  | { readonly role: "system" | "user"; readonly content: string | ReadonlyArray<OpenAIChatUserContent> }
+  | {
+      readonly role: "assistant"
+      readonly content: string | ReadonlyArray<OpenAIChatTextContent> | null
+      readonly tool_calls?: ReadonlyArray<OpenAIChatAssistantToolCall>
+      readonly reasoning_content?: string
+      readonly reasoning?: string
+      readonly reasoning_text?: string
+      readonly reasoning_details?: unknown
+      readonly reasoning_opaque?: string
+      readonly [key: string]: unknown
+    }
+  | {
+      readonly role: "tool"
+      readonly tool_call_id: string
+      readonly content: string | ReadonlyArray<OpenAIChatTextContent>
+    }
+
+export type OpenAIChatBody = {
+  readonly model: string
+  readonly messages: ReadonlyArray<OpenAIChatMessage>
+  readonly tools?: ReadonlyArray<OpenAIChatTool>
+  readonly tool_choice?:
+    | "auto"
+    | "none"
+    | "required"
+    | { readonly type: "function"; readonly function: { readonly name: string } }
+    | { readonly type: "custom"; readonly custom: { readonly name: string } }
+  readonly stream: true
+  readonly stream_options?: { readonly include_usage: boolean }
+  readonly store?: boolean
+  readonly prompt_cache_key?: string
+  readonly prompt_cache_retention?: string
+  readonly prompt_cache_options?: { readonly ttl?: string }
+  readonly reasoning_effort?: OpenResponsesOptions.ReasoningEffort
+  readonly verbosity?: OpenResponsesOptions.TextVerbosity
+  readonly service_tier?: OpenResponsesOptions.ServiceTier
+  readonly parallel_tool_calls?: boolean
+  readonly metadata?: Readonly<Record<string, string>>
+  readonly safety_identifier?: string
+  readonly tool_stream?: boolean
+  readonly max_completion_tokens?: number
+  readonly max_tokens?: number
+  readonly temperature?: number
+  readonly top_p?: number
+  readonly frequency_penalty?: number
+  readonly presence_penalty?: number
+  readonly seed?: number
+  readonly stop?: ReadonlyArray<string>
+}
 
 // =============================================================================
 // Streaming Event Schema
@@ -356,7 +303,7 @@ interface PendingToolDelta {
 }
 
 export interface ParserState {
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly tools: ToolStream.State<number>
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
   /** Stream indexes of custom tool calls, whose JSON fragment closes when the call finishes. */
@@ -393,7 +340,7 @@ interface LoweringOptions {
 }
 
 type MessageLoweringOptions = LoweringOptions & {
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
 }
 
@@ -450,7 +397,7 @@ const lowerToolCall = (part: ToolCallPart, options: MessageLoweringOptions): Ope
       type: "custom",
       custom: {
         name: part.name,
-        input: OpenAIFreeform.toRaw(custom, part.input, part.providerMetadata?.[options.providerMetadataKey]?.header),
+        input: OpenAIFreeform.toRaw(custom, part.input, part.native?.[options.metadataKey]?.header),
       },
     }
   return {
@@ -460,7 +407,7 @@ const lowerToolCall = (part: ToolCallPart, options: MessageLoweringOptions): Ope
       name: part.name,
       arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input),
     },
-    extra_content: decodeExtraContent(part.providerMetadata?.[options.providerMetadataKey]?.extraContent),
+    extra_content: decodeExtraContent(part.native?.[options.metadataKey]?.extraContent),
   }
 }
 
@@ -482,17 +429,17 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
   return { type: "image_url" as const, image_url: { url } }
 })
 
-const reasoningField = (part: ReasoningPart, providerMetadataKey: string) => {
-  const field = part.providerMetadata?.[providerMetadataKey]?.reasoningField
+const reasoningField = (part: ReasoningPart, metadataKey: string) => {
+  const field = part.native?.[metadataKey]?.reasoningField
   return typeof field === "string" ? field : undefined
 }
 
-const reasoningDetails = (parts: ReadonlyArray<ReasoningPart>, providerMetadataKey: string) => {
+const reasoningDetails = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) => {
   const observed = parts.flatMap((part) => {
-    const details = part.providerMetadata?.[providerMetadataKey]?.reasoningDetails
+    const details = part.native?.[metadataKey]?.reasoningDetails
     return Array.isArray(details) ? details : []
   })
-  if (parts.some((part) => Array.isArray(part.providerMetadata?.[providerMetadataKey]?.reasoningDetails)))
+  if (parts.some((part) => Array.isArray(part.native?.[metadataKey]?.reasoningDetails)))
     return knownReasoningDetails(observed).map(lowerReasoningDetail)
 }
 
@@ -506,10 +453,8 @@ const lowerReasoningDetail = (detail: ReasoningDetail) => {
 
 // Interleaved reasoning yields one opaque value per segment; like the Copilot VS Code
 // client, replay the latest one with the concatenated reasoning text.
-const reasoningOpaque = (parts: ReadonlyArray<ReasoningPart>, providerMetadataKey: string) =>
-  parts
-    .map((part) => part.providerMetadata?.[providerMetadataKey]?.reasoningOpaque)
-    .findLast((value) => typeof value === "string")
+const reasoningOpaque = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) =>
+  parts.map((part) => part.native?.[metadataKey]?.reasoningOpaque).findLast((value) => typeof value === "string")
 
 const isKimiDetail = (detail: { readonly type: string }) => detail.type === "summary" || detail.type === "encrypted"
 
@@ -559,13 +504,11 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     }
   }
   const text = reasoning.map((part) => part.text).join("")
-  const details = reasoningDetails(reasoning, options.providerMetadataKey)
+  const details = reasoningDetails(reasoning, options.metadataKey)
   const observedField = reasoning
-    .map((part) => reasoningField(part, options.providerMetadataKey))
+    .map((part) => reasoningField(part, options.metadataKey))
     .find((value) => value !== undefined)
-  const fullyStructured = reasoning.every((part) =>
-    Array.isArray(part.providerMetadata?.[options.providerMetadataKey]?.reasoningDetails),
-  )
+  const fullyStructured = reasoning.every((part) => Array.isArray(part.native?.[options.metadataKey]?.reasoningDetails))
   const field = (() => {
     if (configuredField !== undefined && (requireReasoning || reasoning.length > 0)) return configuredField
     if (reasoning.length === 0) return requireReasoning ? "reasoning_content" : undefined
@@ -575,7 +518,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     // even when thinking arrived only through structured details.
     if (details?.some(isKimiDetail)) return "reasoning_content"
   })()
-  const opaque = reasoningOpaque(reasoning, options.providerMetadataKey)
+  const opaque = reasoningOpaque(reasoning, options.metadataKey)
   const reasoningText =
     reasoning.length === 0 || (opaque !== undefined && text === "") ? (requireReasoning ? "" : undefined) : text
   // A model that declares a different reasoning field reads reasoning there, so structured details and opaque values
@@ -642,7 +585,7 @@ const lowerMessage = Effect.fnUntraced(function* (
 
 const lowerMessages = Effect.fnUntraced(function* (
   request: LLMRequest,
-  options: Omit<MessageLoweringOptions, "providerMetadataKey">,
+  options: Omit<MessageLoweringOptions, "metadataKey">,
 ) {
   const system: OpenAIChatMessage[] =
     request.system.length === 0
@@ -671,7 +614,7 @@ const lowerMessages = Effect.fnUntraced(function* (
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const lowering = {
     ...options,
-    providerMetadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+    metadataKey: request.model.api.metadataKey ?? request.model.provider,
     toolCallID: (id: string) => {
       if (mistral)
         return id
@@ -871,9 +814,9 @@ const lowerOptions = (request: LLMRequest, supportsStore: boolean, hasActiveTool
 export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
   request: LLMRequest,
   options: LoweringOptions = {},
-) {
+): Effect.fn.Return<OpenAIChatBody, AIError> {
   // `fromRequest` returns the provider body only. Endpoint, auth, framing,
-  // validation, and HTTP execution are composed by the text runtime.
+  // and HTTP execution are composed by the text runtime.
   const reasoningField = request.model.compatibility?.reasoningField
   if (reasoningField && RESERVED_REASONING_FIELDS.has(reasoningField))
     return yield* ProviderShared.invalidRequest(
@@ -972,11 +915,7 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
 // `prompt_tokens_details.cached_tokens`, DeepSeek uses
 // `prompt_cache_hit_tokens`, Zai uses top-level `cached_tokens`, and
 // DigitalOcean uses top-level `cache_read_input_tokens` / `cache_created_input_tokens`.
-const mapUsage = (
-  usage: OpenAIChatEvent["usage"],
-  providerMetadataKey: string,
-  frame: OpenAIChatEvent,
-): Usage | undefined => {
+const mapUsage = (usage: OpenAIChatEvent["usage"], metadataKey: string, frame: OpenAIChatEvent): Usage | undefined => {
   if (!usage) return undefined
   const input = usage.prompt_tokens ?? undefined
   const completion = usage.completion_tokens ?? undefined
@@ -1005,7 +944,7 @@ const mapUsage = (
     reasoningTokens: reasoning,
     totalTokens: ProviderShared.totalTokens(input, output, usage.total_tokens ?? undefined),
     ...ProviderShared.reportedBilling(usage, frame),
-    providerMetadata: { [providerMetadataKey]: usage },
+    native: { [metadataKey]: usage },
   })
 }
 
@@ -1110,12 +1049,12 @@ const conflictingDetailValue = (previous: unknown, current: unknown) =>
   previous !== undefined && previous !== null && current !== undefined && current !== null && previous !== current
 
 const reasoningMetadata = (
-  providerMetadataKey: string,
+  metadataKey: string,
   field: ParserState["reasoningField"],
   details?: ReadonlyArray<ReasoningDetail>,
   opaque?: string,
 ) => ({
-  [providerMetadataKey]: {
+  [metadataKey]: {
     ...(field ? { reasoningField: field } : {}),
     ...(details ? { reasoningDetails: details } : {}),
     ...(opaque ? { reasoningOpaque: opaque } : {}),
@@ -1139,8 +1078,8 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     // Moonshot (and a few other OpenAI-compatible providers) attach usage to
     // `choice.usage` instead of the top-level `usage` field.
     const usage =
-      mapUsage(event.usage, state.providerMetadataKey, event) ??
-      mapUsage(choice?.usage, state.providerMetadataKey, event) ??
+      mapUsage(event.usage, state.metadataKey, event) ??
+      mapUsage(choice?.usage, state.metadataKey, event) ??
       state.usage
     const rawFinishReason = choice?.finish_reason
     const finish = rawFinishReason
@@ -1192,7 +1131,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     if (detailDelta !== undefined) appendReasoningDetails(state.reasoningDetails, detailDelta)
     const reasoningDetailsObserved = state.reasoningDetailsObserved || detailDelta !== undefined
     const reasoningOpaque = delta?.reasoning_opaque || state.reasoningOpaque
-    const deltaMetadata = reasoningMetadata(state.providerMetadataKey, reasoningField)
+    const deltaMetadata = reasoningMetadata(state.metadataKey, reasoningField)
     const text = detailDelta?.length
       ? (detailText(detailDelta, reasoningTextObserved) ?? reasoning?.text)
       : reasoning?.text
@@ -1256,7 +1195,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
           id: id || undefined,
           name: name || undefined,
           text,
-          providerMetadata: extraContent && { [state.providerMetadataKey]: { extraContent } },
+          native: extraContent && { [state.metadataKey]: { extraContent } },
         },
         "OpenAI Chat tool call delta is missing id or name",
       )
@@ -1290,7 +1229,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     return [
       {
-        providerMetadataKey: state.providerMetadataKey,
+        metadataKey: state.metadataKey,
         tools: finished?.tools ?? tools,
         custom: state.custom,
         customCalls,
@@ -1319,7 +1258,7 @@ const finishTools = Effect.fnUntraced(function* (
   tools: ParserState["tools"],
   customCalls: ReadonlySet<number>,
 ) {
-  const closed = OpenAIFreeform.close(tools, customCalls, state.custom, state.providerMetadataKey)
+  const closed = OpenAIFreeform.close(tools, customCalls, state.custom, state.metadataKey)
   const finished = yield* ToolStream.finishAll(ADAPTER, closed.tools)
   return { tools: finished.tools, events: [...closed.events, ...finished.events] }
 })
@@ -1345,7 +1284,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   // Snapshot details at publish time so the emitted event never observes later
   // mutation of the accumulated `reasoningDetails` array.
   const metadata = reasoningMetadata(
-    state.providerMetadataKey,
+    state.metadataKey,
     state.reasoningField,
     state.reasoningDetailsObserved ? [...state.reasoningDetails] : undefined,
     state.reasoningOpaque,
@@ -1356,7 +1295,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
           state.lifecycle,
           events,
           "reasoning-0",
-          reasoningMetadata(state.providerMetadataKey, state.reasoningField),
+          reasoningMetadata(state.metadataKey, state.reasoningField),
         )
       : state.lifecycle
   const ended = Lifecycle.reasoningEnd(started, events, "reasoning-0", metadata)
@@ -1370,7 +1309,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
 // Protocol And OpenAI Route
 // =============================================================================
 /**
- * The OpenAI Chat protocol — request body construction, body schema, and the
+ * The OpenAI Chat protocol — request body construction and the
  * streaming-event state machine. Reused by every route that speaks OpenAI Chat
  * over HTTP+SSE: native OpenAI, DeepSeek, TogetherAI, Cerebras, Baseten,
  * Fireworks, DeepInfra, and (once added) Azure OpenAI Chat.
@@ -1378,13 +1317,12 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: OpenAIChatBody,
     from: fromRequest,
   },
   stream: {
     event: OpenAIChatStreamEvent,
     initial: (request) => ({
-      providerMetadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+      metadataKey: request.model.api.metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       custom: OpenAIFreeform.tools(request),
       customCalls: new Set<number>(),

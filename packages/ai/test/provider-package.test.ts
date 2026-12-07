@@ -1,3 +1,4 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { model } from "@opencode/ai/providers/openai"
 import { Effect } from "effect"
@@ -95,8 +96,8 @@ describe("provider package entrypoints", () => {
       const selected = module.model("gpt-5.4", settings)
       expect(selected.provider).toBe(provider)
       expect(selected.api.name).toBe("responses")
-      expect(selected.api.protocol.id).toBe(protocol)
-      expect(selected.api).toMatchObject({ baseURL, path: "/responses" })
+      expect(internal(selected.api).protocol.id).toBe(protocol)
+      expect(internal(selected.api)).toMatchObject({ baseURL, path: "/responses" })
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
       expect(selected.options?.native).toEqual({
@@ -285,7 +286,7 @@ describe("provider package entrypoints", () => {
 
     expect(String(selected.provider)).toBe("example")
     expect(selected.api.name).toBe("responses")
-    expect(selected.api).toMatchObject({
+    expect(internal(selected.api)).toMatchObject({
       baseURL: "https://responses.example.test/v1",
       path: "/responses",
     })
@@ -311,13 +312,13 @@ describe("provider package entrypoints", () => {
 
     expect(String(selected.provider)).toBe("example")
     expect(selected.api.name).toBe("messages")
-    expect(selected.api.protocol.id).toBe("anthropic-messages")
+    expect(internal(selected.api).protocol.id).toBe("anthropic-messages")
     expect(selected.api.metadataKey).toBe("example")
-    expect(selected.api).toMatchObject({
+    expect(internal(selected.api)).toMatchObject({
       baseURL: "https://messages.example.test/v1",
     })
     expect(
-      Endpoint.render(selected.api, {
+      Endpoint.render(internal(selected.api), {
         request: ai.request({ model: selected, prompt: "Hello" }),
         body: {},
       }).toString(),
@@ -428,12 +429,12 @@ describe("provider package entrypoints", () => {
       baseURL: "https://gateway.example/azure/",
     })
 
-    expect(deployment.api).toMatchObject({
+    expect(internal(deployment.api)).toMatchObject({
       baseURL: "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment",
       query: { "api-version": "2025-01-01-preview" },
     })
     expect(
-      Endpoint.render(deployment.api, {
+      Endpoint.render(internal(deployment.api), {
         request: ai.request({ model: deployment, prompt: "Hello" }),
         body: {},
       }).toString(),
@@ -441,7 +442,7 @@ describe("provider package entrypoints", () => {
       "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment/responses?api-version=2025-01-01-preview",
     )
     expect(gateway.api.baseURL).toBe("https://gateway.example/azure")
-    expect(gateway.api.query).toBeUndefined()
+    expect(internal(gateway.api).query).toBeUndefined()
   })
 
   test("maps Google package settings onto the Gemini model", async () => {
@@ -469,7 +470,7 @@ describe("provider package entrypoints", () => {
     expect(interactions.api.name).toBe("interactions")
     expect(interactions.api.baseURL).toBe("https://generativelanguage.test/v1beta")
     expect(interactions.options?.native).toEqual({ thinkingLevel: "low", store: true })
-    expect(Google.google().model("gemini-3.8-flash", { api: "interactions" }).api.protocol.id).toBe(
+    expect(internal(Google.google().model("gemini-3.8-flash", { api: "interactions" }).api).protocol.id).toBe(
       "google-interactions",
     )
   })
@@ -501,7 +502,7 @@ describe("provider package entrypoints", () => {
     })
 
     expect(gemini.api.name).toBe("generate-content")
-    expect(gemini.api.protocol.id).toBe("gemini")
+    expect(internal(gemini.api).protocol.id).toBe("gemini")
     expect(gemini.api.baseURL).toBe("https://aiplatform.googleapis.com/v1/publishers/google")
     expect(gemini.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(gemini.options?.http?.body).toEqual({ safetySettings: [] })
@@ -513,19 +514,19 @@ describe("provider package entrypoints", () => {
       }).api.baseURL,
     ).toBe("https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu/publishers/google")
     expect(messages.api.name).toBe("messages")
-    expect(messages.api.protocol.id).toBe("anthropic-messages")
+    expect(internal(messages.api).protocol.id).toBe("anthropic-messages")
     expect(messages.api.baseURL).toBe(
       "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/publishers/anthropic/models",
     )
     expect(chat.api.name).toBe("chat-completions")
-    expect(chat.api.protocol.id).toBe("openai-chat")
-    expect(chat.api).toMatchObject({
+    expect(internal(chat.api).protocol.id).toBe("openai-chat")
+    expect(internal(chat.api)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/chat/completions",
     })
     expect(responses.api.name).toBe("responses")
-    expect(responses.api.protocol.id).toBe("open-responses")
-    expect(responses.api).toMatchObject({
+    expect(internal(responses.api).protocol.id).toBe("open-responses")
+    expect(internal(responses.api)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/responses",
     })
@@ -547,8 +548,8 @@ describe("provider package entrypoints", () => {
       store: false,
     })
     expect(selected.api.name).toBe("interactions")
-    expect(selected.api.protocol.id).toBe("google-interactions")
-    expect(selected.api).toMatchObject({
+    expect(internal(selected.api).protocol.id).toBe("google-interactions")
+    expect(internal(selected.api)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1beta1/projects/vertex-project/locations/global",
       path: "/interactions",
       query: { alt: "sse" },
@@ -776,10 +777,12 @@ describe("provider package settings", () => {
 
     // Only apiKey, baseURL, headers and body are connection settings; a "query" key is a provider option.
     const groq = loose(Groq.model, "llama-3.3-70b", { apiKey: "k", query: { q: "1" } })
-    expect(groq.api.query).toBeUndefined()
+    expect(internal(groq.api).query).toBeUndefined()
     expect(groq.options?.native).toEqual({ query: { q: "1" } })
-    expect(OpenAI.model("gpt-5.4", { apiKey: "k", queryParams: { a: "b" } }).api.query).toEqual({ a: "b" })
-    expect(OpenAI.openai({ queryParams: { a: "b" } }).model("gpt-5.4", { api: "chat-completions" }).api.query).toEqual({
+    expect(internal(OpenAI.model("gpt-5.4", { apiKey: "k", queryParams: { a: "b" } }).api).query).toEqual({ a: "b" })
+    expect(
+      internal(OpenAI.openai({ queryParams: { a: "b" } }).model("gpt-5.4", { api: "chat-completions" }).api).query,
+    ).toEqual({
       a: "b",
     })
     // Null overlays and base URLs are treated as omitted.

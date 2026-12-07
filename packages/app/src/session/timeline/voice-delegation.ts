@@ -23,7 +23,7 @@ export function parseVoiceDelegation(text: string) {
 
   // Without presentation metadata, path attachments such as the call log follow the body as reference lines.
   const body = Option.getOrUndefined(
-    decodeBody(text.slice(newline + 1).replace(/(\s*\nAttached file: `[^\n]*`)+\s*$/, "")),
+    decodeBody(text.slice(newline + 1).replace(/(\s*\nAttached file(?: \([^\n)]*\))?: `[^\n]*`)+\s*$/, "")),
   )
 
   const instruction = body?.instruction.trim()

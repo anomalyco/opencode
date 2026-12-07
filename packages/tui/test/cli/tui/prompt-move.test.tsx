@@ -408,7 +408,7 @@ async function renderMove(input: {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true },
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
   await app.waitFor(() => move !== undefined)

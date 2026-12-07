@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
@@ -100,7 +100,7 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
   const decoded = output.value
   const images = yield* Effect.forEach(decoded.data, (item, index) =>
     MediaInput.imageOutput(output.invalid, `${route.name} result ${index}`, item, item.mime_type ?? undefined, {
-      providerMetadata:
+      native:
         item.revised_prompt === undefined || item.revised_prompt === null
           ? undefined
           : { xai: { revisedPrompt: item.revised_prompt } },
@@ -112,7 +112,7 @@ const decodeResponse = Effect.fn("XAIImages.decodeResponse")(function* (
   return new ImageResponse({
     images,
     usage: ProviderShared.xaiUsage(decoded.usage),
-    providerMetadata: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
+    native: decoded.usage === undefined ? undefined : { xai: { usage: decoded.usage } },
   })
 })
 

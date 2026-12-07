@@ -39,14 +39,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const auth = yield* ServerAuth.Config
     const pty = yield* PersistentPty.Service
     const signal = yield* ServerHandoff.Service
-    const endpoint = yield* makePersistentPtyHandoff({
-      pty,
-      handoff: signal,
-      // The durable Code Mode handoff fills this in. With no scripts to save yet, leave the daemon handoff its previous
-      // timing rather than spending the client's request budget on a cap.
-      prepare: () => Effect.void,
-      timeout: null,
-    })
+    const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
     const job = yield* makeJob
     const space = yield* makeSpace

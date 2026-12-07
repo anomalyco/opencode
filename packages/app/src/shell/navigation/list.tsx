@@ -43,11 +43,13 @@ import {
   NARROW_WIDTH,
   NavigationDraftRow,
   NavigationSessionRow,
+  NavigationSubagentMore,
   ROW_LINK,
   type NavigationRowActions,
   type NavigationRowContext,
 } from "./row"
 import { shownLayout } from "./row-layout"
+import "@/shell/titlebar/tab-groups.css"
 import "@/shell/titlebar/titlebar.css"
 import "./navigation.css"
 
@@ -65,9 +67,8 @@ export type NavigationListProps = NavigationRowActions & {
   onToggleSection: (id: string) => void
   onShowMore: (id: string) => void
   onNewSession: () => void
-  onClearFilters: () => void
   /** The Filter button, at the end of the last action row (Settings). */
-  filter?: JSX.Element
+  options?: JSX.Element
   /** The shell's own sidebar buttons (All sessions, Automations, Settings), after New session. */
   actions?: JSX.Element
   /** Under the actions, such as an inline search field. */
@@ -302,8 +303,8 @@ export function NavigationList(props: NavigationListProps) {
           />
         </div>
         {props.actions}
-        <Show when={props.filter}>
-          <div class="absolute end-0 bottom-0 flex h-7 items-center pe-0.5">{props.filter}</div>
+        <Show when={props.options}>
+          <div class="absolute end-0 bottom-0 flex h-7 items-center pe-0.5">{props.options}</div>
         </Show>
       </div>
       <Show when={props.search} fallback={<div class="h-2 w-full shrink-0" aria-hidden="true" />}>
@@ -319,7 +320,7 @@ export function NavigationList(props: NavigationListProps) {
         role="region"
         class="no-scrollbar flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pb-1 outline-none"
       >
-        <div class="flex shrink-0 flex-col gap-2.5 pb-2.5">
+        <div class="flex shrink-0 flex-col gap-3 pb-2.5">
           <Switch>
             <Match when={props.view.empty && props.loading}>
               <div class="flex justify-center p-2">
@@ -330,16 +331,6 @@ export function NavigationList(props: NavigationListProps) {
               <div data-slot="navigation-empty" class="flex flex-col gap-1 px-2 py-2 text-[13px] leading-4">
                 <span class="font-medium text-v2-text-text-muted">{language.t("navigation.empty.title")}</span>
                 <span class="text-v2-text-text-faint">{language.t("navigation.empty.description")}</span>
-              </div>
-            </Match>
-            <Match when={props.view.filteredOut}>
-              <div data-slot="navigation-filtered-out" class="flex flex-col items-start gap-2 px-1.5 py-2">
-                <span class="text-[13px] leading-4 text-v2-text-text-faint">
-                  {language.t("navigation.empty.noMatch")}
-                </span>
-                <Button variant="ghost" size="small" onClick={() => props.onClearFilters()}>
-                  {language.t("navigation.filter.clear")}
-                </Button>
               </div>
             </Match>
           </Switch>
@@ -435,7 +426,12 @@ function SectionView(props: {
   const leading = () => {
     const heading = props.section.heading
 
-    if (heading?.type === "group") return <GroupSquare color={heading.group.color} />
+    if (heading?.type === "group")
+      return (
+        <span data-slot="navigation-group-mark" data-group-color={heading.group.color} aria-hidden="true">
+          <GroupSquare color={heading.group.color} />
+        </span>
+      )
 
     if (heading?.type === "project") return projectLeading(heading)
 
@@ -447,6 +443,7 @@ function SectionView(props: {
       role="group"
       data-section={props.section.id}
       data-kind={props.section.kind}
+      data-collapsed={props.section.collapsed && props.section.rows.length === 0 ? "" : undefined}
       aria-label={label() === undefined ? language.t("sidebar.sessions") : undefined}
       aria-labelledby={label() === undefined ? undefined : headerId}
       class="flex shrink-0 flex-col"
@@ -475,7 +472,7 @@ function SectionView(props: {
               label={text()}
               leading={leading()}
               count={
-                ["status", "pinned", "group"].includes(props.section.heading?.type ?? "")
+                ["status", "pinned", "group", "server"].includes(props.section.heading?.type ?? "")
                   ? undefined
                   : props.section.total
               }
@@ -490,12 +487,26 @@ function SectionView(props: {
         )}
       </Show>
       <Show when={props.section.rows.length > 0}>
-        <div data-titlebar-tab-list data-orientation="vertical" class="flex w-full min-w-0 flex-col">
+        <div
+          data-titlebar-tab-list
+          data-orientation="vertical"
+          data-group-rail={
+            props.section.heading?.type === "group" ? (props.ctx.layout ? "detailed" : "compact") : undefined
+          }
+          class="flex w-full min-w-0 flex-col"
+        >
           <For each={props.section.rows.map((row) => row.key)}>
             {(key) => (
               <Switch>
                 <Match when={sessionRow(props.rows.get(key))}>
-                  {(row) => <NavigationSessionRow ctx={props.ctx} row={row()} section={props.section} />}
+                  {(row) => (
+                    <>
+                      <NavigationSessionRow ctx={props.ctx} row={row()} section={props.section} />
+                      <For each={row().more?.toSorted((a, b) => b.depth - a.depth)}>
+                        {(more) => <NavigationSubagentMore ctx={props.ctx} section={props.section} more={more} />}
+                      </For>
+                    </>
+                  )}
                 </Match>
                 <Match when={draftRow(props.rows.get(key))}>
                   {(row) => <NavigationDraftRow ctx={props.ctx} row={row()} />}
@@ -585,7 +596,7 @@ function SectionHeader(props: {
         fallback={
           <div
             id={props.id}
-            class="flex h-6 min-w-0 flex-1 items-center gap-2 ps-2 text-[13px] leading-4 font-medium text-v2-text-text-muted"
+            class="flex h-6 min-w-0 flex-1 items-center gap-2 ps-2 text-[13px] leading-4 font-medium text-v2-text-text-faint"
             classList={{ "pe-2": !props.menu, "pe-8": !!props.menu }}
           >
             {leading()}
@@ -597,7 +608,7 @@ function SectionHeader(props: {
           type="button"
           id={props.id}
           aria-expanded={!props.collapsed}
-          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 pe-8 text-start text-[13px] leading-4 font-medium text-v2-text-text-muted hover:text-v2-text-text-base focus-visible:-outline-offset-2"
+          class="group/toggle flex h-6 min-w-0 flex-1 items-center gap-1 rounded-[6px] ps-2 pe-8 text-start text-[13px] leading-4 font-medium text-v2-text-text-faint hover:text-v2-text-text-base focus-visible:-outline-offset-2"
           onClick={() => props.onToggle()}
         >
           {leading()}

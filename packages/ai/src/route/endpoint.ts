@@ -49,17 +49,6 @@ export function path<Body, Request = LLMRequest>(
   return { ...options, path: value }
 }
 
-export const merge = <Body, Request = LLMRequest>(
-  base: Definition<Body, Request>,
-  patch: EndpointPatch<Body, Request>,
-): Definition<Body, Request> => ({
-  ...base,
-  ...patch,
-  baseURL: patch.baseURL ?? base.baseURL,
-  path: patch.path ?? base.path,
-  query: patch.query === undefined ? base.query : { ...base.query, ...patch.query },
-})
-
 /** A definition whose base URL is known; only these render. */
 export type Resolved<Body, Request = LLMRequest> = Definition<Body, Request> & { readonly baseURL?: string }
 

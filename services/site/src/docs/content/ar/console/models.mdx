@@ -100,6 +100,7 @@ description: "نماذج برمجة منتقاة، وتسعير بالدفع ح�
 | Qwen3.8 Flash               | qwen3.8-flash               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -133,6 +134,7 @@ description: "نماذج برمجة منتقاة، وتسعير بالدفع ح�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -295,6 +297,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | النموذج                               | الإدخال           | الإخراج            | القراءة من الذاكرة المؤقتة | الكتابة في الذاكرة المؤقتة |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | مجاني            | مجاني              | مجاني               | -            |
+| Tinsel Alpha Free                   | مجاني            | مجاني              | مجاني               | -            |
 | Tidepool Alpha Free                 | مجاني            | مجاني              | مجاني               | -            |
 | Seaglass Alpha Free                 | مجاني            | مجاني              | مجاني               | -            |
 | Iceman Free                         | مجاني            | مجاني              | مجاني               | -            |
@@ -325,6 +328,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
 | Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25        |
+| DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
 | DeepSeek V4.1 Flash (خصم 60%)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
 | DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -            |
 | Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00       |
@@ -407,6 +411,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 **Gemini 3.8 Flash وGemini 3.7 Flash وGemini 3.6 Flash:** يسري خصم 50% حتى 31 ديسمبر 2026.
 
+**DeepSeek V4.1 Flash Ultra Fast:** هذا الإصدار فائق السرعة مؤقت ومتاح لفترة محدودة فقط.
+
 قد تلاحظ [نماذج منخفضة التكلفة](/models)، مثل Haiku أو Nano أو Flash، في سجل استخدامك. يستخدم OpenCode هذه
 النماذج لتوليد عناوين الجلسات.
 
@@ -448,6 +454,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Nemotron 3.5 Lightning Free متاح على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
 - Nemotron 3.5 Super VL Free متاح على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
 - Big Pickle نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
+- Tinsel Alpha Free نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج. وهو متاح في مناطق معيّنة فقط.
 - Tidepool Alpha Free نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
 - Seaglass Alpha Free نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
 - Iceman Free نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
@@ -500,6 +507,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 تُستضاف جميع نماذجنا في الولايات المتحدة والاتحاد الأوروبي. ولا يحتفظ مزوّدونا ببياناتك ولا يستخدمونها لتدريب النماذج، باستثناء الحالات التالية:
 
 - Big Pickle: خلال فترته المجانية، قد تُستخدم البيانات المجمّعة لتحسين النموذج.
+- Tinsel Alpha Free: لا تُستخدم البيانات لتدريب النماذج. وتُحفظ البيانات 30 يومًا.
 - Tidepool Alpha Free: خلال فترته المجانية، تُحفظ البيانات المجمّعة وتُستخدم لتحسين النموذج.
 - Seaglass Alpha Free: خلال فترته المجانية، تُحفظ البيانات المجمّعة وتُستخدم لتحسين النموذج.
 - Iceman Free: خلال فترته المجانية، تُحفظ البيانات المجمّعة وتُستخدم لتحسين النموذج.

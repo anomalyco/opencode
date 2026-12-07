@@ -8,6 +8,7 @@ export {
   FileContent,
   idempotent,
   isIdempotent,
+  RegistrationError,
   TextContent,
 } from "@opencode/schema/tool"
 export type {
@@ -26,18 +27,21 @@ export type {
 
 import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
-import { Tool } from "@opencode/schema/tool"
+import { RegistrationError, Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
-import { Cause, Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
+import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
+import { ServerHandoff } from "./codemode/handoff-signal.js"
+import { CodeModeRepl } from "./codemode/repl.js"
 import { CodeModeJob } from "./codemode/job.js"
 import { CodeModeSnapshotFile } from "./codemode/snapshot-file.js"
 import { CodeModeSnapshots } from "./codemode/snapshots.js"
+import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
 import { Image } from "./image.js"
@@ -59,11 +63,6 @@ import {
   settle,
   settleError,
 } from "./tool/runtime.js"
-
-export class RegistrationError extends Schema.TaggedError<RegistrationError>()("Tool.RegistrationError", {
-  name: Schema.String,
-  message: Schema.String,
-}) {}
 
 type RegisteredTool = Tool.Info & { readonly id: string }
 
@@ -147,8 +146,6 @@ export interface CheckInput {
 type Call = Omit<Tool.Context, "tool"> & {
   /** Another call from inside this one, which has no running part of its own. */
   readonly nested?: boolean
-  /** Whether this server is handing its work to the next one; see `Snapshot.execute`. */
-  readonly handoff?: () => boolean
   /**
    * A Code Mode call's `tool.execute.before` outcome. A call run again after a suspend skips the hook and runs with
    * what the first run's hook produced.
@@ -171,11 +168,6 @@ export interface Snapshot {
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>
-    /**
-     * Whether this server is handing its work to the next one. A direct durable call then stays running, with its data
-     * saved on the part, for the next process to wait on instead of being cancelled.
-     */
-    readonly handoff?: () => boolean
     /** Surviving request definitions, keyed by the names advertised after session context hooks. */
     readonly definitions?: ReadonlyMap<string, ToolDefinition>
   }) => Effect.Effect<NormalizedResult, Tool.Error>
@@ -205,6 +197,9 @@ const layer = Layer.effect(
     const flags = yield* Flag.Service
     const bus = yield* Bus.Service
     const snapshots = yield* CodeModeSnapshots.Service
+    const handoff = yield* ServerHandoff.Service
+    const repl = yield* CodeModeRepl.Service
+    const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
 
     type NormalizedItem = Tool.Content | "decode" | "size"
     const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
@@ -323,15 +318,17 @@ const layer = Layer.effect(
         "session.id": context.sessionID,
         "gen_ai.agent.name": context.agent,
       })
-      const { handoff, nested, ...rest } = context
+      const { nested: _, ...rest } = context
       const phases = Tool.durablePhases(tool.execute)
-      // A direct durable call runs its phases here, to save its data on the running part for a restarted server to
-      // wait on. Nested and Code Mode calls, and every call without full_codemode, run the durable execute itself,
-      // which cancels on any failure.
+      // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
+      // runs the durable execute itself, which always cancels on failure.
       const runnable =
-        phases === undefined || context.codemode === true || nested === true || !flags.current().full_codemode.enabled
+        phases === undefined ||
+        tool.name !== "execute" ||
+        context.codemode === true ||
+        !flags.current().full_codemode.enabled
           ? tool
-          : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call, handoff) }
+          : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
       const execution = yield* execute(runnable, input, { ...rest, tool: calls(reachable, context) }).pipe(
         Effect.map((value) => Result.succeed(value)),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
@@ -339,18 +336,13 @@ const layer = Layer.effect(
       return yield* complete(tool, name, input, context, execution)
     })
 
-    // Nothing between start returning and wait running can be interrupted, so started work is always waited on, left
-    // saved for the next process during a handoff, or cancelled. `handoff` is the step's combined signal: the daemon
-    // ticket, or with `full_codemode` a planned Code Mode handoff that issued no ticket.
-    const runDurable = (
-      phases: Tool.DurableOptions<unknown>,
-      input: unknown,
-      context: Tool.Context,
-      handoff: (() => boolean) | undefined,
-    ) =>
+    // Nothing between start returning and wait running can be interrupted, so started work is always waited on or
+    // cancelled. The run ID stays on the running part so a restarted server can wait on the saved script again.
+    const runDurable = (phases: Tool.DurableOptions<unknown>, input: unknown, context: Tool.Context) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.flatMap(restore(Effect.suspend(() => phases.start(input, context))), (data) =>
-          Effect.flatMap(
+          Effect.andThen(
+            // A failed write must not orphan the started work: the wait still runs and cancels on failure.
             Effect.exit(
               bus.publish(SessionEvent.Tool.Durable, {
                 sessionID: context.sessionID,
@@ -359,15 +351,13 @@ const layer = Layer.effect(
                 data,
               }),
             ),
-            (saved) =>
-              restore(Effect.suspend(() => phases.wait(data, context))).pipe(
-                Effect.onExit((exit) =>
-                  Exit.isSuccess(exit) ||
-                  (Cause.hasInterruptsOnly(exit.cause) && Exit.isSuccess(saved) && handoff?.() === true)
-                    ? Effect.void
-                    : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
-                ),
+            restore(Effect.suspend(() => phases.wait(data, context))).pipe(
+              Effect.onExit((exit) =>
+                Exit.isSuccess(exit)
+                  ? Effect.void
+                  : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
               ),
+            ),
           ),
         ),
       )
@@ -435,21 +425,12 @@ const layer = Layer.effect(
       Schema.Struct({ callID: Tool.CallID, result: Settled }),
     ])
     const decodeSaved = Schema.decodeUnknownOption(saved)
-    // A value as JSON, or undefined when JSON cannot hold it: a plugin may add a BigInt or a function to a call.
-    const jsonValue = (value: unknown): Schema.Json | undefined => {
-      try {
-        const text = JSON.stringify(value)
-        return text === undefined ? undefined : JSON.parse(text)
-      } catch {
-        return undefined
-      }
-    }
     // The input a resumed call reports to execute.after: the hook's input as JSON, the decoded input where JSON
     // cannot hold it, or none.
     const jsonInput = (input: unknown, decoded: unknown): Schema.Json | undefined => {
       if (input === undefined) return undefined
-      const value = jsonValue(input)
-      return value !== undefined ? value : jsonValue(decoded)
+      const value = CodeModeTool.jsonValue(input)
+      return value !== undefined ? value : CodeModeTool.jsonValue(decoded)
     }
     const durableSpec = (tool: Tool.Info) => Tool.durablePhases(tool.execute)
     const durableRunner = (
@@ -481,7 +462,7 @@ const layer = Layer.effect(
             // returns it without reconnecting: a renamed call need not survive a suspend.
             if (event.tool !== name) {
               const execution = yield* executeTool(selected, event.tool, event.input, phase, reachable)
-              const result = Schema.decodeUnknownOption(Settled)(jsonValue(execution))
+              const result = Schema.decodeUnknownOption(Settled)(CodeModeTool.jsonValue(execution))
               if (Option.isNone(result))
                 return yield* new Tool.Error({
                   message: `Tool "${event.tool}" returned a result that is not JSON.`,
@@ -502,7 +483,7 @@ const layer = Layer.effect(
               )
               // The data is saved into the script, so it must be JSON before the call returns it.
               const stored = yield* Effect.suspend(() => {
-                const stored = jsonValue(data)
+                const stored = CodeModeTool.jsonValue(data)
                 return stored === undefined
                   ? Effect.fail(new Tool.Error({ message: `Tool "${name}" returned data that is not JSON.` }))
                   : Effect.succeed(stored)
@@ -678,7 +659,7 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -701,6 +682,9 @@ const layer = Layer.effect(
                   options?.api,
                   options?.agents,
                   durableRunner(inventory.tools, reachable),
+                  handoff,
+                  database?.db,
+                  repl,
                 )
                 const entry = cached ?? {
                   inventory,
@@ -732,7 +716,6 @@ const layer = Layer.effect(
                 id: Tool.CallID.make(input.call.id),
                 progress: input.progress ?? (() => Effect.void),
                 cancel: input.cancel,
-                handoff: input.handoff,
               }
               const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name
@@ -753,6 +736,13 @@ const layer = Layer.effect(
                   ? CodeModeTool.find(codemode.inventory, name)
                   : undefined
               if (codemode && (name === "execute" || found)) {
+                // A planned handoff saves every running script and blocks new ones. Refuse this on the call, before a
+                // background receipt could start a job its script would never get to run.
+                if (mode.full && handoff.active())
+                  return yield* new Tool.Error({
+                    message:
+                      "The server is restarting, so this Code Mode script was not started. Run it again after the restart.",
+                  })
                 // Like an execute program, it moves to the background when it runs long.
                 const run = (ctx: Tool.Context) =>
                   (found
@@ -780,8 +770,6 @@ const layer = Layer.effect(
               : {
                   resume: (input: Parameters<NonNullable<Snapshot["resume"]>>[0]) =>
                     Effect.gen(function* () {
-                      const phases = Tool.durablePhases(codemode.tool.execute)
-                      if (phases === undefined) return Option.none()
                       const app = yield* Effect.serviceOption(App.Service)
                       const call: Call = {
                         sessionID: input.sessionID,
@@ -791,40 +779,22 @@ const layer = Layer.effect(
                         progress: () => Effect.void,
                       }
                       const context: Tool.Context = { ...call, tool: calls(reachable, call) }
-                      // Read and validate once; the wait resumes from this snapshot instead of reading it again.
-                      const saved = yield* codemode.tool.read({
-                        store: snapshots,
-                        runID: input.runID,
-                        sessionID: input.sessionID,
-                        version: Option.isSome(app) ? app.value.version : "unknown",
-                        context,
-                      })
-                      if (Option.isNone(saved)) return Option.none()
-                      const waiting = Effect.suspend(() => {
-                        // One data object for the wait and its cancel, so a second planned handoff that suspended
-                        // this run keeps the new snapshot instead of cancelling it.
-                        const data = { runID: input.runID }
-                        return Effect.gen(function* () {
-                          const result = yield* Effect.suspend(() => codemode.tool.resume(saved.value, data, context))
-                          // The outer execute's after hook runs once, when the resumed script settles.
-                          return Result.succeed(yield* settle(codemode.tool, result))
-                        }).pipe(
-                          // A wait that fails or is interrupted stops the run, except a planned handoff's suspend.
-                          Effect.onExit((exit) =>
-                            Exit.isSuccess(exit)
-                              ? Effect.void
-                              : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
-                          ),
-                          // Report a failed wait through the after hook too, as a direct call does.
-                          Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
-                          Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
-                        )
-                      }).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots))
+                      // Read and validate once, before this call's job starts; a missing snapshot is reported now.
+                      const waiting = yield* codemode.tool.resume({ store: snapshots, runID: input.runID, context })
+                      if (Option.isNone(waiting)) return Option.none()
+                      const job = waiting.value.pipe(
+                        // The outer execute's after hook runs once, when the resumed script settles.
+                        Effect.flatMap((result) => settle(codemode.tool, result)),
+                        Effect.mapError(settleError),
+                        Effect.map((result) => Result.succeed(result)),
+                        // Report a failed wait through the after hook too, as a direct call does.
+                        Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+                        Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
+                        Effect.provideService(CodeModeSnapshots.Service, snapshots),
+                      )
                       // The job that runs this wait is outside the session's services, so hand it the version this
                       // snapshot was checked against instead of letting it resolve one from its own context.
-                      return Option.some(
-                        Option.isSome(app) ? Effect.provideService(waiting, App.Service, app.value) : waiting,
-                      )
+                      return Option.some(Option.isSome(app) ? Effect.provideService(job, App.Service, app.value) : job)
                     }),
                 }),
           }
@@ -885,24 +855,16 @@ const layer = Layer.effect(
           progress: () => Effect.void,
         }
         const context: Tool.Context = { ...call, tool: calls(data.tools, call) }
-        // Read the snapshot once and validate it before cancelling anything: another run's or session's belongs to
-        // its own caller.
-        const saved = yield* snapshots.read(input.runID)
-        yield* CodeModeTool.cancelLive(input.runID, input.sessionID)
-        if (Option.isNone(saved)) return
-        const header = saved.value.header
-        if (header.runID !== input.runID || header.sessionID !== input.sessionID) return
-        const savedState = Schema.decodeUnknownOption(CodeModeTool.RunState)(header.state)
-        if (Option.isSome(savedState))
-          yield* CodeModeTool.cancelWork({
-            state: savedState.value,
-            context,
-            // Every registered tool, not this request's filtered inventory: an inner shell or durable tool still runs
-            // when full_codemode is off or a policy hides it.
-            tools: data.tools,
-            durable: durableRunner(data.tools, data.tools),
-          })
-        yield* snapshots.remove(input.runID)
+        yield* CodeModeTool.discard({
+          runID: input.runID,
+          context,
+          store: snapshots,
+          // Every registered tool, not this request's filtered inventory: an inner shell or durable tool still runs
+          // when full_codemode is off or a policy hides it.
+          tools: data.tools,
+          durable: durableRunner(data.tools, data.tools),
+          repl,
+        })
       }),
     })
   }),
@@ -1030,5 +992,14 @@ function namespaceError(name: string) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node, Bus.node, CodeModeSnapshotFile.node],
+  deps: [
+    PluginHooks.node,
+    Image.node,
+    Permission.node,
+    Flag.node,
+    Bus.node,
+    CodeModeSnapshotFile.node,
+    ServerHandoff.node,
+    CodeModeRepl.node,
+  ],
 })

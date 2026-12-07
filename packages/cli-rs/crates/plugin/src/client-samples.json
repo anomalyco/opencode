@@ -144,7 +144,7 @@
 "experimental.automation.delete":{"automationID":"s0"},
 "experimental.artifacts.providers":{"location":{"directory":"s3"}},
 "experimental.artifacts.list":{"location":{"directory":"s3"},"sessionID":"s1","provider":"s1"},
-"experimental.artifacts.create":{"location":{"directory":"s3"},"title":"s0","files":{"key":"s1"},"entry":"s0","provider":"s0","sessionID":"s0"},
+"experimental.artifacts.create":{"location":{"directory":"s3"},"title":"s0","files":{"key":"s1"},"entry":"s0","provider":"s0","visibility":"local","sessionID":"s0"},
 "experimental.artifacts.get":{"artifactID":"s0","location":{"directory":"s3"}},
 "experimental.artifacts.update":{"artifactID":"s0","location":{"directory":"s3"},"title":"s0","files":{"key":"s1"},"entry":"s0","sessionID":"s0"},
 "experimental.artifacts.delete":{"artifactID":"s0","location":{"directory":"s3"}},
