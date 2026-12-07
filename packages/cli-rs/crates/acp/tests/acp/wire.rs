@@ -322,9 +322,20 @@ pub struct PromptCall {
     pub aborted: CancellationToken,
 }
 
+/// `session_command`: the server expands the command and enqueues it under an id the client never chose.
+pub struct CommandCall {
+    pub session_id: String,
+    pub name: String,
+    /// The slash command's arguments; the server owns the expansion.
+    pub text: String,
+    /// Command submissions so far, this one included.
+    pub count: usize,
+}
+
 #[derive(Clone, Default)]
 pub struct WireOptions {
     pub on_prompt: Option<Hook<PromptCall>>,
+    pub on_command: Option<Hook<CommandCall>>,
     pub on_interrupt: Option<Hook<String>>,
     pub on_form_cancel: Option<Hook<(String, String)>>,
     pub on_form_reply: Option<Hook<Value>>,
@@ -601,9 +612,28 @@ impl Server {
                 enqueued(&session_id, &inbox, "user", json!({ "text": body["text"] }))
             }
             ("POST", ["api", "session", id, "command"]) => {
-                let mut submission = json!({ "kind": "command", "sessionID": id });
+                let session_id = (*id).to_owned();
+                let mut submission = json!({ "kind": "command", "sessionID": session_id });
                 merge(&mut submission, &body);
-                self.state().submissions.push(submission);
+                let count = {
+                    let mut state = self.state();
+                    state.submissions.push(submission);
+                    state.submissions.iter().filter(|item| item["kind"] == "command").count()
+                };
+                self.changed();
+                let events = match &self.options.on_command {
+                    Some(hook) => {
+                        hook(CommandCall {
+                            session_id: session_id.clone(),
+                            name: body["name"].as_str().unwrap_or_default().to_owned(),
+                            text: body["text"].as_str().unwrap_or_default().to_owned(),
+                            count,
+                        })
+                        .await
+                    }
+                    None => turn(&session_id, &format!("msg_command_{count}"), Vec::new()),
+                };
+                self.send(&events);
                 no_content()
             }
             ("POST", ["api", "session", id, "compact"]) => {

@@ -235,13 +235,19 @@ impl Turns {
         self.sessions.restore_mcp(&attached).await?;
         let prepared = prompt::prepare(&self.catalogs.get(&attached.cwd).await?, content).await?;
         let capabilities = *lock(&self.capabilities);
+        // `session_command` cannot carry the client's inbox id, so a command turn cannot match its
+        // delivery by id; a `None` start lets any delivery start it instead.
+        let start = match (prepared.command.as_ref(), prepared.start.kind) {
+            (Some(_), StartKind::Input) => None,
+            _ => Some(prepared.start.clone()),
+        };
         let turn = self
             .open(
                 &attached,
                 TurnContext {
                     session_id: attached.id.clone(),
                     cwd: attached.cwd.clone(),
-                    start: Some(prepared.start.clone()),
+                    start,
                     child_updates: capabilities.child_session_updates,
                     subagents: capabilities.subagents,
                     compaction: capabilities.compaction,
@@ -354,9 +360,6 @@ impl Turns {
         let mut joined = result.clone();
         let work = async {
             self.submit(attached, prepared).await?;
-            if prepared.command.is_some() {
-                return Ok(Terminal::Succeeded);
-            }
             join(&mut joined).await
         };
         tokio::select! {
