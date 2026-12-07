@@ -24,9 +24,18 @@ export type InnerKind =
   | "held-response"
   | "dropped-response"
   | "read-response"
+  | "drained-response"
 
-/** Kinds that fetch a response at once and then wait on `cm_idempotent`: holding it, having dropped it, or having read it. */
-const responseKinds: ReadonlySet<string> = new Set(["held-response", "dropped-response", "read-response"])
+/**
+ * Kinds that fetch a response at once and then wait on `cm_idempotent`: holding it, having dropped it, having read it,
+ * or still holding a reader that read the body to its end.
+ */
+const responseKinds: ReadonlySet<string> = new Set([
+  "held-response",
+  "dropped-response",
+  "read-response",
+  "drained-response",
+])
 
 export type Action =
   | { readonly op: "startScript"; readonly slot: 0 | 1; readonly background: boolean; readonly kind: InnerKind }
@@ -213,15 +222,17 @@ export const flagOnHost = host<HostApp, Action, Reply, WorldObservation>({
               ? `await ${body}; return await ${wait}`
               : action.kind === "read-response"
                 ? `const t = await (await ${body}).text(); return [t, await ${wait}]`
-                : action.kind === "shell"
-                  ? `const r = await tools.shell({ command: "echo ${tag}" }); return "sh-" + "${tag}" + "-" + String(r.exitCode)`
-                  : action.kind === "get"
-                    ? `const r = await fetch("${app.world.http.baseUrl}/get/${tag}"); return await r.text()`
-                    : action.kind === "post"
-                      ? `const r = await fetch("${app.world.http.baseUrl}/post/${tag}", { method: "POST", body: "${tag}" }); return await r.text()`
-                      : action.kind === "agent"
-                        ? `return await agent("AGENT_TASK:${tag}", { agent: "general" })`
-                        : `return await tools.cm_idempotent({ tag: "${tag}" })`
+                : action.kind === "drained-response"
+                  ? `const reader = (await ${body}).body.getReader(); while (!(await reader.read()).done) {} return [typeof reader.read, await ${wait}]`
+                  : action.kind === "shell"
+                    ? `const r = await tools.shell({ command: "echo ${tag}" }); return "sh-" + "${tag}" + "-" + String(r.exitCode)`
+                    : action.kind === "get"
+                      ? `const r = await fetch("${app.world.http.baseUrl}/get/${tag}"); return await r.text()`
+                      : action.kind === "post"
+                        ? `const r = await fetch("${app.world.http.baseUrl}/post/${tag}", { method: "POST", body: "${tag}" }); return await r.text()`
+                        : action.kind === "agent"
+                          ? `return await agent("AGENT_TASK:${tag}", { agent: "general" })`
+                          : `return await tools.cm_idempotent({ tag: "${tag}" })`
         const expectedText =
           action.kind === "shell"
             ? `sh-${tag}-0`
@@ -524,6 +535,7 @@ export default test<Action, ModelState, { app: typeof flagOnHost }>({
               "held-response",
               "dropped-response",
               "read-response",
+              "drained-response",
             ] as const) {
               out.push(choice<Action>({ op: "startScript", slot, background, kind }, 2))
             }
