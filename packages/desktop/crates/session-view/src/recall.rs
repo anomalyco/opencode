@@ -45,6 +45,9 @@ pub struct Marks {
     stack: Live<[f32; 4]>,
     header_h: Cell<f32>,
     at_top: Cell<bool>,
+    /// First rendered step key of an `OpeningTail` group, used as a `keep_on_screen` fallback
+    /// if the reader detaches from the bottom before the staged rise settles.
+    tail_anchors: RefCell<HashMap<String, String>>,
     /// Each row's drawn rect, and when it was last built or shown (`touched`), so the rows a
     /// virtual list still mounts above and below the viewport keep theirs.
     rows: RefCell<RowMarks>,
@@ -68,6 +71,7 @@ impl Recall {
             stack: Live::new([0.0; 4]),
             header_h: Cell::new(0.0),
             at_top: Cell::new(false),
+            tail_anchors: RefCell::default(),
             rows: RefCell::default(),
             touched: Cell::new(0),
             resting_gen: Rc::new(Cell::new(0)),
@@ -147,6 +151,25 @@ impl Marks {
             return None;
         }
         Some((vy + self.header_h.get() - sy).max(0.0))
+    }
+
+    /// The timeline viewport's drawn height from the last frame, once drawn.
+    pub fn viewport_height(&self) -> Option<f32> {
+        let [_, _, _, vh] = self.view.get();
+        (vh > 0.0).then_some(vh)
+    }
+
+    /// Records the first mounted step key for staged tall-group `group_key`.
+    pub fn set_tail_anchor(&self, group_key: &str, step_key: &str) {
+        let mut anchors = self.tail_anchors.borrow_mut();
+        if anchors.get(group_key).map(String::as_str) != Some(step_key) {
+            anchors.insert(group_key.to_owned(), step_key.to_owned());
+        }
+    }
+
+    /// Takes the recorded step anchor for staged tall-group `group_key`.
+    pub fn take_tail_anchor(&self, group_key: &str) -> Option<String> {
+        self.tail_anchors.borrow_mut().remove(group_key)
     }
 
     /// The height row `key` drew last frame, once it has drawn: live in an event handler,

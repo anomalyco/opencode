@@ -216,7 +216,7 @@ impl RowSpec {
                                     slice_hash,
                                     (open || shutting).then_some((*start, range.end)),
                                     (group.is_none().then_some(*block), group),
-                                    [live, open, shutting, after],
+                                    ([live, open, shutting, after], s.expanded().opening_tail_skip(&disclosure)),
                                     [pt.to_bits(), fade.to_bits()],
                                     open_aux,
                                 );

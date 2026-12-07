@@ -155,9 +155,11 @@ impl RowSpec {
             // it feathers nothing and its cards and trailing Output rows are never faded or
             // clipped by a child's fold (#1362). Only the row folding itself shut feathers.
             let closing = self.shutting(s);
+            let rising_tall = s.expanded().opening_tail_skip(&self.disclosure()).is_some_and(|skip| skip > 0);
             let row = if closing { row.clip_soft(0.0) } else { row };
             let feather = if closing { k.get(&crate::disclosure::FOLD_FEATHER) } else { 0.0 };
-            row.fold_glide(crate::disclosure::fold(k)).fold_feather(feather)
+            let spring = if rising_tall { crate::knobs::growth(k) } else { crate::disclosure::fold(k) };
+            row.fold_glide(spring).fold_feather(feather)
         } else if matches!(self.content, RowContent::TurnDiff { .. }) {
             // Changed files open and shut their own height (`turn_diff`), so the row is their
             // innermost owner and glides on the fold's spring. Shutting, the files past the

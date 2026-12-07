@@ -12,12 +12,20 @@ use crate::stories::{Trigger, replay, sid};
 pub const KEYS: &[Trigger] = &[
     replay(open),
     Trigger { key: 'o', label: "Open or shut the group", run: |s, tx| flip(s, tx) },
+    Trigger { key: 'a', label: "Add live action", run: |s, _| add_next_step(s) },
     Trigger { key: 's', label: "Scroll into the group", run: |s, tx| scroll(s, tx) },
 ];
 
 /// The group's row key (`turns::fold` keys a group by its first tool's id).
 pub const GROUP: &str = "c-call_fold_00";
 const TOOLS: usize = 40;
+const LIVE_TOOLS: usize = 50;
+
+const GROUP_VARIANTS: &[(&str, usize)] = &[
+    ("Settled (40 tools)", 0),
+    ("In progress (50 actions)", 1),
+    ("Interactive (50 in progress)", 2),
+];
 
 /// Ends session `session` with a prompt, a turn that used [`TOOLS`] tools, and its answer.
 pub fn add_long_group(s: &mut App, session: &str) {
@@ -43,18 +51,73 @@ pub fn add_long_group(s: &mut App, session: &str) {
     t.messages.push(Message::Assistant(Assistant { id: "msg_zzfold2".into(), completed: Some(2), parts: answer.into(), ..Default::default() }));
 }
 
+fn live_tool_part(k: usize, status: ToolStatus) -> Part {
+    let (name, title, input) = match k % 6 {
+        0 => ("shell", String::new(), serde_json::json!({ "command": format!("cargo check -p crate_{k:02} --all-targets") })),
+        1 => ("read", String::new(), serde_json::json!({ "filePath": format!("crates/session-view/src/module_{k:02}.rs") })),
+        2 => ("grep", String::new(), serde_json::json!({ "pattern": format!("scroll_to_bottom_{k:02}") })),
+        3 => ("glob", String::new(), serde_json::json!({ "pattern": format!("crates/**/step_{k:02}*.rs") })),
+        4 => ("execute", format!("Inspect layout pass {k:02}"), serde_json::json!({ "code": format!("await tools.read({{ path: \"src/step_{k:02}.rs\" }});") })),
+        _ => ("skill", String::new(), serde_json::json!({ "name": format!("check-{k:02}") })),
+    };
+    Part::Tool { id: format!("call_fold_{k:02}"), name: name.into(), status, title, input, files: vec![], metadata: serde_json::Value::Null }
+}
+
+/// Ends session `session` with an in-progress turn that has already run [`LIVE_TOOLS`] actions
+/// and is still actively executing the last one.
+fn add_live_long_group(s: &mut App, session: &str) {
+    let Some(t) = s.transcripts.get_mut(session) else { return };
+    let parts: Vec<Part> = (0..LIVE_TOOLS)
+        .map(|k| live_tool_part(k, if k + 1 == LIVE_TOOLS { ToolStatus::Running } else { ToolStatus::Completed }))
+        .collect();
+    t.messages.push(Message::User { id: "msg_zzfold0".into(), text: "Audit every scroll anchor and fold transition across the timeline crates.".into() });
+    t.messages.push(Message::Assistant(Assistant { id: "msg_zzfold1".into(), completed: None, parts: parts.into(), ..Default::default() }));
+    s.running.insert(session.to_owned());
+}
+
+fn push_live_step(s: &mut App, session: &str) {
+    let Some(t) = s.transcripts.get_mut(session) else { return };
+    let Some(Message::Assistant(a)) = t.messages.last_mut() else { return };
+    let mut parts = a.parts.to_vec();
+    if let Some(Part::Tool { status, .. }) = parts.last_mut() {
+        *status = ToolStatus::Completed;
+    }
+    let next = parts.len();
+    parts.push(live_tool_part(next, ToolStatus::Running));
+    a.parts = parts.into();
+}
+
+fn add_next_step(s: &mut App) {
+    let id = sid(s);
+    push_live_step(s, &id);
+}
+
 fn open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     let id = sid(s);
-    add_long_group(s, &id);
-    tx.after(0.6, |s, tx| flip(s, tx));
-    tx.after(1.6, |s, tx| scroll(s, tx));
-    tx.after(2.8, |s, tx| flip(s, tx));
+    match *s.fixture_run.variant {
+        1 => {
+            add_live_long_group(s, &id);
+            let id1 = id.clone();
+            tx.after(0.8, |s, tx| flip(s, tx));
+            tx.after(2.2, move |s, _| push_live_step(s, &id1));
+            tx.after(3.0, |s, tx| flip(s, tx));
+            tx.after(3.9, |s, tx| flip(s, tx));
+        }
+        2 => add_live_long_group(s, &id),
+        _ => {
+            add_long_group(s, &id);
+            tx.after(0.6, |s, tx| flip(s, tx));
+            tx.after(1.6, |s, tx| scroll(s, tx));
+            tx.after(2.8, |s, tx| flip(s, tx));
+        }
+    }
 }
 
 /// Opens or shuts the group, as a press on its header does.
 fn flip(s: &mut App, tx: &mut Tx) {
-    crate::disclosure::toggle_group(GROUP.into())(s, tx);
+    let count = if *s.fixture_run.variant >= 1 { LIVE_TOOLS } else { TOOLS };
+    crate::disclosure::toggle_group_rows(GROUP.into(), count as f32 * 32.0, count)(s, tx);
 }
 
 /// Scrolls the open group's twentieth step to the middle of the timeline, under its stuck header.
@@ -64,7 +127,7 @@ fn scroll(s: &mut App, tx: &mut Tx) {
     }
 }
 
-const KNOBS: &[rune_knobs::Group] = &[rune_knobs::Group::new("Tool group", "stage", &[crate::disclosure::FOLD_SPEED, crate::disclosure::FOLD_FEATHER])];
+const KNOBS: &[rune_knobs::Group] = &[rune_knobs::Group::new("Tool group", "stage", &[crate::disclosure::FOLD_SPEED, crate::knobs::ROW_GROWTH, crate::disclosure::FOLD_FEATHER])];
 
 const EXEC_SHEET_VARIANTS: &[(&str, usize)] = &[
     ("JSON output", 0),
@@ -78,7 +141,7 @@ const EXEC_SHEET_VARIANTS: &[(&str, usize)] = &[
 const EXEC_SHEET_KEYS: &[Trigger] = &[replay(|s, _| execute_sheet_variant(s, *s.fixture_run.variant))];
 
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
-    crate::stories::Story::session("Timeline/Long tool group", KEYS).knobs(KNOBS),
+    crate::stories::Story::session("Timeline/Long tool group", KEYS).knobs(KNOBS).variants(GROUP_VARIANTS),
     crate::stories::Story::session("Timeline/Tool row fold", ROW_KEYS).knobs(ROW_KNOBS),
     crate::stories::Story::session("Dialogs/Execute", EXEC_SHEET_KEYS).variants(EXEC_SHEET_VARIANTS),
 ]);

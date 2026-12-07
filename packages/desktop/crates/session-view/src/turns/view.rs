@@ -28,9 +28,10 @@ const TRIGGER_INSET: f32 = 6.0;
 /// any stuck file header) starts: `GROUP_GAP` less the trigger's 6 pt bottom overhang
 /// (`timeline-next.css:487-494`, `16 + 6 + 20 = 42` total below `sticky_top`).
 const HEADER_PAD: f32 = GROUP_GAP - TRIGGER_INSET;
-/// A step's least height for the pinned-end collapse sweep cap when the open row has not yet been
-/// measured: its 28 pt trigger row.
-const STEP_HINT: f32 = 28.0;
+/// Conservative minimum vertical stride of one planned row inside an open group: a 28 pt trigger
+/// plus its 4 pt inter-row gap (`GROUP_GAP - 2 * TRIGGER_INSET`, 16 pt text-to-text). Used both
+/// for the pinned-end tall-open tail glide and as the collapse sweep fallback.
+const ROW_MIN_H: f32 = 28.0 + (GROUP_GAP - 2.0 * TRIGGER_INSET);
 
 /// The folded row (`ContextGroup`): its label, and when open, every step in order, 14 in from a
 /// line 2 in from its edge (`timeline-next.css`, nested content). Plain reads in a row share a
@@ -65,7 +66,7 @@ pub fn group<S: TimelineHost>(
     if work_only {
         // Work alone folds by its events key, while its timeline row and scroll hold live on `key`.
         let disclosure = group_disclosure_key(key, steps);
-        let hint = run_events(steps).len() as f32 * STEP_HINT;
+        let hint = run_events(steps).iter().filter(|e| e.title.is_some()).count() as f32 * ROW_MIN_H;
         let (rk, hk, dk) = (key.to_owned(), format!("{key}/trigger"), disclosure.clone());
         let (rk2, hk2, dk2) = (rk.clone(), hk.clone(), disclosure.clone());
         return event_row::view(
@@ -112,7 +113,10 @@ pub fn group<S: TimelineHost>(
         .hover_group_focus()
         // The arrow fades in under the pointer (`collapsible.css:26-29`).
         .hover_motion(HOVER_FADE, HOVER_FADE)
-        .on_press_tx(crate::disclosure::toggle_group_with::<S>(key.to_owned(), steps.len() as f32 * STEP_HINT));
+        .on_press_tx({
+            let (hint, rows) = group_size_hint(steps);
+            crate::disclosure::toggle_group_rows::<S>(key.to_owned(), hint, rows)
+        });
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
     let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if crate::tools::script::is_card(file)));
@@ -148,7 +152,11 @@ pub fn group<S: TimelineHost>(
         // found again from the transcript by its place (`Loc`), never the whole turn's fold.
         let fold = crate::disclosure::fold(s.knobs());
         let edge = rune::StreamEdge { word_fade: 0.0, ..rune::edge::FEATHER };
-        let items = std::rc::Rc::new(plan(steps));
+        let all_items = plan(steps);
+        let tail_skip = s.expanded().opening_tail_skip(key);
+        let rising_tail = tail_skip.is_some();
+        let skip = tail_skip.map_or(0, |n| n.min(all_items.len().saturating_sub(1)));
+        let items = std::rc::Rc::new(if skip > 0 { all_items[skip..].to_vec() } else { all_items });
         let flat = s.full_codemode(session) && !s.flatten_code_mode();
         let placement = super::script_output_for_steps(steps, flat);
         let mut after_refs: std::collections::HashSet<&str> = placement.after_changes.clone();
@@ -185,6 +193,11 @@ pub fn group<S: TimelineHost>(
             placement.output_after.into_iter().map(|(k, (sid, text))| (k, (sid.to_owned(), text))).collect(),
         );
         let keys: std::rc::Rc<Vec<String>> = std::rc::Rc::new(items.iter().map(|&(i, _)| item_key(steps, at, i)).collect());
+        if skip > 0
+            && let Some(first_key) = keys.first()
+        {
+            s.ends().recall.marks(session).set_tail_anchor(key, first_key);
+        }
         let at: std::rc::Rc<[Loc]> = at.into();
         let flatten = s.flatten_code_mode();
         let version = (key, &*keys, flat, flatten);
@@ -230,10 +243,19 @@ pub fn group<S: TimelineHost>(
             el().key("rail").pin(Some(2.0), Some(rail_top), None, Some(rail_bottom)).w(1.0).fill(line)
         };
         let list = col().key("steps").w_full().pt(top_gap).pb(pb).pl(14.0).transition(rune::Transition::none()).child(rail).child(list);
+        // While rising open at the pinned end, anchor the step list to the row's moving bottom so
+        // items stay stationary in place while the rising header and clip uncover them from the
+        // bottom up.
+        let list = if rising_tail { list.ride_bottom(f32::NEG_INFINITY) } else { list };
         // Shutting, the steps stay laid out below a row that is only the header, and the row's
         // clip folds them away as its height springs down to it. The box keeps the steps' path
         // the same either way, so they never remount on a press.
         let held = col().key("steps-box").w_full().transition(rune::Transition::none());
+        let held = if rising_tail {
+            held.clip_fade_linear(0.0, s.knobs().get(&crate::disclosure::FOLD_FEATHER), 0.0, 0.0)
+        } else {
+            held
+        };
         c = c.child(if open { held } else { held.h(0.0) }.child(list));
     }
     c
@@ -262,25 +284,52 @@ pub fn group_disclosure_key(key: &str, steps: &[Step]) -> String {
     key.to_owned()
 }
 
+/// Length of the planned row run starting at `steps[i]`: consecutive work reports, thoughts,
+/// plain reads (from the same source call), file edits, or named skills (from the same source
+/// call) share one row.
+fn next_run(steps: &[Step], i: usize) -> usize {
+    let run = |f: fn(&Step) -> bool| steps[i..].iter().take_while(|st| f(st)).count();
+    let src = source_call_id(&steps[i]);
+    let same_src_run = |f: fn(&Step) -> bool| {
+        steps[i..].iter().take_while(|st| f(st) && source_call_id(st) == src).count()
+    };
+    match &steps[i] {
+        st if is_work(st) => run(is_work),
+        Step::Thought { .. } => run(|st| matches!(st, Step::Thought { .. })),
+        st if grouped_read(st) => same_src_run(grouped_read),
+        st if file_like(st) => run(file_like),
+        st if named_skill(st) => same_src_run(named_skill),
+        _ => 1,
+    }
+}
+
+/// Conservative lower bound on an open group's body height and planned row count, computed
+/// without allocating by walking the same runs as [`plan`].
+fn group_size_hint(steps: &[Step]) -> (f32, usize) {
+    let mut h = 0.0;
+    let mut rows = 0;
+    let mut i = 0;
+    while i < steps.len() {
+        let n = next_run(steps, i);
+        rows += 1;
+        if file_like(&steps[i]) {
+            let changes = steps[i..i + n].iter().filter(|st| script_change(st)).count();
+            h += (changes + usize::from(changes < n)) as f32 * ROW_MIN_H;
+        } else {
+            h += ROW_MIN_H;
+        }
+        i += n;
+    }
+    (h, rows)
+}
+
 /// An open group's rows: each the step at its first index and how many steps it draws (plain
 /// reads, file edits, named skills and work running on in a row share one).
 fn plan(steps: &[Step]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < steps.len() {
-        let run = |f: fn(&Step) -> bool| steps[i..].iter().take_while(|st| f(st)).count();
-        let src = source_call_id(&steps[i]);
-        let same_src_run = |f: fn(&Step) -> bool| {
-            steps[i..].iter().take_while(|st| f(st) && source_call_id(st) == src).count()
-        };
-        let n = match &steps[i] {
-            st if is_work(st) => run(is_work),
-            Step::Thought { .. } => run(|st| matches!(st, Step::Thought { .. })),
-            st if grouped_read(st) => same_src_run(grouped_read),
-            st if file_like(st) => run(file_like),
-            st if named_skill(st) => same_src_run(named_skill),
-            _ => 1,
-        };
+        let n = next_run(steps, i);
         out.push((i, n));
         i += n;
     }
@@ -592,6 +641,7 @@ fn thoughts_in_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, 
 pub fn events<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, steps: &[Step]) -> El {
     let open = s.expanded().contains(key);
     let list: Vec<events::Event> = steps.iter().filter_map(activity::step_event).collect();
+    let hint = list.iter().filter(|e| e.title.is_some()).count() as f32 * ROW_MIN_H;
     event_row::view(
         s,
         p,
@@ -599,7 +649,7 @@ pub fn events<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, steps: 
         key,
         &list,
         open,
-        crate::disclosure::toggle_group_with::<S>(key.to_owned(), list.len() as f32 * STEP_HINT),
+        crate::disclosure::toggle_group_with::<S>(key.to_owned(), hint),
         crate::disclosure::collapse_group::<S>(key.to_owned()),
     )
 }
