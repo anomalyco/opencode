@@ -32,6 +32,20 @@ pub(crate) fn made() -> usize {
     MADE.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static IDLE_HEAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `start` with each activation it starts measuring its heap at its waits for the host, so `heap_bytes` reads an
+/// idle heap. Activations don't measure otherwise: psychoscript measures again once a run allocated a sixteenth of what
+/// it last measured, which for a plugin's small heap is nearly every call.
+pub(crate) fn measuring_idle_heap<R>(start: impl FnOnce() -> R) -> R {
+    IDLE_HEAP.set(true);
+    let started = start();
+    IDLE_HEAP.set(false);
+    started
+}
+
 const OUTPUT: usize = 64 << 10;
 // Carrier 1 MiB source cap plus headroom for synthetic `opencode:entry`.
 const MAX_SOURCE_BYTES: usize = crate::source::SOURCES as usize + 4096;
@@ -59,13 +73,13 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// Links and compiles all `.ts` (excluding `.d.ts`) and `.js` files in `sources` against `prelude`.
+    /// Links and compiles all `.js` files in `sources` against `prelude`, as plain JavaScript.
     pub(crate) fn new(sources: &crate::source::Sources, id: &str, entry: &str, prelude: &str) -> Result<Self, String> {
         let _ = sources.text(entry)?;
         let mut list = Vec::new();
         let mut files = Vec::new();
         for (path, _) in sources.files() {
-            if !path.ends_with(".js") && !(path.ends_with(".ts") && !path.ends_with(".d.ts")) {
+            if !path.ends_with(".js") {
                 continue;
             }
             let text = sources.text(path)?;
@@ -76,8 +90,9 @@ impl Compiled {
         let rt = Runtime::make()
             .limits(Limits { max_source_bytes: Some(MAX_SOURCE_BYTES), ..Limits::default() })
             .modules(modules(prelude));
-        let compiled =
-            rt.compile(&Sources::new(ENTRY_MODULE, list)).map_err(|d| format_diagnostic(id, &d, 0, MEMORY))?;
+        let compiled = rt
+            .compile(&Sources::new(ENTRY_MODULE, list))
+            .map_err(|d| typescript_refusal(&d).unwrap_or_else(|| format_diagnostic(id, &d, 0, MEMORY)))?;
         Ok(Self { id: id.to_owned(), files: Arc::new(files), compiled })
     }
 
@@ -244,6 +259,7 @@ impl Activation {
 
         let runtime = Runtime::make()
             .offload(false)
+            .measure_heap(IDLE_HEAP.get())
             .limits(limits)
             .modules(modules(prelude))
             .globals(move |_| (*public_globals).clone())
@@ -427,8 +443,18 @@ impl Activation {
     }
 }
 
+/// Refuses a `.js` plugin that imports a `.ts` module, as the manifest refuses a `.ts` entry. psychoscript names an
+/// import it cannot resolve (`Cannot resolve module "./lib/x.ts" from "init.js".`), and no `.ts` source is linked.
+fn typescript_refusal(diag: &Diagnostic) -> Option<String> {
+    let raw = diag.message_lossy();
+    let specifier = raw.strip_prefix("Cannot resolve module \"")?.split_once('"')?.0;
+    (specifier.ends_with(".ts") && !specifier.ends_with(".d.ts")).then(|| crate::source::javascript_only(specifier))
+}
+
 pub(crate) fn format_diagnostic(id: &str, diag: &Diagnostic, slice_ms: u64, memory: usize) -> String {
     let raw = diag.message_lossy();
+    // psychoscript ends a diagnostic's message with its stack, as Node prints an uncaught error.
+    let (head, stack) = raw.find("\n    at ").map_or((raw.as_str(), ""), |at| (&raw[..at], &raw[at + 1..]));
     let body = match &diag.kind {
         DiagnosticKind::SliceExceeded => format!("used over {slice_ms} ms of CPU: stopped by the script budget"),
         DiagnosticKind::MemoryLimitExceeded => {
@@ -439,9 +465,9 @@ pub(crate) fn format_diagnostic(id: &str, diag: &Diagnostic, slice_ms: u64, memo
             };
             format!("out of memory: an allocation went past its {cap} script heap cap")
         }
-        _ => strip_location_suffix(&raw, diag.module.as_deref(), diag.location).to_owned(),
+        _ => strip_location_suffix(head, diag.module.as_deref(), diag.location).to_owned(),
     };
-    let frames = diag.stack_lossy().map(|s| parse_stack_frames(&s)).unwrap_or_default();
+    let frames = parse_stack_frames(stack);
     let loc = diag
         .location
         .map(|(line, col)| {

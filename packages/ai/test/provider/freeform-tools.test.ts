@@ -1,14 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import {
-  ai,
-  type Freeform,
-  LanguageModel,
-  StreamEvent,
-  Message,
-  ToolCallPart,
-} from "../../src/effect.js"
-import * as AmazonBedrockMantle from "../../src/providers/amazon-bedrock-mantle.js"
+import { ai, type Freeform, LanguageModel, StreamEvent, Message, ToolCallPart } from "../../src/effect.js"
+import * as AmazonBedrock from "../../src/providers/amazon-bedrock.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as Azure from "../../src/providers/azure.js"
 import * as DigitalOcean from "../../src/providers/digitalocean.js"
@@ -57,7 +50,7 @@ const withFreeform = <Model extends LanguageModel>(model: Model) =>
   })
 
 const responses = withFreeform(OpenAI.model("gpt-5.4", { apiKey: "test" }))
-const chat = withFreeform(OpenAI.chatModel("gpt-5.4", { apiKey: "test" }))
+const chat = withFreeform(OpenAI.openai({ apiKey: "test" }).model("gpt-5.4", { api: "chat-completions" }))
 
 const RESPONSES_LARK = {
   type: "custom",
@@ -119,18 +112,20 @@ describe("freeform tools", () => {
     Effect.gen(function* () {
       const settings = { apiKey: "test" }
       const responsesModels = [
-        Azure.responsesModel("gpt-5.4", { ...settings, resourceName: "fixture" }),
-        AmazonBedrockMantle.responsesModel("openai.gpt-5.4", { ...settings, region: "us-east-1" }),
-        VercelAIGateway.responsesModel("openai/gpt-5.4", settings),
+        Azure.azure({ ...settings, resourceName: "fixture" }).model("gpt-5.4", { api: "responses" }),
+        AmazonBedrock.amazonBedrock({ ...settings, region: "us-east-1" }).model("openai.gpt-5.4", { api: "responses" }),
+        VercelAIGateway.vercelAIGateway(settings).model("openai/gpt-5.4", { api: "responses" }),
         OpenAICompatibleResponses.model("gpt-5.4", { ...settings, baseURL: "https://responses.test/v1" }),
-        OpenRouter.responsesModel("openai/gpt-5.4", settings),
-        DigitalOcean.responsesModel("openai-gpt-5.4", settings),
-        Venice.responsesModel("openai-gpt-54", settings),
+        OpenRouter.openrouter(settings).model("openai/gpt-5.4", { api: "responses" }),
+        DigitalOcean.digitalocean(settings).model("openai-gpt-5.4", { api: "responses" }),
+        Venice.venice(settings).model("openai-gpt-54", { api: "responses" }),
       ].map(withFreeform)
       const chatModels = [
-        Azure.chatModel("gpt-5.4", { ...settings, resourceName: "fixture" }),
-        AmazonBedrockMantle.chatModel("openai.gpt-5.4", { ...settings, region: "us-east-1" }),
-        VercelAIGateway.chatModel("openai/gpt-5.4", settings),
+        Azure.azure({ ...settings, resourceName: "fixture" }).model("gpt-5.4", { api: "chat-completions" }),
+        AmazonBedrock.amazonBedrock({ ...settings, region: "us-east-1" }).model("openai.gpt-5.4", {
+          api: "chat-completions",
+        }),
+        VercelAIGateway.vercelAIGateway(settings).model("openai/gpt-5.4", { api: "chat-completions" }),
         OpenRouter.model("openai/gpt-5.4", settings),
         OpenAICompatible.model("gpt-5.4", { ...settings, baseURL: "https://chat.test/v1" }),
       ].map(withFreeform)
@@ -183,7 +178,7 @@ describe("freeform tools", () => {
           id: "call_1",
           name: "run",
           input: { code: 'ZZ"1\n' },
-          providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
+          native: { openai: { itemId: "ctc_1", custom: true } },
         }),
       ])
       expect(response.finish.reason).toBe("tool-calls")
@@ -255,7 +250,7 @@ describe("freeform tools", () => {
             id: "call_1",
             name: "run",
             input: { code: "ZZ123" },
-            providerMetadata: { openai: metadata },
+            native: { openai: metadata },
           }),
         ]),
         Message.tool({ id: "call_1", name: "run", result: "ok" }),
@@ -379,7 +374,7 @@ describe("freeform tools", () => {
         expect.objectContaining({
           id: "call_1",
           input: INPUT,
-          providerMetadata: { openai: { itemId: "ctc_1", custom: true, header: LINE } },
+          native: { openai: { itemId: "ctc_1", custom: true, header: LINE } },
         }),
       ])
       const replay = (message: Message) =>

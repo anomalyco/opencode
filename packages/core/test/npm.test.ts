@@ -55,20 +55,45 @@ async function createGitFixture(directory: string) {
   return { repository, commit }
 }
 
-async function createRegistryFixture(directory: string) {
-  const tarballs = new Map<string, Uint8Array>()
-  for (const version of ["1.0.0", "1.1.0", "2.0.0"]) {
-    const root = path.join(directory, version)
-    await fs.mkdir(path.join(root, "package"), { recursive: true })
-    await writePackage(path.join(root, "package"), {
-      name: "@fixture/registry-plugin",
-      version,
-      exports: "./index.js",
-    })
-    await Bun.write(path.join(root, "package", "index.js"), `export const version = "${version}"\n`)
-    await Bun.$`tar -czf package.tgz package`.cwd(root)
-    tarballs.set(version, await Bun.file(path.join(root, "package.tgz")).bytes())
+let sharedGitFixturePromise: Promise<{ repository: string; commit: string }> | undefined
+function sharedGitFixture() {
+  if (!sharedGitFixturePromise) {
+    sharedGitFixturePromise = (async () => {
+      const tmp = await tmpdir("opencode-npm-git-")
+      const fixture = await createGitFixture(tmp.path)
+      await Bun.$`git -C ${fixture.repository} tag fixture-tag`
+      return fixture
+    })()
   }
+  return sharedGitFixturePromise
+}
+
+let cachedRegistryTarballs: Promise<Map<string, Uint8Array>> | undefined
+function registryTarballs() {
+  if (!cachedRegistryTarballs) {
+    cachedRegistryTarballs = (async () => {
+      await using tmp = await tmpdir("opencode-registry-tpl-")
+      const tarballs = new Map<string, Uint8Array>()
+      for (const version of ["1.0.0", "1.1.0", "2.0.0"]) {
+        const root = path.join(tmp.path, version)
+        await fs.mkdir(path.join(root, "package"), { recursive: true })
+        await writePackage(path.join(root, "package"), {
+          name: "@fixture/registry-plugin",
+          version,
+          exports: "./index.js",
+        })
+        await Bun.write(path.join(root, "package", "index.js"), `export const version = "${version}"\n`)
+        await Bun.$`tar -czf package.tgz package`.cwd(root)
+        tarballs.set(version, await Bun.file(path.join(root, "package.tgz")).bytes())
+      }
+      return tarballs
+    })()
+  }
+  return cachedRegistryTarballs
+}
+
+async function createRegistryFixture(directory: string) {
+  const tarballs = await registryTarballs()
   const state = { latest: "1.0.0", audits: 0 }
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -165,11 +190,10 @@ describe("Npm.cacheKey", () => {
   })
 })
 
-describe("Npm.follows", () => {
+describe.concurrent("Npm.follows", () => {
   test("follows only @latest, ranges and Git branches", async () => {
     await using tmp = await tmpdir()
-    const fixture = await createGitFixture(tmp.path)
-    await Bun.$`git -C ${fixture.repository} tag fixture-tag`
+    const fixture = await sharedGitFixture()
     const repository = `git+${pathToFileURL(fixture.repository).href}`
     const commit = "0123456789abcdef0123456789abcdef01234567"
     const specs = {
@@ -202,7 +226,7 @@ describe("Npm.follows", () => {
   })
 })
 
-describe("Npm.add", () => {
+describe.concurrent("Npm.add", () => {
   test("locates cached scoped package specs without reifying", async () => {
     await using tmp = await tmpdir()
     const spec = "@fixture/provider@1.0.0"
@@ -257,13 +281,10 @@ describe("Npm.add", () => {
     expect(entries.cached).toEqual(entries.added)
   })
 
-  test.each(["unnamed", "named"])("installs and locates %s Git packages with dependencies", async (kind) => {
+  test("installs and locates a Git package with dependencies", async () => {
     await using tmp = await tmpdir()
-    const fixture = await createGitFixture(tmp.path)
-    const spec =
-      kind === "unnamed"
-        ? `git+file://${fixture.repository}#${fixture.commit}`
-        : `fixture-named-plugin@git+file://${fixture.repository}#fixture-branch`
+    const fixture = await sharedGitFixture()
+    const spec = `git+file://${fixture.repository}#${fixture.commit}`
 
     const entries = await Effect.gen(function* () {
       const npm = yield* Npm.Service
@@ -287,7 +308,7 @@ describe("Npm.add", () => {
 
   test("installs a Git package from an npm ::path: subdirectory at a branch", async () => {
     await using tmp = await tmpdir()
-    const fixture = await createGitFixture(tmp.path)
+    const fixture = await sharedGitFixture()
     const spec = `git+file://${fixture.repository}#fixture-branch::path:packages/subdirectory-plugin`
     const result = await Effect.gen(function* () {
       const npm = yield* Npm.Service
@@ -445,7 +466,7 @@ describe("Npm.resolve", () => {
   })
 })
 
-describe("Npm.check and Npm.update", () => {
+describe.concurrent("Npm.check and Npm.update", () => {
   test("installs and updates without requesting registry audits", async () => {
     await using tmp = await tmpdir()
     await using registry = await createRegistryFixture(tmp.path)

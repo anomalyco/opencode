@@ -10,7 +10,7 @@ import {
   TransportError,
   type LLMRequest,
 } from "@opencode/ai/effect"
-import { OpenAIChat, OpenAIResponses } from "@opencode/ai/protocols"
+import { OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -45,12 +45,12 @@ let selections: Array<Session.Info["model"]> = []
 const model = LanguageModel.make({
   id: "title-model",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const smallModel = LanguageModel.make({
   id: "title-small",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {
@@ -307,7 +307,7 @@ it.effect("runs title hooks instead of context hooks", () =>
     expect(requests[0]?.system.map((part) => part.text)).toEqual(["You are a title generator.", "Prefer short titles."])
     expect(JSON.stringify(requests[0]?.messages)).not.toContain("Redact this message")
     expect(requests[0]?.maxTokens).toBe(32)
-    expect(requests[0]?.providerOptions).toEqual({ reasoningEffort: "low" })
+    expect(requests[0]?.native).toEqual({ reasoningEffort: "low" })
   }),
 )
 
@@ -762,5 +762,34 @@ it.effect("preserves a manual rename completed while generation is in flight", (
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
     expect((yield* store.get(sessionID))?.title).toBe("Manual title")
+  }),
+)
+
+it.effect("preserves a same-text manual rename completed while regeneration is in flight", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_same_rename")
+    yield* insertSession(sessionID, "Same title")
+    yield* prompt(sessionID, "Generate this title")
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    titleStream = () =>
+      Stream.unwrap(
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as(successfulTitle()),
+        ),
+      )
+    const title = yield* SessionTitle.Service
+    const fiber = yield* title.generate(sessionID).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+    const events = yield* Bus.Service
+    yield* events.publish(SessionEvent.Renamed, { sessionID, title: "Same title" })
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(fiber)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Same title")
   }),
 )

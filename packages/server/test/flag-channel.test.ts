@@ -35,7 +35,11 @@ const runChannel = (channel: "dev" | "latest") =>
     const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
     const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "flag-channel-model", provider: "test", route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: "flag-channel-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
         cost: [],

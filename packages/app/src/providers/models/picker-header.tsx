@@ -8,14 +8,13 @@ import type { ProviderAccount } from "@/settings/providers/accounts"
 import { GoMeter } from "@/usage/go-meter"
 
 /**
- * The OpenCode group's header in the model picker: the active Console account and its plan, the menu that switches,
- * adds and manages accounts, and the workspace's Go usage. Without a signed-in account to show, it names the workspace
- * instead.
+ * The header of OpenCode's own models in the model picker: the provider's name, the active Console account and its plan,
+ * the menu that switches, adds and manages accounts, and the workspace's Go usage.
  */
 export function WorkspaceHeader(props: {
-  /** The workspace's name, for a workspace whose account the integration does not list. */
-  workspace: string
-  /** The OpenCode sign-in accounts, the active one first, as the server lists them. */
+  /** The provider's name as the server sends it. */
+  provider: string
+  /** The OpenCode sign-in accounts, the active one first, as the server lists them. Shown only when there is one. */
   accounts: readonly ProviderAccount[]
   /** The workspace has Go. Go's team plans read the same, and other accounts' plans are unknown. */
   go: boolean
@@ -27,7 +26,7 @@ export function WorkspaceHeader(props: {
   onViewUsage: () => void
 }) {
   const language = useLanguage()
-  const provider = () => language.t("provider.connect.opencode.name")
+  const provider = () => props.provider
   const active = () => props.accounts[0]
 
   return (
@@ -47,15 +46,7 @@ export function WorkspaceHeader(props: {
       }}
     >
       <span class="shrink-0">{provider()}</span>
-      <Show
-        when={active()}
-        fallback={
-          <span data-slot="model-dialog-account">
-            <span class="min-w-0 truncate">{props.workspace}</span>
-            <PlanBadge show={props.go} class="mx-0.5" />
-          </span>
-        }
-      >
+      <Show when={active()}>
         {(current) => (
           <Menu gutter={6} modal={false} placement="bottom-start">
             <Menu.Trigger

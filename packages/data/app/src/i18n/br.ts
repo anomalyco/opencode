@@ -14,6 +14,9 @@ export const dict = {
   "nav.cacheRatio": "Taxa de cache",
   "nav.marketShare": "Participação de mercado",
   "nav.geoBreakdown": "Distribuição geográfica",
+  "nav.benchmarks": "Benchmarks",
+  "nav.modelSpeed": "Velocidade dos modelos",
+  "nav.speed": "Velocidade",
   "nav.overview": "Visão geral",
   "nav.usage": "Uso",
   "nav.users": "Usuários",
@@ -110,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Nenhuma linha de modelo correspondeu a este intervalo.",
   "home.marketChart": "Participação de mercado por autor do modelo",
   "home.noData": "Sem dados",
+  "home.showAll": "Mostrar todos os {{count}}",
+  "home.showTop": "Mostrar top {{count}}",
   "home.geoTitle": "Distribuição geográfica",
   "home.noGeoTitle": "Sem dados geográficos",
   "home.noGeoDescription": "Nenhuma linha geográfica correspondeu a este intervalo.",
@@ -273,7 +278,8 @@ export const dict = {
   "methodology.retentionLabel": "Retenção",
   "methodology.retention": "A parcela dos usuários de um modelo em uma semana que voltam a usá-lo na semana seguinte.",
   "methodology.benchmarksLabel": "Benchmarks",
-  "methodology.benchmarks": "Pontuações publicadas do catálogo models.dev, alinhadas a uma única versão de benchmark por visualização.",
+  "methodology.benchmarks":
+    "Pontuações publicadas do catálogo models.dev, alinhadas a uma única versão de benchmark por visualização.",
   "methodology.citeLabel": "Citação",
   "methodology.cite":
     "Cite o OpenCode Data (opencode.ai/data) com o horário de atualização mostrado no topo da página.",
@@ -316,6 +322,40 @@ export const dict = {
   "share.tokenCost.stat": "por 1M de tokens de saída do {{name}}",
   "share.cache.headline": "{{name}} serviu {{ratio}} dos seus tokens de entrada a partir do cache",
   "share.cache.stat": "dos tokens de entrada do {{name}} vieram do cache",
+  "share.weights.open": "Pesos abertos",
+  "share.weights.closed": "Pesos fechados",
+  "share.benchmarks.headline": "{{name}} lidera o {{benchmark}} com {{score}}",
+  "share.benchmarks.headline.open": "{{name}} lidera os modelos de pesos abertos no {{benchmark}} com {{score}}",
+  "share.benchmarks.headline.closed": "{{name}} lidera os modelos fechados no {{benchmark}} com {{score}}",
+  "share.benchmarks.stat": "no {{benchmark}} para o {{name}}",
+  "share.speed.tps.range": "Tokens de saída por segundo",
+  "share.speed.tps.headline": "{{name}} é o modelo mais rápido do OpenCode, com {{value}}",
+  "share.speed.tps.headline.open": "{{name}} é o modelo de pesos abertos mais rápido do OpenCode, com {{value}}",
+  "share.speed.tps.headline.closed": "{{name}} é o modelo fechado mais rápido do OpenCode, com {{value}}",
+  "share.speed.tps.stat": "velocidade de saída do {{name}}",
+  "share.speed.ttft.range": "Tempo até o primeiro token",
+  "share.speed.ttft.headline": "{{name}} tem o menor tempo até o primeiro token no OpenCode, com {{value}}",
+  "share.speed.ttft.headline.open":
+    "{{name}} tem o menor tempo até o primeiro token entre os modelos de pesos abertos, com {{value}}",
+  "share.speed.ttft.headline.closed":
+    "{{name}} tem o menor tempo até o primeiro token entre os modelos fechados, com {{value}}",
+  "share.speed.ttft.stat": "até o primeiro token do {{name}}",
+  "share.benchmarks.place": "{{name}} ocupa a posição #{{rank}} no {{benchmark}} com {{score}}",
+  "share.benchmarks.place.open":
+    "{{name}} ocupa a posição #{{rank}} entre os modelos de pesos abertos no {{benchmark}} com {{score}}",
+  "share.benchmarks.place.closed":
+    "{{name}} ocupa a posição #{{rank}} entre os modelos fechados no {{benchmark}} com {{score}}",
+  "share.speed.tps.place": "{{name}} ocupa a posição #{{rank}} em velocidade de saída no OpenCode, com {{value}}",
+  "share.speed.tps.place.open":
+    "{{name}} ocupa a posição #{{rank}} em velocidade de saída entre os modelos de pesos abertos, com {{value}}",
+  "share.speed.tps.place.closed":
+    "{{name}} ocupa a posição #{{rank}} em velocidade de saída entre os modelos fechados, com {{value}}",
+  "share.speed.ttft.place":
+    "{{name}} ocupa a posição #{{rank}} em tempo até o primeiro token no OpenCode, com {{value}}",
+  "share.speed.ttft.place.open":
+    "{{name}} ocupa a posição #{{rank}} em tempo até o primeiro token entre os modelos de pesos abertos, com {{value}}",
+  "share.speed.ttft.place.closed":
+    "{{name}} ocupa a posição #{{rank}} em tempo até o primeiro token entre os modelos fechados, com {{value}}",
   "share.market.headline": "{{lab}} serviu {{share}} dos tokens do OpenCode {{when}}",
   "share.market.stat": "dos tokens do OpenCode foram para modelos da {{lab}}, {{when}}",
   "share.geo.headline": "{{country}} enviou mais tokens do OpenCode nos últimos 2 meses, {{share}} do total",
@@ -349,6 +389,8 @@ export const dict = {
   "share.lead": "Destacar",
   "share.lead.top": "Modelo principal",
   "share.lead.total": "Total",
+  "share.highlight": "Destaque",
+  "share.highlight.leader": "Líder",
   "share.chart": "Gráfico",
   "share.chart.bars": "Barras",
   "share.chart.race": "Corrida",

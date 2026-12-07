@@ -1,14 +1,17 @@
 import { Effect, Schema } from "effect"
-import { MediaModel, tryRequest } from "../media-model.js"
+import { tryRequest } from "../media-model.js"
 import { RequestExecutor } from "../route/executor.js"
 import type { MediaRoute } from "../route/media.js"
 import {
   AIError,
-  ProviderMetadata,
-  ProviderOptions,
+  NativeMetadata,
+  NativeOptions,
   Usage,
   type BaseRequest,
+  type ModelID,
   type OpenString,
+  type ProviderID,
+  type TransportOptions,
 } from "../schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -99,15 +102,22 @@ export type ExtractionFields = Readonly<Record<string, ExtractionField>>
 // Model
 // ---------------------------------------------------------------------------
 
-export type ExtractionOptions = MediaModel.Options
+export type ExtractionOptions = NativeOptions
 
 export type ExtractionRoute = MediaRoute.InlineRoute<ExtractionRequest, ExtractionResponse>
 
-export class ExtractionModel<Options extends ExtractionOptions = ExtractionOptions> extends MediaModel<
-  ExtractionRoute,
-  Options
-> {
-  declare protected readonly _ExtractionModel: void
+/** An extraction model: plain data with the route that runs it. */
+export interface ExtractionModel<Options extends ExtractionOptions = ExtractionOptions> {
+  readonly kind: "extraction"
+  readonly id: ModelID
+  readonly provider: ProviderID
+  readonly route: ExtractionRoute
+  /** Deployment `http` settings, below each request's own. */
+  readonly transport?: TransportOptions
+  /** Defaults under each request's `native`. */
+  readonly native?: NativeOptions
+  /** Type only: the provider options requests on this model take. */
+  readonly "~options"?: Options
 }
 
 export type ExtractionModelOptions<Model> = Model extends ExtractionModel<infer Options> ? Options : never
@@ -117,15 +127,17 @@ export type ExtractionModelOptions<Model> = Model extends ExtractionModel<infer 
 // ---------------------------------------------------------------------------
 
 const ExtractionRequestSchema = Schema.Struct({
-  model: Schema.declare((value): value is ExtractionModel => value instanceof ExtractionModel, {
-    expected: "Extraction.Model",
-  }),
+  model: Schema.declare(
+    (value): value is ExtractionModel =>
+      typeof value === "object" && value !== null && "kind" in value && value.kind === "extraction",
+    { expected: "Extraction.Model" },
+  ),
   input: Schema.String,
   fields: Schema.Record(Schema.String, ExtractionFieldSchema).pipe(
     Schema.refine((x): x is typeof x => Object.keys(x).length > 0, { message: "Extraction fields must not be empty" }),
   ),
   referenceDate: Schema.optional(Schema.String),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized extraction request, the plain object `Extraction.request(...)` returns. */
@@ -144,14 +156,14 @@ export interface ExtractionRequest<
 export type ExtractionRequestInput<
   Model extends ExtractionModel = ExtractionModel,
   Fields extends ExtractionFields = ExtractionFields,
-> = Omit<ExtractionRequest<Model, Fields>, "providerOptions"> & {
-  readonly providerOptions?: NoInfer<ExtractionModelOptions<Model>>
+> = Omit<ExtractionRequest<Model, Fields>, "native"> & {
+  readonly native?: NoInfer<ExtractionModelOptions<Model>>
 }
 
 export class ExtractionResponse extends Schema.Class<ExtractionResponse>("Extraction.Response")({
   answers: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)),
   usage: Schema.optional(Usage),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }) {}
 
 export type ExtractionResponseFor<Fields extends ExtractionFields> = Omit<ExtractionResponse, "answers"> & {

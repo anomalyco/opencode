@@ -357,4 +357,79 @@ describe("buildPromptRequest", () => {
 
     expect(result.files.map((file) => file.uri)).toEqual([row.uri])
   })
+
+  test("attaches mentions to inline media and path attachments with serialized offsets", () => {
+    const prompt: Prompt = [
+      { type: "session", id: Session.ID.make("ses_0123456789abcdefghijklmnop"), content: "@Auth", start: 0, end: 5 },
+      { type: "text", content: " compare ", start: 5, end: 14 },
+      {
+        type: "attachment",
+        attachmentID: "img_hero.png",
+        filename: "hero.png",
+        mime: "image/png",
+        content: "@hero.png",
+        start: 14,
+        end: 23,
+      },
+      { type: "text", content: " with ", start: 23, end: 29 },
+      {
+        type: "attachment",
+        attachmentID: "img_hero.png",
+        filename: "hero.png",
+        mime: "image/png",
+        content: "@hero.png",
+        start: 29,
+        end: 38,
+      },
+      { type: "text", content: " and ", start: 38, end: 43 },
+      {
+        type: "attachment",
+        attachmentID: "path_clip",
+        filename: "clip.mp4",
+        mime: "video/mp4",
+        content: "@clip-2.mp4",
+        start: 43,
+        end: 54,
+      },
+      { type: "path", id: "path_clip", filename: "clip.mp4", mime: "video/mp4", path: "/tmp/clip.mp4" },
+    ]
+
+    const result = buildPromptRequest({
+      prompt,
+      context: [],
+      images: [inline("hero.png", "image/png"), inline("extra.png", "image/png")],
+      text: "@Auth compare @hero.png with @hero.png and @clip-2.mp4",
+      sessionDirectory: "/repo",
+    })
+
+    const shift = "@session:ses_0123456789abcdefghijklmnop".length - "@Auth".length
+    expect(result.files).toEqual([
+      {
+        uri: "data:image/png;base64,AAA",
+        mime: "image/png",
+        name: "hero.png",
+        mention: { start: 14 + shift, end: 23 + shift, text: "@hero.png" },
+      },
+      {
+        uri: "data:image/png;base64,AAA",
+        mime: "image/png",
+        name: "hero.png",
+        mention: { start: 29 + shift, end: 38 + shift, text: "@hero.png" },
+      },
+      {
+        uri: "data:image/png;base64,AAA",
+        mime: "image/png",
+        name: "extra.png",
+      },
+    ])
+    expect(result.attachments).toEqual([
+      {
+        name: "clip.mp4",
+        mime: "video/mp4",
+        path: "/tmp/clip.mp4",
+        mentions: [{ start: 43 + shift, end: 54 + shift, text: "@clip-2.mp4" }],
+      },
+    ])
+    expect(result.text).toContain("Attached file (@clip-2.mp4): `/tmp/clip.mp4`")
+  })
 })

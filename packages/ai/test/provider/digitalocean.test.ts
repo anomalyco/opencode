@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, CacheHint } from "../../src/effect.js"
+import { ai, CacheHint } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import { DigitalOcean } from "../../src/providers/digitalocean.js"
 import { it } from "../lib/effect.js"
@@ -21,18 +21,18 @@ describe("DigitalOcean", () => {
 
   it.effect("prepares DigitalOcean models with default endpoint and auth", () =>
     Effect.gen(function* () {
-      const model = DigitalOcean.configure({ apiKey: "test-key" }).model("anthropic-claude-fable-5.1")
+      const model = DigitalOcean.digitalocean({ apiKey: "test-key" }).model("anthropic-claude-fable-5.1")
 
       expect(model).toMatchObject({
         id: "anthropic-claude-fable-5.1",
         provider: "digitalocean",
-        route: { id: "digitalocean" },
+        api: { name: "chat-completions" },
       })
-      expect(model.route.endpoint.baseURL).toBe("https://inference.do-ai.run/v1")
+      expect(model.api.baseURL).toBe("https://inference.do-ai.run/v1")
 
       const prepared = yield* compileRequest(ai.request({ model, prompt: "Say hello.", cache: "none" }))
 
-      expect(prepared.route).toBe("digitalocean")
+      expect(prepared.api).toBe("chat-completions")
       expect(prepared.body).toMatchObject({
         model: "anthropic-claude-fable-5.1",
         messages: [{ role: "user", content: "Say hello." }],
@@ -45,7 +45,7 @@ describe("DigitalOcean", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: DigitalOcean.configure({ apiKey: "test-key" }).model("anthropic-claude-fable-5.1"),
+          model: DigitalOcean.digitalocean({ apiKey: "test-key" }).model("anthropic-claude-fable-5.1"),
           system: [
             { type: "text", text: "Base agent", cache: new CacheHint({ type: "ephemeral", ttl: "1h" }) },
             { type: "text", text: "Project instructions" },
@@ -77,8 +77,8 @@ describe("DigitalOcean", () => {
 
   it.effect("parses DigitalOcean cache usage fields into AI.Usage", () =>
     Effect.gen(function* () {
-      const model = DigitalOcean.configure({ apiKey: "test-key" }).model("anthropic-claude-fable-5.1")
-      const response = yield* AI.generate(ai.request({ model, prompt: "Say OK" })).pipe(
+      const model = DigitalOcean.digitalocean({ apiKey: "test-key" }).model("anthropic-claude-fable-5.1")
+      const response = yield* ai.generate(ai.request({ model, prompt: "Say OK" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(

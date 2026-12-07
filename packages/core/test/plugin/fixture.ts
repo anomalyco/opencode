@@ -25,6 +25,7 @@ import { Integration } from "@opencode/core/integration"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Model } from "@opencode/core/model"
 import { ModelsDev } from "@opencode/core/models-dev"
@@ -142,6 +143,7 @@ export const makePluginTestLayer = (
       Integration.node,
       Job.node,
       KV.node,
+      Machines.node,
       Mcp.node,
       SessionInbox.node,
       Session.node,

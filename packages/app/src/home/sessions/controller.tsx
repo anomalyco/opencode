@@ -15,7 +15,6 @@ import {
   untrack,
 } from "solid-js"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
-import { useCommand } from "@/shell/commands/command"
 import { HOME_SESSION_LIMIT, mergeHomeSessionIndex, retainHomeSessions } from "@/home/sessions/index"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
@@ -66,7 +65,6 @@ export type OpenSessionOptions = { background?: boolean }
 
 export function createHomeSessionsController(home: HomeController) {
   const tabs = useTabs()
-  const command = useCommand()
   const dialog = useDialog()
   const language = useLanguage()
   const platform = usePlatform()
@@ -309,39 +307,6 @@ export function createHomeSessionsController(home: HomeController) {
         void untrack(() => ctx.data.session.sync(record.session.id)).catch(() => {})
       })
   })
-
-  command.register("palette", () => [
-    {
-      id: "command.palette",
-      title: language.t("command.palette"),
-      hidden: true,
-      onSelect: async () => {
-        const conn = home.server.focused()
-
-        if (!conn) return
-        const ctx = home.server.focusedContext()
-
-        if (!ctx) return
-        const { HomeCommandPalette } = await import("../start/command-palette")
-        void dialog.show(() => (
-          <HomeCommandPalette
-            server={conn}
-            onSelectSession={(entry) => {
-              if (!entry.sessionID || !entry.directory || !entry.server) return
-              const sessionID = entry.sessionID
-              const server = entry.server
-              const directory = entry.project?.worktree ?? entry.directory
-              ctx.projects.touch(directory)
-              void startTransition(() => {
-                const tab = tabs.addSessionTab({ server, sessionId: sessionID })
-                tabs.select(tab)
-              })
-            }}
-          />
-        ))
-      },
-    },
-  ])
 
   // A save the caller cancelled still updates the list if the server took it.
   const rename = async (server: ServerConnection.Key, session: SessionInfo, title: string, signal?: AbortSignal) => {

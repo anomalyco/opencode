@@ -1,6 +1,7 @@
+import { posix, win32 } from "node:path"
 import { Environment } from "@opencode/core/environment/index"
 import { Machine } from "@opencode/core/machine/index"
-import { Cause, Deferred, Effect, Fiber, Queue, Schema, Stream } from "effect"
+import { Cause, Deferred, Effect, Fiber, Queue, Result, Schema, Stream } from "effect"
 
 /** A process the fake worker ran. The test decides what it prints and when it exits. */
 export interface Run {
@@ -9,6 +10,7 @@ export interface Run {
   readonly argv: ReadonlyArray<string>
   readonly cwd: string
   readonly env: Readonly<Record<string, string>>
+  readonly outputFile?: string
   /** Signals the process ignores. */
   readonly traps: Set<string>
   readonly input: Uint8Array[]
@@ -16,12 +18,18 @@ export interface Run {
   readonly inputReceived: Deferred.Deferred<void>
   inputClosed: boolean
   readonly print: (output: string | Uint8Array, stream?: "stderr") => Effect.Effect<void>
+  /** Fails the worker-owned output file mid-run; later `print` bytes are discarded without stopping the process. */
+  readonly failOutput: (message: string) => Effect.Effect<void>
   readonly exit: (code: number) => Effect.Effect<void>
 }
 
 interface Process {
   readonly run: Run
+  readonly outputFile?: string
   output: Uint8Array
+  bytes: number
+  lines: number
+  outputError?: string
   chunks: Array<{ offset: number; data: Uint8Array; stream: "stdout" | "stderr" }>
   ended?: { readonly code: number } | { readonly code: null; readonly signal: string }
   /** Bytes sent on the current connection; absent when not attached. */
@@ -71,7 +79,10 @@ export const makeWorker = (
     readonly connect: (connection: Machine.Connection) => Effect.Effect<void, unknown>
   },
   peers = makePeers(),
-  system: Pick<Machine.Hello, "os" | "home" | "shell" | "version"> = { os: "linux", home: "/home/worker" },
+  system: Pick<Machine.Hello, "os" | "home" | "shell" | "version" | "capabilities"> = {
+    os: "linux",
+    home: "/home/worker",
+  },
 ) =>
   Effect.gen(function* () {
     const scope = yield* Effect.scope
@@ -80,6 +91,8 @@ export const makeWorker = (
     const runs: Run[] = []
     /** Every message that reached the worker. */
     const received: Machine.ToWorker[] = []
+    /** Every message the worker emitted while open or disconnected. */
+    const emitted: Message[] = []
     const drops: Array<{ readonly direction: Direction; readonly type: string }> = []
     let instance = Machine.Instance.make(crypto.randomUUID())
     let table = new Map<Machine.ProcessID, Process>()
@@ -96,12 +109,27 @@ export const makeWorker = (
     }
 
     const emit = (message: Message) => {
+      emitted.push(message)
       if (link?.open && !dropped("home", message.type)) Queue.offerUnsafe(link.queue, message)
     }
 
     // Sends what an attachment has not seen, then the exit once everything is sent.
     const flush = (process: Process) => {
       if (process.sent === undefined) return
+      if (process.outputFile !== undefined) {
+        process.sent = process.bytes
+        if (!process.ended) return
+        process.sent = undefined
+        emit({
+          type: "exit",
+          id: process.run.id,
+          bytes: process.bytes,
+          ...process.ended,
+          lines: process.lines,
+          ...(process.outputError === undefined ? {} : { outputError: process.outputError }),
+        })
+        return
+      }
       const from = process.sent
       process.sent = process.output.length
       for (const chunk of process.chunks) {
@@ -122,8 +150,25 @@ export const makeWorker = (
 
     const start = (message: Extract<Machine.ToWorker, { type: "start" }>) => {
       if (table.has(message.id)) return emit({ type: "failed", id: message.id, request: "start", message: "exists" })
+      if (message.outputFile !== undefined) {
+        const pathRules = system.os === "win32" ? win32 : posix
+        if (!message.outputFile || !pathRules.isAbsolute(message.outputFile)) {
+          return emit({ type: "failed", id: message.id, request: "start", message: "outputFile must be absolute" })
+        }
+        const existing = Effect.runSync(Effect.result(fs.stat(message.outputFile)))
+        if (Result.isSuccess(existing)) {
+          return emit({ type: "failed", id: message.id, request: "start", message: "File exists" })
+        }
+        const created = Effect.runSync(Effect.result(fs.write(message.outputFile, new Uint8Array())))
+        if (Result.isFailure(created)) {
+          return emit({ type: "failed", id: message.id, request: "start", message: String(created.failure.cause) })
+        }
+      }
       const process: Process = {
+        ...(message.outputFile === undefined ? {} : { outputFile: message.outputFile }),
         output: new Uint8Array(),
+        bytes: 0,
+        lines: 0,
         chunks: [],
         sent: 0,
         run: {
@@ -132,6 +177,7 @@ export const makeWorker = (
           argv: message.argv,
           cwd: message.cwd,
           env: message.env,
+          ...(message.outputFile === undefined ? {} : { outputFile: message.outputFile }),
           traps: new Set(),
           input: [],
           inputReceived: Deferred.makeUnsafe(),
@@ -139,12 +185,30 @@ export const makeWorker = (
           print: (output, stream) =>
             Effect.sync(() => {
               const bytes = typeof output === "string" ? new TextEncoder().encode(output) : output
+              if (process.outputFile !== undefined) {
+                if (process.outputError !== undefined) return
+                const written = Effect.runSync(Effect.result(fs.append(process.outputFile, bytes)))
+                if (Result.isFailure(written)) {
+                  process.outputError ??= String(written.failure.cause)
+                  return
+                }
+                for (let index = bytes.indexOf(10); index !== -1; index = bytes.indexOf(10, index + 1)) {
+                  process.lines++
+                }
+                process.bytes += bytes.length
+                return
+              }
               process.chunks.push({ offset: process.output.length, data: bytes, stream: stream ?? "stdout" })
               const next = new Uint8Array(process.output.length + bytes.length)
               next.set(process.output)
               next.set(bytes, process.output.length)
               process.output = next
+              process.bytes = next.length
               flush(process)
+            }),
+          failOutput: (reason) =>
+            Effect.sync(() => {
+              process.outputError ??= reason
             }),
           exit: (code) =>
             Effect.sync(() => {
@@ -323,19 +387,24 @@ export const makeWorker = (
 
     const dial = Effect.gen(function* () {
       const current: Link = { open: true, queue: yield* Queue.unbounded<Message, Cause.Done>() }
+      const capabilities = system.capabilities ?? ["output-file"]
       const hello: Machine.Hello = {
         type: "hello",
         protocol: 3,
-        ...system,
+        os: system.os,
         arch: "x64",
+        home: system.home,
+        ...(system.shell === undefined ? {} : { shell: system.shell }),
         instance,
         processes: [...table.values()].map((process) => ({
           id: process.run.id,
           pid: process.run.pid,
-          bytes: process.output.length,
+          bytes: process.bytes,
           ...(process.ended ? { state: "exited" as const, ...process.ended } : { state: "running" as const }),
         })),
         ...(up.size > 0 ? { links: [...up] } : {}),
+        ...(system.version === undefined ? {} : { version: system.version }),
+        ...(capabilities.length > 0 ? { capabilities } : {}),
       }
       forgetting.forEach((processID) => table.delete(processID))
       forgetting.clear()
@@ -358,6 +427,7 @@ export const makeWorker = (
       files,
       runs,
       received,
+      emitted,
       cut,
       restore: Effect.andThen(cut, dial),
       /** Dials again before the home notices the old connection is gone. Returns what closes the old one. */

@@ -1,3 +1,5 @@
+import { createContext } from "solid-js"
+
 export type FileSelection = {
   startLine: number
   startChar: number
@@ -39,3 +41,5 @@ export function useFile() {
     },
   }
 }
+
+export const FileContext = createContext<ReturnType<typeof useFile>>()

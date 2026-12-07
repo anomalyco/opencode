@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test"
+import { gzipSync } from "node:zlib"
+import { describe, expect, setSystemTime, test } from "bun:test"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
@@ -11,14 +12,14 @@ import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { bodyDigest, ModelsDev } from "@opencode/core/models-dev"
-import { committedSnapshot, compileModelsSnapshot } from "../script/models-snapshot"
+import { compileModelsSnapshot } from "../script/models-snapshot"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v4:catalog"
+const cacheKey = "models-dev:v5:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -230,11 +231,19 @@ const buildLayer = (
 
 const makeCache = (): MockCache => ({ values: new Map(), reads: [] })
 
-const writeCacheText = (cache: MockCache, text: string, updatedAt = Date.now()) =>
-  cache.values.set(cacheKey, { updatedAt, digest: bodyDigest(text), body: text })
+const gzipBase64 = (value: unknown) => gzipSync(JSON.stringify(value)).toString("base64")
 
-const writeCache = (cache: MockCache, data: object, updatedAt?: number) =>
-  writeCacheText(cache, JSON.stringify(data), updatedAt)
+const writeCache = (cache: MockCache, data: object, updatedAt = Date.now()) => {
+  const text = JSON.stringify(data)
+  const { snapshots, dateCosts } = Effect.runSync(ModelsDev.decodeSnapshotForCompile(text))
+  cache.values.set(cacheKey, {
+    updatedAt,
+    digest: bodyDigest(text),
+    version: "unknown",
+    base: gzipBase64(snapshots),
+    dateCosts,
+  })
+}
 
 const provided = <A, E>(
   state: Ref.Ref<MockState>,
@@ -551,7 +560,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("prices a speed from its tier's own prices when the tier has no multiplier", () =>
+  it.effect("prices a mode from its tier's own prices when the tier has no multiplier", () =>
     Effect.gen(function* () {
       const flex = { service_tier: { equals: "flex" } }
       const [acme] = yield* ModelsDev.decodeSnapshot(
@@ -560,7 +569,6 @@ describe("ModelsDev Service", () => {
             ...fixture.acme,
             models: {
               "acme-1": sourceModel("acme-1", {
-                capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
                 cost: {
                   text: {
                     input: {
@@ -582,11 +590,11 @@ describe("ModelsDev Service", () => {
                     },
                   },
                 },
+                experimental: { modes: { flex: { body: { service_tier: "flex" } } } },
               }),
             },
           },
         }),
-        true,
       )
       const price = Money.USDPerMillionTokens.make
       const cost = acme?.models.find((item) => item.id === "acme-1-flex")?.cost ?? []
@@ -606,7 +614,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("does not price a speed from its tier's prices when the text prices are not per token", () =>
+  it.effect("does not price a mode from its tier's prices when the text prices are not per token", () =>
     Effect.gen(function* () {
       const [acme] = yield* ModelsDev.decodeSnapshot(
         JSON.stringify({
@@ -614,7 +622,6 @@ describe("ModelsDev Service", () => {
             ...fixture.acme,
             models: {
               "acme-1": sourceModel("acme-1", {
-                capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
                 cost: {
                   text: {
                     input: {
@@ -625,126 +632,15 @@ describe("ModelsDev Service", () => {
                     output: { unit: "character", price: 10 },
                   },
                 },
+                experimental: { modes: { flex: { body: { service_tier: "flex" } } } },
               }),
             },
           },
         }),
-        true,
       )
       const model = (id: string) => acme?.models.find((item) => item.id === id)
       expect(model("acme-1")?.cost).toEqual(zeroCost)
       expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
-    }),
-  )
-
-  it.effect("lists each service tier as a model of its own, marked as a speed of the model", () =>
-    Effect.gen(function* () {
-      const api = (protocol: string, opencodeai: string) => ({
-        [protocol]: { base_url: "https://api.acme.test/v1", sdk: { opencodeai } },
-      })
-      const tiers = (input: Record<string, unknown>) => ({
-        capabilities: { tools: { supported: true }, reasoning: { supported: false }, ...input },
-      })
-      const catalog = JSON.stringify({
-        acme: {
-          ...fixture.acme,
-          models: {
-            "acme-1": sourceModel("acme-1", {
-              name: "Acme One",
-              ...tiers({ service_tier: ["ultrafast", "priority", "flex"] }),
-              cost: {
-                text: { input: { price: 2 }, output: { price: 10 } },
-                multipliers: [
-                  { when: { service_tier: { equals: "priority" } }, factor: 2 },
-                  // Only the multiplier whose dates hold today applies.
-                  { when: { service_tier: { equals: "ultrafast" }, date: { lt: "2020-01-01" } }, factor: 3 },
-                  { when: { service_tier: { equals: "ultrafast" }, date: { gte: "2020-01-01" } }, factor: 6 },
-                ],
-              },
-              experimental: {
-                modes: {
-                  // Kept in the catalog for versions that don't read the tiers; the tier takes its place.
-                  fast: { service_tier: "priority", body: { service_tier: "priority" }, headers: { "x-old": "1" } },
-                  pro: { body: { reasoning: { mode: "pro" } } },
-                },
-              },
-            }),
-            // A real model already has the ID the tier would take.
-            "acme-2": sourceModel("acme-2", tiers({ service_tier: ["flex"] })),
-            "acme-2-flex": sourceModel("acme-2-flex"),
-            claude: sourceModel("claude", {
-              ...tiers({ service_tier: ["fast"] }),
-              api: api("messages", "@opencode/ai/providers/anthropic"),
-            }),
-            nova: sourceModel("nova", {
-              ...tiers({ service_tier: ["priority", "ultrafast"] }),
-              api: api("converse", "@opencode/ai/providers/amazon-bedrock"),
-            }),
-            // No tier list: its mode still says how to ask for the speed.
-            kimi: sourceModel("kimi", {
-              experimental: { modes: { priority: { body: { service_tier: "priority" } } } },
-            }),
-          },
-        },
-      })
-      const [acme] = yield* ModelsDev.decodeSnapshot(catalog, true)
-      const model = (id: string) => acme?.models.find((item) => item.id === id)
-      const speed = (base: string, id: string, faster = true) => ({ speed: { base: Model.ID.make(base), id, faster } })
-
-      // Slowest first, whatever order the catalog lists them in. "priority" is the tier known as fast.
-      expect(acme?.models.map((item) => [item.id, item.name, item.experimental?.speed?.id])).toEqual([
-        ["acme-1", "Acme One", undefined],
-        ["acme-1-flex", "Acme One Flex", "flex"],
-        ["acme-1-fast", "Acme One Fast", "fast"],
-        ["acme-1-ultrafast", "Acme One Ultrafast", "ultrafast"],
-        ["acme-1-pro", "Acme One Pro", undefined],
-        ["acme-2", "acme-2", undefined],
-        ["acme-2-flex", "acme-2-flex", undefined],
-        ["claude", "claude", undefined],
-        ["claude-fast", "claude Fast", "fast"],
-        ["nova", "nova", undefined],
-        ["nova-fast", "nova Fast", "fast"],
-        ["nova-ultrafast", "nova Ultrafast", "ultrafast"],
-        ["kimi", "kimi", undefined],
-        ["kimi-priority", "kimi Priority", "priority"],
-      ])
-      expect(model("acme-1-flex")).toMatchObject({
-        modelID: "acme-1",
-        experimental: speed("acme-1", "flex", false),
-        settings: { serviceTier: "flex" },
-        // A tier without a multiplier keeps the base prices.
-        cost: [{ input: 2, output: 10 }],
-      })
-      expect(model("acme-1-fast")).toMatchObject({
-        experimental: speed("acme-1", "fast"),
-        settings: { serviceTier: "priority" },
-        cost: [{ input: 4, output: 20 }],
-      })
-      expect(model("acme-1-fast")?.body).toBeUndefined()
-      expect(model("acme-1-fast")?.headers).toBeUndefined()
-      expect(model("acme-1-ultrafast")?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(12))
-      expect(model("acme-1-pro")).toMatchObject({ body: { reasoning: { mode: "pro" } } })
-      // The Messages API calls its fast tier a speed, and Converse only names Bedrock's own tiers.
-      expect(model("claude-fast")?.settings).toMatchObject({ speed: "fast" })
-      expect(model("nova-fast")?.settings).toMatchObject({ serviceTier: "priority" })
-      expect(model("nova-ultrafast")?.body).toEqual({ additionalModelRequestFields: { service_tier: "ultrafast" } })
-      expect(model("kimi-priority")).toMatchObject({
-        experimental: speed("kimi", "priority"),
-        body: { service_tier: "priority" },
-      })
-
-      // Without speeds only the modes are models, as before, and nothing is marked.
-      const [plain] = yield* ModelsDev.decodeSnapshot(catalog)
-      expect(plain?.models.map((item) => item.id)).toEqual(
-        ["acme-1", "acme-1-fast", "acme-1-pro", "acme-2", "acme-2-flex", "claude", "nova", "kimi", "kimi-priority"].map(
-          (id) => Model.ID.make(id),
-        ),
-      )
-      expect(plain?.models.some((item) => item.experimental)).toBe(false)
-      expect(plain?.models.find((item) => item.id === "acme-1-fast")).toMatchObject({
-        body: { service_tier: "priority" },
-        headers: { "x-old": "1" },
-      })
     }),
   )
 
@@ -1081,14 +977,21 @@ describe("ModelsDev Service", () => {
   it.live("get() recovers from a corrupted KV entry by fetching a fresh catalog", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      writeCacheText(cache, "{")
+      cache.values.set(cacheKey, {
+        updatedAt: Date.now(),
+        digest: "bad",
+        version: "unknown",
+        base: "not-valid-gzip!!!",
+        dateCosts: [],
+      })
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
       const context = yield* Layer.build(buildLayer(state, cache, { fetch: true, snapshot: false }))
       const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(Effect.provide(context))
       expect(result).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        version: "unknown",
+        base: expect.any(String),
       })
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
@@ -1177,8 +1080,9 @@ describe("ModelsDev Service", () => {
       expect(result.before).toEqual(fixtureSnapshot)
       expect(result.after).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        version: "unknown",
+        base: expect.any(String),
       })
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
@@ -1233,8 +1137,9 @@ describe("ModelsDev Service", () => {
       expect(final.calls.length).toBe(1)
       expect(after).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        version: "unknown",
+        base: expect.any(String),
       })
     }),
   )
@@ -1396,7 +1301,12 @@ describe("ModelsDev Service", () => {
   it.live("frees and ignores catalogs cached under earlier keys", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      for (const old of ["models-dev:catalog", "models-dev:v2:catalog", "models-dev:v3:catalog"]) {
+      for (const old of [
+        "models-dev:catalog",
+        "models-dev:v2:catalog",
+        "models-dev:v3:catalog",
+        "models-dev:v4:catalog",
+      ]) {
         cache.values.set(old, { updatedAt: Date.now(), digest: "old", body: "{}" })
         cache.values.set(`${old}:meta`, { updatedAt: Date.now(), digest: "old" })
       }
@@ -1414,7 +1324,13 @@ describe("ModelsDev Service", () => {
   it.live("refresh(false) republishes once for legacy cache entries without a digest", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      cache.values.set(cacheKey, { updatedAt: Date.now() - 10 * 60 * 1000, body: JSON.stringify(fixture) })
+      const { snapshots, dateCosts } = Effect.runSync(ModelsDev.decodeSnapshotForCompile(JSON.stringify(fixture)))
+      cache.values.set(cacheKey, {
+        updatedAt: Date.now() - 10 * 60 * 1000,
+        version: "unknown",
+        base: gzipBase64(snapshots),
+        dateCosts,
+      })
       const state = yield* Ref.make(initialState)
       yield* provided(
         state,
@@ -1463,26 +1379,21 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("refresh() hands its parsed catalog to get() without rereading KV and drops retired slots", () =>
+  it.effect("refresh() hands its parsed catalog to get() without rereading KV", () =>
     Effect.gen(function* () {
       const cache = makeCache()
       const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture), etag: 'W/"v1"' })
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
-        yield* svc.get(false)
-        yield* svc.get(true)
-        // First refresh keeps only speeds=true active; speeds=false retires.
+        yield* svc.get()
         yield* svc.refresh(true)
-        yield* svc.get(true)
+        yield* svc.get()
 
         yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture2), etag: 'W/"v2"' }))
         yield* svc.refresh(true)
         cache.reads.length = 0
-        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
         expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(0)
-        // Pending was released, so a cold read of the retired slot falls through to KV.
-        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
-        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
 
         // An unchanged 304 poll also clears any unconsumed pending catalog.
         yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture), etag: 'W/"v3"' }))
@@ -1491,7 +1402,7 @@ describe("ModelsDev Service", () => {
         yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
         yield* svc.refresh(false)
         cache.reads.length = 0
-        expect(yield* svc.get(true)).toEqual(fixtureSnapshot)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
         expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
       }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
@@ -1503,11 +1414,9 @@ describe("ModelsDev Service", () => {
       const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: 'W/"v2"' })
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
-        yield* svc.get(false)
-        yield* svc.get(true)
+        yield* svc.get()
         yield* svc.refresh(true)
-        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
-        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
         expect(cache.values.size).toBe(0)
 
         yield* svc.refresh(false)
@@ -1516,25 +1425,10 @@ describe("ModelsDev Service", () => {
         yield* TestClock.adjust("6 minutes")
         yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
         yield* svc.refresh(false)
-        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
 
       expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
-    }),
-  )
-
-  it.effect("compileModelsSnapshot round-trips the committed snapshot with full parity for both speeds views", () =>
-    Effect.gen(function* () {
-      const raw = yield* Effect.promise(() => Bun.file(committedSnapshot).text())
-      const compiled = yield* Effect.promise(() => compileModelsSnapshot(raw))
-      const [expectedBase, actualBase, expectedSpeeds, actualSpeeds] = yield* Effect.all([
-        ModelsDev.decodeSnapshot(raw, false),
-        ModelsDev.decodeCompiledSnapshot(compiled, false),
-        ModelsDev.decodeSnapshot(raw, true),
-        ModelsDev.decodeCompiledSnapshot(compiled, true),
-      ])
-      expect(actualBase).toEqual(expectedBase)
-      expect(actualSpeeds).toEqual(expectedSpeeds)
     }),
   )
 
@@ -1549,7 +1443,6 @@ describe("ModelsDev Service", () => {
                 tools: { supported: true },
                 reasoning: { supported: false },
                 temperature: true,
-                service_tier: ["priority", "ultrafast"],
               },
               cost: {
                 text: { input: { price: 2 }, output: { price: 10 } },
@@ -1570,14 +1463,12 @@ describe("ModelsDev Service", () => {
       const priceFor = (snapshots: readonly ModelsDev.Snapshot[]) =>
         snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.cost[0]?.input
 
-      for (const speeds of [false, true]) {
-        const promo = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-02-28")
-        const standard = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-03-01")
-        const fallback = yield* ModelsDev.decodeCompiledSnapshot(compiled, speeds, "2027-06-01")
-        expect(priceFor(promo)).toBe(Money.USDPerMillionTokens.make(6))
-        expect(priceFor(standard)).toBe(Money.USDPerMillionTokens.make(12))
-        expect(priceFor(fallback)).toBe(Money.USDPerMillionTokens.make(2))
-      }
+      const promo = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-02-28")
+      const standard = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-03-01")
+      const fallback = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-06-01")
+      expect(priceFor(promo)).toBe(Money.USDPerMillionTokens.make(6))
+      expect(priceFor(standard)).toBe(Money.USDPerMillionTokens.make(12))
+      expect(priceFor(fallback)).toBe(Money.USDPerMillionTokens.make(2))
     }),
   )
 
@@ -1594,12 +1485,168 @@ describe("ModelsDev Service", () => {
         expect((yield* Ref.get(state)).calls).toHaveLength(1)
         expect(yield* svc.get()).toEqual(fixtureSnapshot)
 
-        cache.values.set(metaKey, { updatedAt: 0, etag: 'W/"orphan"' })
+        cache.values.set(metaKey, { updatedAt: 0, version: "unknown", etag: 'W/"orphan"' })
         yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(fixture2) }))
         yield* svc.refresh(false)
         expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
         expect(yield* svc.get()).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
+  it.live("caches gzipped compiled snapshot under v5 without writing v4 keys and is smaller than raw JSON", () =>
+    Effect.gen(function* () {
+      const repeated = {
+        acme: {
+          ...fixture.acme,
+          models: Object.fromEntries(
+            Array.from({ length: 40 }, (_, i) => [`acme-${i}`, sourceModel(`acme-${i}`, { name: `Acme Model ${i}` })]),
+          ),
+        },
+      }
+      const raw = JSON.stringify(repeated)
+      const cache = makeCache()
+      const state = yield* Ref.make({ ...initialState, body: raw })
+      yield* provided(
+        state,
+        cache,
+        ModelsDev.Service.use((svc) => svc.refresh(true)),
+      )
+
+      const entry = cache.values.get(cacheKey) as {
+        version: string
+        digest: string
+        base: string
+        dateCosts: ModelsDev.DateCost[]
+        body?: string
+      }
+      expect(entry.body).toBeUndefined()
+      expect(entry.version).toBe("unknown")
+      expect(entry.digest).toBe(bodyDigest(raw))
+      expect(JSON.stringify(entry).length).toBeLessThan(raw.length / 2)
+      expect(cache.values.has("models-dev:v4:catalog")).toBe(false)
+      expect(cache.values.has("models-dev:v4:catalog:meta")).toBe(false)
+
+      const coldState = yield* Ref.make({ ...initialState, body: "{}" })
+      const cold = yield* provided(
+        coldState,
+        cache,
+        ModelsDev.Service.use((svc) => svc.get()),
+      )
+      expect((yield* Ref.get(coldState)).calls).toEqual([])
+      expect(cold[0]?.models).toHaveLength(40)
+    }),
+  )
+
+  it.live("evicts v5 entries with a mismatched app version and refetches without ETag", () =>
+    Effect.gen(function* () {
+      const compiled = yield* Effect.promise(() => compileModelsSnapshot(JSON.stringify(fixture)))
+      const digest = bodyDigest(JSON.stringify(fixture))
+      const cache = makeCache()
+      cache.values.set(cacheKey, { updatedAt: Date.now(), digest, version: "0.0.1-old", ...compiled })
+      cache.values.set(metaKey, { updatedAt: Date.now(), digest, etag: 'W/"old"', version: "0.0.1-old" })
+
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: 'W/"new"' })
+      const result = yield* provided(
+        state,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          const boot = yield* svc.get()
+          expect(cache.values.has(cacheKey)).toBe(false)
+          expect(cache.values.has(metaKey)).toBe(false)
+          cache.values.set(metaKey, { updatedAt: Date.now(), digest, etag: 'W/"old"', version: "0.0.1-old" })
+          yield* svc.refresh(false)
+          return { boot, refreshed: yield* svc.get() }
+        }),
+      )
+      expect(result.boot.length).toBeGreaterThan(1)
+      expect(result.refreshed).toEqual(fixture2Snapshot)
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+      expect(cache.values.get(cacheKey)).toMatchObject({ version: "unknown" })
+    }),
+  )
+
+  it.live("evicts valid gzipped JSON with an invalid snapshot shape", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      cache.values.set(cacheKey, {
+        updatedAt: Date.now(),
+        digest: "bad",
+        version: "unknown",
+        base: gzipBase64([{}]),
+        dateCosts: [],
+      })
+      cache.values.set(metaKey, { updatedAt: Date.now(), digest: "bad", version: "unknown" })
+
+      const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
+      const result = yield* ModelsDev.Service.use((svc) => svc.get()).pipe(
+        Effect.provide(buildLayer(state, cache, { fetch: true, snapshot: false })),
+      )
+      expect(result).toEqual(fixture2Snapshot)
+      expect((yield* Ref.get(state)).calls).toHaveLength(1)
+    }),
+  )
+
+  it.live("re-applies dateCosts on UTC day rollover for both pending handoff and cold KV reads", () =>
+    Effect.gen(function* () {
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            "acme-1": sourceModel("acme-1", {
+              cost: {
+                text: { input: { price: 2 }, output: { price: 10 } },
+                multipliers: [
+                  { when: { service_tier: { equals: "ultrafast" }, date: { lt: "2027-03-01" } }, factor: { text: 3 } },
+                ],
+              },
+              experimental: { modes: { ultrafast: { body: { service_tier: "ultrafast" } } } },
+            }),
+          },
+        },
+      })
+      const priceOf = (snapshots: readonly ModelsDev.Snapshot[]) =>
+        snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.cost[0]?.input
+
+      const cache = makeCache()
+      const state = yield* Ref.make({ ...initialState, body: catalog })
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => setSystemTime(new Date("2027-02-28T23:59:00Z"))),
+        () =>
+          Effect.gen(function* () {
+            const pendingPrice = yield* provided(
+              state,
+              cache,
+              Effect.gen(function* () {
+                const svc = yield* ModelsDev.Service
+                yield* svc.refresh(true)
+                setSystemTime(new Date("2027-03-01T00:01:00Z"))
+                cache.reads.length = 0
+                const afterRollover = yield* svc.get()
+                expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(0)
+                return priceOf(afterRollover)
+              }),
+            )
+            expect(pendingPrice).toBe(Money.USDPerMillionTokens.make(2))
+
+            setSystemTime(new Date("2027-02-28T12:00:00Z"))
+            const promoCold = yield* provided(
+              state,
+              cache,
+              ModelsDev.Service.use((svc) => svc.get()),
+            )
+            expect(priceOf(promoCold)).toBe(Money.USDPerMillionTokens.make(6))
+
+            setSystemTime(new Date("2027-03-01T12:00:00Z"))
+            const standardCold = yield* provided(
+              state,
+              cache,
+              ModelsDev.Service.use((svc) => svc.get()),
+            )
+            expect(priceOf(standardCold)).toBe(Money.USDPerMillionTokens.make(2))
+          }),
+        () => Effect.sync(() => setSystemTime()),
+      )
     }),
   )
 })

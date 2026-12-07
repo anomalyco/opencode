@@ -132,7 +132,7 @@ export interface ToolChangesInput {
   readonly remove?: ReadonlyArray<Tool | ToolEntryInput | string>
 }
 
-/** A tool with an `execute` handler, which `LLM.loop` and `ToolRuntime.dispatch` can run. */
+/** A tool with an `execute` handler, which `ai.loop` and `ToolRuntime.dispatch` can run. */
 export type ExecutableTool<
   Input extends ToolInput = any,
   Success extends ToolOutputSchema = any,
@@ -244,7 +244,7 @@ export const isTool = (item: Tool | ToolEntryInput): item is Tool => "input" in 
 export const toEntry = (item: Tool | ToolEntryInput) =>
   isTool(item) ? compiled(item).definition : ToolEntry.make(item)
 
-/** @internal The `ToolDefinition[]` for `tools`, in array order. Public callers pass `Tool` values to `LLM.request`. */
+/** @internal The `ToolDefinition[]` for `tools`, in array order. Public callers pass `Tool` values to `ai.request`. */
 export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinitionClass> =>
   tools.map((item) => compiled(item).definition)
 

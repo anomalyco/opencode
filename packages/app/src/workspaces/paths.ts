@@ -68,13 +68,15 @@ export type WorkspaceDeleteInspection = {
   active: boolean
   linked: boolean
   dirty: boolean
+  /** Git couldn't check for changes, because the project's checkout that holds the worktree's repository is gone. */
+  unchecked: boolean
 }
 
 export function inspectWorkspaceDeletion(input: {
   workspace: string
   activeDirectory?: string
   sessions: readonly SessionInfo[]
-  status: "clean" | "dirty"
+  status: "clean" | "dirty" | "unchecked"
 }): WorkspaceDeleteInspection {
   return {
     active: !!input.activeDirectory && containsDirectory(input.workspace, input.activeDirectory),
@@ -83,6 +85,7 @@ export function inspectWorkspaceDeletion(input: {
         session.time.archived === undefined && containsDirectory(input.workspace, session.location.directory),
     ),
     dirty: input.status === "dirty",
+    unchecked: input.status === "unchecked",
   }
 }
 

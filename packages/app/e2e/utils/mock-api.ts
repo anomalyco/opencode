@@ -270,6 +270,13 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.post("automationRun", "/api/experimental/automation/:automationID/run", {
+      params: Schema.Struct({ automationID: Schema.String }),
+      success: Json,
+      error: [MockNotFound],
+    }),
+  )
+  .add(
     HttpApiEndpoint.delete("automationDelete", "/api/experimental/automation/:automationID", {
       params: Schema.Struct({ automationID: Schema.String }),
       success: NoContent,

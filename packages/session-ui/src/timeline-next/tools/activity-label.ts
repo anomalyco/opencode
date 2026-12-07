@@ -52,9 +52,11 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
     parts.flatMap((part) => {
       if (part.type !== "tool") return []
       const count = cappedExecuteToolCallCount(part)
+
       return count ? [[part, count] as const] : []
     }),
   )
+
   const capped = [...cappedScripts.values()].reduce((total, count) => total + count, 0)
   const cappedLabel = capped ? [i18n.plural("ui.tool.execute.calls", capped)] : []
   const facts = activityFacts(parts.filter((part) => part.type !== "tool" || !cappedScripts.has(part)), scriptSteps)
@@ -75,6 +77,7 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
 
     if (!first) {
       if (!capped) return
+
       return { verb: i18n.t(modeVerb.tool), main: i18n.plural("ui.tool.execute.calls", capped), others: [] }
     }
 

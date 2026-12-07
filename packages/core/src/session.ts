@@ -47,6 +47,7 @@ import {
 } from "./session/error.js"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { CodeModeRepl } from "./codemode/repl.js"
 import { SessionEvent } from "./session/event.js"
 import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
@@ -414,13 +415,13 @@ const layer = Layer.effect(
         )
         return forked
       }),
-      get: (sessionID) => sessions.forSession(sessionID).get(),
+      get: sessions.operations.get,
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)
         if (input.variables !== undefined) yield* environments.set(input.sessionID, input.variables)
         return yield* environments.get(input.sessionID)
       }),
-      view: (input) => sessions.forSession(input.sessionID).view(input),
+      view: (input) => sessions.operations.view(input.sessionID, input),
       remove: Effect.fn("Session.remove")(function* (sessionID) {
         yield* result.get(sessionID)
         yield* execution.interrupt(sessionID)
@@ -466,7 +467,7 @@ const layer = Layer.effect(
         yield* result.get(input.sessionID)
         return yield* store.messages(input)
       }),
-      message: (input) => sessions.forSession(input.sessionID).message(input.messageID),
+      message: (input) => sessions.operations.message(input.sessionID, input.messageID),
       messagesWithRefs: Effect.fn("Session.messagesWithRefs")(function* (input) {
         const session = yield* result.get(input.sessionID)
         if (!(yield* mediaBlob(session))) return yield* store.messages(input)
@@ -494,15 +495,15 @@ const layer = Layer.effect(
           context: input.context,
         })
       }),
-      inbox: (sessionID) => sessions.forSession(sessionID).inbox(),
+      inbox: sessions.operations.inbox,
       inboxWithRefs: Effect.fn("Session.inboxWithRefs")(function* (sessionID) {
         const session = yield* result.get(sessionID)
         if (!(yield* mediaBlob(session))) return yield* result.inbox(sessionID)
         return yield* SessionInbox.listWithRefs(db, sessionID)
       }),
-      cancelInbox: (input) => sessions.forSession(input.sessionID).cancelInbox(input.inboxID),
-      steerInbox: (input) => sessions.forSession(input.sessionID).steerInbox(input.inboxID),
-      queueInbox: (input) => sessions.forSession(input.sessionID).queueInbox(input.inboxID),
+      cancelInbox: (input) => sessions.operations.cancelInbox(input.sessionID, input.inboxID),
+      steerInbox: (input) => sessions.operations.steerInbox(input.sessionID, input.inboxID),
+      queueInbox: (input) => sessions.operations.queueInbox(input.sessionID, input.inboxID),
       log: (input) =>
         Stream.unwrap(
           result
@@ -514,7 +515,7 @@ const layer = Layer.effect(
               Bus.isSynced(item) || isDurableSessionEvent(item),
           ),
         ),
-      prompt: (input, onAccepted) => sessions.forSession(input.sessionID).prompt(input, onAccepted),
+      prompt: (input, onAccepted) => sessions.operations.prompt(input.sessionID, input, onAccepted),
       generate: Effect.fn("Session.generate")(function* (input) {
         const session = yield* result.get(input.sessionID)
         const { sessionID: _, ...rest } = input
@@ -531,15 +532,15 @@ const layer = Layer.effect(
           Effect.provideService(Instance.Service, instances),
         )
       }),
-      shell: (input) => sessions.forSession(input.sessionID).shell(input),
-      skill: (input) => sessions.forSession(input.sessionID).skill(input),
-      switchAgent: (input) => sessions.forSession(input.sessionID).switchAgent(input),
-      switchModel: (input) => sessions.forSession(input.sessionID).switchModel(input),
-      rename: (input) => sessions.forSession(input.sessionID).rename(input),
-      archive: (sessionID) => sessions.forSession(sessionID).archive(),
-      unarchive: (sessionID) => sessions.forSession(sessionID).unarchive(),
-      setMetadata: (input) => sessions.forSession(input.sessionID).setMetadata(input),
-      setPermissions: (input) => sessions.forSession(input.sessionID).setPermissions(input),
+      shell: (input) => sessions.operations.shell(input.sessionID, input),
+      skill: (input) => sessions.operations.skill(input.sessionID, input),
+      switchAgent: (input) => sessions.operations.switchAgent(input.sessionID, input),
+      switchModel: (input) => sessions.operations.switchModel(input.sessionID, input),
+      rename: (input) => sessions.operations.rename(input.sessionID, input),
+      archive: sessions.operations.archive,
+      unarchive: sessions.operations.unarchive,
+      setMetadata: (input) => sessions.operations.setMetadata(input.sessionID, input),
+      setPermissions: (input) => sessions.operations.setPermissions(input.sessionID, input),
       cwd: Effect.fn("Session.cwd")(function* (sessionID) {
         yield* result.get(sessionID)
         return yield* SessionCwd.read(db, sessionID)
@@ -549,8 +550,8 @@ const layer = Layer.effect(
         yield* SessionCwd.write(db, input.sessionID, input.cwd)
       }),
       move: moves.move,
-      compact: (input) => sessions.forSession(input.sessionID).compact(input),
-      wait: (sessionID) => sessions.forSession(sessionID).wait(),
+      compact: (input) => sessions.operations.compact(input.sessionID, input),
+      wait: sessions.operations.wait,
       active: execution.active,
       background: Effect.fn("Session.background")(function* (sessionID) {
         yield* result.get(sessionID)
@@ -570,13 +571,17 @@ const layer = Layer.effect(
           })
           .pipe(Effect.catchTag("Session.SyntheticConflictError", Effect.die))
       }),
-      resume: (sessionID) => sessions.forSession(sessionID).resume(),
-      synthetic: (input) => sessions.forSession(input.sessionID).synthetic(input),
-      interrupt: (sessionID, options) => sessions.forSession(sessionID).interrupt(options),
+      resume: sessions.operations.resume,
+      synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
+      interrupt: sessions.operations.interrupt,
       revert: {
-        stage: (input) => sessions.forSession(input.sessionID).revert.stage(input),
-        clear: (sessionID) => sessions.forSession(sessionID).revert.clear(),
-        commit: (sessionID) => sessions.forSession(sessionID).revert.commit(),
+        stage: (input) =>
+          Effect.gen(function* () {
+            for (const runID of CodeModeRepl.backgroundRuns(input.sessionID)) yield* jobs.cancel(runID)
+            return yield* sessions.operations.revert.stage(input.sessionID, input)
+          }),
+        clear: sessions.operations.revert.clear,
+        commit: sessions.operations.revert.commit,
       },
     })
 

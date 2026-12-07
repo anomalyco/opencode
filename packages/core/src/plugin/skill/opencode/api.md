@@ -19,6 +19,7 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 - DELETE /api/experimental/automation/{automationID} (experimental): Delete automation
 - POST /api/experimental/automation/{automationID}/pause (experimental): Pause automation
 - POST /api/experimental/automation/{automationID}/resume (experimental): Resume automation
+- POST /api/experimental/automation/{automationID}/run (experimental): Run automation now
 
 ## api/blob.md
 

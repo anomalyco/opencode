@@ -1,11 +1,12 @@
 import { createSignal, onMount } from "solid-js"
-import { PairingHost, pairingRemote } from "../../../lab/mocks/gui-plugins/pairing"
+import { PairingHost, pairingAddress, pairingRemote } from "../../../lab/mocks/gui-plugins/pairing"
 import PairingPage from "./page"
 
-type Preset = Parameters<typeof pairingRemote>[0] & { holdSetup?: boolean }
+type Preset = Parameters<typeof pairingRemote>[0] & { holdSetup?: boolean; address?: string }
 
 function PairingDialogLab(props: { preset: Preset; localServer: boolean }) {
   const mock = pairingRemote(props.preset)
+  const address = pairingAddress(props.preset.address)
 
   const client = props.preset.holdSetup
     ? { ...mock.client, setRemote: () => new Promise<never>(() => {}) }
@@ -27,6 +28,7 @@ function PairingDialogLab(props: { preset: Preset; localServer: boolean }) {
         <PairingPage
           server={() => (!opened() || props.localServer ? mock.server : undefined)}
           pairing={() => ({ status: "active", value: client, generation: 1 })}
+          address={address}
         />
       </div>
     </PairingHost>
@@ -54,14 +56,17 @@ export const FirstPairing = state({ enabled: false, response: "Tunnel connects s
 /** Try again turns remote access on after the first attempt fails. */
 export const Failed = state({ enabled: false, response: "Remote change fails" })
 
+/** Pairs through an HTTPS address the user saved with Edit, such as Tailscale Serve's; remote access stays off. */
+export const ChosenAddress = state({ enabled: false, address: "https://computer.example.com" })
+
 export const Unavailable = state({ enabled: true }, { localServer: false })
 
-/** The first request shows the code loader. Refresh code keeps the previous QR visible until its replacement arrives. */
+/** The first request shows the code loader. Refresh keeps the previous QR visible until its replacement arrives. */
 export const GeneratingCode = state({ enabled: true, response: "Code arrives slowly" })
 
 export const CodeRequestFailed = state({ enabled: true, response: "Code request fails" })
 
-/** Refresh code fails once, then the same action fetches a replacement from the error state. */
+/** Refresh fails once, then the same action fetches a replacement from the error state. */
 export const RefreshFailsOnce = state({ enabled: true, response: "Code refresh fails" })
 
 export const ExpiringCode = state({ enabled: true, expiresIn: 5 })

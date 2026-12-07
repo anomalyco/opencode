@@ -379,7 +379,6 @@ export namespace Step {
       native: SessionMessage.Native.pipe(optional),
       cost: Money.USD,
       tokens: TokenUsage.Info,
-      contextTokens: Schema.Finite.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
     },
@@ -398,7 +397,6 @@ export namespace Step {
       native: SessionMessage.Native.pipe(optional),
       cost: Money.USD.pipe(optional),
       tokens: TokenUsage.Info.pipe(optional),
-      contextTokens: Schema.Finite.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       files: Schema.Array(RelativePath).pipe(optional),
     },
@@ -533,6 +531,20 @@ export namespace Tool {
     },
   })
   export type Called = typeof Called.Type
+
+  /**
+   * A durable execute's data, saved as soon as its start returns. A restarted server waits on it and takes the call
+   * over as a background job.
+   */
+  export const Durable = Event.durable({
+    type: "session.tool.durable",
+    ...options,
+    schema: {
+      ...ToolBase,
+      data: Schema.Json,
+    },
+  })
+  export type Durable = typeof Durable.Type
 
   /** Live replacement metadata for a running tool. */
   export const Progress = Event.ephemeral({
@@ -706,6 +718,7 @@ export const Definitions = Event.inventory(
   Tool.Input.Delta,
   Tool.Input.Ended,
   Tool.Called,
+  Tool.Durable,
   Tool.Progress,
   Tool.Success,
   Tool.Failed,

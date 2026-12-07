@@ -92,9 +92,11 @@ describe("Code Mode flattening in New timeline", () => {
       status: "completed",
       input: { path: "/repo/data.txt" },
     }))
+
     const script = labTool("capped", "execute", "completed", { code: "read repeatedly" }, {
       metadata: { toolCalls: calls, toolCallsOmitted: 132 },
     })
+
     const shell = labTool("ordinary", "shell", "completed", { command: "pwd" })
 
     expect(flattenExecuteParts(script)).toEqual({ flattened: false, parts: [] })
@@ -106,6 +108,7 @@ describe("Code Mode flattening in New timeline", () => {
     const ordinary = labTool("ordinary-script", "execute", "completed", { code: "read twice" }, {
       metadata: { toolCalls: calls.slice(0, 2), toolCallsOmitted: -1 },
     })
+
     expect(collapseExecuteCalls(ordinary)[0]?.count).toBe(2)
     expect(flattenExecuteParts(ordinary).flattened).toBe(true)
   })

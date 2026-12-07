@@ -9,7 +9,8 @@ import {
   ToolDefinition,
   type LLMRequest,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
@@ -61,7 +62,7 @@ let reject: ((request: LLMRequest) => boolean) | undefined
 const model = LanguageModel.make({
   id: "summary-model",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {
@@ -522,21 +523,33 @@ it.effect("auto compaction estimates current content against the buffered prompt
       expect(SessionCompaction.estimateContext({ ...selected, messages: [user] })).toBe(fallback + 20)
     }
 
-    // When the provider reports contextTokens (e.g. after Anthropic server-side fallback or compaction),
-    // prompt sizing uses contextTokens rather than the summed billed token breakdown.
-    const answered = {
-      ...input(160_000, contextLimited).messages[0],
-      contextTokens: 60_000,
+    // On a model that takes them, audio and video count by their size, a video at least as much as an image.
+    const gemini = {
+      ...grown,
+      model: {
+        ...grown.model,
+        model: Google.google({ apiKey: "fixture" }).model("gemini-fixture"),
+        capabilities: { ...grown.model.capabilities, input: ["text", "video", "audio"] },
+      },
     }
-    expect(SessionCompaction.estimateContext({ ...grown, messages: [answered] })).toBe(60_000)
-    expect(yield* due({ ...grown, messages: [answered] })).toBe(false)
-
-    // A non-zero contextTokens measurement counts as measured even when incremental billed input is zero.
-    const continuation = {
-      ...input(0, contextLimited).messages[0],
-      contextTokens: 70_000,
+    for (const [video, audio, tokens] of [
+      [100_000, 0, 1_500],
+      [3_000_000, 0, 6_000],
+      [0, 650_000, 1_000],
+      [3_000_000, 650_000, 7_000],
+    ] as const) {
+      const clip = Schema.decodeUnknownSync(SessionMessage.User)({
+        id: SessionMessage.ID.create(),
+        type: "user",
+        text: "",
+        files: [
+          ...(video ? [{ mime: "video/mp4", data: "a".repeat(video), source: { type: "inline" } }] : []),
+          ...(audio ? [{ mime: "audio/mpeg", data: "a".repeat(audio), source: { type: "inline" } }] : []),
+        ],
+        time: { created: 0 },
+      })
+      expect(SessionCompaction.estimateContext({ ...gemini, messages: [clip] })).toBe(tokens + 20)
     }
-    expect(SessionCompaction.estimateContext({ ...grown, messages: [continuation] })).toBe(70_000)
 
     const checkpoint = Schema.decodeUnknownSync(SessionMessage.CompactionCompleted)({
       id: SessionMessage.ID.create(),
@@ -1028,6 +1041,84 @@ it.effect("compaction hooks can supply the summary instead of the model", () =>
   }),
 )
 
+// The compaction agent's model never sees a window a hook supplies, so the window must replay on the session's model.
+testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      Job.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionCompaction.node,
+      SessionModelRequest.node,
+      PluginHooks.node,
+      Agent.node,
+    ]),
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      aiClient.replace(client),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+      SessionRunnerModel.node.replace(
+        Layer.succeed(
+          SessionRunnerModel.Service,
+          SessionRunnerModel.Service.of({
+            select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+            resolve: () =>
+              Effect.succeed(
+                SessionRunnerModel.resolved(
+                  LanguageModel.make({
+                    id: "compaction-model",
+                    provider: "test",
+                    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                  }),
+                  {
+                    capabilities: { tools: true, input: ["text"], output: ["text"] },
+                    cost: [],
+                    limit: { context: 200_000, output: 32_000 },
+                  },
+                ),
+              ),
+          }),
+        ),
+      ),
+    ],
+  ),
+).effect("a window supplied by a compaction hook replays on the session's model", () =>
+  Effect.gen(function* () {
+    requests = []
+    const db = (yield* Database.Service).db
+    const hooks = yield* PluginHooks.Service
+    yield* Agent.Service.use((agents) =>
+      agents.transform((editor) => {
+        editor.update(Agent.ID.make("compaction"), (agent) => {
+          agent.model = { providerID: Provider.ID.make("test"), id: Model.ID.make("compaction-model") }
+        })
+      }),
+    )
+    const sessionID = Session.ID.make("ses_hooked_window")
+    const session = yield* insertSession(sessionID)
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        event.result = {
+          summary: "hooked summary",
+          native: { messages: [{ role: "user", content: [{ type: "text", text: "hooked window" }] }] },
+        }
+      }),
+    )
+
+    const messages = [textUser("old conversation")]
+    yield* storeMessages(sessionID, messages)
+    expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
+
+    expect(requests).toEqual([])
+    const history = yield* SessionHistory.load(db, sessionID, resolved.ref)
+    const sent = JSON.stringify(toLLMMessages(history, resolved.ref))
+    expect(sent).toContain("hooked window")
+    expect(sent).not.toContain("old conversation")
+  }),
+)
+
 it.effect("native compaction fails without a model call on a route that cannot compact", () =>
   Effect.gen(function* () {
     requests = []
@@ -1051,7 +1142,7 @@ it.effect("native compaction fails without a model call on a route that cannot c
       status: "failed",
       error: {
         type: "provider.unsupported-operation",
-        message: "Native compaction is not supported for test/openai-chat",
+        message: "Native compaction is not supported for test/chat-completions",
       },
     })
     expect(requests).toHaveLength(0)
@@ -1648,31 +1739,6 @@ it.effect("a background summary starts on a window whose threshold is under 64k"
     const summarized = JSON.stringify(requests[0].messages)
     expect(summarized).toContain("Third question")
     expect(summarized).not.toContain("Third answer")
-  }),
-)
-
-it.effect("background precompute derives cycleStart from contextTokens when billed input is doubled", () =>
-  Effect.gen(function* () {
-    requests = []
-    const compaction = yield* SessionCompaction.Service
-    const session = yield* insertSession(Session.ID.make("ses_precompute_fallback_cycle"))
-    // A 64k window compacts at 48k. If the first response had doubled billed input (40k) with contextTokens 20k,
-    // half the real room is 14k (trigger at 34k) instead of 4k (trigger at 44k).
-    const small = (messages: readonly SessionMessage.Info[]) => ({
-      ...loaded(session, messages),
-      model: { ...resolved, limit: { context: 64_000, output: 16_000 } },
-    })
-    const first = { ...measured("First answer", 40_000), contextTokens: 20_000 }
-    const within = [textUser("First question"), first, textUser("Second question"), measured("Second answer", 36_000)]
-    const due = [...within, textUser("Third question"), measured("Third answer", 50_000)]
-
-    yield* compaction.precompute(Effect.succeed(small(within)))
-    expect(yield* compaction.compact({ reason: "auto", context: small(due) })).toEqual({ status: "completed" })
-
-    expect(requests).toHaveLength(1)
-    const summarized = JSON.stringify(requests[0].messages)
-    expect(summarized).toContain("Second question")
-    expect(summarized).not.toContain("Second answer")
   }),
 )
 

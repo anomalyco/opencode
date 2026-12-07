@@ -2,14 +2,16 @@ import { describe, expect } from "bun:test"
 import { gunzipSync, zstdDecompressSync } from "node:zlib"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AI, ai, type RequestEncoding } from "../src/effect.js"
-import { configure } from "../src/providers/openai.js"
+import { ai, type RequestEncoding } from "../src/effect.js"
+import { openai } from "../src/providers/openai.js"
 import { dynamicResponse } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
 
-const model = configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).chat("gpt-4.1-mini")
+const model = openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini", {
+  api: "chat-completions",
+})
 
 const send = (prompt: string, encoding?: RequestEncoding) =>
   Effect.gen(function* () {
@@ -26,9 +28,9 @@ const send = (prompt: string, encoding?: RequestEncoding) =>
         })
       }),
     )
-    yield* AI.generate(ai.request({ model, prompt, http: encoding ? { encoding } : undefined })).pipe(
-      Effect.provide(server),
-    )
+    yield* ai
+      .generate(ai.request({ model, prompt, http: encoding ? { encoding } : undefined }))
+      .pipe(Effect.provide(server))
     return seen[0]
   })
 

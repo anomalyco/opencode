@@ -823,3 +823,50 @@ test("titlebar session search shrinks with results while its field stays anchore
   await expect.poll(async () => (await geometry()).inputTop).toBeCloseTo(initial.inputTop, 0)
   await expect(input).toBeFocused()
 })
+
+test("command palette finds and opens a session by ID across servers from Home and from a session", async ({
+  page,
+}) => {
+  const remoteID = "ses_dc99b02a4ffewLjRLvd2CpSsmr"
+  await mockRemoteServer(page, {
+    name: "Remote",
+    sessions: [
+      {
+        id: remoteID,
+        title: "Remote server session",
+        time: { created: 1700000000000, updated: 1700000000000 },
+      },
+    ],
+  })
+  await openPaletteWorkspace(page, true)
+
+  const shortcut = (await page.evaluate(() => /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)))
+    ? "Meta+Shift+P"
+    : "Control+Shift+P"
+
+  await page.keyboard.press(shortcut)
+  const dialog = page.getByRole("dialog")
+  const input = dialog.getByRole("combobox")
+  await expect(input).toBeFocused()
+  await expect(input).toHaveAttribute("placeholder", "Search commands and sessions")
+
+  await input.fill(remoteID)
+  const remoteOption = dialog.getByRole("option", { name: /Remote server session/ })
+  await expect(remoteOption).toHaveAttribute("aria-selected", "true")
+  await expect(remoteOption).toContainText("· Remote")
+  await input.press("Enter")
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: "Remote server session", exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+
+  await page.keyboard.press(shortcut)
+  await expect(input).toBeFocused()
+  await expect(input).toHaveAttribute("placeholder", "Search files, commands, and sessions")
+  await input.fill(paletteSession.id)
+  const localOption = dialog.getByRole("option", { name: /Palette fixture session/ })
+  await expect(localOption).toHaveAttribute("aria-selected", "true")
+  await expect(localOption).not.toContainText("Remote")
+  await input.press("Enter")
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole("heading", { name: paletteSession.title, exact: true })).toBeVisible()
+})

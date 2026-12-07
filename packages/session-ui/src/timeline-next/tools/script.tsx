@@ -166,6 +166,7 @@ function scriptSummary(metadata: ToolProps["metadata"], status: ToolProps["statu
   const total = executeToolCallCount(metadata) + omitted
 
   if (total === 0) return undefined
+
   if (omitted) return i18n.plural("ui.tool.execute.calls", total)
 
   const collapsed = collapseExecuteCallsFromMetadata(metadata)

@@ -59,16 +59,51 @@ export const loggedFetch = (fields: { readonly server: string; readonly director
     // Bun's idle deadline is off because a tool call can stay silent for minutes; the MCP execution timeout still
     // applies. Requests use `FetchHttpClient.Fetch`, which an embedder can replace, rather than the global fetch.
     const send: FetchLike = (url, init) => fetch(url, { ...init, timeout: false } as BunFetchRequestInit)
+    const annotations = (url: string | URL, init: RequestInit | undefined, operation?: "refresh" | "exchange") => ({
+      ...fields,
+      requestID: crypto.randomUUID(),
+      origin: url instanceof URL ? url.origin : URL.parse(url)?.origin,
+      method: init?.method ?? "GET",
+      ...(operation ? { operation } : {}),
+    })
+    const logFailure = (error: unknown, started: number, init: RequestInit | undefined) => {
+      if (init?.signal?.aborted) return Effect.logDebug("mcp http request aborted")
+      return Effect.logWarning("mcp http request failed", {
+        errors: ErrorSummary.from(error),
+        durationMs: Date.now() - started,
+      })
+    }
     const request: FetchLike = (url, init) => {
       const grant = init?.body instanceof URLSearchParams ? init.body.get("grant_type") : undefined
       const operation = grant === "refresh_token" ? "refresh" : grant === "authorization_code" ? "exchange" : undefined
       const started = Date.now()
+      if (!operation) {
+        return Promise.resolve()
+          .then(() => send(url, init))
+          .then(
+            async (response) => {
+              if (response.status === 401 || response.status === 403) {
+                await run(
+                  Effect.logWarning("mcp http authentication rejected", {
+                    status: response.status,
+                    durationMs: Date.now() - started,
+                  }).pipe(Effect.annotateLogs(annotations(url, init))),
+                )
+              }
+              return response
+            },
+            async (error: unknown) => {
+              await run(logFailure(error, started, init).pipe(Effect.annotateLogs(annotations(url, init))))
+              throw error
+            },
+          )
+      }
       return run(
         Effect.gen(function* () {
-          if (operation) yield* Effect.logInfo("mcp oauth request started")
+          yield* Effect.logInfo("mcp oauth request started")
           const response = yield* Effect.tryPromise({ try: () => send(url, init), catch: (error) => error })
           const result = { status: response.status, durationMs: Date.now() - started }
-          if (operation && !response.ok) {
+          if (!response.ok) {
             const error = yield* Effect.tryPromise(async () => parseErrorResponse(await response.clone().text())).pipe(
               Effect.orElseSucceed(() => undefined),
             )
@@ -77,29 +112,13 @@ export const loggedFetch = (fields: { readonly server: string; readonly director
               error: error?.code,
               message: error?.message,
             })
+            return response
           }
-          if (operation && response.ok) {
-            yield* Effect.logInfo("mcp oauth request succeeded", result)
-          }
-          if (!operation && (response.status === 401 || response.status === 403)) {
-            yield* Effect.logWarning("mcp http authentication rejected", result)
-          }
+          yield* Effect.logInfo("mcp oauth request succeeded", result)
           return response
         }).pipe(
-          Effect.onError((cause) => {
-            if (init?.signal?.aborted) return Effect.logDebug("mcp http request aborted")
-            return Effect.logWarning("mcp http request failed", {
-              errors: ErrorSummary.from(Cause.squash(cause)),
-              durationMs: Date.now() - started,
-            })
-          }),
-          Effect.annotateLogs({
-            ...fields,
-            requestID: crypto.randomUUID(),
-            origin: new URL(url).origin,
-            method: init?.method ?? "GET",
-            ...(operation ? { operation } : {}),
-          }),
+          Effect.onError((cause) => logFailure(Cause.squash(cause), started, init)),
+          Effect.annotateLogs(annotations(url, init, operation)),
         ),
       )
     }
@@ -341,13 +360,17 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   const fetchFn = yield* loggedFetch({ server: input.server })
   const run = Effect.runPromiseWith(yield* Effect.context())
   const read = credentials.get(id).pipe(Effect.map((row) => (row?.value.type === "oauth" ? row.value : undefined)))
-  const refresh = (stale: (current: Credential.OAuth, now: number) => boolean, resourceMetadataUrl?: URL) =>
+  // Only a refresh after a 401 signs out: one ahead of expiry that is rejected still sends the current token.
+  const refresh = (
+    stale: (current: Credential.OAuth, now: number) => boolean,
+    options: { readonly signOut: boolean; readonly resourceMetadataUrl?: URL },
+  ) =>
     credentials.refresh(id, {
       stale,
       refresh: (current) =>
-        exchange({ target: input.target, fetchFn, current, resourceMetadataUrl }).pipe(
+        exchange({ target: input.target, fetchFn, current, resourceMetadataUrl: options.resourceMetadataUrl }).pipe(
           Effect.tapError((error) =>
-            error instanceof RefreshRejected
+            options.signOut && error instanceof RefreshRejected
               ? Effect.logWarning("mcp oauth credential invalidated", { credentialID: id, reason: error.message }).pipe(
                   Effect.andThen(credentials.remove(id)),
                 )
@@ -360,6 +383,8 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   // The token last sent. A 401 refreshes only while the row still holds it: another connection or process may
   // have refreshed it already.
   let presented: string | undefined
+  // A refresh token rejected ahead of expiry is not sent again until a 401 decides.
+  let spent: string | undefined
   return {
     token: () =>
       run(
@@ -368,8 +393,22 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
           // Refreshing ahead needs the discovery the login saved. If it fails, the current token goes out and a
           // 401 decides.
           const ahead =
-            current?.refresh && metadataOf(current).discovery && due(current, yield* Clock.currentTimeMillis)
-          const value = ahead ? yield* refresh(due).pipe(Effect.orElseSucceed(() => current)) : current
+            current?.refresh &&
+            current.refresh !== spent &&
+            metadataOf(current).discovery &&
+            due(current, yield* Clock.currentTimeMillis)
+          const value = ahead
+            ? yield* refresh(due, { signOut: false }).pipe(
+                Effect.tapError((error) =>
+                  error instanceof RefreshRejected
+                    ? Effect.sync(() => {
+                        spent = current.refresh
+                      })
+                    : Effect.void,
+                ),
+                Effect.orElseSucceed(() => current),
+              )
+            : current
           presented = value?.access
           return presented
         }),
@@ -379,10 +418,10 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
         Effect.gen(function* () {
           const rejected = presented
           if (!(yield* read)?.refresh) return yield* Effect.fail(refused())
-          const value = yield* refresh(
-            (current) => current.access === rejected,
-            extractWWWAuthenticateParams(context.response).resourceMetadataUrl,
-          ).pipe(
+          const value = yield* refresh((current) => current.access === rejected, {
+            signOut: true,
+            resourceMetadataUrl: extractWWWAuthenticateParams(context.response).resourceMetadataUrl,
+          }).pipe(
             Effect.catch((error) =>
               error instanceof RefreshRejected || error instanceof IssuerChanged
                 ? Effect.fail(refused())

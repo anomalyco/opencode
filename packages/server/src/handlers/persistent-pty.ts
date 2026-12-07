@@ -1,3 +1,4 @@
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import {
@@ -16,13 +17,16 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { Api } from "../api"
+import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
+import { authorizedRequest, singleSearchParam } from "../middleware/authorization"
 import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
 import { makeJob } from "./job"
 import { makeMachine, makeMachineLink } from "./machine"
+import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
 import { makeSpace } from "./space"
@@ -32,7 +36,10 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
   Effect.gen(function* () {
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
+    const auth = yield* ServerAuth.Config
     const pty = yield* PersistentPty.Service
+    const signal = yield* ServerHandoff.Service
+    const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
     const job = yield* makeJob
     const space = yield* makeSpace
@@ -60,6 +67,9 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("machine.add", (ctx) => machine.add(ctx.payload))
       .handle("machine.remove", (ctx) => machine.remove(ctx.params.name))
       .handle("machine.update", (ctx) => machine.update(ctx.params.name, ctx.payload))
+      .handle("machine.file.ticket", (ctx) => machine.fileTicket(ctx.query.path))
+      .handleRaw("machine.file.read", (ctx) => machine.fileRead(ctx.query.path, ctx.request, ctx.query.ticket))
+      .handle("machine.file.list", (ctx) => machine.fileList(ctx.query.path))
       .handle("push.get", () => push.get())
       .handle("push.device.register", (ctx) => push.register(ctx.params.deviceID, ctx.payload))
       .handle("push.device.remove", (ctx) => push.remove(ctx.params.deviceID))
@@ -88,6 +98,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("automation.get", (ctx) => automation.get(ctx.params.automationID))
       .handle("automation.pause", (ctx) => automation.pause(ctx.params.automationID))
       .handle("automation.resume", (ctx) => automation.resume(ctx.params.automationID))
+      .handle("automation.run", (ctx) => automation.run(ctx.params.automationID))
       .handle("automation.delete", (ctx) => automation.remove(ctx.params.automationID))
       .handle(
         "persistentPty.read",
@@ -128,6 +139,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.shutdown",
         Effect.fnUntraced(function* () {
+          yield* endpoint.shutdown
           yield* pty.shutdown().pipe(mapUnavailable)
           return HttpApiSchema.NoContent.make()
         }),
@@ -135,7 +147,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.handoff",
         Effect.fnUntraced(function* () {
-          return { handoff: yield* pty.handoff().pipe(mapUnavailable) }
+          return yield* endpoint.handoff.pipe(mapUnavailable)
         }),
       )
       .handle(
@@ -187,15 +199,18 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           if (!isAllowedRequestOrigin(ctx.request.headers.origin, ctx.request.headers.host, cors))
             return HttpServerResponse.empty({ status: 403 })
 
-          const url = new URL(ctx.request.url, "http://localhost")
-          const ticket = url.searchParams.get(PTY_CONNECT_TICKET_QUERY)
-          if (ticket && !(yield* tickets.consume({ ticket, ptyID: ctx.params.ptyID })))
+          const params = yield* HttpServerRequest.ParsedSearchParams
+          const ticket = singleSearchParam(params, PTY_CONNECT_TICKET_QUERY)
+          if (ticket !== undefined && !(yield* tickets.consume({ ticket, ptyID: ctx.params.ptyID })))
             return HttpServerResponse.empty({ status: 403 })
+          if (ticket === undefined && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
+            return HttpServerResponse.empty({ status: 401 })
 
-          const cursor = Number(url.searchParams.get("cursor") ?? "0")
-          const role = url.searchParams.get("role") === "observer" ? "observer" : "controller"
-          const framedInput = url.searchParams.get("input_protocol") === "1"
-          const attachmentID = url.searchParams.get("attachment_id") ?? crypto.randomUUID()
+          const cursor = Number(singleSearchParam(params, "cursor") ?? "0")
+          const role = singleSearchParam(params, "role") === "observer" ? "observer" : "controller"
+          const framedInput = singleSearchParam(params, "input_protocol") === "1"
+          const attachmentID = singleSearchParam(params, "attachment_id") ?? crypto.randomUUID()
+          const takeover = singleSearchParam(params, "takeover") === "true"
           if (!Number.isSafeInteger(cursor) || cursor < 0) return HttpServerResponse.empty({ status: 400 })
 
           const socket = yield* Effect.orDie(ctx.request.upgrade)
@@ -208,7 +223,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
                 cursor,
                 attachmentID,
                 role,
-                takeover: url.searchParams.get("takeover") === "true",
+                takeover,
                 onEvent: (event) => {
                   if (event.type === "output") Queue.offerUnsafe(outbox, event.data)
                   if (event.type === "resized")

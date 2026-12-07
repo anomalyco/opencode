@@ -14,7 +14,7 @@ import { Hash } from "@opencode/util/hash"
 import { withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
-describe("Snapshot", () => {
+describe.concurrent("Snapshot", () => {
   testEffect(Layer.empty).live("keeps lazy repository discovery after the first caller is interrupted", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

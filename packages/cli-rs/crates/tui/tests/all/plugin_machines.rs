@@ -33,7 +33,7 @@ const MACHINES: &str = include_str!("../../../../parity/machines/plugins.json");
 struct Life {
     harness: Harness,
     loader: Rc<Loader>,
-    /// The plugin's entry (`init.ts`), which a reload rewrites with the next build.
+    /// The plugin's entry (`init.js`), which a reload rewrites with the next build.
     init: PathBuf,
     target: String,
     builds: Cell<u8>,
@@ -53,7 +53,7 @@ impl Life {
             let dir = plugins.join(format!("parity.{name}"));
             std::fs::create_dir_all(&dir).unwrap();
             let twin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity/plugins").join(name);
-            for file in ["plugin.toml", "init.ts"] {
+            for file in ["plugin.toml", "init.js"] {
                 std::fs::copy(twin.join(file), dir.join(file)).unwrap();
             }
             dir
@@ -72,7 +72,7 @@ impl Life {
         let loader = Rc::new(Loader::new(config, root.path().to_path_buf(), configured).with_script(|| {}));
         harness.tui.plugins.set_loader(loader.clone());
         let target = dir.to_string_lossy().into_owned();
-        let life = Self { harness, loader, init: dir.join("init.ts"), target, builds: Cell::new(1), _root: root };
+        let life = Self { harness, loader, init: dir.join("init.js"), target, builds: Cell::new(1), _root: root };
         life.reconcile();
         life.settle();
         life

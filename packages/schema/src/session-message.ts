@@ -144,6 +144,8 @@ export const ToolStateRunning = Schema.Struct({
   status: Schema.tag("running"),
   input: Schema.Record(Schema.String, Schema.Unknown),
   metadata: Schema.Record(Schema.String, Schema.Json),
+  /** A durable execute's data, saved when its start returned so a restarted server can wait on the call. */
+  data: Schema.Json.pipe(optional),
 }).annotate({ identifier: "Session.Message.ToolState.Running" })
 
 export interface ToolStateCompleted extends Schema.Schema.Type<typeof ToolStateCompleted> {}
@@ -238,8 +240,6 @@ export const Assistant = Schema.Struct({
   native: Native.pipe(optional),
   cost: Money.USD.pipe(optional),
   tokens: TokenUsage.Info.pipe(optional),
-  /** Inclusive prompt size of the final attempt, when the provider reports it. */
-  contextTokens: Schema.Finite.pipe(optional),
   error: SessionError.Error.pipe(optional),
   retry: AssistantRetry.pipe(optional),
   time: Schema.Struct({

@@ -98,7 +98,8 @@ export function executeToolCallCount(metadata: ToolProps["metadata"]) {
 
 export function executeToolOmittedCount(metadata: ToolProps["metadata"]) {
   const count = metadata.toolCallsOmitted
-  return typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : 0
+
+  return Predicate.isNumber(count) && Number.isSafeInteger(count) && count > 0 ? count : 0
 }
 
 // The exact total is known, but the omitted calls cannot be attributed to individual tool types.
@@ -106,6 +107,7 @@ export function cappedExecuteToolCallCount(tool: SessionMessageAssistantTool) {
   if (tool.name !== "execute") return 0
   const metadata = currentToolMetadata(tool)
   const omitted = executeToolOmittedCount(metadata)
+
   return omitted ? executeToolCallCount(metadata) + omitted : 0
 }
 

@@ -80,9 +80,11 @@ export function contextGroupLabel(parts: readonly ContextGroupPart[], i18n: UiI1
     parts.flatMap((part) => {
       if (!scriptSteps || part.type !== "tool") return []
       const count = cappedExecuteToolCallCount(part)
+
       return count ? [[part, count] as const] : []
     }),
   )
+
   const capped = [...cappedScripts.values()].reduce((total, count) => total + count, 0)
   const facts = contextGroupFacts(parts.filter((part) => part.type !== "tool" || !cappedScripts.has(part)), scriptSteps)
   const summary = summarize(facts)

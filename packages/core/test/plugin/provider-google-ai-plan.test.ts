@@ -40,7 +40,7 @@ const fixture = Effect.gen(function* () {
   const host = yield* PluginHost.make(plugin, "test")
   yield* GoogleAIPlanPlugin.effect(host).pipe(
     Effect.provideService(HttpClient.HttpClient, http),
-    Effect.provide(Flag.testLayer([], { overrides: "google_ai_plan" })),
+    Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
   )
   const status = (attemptID: Integration.AttemptID) =>
     integrations.oauth.status({ integrationID, attemptID }).pipe(
@@ -564,7 +564,7 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
     })
     const plugin = yield* Plugin.Service
     yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
-      Effect.provide(Flag.testLayer([], { overrides: "google_ai_plan" })),
+      Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
     )
     const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
     expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([
