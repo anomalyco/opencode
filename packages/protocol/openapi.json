@@ -20780,6 +20780,9 @@
           "cache": {
             "$ref": "#/components/schemas/Provider.Cache"
           },
+          "transport": {
+            "$ref": "#/components/schemas/Provider.Transport"
+          },
           "encoding": {
             "$ref": "#/components/schemas/Provider.Encoding"
           }
@@ -20803,6 +20806,9 @@
         "properties": {
           "compaction": {
             "$ref": "#/components/schemas/Provider.Compaction"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/Provider.Transport"
           },
           "encoding": {
             "$ref": "#/components/schemas/Provider.Encoding"
@@ -25248,6 +25254,9 @@
           "cache": {
             "$ref": "#/components/schemas/Provider.Cache"
           },
+          "transport": {
+            "$ref": "#/components/schemas/Provider.Transport"
+          },
           "encoding": {
             "$ref": "#/components/schemas/Provider.Encoding"
           }
@@ -25297,6 +25306,9 @@
         "properties": {
           "compaction": {
             "$ref": "#/components/schemas/Provider.Compaction"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/Provider.Transport"
           },
           "encoding": {
             "$ref": "#/components/schemas/Provider.Encoding"
