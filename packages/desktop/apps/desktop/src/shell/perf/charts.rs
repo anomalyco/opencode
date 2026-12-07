@@ -664,14 +664,12 @@ fn push_dashed_polyline(
 
 /// Process memory area sparkline (`memorySpark` / `memorySparkMini`).
 ///
-/// Strictly apples-to-apples pairing: macOS plots `footprint_bytes` + `footprint_peak_bytes`;
-/// Windows and Linux plot `resident_bytes` + `resident_peak_bytes`.
+/// Apples-to-apples: macOS `footprint`, Windows EX2 `anonymous_resident` (no peak), else `resident`.
 fn build_memory_spark(snap: &PerfSnapshot, pal: &Palette, w: f32, h: f32, scale: f32, mini: bool) -> Shape {
     let samples = &snap.process.samples;
-    let Some(latest) = samples.last() else {
-        return Shape::new();
-    };
-    let use_footprint = latest.footprint_bytes.is_some();
+    let Some(latest) = samples.last() else { return Shape::new(); };
+    let use_fp = latest.footprint_bytes.is_some();
+    let use_pws = !use_fp && cfg!(target_os = "windows") && latest.anonymous_resident_bytes.is_some();
 
     let mut primary = Vec::with_capacity(samples.len());
     let mut heap = Vec::new();
@@ -683,18 +681,21 @@ fn build_memory_spark(snap: &PerfSnapshot, pal: &Palette, w: f32, h: f32, scale:
         let at = if s.at_ms.is_finite() { s.at_ms } else { (i as f64) * 1000.0 };
         t_min = t_min.min(at);
         t_max = t_max.max(at);
-        if let Some(v) = (if use_footprint { s.footprint_bytes } else { s.resident_bytes }).map(|b| b as f64) {
+        let (raw_v, raw_pk) = match (use_fp, use_pws) {
+            (true, _) => (s.footprint_bytes, s.footprint_peak_bytes),
+            (false, true) => (s.anonymous_resident_bytes, None),
+            (false, false) => (s.resident_bytes, s.resident_peak_bytes),
+        };
+        if let Some(v) = raw_v.map(|b| b as f64) {
             primary.push((i, at, v));
-            lo = lo.min(v);
-            hi = hi.max(v);
+            (lo, hi) = (lo.min(v), hi.max(v));
         }
-        if let Some(pk) = (if use_footprint { s.footprint_peak_bytes } else { s.resident_peak_bytes }).map(|b| b as f64) {
+        if let Some(pk) = raw_pk.map(|b| b as f64) {
             peak_val = Some(peak_val.map_or(pk, |cur| cur.max(pk)));
         }
         if !mini && let Some(hb) = s.heap_live_bytes.filter(|&b| b >= 0).map(|b| b as f64) {
             heap.push((i, at, hb));
-            lo = lo.min(hb);
-            hi = hi.max(hb);
+            (lo, hi) = (lo.min(hb), hi.max(hb));
         }
     }
     if !mini && let Some(pk) = peak_val {

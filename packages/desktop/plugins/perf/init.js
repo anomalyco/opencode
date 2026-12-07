@@ -20,6 +20,7 @@ function normalizeEdge(raw) {
 }
 
 module.exports = plugin.defineWindow((ctx) => {
+    const App = ctx.GetService("App");
     const Diagnostics = ctx.GetService("Diagnostics");
     const I18n = ctx.GetService("I18n");
     const Store = ctx.GetService("Store");
@@ -84,6 +85,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     const env = {
+        platform: App && typeof App.Platform === "string" ? App.Platform : "",
         Diagnostics,
         I18n,
         System,

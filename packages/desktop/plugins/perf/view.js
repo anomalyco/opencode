@@ -530,50 +530,123 @@ function tapeStageSummary(win) {
 
 // ---- Data-Accounting Fix #2: Strict apples-to-apples primary & peak memory pairing -------------
 
-function primaryMemory(sample) {
+function finiteNum(v) {
+    return typeof v === "number" && isFinite(v) ? v : null;
+}
+
+function primaryMemory(sample, platform) {
     if (!sample) {
         return {
+            kind: "rss",
             label: "RSS",
             bytes: null,
+            peakLabel: "Peak",
             peakBytes: null,
+            rssBytes: null,
+            sharedBytes: null,
+            commitBytes: null,
+            anonBytes: null,
+            heapBytes: null,
             secondary: { label: "Commit", bytes: null },
         };
     }
-    // macOS (`footprintBytes != null`): lead with Footprint paired STRICTLY with `footprintPeakBytes`
-    // (matches macOS Activity Monitor, always `current <= peak`), showing `RSS` as secondary row.
-    if (typeof sample.footprintBytes === "number" && isFinite(sample.footprintBytes)) {
-        const peakBytes =
-            typeof sample.footprintPeakBytes === "number" && isFinite(sample.footprintPeakBytes)
-                ? sample.footprintPeakBytes
-                : null;
-        const rssBytes =
-            typeof sample.residentBytes === "number" && isFinite(sample.residentBytes)
-                ? sample.residentBytes
-                : null;
+    const rssBytes = finiteNum(sample.residentBytes);
+    const heapBytes = finiteNum(sample.heapLiveBytes);
+    // macOS (`footprintBytes != null`): checked before `platform` so macOS behavior and macOS
+    // seeded scenes stay exact on every host. Pair STRICTLY with `footprintPeakBytes`.
+    const footprintBytes = finiteNum(sample.footprintBytes);
+    if (footprintBytes !== null) {
         return {
+            kind: "footprint",
             label: "Footprint",
-            bytes: sample.footprintBytes,
-            peakBytes,
+            bytes: footprintBytes,
+            peakLabel: "Peak",
+            peakBytes: finiteNum(sample.footprintPeakBytes),
+            rssBytes,
+            sharedBytes: null,
+            commitBytes: null,
+            anonBytes: null,
+            heapBytes,
             secondary: { label: "RSS", bytes: rssBytes },
         };
     }
-    // Windows / Linux (`footprintBytes == null`): lead with RSS paired STRICTLY with
-    // `residentPeakBytes` (`null` if absent — NEVER mix `residentBytes` with `footprintPeakBytes`!).
-    const rssBytes =
-        typeof sample.residentBytes === "number" && isFinite(sample.residentBytes)
-            ? sample.residentBytes
-            : null;
-    const peakBytes =
-        typeof sample.residentPeakBytes === "number" && isFinite(sample.residentPeakBytes)
-            ? sample.residentPeakBytes
-            : null;
+    const peakBytes = finiteNum(sample.residentPeakBytes);
+    const commitBytes = finiteNum(sample.privateCommitBytes);
+    const anonBytes = finiteNum(sample.anonymousResidentBytes);
+    // Windows (`PROCESS_MEMORY_COUNTERS_EX2`): `anonymousResidentBytes` is Task Manager's exact
+    // `PrivateWorkingSetSize`. Keep total `RSS`, `RSS peak` (`PeakWorkingSetSize` — Windows EX2
+    // does not expose peak Private WS), `Shared WS ≈ RSS − Private WS`, and `Commit` visible.
+    if (platform === "windows" && anonBytes !== null) {
+        const sharedBytes = rssBytes !== null && rssBytes >= anonBytes ? rssBytes - anonBytes : null;
+        return {
+            kind: "privateWs",
+            label: "Private WS",
+            bytes: anonBytes,
+            peakLabel: "RSS peak",
+            peakBytes,
+            rssBytes,
+            sharedBytes,
+            commitBytes,
+            anonBytes,
+            heapBytes,
+            secondary: { label: "RSS", bytes: rssBytes },
+        };
+    }
+    // Windows pre-Sep-2023 fallback (`anonymousResidentBytes == null`) & Linux: lead with RSS
+    // paired STRICTLY with `residentPeakBytes` (never mix `residentBytes` with `footprintPeakBytes`).
     const secondary =
-        typeof sample.privateCommitBytes === "number" && isFinite(sample.privateCommitBytes)
-            ? { label: "Commit", bytes: sample.privateCommitBytes }
-            : typeof sample.anonymousResidentBytes === "number" && isFinite(sample.anonymousResidentBytes)
-              ? { label: "Anon RSS", bytes: sample.anonymousResidentBytes }
+        commitBytes !== null
+            ? { label: "Commit", bytes: commitBytes }
+            : anonBytes !== null
+              ? { label: "Anon RSS", bytes: anonBytes }
               : { label: "Commit", bytes: null };
-    return { label: "RSS", bytes: rssBytes, peakBytes, secondary };
+    return {
+        kind: "rss",
+        label: "RSS",
+        bytes: rssBytes,
+        peakLabel: "Peak",
+        peakBytes,
+        rssBytes,
+        sharedBytes: null,
+        commitBytes,
+        anonBytes,
+        heapBytes,
+        secondary,
+    };
+}
+
+function memoryTooltip(pm, mem) {
+    if (!mem || !mem.latest || !pm) return undefined;
+    const parts = [];
+    if (pm.kind === "privateWs") {
+        parts.push(`Private WS ${fmtMb(pm.bytes, false)} (Task Manager)`);
+        if (pm.rssBytes !== null) {
+            const shared =
+                pm.sharedBytes !== null ? ` (≈ ${fmtMb(pm.sharedBytes, false)} shared WS)` : "";
+            parts.push(`RSS ${fmtMb(pm.rssBytes, false)}${shared}`);
+        }
+        if (pm.peakBytes !== null) parts.push(`RSS peak ${fmtMb(pm.peakBytes, false)}`);
+        if (pm.commitBytes !== null) parts.push(`Commit ${fmtMb(pm.commitBytes, false)}`);
+    } else if (pm.kind === "footprint") {
+        parts.push(`Footprint ${fmtMb(pm.bytes, false)}`);
+        if (pm.peakBytes !== null) parts.push(`Peak ${fmtMb(pm.peakBytes, false)}`);
+        if (pm.rssBytes !== null) parts.push(`RSS ${fmtMb(pm.rssBytes, false)}`);
+    } else {
+        parts.push(`RSS ${fmtMb(pm.bytes, false)}`);
+        if (pm.peakBytes !== null) parts.push(`Peak ${fmtMb(pm.peakBytes, false)}`);
+        if (pm.commitBytes !== null) parts.push(`Commit ${fmtMb(pm.commitBytes, false)}`);
+        if (pm.anonBytes !== null) parts.push(`Anon RSS ${fmtMb(pm.anonBytes, false)}`);
+    }
+    if (pm.heapBytes !== null) parts.push(`Heap live ${fmtMb(pm.heapBytes, false)}`);
+    if (mem.slopeMbS !== null) {
+        const prefix = pm.kind === "rss" ? "Slope" : "RSS slope";
+        parts.push(`${prefix} ${mem.slopeMbS >= 0 ? "+" : ""}${mem.slopeMbS.toFixed(1)} MB/s`);
+    }
+    if (mem.restDropMb !== null) {
+        const prefix = pm.kind === "rss" ? "Rest" : "RSS rest";
+        parts.push(`${prefix} ${mem.restDropMb > 0 ? "-" : "+"}${Math.abs(mem.restDropMb)} MB`);
+    }
+    return parts.join(" · ");
 }
 
 function summarizeMemory(proc) {
@@ -605,7 +678,7 @@ function summarizeMemory(proc) {
     return { supported: true, waiting: false, latest, slopeMbS, restDropMb, restAtMs };
 }
 
-function buildCopyReport(snap) {
+function buildCopyReport(snap, platform) {
     const w = snap.window;
     const l = w.latency;
     const p = snap.process;
@@ -628,22 +701,35 @@ function buildCopyReport(snap) {
         lines.push("process: waiting");
     } else {
         const s = mem.latest;
-        const pm = primaryMemory(s);
+        const pm = primaryMemory(s, platform);
         const heap = fmtMb(s.heapLiveBytes, false);
         const slope =
             mem.slopeMbS !== null
                 ? `${mem.slopeMbS >= 0 ? "+" : ""}${mem.slopeMbS.toFixed(2)} MB/s`
                 : "n/a";
+        const nonRssPrimary = pm.kind !== "rss";
         const parts = [`${pm.label.toLowerCase()} ${fmtMb(pm.bytes, false)}`];
-        if (pm.peakBytes != null) {
-            parts.push(`peak ${fmtMb(pm.peakBytes, false)}`);
+        if (pm.kind === "privateWs") {
+            parts.push(`rss ${fmtMb(pm.rssBytes, false)}`);
+            if (pm.peakBytes != null) {
+                parts.push(`rssPeak ${fmtMb(pm.peakBytes, false)}`);
+            }
+            if (pm.sharedBytes != null) {
+                parts.push(`sharedWs ~${fmtMb(pm.sharedBytes, false)}`);
+            }
+            if (pm.commitBytes != null) {
+                parts.push(`commit ${fmtMb(pm.commitBytes, false)}`);
+            }
+        } else {
+            if (pm.peakBytes != null) {
+                parts.push(`peak ${fmtMb(pm.peakBytes, false)}`);
+            }
+            parts.push(`${pm.secondary.label.toLowerCase()} ${fmtMb(pm.secondary.bytes, false)}`);
         }
-        const isFootprint = pm.label === "Footprint";
-        parts.push(`${pm.secondary.label.toLowerCase()} ${fmtMb(pm.secondary.bytes, false)}`);
-        parts.push(`heap ${heap}`, `${isFootprint ? "rssSlope" : "slope"} ${slope}`);
+        parts.push(`heap ${heap}`, `${nonRssPrimary ? "rssSlope" : "slope"} ${slope}`);
         if (mem.restDropMb !== null) {
             parts.push(
-                `${isFootprint ? "rssRest" : "rest"} ${mem.restDropMb > 0 ? "-" : "+"}${Math.abs(mem.restDropMb)} MB`
+                `${nonRssPrimary ? "rssRest" : "rest"} ${mem.restDropMb > 0 ? "-" : "+"}${Math.abs(mem.restDropMb)} MB`
             );
         }
         lines.push(`process: ${parts.join(" | ")}`);
@@ -728,7 +814,7 @@ function captureControls(env, snap, dark, tight) {
             () => {
                 // Read the latest published snapshot so Copy stays fresh across 1 Hz memory
                 // updates even when the frame section subtree is served from `v.Memo`.
-                const txt = buildCopyReport(env.latestSnap || snap);
+                const txt = buildCopyReport(env.latestSnap || snap, env.platform);
                 if (env.System && typeof env.System.CopyText === "function") {
                     env.System.CopyText(txt);
                 }
@@ -898,6 +984,8 @@ function chartTray(key, opts, child) {
     if (opts.shrink != null) props.shrink = opts.shrink;
     if (opts.minH != null) props.minH = opts.minH;
     if (opts.minW != null) props.minW = opts.minW;
+    if (opts.help != null) props.help = opts.help;
+    if (opts.helpSide != null) props.helpSide = opts.helpSide;
     return ui.col(props, [
         ui.col({ w: "full", h: "full", grow: 1, minH: 0, minW: 0, radius: innerR, clip: true }, [child]),
     ]);
@@ -1321,23 +1409,22 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
     const p = snap.process;
     const mem = summarizeMemory(p);
     const themeTag = dark ? "d" : "l";
-    const isFootprint = !!(
-        mem.latest &&
-        typeof mem.latest.footprintBytes === "number" &&
-        isFinite(mem.latest.footprintBytes)
-    );
-    const pm = mem.supported && !mem.waiting ? primaryMemory(mem.latest) : null;
+    const pm = mem.supported && !mem.waiting ? primaryMemory(mem.latest, env.platform) : null;
+    const nonRssPrimary = !!(pm && pm.kind !== "rss");
     const restKey = mem.restAtMs != null ? Math.round(mem.restAtMs) : "none";
     const hasActions = !!trailingActions;
     const showRestInline = mem.restDropMb !== null && (!hasActions || sparkW >= 340);
-    const showSlopeInline = !hasActions || sparkW >= (isFootprint ? 275 : 255);
+    const showSlopeInline = !hasActions || sparkW >= (nonRssPrimary ? 275 : 255);
+    const rowBudgetTier = sparkH >= 72 ? 4 : sparkH >= 56 ? 3 : 2;
+    // Keep "RSS peak" explicit beside Private WS; omit from hero (still in tooltip) when too narrow.
+    const showHeroPeak = !(pm && pm.kind === "privateWs" && sparkW < 224);
     const memoKey =
         `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${restKey}:` +
-        `${pm ? pm.label : ""}:${actionsKey || (hasActions ? "1" : "0")}:${showRestInline ? 1 : 0}${showSlopeInline ? 1 : 0}`;
+        `${pm ? pm.kind : ""}:${actionsKey || (hasActions ? "1" : "0")}:${showRestInline ? 1 : 0}${showSlopeInline ? 1 : 0}:${rowBudgetTier}:${showHeroPeak ? 1 : 0}`;
 
     return memo(v, `${keyPrefix}-memory`, memoKey, () => {
         const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
-        const slopePrefix = isFootprint ? "RSS " : "";
+        const slopePrefix = nonRssPrimary ? "RSS " : "";
         const slopeText =
             mem.slopeMbS === null
                 ? "—"
@@ -1345,7 +1432,7 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
 
         const headerRight = [];
         if (showRestInline) {
-            const restPrefix = isFootprint ? "RSS rest " : "Rest ";
+            const restPrefix = nonRssPrimary ? "RSS rest " : "Rest ";
             headerRight.push(
                 ui.text(`${restPrefix}${mem.restDropMb > 0 ? "-" : "+"}${Math.abs(mem.restDropMb)} MB`, {
                     ...MICRO,
@@ -1403,6 +1490,7 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
         }
 
         const s = mem.latest;
+        const isPrivateWs = pm.kind === "privateWs";
         const sparkImg = ui.perfChart({
             key: `${keyPrefix}-spark-chart`,
             kind: "memorySpark",
@@ -1410,22 +1498,124 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
             h: "full",
         });
 
-        const metricRow = (k, label, value) =>
-            ui.row({ key: k, w: "full", h: 15, align: "center", justify: "between", gap: 6 }, [
-                ui.text(label, ROW_LABEL),
-                rightCell(62, ui.text(value, ROW_VALUE)),
-            ]);
+        const sparkHelp = isPrivateWs
+            ? "Private WS (solid) and live heap (dashed). Matches Windows Task Manager Memory."
+            : pm.kind === "footprint"
+              ? "Physical footprint (solid), peak (dashed), and live heap (dashed)."
+              : "RSS working set (solid), peak (dashed), and live heap (dashed).";
 
-        const heroItems = [
-            ui.text(fmtMb(pm.bytes, false), KPI_HERO),
-            ui.text(pm.label, MICRO),
-        ];
-        if (pm.peakBytes != null) {
-            heroItems.push(
-                sepDot(`${keyPrefix}-pk`),
-                ui.text("Peak", MICRO),
-                ui.text(fmtMb(pm.peakBytes, false), META)
-            );
+        const metricDefs = [];
+        if (isPrivateWs) {
+            const baseRssHelp =
+                pm.sharedBytes !== null
+                    ? `Total working set (Private WS + ≈ ${fmtMb(pm.sharedBytes, false)} shareable WS: DLLs, mapped files, and shared memory)`
+                    : "Total working set (includes shareable DLLs, mapped files, and shared memory)";
+            const rssHelp =
+                !showHeroPeak && pm.peakBytes !== null
+                    ? `${baseRssHelp} · RSS peak ${fmtMb(pm.peakBytes, false)}`
+                    : baseRssHelp;
+            metricDefs.push({ key: `${keyPrefix}-rss`, label: "RSS", value: fmtMb(pm.rssBytes, false), help: rssHelp });
+            if (rowBudgetTier >= 4 && pm.sharedBytes !== null) {
+                metricDefs.push({
+                    key: `${keyPrefix}-shared`,
+                    label: "Shared WS",
+                    value: `≈ ${fmtMb(pm.sharedBytes, false)}`,
+                    help: "Approximate shareable working set (RSS − Private WS): shared DLLs, mapped files, and shared memory",
+                });
+            }
+            if (rowBudgetTier >= 3) {
+                metricDefs.push({
+                    key: `${keyPrefix}-commit`,
+                    label: "Commit",
+                    value: fmtMb(pm.commitBytes, false),
+                    help: "Private committed virtual memory (PrivateUsage)",
+                });
+            }
+            metricDefs.push({
+                key: `${keyPrefix}-heap`,
+                label: "Heap live",
+                value: fmtMb(s.heapLiveBytes, false),
+                help: "Counted allocator live heap bytes",
+            });
+        } else {
+            const secHelp =
+                pm.secondary.label === "Anon RSS"
+                    ? "Anonymous resident memory (RssAnon); excludes file-backed mappings"
+                    : undefined;
+            metricDefs.push({
+                key: `${keyPrefix}-sec`,
+                label: pm.secondary.label,
+                value: fmtMb(pm.secondary.bytes, false),
+                help: secHelp,
+            });
+            metricDefs.push({
+                key: `${keyPrefix}-heap`,
+                label: "Heap live",
+                value: fmtMb(s.heapLiveBytes, false),
+            });
+        }
+
+        const dense = metricDefs.length >= 3;
+        const rowH = dense ? 14 : 15;
+        const rowGap = dense ? 1.5 : 2;
+        const valW = metricDefs.length >= 4 ? 68 : 62;
+        const metricRows = metricDefs.map((d) => {
+            const rowProps = { key: d.key, w: "full", h: rowH, align: "center", justify: "between", gap: 6 };
+            if (d.help) {
+                rowProps.help = d.help;
+                rowProps.helpSide = "top";
+            }
+            return ui.row(rowProps, [
+                ui.text(d.label, dense ? { ...ROW_LABEL, lineHeight: rowH } : ROW_LABEL),
+                rightCell(valW, ui.text(d.value, dense ? { ...ROW_VALUE, lineHeight: rowH } : ROW_VALUE)),
+            ]);
+        });
+
+        const heroPriHelp =
+            !showHeroPeak && pm.peakBytes !== null
+                ? `Private WS = Task Manager Memory; RSS adds shareable working set (DLLs, mapped files, and shared memory). RSS peak ${fmtMb(pm.peakBytes, false)}.`
+                : "Private WS = Task Manager Memory; RSS adds shareable working set (DLLs, mapped files, and shared memory).";
+        const heroItems = isPrivateWs
+            ? [
+                  ui.row(
+                      {
+                          key: `${keyPrefix}-hero-pri`,
+                          gap: 5,
+                          align: "center",
+                          shrink: false,
+                          help: heroPriHelp,
+                          helpSide: "top",
+                      },
+                      [ui.text(fmtMb(pm.bytes, false), KPI_HERO), ui.text(pm.label, MICRO)]
+                  ),
+              ]
+            : [ui.text(fmtMb(pm.bytes, false), KPI_HERO), ui.text(pm.label, MICRO)];
+
+        if (pm.peakBytes != null && showHeroPeak) {
+            heroItems.push(sepDot(`${keyPrefix}-pk`));
+            if (isPrivateWs) {
+                heroItems.push(
+                    ui.row(
+                        {
+                            key: `${keyPrefix}-hero-pk`,
+                            gap: 5,
+                            align: "center",
+                            shrink: false,
+                            help: "Peak total working set (RSS); Windows does not report peak Private WS.",
+                            helpSide: "top",
+                        },
+                        [
+                            ui.text(pm.peakLabel, MICRO),
+                            ui.text(fmtMb(pm.peakBytes, false), META),
+                        ]
+                    )
+                );
+            } else {
+                heroItems.push(
+                    ui.text(pm.peakLabel, MICRO),
+                    ui.text(fmtMb(pm.peakBytes, false), META)
+                );
+            }
         }
 
         return ui.col({ key: `${keyPrefix}-col`, w: "full", h: "full", grow: 1, minH: 0, gap: 5 }, [
@@ -1433,13 +1623,10 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
             ui.row({ key: `${keyPrefix}-hero`, w: "full", gap: 5, align: "center", shrink: false }, heroItems),
             chartTray(
                 `${keyPrefix}-tray`,
-                { w: "full", grow: 1, minH: 48, radius: 6, pad: 3 },
+                { w: "full", grow: 1, minH: 48, radius: 6, pad: 3, help: sparkHelp, helpSide: "top" },
                 sparkImg
             ),
-            ui.col({ key: `${keyPrefix}-rows`, w: "full", gap: 2, shrink: false }, [
-                metricRow(`${keyPrefix}-sec`, pm.secondary.label, fmtMb(pm.secondary.bytes, false)),
-                metricRow(`${keyPrefix}-heap`, "Heap live", fmtMb(s.heapLiveBytes, false)),
-            ]),
+            ui.col({ key: `${keyPrefix}-rows`, w: "full", gap: rowGap, shrink: false }, metricRows),
         ]);
     });
 }
@@ -1595,16 +1782,17 @@ function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) 
     const tapeH = 26;
     const themeTag = dark ? "d" : "l";
 
+    const pm = primaryMemory(mem.latest, env.platform);
     const memoKey =
-        `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
+        `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${pm.kind}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
         `${themeId}:${themeTag}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}${showAct ? 1 : 0}${showTray ? 1 : 0}:${ctlReserve}:${exportKey}`;
 
     return memo(v, "bt-body", memoKey, () => {
         const p995 = fmtBinShort(l.p995, budget);
         const act = fmtActivity(w.activity, false);
         const stage = tapeStageSummary(w);
-        const pm = primaryMemory(mem.latest);
         const memStr = mem.latest ? fmtMb(pm.bytes, false) : "—";
+        const memTip = memoryTooltip(pm, mem);
 
         const rightItems = [];
         if (showStage) {
@@ -1623,11 +1811,17 @@ function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) 
         }
         if (showMem && mem.supported) {
             if (rightItems.length > 0) rightItems.push(sepDot("bt-s2"));
+            const memProps = { key: "bt-mem", gap: 4, align: "center", shrink: false };
+            if (memTip) {
+                memProps.help = memTip;
+                memProps.helpSide = "top";
+            }
+            const tapeSlopePrefix = pm.kind === "privateWs" ? "RSS " : "";
             rightItems.push(
-                ui.row({ key: "bt-mem", gap: 4, align: "center", shrink: false }, [
+                ui.row(memProps, [
                     ui.text(memStr, META_MED),
                     showSlope
-                        ? ui.text(`+${mem.slopeMbS.toFixed(1)} MB/s`, {
+                        ? ui.text(`${tapeSlopePrefix}+${mem.slopeMbS.toFixed(1)} MB/s`, {
                               ...MICRO,
                               color: mutedAmberHex(dark),
                               weight: "medium",
@@ -1831,7 +2025,7 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
     const budget = l.budgetMs || BUDGET_MS;
     const ceil = resolveCeil(w, budget);
     const mem = summarizeMemory(p);
-    const pm = primaryMemory(mem.latest);
+    const pm = primaryMemory(mem.latest, env.platform);
     const themeTag = dark ? "d" : "l";
 
     const showMiniSpark = mem.supported && !mem.waiting && cardH >= 360;
@@ -1898,10 +2092,11 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
     });
 
     // Separate 1 Hz memo so `memorySparkMini` stays completely calm across 4 Hz frame ticks.
-    const memKey = `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${trackW}:${showMiniSpark ? 1 : 0}:${pm.label}`;
+    const memKey = `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${trackW}:${showMiniSpark ? 1 : 0}:${pm.kind}`;
     const memEl = mem.supported
         ? memo(v, "rt-mem-memo", memKey, () => {
               const memShort = mem.latest ? fmtMb(pm.bytes, true) : "—";
+              const memTip = memoryTooltip(pm, mem);
               const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
               const items = [
                   ui.text(memShort, {
@@ -1923,7 +2118,13 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
                       )
                   );
               }
-              return ui.col({ key: "rt-mem", align: "center", gap: 4, shrink: false }, items);
+              const colProps = { key: "rt-mem", align: "center", gap: 4, shrink: false };
+              if (memTip) {
+                  colProps.help = memTip;
+                  // Rune mirrors `El::help_side` automatically under `Flow::Rtl` (`flatten.rs`).
+                  colProps.helpSide = "left";
+              }
+              return ui.col(colProps, items);
           })
         : null;
 
