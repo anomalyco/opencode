@@ -166,8 +166,6 @@ import type {
   ExperimentalMcpAppResourceOutput,
   ExperimentalMcpAppCallInput,
   ExperimentalMcpAppCallOutput,
-  ExperimentalMcpAppViewingInput,
-  ExperimentalMcpAppViewingOutput,
   ExperimentalMcpClientTokenInput,
   ExperimentalMcpClientTokenOutput,
   CredentialListOutput,
@@ -1439,19 +1437,6 @@ export function make(options: ClientOptions) {
                 successStatus: 200,
                 declaredStatuses: [400, 401, 403, 404],
                 empty: false,
-              },
-              requestOptions,
-            ),
-          viewing: (input: ExperimentalMcpAppViewingInput, requestOptions?: RequestOptions) =>
-            request<ExperimentalMcpAppViewingOutput>(
-              {
-                method: "POST",
-                path: `/api/experimental/mcp/app/viewing`,
-                query: { location: input["location"] },
-                body: { sessionIDs: input["sessionIDs"] },
-                successStatus: 204,
-                declaredStatuses: [400, 401, 404],
-                empty: true,
               },
               requestOptions,
             ),

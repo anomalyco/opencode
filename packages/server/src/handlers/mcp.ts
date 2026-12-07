@@ -116,14 +116,6 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
         }),
       )
       .handle(
-        "mcp.app.viewing",
-        Effect.fnUntraced(function* (ctx) {
-          const service = yield* McpTool.Service
-          yield* service.viewing(ctx.payload.sessionIDs)
-          return HttpApiSchema.NoContent.make()
-        }),
-      )
-      .handle(
         "mcp.clientToken",
         Effect.fnUntraced(function* (ctx) {
           // The custom header forces a CORS preflight, so cross-origin pages cannot mint tickets.

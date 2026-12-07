@@ -161,18 +161,6 @@ const layer = Layer.effect(
       return { agent, primary, selected }
     })
 
-    // A subagent's Session shows inside its parent's, so its ancestors count as where it is shown.
-    const lineage = (
-      session: { readonly id: SessionSchema.ID; readonly parentID?: SessionSchema.ID },
-      depth = 0,
-    ): Effect.Effect<SessionSchema.ID[]> =>
-      session.parentID === undefined || depth >= 8
-        ? Effect.succeed([session.id])
-        : store.get(session.parentID).pipe(
-            Effect.flatMap((parent) => (parent ? lineage(parent, depth + 1) : Effect.succeed([]))),
-            Effect.map((ancestors) => [session.id, ...ancestors]),
-          )
-
     const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
@@ -207,11 +195,6 @@ const layer = Layer.effect(
         agents: codeModeAgents,
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
-      // Tools with an MCP App view are offered only while a client that draws views shows this Session or its parent.
-      const viewless = (yield* flags.enabled("mcp_apps"))
-        ? yield* mcpTools.viewless(yield* lineage(session))
-        : new Set<string>()
-      const allowed = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -222,7 +205,7 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         agents: Context.make(CodeModeAgents.Service, agentRunner),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: { ...allowed, hidden: new Set([...allowed.hidden, ...viewless]) },
+        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(

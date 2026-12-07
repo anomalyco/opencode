@@ -1891,15 +1891,6 @@ export type ExperimentalMcpAppCallOperation<E = never> = (
   input: ExperimentalMcpAppCallInput,
 ) => Effect.Effect<ExperimentalMcpAppCallOutput, E>
 
-export type ExperimentalMcpAppViewingInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly sessionIDs: ReadonlyArray<Session.ID>
-}
-export type ExperimentalMcpAppViewingOutput = void
-export type ExperimentalMcpAppViewingOperation<E = never> = (
-  input: ExperimentalMcpAppViewingInput,
-) => Effect.Effect<ExperimentalMcpAppViewingOutput, E>
-
 export type ExperimentalMcpClientTokenInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly name: string
@@ -1921,7 +1912,6 @@ export interface ExperimentalMcpApi<E = never> {
   readonly app: {
     readonly resource: ExperimentalMcpAppResourceOperation<E>
     readonly call: ExperimentalMcpAppCallOperation<E>
-    readonly viewing: ExperimentalMcpAppViewingOperation<E>
   }
   readonly client: { readonly token: ExperimentalMcpClientTokenOperation<E> }
 }

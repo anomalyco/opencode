@@ -4626,13 +4626,6 @@ export type ExperimentalMcpAppCallInput = {
 
 export type ExperimentalMcpAppCallOutput = { location: LocationPublicRef; data: McpAppCallResult }
 
-export type ExperimentalMcpAppViewingInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly sessionIDs: ReadonlyArray<string>
-}
-
-export type ExperimentalMcpAppViewingOutput = void
-
 export type ExperimentalMcpClientTokenInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly name: string

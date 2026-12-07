@@ -172,8 +172,6 @@ import type {
   ExperimentalMcpAppResourceOutput,
   ExperimentalMcpAppCallInput,
   ExperimentalMcpAppCallOutput,
-  ExperimentalMcpAppViewingInput,
-  ExperimentalMcpAppViewingOutput,
   ExperimentalMcpClientTokenInput,
   ExperimentalMcpClientTokenOutput,
   CredentialListOutput,
@@ -1294,14 +1292,6 @@ const EndpointExperimentalMcpAppCall = (raw: RawClient["server.mcp"]) => (input:
     }).pipe(Effect.mapError(mapClientError)),
   )
 
-const EndpointExperimentalMcpAppViewing = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpAppViewingInput) =>
-  preserveEffect<ExperimentalMcpAppViewingOutput>()(
-    raw["mcp.app.viewing"]({
-      query: { location: input["location"] },
-      payload: { sessionIDs: input["sessionIDs"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
 const EndpointExperimentalMcpClientToken = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpClientTokenInput) =>
   preserveEffect<ExperimentalMcpClientTokenOutput>()(
     raw["mcp.clientToken"]({
@@ -1315,11 +1305,7 @@ const adaptGroupExperimentalMcp = (raw: RawClient["server.mcp"]) => ({
   remove: EndpointExperimentalMcpRemove(raw),
   connect: EndpointExperimentalMcpConnect(raw),
   disconnect: EndpointExperimentalMcpDisconnect(raw),
-  app: {
-    resource: EndpointExperimentalMcpAppResource(raw),
-    call: EndpointExperimentalMcpAppCall(raw),
-    viewing: EndpointExperimentalMcpAppViewing(raw),
-  },
+  app: { resource: EndpointExperimentalMcpAppResource(raw), call: EndpointExperimentalMcpAppCall(raw) },
   client: { token: EndpointExperimentalMcpClientToken(raw) },
 })
 
