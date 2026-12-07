@@ -1,9 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { AI, ai, ImageModel, ImageResponse, Media, type ImageRequest } from "../src/effect.js"
+import { Api } from "../src/api.js"
+import { AI, ai, ImageResponse, Media, ModelID, ProviderID, type ImageModel, type ImageRequest } from "../src/effect.js"
 import { Google } from "../src/providers/google.js"
 import { Auth } from "../src/route/auth.js"
+import { custom } from "../src/auth-source.js"
 import { MediaProtocol } from "../src/route/media-protocol.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
@@ -64,11 +66,15 @@ const protocol = (cancel: boolean) =>
     cancel: cancel ? { method: "DELETE", path: jobPath } : undefined,
   })
 
-const queued = (cancel = true) =>
-  ImageModel.fromRoute(
-    { protocol: protocol(cancel), baseURL: "https://queued.test", path: "/jobs" },
-    { id: "queued-image", auth: Auth.bearer("test") },
-  )
+const queued = (cancel = true): ImageModel => ({
+  kind: "image",
+  id: ModelID.make("queued-image"),
+  provider: ProviderID.make("test"),
+  auth: custom(Auth.bearer("test")),
+  api: Api.http({ name: "test-queued-image", kind: "image", protocol: protocol(cancel), path: "/jobs" }).with({
+    baseURL: "https://queued.test",
+  }),
+})
 
 const model = queued()
 
@@ -90,7 +96,10 @@ describe("ai.image.start / status / result / cancel", () => {
   it.effect("status reads one status per call by job ID", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const statuses = yield* Effect.all([ai.image.status(model, "job/1"), ai.image.status(model, "job/1")]).pipe(
+      const statuses = yield* Effect.all([
+        ai.image.status(model, "job/1"),
+        ai.image.status(model, "job/1", { apiKey: "call-key" }),
+      ]).pipe(
         Effect.provide(
           layer((input) =>
             observe(calls, input).pipe(
@@ -106,6 +115,8 @@ describe("ai.image.start / status / result / cancel", () => {
         "GET https://queued.test/jobs/job%2F1",
         "GET https://queued.test/jobs/job%2F1",
       ])
+      // A call's own key wins over the provider's credential.
+      expect(calls.map((call) => call.headers.get("authorization"))).toEqual(["Bearer test", "Bearer call-key"])
     }),
   )
 

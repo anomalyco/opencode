@@ -80,6 +80,32 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`codemode_repl_blob_ref\` (
+          \`session_id\` text NOT NULL,
+          \`hash\` text NOT NULL,
+          CONSTRAINT \`codemode_repl_blob_ref_pk\` PRIMARY KEY(\`session_id\`, \`hash\`),
+          CONSTRAINT \`fk_codemode_repl_blob_ref_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`codemode_repl_blob\` (
+          \`hash\` text PRIMARY KEY,
+          \`bytes\` integer NOT NULL,
+          \`data\` blob NOT NULL
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`codemode_repl_session\` (
+          \`session_id\` text PRIMARY KEY,
+          \`visible_seq\` integer NOT NULL,
+          \`root_blob\` blob NOT NULL,
+          \`bytes\` integer NOT NULL,
+          \`metadata\` text,
+          \`time_updated\` integer NOT NULL,
+          CONSTRAINT \`fk_codemode_repl_session_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`credential\` (
           \`id\` text PRIMARY KEY,
           \`integration_id\` text,
@@ -350,6 +376,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       yield* tx.run(
         `CREATE INDEX \`blob_v2_session_idx\` ON \`blob_v2\` (\`session_id\`,\`time_created\`) WHERE "blob_v2"."session_id" is not null;`,
       )
+      yield* tx.run(`CREATE INDEX \`codemode_repl_blob_ref_hash_idx\` ON \`codemode_repl_blob_ref\` (\`hash\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`event_aggregate_seq_idx\` ON \`event\` (\`aggregate_id\`,\`seq\`);`)
       yield* tx.run(`CREATE INDEX \`event_aggregate_type_seq_idx\` ON \`event\` (\`aggregate_id\`,\`type\`,\`seq\`);`)
       yield* tx.run(`CREATE INDEX \`job_session_idx\` ON \`job\` (\`session_id\`);`)

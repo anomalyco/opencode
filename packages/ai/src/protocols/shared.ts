@@ -1,7 +1,6 @@
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
-import { Api } from "../api.js"
 import { Media } from "../media.js"
 import {
   InvalidProviderOutputError,
@@ -32,6 +31,7 @@ export { Json, decodeJson, encodeJson, isRecord }
 
 const isJson = Schema.is(Schema.Json)
 export const JsonObject = Schema.Record(Schema.String, Schema.Unknown)
+export type JsonObject = typeof JsonObject.Type
 export const optionalArray = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.Array(schema))
 export const optionalNull = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
 /** Optional provider field where an explicit `null` means absent, so decoding never yields `null`. */
@@ -629,7 +629,7 @@ function compressBodyAsync(
 
 /** The model's base URL once it is read; protocols see requests whose model URL is resolved. */
 export const baseURL = (model: LanguageModel) => {
-  const url = Api.record(model.api).baseURL
+  const url = model.api.baseURL
   return typeof url === "string" ? url : undefined
 }
 

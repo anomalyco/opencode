@@ -1,10 +1,10 @@
-import { Refusal, type Transport } from "@opencode/schema/machine"
+import { Machine, Refusal, type Transport } from "@opencode/schema/machine"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { posix, win32 } from "node:path"
-import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
+import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream, Struct } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Environment } from "../environment/index.js"
-import { Failed, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
+import { Failed, isValidReadRange, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
 import { Frames } from "./frames.js"
 import {
   ListResult,
@@ -12,13 +12,11 @@ import {
   ReadResult,
   Signal,
   StatResult,
-  UpdateState,
   Version,
   WORKER_VERSION,
   type FileCall,
   type FromWorker,
   type Hello,
-  type Instance,
   type PeerCall,
   type PeerLink,
   type ToWorker,
@@ -27,6 +25,8 @@ import {
 
 /** How long a start whose connection was lost waits for the worker to come back before it is reported unknown. */
 const START_GRACE = "15 seconds"
+/** How long a replaced same-instance link keeps draining in-flight RPC replies before failing them. */
+const DRAIN_GRACE = "5 seconds"
 /** How long an update waits for the worker's first answer. */
 const UPDATE_DEADLINE = "30 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
@@ -139,12 +139,7 @@ export class UpdateTimeout extends Schema.TaggedError<UpdateTimeout>()("Machine.
 }
 
 /** What a worker answered an update with: where the update is, and the work in progress it waits for. */
-export const UpdateResult = Schema.Struct({
-  version: Version,
-  state: UpdateState,
-  runningProcesses: Schema.optionalKey(Schema.Int),
-  activeForwards: Schema.optionalKey(Schema.Int),
-})
+export const UpdateResult = Schema.Struct(Struct.omit(Machine.UpdateResult.fields, ["machine"]))
 export type UpdateResult = typeof UpdateResult.Type
 
 export interface UpdateOptions {
@@ -205,9 +200,11 @@ export interface Interface {
    */
   readonly environment: Environment.Interface
   /**
-   * Serves one connection until it is lost. A newer connection replaces it: the one being served counts as lost the
-   * moment the newer one arrives, and its end changes nothing after that. A connection that arrives after `close` is
-   * not served.
+   * Serves one connection until it is lost. A newer connection replaces it for new calls at once; if the newer
+   * connection comes from the same worker instance while the previous link still has in-flight RPCs, the previous
+   * link stays draining for up to `DRAIN_GRACE` (5 seconds) so those replies can still land without affecting the
+   * newer connection. A restarted instance fails the previous link immediately. A connection arriving after `close`
+   * is not served.
    */
   readonly connect: (connection: Connection, options?: ConnectOptions) => Effect.Effect<void>
   /**
@@ -259,6 +256,10 @@ interface Link {
   readonly send: Connection["send"]
   /** Told as the worker reports a link over, for the home to forget what it asked it to close. */
   readonly closed?: (link: PeerLink) => void
+  /** Completed once this link is no longer current (`"drain"` on same-instance replacement, `"lost"` otherwise). */
+  readonly detached: Deferred.Deferred<"lost" | "drain">
+  /** Completed once a draining link has no pending RPCs remaining. */
+  readonly drained: Deferred.Deferred<void>
   readonly lost: Deferred.Deferred<void>
   /** Requests sent on this connection and not yet answered (file calls, stdin writes, peer requests, updates). */
   readonly pending: Map<number, Pending>
@@ -318,19 +319,18 @@ export const make = (id: Environment.ID): Interface => {
   // variables and the `Unsafe` calls.
   // Every collection `busy` counts reports its changes, so no change is missed wherever it is made.
   const processes = new Watched<ProcessID, Process>(() => report())
+  const draining = new Set<Link>()
   let state: Offline | { readonly _tag: "Connected"; readonly link: Link } = disconnected
   const link = () => (state._tag === "Connected" ? state.link : undefined)
   const report = () => {
     const current = link()
     if (!current?.busy) return
-    const busy = processes.size > 0 || current.pending.size > 0 || current.links.size > 0
+    const busy = processes.size > 0 || current.pending.size > 0 || current.links.size > 0 || draining.size > 0
     if (current.told === busy) return
     current.told = busy
     current.busy(busy)
   }
   let next = Deferred.makeUnsafe<Link>()
-  /** The worker behind the newest connection. Every process in `processes` was started on it. */
-  let instance: Instance | undefined
   /** The newest hello, which says what kind of machine this is, kept while it is offline. */
   let reported: Hello | undefined
   let req = 0
@@ -348,14 +348,24 @@ export const make = (id: Environment.ID): Interface => {
   const unsupported = (what: string) =>
     PlatformError.badArgument({ module: "Machine", method: "spawn", description: `${what} not supported on ${id}` })
 
-  // Idempotent, so a replaced connection ending later changes nothing.
+  // Idempotent, so a replaced or draining connection ending later changes nothing on the active link.
   const lose = (current: Link) => {
+    const wasDraining = draining.delete(current)
     if (link() === current) state = disconnected
+    Deferred.doneUnsafe(current.detached, Effect.succeed("lost"))
     Deferred.doneUnsafe(current.lost, Effect.void)
     const error = new Unknown({ machine: id })
     current.pending.forEach((entry) => entry.fail(error))
     current.pending.clear()
     current.links.clear()
+    if (wasDraining) report()
+  }
+
+  const drainLink = (previous: Link) => {
+    draining.add(previous)
+    // Detach `previous` from `state` before process reconciliation runs so `processes.delete` never reports `busy` on it.
+    if (link() === previous) state = disconnected
+    Deferred.doneUnsafe(previous.detached, Effect.succeed("drain"))
   }
 
   const sendRequest = <A, E = never>(
@@ -401,10 +411,11 @@ export const make = (id: Environment.ID): Interface => {
   // Nothing is served after this: the machine is gone, whatever connection is on its way.
   let closed = false
 
-  // Loses the current connection, and with it every process the worker held: nothing may outlive the worker serving it.
+  // Loses the current connection and any draining links, and with them every process the worker held.
   const disconnect = (error: Error) => {
     const current = link()
     if (current) lose(current)
+    for (const old of [...draining]) lose(old)
     for (const [processID, process] of processes) gone(processID, process, error)
   }
 
@@ -417,7 +428,12 @@ export const make = (id: Environment.ID): Interface => {
     Effect.suspend(() => {
       if (closed) return Effect.void
       const previous = link()
-      if (previous) lose(previous)
+      const restarted = connection.hello.instance !== reported?.instance
+      if (restarted) {
+        if (previous) lose(previous)
+        for (const old of [...draining]) lose(old)
+      }
+      if (!restarted && previous) (previous.pending.size > 0 ? drainLink : lose)(previous)
       // Links this home ended while the worker was away are not links of this connection: they are left out before
       // anything counts them busy, and closed once the connection is served.
       const ended = new Set(options?.closeLinks ?? [])
@@ -427,15 +443,18 @@ export const make = (id: Environment.ID): Interface => {
         hello: connection.hello,
         send: connection.send,
         closed: options?.linkClosed,
+        detached: Deferred.makeUnsafe(),
+        drained: Deferred.makeUnsafe(),
         lost: Deferred.makeUnsafe(),
-        pending: new Watched(report),
+        pending: new Watched(() => {
+          if (draining.has(current) && current.pending.size === 0) Deferred.doneUnsafe(current.drained, Effect.void)
+          report()
+        }),
         links: new WatchedSet(
           report,
           (connection.hello.links ?? []).filter((stale) => !ended.has(stale)),
         ),
       }
-      const restarted = connection.hello.instance !== instance
-      instance = connection.hello.instance
       reported = connection.hello
       const listed = new Map(connection.hello.processes.map((entry) => [entry.id, entry]))
       // Nothing here will ever read a process this home does not know, so it is stopped and forgotten. The worker
@@ -485,8 +504,20 @@ export const make = (id: Environment.ID): Interface => {
       for (const finish of lost) finish()
       Deferred.doneUnsafe(next, Effect.succeed(current))
       next = Deferred.makeUnsafe()
+      const stop = Effect.raceFirst(
+        Deferred.await(current.lost),
+        Deferred.await(current.detached).pipe(
+          Effect.flatMap((reason) =>
+            reason === "drain"
+              ? Effect.raceFirst(Deferred.await(current.drained), Effect.sleep(DRAIN_GRACE)).pipe(
+                  Effect.andThen(Effect.sync(() => lose(current))),
+                )
+              : Effect.void,
+          ),
+        ),
+      )
       return connection.messages.pipe(
-        Stream.interruptWhen(Deferred.await(current.lost)),
+        Stream.interruptWhen(stop),
         Stream.runForEach((message) =>
           message.type === "update" ? updated(current, message) : Effect.sync(() => receive(current, message)),
         ),
@@ -494,11 +525,24 @@ export const make = (id: Environment.ID): Interface => {
       )
     })
 
+  // Request IDs are unique per driver instance, so on the active link a reply for an in-flight peer/update call
+  // started before make-before-break failover can also settle the entry waiting on a draining link.
+  const deliverPending = (current: Link, active: boolean, requestID: number, message: RpcReply) => {
+    if (current.pending.get(requestID)?.deliver(message)) return true
+    if (!active) return false
+    for (const old of draining) {
+      if (old.pending.get(requestID)?.deliver(message)) return true
+    }
+    return false
+  }
+
   // The first answer to an update settles its request; what follows with the same `req`, or with none, is progress.
   const updated = (current: Link, message: UpdateReply) =>
     Effect.suspend(() => {
-      if (link() !== current) return Effect.void
-      if (message.req !== undefined && current.pending.get(message.req)?.deliver(message)) return Effect.void
+      const active = link() === current
+      if (!active && !draining.has(current)) return Effect.void
+      if (message.req !== undefined && deliverPending(current, active, message.req, message)) return Effect.void
+      if (!active) return Effect.void
       if (!message.ok)
         return Effect.logWarning(
           `${id}'s worker update failed: ${message.message ?? message.reason ?? "no reason given"}`,
@@ -507,11 +551,13 @@ export const make = (id: Environment.ID): Interface => {
     })
 
   const receive = (current: Link, message: Exclude<FromWorker, Hello | UpdateReply>) => {
-    if (link() !== current) return
+    const active = link() === current
+    if (!active && !draining.has(current)) return
     if (message.type === "stdin" || message.type === "fs" || message.type === "peer") {
-      current.pending.get(message.req)?.deliver(message)
+      deliverPending(current, active, message.req, message)
       return
     }
+    if (!active) return
     if (message.type === "peer-closed") {
       current.links.delete(message.link)
       current.closed?.(message.link)
@@ -592,7 +638,7 @@ export const make = (id: Environment.ID): Interface => {
               Effect.forever(
                 Effect.flatMap(online, (current) => {
                   current.send({ type: "kill", id: processID, signal })
-                  return Deferred.await(current.lost)
+                  return Deferred.await(current.detached)
                 }),
               ),
             ),
@@ -699,7 +745,11 @@ export const make = (id: Environment.ID): Interface => {
         Effect.suspend(() => {
           const current = link()
           if (!current) return Effect.fail(notSent())
-          if ([...current.pending.values()].some((entry) => entry.stdinProcess === processID))
+          if (
+            [current, ...draining].some((entry) =>
+              [...entry.pending.values()].some((pending) => pending.stdinProcess === processID),
+            )
+          )
             return Effect.fail(new Error("stdin write already pending"))
           return sendRequest(
             current,
@@ -738,9 +788,15 @@ export const make = (id: Environment.ID): Interface => {
           ).pipe(Sink.mapEffect(() => (input.endOnDone === false ? Effect.void : write(null))))
         : Sink.fail(unsupported("stdin is"))
       // Stop only when delivery was lost: unsent or unacknowledged input cannot be replayed.
+      // For producer failures before EOF, still close remote stdin unless `endOnDone` is false so the child does not hang.
       if (Stream.isStream(input.stream))
         yield* Effect.forkScoped(
-          Stream.run(input.stream, stdin).pipe(
+          Stream.run(
+            input.endOnDone === false
+              ? input.stream
+              : input.stream.pipe(Stream.tapError(() => write(null).pipe(Effect.ignore))),
+            stdin,
+          ).pipe(
             Effect.tapError((error) =>
               error.reason.cause instanceof NotSent || error.reason.cause instanceof Unknown ? stop() : Effect.void,
             ),
@@ -847,14 +903,7 @@ export const make = (id: Environment.ID): Interface => {
           }),
         )
       }
-      if (
-        request.call === "read" &&
-        request.range !== undefined &&
-        (!Number.isSafeInteger(request.range.offset) ||
-          request.range.offset < 0 ||
-          !Number.isSafeInteger(request.range.length) ||
-          request.range.length < 0)
-      ) {
+      if (request.call === "read" && request.range !== undefined && !isValidReadRange(request.range)) {
         return Effect.fail(new Failed({ path, cause: new Error("Invalid read range") }))
       }
       if (fsBytes(req + 1, request) > Frames.MAX_MESSAGE) {
@@ -898,9 +947,12 @@ export const make = (id: Environment.ID): Interface => {
         (msg) => {
           if (msg.type !== "peer") return undefined
           if (!msg.ok) return Effect.fail(new PeerFailed({ machine: id, reason: msg.message }))
-          // Updated before `pending.delete` runs so `busy` never dips to false between the reply and fiber resume.
-          if (request.type === "peer-accept" || request.type === "peer-connect") current.links.add(request.link)
-          if (request.type === "peer-close") current.links.delete(request.link)
+          // Update the current active link (not `current`, which may be draining after same-instance failover) before
+          // `pending.delete` runs so `busy` never dips to false. If no link is connected, the next `hello.links`
+          // carries the worker's live peer links.
+          const active = link()
+          if (request.type === "peer-accept" || request.type === "peer-connect") active?.links.add(request.link)
+          if (request.type === "peer-close") active?.links.delete(request.link)
           return Effect.void
         },
       )
@@ -953,6 +1005,8 @@ export const make = (id: Environment.ID): Interface => {
       },
     )
 
+  const caseInsensitive = () => (reported ? rules(reported).caseInsensitive : undefined)
+
   return {
     connect,
     disconnect,
@@ -964,7 +1018,7 @@ export const make = (id: Environment.ID): Interface => {
     },
     connected,
     links: () => link()?.links ?? new Set(),
-    caseInsensitive: () => (reported ? rules(reported).caseInsensitive : undefined),
+    caseInsensitive,
     status: () => {
       if (state._tag !== "Connected") return state
       const connection = state.link.describe?.()
@@ -1002,7 +1056,7 @@ export const make = (id: Environment.ID): Interface => {
         return rules(reported ?? {}).shell
       },
       get caseInsensitive() {
-        return reported ? rules(reported).caseInsensitive : undefined
+        return caseInsensitive()
       },
     },
   }

@@ -825,7 +825,7 @@ it.live(
     }),
 )
 
-// One-shot `at` triggers take a minimum 1s relative delay on the host's live clock.
+// Only a positive relative delay is required; the host's loop wakes at the due time.
 it.live(
   "embedded host runs scheduled automations",
   () =>
@@ -836,7 +836,7 @@ it.live(
         const created = yield* opencode.experimental.automation.create({
           sessionID: session.id,
           name: "embedded-once",
-          trigger: { type: "at", at: "in 1 second" },
+          trigger: { type: "at", at: "in 150 millis" },
           action: { type: "code", code: "return { state: { ran: true } }" },
         })
         const completed = yield* loaded(

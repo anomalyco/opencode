@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -23,7 +24,7 @@ describe("Amazon Bedrock Mantle provider", () => {
   it.effect("exposes Mantle Responses, Chat and Messages", () =>
     Effect.gen(function* () {
       const provider = AmazonBedrock.amazonBedrock({ credentials })
-      expect(provider.model("openai.gpt-oss-120b", { api: "responses" }).api.transport).toBe(
+      expect(internal(provider.model("openai.gpt-oss-120b", { api: "responses" }).api).transport).toBe(
         OpenResponses.httpTransport,
       )
       const chat = yield* compileRequest(

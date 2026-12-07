@@ -21,7 +21,7 @@ import {
 } from "../schema/index.js"
 import { BedrockEventStream } from "./bedrock-event-stream.js"
 import { classifyProviderFailure } from "../provider-error.js"
-import { JsonObject, optionalArray, ProviderShared } from "./shared.js"
+import { JsonObject, ProviderShared } from "./shared.js"
 import { BedrockCache } from "./utils/bedrock-cache.js"
 import { warnDropped } from "./utils/cache.js"
 import { BedrockMedia } from "./utils/bedrock-media.js"
@@ -36,95 +36,58 @@ const ADAPTER = "bedrock-converse"
 export type { Credentials as BedrockCredentials } from "./utils/bedrock-auth.js"
 
 // =============================================================================
-// Request Body Schema
+// Request Body
 // =============================================================================
-const BedrockTextBlock = Schema.Struct({
-  text: Schema.String,
-})
-type BedrockTextBlock = Schema.Schema.Type<typeof BedrockTextBlock>
+type BedrockTextBlock = { readonly text: string }
 
-const BedrockToolUseBlock = Schema.Struct({
-  toolUse: Schema.Struct({
-    toolUseId: Schema.String,
-    name: Schema.String,
-    input: Schema.Unknown,
-  }),
-})
-type BedrockToolUseBlock = Schema.Schema.Type<typeof BedrockToolUseBlock>
+type BedrockToolUseBlock = {
+  readonly toolUse: { readonly toolUseId: string; readonly name: string; readonly input: unknown }
+}
 
-const BedrockToolResultContentItem = Schema.Union([
-  Schema.Struct({ text: Schema.String }),
-  Schema.Struct({ json: Schema.Unknown }),
-  BedrockMedia.ImageBlock,
-  BedrockMedia.DocumentBlock,
-])
+type BedrockToolResultContentItem =
+  | { readonly text: string }
+  | { readonly json: unknown }
+  | BedrockMedia.ImageBlock
+  | BedrockMedia.DocumentBlock
 
-const BedrockToolResultBlock = Schema.Struct({
-  toolResult: Schema.Struct({
-    toolUseId: Schema.String,
-    content: Schema.Array(BedrockToolResultContentItem),
-    status: Schema.optional(Schema.Literals(["success", "error"])),
-  }),
-})
-type BedrockToolResultBlock = Schema.Schema.Type<typeof BedrockToolResultBlock>
+type BedrockToolResultBlock = {
+  readonly toolResult: {
+    readonly toolUseId: string
+    readonly content: ReadonlyArray<BedrockToolResultContentItem>
+    readonly status?: "success" | "error"
+  }
+}
 
-const BedrockReasoningBlock = Schema.Struct({
-  reasoningContent: Schema.Union([
-    Schema.Struct({
-      reasoningText: Schema.Struct({
-        text: Schema.String,
-        signature: Schema.optional(Schema.String),
-      }),
-    }),
-    Schema.Struct({ redactedContent: Schema.String }),
-  ]),
-})
+type BedrockUserBlock =
+  | BedrockTextBlock
+  | BedrockMedia.ImageBlock
+  | BedrockMedia.DocumentBlock
+  | BedrockToolResultBlock
+  | BedrockCache.CachePointBlock
 
-const BedrockUserBlock = Schema.Union([
-  BedrockTextBlock,
-  BedrockMedia.ImageBlock,
-  BedrockMedia.DocumentBlock,
-  BedrockToolResultBlock,
-  BedrockCache.CachePointBlock,
-])
-type BedrockUserBlock = Schema.Schema.Type<typeof BedrockUserBlock>
+type BedrockAssistantBlock =
+  | BedrockTextBlock
+  | {
+      readonly reasoningContent:
+        | { readonly reasoningText: { readonly text: string; readonly signature?: string } }
+        | { readonly redactedContent: string }
+    }
+  | BedrockToolUseBlock
+  | BedrockCache.CachePointBlock
 
-const BedrockAssistantBlock = Schema.Union([
-  BedrockTextBlock,
-  BedrockReasoningBlock,
-  BedrockToolUseBlock,
-  BedrockCache.CachePointBlock,
-])
-type BedrockAssistantBlock = Schema.Schema.Type<typeof BedrockAssistantBlock>
+type BedrockMessage =
+  | { readonly role: "user"; readonly content: ReadonlyArray<BedrockUserBlock> }
+  | { readonly role: "assistant"; readonly content: ReadonlyArray<BedrockAssistantBlock> }
 
-const BedrockMessage = Schema.Union([
-  Schema.Struct({ role: Schema.Literal("user"), content: Schema.Array(BedrockUserBlock) }),
-  Schema.Struct({ role: Schema.Literal("assistant"), content: Schema.Array(BedrockAssistantBlock) }),
-]).pipe(Schema.toTaggedUnion("role"))
-type BedrockMessage = Schema.Schema.Type<typeof BedrockMessage>
+type BedrockToolSpec = {
+  readonly toolSpec: {
+    readonly name: string
+    readonly description?: string
+    readonly inputSchema: { readonly json: JsonObject }
+  }
+}
 
-const BedrockSystemBlock = Schema.Union([BedrockTextBlock, BedrockCache.CachePointBlock])
-type BedrockSystemBlock = Schema.Schema.Type<typeof BedrockSystemBlock>
-
-const BedrockToolSpec = Schema.Struct({
-  toolSpec: Schema.Struct({
-    name: Schema.String,
-    description: Schema.optional(Schema.String),
-    inputSchema: Schema.Struct({
-      json: JsonObject,
-    }),
-  }),
-})
-type BedrockToolSpec = Schema.Schema.Type<typeof BedrockToolSpec>
-
-const BedrockTool = Schema.Union([BedrockToolSpec, BedrockCache.CachePointBlock])
-type BedrockTool = Schema.Schema.Type<typeof BedrockTool>
-
-const BedrockToolChoice = Schema.Union([
-  Schema.Struct({ auto: Schema.Struct({}) }),
-  Schema.Struct({ any: Schema.Struct({}) }),
-  Schema.Struct({ tool: Schema.Struct({ name: Schema.String }) }),
-])
+type BedrockTool = BedrockToolSpec | BedrockCache.CachePointBlock
 
 // Value sets from the Converse API reference. Unknown values pass through for forward compatibility.
 const ServiceTierType = ProviderShared.knownString<"priority" | "default" | "flex" | "reserved">()
@@ -132,52 +95,41 @@ const GuardrailTrace = ProviderShared.knownString<"enabled" | "disabled" | "enab
 const GuardrailStreamProcessingMode = ProviderShared.knownString<"sync" | "async">()
 const TextFormatType = ProviderShared.knownString<"json_schema">()
 
-const BedrockBodyFields = {
-  modelId: Schema.String,
-  messages: Schema.Array(BedrockMessage),
-  system: optionalArray(BedrockSystemBlock),
-  inferenceConfig: Schema.optional(
-    Schema.Struct({
-      maxTokens: Schema.optional(Schema.Number),
-      temperature: Schema.optional(Schema.Number),
-      topP: Schema.optional(Schema.Number),
-      stopSequences: optionalArray(Schema.String),
-    }),
-  ),
-  toolConfig: Schema.optional(
-    Schema.Struct({
-      tools: Schema.Array(BedrockTool),
-      toolChoice: Schema.optional(BedrockToolChoice),
-    }),
-  ),
-  additionalModelRequestFields: Schema.optional(JsonObject),
-  serviceTier: Schema.optional(Schema.Struct({ type: ServiceTierType })),
-  guardrailConfig: Schema.optional(
-    Schema.Struct({
-      guardrailIdentifier: Schema.String,
-      guardrailVersion: Schema.String,
-      trace: Schema.optional(GuardrailTrace),
-      streamProcessingMode: Schema.optional(GuardrailStreamProcessingMode),
-    }),
-  ),
-  outputConfig: Schema.optional(
-    Schema.Struct({
-      textFormat: Schema.Struct({
-        type: TextFormatType,
-        structure: Schema.Struct({
-          jsonSchema: Schema.Struct({
-            schema: Schema.String,
-            name: Schema.optional(Schema.String),
-            description: Schema.optional(Schema.String),
-          }),
-        }),
-      }),
-    }),
-  ),
-  requestMetadata: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+export type BedrockConverseBody = {
+  readonly modelId: string
+  readonly messages: ReadonlyArray<BedrockMessage>
+  readonly system?: ReadonlyArray<BedrockTextBlock | BedrockCache.CachePointBlock>
+  readonly inferenceConfig?: {
+    readonly maxTokens?: number
+    readonly temperature?: number
+    readonly topP?: number
+    readonly stopSequences?: ReadonlyArray<string>
+  }
+  readonly toolConfig?: {
+    readonly tools: ReadonlyArray<BedrockTool>
+    readonly toolChoice?:
+      | { readonly auto: Record<string, never> }
+      | { readonly any: Record<string, never> }
+      | { readonly tool: { readonly name: string } }
+  }
+  readonly additionalModelRequestFields?: JsonObject
+  readonly serviceTier?: { readonly type: typeof ServiceTierType.Type }
+  readonly guardrailConfig?: {
+    readonly guardrailIdentifier: string
+    readonly guardrailVersion: string
+    readonly trace?: typeof GuardrailTrace.Type
+    readonly streamProcessingMode?: typeof GuardrailStreamProcessingMode.Type
+  }
+  readonly outputConfig?: {
+    readonly textFormat: {
+      readonly type: typeof TextFormatType.Type
+      readonly structure: {
+        readonly jsonSchema: { readonly schema: string; readonly name?: string; readonly description?: string }
+      }
+    }
+  }
+  readonly requestMetadata?: Readonly<Record<string, string>>
 }
-const BedrockConverseBody = Schema.Struct(BedrockBodyFields)
-export type BedrockConverseBody = Schema.Schema.Type<typeof BedrockConverseBody>
 
 const BedrockUsageSchema = Schema.Struct({
   inputTokens: Schema.optional(Schema.Number),
@@ -322,7 +274,7 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
     return [{ text: ProviderShared.toolResultText(part) }]
   if (part.result.type === "json") return [{ json: part.result.value }]
 
-  const content: Array<Schema.Schema.Type<typeof BedrockToolResultContentItem>> = []
+  const content: Array<BedrockToolResultContentItem> = []
   for (const item of part.result.value) {
     if (item.type === "text") {
       content.push({ text: item.text })
@@ -356,7 +308,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
   const documentNames = new Set<string>()
   // Mistral can reject replay IDs even when they satisfy Converse's broader ID syntax.
   const normalizeID = request.model.id.includes("mistral.") ? MistralToolID.normalizer(request) : (id: string) => id
-  const metadataKey = Api.record(request.model.api).metadataKey ?? request.model.provider
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
   const hoistImages = !keepToolImagesInline(request.model.id)
   // Bedrock expects parallel tool results before any images hoisted beside them.
   const pendingImages: BedrockMedia.ImageBlock[] = []
@@ -557,7 +509,9 @@ const applyThinkingBindingDefault = (request: LLMRequest, thinking: Readonly<Rec
   }
 }
 
-const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<BedrockConverseBody, AIError> {
   const toolChoice = request.toolChoice ? lowerToolChoice(request.toolChoice) : undefined
   const definitions = ProviderShared.flattenTools(request.tools)
   const options = yield* decodeOptions(request.native ?? {})
@@ -931,19 +885,18 @@ const onHalt = (state: ParserState): ReadonlyArray<StreamEvent> => {
 // Protocol And Bedrock Route
 // =============================================================================
 /**
- * The Bedrock Converse protocol — request body construction, body schema, and
+ * The Bedrock Converse protocol — request body construction and
  * the streaming-event state machine.
  */
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: BedrockConverseBody,
     from: fromRequest,
   },
   stream: {
     event: BedrockEventStream.Frame.pipe(Schema.decodeTo(BedrockEvent)),
     initial: (request) => ({
-      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+      metadataKey: request.model.api.metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       finish: undefined,
       usage: undefined,

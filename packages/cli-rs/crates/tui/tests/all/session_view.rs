@@ -728,6 +728,9 @@ fn a_layout_change_keeps_the_header_pinned() {
         h.tui.navigate(opencode_tui::Route::Home);
         assert!(!h.app.text().contains("24 commands"), "{}", h.app.text());
         h.tui.navigate(support::session_route("ses_tall"));
+        // The reader's place comes back once the session's first read lands, on another thread (`Controls::restore`);
+        // "Jump to latest" shows in the frame that restores it.
+        h.wait("the reader's place restored", || h.app.text().contains("Jump to latest"));
     };
     let changes: [&dyn Fn(); 3] = [&away, &|| h.app.resize(100, 20), &|| h.app.resize(70, 30)];
     for change in changes {

@@ -10,6 +10,7 @@ import {
   type LLMRequest,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
@@ -520,6 +521,34 @@ it.effect("auto compaction estimates current content against the buffered prompt
       }
       expect(SessionCompaction.estimateContext({ ...selected, messages: [...messages, user] })).toBe(tokens)
       expect(SessionCompaction.estimateContext({ ...selected, messages: [user] })).toBe(fallback + 20)
+    }
+
+    // On a model that takes them, audio and video count by their size, a video at least as much as an image.
+    const gemini = {
+      ...grown,
+      model: {
+        ...grown.model,
+        model: Google.google({ apiKey: "fixture" }).model("gemini-fixture"),
+        capabilities: { ...grown.model.capabilities, input: ["text", "video", "audio"] },
+      },
+    }
+    for (const [video, audio, tokens] of [
+      [100_000, 0, 1_500],
+      [3_000_000, 0, 6_000],
+      [0, 650_000, 1_000],
+      [3_000_000, 650_000, 7_000],
+    ] as const) {
+      const clip = Schema.decodeUnknownSync(SessionMessage.User)({
+        id: SessionMessage.ID.create(),
+        type: "user",
+        text: "",
+        files: [
+          ...(video ? [{ mime: "video/mp4", data: "a".repeat(video), source: { type: "inline" } }] : []),
+          ...(audio ? [{ mime: "audio/mpeg", data: "a".repeat(audio), source: { type: "inline" } }] : []),
+        ],
+        time: { created: 0 },
+      })
+      expect(SessionCompaction.estimateContext({ ...gemini, messages: [clip] })).toBe(tokens + 20)
     }
 
     const checkpoint = Schema.decodeUnknownSync(SessionMessage.CompactionCompleted)({

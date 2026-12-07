@@ -21,15 +21,7 @@ import {
   type UserMessage,
 } from "../schema/index.js"
 import type { Media } from "../media.js"
-import {
-  JsonObject,
-  lenient,
-  optionalArray,
-  optionalNull,
-  optionalNullish,
-  ProviderShared,
-  withUntypedFrames,
-} from "./shared.js"
+import { JsonObject, lenient, optionalNull, optionalNullish, ProviderShared, withUntypedFrames } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { toolsUpdate } from "../tool-updates.js"
@@ -43,7 +35,7 @@ const NAME = "Open Responses"
 export const PATH = "/responses"
 
 // =============================================================================
-// Request Body Schema
+// Request Body
 // =============================================================================
 export const OpenResponsesInputText = Schema.Struct({
   type: Schema.tag("input_text"),
@@ -61,13 +53,11 @@ export const OpenResponsesInputFile = Schema.Struct({
   file_data: Schema.optional(Schema.String),
   file_url: Schema.optional(Schema.String),
 })
-const OpenResponsesInputVideo = Schema.Struct({
-  type: Schema.tag("input_video"),
-  video_url: Schema.String,
-})
-const MediaInput = Schema.Union([OpenResponsesInputImage, OpenResponsesInputFile, OpenResponsesInputVideo])
-export type MediaInput = Schema.Schema.Type<typeof MediaInput>
-const OpenResponsesInputContent = Schema.Union([OpenResponsesInputText, MediaInput])
+export type MediaInput =
+  | typeof OpenResponsesInputImage.Type
+  | typeof OpenResponsesInputFile.Type
+  | { readonly type: "input_video"; readonly video_url: string }
+type OpenResponsesInputContent = typeof OpenResponsesInputText.Type | MediaInput
 
 export const OpenResponsesOutputText = Schema.Struct({
   type: Schema.tag("output_text"),
@@ -155,21 +145,6 @@ export const HostedToolItem = Schema.Union([
 ])
 export type HostedToolItem = Schema.Schema.Type<typeof HostedToolItem>
 
-// `function_call_output.output` accepts either a plain string or an ordered
-// array of content items so tools can return images and files in addition to text.
-// https://www.openresponses.org/reference
-const OpenResponsesFunctionCallOutputContent = Schema.Union([
-  OpenResponsesInputText,
-  OpenResponsesInputImage,
-  OpenResponsesInputFile,
-  OpenResponsesInputVideo,
-])
-
-const OpenResponsesFunctionCallOutput = Schema.Union([
-  Schema.String,
-  Schema.Array(OpenResponsesFunctionCallOutputContent),
-])
-
 export const CompactionItem = Schema.Struct({
   type: Schema.Literal("compaction"),
   id: optionalNull(Schema.String),
@@ -177,106 +152,85 @@ export const CompactionItem = Schema.Struct({
 })
 
 // Kept out of the baseline `InputItem` union: only the OpenAI extension accepts it.
-export const ConfigurationUpdate = Schema.Struct({
-  type: Schema.Literal("configuration_update"),
-  reasoning: Schema.Struct({ effort: OpenResponsesOptions.ReasoningEffort }),
-})
-export type ConfigurationUpdate = Schema.Schema.Type<typeof ConfigurationUpdate>
+export type ConfigurationUpdate = {
+  readonly type: "configuration_update"
+  readonly reasoning: { readonly effort: OpenResponsesOptions.ReasoningEffort }
+}
 
-export const HostedToolReplay = Schema.StructWithRest(
-  Schema.Struct({
-    type: Schema.String,
-    id: Schema.String,
-  }),
-  [JsonObject],
-)
-export type HostedToolReplayItem = Schema.Schema.Type<typeof HostedToolReplay>
+export type HostedToolReplayItem = { readonly type: string; readonly id: string; readonly [key: string]: unknown }
 
-export const Tool = Schema.Struct({
-  type: Schema.tag("function"),
-  name: Schema.String,
-  description: Schema.String,
-  parameters: JsonObject,
-  strict: Schema.optional(Schema.Boolean),
-})
+export type Tool = {
+  readonly type: "function"
+  readonly name: string
+  readonly description: string
+  readonly parameters: JsonObject
+  readonly strict?: boolean
+}
 
-export const CustomTool = Schema.Struct({
-  type: Schema.tag("custom"),
-  name: Schema.String,
-  description: Schema.String,
-  format: Schema.Union([
-    Schema.Struct({ type: Schema.tag("text") }),
-    Schema.Struct({
-      type: Schema.tag("grammar"),
-      syntax: Schema.Literals(["lark", "regex"]),
-      definition: Schema.String,
-    }),
-  ]),
-})
+export type CustomTool = {
+  readonly type: "custom"
+  readonly name: string
+  readonly description: string
+  readonly format:
+    | { readonly type: "text" }
+    | { readonly type: "grammar"; readonly syntax: "lark" | "regex"; readonly definition: string }
+}
 
-export const HostedTool = Schema.StructWithRest(
-  Schema.Struct({
-    type: Schema.String,
-  }),
-  [JsonObject],
-)
-export type HostedTool = Schema.Schema.Type<typeof HostedTool>
+export type HostedTool = { readonly type: string; readonly [key: string]: unknown }
 
-const NamedTool = Schema.Struct({ type: Schema.Literals(["function", "custom"]), name: Schema.String })
+type NamedTool = { readonly type: "function" | "custom"; readonly name: string }
 
-// Tools added mid-conversation. Only the OpenAI extension lowers it; other hosts fold tool updates.
-export const AdditionalTools = Schema.Struct({
-  type: Schema.Literal("additional_tools"),
-  role: Schema.Literal("developer"),
-  tools: Schema.Array(Schema.Union([Tool, CustomTool, HostedTool])),
-})
-
-export const InputItem = Schema.Union([
-  CompactionItem,
-  ConfigurationUpdate,
-  AdditionalTools,
-  Schema.Struct({ type: Schema.tag("message"), role: Schema.tag("system"), content: Schema.String }),
-  Schema.Struct({ type: Schema.tag("message"), role: Schema.tag("developer"), content: Schema.String }),
-  Schema.Struct({
-    type: Schema.tag("message"),
-    role: Schema.tag("user"),
-    content: Schema.Array(OpenResponsesInputContent),
-    id: Schema.optional(Schema.String),
-    status: Schema.optional(Schema.String),
-  }),
-  Schema.Struct({
-    type: Schema.tag("message"),
-    id: Schema.optionalKey(Schema.String),
-    role: Schema.tag("assistant"),
-    content: Schema.Array(OpenResponsesOutputText),
-    phase: Schema.optionalKey(MessagePhase),
-    status: Schema.optional(Schema.String),
-  }),
-  OpenResponsesReasoningItem,
-  Schema.Struct({
-    type: Schema.tag("function_call"),
-    id: Schema.optionalKey(Schema.String),
-    call_id: Schema.String,
-    name: Schema.String,
-    namespace: Schema.optional(Schema.String),
-    arguments: Schema.String,
-  }),
-  Schema.Struct({
-    type: Schema.Literals(["function_call_output", "custom_tool_call_output"]),
-    call_id: Schema.String,
-    output: OpenResponsesFunctionCallOutput,
-  }),
-  Schema.Struct({
-    type: Schema.tag("custom_tool_call"),
-    id: Schema.optionalKey(Schema.String),
-    call_id: Schema.String,
-    name: Schema.String,
-    input: Schema.String,
-  }),
-  HostedToolItem,
-  HostedToolReplay,
-])
-type OpenResponsesInputItem = Schema.Schema.Type<typeof InputItem>
+// `function_call_output.output` accepts either a plain string or an ordered
+// array of content items so tools can return images and files in addition to text.
+// https://www.openresponses.org/reference
+export type InputItem =
+  | typeof CompactionItem.Type
+  | ConfigurationUpdate
+  // Tools added mid-conversation. Only the OpenAI extension lowers it; other hosts fold tool updates.
+  | {
+      readonly type: "additional_tools"
+      readonly role: "developer"
+      readonly tools: ReadonlyArray<Tool | CustomTool | HostedTool>
+    }
+  | { readonly type: "message"; readonly role: "system" | "developer"; readonly content: string }
+  | {
+      readonly type: "message"
+      readonly role: "user"
+      readonly content: ReadonlyArray<OpenResponsesInputContent>
+      readonly id?: string
+      readonly status?: string
+    }
+  | {
+      readonly type: "message"
+      readonly id?: string
+      readonly role: "assistant"
+      readonly content: ReadonlyArray<typeof OpenResponsesOutputText.Type>
+      readonly phase?: MessagePhase
+      readonly status?: string
+    }
+  | typeof OpenResponsesReasoningItem.Type
+  | {
+      readonly type: "function_call"
+      readonly id?: string
+      readonly call_id: string
+      readonly name: string
+      readonly namespace?: string
+      readonly arguments: string
+    }
+  | {
+      readonly type: "function_call_output" | "custom_tool_call_output"
+      readonly call_id: string
+      readonly output: string | ReadonlyArray<OpenResponsesInputContent>
+    }
+  | {
+      readonly type: "custom_tool_call"
+      readonly id?: string
+      readonly call_id: string
+      readonly name: string
+      readonly input: string
+    }
+  | HostedToolItem
+  | HostedToolReplayItem
 
 // Mutable counterpart of the schema reasoning item so `lowerMessages` can fold
 // multiple streamed summary parts into the same item before flushing.
@@ -286,64 +240,50 @@ type OpenResponsesReasoningInput = {
   summary: Array<{ type: "summary_text"; text: string }>
   encrypted_content?: string | null
 }
-export const ToolChoice = Schema.Union([
-  Schema.Literals(["auto", "none", "required"]),
-  NamedTool,
-  Schema.Struct({
-    type: Schema.tag("allowed_tools"),
-    mode: Schema.Literals(["auto", "none", "required"]),
-    tools: Schema.Array(NamedTool),
-  }),
-])
+export type ToolChoice =
+  | "auto"
+  | "none"
+  | "required"
+  | NamedTool
+  | {
+      readonly type: "allowed_tools"
+      readonly mode: "auto" | "none" | "required"
+      readonly tools: ReadonlyArray<NamedTool>
+    }
 
 // Fields shared between the HTTP body and the WebSocket `response.create`
 // message. The HTTP body adds `stream: true`; the WebSocket message adds
-// `type: "response.create"`. Defining the shared shape once keeps the two
-// transports in sync without a destructure-and-strip dance.
-export const coreFields = {
-  model: Schema.String,
-  input: Schema.Array(InputItem),
-  instructions: Schema.optional(Schema.String),
-  tools: optionalArray(Schema.Union([Tool, CustomTool, HostedTool])),
-  tool_choice: Schema.optional(ToolChoice),
-  store: Schema.optional(Schema.Boolean),
-  metadata: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  safety_identifier: Schema.optional(Schema.String),
-  stream_options: Schema.optional(
-    Schema.Struct({
-      include_obfuscation: Schema.optional(Schema.Boolean),
-    }),
-  ),
-  top_logprobs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 20 }))),
-  truncation: Schema.optional(OpenResponsesOptions.TruncationSchema),
-  service_tier: Schema.optional(OpenResponsesOptions.ServiceTierSchema),
-  prompt_cache_key: Schema.optional(Schema.String),
-  include: optionalArray(OpenResponsesOptions.ResponseIncludableSchema),
-  reasoning: Schema.optional(
-    Schema.Struct({
-      effort: Schema.optional(OpenResponsesOptions.ReasoningEffort),
-      summary: Schema.optional(Schema.Literals(["auto", "concise", "detailed"])),
-    }),
-  ),
-  text: Schema.optional(
-    Schema.Struct({
-      verbosity: Schema.optional(OpenResponsesOptions.TextVerbositySchema),
-    }),
-  ),
-  max_output_tokens: Schema.optional(Schema.Number),
-  max_tool_calls: Schema.optional(Schema.Int),
-  parallel_tool_calls: Schema.optional(Schema.Boolean),
-  temperature: Schema.optional(Schema.Number),
-  top_p: Schema.optional(Schema.Number),
-  presence_penalty: Schema.optional(Schema.Number),
-  frequency_penalty: Schema.optional(Schema.Number),
+// `type: "response.create"`.
+export type CoreBody = {
+  readonly model: string
+  readonly input: ReadonlyArray<InputItem>
+  readonly instructions?: string
+  readonly tools?: ReadonlyArray<Tool | CustomTool | HostedTool>
+  readonly tool_choice?: ToolChoice
+  readonly store?: boolean
+  readonly metadata?: Readonly<Record<string, string>>
+  readonly safety_identifier?: string
+  readonly stream_options?: { readonly include_obfuscation?: boolean }
+  readonly top_logprobs?: number
+  readonly truncation?: typeof OpenResponsesOptions.TruncationSchema.Type
+  readonly service_tier?: OpenResponsesOptions.ServiceTier
+  readonly prompt_cache_key?: string
+  readonly include?: ReadonlyArray<OpenResponsesOptions.ResponseIncludable>
+  readonly reasoning?: {
+    readonly effort?: OpenResponsesOptions.ReasoningEffort
+    readonly summary?: "auto" | "concise" | "detailed"
+  }
+  readonly text?: { readonly verbosity?: OpenResponsesOptions.TextVerbosity }
+  readonly max_output_tokens?: number
+  readonly max_tool_calls?: number
+  readonly parallel_tool_calls?: boolean
+  readonly temperature?: number
+  readonly top_p?: number
+  readonly presence_penalty?: number
+  readonly frequency_penalty?: number
 }
 
-export const OpenResponsesBody = Schema.Struct({
-  ...coreFields,
-  stream: Schema.Literal(true),
-})
-export type OpenResponsesBody = Schema.Schema.Type<typeof OpenResponsesBody>
+export type OpenResponsesBody = CoreBody & { readonly stream: true }
 
 export const OpenResponsesUsage = Schema.StructWithRest(
   Schema.Struct({
@@ -446,7 +386,7 @@ export interface ProviderAdapter {
   }) => MediaInput | undefined
   readonly restoreHostedToolItem?: (item: unknown) => HostedToolReplayItem | undefined
   /** Lowers a `Message.tools(...)` marker sent in place; routes without it must fold tool updates. */
-  readonly lowerToolChanges?: (changes: ToolChanges) => Effect.Effect<ReadonlyArray<OpenResponsesInputItem>, AIError>
+  readonly lowerToolChanges?: (changes: ToolChanges) => Effect.Effect<ReadonlyArray<InputItem>, AIError>
 }
 
 const BASE_ADAPTER: ProviderAdapter = { id: ADAPTER, name: NAME }
@@ -511,14 +451,11 @@ export const lowerTools = (
   adapter: ProviderAdapter,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  Effect.forEach(
-    tools,
-    (tool): Effect.Effect<Schema.Schema.Type<typeof Tool | typeof CustomTool> | HostedTool, AIError> => {
-      if (tool.native !== undefined && adapter.nativeTool) return adapter.nativeTool(tool.native)
-      const definition = custom.get(tool.name)
-      return definition ? Effect.succeed(lowerCustomTool(tool, definition)) : lowerTool(adapter.name, tool)
-    },
-  )
+  Effect.forEach(tools, (tool): Effect.Effect<Tool | CustomTool | HostedTool, AIError> => {
+    if (tool.native !== undefined && adapter.nativeTool) return adapter.nativeTool(tool.native)
+    const definition = custom.get(tool.name)
+    return definition ? Effect.succeed(lowerCustomTool(tool, definition)) : lowerTool(adapter.name, tool)
+  })
 
 export const namedTool = (name: string, custom: ReadonlyMap<string, OpenAIFreeform.Custom>) => ({
   type: custom.has(name) ? ("custom" as const) : ("function" as const),
@@ -550,7 +487,7 @@ const lowerToolCall = (
   part: ToolCallPart,
   metadataKey: string,
   custom: OpenAIFreeform.Custom | undefined,
-): OpenResponsesInputItem => {
+): InputItem => {
   const id = OpenAIFreeform.keepsItemID(part.native, metadataKey, custom !== undefined)
     ? itemID(part.native, metadataKey)
     : undefined
@@ -660,7 +597,7 @@ const rejectsPendingCommentary = (request: LLMRequest) =>
   request.model.provider === "meta" || /(?:^|\/)muse-/i.test(request.model.id)
 
 export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
-  const input: OpenResponsesInputItem[] = []
+  const input: InputItem[] = []
   const key = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
   const pendingCommentaryRejected = rejectsPendingCommentary(request)
@@ -897,7 +834,7 @@ export const allowedToolChoice = (
 export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAdapter")(function* (
   request: LLMRequest,
   adapter: ProviderAdapter,
-) {
+): Effect.fn.Return<OpenResponsesBody, AIError> {
   const definitions = ProviderShared.flattenTools(request.tools)
   const options = OpenResponsesOptions.resolve(request)
   const custom = OpenAIFreeform.tools(request)
@@ -987,7 +924,7 @@ const mapFinishReason = (event: Event, hasFunctionCall: boolean): FinishReason =
   return hasFunctionCall ? "tool-calls" : "unknown"
 }
 
-export const metadataKey = (model: LLMRequest["model"]) => Api.record(model.api).metadataKey ?? "openresponses"
+export const metadataKey = (model: LLMRequest["model"]) => model.api.metadataKey ?? "openresponses"
 
 export const nativeMetadata = (state: ParserState, metadata: Record<string, unknown>): NativeMetadata => ({
   [state.metadataKey]: metadata,
@@ -1624,7 +1561,6 @@ export const initial = (request: LLMRequest, adapter: ProviderAdapter = BASE_ADA
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: OpenResponsesBody,
     from: fromRequest,
   },
   stream: {

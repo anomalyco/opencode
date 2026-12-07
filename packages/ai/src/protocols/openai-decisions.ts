@@ -67,6 +67,12 @@ const fromRequest = Effect.fn("OpenAIDecisions.fromRequest")(function* (request:
     model: request.model.id,
     input: [{ role: "user", content: yield* Effect.forEach(request.input, (part) => inputPart(request, part)) }],
     questions: request.questions.map((question) => {
+      // Some hosts (Parallel) reject a choice option without a description; an empty one answers the same.
+      if (question.type === "choice")
+        return {
+          ...question,
+          choices: question.choices.map((choice) => ({ ...choice, description: choice.description ?? "" })),
+        }
       if (question.type !== "predicate") return question
       // Predicates have no criteria field, so what true and false mean is appended to the instructions.
       const meanings = [
@@ -98,7 +104,7 @@ const inputPart = (request: DecisionRequest, part: DecisionPart): Effect.Effect<
         reason: new UnsupportedOperationError({
           operation: "decision.media",
           provider: request.model.provider,
-          route: request.model.route.id,
+          route: request.model.api.name,
           message: `${NAME} takes images only; got ${part.media.kind} media`,
         }),
       }),

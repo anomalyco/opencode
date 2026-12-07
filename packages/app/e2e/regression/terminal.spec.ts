@@ -133,12 +133,13 @@ test("a terminal another client creates joins the strip without taking it over",
   const { persistentPty } = await openSession(page, { name: "Terminals", persistentPty: {} })
 
   await openSide(page)
-  await expect(side(page).getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
+  await side(page).getByRole("button", { name: /^Open file/ }).click()
+  await expect(side(page).getByRole("tab", { name: "Open file", exact: true })).toHaveAttribute("aria-selected", "true")
   persistentPty.add({ id: "pty_remote", sessionID: SESSION, title: "Remote shell", output: "from-elsewhere\r\n" })
 
   const tab = side(page).getByRole("tab", { name: "Remote shell", exact: true })
   await expect(tab).toHaveAttribute("aria-selected", "false")
-  await expect(side(page).getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
+  await expect(side(page).getByRole("tab", { name: "Open file", exact: true })).toHaveAttribute("aria-selected", "true")
   expect(persistentPty.sockets).toHaveLength(0)
 
   await tab.click()
@@ -414,6 +415,7 @@ test("after a server restart, showing the terminal again restores it from a new 
 
   // Showing the tab again takes a new snapshot and reconnects.
   await side(page).getByRole("button", { name: "Add tab", exact: true }).click()
+  await page.getByRole("menuitem", { name: /^Open file/ }).click()
   await expect(side(page).getByRole("tab", { name: "Build", exact: true })).toHaveAttribute("aria-selected", "false")
   await side(page).getByRole("tab", { name: "Build", exact: true }).click()
   await expect.poll(() => terminalText(page, screen)).toBe("before-restart\nafter-restart")
@@ -459,7 +461,7 @@ test("a server without persistent terminals offers no terminal commands", async 
   const { editor } = await openSession(page, { name: "Terminals", persistentPty: { capability: false } })
 
   await openSide(page)
-  const launchers = side(page).getByRole("tabpanel", { name: "New tab", exact: true })
+  const launchers = side(page)
   await expect(launchers.getByRole("button", { name: /^Open file/ })).toBeVisible()
   await expect(launchers.getByRole("button", { name: /^Terminal/ })).toHaveCount(0)
 
@@ -626,33 +628,6 @@ test.describe("narrow screens", () => {
     expect(persistentPty.created.map((info) => info.title)).toEqual(["Terminal 1"])
     await expect(terminalScreen(page, persistentPty.created[0]!.id).locator("textarea")).toBeEditable()
     await expect.poll(() => persistentPty.sockets.map((socket) => socket.id)).toEqual([persistentPty.created[0]!.id])
-  })
-
-  test("double-clicking a terminal tab that is not selected yet starts renaming it", async ({ page }) => {
-    const { persistentPty } = await openSession(page, {
-      name: "Terminals",
-      persistentPty: {
-        initial: [
-          { id: "pty_first", sessionID: SESSION, title: "Build" },
-          { id: "pty_second", sessionID: SESSION, title: "Deploy" },
-        ],
-      },
-    })
-
-    await page.getByRole("tablist", { name: "Session view", exact: true }).getByRole("tab", { name: "More..." }).click()
-    await page
-      .getByRole("dialog", { name: "More options", exact: true })
-      .getByRole("button", { name: "Terminal" })
-      .click()
-
-    const panel = page.locator("#terminal-panel")
-    await expect.poll(() => persistentPty.sockets.map((socket) => socket.id)).toEqual(["pty_first"])
-    const field = panel.getByRole("textbox", { name: "Rename", exact: true })
-    await panel.getByText("Deploy", { exact: true }).dblclick()
-    await expect(field).toBeFocused()
-    // The terminal connects after it mounts and asks for focus.
-    await expect.poll(() => persistentPty.sockets.map((socket) => socket.id)).toEqual(["pty_first", "pty_second"])
-    await expect(field).toBeFocused()
   })
 
   test("Escape cancels a terminal rename and Enter renames once", async ({ page }) => {

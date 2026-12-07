@@ -33,7 +33,7 @@ import { ProviderShared } from "../src/protocols/shared.js"
 import { Framing } from "../src/route/framing.js"
 import { it } from "./lib/effect.js"
 
-const model = new LanguageModel({
+const model = LanguageModel.make({
   id: ModelID.make("fake-model"),
   provider: ProviderID.make("fake-provider"),
   api: OpenAIChat.api,

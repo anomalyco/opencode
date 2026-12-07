@@ -324,7 +324,7 @@ pub(crate) enum Extra {
     /// The box that holds the host's code view of the claimed fence: its background restyles with the theme.
     Fence(View),
     /// The image.
-    Image(opentui::widget::ImageView),
+    Image(ImageNode),
     /// In the tree before, a subtree that the tree being adopted holds again; its widget moved to wherever the tree
     /// has its id now.
     Taken,
@@ -553,7 +553,7 @@ impl Tree {
     }
 
     /// Calls `f` with each image widget the tree shows and its source, in the items of its lists too.
-    pub(crate) fn each_image(&self, f: &mut dyn FnMut(&Source, &opentui::widget::ImageView)) {
+    pub(crate) fn each_image(&self, f: &mut dyn FnMut(&Source, &ImageNode)) {
         each(&self.nodes, &mut |node| {
             if let (Node::Image { content, .. }, Extra::Image(image)) = (&node.node, &node.extra) {
                 f(content, image);
@@ -1807,11 +1807,19 @@ impl Pass<'_, '_> {
                 let (reread, fit_changed) = (was != content, had != fit);
                 let Extra::Image(image) = &mut old.extra else { unreachable!() };
                 if fit_changed {
-                    image.fit(image_fit(*fit));
+                    image.view.fit(image_fit(*fit));
                     count(|work| work.set += 1);
                 }
                 if reread {
-                    image.image(decoded(self.env, content));
+                    // A new picture of the size the node shows, still decoding: the node keeps showing its previous
+                    // picture until the host swaps the new one in as it decodes (`Shows::show`), so a changed image
+                    // never shows an empty frame. One of another size, as after a change of the cell size, shows
+                    // nothing meanwhile, as one that does not decode does.
+                    let picture = (self.env.image)(content);
+                    if !matches!(picture, Picture::Decoding(width, height) if image.shown.get() == Some((width, height)))
+                    {
+                        image.set(ready(picture));
+                    }
                     count(|work| work.set += 1);
                 }
                 old.node = new.clone();
@@ -2284,9 +2292,13 @@ impl Pass<'_, '_> {
                 (code.as_any(), Extra::Code(code, text))
             }
             Node::Image { content, fit, layout, .. } => {
-                let image = opentui::widget::ImageView::new(app).fit(image_fit(*fit)).image(decoded(env, content));
-                lay_out(&image, layout);
-                (image.as_any(), Extra::Image(image))
+                let image = ImageNode {
+                    view: opentui::widget::ImageView::new(app).fit(image_fit(*fit)),
+                    shown: Cell::new(None),
+                };
+                image.set(ready((env.image)(content)));
+                lay_out(&image.view, layout);
+                (image.view.as_any(), Extra::Image(image))
             }
             Node::Diff { content, view, filetype, wrap, padding, .. } => {
                 let text = self.text(content);
@@ -2605,11 +2617,25 @@ fn paint_field(field: &Field, theme: &Theme) {
     }
 }
 
-/// The image `source` decoded to, once its worker is done.
-fn decoded(env: &Env<'_>, source: &Source) -> Option<opentui::native::Image> {
-    match (env.image)(source) {
+/// The image of `picture`, once its worker is done.
+fn ready(picture: Picture) -> Option<opentui::native::Image> {
+    match picture {
         Picture::Ready(image) => Some(image),
-        Picture::Pending | Picture::Over => None,
+        Picture::Decoding(..) | Picture::Pending | Picture::Over => None,
+    }
+}
+
+/// An image node's widget, and the size of the picture it shows.
+pub(crate) struct ImageNode {
+    view: opentui::widget::ImageView,
+    shown: Cell<Option<(u32, u32)>>,
+}
+
+impl ImageNode {
+    /// Shows `image`, or nothing; the picture shown before goes with it.
+    pub(crate) fn set(&self, image: Option<opentui::native::Image>) {
+        self.shown.set(image.as_ref().and_then(|image| image.info().ok()).map(|info| (info.width, info.height)));
+        self.view.image(image);
     }
 }
 

@@ -3,10 +3,11 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
 import { HttpClientRequest } from "effect/http"
-import type { Server, ServerResponse } from "node:http"
+import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
@@ -64,11 +65,6 @@ const nonRetryableSharingCodes = [
   "chatpass_v2_scope_not_authorized",
   "chatpass_v2_invalid_authorization_context",
 ]
-type Pkce = {
-  verifier: string
-  challenge: string
-}
-
 type TokenResponse = {
   access_token: string
   refresh_token: string
@@ -121,9 +117,9 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
         const storedHostID = yield* storage.get("chatgpt-agent-host-id")
         const hostID = typeof storedHostID === "string" ? storedHostID : `urn:uuid:${crypto.randomUUID()}`
         if (typeof storedHostID !== "string") yield* storage.set("chatgpt-agent-host-id", hostID)
-        const pkce = yield* Effect.promise(generatePKCE)
-        const state = randomValue()
-        const nonce = randomValue()
+        const pkce = yield* OauthLoopback.pkce()
+        const state = OauthLoopback.random()
+        const nonce = OauthLoopback.random()
         // Each issued client only accepts its own ChatGPT account. Signing in while connected adds another account,
         // which needs a new client, unless the active connection has expired and this reconnects it.
         const metadata = Option.getOrUndefined(decodeMetadata(active()?.metadata))
@@ -132,49 +128,48 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
         const savedID = reconnect?.clientID
         // `response` is the browser's pending callback request; a pasted redirect has none.
         const received = yield* Deferred.make<{ code: string; clientID?: string; response?: ServerResponse }, Error>()
-        // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
-        const { createServer } = yield* Effect.promise(() => import("node:http"))
-        const server = createServer((request, response) => {
-          const url = new URL(request.url ?? "/", "http://127.0.0.1")
-          if (url.pathname !== "/auth/callback") {
-            response.writeHead(404).end("Not found")
-            return
-          }
-          const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
-          const authorizationCode = url.searchParams.get("code")
-          if (error) {
-            Deferred.doneUnsafe(received, Exit.fail(new Error(error)))
-            response
-              .writeHead(400, { "Content-Type": "text/html" })
-              .end(
-                url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
-                  ? OauthCallbackPage.cancelled({ provider: "ChatGPT" })
-                  : OauthCallbackPage.error(error, { provider: "ChatGPT" }),
+        const { port } = yield* OauthLoopback.listenLoopback({
+          port: 0,
+          handler: (request, response) => {
+            const url = new URL(request.url ?? "/", "http://127.0.0.1")
+            if (url.pathname !== "/auth/callback") {
+              response.writeHead(404).end("Not found")
+              return
+            }
+            const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+            const authorizationCode = url.searchParams.get("code")
+            if (error) {
+              Deferred.doneUnsafe(received, Exit.fail(new Error(error)))
+              response
+                .writeHead(400, { "Content-Type": "text/html" })
+                .end(
+                  url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                    ? OauthCallbackPage.cancelled({ provider: "ChatGPT" })
+                    : OauthCallbackPage.error(error, { provider: "ChatGPT" }),
+                )
+              return
+            }
+            if (!authorizationCode || url.searchParams.get("state") !== state) {
+              const message = authorizationCode ? "Invalid OAuth state" : "Missing authorization code"
+              Deferred.doneUnsafe(received, Exit.fail(new Error(message)))
+              response
+                .writeHead(400, { "Content-Type": "text/html" })
+                .end(OauthCallbackPage.error(message, { provider: "ChatGPT" }))
+              return
+            }
+            if (
+              !Deferred.doneUnsafe(
+                received,
+                Exit.succeed({
+                  code: authorizationCode,
+                  clientID: url.searchParams.get("client_id") ?? undefined,
+                  response,
+                }),
               )
-            return
-          }
-          if (!authorizationCode || url.searchParams.get("state") !== state) {
-            const message = authorizationCode ? "Invalid OAuth state" : "Missing authorization code"
-            Deferred.doneUnsafe(received, Exit.fail(new Error(message)))
-            response
-              .writeHead(400, { "Content-Type": "text/html" })
-              .end(OauthCallbackPage.error(message, { provider: "ChatGPT" }))
-            return
-          }
-          if (
-            !Deferred.doneUnsafe(
-              received,
-              Exit.succeed({
-                code: authorizationCode,
-                clientID: url.searchParams.get("client_id") ?? undefined,
-                response,
-              }),
             )
-          )
-            response.writeHead(409).end("OAuth callback already received")
+              response.writeHead(409).end("OAuth callback already received")
+          },
         })
-        const port = yield* listen(server)
-        yield* Effect.addFinalizer(() => Effect.sync(() => server.close()))
         const redirect = `http://127.0.0.1:${port}/auth/callback`
         return {
           mode: "auto" as const,
@@ -182,16 +177,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
           instructions: "Complete authorization in your browser. This window will close automatically.",
           callback: Effect.gen(function* () {
             const result = yield* Deferred.await(received)
-            const respond = (error?: string) =>
-              Effect.sync(() =>
-                result.response
-                  ?.writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
-                  .end(
-                    error
-                      ? OauthCallbackPage.error(error, { provider: "ChatGPT" })
-                      : OauthCallbackPage.success({ provider: "ChatGPT" }),
-                  ),
-              )
+            const respond = (error?: string) => OauthLoopback.answer(result.response, "ChatGPT", error)
             return yield* Effect.gen(function* () {
               // Reauthorization callbacks may omit the client ID; reuse the one this attempt started with.
               if (savedID && result.clientID && result.clientID !== savedID)
@@ -243,19 +229,6 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
       ),
     revoke: (value) => revoke(value, app),
   }) satisfies IntegrationOAuthMethodRegistration
-
-function listen(server: Server) {
-  return Effect.callback<number, Error>((resume) => {
-    const onError = (error: Error) => resume(Effect.fail(error))
-    server.once("error", onError)
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", onError)
-      const address = server.address()
-      if (!address || typeof address === "string") return resume(Effect.fail(new Error("Missing OAuth callback port")))
-      resume(Effect.succeed(address.port))
-    })
-  })
-}
 
 export const ChatGPTPlugin = define({
   id: "opencode.provider.chatgpt",
@@ -383,7 +356,7 @@ function headers(app: App.Info) {
   return { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": App.useragent(app) }
 }
 
-function exchange(code: string, clientID: string, redirect: string, pkce: Pkce, app: App.Info) {
+function exchange(code: string, clientID: string, redirect: string, pkce: OauthLoopback.Pkce, app: App.Info) {
   return request<TokenResponse>(tokenURL, {
     method: "POST",
     headers: headers(app),
@@ -502,24 +475,9 @@ function credential(tokens: TokenResponse, metadata: typeof Metadata.Type) {
   })
 }
 
-async function generatePKCE(): Promise<Pkce> {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-  const verifier = Array.from(crypto.getRandomValues(new Uint8Array(43)), (byte) => chars[byte % chars.length]).join("")
-  const challenge = base64UrlEncode(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
-  return { verifier, challenge }
-}
-
-function randomValue() {
-  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
-}
-
-function base64UrlEncode(buffer: ArrayBuffer) {
-  return Buffer.from(buffer).toString("base64url")
-}
-
 function authorizeURL(
   redirect: string,
-  pkce: Pkce,
+  pkce: OauthLoopback.Pkce,
   state: string,
   nonce: string,
   savedID: string | undefined,

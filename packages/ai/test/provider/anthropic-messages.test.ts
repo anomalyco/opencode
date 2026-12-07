@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -242,7 +243,7 @@ describe("Anthropic Messages route", () => {
     Effect.gen(function* () {
       const fast = { ...request, native: { speed: "fast" } }
       const compiled = yield* compileRequest(fast)
-      const prepared = yield* prepareTransport(compiled.model.api, compiled.body, fast)
+      const prepared = yield* prepareTransport(internal(compiled.model.api), compiled.body, fast)
 
       expect(compiled.body.speed).toBe("fast")
       expect(prepared.request.headers["anthropic-beta"]).toBe("interleaved-thinking-2025-05-14,fast-mode-2026-02-01")
