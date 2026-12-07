@@ -251,14 +251,15 @@ export function createHomeSessionsController(home: HomeController) {
     )
   })
 
-  const allRecords = createMemo(() =>
+  const recordsFor = (sessions: () => SessionInfo[]) =>
     buildHomeSessionRecords({
-      sessions: indexedSessions,
+      sessions,
       projectDirectories,
       projects: home.project.list,
       resolveProject: (session) => home.server.focusedContext()?.projects.forSession(session),
-    }),
-  )
+    })
+
+  const allRecords = createMemo(() => recordsFor(indexedSessions))
 
   const records = createMemo(() => allRecords().slice(0, HOME_SESSION_LIMIT))
   const groups = createMemo(() => groupSessions(records(), language))
@@ -464,6 +465,7 @@ export function createHomeSessionsController(home: HomeController) {
       loading: () => selectHomeSessionsSearchLoading(load()),
       retry: () => dispatchLoad({ type: "retry" }),
       searchRecords: allRecords,
+      searchRecordsFor: recordsFor,
     },
     platform: {
       desktop: platform.platform === "desktop",

@@ -4,6 +4,7 @@ import { useServers } from "@/runtime/server/registry"
 import { displayName } from "@opencode/ui/project-avatar"
 import { sessionLabel } from "@/session/title"
 import { makeEventListener } from "@solid-primitives/event-listener"
+import { createQuery } from "@tanstack/solid-query"
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import type { HomeController } from "../model"
 import {
@@ -12,6 +13,7 @@ import {
   type HomeSessionRecord,
   type HomeSessionsController,
 } from "./controller"
+import { homeSessionSearchQuery } from "./queries"
 import {
   INITIAL_HOME_SESSION_SEARCH_STATE,
   selectSearchExact,
@@ -24,6 +26,8 @@ import {
   type HomeSessionSearchEffect,
   type HomeSessionSearchEvent,
 } from "./search-machine"
+
+const HOME_SESSION_SEARCH_DEBOUNCE_MS = 150
 
 type HomeSessionSearchSource = Pick<HomeSessionsController, "data" | "session">
 
@@ -80,14 +84,53 @@ export function createHomeSessionSearchController(
     )
   }
 
-  const results = createMemo(() => {
+  const localResults = createMemo(() => {
     const value = query().toLowerCase()
 
     if (!value) return []
 
-    const records = sessions.data
+    return sessions.data
       .searchRecords()
       .filter((record) => `${sessionLabel(record.session)} ${record.projectName}`.toLowerCase().includes(value))
+  })
+
+  // A typed search asks the focused server once the user pauses. Local matches show in the meantime.
+  const [remoteQuery, setRemoteQuery] = createSignal("")
+  let remoteTimer: ReturnType<typeof setTimeout> | undefined
+
+  createEffect(() => {
+    const value = query()
+    clearTimeout(remoteTimer)
+    remoteTimer = undefined
+
+    if (untrack(remoteQuery) !== value) setRemoteQuery("")
+
+    if (!value) return
+
+    remoteTimer = setTimeout(() => setRemoteQuery(value), HOME_SESSION_SEARCH_DEBOUNCE_MS)
+  })
+
+  onCleanup(() => clearTimeout(remoteTimer))
+
+  const remote = createQuery(() =>
+    homeSessionSearchQuery(home.server.focused(), home.server.focusedContext(), remoteQuery()),
+  )
+
+  const remoteSessions = createMemo(() => {
+    if (!query() || remoteQuery() !== query()) return []
+
+    return remote.data?.() ?? []
+  })
+
+  const remotePending = createMemo(() => !!query() && (remoteQuery() !== query() || remote.isFetching))
+
+  const results = createMemo(() => {
+    if (!query()) return []
+
+    const records = sessions.data.searchRecordsFor(() => [
+      ...localResults().map((record) => record.session),
+      ...remoteSessions(),
+    ])
 
     const exact = selectSearchExact(searchState())
 
@@ -184,7 +227,10 @@ export function createHomeSessionSearchController(
       close,
     },
     result: {
-      loading: () => sessions.data.loading() || selectSearchLookingUp(searchState()),
+      loading: () =>
+        sessions.data.loading() ||
+        selectSearchLookingUp(searchState()) ||
+        (results().length === 0 && remotePending()),
       list: results,
       groups,
       active,

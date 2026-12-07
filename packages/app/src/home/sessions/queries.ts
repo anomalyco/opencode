@@ -1,4 +1,4 @@
-import type { SessionInfo } from "@opencode/client/promise"
+import type { SessionInfo, SessionListInput } from "@opencode/client/promise"
 import { queryOptions, skipToken } from "@tanstack/solid-query"
 import type { ServerConnection } from "@/runtime/server/registry"
 import type { ServerCtx } from "@/runtime/server/runtime"
@@ -9,8 +9,44 @@ import { looksLikeSessionID } from "@/session/search"
 import { HOME_SESSION_INDEX_LIMIT, loadHomeSessionIndex } from "./index"
 import { HOME_SESSIONS_FETCH_TIMEOUT_MS } from "./load-machine"
 
+export const HOME_SESSION_SEARCH_LIMIT = 50
+
+type SessionList = (
+  input: SessionListInput,
+  options: { signal?: AbortSignal },
+) => Promise<{ data: SessionInfo[] }>
+
 // Keep the immutable result opaque so Solid Query does not recursively unwrap every session on mount.
 const selectSessions = (sessions: SessionInfo[]) => () => sessions
+
+export async function listHomeSessionSearch(list: SessionList, search: string, signal?: AbortSignal) {
+  const result = await list(
+    { parentID: null, search, archived: false, limit: HOME_SESSION_SEARCH_LIMIT },
+    { signal },
+  )
+
+  return result.data
+}
+
+/** Server-wide title search on one connection; the caller merges it with the sessions the client already holds. */
+export function homeSessionSearchQuery(
+  conn: ServerConnection.Any | undefined,
+  ctx: ServerCtx | undefined,
+  search: string,
+) {
+  return queryOptions({
+    queryKey: ["home-session-search", conn, search] as const,
+    queryFn:
+      ctx && search
+        ? ({ signal }) =>
+            listHomeSessionSearch((input, options) => ctx.sdk.api.session.list(input, options), search, signal)
+        : skipToken,
+    retry: false,
+    staleTime: 30_000,
+    gcTime: 30_000,
+    select: selectSessions,
+  })
+}
 
 export function homeSessionsQuery(conn: ServerConnection.Any | undefined, ctx: ServerCtx | undefined) {
   return queryOptions({
