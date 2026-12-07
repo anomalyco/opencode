@@ -57,8 +57,10 @@ interface ToolContinuation {
 
 interface Entry {
   readonly lock: Semaphore.Semaphore
+  waiters: number
   process?: LiveProcess
   record?: SessionRecord.Record
+  unpersisted?: boolean
   configDir?: string
   idle?: Fiber.Fiber<void, never>
   active?: Fiber.Fiber<unknown, unknown>
@@ -109,19 +111,56 @@ export function registry() {
     )
   }, Effect.uninterruptible)
 
-  const armIdle = Effect.fn("ClaudeSessions.armIdle")(function* (entry: Entry, delay: number = IDLE_MS) {
-    if (entry.idle) yield* Fiber.interrupt(entry.idle)
-    entry.idle = yield* Effect.sleep(delay).pipe(
-      Effect.andThen(entry.lock.withPermit(stop(entry))),
+  const evictIfIdle = (sessionID: string | undefined, entry: Entry) => {
+    if (
+      sessionID &&
+      entry.waiters === 0 &&
+      !entry.active &&
+      !entry.process &&
+      !entry.idle &&
+      !entry.unpersisted &&
+      entries.get(sessionID) === entry
+    )
+      entries.delete(sessionID)
+  }
+
+  const armIdle = Effect.fn("ClaudeSessions.armIdle")(function* (
+    sessionID: string,
+    entry: Entry,
+    delay: number = IDLE_MS,
+  ) {
+    if (entry.idle) {
+      yield* Fiber.interrupt(entry.idle)
+      entry.idle = undefined
+    }
+    let self: Fiber.Fiber<void, never> | undefined
+    const fiber = yield* Effect.sleep(delay).pipe(
+      Effect.andThen(
+        entry.lock.withPermit(
+          stop(entry).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (self !== undefined && entry.idle === self) entry.idle = undefined
+                evictIfIdle(sessionID, entry)
+              }),
+            ),
+          ),
+        ),
+      ),
       Effect.catch((error) => Effect.logWarning(error)),
       Effect.forkDetach,
     )
+    self = fiber
+    entry.idle = fiber
   })
 
   const closeEntry = Effect.fn("ClaudeSessions.closeEntry")(function* (entry: Entry) {
     if (entry.active) yield* Fiber.interrupt(entry.active)
     // The active turn's finalizer can install a new idle timer.
-    if (entry.idle) yield* Fiber.interrupt(entry.idle)
+    if (entry.idle) {
+      yield* Fiber.interrupt(entry.idle)
+      entry.idle = undefined
+    }
     yield* entry.lock.withPermit(stop(entry)).pipe(Effect.catch((error) => Effect.logWarning(error)))
   })
 
@@ -332,7 +371,9 @@ export function registry() {
               })
             : undefined
         entry.record = { claudeSessionID: session.id, history, interrupted: interrupted && !completed }
+        entry.unpersisted = true
         yield* records.set(request.sessionID, entry.record, request.connection?.CLAUDE_CONFIG_DIR)
+        entry.unpersisted = false
       })
 
       yield* step.pipe(
@@ -361,7 +402,7 @@ export function registry() {
       // A turn waiting for tool results is still busy. Subagents, permission prompts and questions can take longer
       // than IDLE_MS, so idle() starts the timer once OpenCode stops running the session.
       if (entry.process?.waiting) return
-      yield* armIdle(entry)
+      yield* armIdle(request.sessionID, entry)
     })
 
     const branch = Effect.fn("ClaudeSessions.branch")(function* (
@@ -380,6 +421,7 @@ export function registry() {
         claudeMessageID: checkpoint.claudeMessageID ? fork.messages.get(checkpoint.claudeMessageID) : undefined,
       }))
       entry.record = { claudeSessionID: fork.sessionID, history }
+      entry.unpersisted = true
       return boundary.start
     }, Effect.uninterruptible)
 
@@ -395,7 +437,15 @@ export function registry() {
       })
       // Hold the source only while copying its settled prefix, never during side-call inference.
       if (!source) return yield* copy
-      return yield* source.lock.withPermit(copy)
+      source.waiters++
+      return yield* source.lock.withPermit(copy).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            source.waiters--
+            evictIfIdle(sourceID, source)
+          }),
+        ),
+      )
     })
 
     const prepare = Effect.fn("ClaudeSessions.prepare")(function* (entry: Entry, request: Request) {
@@ -414,15 +464,22 @@ export function registry() {
       }
 
       const configDir = request.connection?.CLAUDE_CONFIG_DIR
-      if (entry.configDir !== configDir) entry.record = undefined
+      if (entry.configDir !== configDir) {
+        entry.record = undefined
+        entry.unpersisted = false
+      }
       entry.configDir = configDir
-      if (!entry.record) entry.record = yield* records.get(request.sessionID, configDir)
+      if (!entry.record) {
+        entry.record = yield* records.get(request.sessionID, configDir)
+        entry.unpersisted = false
+      }
       const decision = SyncDecision.decide(request.prompt, entry.record)
       const start = yield* Effect.gen(function* () {
         if (decision.kind === "fresh" || decision.kind === "changed") {
           yield* stop(entry)
           const previous = entry.record
           entry.record = undefined
+          entry.unpersisted = false
           if (decision.kind === "changed") return yield* branch(entry, request, previous)
           if (!previous) return yield* snapshot(entry, request)
           return decision.start
@@ -432,6 +489,7 @@ export function registry() {
         const exists = yield* attempt(() => input.io.sessionExists(sessionID, configDir))
         if (exists) return decision.start
         entry.record = undefined
+        entry.unpersisted = false
         return 0
       })
 
@@ -444,6 +502,7 @@ export function registry() {
         if (!result) {
           yield* stop(entry)
           entry.record = undefined
+          entry.unpersisted = false
           return { start: 0, continuation: undefined }
         }
         continuation.results.push({ id, result })
@@ -461,11 +520,11 @@ export function registry() {
       if (request.sessionID) {
         const existing = entries.get(request.sessionID)
         if (existing) return existing
-        const entry: Entry = { lock: Semaphore.makeUnsafe(1) }
+        const entry: Entry = { lock: Semaphore.makeUnsafe(1), waiters: 0 }
         entries.set(request.sessionID, entry)
         return entry
       }
-      const entry: Entry = { lock: Semaphore.makeUnsafe(1) }
+      const entry: Entry = { lock: Semaphore.makeUnsafe(1), waiters: 0 }
       temporary.add(entry)
       return entry
     }
@@ -474,31 +533,41 @@ export function registry() {
       const connection = asked.connection && ClaudeQueryOptions.withoutDefaultFolder(asked.connection, input.io)
       const request = { ...asked, connection }
       const entry = entryFor(request)
-      yield* entry.lock.withPermit(
-        Effect.gen(function* () {
-          if (entry.idle) {
-            yield* Fiber.interrupt(entry.idle)
-            entry.idle = undefined
-          }
-          entry.active = yield* Effect.withFiber(Effect.succeed)
-          const prepared = yield* prepare(entry, request)
-          yield* turn(entry, request, prepared.start, prepared.continuation)
-        }).pipe(Effect.ensuring(release(entry, request))),
-      )
+      entry.waiters++
+      yield* entry.lock
+        .withPermit(
+          Effect.gen(function* () {
+            if (entry.idle) {
+              yield* Fiber.interrupt(entry.idle)
+              entry.idle = undefined
+            }
+            entry.active = yield* Effect.withFiber(Effect.succeed)
+            const prepared = yield* prepare(entry, request)
+            yield* turn(entry, request, prepared.start, prepared.continuation)
+          }).pipe(Effect.ensuring(release(entry, request))),
+        )
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              entry.waiters--
+              evictIfIdle(request.sessionID, entry)
+            }),
+          ),
+        )
     })
 
     const idle = Effect.fn("ClaudeSessions.idle")(function* (sessionID: string) {
       const entry = entries.get(sessionID)
       // Other processes already have a timer, and a running request starts one when it ends.
       if (!entry?.process?.waiting || entry.active) return
-      yield* armIdle(entry)
+      yield* armIdle(sessionID, entry)
     })
 
     const retire = Effect.fn("ClaudeSessions.retire")(function* (sessionID: string) {
       const entry = entries.get(sessionID)
       if (!entry || entry.active) return
       // Runs as the idle timer, so the caller does not wait for the process to exit and a new request cancels it.
-      yield* armIdle(entry, 0)
+      yield* armIdle(sessionID, entry, 0)
     })
 
     const remove = Effect.fn("ClaudeSessions.remove")(function* (sessionID: string) {

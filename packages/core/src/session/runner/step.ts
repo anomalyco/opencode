@@ -24,6 +24,8 @@ import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
+import { LiveText } from "./live-text.js"
+import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
@@ -83,6 +85,13 @@ export const make = Effect.gen(function* () {
   const toolOutput = yield* ToolOutput.Service
 
   const attempt = Effect.fn("SessionStep.attempt")(function* (input: Input) {
+    // Registered first so LIFO scope teardown clears live overlays after forked tool fibers stop.
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        LiveText.clear(input.assistantMessageID)
+        LiveToolMetadata.clear(input.assistantMessageID)
+      }),
+    )
     // The start snapshot only has to exist before local tools run, which cannot happen before Step.Started,
     // so it is captured while the provider request is in flight instead of delaying it.
     const pendingStartSnapshot = yield* snapshots.capture().pipe(Effect.forkScoped)
