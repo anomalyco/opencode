@@ -1,6 +1,7 @@
 import { Generate } from "@opencode/core/generate"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { Location } from "@opencode/core/location"
+import { Plugin } from "@opencode/core/plugin"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AbsolutePath } from "@opencode/core/schema"
 import {
@@ -24,9 +25,12 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
     const global = yield* Global.Service
     const locations = yield* LocationServiceMap.Service
     const videos = yield* VideoGeneration.Service
+    // Each request waits for the location's plugins, which add the providers and models it names: a cold location
+    // activates them in the background, and a request before then finds no such model.
     const services = locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))
     const text = Effect.fn("server.generate.text")(
       function* (request: { readonly payload: { readonly prompt: string; readonly model?: Model.Ref } }) {
+        yield* Plugin.awaitActivation
         const generate = yield* Generate.Service
         return { data: { text: yield* generate.text(request.payload).pipe(Effect.mapError(generateError)) } }
       },
@@ -35,6 +39,7 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
     )
     const image = Effect.fn("server.generate.image")(
       function* (request: { readonly payload: ImageRequest }) {
+        yield* Plugin.awaitActivation
         const generate = yield* Generate.Service
         return { data: yield* generate.image(request.payload).pipe(Effect.mapError(generateError)) }
       },
@@ -49,6 +54,7 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
             message: "Decision question names must be unique",
             field: "questions",
           })
+        yield* Plugin.awaitActivation
         const generate = yield* Generate.Service
         return { data: yield* generate.decisions(request.payload).pipe(Effect.mapError(generateError)) }
       },
@@ -57,6 +63,7 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
     )
     const videoCreate = Effect.fn("server.generate.video.create")(
       function* (request: { readonly payload: VideoRequest }) {
+        yield* Plugin.awaitActivation
         return {
           data: yield* videos.start(Generate.videoInput(request.payload)).pipe(Effect.mapError(generateError)),
         }

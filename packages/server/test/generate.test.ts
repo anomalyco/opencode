@@ -3,8 +3,9 @@ import path from "node:path"
 import { expect } from "bun:test"
 import { Config } from "@opencode/core/config"
 import { Generate } from "@opencode/core/generate"
+import { Plugin } from "@opencode/core/plugin"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Effect, Layer, Predicate } from "effect"
+import { Deferred, Effect, Fiber, Layer, Predicate } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
@@ -75,6 +76,63 @@ it.live("uses base configuration without depending on process.cwd()", () =>
     expect(yield* request(handler, deprecatedPath)).toEqual({
       model: { providerID: "base", model: "default" },
     })
+  }),
+)
+
+it.live("waits for the location's plugins before generating", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-generate-plugins-")))
+    // Plugins add the providers and models a request names: a cold location has none until they are active.
+    const activated = yield* Deferred.make<void>()
+    let generated = false
+    const handler = yield* ServerFetch.make(
+      {
+        database: { path: ":memory:" },
+        config: { directory: tmp.path },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      },
+      {
+        overrides: [
+          Plugin.node.replace(
+            Layer.mock(Plugin.Service, {
+              awaitActivation: Deferred.await(activated),
+              hold: () => Effect.succeed(Effect.void),
+            }),
+          ),
+          Generate.node.replace(
+            makeLocationNode({
+              service: Generate.Service,
+              layer: Layer.succeed(
+                Generate.Service,
+                Generate.Service.of({
+                  text: () => Effect.sync(() => ((generated = true), "{}")),
+                  image: () => Effect.die("unused"),
+                  decisions: () => Effect.die("unused"),
+                  video: {
+                    start: () => Effect.die("unused"),
+                    status: () => Effect.die("unused"),
+                    result: () => Effect.die("unused"),
+                    cancel: () => Effect.die("unused"),
+                  },
+                }),
+              ),
+              deps: [],
+            }),
+          ),
+        ],
+      },
+    )
+
+    const response = yield* request(handler, new URL("http://opencode.local/api/experimental/generate/text")).pipe(
+      Effect.forkChild,
+    )
+    yield* Effect.sleep("100 millis")
+    expect(generated).toBe(false)
+
+    yield* Deferred.succeed(activated, undefined)
+    expect(yield* Fiber.join(response)).toEqual({})
+    expect(generated).toBe(true)
   }),
 )
 
