@@ -109,6 +109,7 @@ describe("Provider", () => {
         reasoningEffort: "high",
       }),
     ).toEqual({
+      transport: "websocket",
       compaction: { type: "native" },
       reasoningEffort: "high",
     })

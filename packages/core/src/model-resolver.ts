@@ -130,7 +130,10 @@ export interface Resolved {
   readonly compaction?: Provider.Compaction
   /** Prompt-cache settings from the provider, model and variant; omitted keeps the provider defaults. */
   readonly cache?: Provider.Cache
-  /** Provider transport policy; omitted means HTTP. */
+  /**
+   * Provider, model or variant transport policy; omitted means HTTP. A WebSocket policy only takes effect on a
+   * channel-capable package such as `@opencode/ai/providers/openai/responses`; transport does not choose the package.
+   */
   readonly transport?: Provider.Transport
   /** Milliseconds without streamed data before a WebSocket exchange fails; `false` disables the limit. */
   readonly chunkTimeout?: number | false
@@ -564,7 +567,7 @@ export const layer = Layer.effect(
         compaction: runtimeInfo.settings?.compaction,
         cache: runtimeInfo.settings?.cache,
         // The WebSocket transport can't present a client certificate, so `tls` keeps the model on HTTP.
-        transport: Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,
+        transport: Provider.tls(runtimeInfo.settings ?? {}) ? "http" : runtimeInfo.settings?.transport,
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
       }
     })
