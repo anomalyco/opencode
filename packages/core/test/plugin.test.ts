@@ -671,6 +671,86 @@ it.effect("refreshes expired OAuth credentials through the context during activa
   }),
 )
 
+it.effect("a rejected Promise plugin OAuth authorize fails with its authorization error", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const integrations = yield* Integration.Service
+    const integrationID = Integration.ID.make("authorize-reject-fixture")
+    const methodID = Integration.MethodID.make("oauth")
+
+    yield* plugins.activate([
+      {
+        ...fromPromise({
+          id: "oauth-authorize-reject",
+          async setup(ctx) {
+            await ctx.integration.transform((editor) =>
+              editor.method.update({
+                integrationID,
+                method: { id: methodID, type: "oauth", label: "Fixture" },
+                authorize: () => Promise.reject(new Error("Invalid login")),
+              }),
+            )
+          },
+        }),
+        revision: "1",
+      },
+    ])
+    yield* plugins.awaitActivation
+
+    const error = yield* integrations.oauth.connect({ integrationID, methodID }).pipe(Effect.flip)
+    expect(error).toBeInstanceOf(Integration.AuthorizationError)
+    expect(error.message).toBe("Invalid login")
+  }),
+)
+
+it.effect("a rejected Promise plugin OAuth refresh fails with its authorization error", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const credentials = yield* Credential.Service
+    const integrations = yield* Integration.Service
+    const integrationID = Integration.ID.make("refresh-reject-fixture")
+    const methodID = Integration.MethodID.make("oauth")
+    const stored = yield* credentials.create({
+      integrationID,
+      label: "Fixture",
+      value: Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "expired-access",
+        refresh: "fixture-refresh",
+        expires: (yield* Clock.currentTimeMillis) + 60_000,
+      }),
+    })
+    yield* TestClock.adjust("2 minutes")
+
+    yield* plugins.activate([
+      {
+        ...fromPromise({
+          id: "oauth-refresh-reject",
+          async setup(ctx) {
+            await ctx.integration.transform((editor) =>
+              editor.method.update({
+                integrationID,
+                method: { id: methodID, type: "oauth", label: "Fixture" },
+                authorize: () => Promise.reject(new Error("unexpected authorization")),
+                refresh: () => Promise.reject(new Error("Refresh rejected")),
+              }),
+            )
+          },
+        }),
+        revision: "1",
+      },
+    ])
+    yield* plugins.awaitActivation
+
+    const error = yield* integrations.connection
+      .resolve({ type: "credential", method: "oauth", id: stored.id, label: stored.label })
+      .pipe(Effect.flip)
+    expect(error).toBeInstanceOf(Integration.AuthorizationError)
+    expect(error.message).toBe("Refresh rejected")
+  }),
+)
+
 it.effect("activates a saved credential through the context", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service

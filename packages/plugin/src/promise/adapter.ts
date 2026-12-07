@@ -500,8 +500,12 @@ export function fromPromise(plugin: Plugin) {
                         const revoke = input.revoke
                         editor.method.update({
                           ...input,
+                          // A rejected sign-in keeps its own error, which the client shows as is.
                           authorize: (answer) =>
-                            Effect.promise(() => input.authorize(answer)).pipe(
+                            Effect.tryPromise({
+                              try: () => input.authorize(answer),
+                              catch: (error) => error,
+                            }).pipe(
                               Effect.map((authorization) => {
                                 if (authorization.mode === "code")
                                   return {
@@ -523,7 +527,8 @@ export function fromPromise(plugin: Plugin) {
                           refresh:
                             refresh === undefined
                               ? undefined
-                              : (credential) => Effect.promise(() => refresh(credential)),
+                              : (credential) =>
+                                  Effect.tryPromise({ try: () => refresh(credential), catch: (error) => error }),
                           revoke:
                             revoke === undefined
                               ? undefined
