@@ -2,12 +2,12 @@
   "generated_at": "2026-12-08",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "65d023de3aa8f407743901e12e521d0ea9bcccab",
+  "upstream_head": "3d7498c78db12c0983081ba616f394d11ab5782a",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "cfe4b0d541",
-  "post_1114_commit_count": 1487,
-  "post_1114_in_ledger": 487,
+  "rune_desktop_head": "187243b350",
+  "post_1114_commit_count": 1488,
+  "post_1114_in_ledger": 488,
   "post_1114_skipped": 1000,
   "post_1114_skipped_breakdown": {
     "test-only": 69,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 606
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 508,
+  "total_ledger_rows": 509,
   "status_counts": {
     "have it": 372,
-    "not applicable": 134,
+    "not applicable": 135,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -13404,6 +13404,36 @@
         "apps/desktop/src/session/timeline/subagents.rs"
       ],
       "status_evidence": "Ported in #2645 (cfe4b0d541): adds provider_mark::icon_for (vendor prefix -> canonical -> bare ID, skipping synthetic), resolves provider_icon on SubagentModel, renders the 16x16 provider logo (falling back to activity ring) with a leading-side model + capitalized effort tooltip in features/subagents/src/lib.rs, and adds a divider before scripts/shells.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-488",
+      "window": "post-1120",
+      "pr": 66209,
+      "sha": "3d7498c78d",
+      "title": "feat(core): store artifacts in their own table",
+      "merged": "2026-12-07",
+      "packages": [
+        "core",
+        "server",
+        "schema",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/core/src/artifact.ts",
+        "packages/core/src/artifact/sql.ts",
+        "packages/server/src/handlers/artifact.ts",
+        "packages/protocol/src/groups/artifact.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Moves artifact storage from KV into a dedicated SQLite table, adding omitted and source fields to Artifact.Content and ProviderNotFoundError to artifact get/delete endpoints.",
+      "size": "L",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side core SQLite migration and protocol/generated TypeScript client types only; Rune desktop has no /api/artifact client consumer.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
