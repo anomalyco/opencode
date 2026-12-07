@@ -56,6 +56,7 @@ test("clicking a backfilled thought group toggles it", async () => {
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -66,11 +67,12 @@ test("clicking a backfilled thought group toggles it", async () => {
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await setup.waitForFrame((frame) => frame.includes("Turn 13 answer"))
     setup.mockInput.pressKey("g", { ctrl: true })
     await setup.waitForFrame((frame) => frame.includes("Turn 00 prompt"))

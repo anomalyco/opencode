@@ -778,7 +778,7 @@ describe("MachineTools", () => {
       yield* base.files.write(source, payload)
       const registry = yield* setup("machines")
       const machines = yield* Machines.Service
-      if (input.customRelays) machines.setCustomRelays(true)
+      if (input.customRelays) machines.configureRelays("custom")
       const gpuEntered = yield* Deferred.make<void>()
       const proEntered = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -830,7 +830,7 @@ describe("MachineTools", () => {
         read: (file: string, range?: { readonly offset: number; readonly length: number }) =>
           base.files.read(file, range).pipe(
             Effect.tap(() => {
-              // 1st read is copyGpu chunk 0; 2nd read is copyPro chunk 0 right before entering withRelayBulkPermit.
+              // 1st read is copyGpu chunk 0; 2nd read is copyPro chunk 0 right before entering transferPolicy.gateWrite.
               if (file === source && ++sourceReads === 2) Deferred.doneUnsafe(proChunkRead, Effect.void)
               return Effect.void
             }),
@@ -949,4 +949,44 @@ describe("MachineTools", () => {
       expectedChunks: [150_000],
     }),
   )
+
+  on.effect("re-evaluates chunkBytes per chunk when a link switches between relayed and direct mid-copy", () => {
+    const work = path.join(filesystemRoot, "opencode-machine-relay-failover-copy")
+    const base = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
+    const source = path.join(work, "payload.bin")
+    let pathMode: "relayed" | "direct" = "relayed"
+    let reads = 0
+    const environment = {
+      ...base,
+      files: {
+        ...base.files,
+        read: (file: string, range?: { readonly offset: number; readonly length: number }) =>
+          base.files.read(file, range).pipe(
+            Effect.tap(() => {
+              if (file === source && ++reads === 1) pathMode = "direct"
+              return Effect.void
+            }),
+          ),
+      },
+    }
+    return Effect.gen(function* () {
+      yield* base.files.mkdir(work)
+      const payload = makePayload(200_000)
+      yield* base.files.write(source, payload)
+
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      const gpuWrites: number[] = []
+      const gpu = yield* paired(machines, "gpu", undefined, {
+        describe: () => ({ type: "iroh", route: { path: pathMode, rtt: pathMode === "relayed" ? 180 : 12 } }),
+        writes: gpuWrites,
+      })
+      yield* gpu.files.mkdir("/out")
+
+      yield* copyCall(registry, source, "gpu:/out/failover.bin", "call-failover")
+
+      expect(gpuWrites).toEqual([64 * 1024, 200_000 - 64 * 1024])
+      expect((yield* gpu.files.read("/out/failover.bin")).bytes).toEqual(payload)
+    }).pipe(Effect.provide(makeGraph({ environment, directory: work })))
+  })
 })

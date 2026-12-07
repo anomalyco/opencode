@@ -718,6 +718,12 @@ impl Inner {
             .is_some_and(|session| tui.data.read(|state| state.status(session)) == SessionStatus::Running)
     }
 
+    /// Whether the footer shows the directory and branch, which a click opens. A running reply takes their place.
+    /// Quiet, a session leaves them to the sidebar's footer; the home screen's prompt stays as it is.
+    fn shows_location(&self, tui: &Tui) -> bool {
+        !self.running(tui) && !(self.session.is_some() && tui.settings.experiment("quiet-chrome"))
+    }
+
     pub(crate) fn location(&self, tui: &Tui) -> Location {
         let session = self.session.as_ref().and_then(|id| {
             tui.data.read(|state| state.session(id).map(|session| session.location.directory.0.clone()))
@@ -794,7 +800,6 @@ impl Inner {
                     model,
                     provider,
                     variant: selection.model.as_ref().and_then(|model| model.variant.clone()),
-                    speed: selection.model.as_ref().and_then(|model| catalog.speed(model)),
                     limit: tui.local.limit_label(),
                 }
             }
@@ -804,8 +809,6 @@ impl Inner {
             Mode::Shell => Display { agent: Some("Shell".into()), ..display },
             Mode::Normal => display,
         };
-        // Quiet chrome is for a session; the home screen's prompt stays as it is.
-        let quiet = self.session.is_some() && tui.settings.experiment("quiet-chrome");
         // Tinting produces an opaque border, even when the source token has alpha.
         let border =
             opencode_ui::theme::tint(theme.border.base, highlight, if display.agent.is_some() { 1.0 } else { 0.0 });
@@ -830,8 +833,7 @@ impl Inner {
                 (theme.text.base, theme.text.muted)
             };
             vec!["esc ".fg(key), (if armed { "again to interrupt" } else { "interrupt" }).fg(label)]
-        } else if quiet {
-            // Quiet, the directory and branch wait in the sidebar's footer.
+        } else if !self.shows_location(tui) {
             Vec::new()
         } else {
             let home = opencode_local::paths::home();
@@ -1034,7 +1036,7 @@ fn connect_location(inner: &Rc<Inner>) {
     inner.footer.on_hover(bind!(inner, |prompt, _, hovered| {
         prompt.hovered.set(hovered);
         if let Some(tui) = prompt.tui.upgrade() {
-            prompt.footer.mouse_pointer(opencode_ui::click_pointer(!prompt.running(&tui)));
+            prompt.footer.mouse_pointer(opencode_ui::click_pointer(prompt.shows_location(&tui)));
             prompt.refresh(&tui);
         }
     }));
@@ -1043,7 +1045,7 @@ fn connect_location(inner: &Rc<Inner>) {
             return;
         }
         let Some(tui) = prompt.tui.upgrade() else { return };
-        if !prompt.running(&tui) {
+        if prompt.shows_location(&tui) {
             crate::dialogs::working_directory::show(&tui, &prompt.location(&tui).directory);
         }
     }));
@@ -1164,12 +1166,12 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             autocomplete::cd::command(inner.this.clone()),
         ]),
         super::stash::layer(inner),
-        KeymapLayer::default().priority(1).bindings(["prompt.queue"]),
+        // `prompt.images.view` shares its default key with `session.media.view`; the draft's attachments come first.
+        KeymapLayer::default().priority(1).bindings(["prompt.queue", "prompt.images.view"]),
         KeymapLayer::default().bindings([
             "prompt.submit",
             "prompt.editor",
             "prompt.editor_context.clear",
-            "prompt.images.view",
             "prompt.stash",
             "prompt.stash.pop",
             "prompt.stash.list",

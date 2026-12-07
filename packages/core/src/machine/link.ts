@@ -274,20 +274,25 @@ const open = Effect.fnUntraced(function* (
   options: ServeOptions,
 ) {
   const persist = options.persist
-  const half = { sending: false, receiving: false }
+  const state = { sending: false, receiving: false, cleared: false }
+  const clear = () => {
+    if (!persist || state.cleared) return
+    state.cleared = true
+    persist(undefined)
+  }
   const save = () => {
+    if (!persist) return
+    if (state.sending || state.receiving) return clear()
     // A failed cipher ends the link: nothing is resumable.
     const transport = link.transport.snapshot()
-    persist?.(
-      Result.isSuccess(transport) && !half.sending && !half.receiving
-        ? {
-            machine: link.machine,
-            hello: link.hello,
-            ...(link.key === undefined ? {} : { key: link.key }),
-            transport: transport.success,
-          }
-        : undefined,
-    )
+    if (Result.isFailure(transport)) return clear()
+    state.cleared = false
+    persist({
+      machine: link.machine,
+      hello: link.hello,
+      ...(link.key === undefined ? {} : { key: link.key }),
+      transport: transport.success,
+    })
   }
   save()
   const ciphers: Frames.Ciphers = persist
@@ -295,7 +300,7 @@ const open = Effect.fnUntraced(function* (
         send: {
           encrypt: (plaintext) => {
             const result = link.ciphers.send.encrypt(plaintext)
-            half.sending = Result.isSuccess(result) && Frames.continues(plaintext)
+            state.sending = Result.isSuccess(result) && Frames.continues(plaintext)
             save()
             return result
           },
@@ -303,7 +308,7 @@ const open = Effect.fnUntraced(function* (
         receive: {
           decrypt: (ciphertext) => {
             const result = link.ciphers.receive.decrypt(ciphertext)
-            half.receiving = Result.isSuccess(result) && Frames.continues(result.success)
+            state.receiving = Result.isSuccess(result) && Frames.continues(result.success)
             save()
             return result
           },

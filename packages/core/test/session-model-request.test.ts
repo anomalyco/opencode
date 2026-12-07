@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import path from "node:path"
 import { Message, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
 import { boundMedia, unsupportedParts } from "@opencode/core/session/model-request"
 
@@ -146,6 +147,59 @@ describe("SessionModelRequest.unsupportedParts", () => {
     expect(unsupportedParts(messages, capabilities(["text", "image"]), "openai")).toEqual(messages)
   })
 
+  test("replaces PDFs that need a password and keeps permissions-only ones", async () => {
+    const pdf = async (name: string) =>
+      Buffer.from(await Bun.file(path.join(import.meta.dir, "fixtures/pdf", `${name}.pdf`)).bytes()).toString("base64")
+    const owner = {
+      type: "media" as const,
+      media: Media.base64(await pdf("owner-rc4"), "application/pdf"),
+      filename: "terms.pdf",
+    }
+    const result = unsupportedParts(
+      [
+        Message.user([
+          { type: "media", media: Media.base64(await pdf("user-rc4"), "application/pdf"), filename: "statement.pdf" },
+          owner,
+        ]),
+        Message.tool(
+          ToolResultPart.make({
+            id: "call_1",
+            name: "read",
+            result: {
+              type: "content",
+              value: [
+                {
+                  type: "file",
+                  uri: `data:application/pdf;base64,${await pdf("user-aes256")}`,
+                  mime: "application/pdf",
+                  name: "payslip.pdf",
+                },
+              ],
+            },
+          }),
+        ),
+      ],
+      capabilities(["text", "pdf"]),
+    )
+
+    expect(result[0]?.content).toEqual([
+      TextPart.make(
+        'ERROR: Cannot read "statement.pdf" (the PDF is password protected). Inform the user and ask for a copy without a password.',
+      ),
+      owner,
+    ])
+    expect(result[1]?.content[0]).toMatchObject({
+      result: {
+        type: "content",
+        value: [
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "payslip.pdf" (the PDF is password protected). Inform the user and ask for a copy without a password.',
+          },
+        ],
+      },
+    })
+  })
   test("returns the same messages when nothing is unsupported", () => {
     const messages = [
       Message.user([TextPart.make("hi"), { type: "media", media: Media.base64("aGVsbG8=", "image/png") }]),

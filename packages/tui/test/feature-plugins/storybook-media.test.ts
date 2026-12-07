@@ -25,7 +25,7 @@ test("OPENCODE_STORY_MEDIA lists each media file it names once, in order, with a
   FastCheck.assert(
     FastCheck.property(FastCheck.array(FastCheck.option(entry, { nil: undefined }), { maxLength: 8 }), (entries) => {
       const value = entries.map((it) => (it ? spellings[it.spelling]!(path.join(temporary.path, it.name)) : ""))
-      const expected = [...new Set(entries.flatMap((it) => (it ? names[it.name]! : [])))]
+      const expected = [...new Set(entries.flatMap((it) => (it ? names[it.name]!.map(path.normalize) : [])))]
       const listed = parseStoryMedia(value.join(path.delimiter)).map((it) => path.relative(temporary.path, it.path!))
       expect(listed).toEqual(expected)
     }),

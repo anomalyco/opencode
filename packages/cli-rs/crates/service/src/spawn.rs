@@ -107,9 +107,15 @@ fn build_command(command: &[OsString], env: &[(String, Option<String>)]) -> std:
             None => process.env_remove(name),
         };
     }
-    // `detached: true`: its own process group, so a terminal's Ctrl+C does not reach it.
+    // `detached: true`: its own session, as libuv's `setsid`, so it has no controlling terminal and a terminal's
+    // Ctrl+C does not reach it. The session is also a new process group. `process_group(0)` cannot come with it: std
+    // calls `setpgid` before `pre_exec`, and `setsid` fails for a group leader.
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut process, 0);
+    #[allow(unsafe_code)]
+    // SAFETY: `setsid` is async-signal-safe and the only call between fork and exec.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut process, own_session);
+    }
     // On Windows, libuv's `detached` and `windowsHide`: no console, so closing the terminal does not end it, its
     // own group for Ctrl+Break, and no window.
     #[cfg(windows)]
@@ -118,6 +124,12 @@ fn build_command(command: &[OsString], env: &[(String, Option<String>)]) -> std:
         DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
     );
     Ok(process)
+}
+
+/// Makes the child the leader of a new session and process group; run between fork and exec.
+#[cfg(unix)]
+pub(crate) fn own_session() -> std::io::Result<()> {
+    rustix::process::setsid().map(drop).map_err(Into::into)
 }
 
 fn exit_failure() -> ExitStatus {
@@ -205,6 +217,14 @@ mod tests {
         let mut lines = stderr.lines();
         assert_eq!(lines.next(), Some("set-unset"));
         assert_eq!(lines.next().map(str::trim), Some(contender.pid.to_string().as_str()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn starts_in_a_session_of_its_own() {
+        let contender = sh("ps -o sid= -p $$ >&2", &[]);
+        assert!(finished(&contender).success());
+        assert_eq!(contender.stderr(), contender.pid.to_string());
     }
 
     #[test]

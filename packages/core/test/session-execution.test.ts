@@ -19,6 +19,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -76,6 +77,7 @@ const it = testEffect(
       SessionInbox.node,
       Job.node,
       KV.node,
+      CodeModeRepl.node,
       CodeModeSnapshotFile.node,
       Session.node,
     ]),

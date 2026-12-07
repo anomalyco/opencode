@@ -125,7 +125,10 @@ fn markdown(app: &TestApp, theme: &Theme, streaming: bool) -> Markdown {
         let (render, theme, fences) = (render.clone(), theme.clone(), Fences::default());
         renderers.register(
             language.clone(),
-            Rc::new(move |block| fences.render(block, &theme, |fence| render(&Dark, &fence))),
+            Rc::new(move |block| {
+                let render = render.clone();
+                fences.render(block, &theme, move |fence| render(&Dark, fence))
+            }),
         );
     }
     for render in setup.inline_math() {
@@ -310,7 +313,10 @@ fn removed_streaming_fences_leave_nothing_kept() {
         let (render, theme, fences) = (render.clone(), theme.clone(), Fences::new(Some(gone.clone())));
         renderers.register(
             language.clone(),
-            Rc::new(move |block| fences.render(block, &theme, |fence| render(&Dark, &fence))),
+            Rc::new(move |block| {
+                let render = render.clone();
+                fences.render(block, &theme, move |fence| render(&Dark, fence))
+            }),
         );
     }
     let syntax = opencode_ui::code::syntax_theme(&theme);
