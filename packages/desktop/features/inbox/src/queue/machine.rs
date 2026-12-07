@@ -101,11 +101,6 @@ impl Operation {
         !matches!(self, Operation::Undo { .. } | Operation::First { .. } | Operation::Reorder { .. })
     }
 
-    /// Has a time bound (`bounded`): every server-backed change, whose reply can be lost.
-    fn bounded(&self) -> bool {
-        true
-    }
-
     fn moved(&self) -> &[(String, String)] {
         match self {
             Operation::Edit(e) => &e.moved,
@@ -115,7 +110,7 @@ impl Operation {
     }
 }
 
-/// The change in flight, with its attempt and, for a bounded one, when it times out.
+/// The change in flight, with its attempt and when it times out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Active {
     pub attempt: Attempt,
@@ -653,7 +648,7 @@ impl Queue {
         // A new change to the doubted prompt decides it: its words don't come back on their own.
         self.doubt.take_if(|d| d.id == operation.id());
         let attempt = self.seq.next();
-        let due = operation.bounded().then_some(now + MUTATION_TIMEOUT_SECS);
+        let due = Some(now + MUTATION_TIMEOUT_SECS);
         let concurrent = operation.concurrent();
         let active = Active { attempt, operation: operation.clone(), due };
         let mut effects = Effects::none();

@@ -126,8 +126,7 @@ pub(crate) fn recent(s: &App, p: &Pal) -> El {
         let mut lines = Vec::with_capacity(recent.len() + usize::from(more));
         let size = recent.len();
         for (i, info) in recent.iter().enumerate() {
-            let uid = crate::tabs::session_uid(here, &info.id);
-            let shortcut = nav_order.iter().position(|u| u == &uid).filter(|&k| k < 9).map(|k| k + 1);
+            let shortcut = nav_order.iter().take(9).position(|u| crate::tabs::session_uid_eq(here, &info.id, u)).map(|k| k + 1);
             lines.push(RecentLine::Session { id: info.id.clone(), pos: i + 1, size, shortcut });
         }
         if more {
@@ -323,8 +322,7 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
             });
             let size = rows.len();
             for (i, info) in rows.iter().enumerate() {
-                let uid = crate::tabs::session_uid(&here, &info.id);
-                let shortcut = nav_order.iter().position(|u| u == &uid).filter(|&k| k < 9).map(|k| k + 1);
+                let shortcut = nav_order.iter().take(9).position(|u| crate::tabs::session_uid_eq(&here, &info.id, u)).map(|k| k + 1);
                 lines.push(RecentLine::Session { id: info.id.clone(), pos: i + 1, size, shortcut });
             }
         }
@@ -538,8 +536,7 @@ fn pinned_strip(s: &App, p: &Pal, strip_key: &str, sessions: &[&SessionInfo], pi
         let target = Target::on(&here, &info.id, Spot::Row);
         let muted = preferences::muted(&here, &info.id);
         let raw_mark = status(s, &info.id, false);
-        let uid = crate::tabs::session_uid(&here, &info.id);
-        let shortcut = nav_order.iter().position(|u| u == &uid).filter(|&i| i < 9).map(|i| i + 1);
+        let shortcut = nav_order.iter().take(9).position(|u| crate::tabs::session_uid_eq(&here, &info.id, u)).map(|i| i + 1);
         let mut item = TabItem::new(info.id.as_str(), crate::tabs::tab_title(&info.title))
             .status(status(s, &info.id, muted))
             .closable(false)
@@ -724,7 +721,7 @@ fn drafts_strip(s: &App, p: &Pal, drafts: &[&crate::tabs::Tab], consolidated: bo
     let items = drafts.iter().map(|tab| {
         let uid = tab.uid();
         let active_tab = selected == Some(uid.as_str());
-        let shortcut = nav_order.iter().position(|u| u == &uid).filter(|&i| i < 9).map(|i| i + 1);
+        let shortcut = nav_order.iter().take(9).position(|u| u == &uid).map(|i| i + 1);
         let title = crate::tabs::draft_title(s.draft_text(&tab.id).as_deref());
         let mut item = TabItem::new(uid.clone(), title).closable(true);
         item = match shortcut {

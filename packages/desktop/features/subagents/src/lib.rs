@@ -600,7 +600,7 @@ pub(crate) const ROW_RADIUS: f32 = 4.0;
 pub(crate) const PANEL_RADIUS: f32 = PANEL_PAD + ROW_RADIUS;
 /// The list's width bounds; a shell's panel opens at the widest, so drilling in never jumps.
 const PANEL_MIN_W: f32 = 240.0;
-pub(crate) const PANEL_W: f32 = 480.0;
+pub(crate) const PANEL_W: f32 = 420.0;
 pub(crate) fn panel_row() -> f32 {
     if session_view::style::hover_none() { 44.0 } else { 28.0 }
 }

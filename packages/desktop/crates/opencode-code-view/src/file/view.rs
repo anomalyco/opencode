@@ -125,7 +125,8 @@ impl<S: 'static> CodeViewer<S> {
             )
             .virtual_rows_version(sticky_x);
 
-        let root = wrap_scroll(root_key, scroll_key, wrap, p, bar, list);
+        let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
+        let root = wrap_scroll(root_key, scroll_key, wrap, gutter_w, p, bar, list);
         match inner.v.notes.clone() {
             Some(notes) => root.on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| notes.pointer_moved(s, tx)),
             None => root,
@@ -194,14 +195,22 @@ fn content_width(look: &CodeLook, st: &CodeDocState) -> f32 {
     look.number_w(st.digits()) + (st.columns() + 2) as f32 * look.adv
 }
 
-fn wrap_scroll(root_key: String, scroll_key: String, wrap: bool, p: &Pal, bar: rune_kit::ScrollBarStyle, list: El) -> El {
+fn wrap_scroll(root_key: String, scroll_key: String, wrap: bool, gutter_w: f32, p: &Pal, bar: rune_kit::ScrollBarStyle, list: El) -> El {
     let scroll = col()
         .key(scroll_key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false });
-    let scroll = if wrap { scroll } else { scroll.scroll_xy().scroll_edge_fade(EDGE_FADE) }.child(list).scroll_bar_styled(bar);
+    let scroll = if wrap {
+        scroll.child(list).scroll_bar_styled(bar)
+    } else {
+        scroll
+            .scroll_xy()
+            .scroll_edge_fade(EDGE_FADE)
+            .child(list)
+            .scroll_bars_xy_styled(bar, bar.horizontal().track_offset(gutter_w, 0.0))
+    };
     // The rows on `background-stronger`, the panel's own background under them.
     col().key(root_key).w_full().grow(1.0).min_h(0.0).fill(p.bg_base).child(scroll)
 }

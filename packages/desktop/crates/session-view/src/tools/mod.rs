@@ -39,7 +39,7 @@ use crate::palette::Pal;
 use crate::style::{HOVER_FADE, TOOL_CODE, UI, arrow, readable};
 
 pub use console::{console_open, follow as shell_follow};
-pub use details::{on_key as details_key, overlay as details_overlay};
+pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files, shut_group};
 pub use execute::script_output_text;
 pub(crate) use lists::column;

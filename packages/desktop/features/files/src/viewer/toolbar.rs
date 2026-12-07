@@ -409,7 +409,7 @@ fn action<H: 'static>(
     label: &'static str,
     press: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
-    action_face(p, key, glyph, label).on_press_tx(press)
+    tool_shell(p, key, glyph, false, label, label).on_press_tx(press)
 }
 
 /// [`action`] as a menu button: its menu opens as the mouse button goes down.
@@ -420,20 +420,5 @@ fn menu_action<H: PopupHost + 'static>(
     label: &'static str,
     open: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
-    action_face(p, key, glyph, label).menu_button(key, open)
-}
-
-fn action_face(p: &Pal, key: &'static str, glyph: &'static Icon, label: &'static str) -> El {
-    el().key(key)
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .center()
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
-        .role("button")
-        .label(label)
-        .help(label)
-        .child(icon(glyph, 16.0).color(p.icon_muted))
+    tool_shell(p, key, glyph, false, label, label).menu_button(key, open)
 }

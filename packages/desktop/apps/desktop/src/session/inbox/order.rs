@@ -103,8 +103,13 @@ impl Order {
             // Collapsed Archived still shows the selected session (`inbox.tsx:188-196`, `opencode#67280`).
             Group::Archived if !folds.archived => self.selected_archived.into_iter().collect(),
             Group::Current => {
-                let folded = |at: &usize| !self.shows(Group::Recent, folds).contains(at) && !self.shows(Group::Archived, folds).contains(at);
-                range.chain(self.open.filter(folded)).collect()
+                let r = &self.groups[Group::Recent as usize];
+                let recent_end = if folds.recent { r.end } else { r.end.min(r.start + self.pinned + RECENT_LIMIT) };
+                let shown_elsewhere = |&at: &usize| {
+                    (r.start..recent_end).contains(&at)
+                        || if folds.archived { self.groups[Group::Archived as usize].contains(&at) } else { self.selected_archived == Some(at) }
+                };
+                range.chain(self.open.filter(|at| !shown_elsewhere(at))).collect()
             }
             _ => range.collect(),
         }

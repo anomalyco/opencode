@@ -55,7 +55,7 @@ pub struct ToolRef<'a> {
 /// One step inside a group, or on its own row.
 #[derive(Debug)]
 pub enum Step<'a> {
-    Thought { msg: &'a str, index: usize, body: &'a str, secs: Option<i64>, took_ms: Option<i64>, started: i64 },
+    Thought { msg: &'a str, index: usize, body: &'a str, took_ms: Option<i64>, started: i64 },
     Tool { id: &'a str, name: &'a str, title: &'a str, status: &'a ToolStatus, files: &'a [Attachment], input: &'a serde_json::Value, metadata: &'a serde_json::Value },
     /// A synthetic tool call or script error flattened from a Code Mode `execute` part (`opencode#67341`).
     Synthetic(std::rc::Rc<codemode::SyntheticTool>),
@@ -67,9 +67,7 @@ pub enum Step<'a> {
 impl<'a> Step<'a> {
     fn thought(msg: &'a str, index: usize, body: &'a str, started: i64, completed: Option<i64>) -> Self {
         let took_ms = completed.filter(|_| started > 0).map(|c| (c - started).max(0));
-        // Omit sub-second durations instead of rounding `< 1000 ms` to `"0s"` (`thought.tsx:28-31`).
-        let secs = took_ms.filter(|&ms| ms >= 1000).map(|ms| (ms as f64 / 1000.0).round() as i64);
-        Step::Thought { msg, index, body, secs, took_ms, started }
+        Step::Thought { msg, index, body, took_ms, started }
     }
 
     /// Tool fields when `self` is either `Step::Tool` or `Step::Synthetic`.

@@ -509,7 +509,7 @@ impl ComposerHost for App {
 fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let selected = s.selection();
     let model = selected.model;
-    let effort = if model.variant.is_empty() {
+    let effort = if model::is_default_effort(&model.variant) {
         t!("common.default").into()
     } else {
         model::effort_label(&model.variant)

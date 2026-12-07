@@ -164,7 +164,7 @@ pub(crate) fn modal_open_below_popup(s: &App) -> bool {
     s.kernel.overlays.entries().iter().any(|e| e.id != crate::settings::OVERLAY_ID)
         || s.composer_ext.attach.store.viewing.is_some()
         || s.timeline_fx.diagram.is_open()
-        || s.timeline_fx.expanded.iter().any(|k| k.starts_with("execute-details:"))
+        || session_view::tools::details_open(s)
         || (!s.narrow() && s.pickers().open() == Some(crate::pickers::Kind::Model))
         || s.pickers().manage.is_some()
         || crate::surfaces::automations::delete_modal_open(s)

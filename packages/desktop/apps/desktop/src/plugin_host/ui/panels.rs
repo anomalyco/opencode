@@ -352,30 +352,6 @@ fn resolve_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String
     resolved
 }
 
-/// Buckets a panel's `width` to `RESIZE_BUCKET_PX` across active horizontal divider drags (holding
-/// the pre-drag width within its starting 32 px bucket to avoid `Down`/cancel churn), committing
-/// bit-exact `f32` width when idle / on `Phase::Up`.
-pub(crate) fn held_pane_width(app: &App, key: &str, width: f32, is_bottom: bool) -> f32 {
-    let side = app.kernel.slots.get(&crate::panels::SIDE);
-    let resize_w = is_sidebar_dragging(app) || (!is_bottom && side.chat_resize.dragging());
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let prev = plugins.panel_drag_sizes.borrow().get(key).map(|&(b, _)| b);
-    let resolved = if !resize_w {
-        width
-    } else {
-        let q_exact = quantize_resize_f32(width);
-        match prev.map(|b| f32::from_bits(b as u32)) {
-            Some(h) if quantize_resize_f32(h) == q_exact => h,
-            _ => q_exact as f32,
-        }
-    };
-    let bits = i64::from(resolved.to_bits());
-    if prev != Some(bits) {
-        store_drag_size(&plugins.panel_drag_sizes, key, (bits, 0));
-    }
-    resolved
-}
-
 /// `app.side_width(laid_w)` quantized to `RESIZE_BUCKET_PX` while a horizontal divider drag is
 /// active (holding the starting idle width within its initial 32 px bucket and bypassing/clearing
 /// while compact so compact-to-full promotion emits the promoted width), snapping exact on `Phase::Up`.

@@ -39,6 +39,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
     let mark = match s.tab_status(&id) {
         Some(crate::TabStatus::Busy) => Some(activity_ring(p).key("ring")),
         _ if crate::session_menu::preferences::muted(r.server, &id) => Some(super::pins::muted_mark(p)),
+        Some(crate::TabStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),
         Some(crate::TabStatus::Unread) if !r.active => Some(status_dot(p, Dot::Unread, DOT)),
         Some(crate::TabStatus::Failed) if !r.active => Some(status_dot(p, Dot::Failed, DOT)),
         _ => None,

@@ -11,8 +11,7 @@ use opencode_ui::palette::{Pal, kit};
 use crate::host::SessionMenuHost;
 use crate::{Line, Spot, Target};
 
-/// `dialog-title`: 15 on 20 at 530, -0.13 tracking.
-pub const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
+pub use opencode_ui::dialog::TITLE;
 
 /// Room past a hugging title field's text for Rune's 1.5 pt caret, with rounding slack.
 const CARET_ROOM: f32 = 2.0;

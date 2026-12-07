@@ -5,7 +5,7 @@
 //! Renders through `opencode_ui::widgets::sized_modal` with `DialogSize::Large`.
 
 use opencode_i18n::t;
-use opencode_ui::dialog::DialogSize;
+use opencode_ui::dialog::{DialogSize, TITLE};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::UI_SMALL;
@@ -24,7 +24,6 @@ pub const OVERLAY_ID: &str = "plugin.inspector";
 const REPL_INPUT_KEY: &str = "plugin-inspector-repl-input";
 const CLOSE_BTN_KEY: &str = "plugin-inspector-close";
 
-const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
 const VERSION: TextStyle = UI_SMALL.mono();
 const BADGE_TXT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0);
 const METRIC_LABEL: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0);

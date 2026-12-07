@@ -212,11 +212,9 @@ pub fn park_edit(host: &mut dyn QueueHost, session: &str) {
     if host.queue_ops().get(session).and_then(|q| q.editing()).is_none() {
         return;
     }
-    let current = rows(host, session);
-    let base = base_rows(host, session);
     let draft = composer_draft(host);
     let Some(queue) = host.queue_ops_mut().get_mut(session) else { return };
-    for effect in queue.step(Event::EditPark { draft }, &current, &base) {
+    for effect in queue.step(Event::EditPark { draft }, &[], &[]) {
         if let Effect::Park(stash) = effect {
             put_draft(host, stash, false);
         }
@@ -228,11 +226,9 @@ pub fn resume_edit(host: &mut dyn QueueHost, session: &str) {
     if host.queue_ops().get(session).and_then(|q| q.editing()).is_none() {
         return;
     }
-    let current = rows(host, session);
-    let base = base_rows(host, session);
     let stash = composer_draft(host);
     let Some(queue) = host.queue_ops_mut().get_mut(session) else { return };
-    for effect in queue.step(Event::EditResume { stash }, &current, &base) {
+    for effect in queue.step(Event::EditResume { stash }, &[], &[]) {
         if let Effect::Resume(draft) = effect {
             put_draft(host, draft, false);
         }
@@ -333,7 +329,6 @@ pub(super) fn apply_draft_effect(host: &mut dyn QueueHost, session: &str, effect
     match effect {
         Effect::Load(draft) if shown => {
             put_draft(host, draft, true);
-            host.composer_mut().focused = true;
         }
         Effect::Park(stash) if shown => {
             put_draft(host, stash, false);

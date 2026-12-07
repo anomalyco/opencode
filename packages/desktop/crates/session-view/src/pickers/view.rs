@@ -2,7 +2,7 @@
 //! over its window ([`layer`]). The model picker is a dialog of its own ([`super::dialog`]).
 
 use crate::focus::FocusExt;
-use opencode_kit::model::{capitalize, effort_label};
+use opencode_kit::model::{capitalize, effort_label, is_default_effort};
 use rune::{Align, Color, El, Side, Spring, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -219,7 +219,7 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 /// over the composer, keyboard focus is on the effort button itself, or its list is open
 /// (`editor.css:87`); it keeps its room meanwhile without leaking on prompt keyboard focus.
 pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: bool) -> El {
-    let default = variant.is_empty() || variant == "default";
+    let default = is_default_effort(variant);
     let label = if default { opencode_i18n::t!("common.default").to_owned() } else { effort_label(variant) };
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
     let shown = crate::style::hover_none() || !default || s.pickers().open() == Some(Kind::Effort) || s.pickers().composer_hovered;

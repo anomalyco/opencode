@@ -177,6 +177,11 @@ pub fn capitalize(s: &str) -> String {
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
+/// Whether a model effort/variant ID represents the default (unset) effort.
+pub fn is_default_effort(s: &str) -> bool {
+    s.is_empty() || s == "default"
+}
+
 /// Display label for a model effort/variant ID (`"xhigh"` -> `"XHigh"`, `"high-reasoning"` -> `"High Reasoning"`).
 pub fn effort_label(s: &str) -> String {
     if s.eq_ignore_ascii_case("xhigh") {

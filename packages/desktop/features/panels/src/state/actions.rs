@@ -14,7 +14,7 @@ use crate::tabs::{
 use crate::{ClosedTabInfo, SessionPane};
 
 use super::{
-    BackgroundOpenEvent, CloseTabGuardEvent, NewTabEntry, NewTabFocus, SavedKeyboardFocus, SideMenu, Visibility,
+    BackgroundOpenEvent, CloseTabGuardEvent, NewTabEntry, SavedKeyboardFocus, SideMenu, Visibility,
     WidthHoldEvent, all_panels, find_panel, panes_shown, release_strip_width_holds, resolve_side_region,
     session_side_mut, side_open, side_stored_open,
 };
@@ -146,7 +146,6 @@ pub fn open_side_new_tab(host: &mut dyn PanelsHost, pane: SessionPane) -> String
         });
         side.chosen_new_tab.insert(pane, id.clone());
         side.width_holds[pane as usize].step(WidthHoldEvent::Release);
-        side.new_tab_focus = NewTabFocus::Requested { pane, token };
         side.focus.focus();
         side.active_pane_focus = pane;
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
@@ -198,7 +197,6 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
             let side = host.side_mut();
             set_side_open(side, shared, &sid, false);
             if returning { side.focus.blur(); }
-            side.new_tab_focus = NewTabFocus::Idle;
         }
         if returning { host.blur_panel_fields(); }
         return;
@@ -206,12 +204,9 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
 
     {
         let side = host.side_mut();
-        let token = side.next_new_serial;
-        side.next_new_serial += 1;
         set_side_open(side, shared, &sid, true);
         side.focus.focus();
         side.active_pane_focus = SessionPane::Side;
-        side.new_tab_focus = NewTabFocus::Requested { pane: SessionPane::Side, token };
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
     }
     // Opening moves focus into it (`panels.tsx` `toggle`): the prompt gives up the keyboard
@@ -339,9 +334,6 @@ pub fn open_side_tab_for_session(
         }
         side.width_holds[actual_pane as usize].step(WidthHoldEvent::Release);
         side.adding.retain(|n| !(n.session_id == session_id && n.pane == actual_pane));
-        if matches!(side.new_tab_focus, NewTabFocus::Requested { pane, .. } if pane == actual_pane) {
-            side.new_tab_focus = NewTabFocus::Idle;
-        }
         side.focus.focus();
         side.active_pane_focus = actual_pane;
         if is_active && !side.background_open.is_active() {
@@ -471,9 +463,6 @@ pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         st.tab_state.tabs.active = Some(key.to_owned());
         st.tab_state.tabs.selected.insert(p, key.to_owned());
         side.adding.retain(|n| !(n.session_id == sid && n.pane == p));
-        if matches!(side.new_tab_focus, NewTabFocus::Requested { pane, .. } if pane == p) {
-            side.new_tab_focus = NewTabFocus::Idle;
-        }
         side.focus.focus();
         side.active_pane_focus = p;
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);

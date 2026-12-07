@@ -1,16 +1,15 @@
 //! Delete automation confirmation dialog (packages/app/src/automations/route.tsx:confirmDelete).
 
 use opencode_i18n::t;
+use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window, sized_modal};
-use rune::{Cx, El, TextStyle, Tx, col, row, spacer, text};
+use rune::{Cx, El, Tx, col, row, spacer, text};
 use rune_kit::ButtonVariant;
 
 use crate::App;
 
 use super::{AUTOMATIONS, DeleteModal};
-
-const DIALOG_TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
 
 pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let DeleteModal::Confirm { key, server, id, name } = &s.kernel.slots.get(&AUTOMATIONS).delete_modal else {
@@ -40,7 +39,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .w_full()
                 .padding(16.0)
                 .gap(4.0)
-                .child(text(t!("automations.delete.title")).font(DIALOG_TITLE).color(p.text))
+                .child(text(t!("automations.delete.title")).font(TITLE).color(p.text))
                 .child(text(t!("automations.delete.confirm", name = name)).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("auto-delete-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(delete));

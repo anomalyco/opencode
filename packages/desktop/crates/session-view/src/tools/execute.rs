@@ -343,7 +343,9 @@ pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str
             .press(p.pressed)
             .hover_motion(INSTANT, INSTANT)
             .on_press_tx(move |s: &mut S, _: &mut Tx| {
-                s.expanded_mut().insert(open.clone());
+                let expanded = s.expanded_mut();
+                expanded.retain(|k| !k.starts_with("execute-details:"));
+                expanded.insert(open.clone());
             })
             .child(icon(&rune_theme_opencode::icons::CODE_SLASH, 14.0).color(p.text)),
     )

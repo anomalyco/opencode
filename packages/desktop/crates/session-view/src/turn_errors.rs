@@ -7,7 +7,7 @@
 //! a step again, the turn's tail says what failed and counts down to the next attempt in place
 //! (`timeline::tail`, from [`retry_copy`]).
 
-use opencode_kit::model::{Assistant, Notice, NoticeKind, Retry, StepError, capitalize, effort_label};
+use opencode_kit::model::{Assistant, Notice, NoticeKind, Retry, StepError, capitalize, effort_label, is_default_effort};
 use rune::{El, Link, LinkPaint, LocalTime, Span, Tx, col, icon, row, text};
 
 use crate::TimelineHost;
@@ -423,7 +423,7 @@ fn switched_divider<S: TimelineHost>(
             .or(own_previous);
         let variant_only = previous.is_some_and(|x| x.provider == model.provider && x.id == model.id);
         let (label, variant) = if variant_only {
-            let label = if model.variant.is_empty() || model.variant == "default" {
+            let label = if is_default_effort(&model.variant) {
                 opencode_i18n::t!("rune.notice.effortDefault").to_owned()
             } else {
                 opencode_i18n::t!("rune.notice.effortSwitched", effort = effort_label(&model.variant))

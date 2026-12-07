@@ -44,7 +44,6 @@ pub mod subagent_card;
 pub mod timeline;
 pub mod title;
 pub mod tools;
-pub mod traits;
 pub mod turn_diff;
 pub mod turn_errors;
 pub mod turns;
@@ -59,8 +58,6 @@ use opencode_kit::client::Request;
 use opencode_kit::model::{Inbox, InboxItem, ModelRef, ToolStatus, Transcript};
 use rune::{Cx, El, ScrollPos, SelectionChange, TextHighlight, Tx, Waker};
 use rune_knobs::Knobs;
-
-pub use traits::{TimelineActions, TimelineClock, TimelineStateAccess, TranscriptSource};
 
 /// Bundled per-window state for a host that embeds a session timeline.
 #[derive(Default)]

@@ -161,7 +161,13 @@ impl<S: 'static> DiffViewer<S> {
                 }
                 sticky_changed
             });
-        let mut root = wrap_diff_scroll(root_key, wrap, p, bar, list);
+        let gutter_offset = if !wrap && st.mode() == DiffMode::Unified {
+            let digits = (0..st.files().len()).map(|f| st.digits(f)).max().unwrap_or(3);
+            inner.look.number_w(digits)
+        } else {
+            0.0
+        };
+        let mut root = wrap_diff_scroll(root_key, wrap, gutter_offset, p, bar, list);
         if let Some(notes) = inner.d.notes.clone() {
             root = root.on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| notes.pointer_moved(s, tx));
         }
@@ -274,14 +280,19 @@ pub(super) fn gutter_w(look: &CodeLook, st: &DiffDocState, f: usize) -> f32 {
     look.number_w(st.digits(f))
 }
 
-fn wrap_diff_scroll(root_key: String, wrap: bool, p: &Pal, bar: rune_kit::ScrollBarStyle, list: El) -> El {
+fn wrap_diff_scroll(root_key: String, wrap: bool, gutter_offset: f32, p: &Pal, bar: rune_kit::ScrollBarStyle, list: El) -> El {
     let scroll = col()
         .key("scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false });
-    let scroll = if wrap { scroll } else { scroll.scroll_xy().scroll_edge_fade(EDGE_FADE) }.child(list).scroll_bar_styled(bar);
+    let scroll = if wrap {
+        scroll.child(list).scroll_bar_styled(bar)
+    } else {
+        let h_bar = if gutter_offset > 0.0 { bar.horizontal().track_offset(gutter_offset, 0.0) } else { bar.horizontal() };
+        scroll.scroll_xy().scroll_edge_fade(EDGE_FADE).child(list).scroll_bars_xy_styled(bar, h_bar)
+    };
     col()
         .key(root_key)
         .w_full()

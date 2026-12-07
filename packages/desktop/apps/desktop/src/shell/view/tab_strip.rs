@@ -104,7 +104,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
     let nav_order = s.nav_order();
     let shortcuts: Vec<Option<usize>> = built_uids
         .iter()
-        .map(|uid| nav_order.iter().position(|u| u == uid).filter(|&i| i < 9).map(|i| i + 1))
+        .map(|uid| nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1))
         .collect();
     let order: Vec<usize> = indices.to_vec();
     let bare = sections.bare;

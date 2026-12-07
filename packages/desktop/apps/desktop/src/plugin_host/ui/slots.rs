@@ -357,39 +357,6 @@ pub fn slot_with(app: &App, p: &Pal, name: &str, session: &str, active: bool, co
     })
 }
 
-/// What plugins put in a side-panel New tab slot (`session.panel.new`, `session.panel.new.list`).
-pub fn new_tab_slot(
-    app: &App,
-    p: &Pal,
-    name: &str,
-    session: &str,
-    pane: &str,
-    width: f32,
-    focus_token: Option<u64>,
-) -> Vec<El> {
-    let found = find_slots(app, name);
-    if found.is_empty() {
-        return Vec::new();
-    }
-    let directory = app.session(session).map_or("", |s| s.directory.as_str());
-    let drag_key = format!("slot:{name}:{session}:{pane}");
-    let width = super::panels::held_pane_width(app, &drag_key, width, pane == "bottom");
-    let w_bits = hash_f64_bits(f64::from(width));
-    let ph = hash_of(&(session, directory, pane, w_bits, focus_token));
-    render_ordered(app, p, found, |id| format!("slot:{name}:{id}:{session}:{pane}"), ph, || {
-        let mut props = map([
-            ("sessionId", Data::String(session.to_owned())),
-            ("directory", Data::String(directory.to_owned())),
-            ("pane", Data::String(pane.to_owned())),
-            ("width", Data::Number(f64::from(width))),
-        ]);
-        if let (Some(tok), Data::Map(m)) = (focus_token, &mut props) {
-            m.insert("focusToken".into(), Data::Integer(tok as i64));
-        }
-        props
-    })
-}
-
 /// Plugins' `home.main` slot content on the Home view.
 pub fn home_main_slots(app: &App, p: &Pal) -> Vec<El> {
     let found = find_slots(app, SlotName::HomeMain.as_str());

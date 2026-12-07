@@ -9,7 +9,7 @@
 //!   headers that stick for the whole list; 28 pt rows with the check before the name, and on
 //!   the lit row its effort, "Default ›", whose flyout ([`super::flyout`]) opens beside it.
 
-use opencode_kit::model::effort_label;
+use opencode_kit::model::{effort_label, is_default_effort};
 use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -162,11 +162,11 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, lit: bool, selected: bo
         .children(show_free_badge.then(|| pop::badge(p, opencode_i18n::t!("model.tag.free"))))
         .children(item.latest.then(|| pop::badge(p, opencode_i18n::t!("model.tag.latest"))));
     let budget = s.model_budget(&key);
-    let effort_label = lit.then(|| {
-        let effort = s.model_effort(&key).unwrap_or_default();
-        if effort.is_empty() { opencode_i18n::t!("common.default").to_owned() } else { effort_label(&effort) }
+    let effort = lit.then(|| {
+        let raw = s.model_effort(&key).unwrap_or_default();
+        if is_default_effort(&raw) { opencode_i18n::t!("common.default").to_owned() } else { effort_label(&raw) }
     });
-    let variant = effort_label.as_ref().map(|label| {
+    let variant = effort.as_ref().map(|label| {
         row().key("variant").shrink().min_w(0.0).max_w(VARIANT_W).center_y()
             .child(text(label.clone()).font(UI).color(p.muted).shrink().truncate())
             .child(icon(&ic::CHEVRON_RIGHT, pop::SLOT).mirror_in_rtl().color(p.icon_muted).offset(0.0, 0.5))
@@ -186,7 +186,7 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, lit: bool, selected: bo
     if item.latest {
         desc_parts.push(opencode_i18n::t!("model.tag.latest"));
     }
-    if let Some(label) = effort_label.as_deref() {
+    if let Some(label) = effort.as_deref() {
         desc_parts.push(label);
     }
     if let Some((label, _)) = budget.as_ref() {

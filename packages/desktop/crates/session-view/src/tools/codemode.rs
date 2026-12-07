@@ -111,7 +111,7 @@ pub fn namespace_chip(p: &Pal, name: &str) -> El {
         p.border,
         text(name.to_owned()).font(UI).color(p.text),
     )
-    .help("MCP tool")
+    .help(opencode_i18n::t!("rune.timeline.mcpTool"))
     .help_above()
 }
 
@@ -449,22 +449,12 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             let val_el = if let Some(items) = is_primitive_array(v) {
                 key_el = key_el.pt(1.0);
                 let mut pills = row().key("pills").flex_wrap().gap(4.0).grow(1.0).shrink().min_w(0.0);
-                for item in items {
+                for (idx, item) in items.iter().enumerate() {
                     let s = match item {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
                     };
-                    let mut pill = row()
-                        .px(5.0)
-                        .h(18.0)
-                        .center_y()
-                        .radius(4.0)
-                        .fill(whisper_tint(p))
-                        .child(text(s).font(CHIP_FONT).color(p.text));
-                    if p.forced {
-                        pill = pill.box_shadow(Pal::ring_in(p.border));
-                    }
-                    pills = pills.child(pill);
+                    pills = pills.child(micro_badge(p, format!("pill-{idx}"), whisper_tint(p), p.border, text(s).font(CHIP_FONT).color(p.text)));
                 }
                 pills
             } else if v.is_array() || v.is_object() {

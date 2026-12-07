@@ -4,11 +4,12 @@
 //! opens — preventing ANSI hyperlink spoofing.
 
 use opencode_i18n::t;
+use opencode_ui::dialog::TITLE;
 use opencode_ui::focus::FocusExt;
-use opencode_ui::palette::{Elevate as _, Pal, kit};
+use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{UI, UI_SMALL};
-use opencode_ui::widgets::{DialogSize, Fit, button, dialog_window, sized};
-use rune::{Cx, Direction, El, Spring, SpringPair, TextStyle, Transition, Tx, col, el, row, text};
+use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
+use rune::{Cx, Direction, El, TextStyle, Tx, col, row, text};
 use rune_kit::ButtonVariant;
 
 use crate::{FocusClaimEvent, TerminalSurfaceHost};
@@ -16,23 +17,9 @@ use crate::{FocusClaimEvent, TerminalSurfaceHost};
 /// Kernel overlay ID for the terminal OSC 8 hyperlink confirmation modal.
 pub const OSC8_OVERLAY_ID: &str = "terminal.osc8";
 
-const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
 const BODY: TextStyle = UI.lh(18.0);
 const CODE_TARGET: TextStyle = UI_SMALL.mono().lh(18.0);
 const CODE_DOMAIN: TextStyle = TextStyle::new(12.0, 530.0).mono().lh(18.0);
-
-fn modal_springs() -> SpringPair {
-    SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.12, 0.0))
-}
-
-fn modal_transition(reduced: bool) -> Transition {
-    let springs = modal_springs();
-    if reduced {
-        Transition::opacity().springs(springs)
-    } else {
-        Transition::scale(0.96).combined(Transition::opacity()).springs(springs)
-    }
-}
 
 /// An OSC 8 link click waiting on user confirmation.
 #[derive(Clone, Debug)]
@@ -122,38 +109,16 @@ pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> V
             .wrap(),
     );
 
-    let reduced = s.reduced_motion() || cx.system_reduced_motion();
-    let card = col()
+    let card = dialog_card(p, DialogKind::Form)
         .key("terminal-osc8-dialog")
-        .role("dialog")
         .label_static(t!("rune.terminal.link.confirm"))
         .w_full()
         .padding(20.0)
         .gap(12.0)
-        .radius(12.0)
-        .fill(p.layer1)
-        .elevate(p.overlay)
-        .transition(Transition::none())
         .child(text(t!("rune.terminal.link.confirm")).font(TITLE).color(p.text))
         .child(text(t!("rune.terminal.link.description")).font(BODY).color(p.muted).wrap())
         .child(target_box)
         .child(row().w_full().justify_end().gap(8.0).pt(4.0).child(cancel).child(confirm))
         .modal_tx(true, |s: &mut H, tx: &mut Tx| answer(s, false, tx));
-    let card = sized(card, DialogSize::Normal, Fit::Content, win);
-    vec![
-        el().key("terminal-osc8-scrim")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .fill(p.scrim)
-            .transition(Transition::opacity().springs(modal_springs())),
-        el().key("terminal-osc8-modal")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .center()
-            .transition(modal_transition(reduced))
-            .child(card)
-            .raise(),
-    ]
+    sized_modal("terminal-osc8", p, DialogSize::Normal, Fit::Content, win, card)
 }

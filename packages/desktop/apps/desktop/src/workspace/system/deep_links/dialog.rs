@@ -2,6 +2,7 @@
 //! (`packages/app/src/shell/deep-links/{deep-links.tsx,prompt-preview.ts}`, `opencode#65803`, `#67170`).
 
 use opencode_i18n::t;
+use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window};
 use rune::{Cx, Direction, El, Key, KeyEvent, TextStyle, Tx, col, el, row, spacer, text};
@@ -10,7 +11,6 @@ use rune_kit::ButtonVariant;
 use super::{DeepLinkEvent, ready_servers, run};
 use crate::App;
 
-const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
 const FOLDER_LABEL: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
 const FOLDER_CODE: TextStyle = TextStyle::new(12.0, 500.0).mono().lh(16.0);
 
