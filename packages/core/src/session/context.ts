@@ -113,6 +113,7 @@ const layer = Layer.effect(
     const skillInstructions = yield* SkillInstructions.Service
     const store = yield* SessionStore.Service
     const registry = yield* Tool.Service
+    const permission = yield* Permission.Service
     const services = yield* CodeModeTool.services
     const api = yield* CodeModeApi.Service
     const agentRunner = yield* CodeModeAgents.Service
@@ -170,8 +171,21 @@ const layer = Layer.effect(
       yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
+      // Code Mode asks no permission when it runs, so a `tool.use` policy that denies `execute` is applied here, the
+      // way an agent's `execute: deny` is: the request does not offer it.
+      const codeModeDenied = yield* permission
+        .assertNotDenied({ action: "execute", resources: ["*"], sessionID: session.id, agent: agent.id })
+        .pipe(
+          Effect.as(false),
+          Effect.catchTag("Permission.BlockedError", () => Effect.succeed(true)),
+          Effect.orDie,
+        )
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
-      const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
+      const policy = Permission.Policy.fromRules(
+        agent.info.permissions,
+        session.permissions ?? [],
+        codeModeDenied ? [{ action: "execute", resource: "*", effect: "deny" }] : [],
+      )
       const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
         yield* Effect.all(
           [
@@ -308,6 +322,7 @@ export const node = makeLocationNode({
     Environments.node,
     McpInstructions.node,
     McpTool.node,
+    Permission.node,
     ReferenceInstructions.node,
     SessionCwdInstructions.node,
     SessionRunnerModel.node,
