@@ -265,7 +265,7 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
             _ => lists::generic(s, p, cx, c),
         }
     };
-    cached_with(s, p, cx, &[*c], after_changes, build)
+    cached_with(s, p, cx, &[*c], after_changes, 0, build)
 }
 
 /// A shell command run from the composer (`SessionShellMessage`): its shell call, and under it
@@ -297,10 +297,14 @@ fn shell_message<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 /// `build` for `calls`, kept until one of them, the parts of them held open, their copy
 /// buttons, the host's buttons beside them or the look changes.
 pub fn cached<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], build: impl FnOnce() -> El) -> El {
-    cached_with(s, p, cx, calls, false, build)
+    cached_with(s, p, cx, calls, false, 0, build)
 }
 
-fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_changes: bool, build: impl FnOnce() -> El) -> El {
+pub(super) fn cached_tag<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], tag: u8, build: impl FnOnce() -> El) -> El {
+    cached_with(s, p, cx, calls, false, tag, build)
+}
+
+fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_changes: bool, tag: u8, build: impl FnOnce() -> El) -> El {
     let Some(first) = calls.first() else { return col() };
     // Busy tool shimmers stay animated under reduced motion (`opencode#67976`).
     if calls.iter().any(|c| busy(c.status, cx.live)) {
@@ -310,7 +314,7 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
     (cx.session, cx.live, cx.sticky.to_bits(), crate::scroller::device_scale().to_bits(), p.theme, p.generation, p.dark, opencode_i18n::locale().id(), crate::style::hover_none(), s.reduced_motion(), s.session_directory(cx.session), s.timeline_detail()).hash(&mut h);
     let flatten = s.flatten_code_mode();
     let flat = s.full_codemode(cx.session) && !flatten;
-    (s.full_codemode(cx.session), flatten, after_changes).hash(&mut h);
+    (s.full_codemode(cx.session), flatten, after_changes, tag).hash(&mut h);
     for c in calls {
         (c.id, c.name, std::mem::discriminant(c.status), s.tool_row_action_version(c.id)).hash(&mut h);
         fingerprint(c.input, &mut h);

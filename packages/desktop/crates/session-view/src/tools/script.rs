@@ -1,10 +1,9 @@
 //! The changes a script made to files (`session-ui/src/tools/tool-renderer.tsx`'s
-//! `ScriptChanges`, `timeline-next.css:48-88`, `opencode#67341`):
-//! each changed file renders as its own separate rounded card separated by `CARD_GAP` (`16 pt` /
-//! `--timeline-gap-s`), merging repeated diff-bearing changes to the same path under one card
-//! ([`super::files::group`]). A change without a diff (past the size cap, a binary file, counts
-//! alone) renders as a 32 pt bordered counts card ([`super::files::counts_row`]), also separated
-//! by `CARD_GAP`.
+//! `ScriptChanges`, `ScriptChangeGroup`, `opencode#66751`):
+//! consecutive file changes (both diff-bearing accordions via [`super::files::stacked_group_edges`]
+//! and non-diff 32 pt rows via [`super::files::counts_row`]) share one stacked bordered card with
+//! shared outer corners and 1 pt overlapped dividers. Repeated diff-bearing changes to the same
+//! path merge under one row keyed by the id of its first change.
 
 use opencode_kit::model::ToolStatus;
 use rune::{El, col};
@@ -51,10 +50,32 @@ pub struct OutputPlacement<'a> {
     pub output_after: std::collections::HashMap<String, (&'a str, String)>,
 }
 
-/// A script's changes, `(msg, script, index, file)` in order (`timeline-next/row.tsx:70-85`,
-/// `timeline-next.css:48-88`). Each entry in `metadata.files` renders as its own individual
-/// rounded card (diff accordion or 32 pt bordered counts card), separated by [`CARD_GAP`] (`16 pt`),
-/// without merging multiple edits to the same path across separate script steps.
+/// Splits `list` into stacked card blocks, breaking only after a change that places a non-empty
+/// script `Output` row below it.
+fn blocks(
+    list: &[(&str, &str, usize, &Value)],
+    output_after: &std::collections::HashMap<String, (&str, String)>,
+) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut start = 0;
+    for (i, &(msg, script, index, _)) in list.iter().enumerate() {
+        let id = change_id(msg, script, index);
+        if output_after.get(&id).is_some_and(|(_, t)| !t.is_empty()) {
+            out.push(start..i + 1);
+            start = i + 1;
+        }
+    }
+    if start < list.len() {
+        out.push(start..list.len());
+    }
+    out
+}
+
+/// A script's changes, `(msg, script, index, file)` in order (`ScriptChanges`,
+/// `tool-renderer.tsx:1178-1292`, `opencode#66751`). Consecutive changes share one stacked card,
+/// with diff-bearing accordions first (merging repeated edits to the same path) and non-diff
+/// counts rows sorted to the bottom; a non-empty script `Output` row splits blocks and sits
+/// `M - 2` below its block.
 pub fn changes<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -64,29 +85,60 @@ pub fn changes<S: TimelineHost>(
 ) -> El {
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
-    for &(msg, script, index, file) in list {
-        let id = change_id(msg, script, index);
-        let item = if is_card(file) {
-            let probe = Call {
-                id: &id,
-                name: "patch",
-                status: &ToolStatus::Completed,
-                input: &Value::Null,
-                metadata: file,
-            };
-            let drawn = super::cached(s, p, cx, &[probe], || {
-                let metadata = payload(file);
-                let call = Call { metadata: &metadata, ..probe };
-                super::files::group(s, p, cx, &[call])
+    for block in blocks(list, output_after) {
+        let first_change = list[block.start];
+        let last_change = list[block.end - 1];
+        let block_key = change_id(first_change.0, first_change.1, first_change.2);
+        let last_id = change_id(last_change.0, last_change.1, last_change.2);
+        let (diffs, counts): (Vec<usize>, Vec<usize>) = block.partition(|&i| is_card(list[i].3));
+        let has_diffs = !diffs.is_empty();
+        let mut card = col().key(format!("change-{block_key}")).w_full();
+        if has_diffs {
+            let ids: Vec<String> = diffs
+                .iter()
+                .map(|&i| {
+                    let (m, sc, idx, _) = list[i];
+                    change_id(m, sc, idx)
+                })
+                .collect();
+            let probes: Vec<Call> = diffs
+                .iter()
+                .zip(&ids)
+                .map(|(&i, id)| Call {
+                    id,
+                    name: "patch",
+                    status: &ToolStatus::Completed,
+                    input: &Value::Null,
+                    metadata: list[i].3,
+                })
+                .collect();
+            let last_in_card = counts.is_empty();
+            let tag = u8::from(last_in_card);
+            let drawn = super::cached_tag(s, p, cx, &probes, tag, || {
+                let payloads: Vec<Value> = diffs.iter().map(|&i| payload(list[i].3)).collect();
+                let calls: Vec<Call> = probes
+                    .iter()
+                    .zip(&payloads)
+                    .map(|(probe, metadata)| Call { metadata, ..*probe })
+                    .collect();
+                super::files::stacked_group_edges(s, p, cx, &calls, (true, last_in_card))
             });
-            col().key(format!("change-{id}")).w_full().child(drawn)
-        } else {
-            super::files::counts_row(s, p, cx, format!("change-{id}"), file)
-        };
-        // Both patch cards and 32 pt bordered counts cards separate by CARD_GAP (timeline-next.css:48-51).
-        out = out.child(if has_above { item.mt(CARD_GAP) } else { item });
+            card = card.child(col().key(format!("patch-{}", ids[0])).w_full().child(drawn));
+        }
+        let count_len = counts.len();
+        for (ci, at) in counts.into_iter().enumerate() {
+            let (msg, script, index, file) = list[at];
+            let id = change_id(msg, script, index);
+            let shape = super::files::RowShape {
+                first: !has_diffs && ci == 0,
+                last: ci + 1 == count_len,
+                overlap: has_diffs || ci > 0,
+            };
+            card = card.child(super::files::counts_row(s, p, cx, format!("change-{id}"), file, shape));
+        }
+        out = out.child(if has_above { card.mt(CARD_GAP) } else { card });
         has_above = true;
-        if let Some((script_id, text)) = output_after.get(&id).filter(|(_, t)| !t.is_empty()) {
+        if let Some((script_id, text)) = output_after.get(&last_id).filter(|(_, t)| !t.is_empty()) {
             // `margin-top: calc(var(--timeline-gap-m) - var(--execute-line-trim))` (20 - 2 = 18 pt, `timeline-next.css:80`, `opencode#67434`).
             out = out.child(super::execute::output_row(s, p, cx.session, script_id, text, true).mt(crate::timeline::rhythm::M - 2.0));
         }
