@@ -11,7 +11,7 @@ use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::groups::{self, nav_key};
-use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status};
+use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentMore};
 use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::tabs::pins::{self, PinRef};
@@ -38,6 +38,7 @@ pub(super) fn render_row(
     s: &App,
     p: &Pal,
     r: &Row,
+    next_depth: Option<usize>,
     pos: usize,
     size: usize,
     layout: Option<&RowLayout>,
@@ -48,7 +49,20 @@ pub(super) fn render_row(
 ) -> El {
     match r {
         Row::Draft(d) => render_draft_row(p, d, pos, size),
-        Row::Session(sr) => render_session_row(s, p, sr, pos, size, layout, servers, under_project, under_server, actions),
+        Row::Session(sr) => {
+            let row_el = render_session_row(s, p, sr, next_depth, pos, size, layout, servers, under_project, under_server, actions);
+            if sr.more.is_empty() {
+                return row_el;
+            }
+            let nesting = nesting_of(layout, under_project);
+            let mut mores = sr.more.clone();
+            mores.sort_by(|a, b| b.depth.cmp(&a.depth));
+            let mut stack = col().w_full().gap(2.0).child(row_el);
+            for more in mores {
+                stack = stack.child(render_subagent_more(p, nesting, more));
+            }
+            stack
+        }
     }
 }
 
@@ -65,7 +79,11 @@ pub(super) fn render_section_rows(
     let size = sec.rows.len();
     let mut list = col().w_full().gap(2.0);
     for (idx, r) in sec.rows.iter().enumerate() {
-        list = list.child(render_row(s, p, r, idx + 1, size, layout, servers, under_project, under_server, actions));
+        let next_depth = sec.rows.get(idx + 1).and_then(|n| match n {
+            Row::Session(sr) => Some(sr.depth),
+            Row::Draft(_) => None,
+        });
+        list = list.child(render_row(s, p, r, next_depth, idx + 1, size, layout, servers, under_project, under_server, actions));
     }
     list
 }
@@ -131,11 +149,98 @@ fn session_project<'a>(s: &'a App, sr: &SessionRow) -> Option<&'a opencode_kit::
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nesting {
+    Compact,
+    Iconless,
+    Named,
+}
+
+fn nesting_of(layout: Option<&RowLayout>, under_project: bool) -> Nesting {
+    match layout {
+        Some(l) => {
+            if !under_project && l.line2.contains(&RowItem::ProjectName) {
+                Nesting::Named
+            } else {
+                Nesting::Iconless
+            }
+        }
+        None if under_project => Nesting::Iconless,
+        None => Nesting::Compact,
+    }
+}
+
+fn indent_step(nesting: Nesting) -> f32 {
+    match nesting {
+        Nesting::Compact | Nesting::Named => 22.0,
+        Nesting::Iconless => 16.0,
+    }
+}
+
+fn indent_at(nesting: Nesting, depth: usize) -> f32 {
+    if depth == 0 {
+        return 0.0;
+    }
+    let step = indent_step(nesting);
+    match nesting {
+        Nesting::Iconless | Nesting::Named => depth as f32 * step,
+        Nesting::Compact => (depth - 1) as f32 * step,
+    }
+}
+
+fn guide_for(nesting: Nesting, depth: usize) -> f32 {
+    let base = match nesting {
+        Nesting::Iconless => 8.0,
+        Nesting::Named if depth > 1 => 8.0,
+        Nesting::Compact | Nesting::Named => 15.5,
+    };
+    (depth.saturating_sub(1)) as f32 * indent_step(nesting) + base
+}
+
+fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
+    let start = indent_at(nesting, more.depth) + if nesting == Nesting::Compact { 32.0 } else { 8.0 };
+    let guide_x = guide_for(nesting, more.depth);
+    let label = t!("navigation.subagents.viewAll", count = more.count);
+    let (srv, id) = (more.parent_server, more.parent_id);
+    el().key(format!("nav-sub-more-{}-{}", id, more.depth))
+        .w_full()
+        .child(
+            el().key("guide")
+                .absolute(guide_x, 0.0)
+                .w(1.0)
+                .h(22.0)
+                .fill(p.q.border_strong),
+        )
+        .child(
+            row()
+                .role("button")
+                .label(label.clone())
+                .w_full()
+                .h(28.0)
+                .pl(start)
+                .pr(8.0)
+                .center_y()
+                .radius(6.0)
+                .hover(p.hover)
+                .focus_inset(p)
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    use crate::session_menu::SessionMenuHost as _;
+                    s.open_session(&srv, &id, tx);
+                })
+                .child(text(label).font(UI_MED).color(p.faint).truncate()),
+        )
+}
+
+fn is_slot_status(st: Status) -> bool {
+    matches!(st, Status::Working | Status::Approval | Status::Question | Status::Failed)
+}
+
 struct LayoutCtx<'a> {
     layout: &'a RowLayout,
     servers: &'a [NavServer],
     under_project: bool,
     under_server: bool,
+    named_project: bool,
 }
 
 /// Resolves a session's server display label from the collected `NavServer` list, falling back to
@@ -149,22 +254,33 @@ fn server_name(s: &App, servers: &[NavServer], key: &opencode_kit::servers::Serv
         .unwrap_or_else(|| crate::servers::registry::label_of(s, key))
 }
 
+fn item_shows(sr: &SessionRow, ctx: &LayoutCtx<'_>, item: RowItem) -> bool {
+    let info = &sr.session;
+    match item {
+        // Detailed rows always flush titles with headings; ProjectIcon is omitted there
+        // (`headed = () => props.row.depth === 0`, `opencode#68891`).
+        RowItem::ProjectIcon => false,
+        RowItem::Title | RowItem::Time => true,
+        RowItem::ProjectName => !ctx.under_project && !info.project_name.is_empty(),
+        RowItem::Branch => info.branch.is_some(),
+        RowItem::Worktree => info.worktree.is_some(),
+        RowItem::Server => !ctx.under_server && ctx.servers.len() > 1,
+        RowItem::Subagents => info.running_children > 0,
+    }
+}
+
 fn render_layout_item(
     s: &App,
     p: &Pal,
     sr: &SessionRow,
     ctx: &LayoutCtx<'_>,
+    line: &[RowItem],
     item: RowItem,
     title: &str,
 ) -> Option<El> {
     let info = &sr.session;
     match item {
-        // Match `packages/app/src/shell/navigation/row.tsx` (`RowLines` `projectIcon`): 16 pt
-        // project avatar via `crates/project-icon`, omitted on subagents and under Project headers.
-        RowItem::ProjectIcon => (!ctx.under_project && sr.depth == 0).then(|| {
-            let project = session_project(s, sr);
-            el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name))
-        }),
+        RowItem::ProjectIcon => None,
         RowItem::Title => Some(
             text(title.to_owned())
                 .font(UI_MED)
@@ -175,39 +291,58 @@ fn render_layout_item(
                 .truncate(),
         ),
         RowItem::Time => {
-            if let Some(m) = status_mark(p, sr.status) {
+            // Working/approval/question/failed replace the age; Unread keeps the age and shows its
+            // dot at the end of line 1 (`SLOT_STATUSES`, `opencode#68891`).
+            if is_slot_status(sr.status)
+                && let Some(m) = status_mark(p, sr.status)
+            {
                 Some(m)
             } else {
                 let age = crate::switcher::relative_time(s.now_minute_ms(), info.activity);
                 (!age.is_empty()).then(|| text(age).font(SUB_META).color(p.faint))
             }
         }
-        RowItem::ProjectName => (!ctx.under_project && !info.project_name.is_empty())
-            .then(|| text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate()),
+        RowItem::ProjectName => (!ctx.under_project && !info.project_name.is_empty()).then(|| {
+            let label = text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate();
+            if ctx.named_project {
+                let project = session_project(s, sr);
+                row()
+                    .gap(4.0)
+                    .center_y()
+                    .shrink()
+                    .min_w(0.0)
+                    .child(el().key("project-avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)))
+                    .child(label)
+            } else {
+                label
+            }
+        }),
         RowItem::Branch => info.branch.as_ref().map(|br| {
-            let mut r = row().gap(3.0).center_y().child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
-            if ctx.layout.form(FormItem::Branch) == ItemForm::Name {
+            // A branch set to icon form still names itself when no project name shares its line.
+            let show_name = ctx.layout.form(FormItem::Branch) == ItemForm::Name || !line.contains(&RowItem::ProjectName);
+            let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
+            if show_name {
                 r = r.child(text(br.clone()).font(SUB_META).color(p.faint).truncate());
+            } else {
+                r = r.help(br.clone()).help_above();
             }
             r
         }),
+        // Worktree renders icon-only with its name as a tooltip (`row.tsx:648`, `opencode#68891`).
         RowItem::Worktree => info.worktree.as_ref().map(|wt| {
-            row()
-                .gap(3.0)
-                .center_y()
+            el().size(14.0, 14.0)
+                .center()
+                .help(wt.clone())
+                .help_above()
                 .child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted))
-                .child(text(wt.clone()).font(SUB_META).color(p.faint).truncate())
         }),
-        // Match `packages/app/src/shell/navigation/row.tsx:410,463,546` (`RowLines` / `Meta`):
-        // omit under Server headings and show the server's display name (or address), with a
-        // tooltip when rendered icon-only.
         RowItem::Server => (!ctx.under_server && ctx.servers.len() > 1).then(|| {
             let name = server_name(s, ctx.servers, &info.server);
             let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
             if ctx.layout.form(FormItem::Server) == ItemForm::Name {
                 r = r.child(text(name).font(SUB_META).color(p.faint).truncate().dir(rune::Direction::Auto));
             } else {
-                r = r.help(name);
+                r = r.help(name).help_above();
             }
             r
         }),
@@ -222,6 +357,7 @@ fn render_session_row(
     s: &App,
     p: &Pal,
     sr: &SessionRow,
+    next_depth: Option<usize>,
     pos: usize,
     size: usize,
     layout: Option<&RowLayout>,
@@ -232,7 +368,8 @@ fn render_session_row(
 ) -> El {
     let info = &sr.session;
     let title = crate::tabs::tab_title(&info.title);
-    let indent = (sr.depth.min(3) as f32) * 14.0;
+    let nesting = nesting_of(layout, under_project);
+    let indent = indent_at(nesting, sr.depth);
     let (srv_open, id_open) = (info.server.clone(), info.id.clone());
     let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
     let (srv_menu, id_menu, archived, pinned) = (info.server.clone(), info.id.clone(), sr.archived, sr.pinned);
@@ -241,15 +378,54 @@ fn render_session_row(
     let mark = status_mark(p, sr.status);
     let inline = inline_actions(p, sr, actions);
     let detailed = layout.is_some();
+    let mut visible_line_count = 1usize;
 
-    let body = if let Some(layout) = layout {
-        let ctx = LayoutCtx { layout, servers, under_project, under_server };
-        let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
-        for lane in [&layout.line1, &layout.line2] {
-            let cells: Vec<El> = lane
-                .iter()
-                .filter_map(|&item| render_layout_item(s, p, sr, &ctx, item, &title))
+    let body = if let Some(base_layout) = layout {
+        let effective = if sr.depth > 0 { base_layout.one_line() } else { base_layout.clone() };
+        let ctx = LayoutCtx {
+            layout: &effective,
+            servers,
+            under_project,
+            under_server,
+            named_project: !under_project,
+        };
+        let shown: Vec<Vec<RowItem>> = [&effective.line1, &effective.line2, &effective.line3]
+            .into_iter()
+            .map(|lane| lane.iter().copied().filter(|&item| item_shows(sr, &ctx, item)).collect())
+            .collect();
+        // Split Server onto its own line rather than squeezing project + branch beside it (`row.tsx:545`).
+        let split = shown.iter().any(|l| l.contains(&RowItem::Server) && l.len() > 1);
+        let mut lines: Vec<Vec<RowItem>> = if split {
+            let mut v: Vec<Vec<RowItem>> = shown
+                .into_iter()
+                .map(|l| l.into_iter().filter(|&x| x != RowItem::Server).collect())
                 .collect();
+            v.push(vec![RowItem::Server]);
+            v
+        } else {
+            shown
+        };
+        lines.retain(|l| !l.is_empty());
+        visible_line_count = lines.len();
+        let has_time = lines.iter().any(|l| l.contains(&RowItem::Time));
+        let in_slot = is_slot_status(sr.status) && has_time;
+
+        let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
+        for (line_idx, line) in lines.iter().enumerate() {
+            let mut cells: Vec<El> = line
+                .iter()
+                .filter_map(|&item| render_layout_item(s, p, sr, &ctx, line, item, &title))
+                .collect();
+            if line_idx == 0 {
+                if !line.contains(&RowItem::Title) {
+                    cells.push(el().grow(1.0).shrink().min_w(0.0));
+                }
+                if !in_slot && sr.status != Status::Idle
+                    && let Some(m) = status_mark(p, sr.status)
+                {
+                    cells.push(el().key("nav-row-status").size(16.0, 16.0).center().child(m));
+                }
+            }
             if !cells.is_empty() {
                 stack = stack.child(row().w_full().gap(6.0).center_y().children(cells));
             }
@@ -291,10 +467,24 @@ fn render_session_row(
             .children(trailing)
     };
 
-    let h = if detailed { 44.0 } else { 28.0 };
+    let h = if detailed && sr.depth == 0 { 44.0 } else { 28.0 };
     let target_mark = Target::on(&info.server, &info.id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
-    row()
+    let has_child_next = next_depth.is_some_and(|d| d > sr.depth);
+    let guide_continues = next_depth.is_some_and(|d| d >= sr.depth) || sr.more.iter().any(|m| m.depth == sr.depth);
+    let stem_top = has_child_next.then(|| {
+        if !detailed {
+            Some(28.0)
+        } else if sr.depth > 0 {
+            Some(32.0)
+        } else if nesting == Nesting::Named && visible_line_count < 3 {
+            Some(54.0)
+        } else {
+            None
+        }
+    }).flatten();
+
+    let row_el = row()
         .key(format!("nav-row-{}", sr.uid()))
         .role("button")
         .label(title)
@@ -327,7 +517,32 @@ fn render_session_row(
             open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, press, tx);
         })
         .child(body)
-        .children(inline)
+        .children(inline);
+
+    if sr.depth == 0 && stem_top.is_none() {
+        return row_el;
+    }
+    let mut wrap = el().w_full().child(row_el);
+    if sr.depth > 0 {
+        let guide_h = if guide_continues { h } else { (h - if detailed { 8.0 } else { 6.0 }).max(8.0) };
+        wrap = wrap.child(
+            el().key("guide")
+                .absolute(guide_for(nesting, sr.depth), 0.0)
+                .w(1.0)
+                .h(guide_h)
+                .fill(p.q.border_strong),
+        );
+    }
+    if let Some(top) = stem_top {
+        wrap = wrap.child(
+            el().key("stem")
+                .absolute(guide_for(nesting, sr.depth + 1), top)
+                .w(1.0)
+                .h((h - top).max(0.0))
+                .fill(p.q.border_strong),
+        );
+    }
+    wrap
 }
 
 fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction]) -> Option<El> {

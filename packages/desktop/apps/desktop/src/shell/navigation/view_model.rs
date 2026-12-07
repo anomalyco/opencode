@@ -100,11 +100,12 @@ fn draft_matches(d: &NavDraft, f: &Filters) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone { Pinned, Archived, Active }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SessionEntry {
     idx: usize,
     depth: usize,
     parent_pos: Option<usize>,
+    more: Vec<SubagentMore>,
 }
 
 enum SpecEntries {
@@ -211,25 +212,86 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         sa.run_since.unwrap_or(i64::MAX).cmp(&sb.run_since.unwrap_or(i64::MAX)).then_with(|| sa.key.cmp(&sb.key))
     };
 
+    // A subagent must show while it, or one below it, needs you or is selected; otherwise it lists
+    // while it or a descendant is running, capped to `SUBAGENT_LIMIT` (`view.ts`, `opencode#68891`).
+    let mut must_show_cache: Vec<Option<bool>> = vec![None; n];
+    fn compute_must_show(
+        idx: usize,
+        input: &ViewInput,
+        requests: &HashMap<usize, FamilyRequest>,
+        children: &HashMap<usize, Vec<usize>>,
+        cache: &mut [Option<bool>],
+    ) -> bool {
+        if let Some(v) = cache[idx] {
+            return v;
+        }
+        // Break cycles defensively before recursing.
+        cache[idx] = Some(false);
+        let direct = requests.contains_key(&idx) || input.selected.as_deref() == Some(input.sessions[idx].key.as_str());
+        let v = direct
+            || children
+                .get(&idx)
+                .is_some_and(|kids| kids.iter().any(|&c| compute_must_show(c, input, requests, children, cache)));
+        cache[idx] = Some(v);
+        v
+    }
+    let mut must_show = vec![false; n];
+    if !children.is_empty() {
+        for idx in 0..n {
+            must_show[idx] = compute_must_show(idx, input, &requests, &children, &mut must_show_cache);
+        }
+    }
+    let listed_below = |idx: usize| -> bool {
+        let s = &input.sessions[idx];
+        must_show[idx] || status_of(idx, s) == Status::Working || s.running_children > 0
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_node(
+        cur: usize,
+        depth: usize,
+        parent_pos: Option<usize>,
+        input: &ViewInput,
+        children: &HashMap<usize, Vec<usize>>,
+        must_show: &[bool],
+        listed_below: &dyn Fn(usize) -> bool,
+        cmp_recent: &dyn Fn(&usize, &usize) -> Ordering,
+        out: &mut Vec<SessionEntry>,
+    ) {
+        let pos = out.len();
+        out.push(SessionEntry { idx: cur, depth, parent_pos, more: Vec::new() });
+        let Some(kids) = children.get(&cur) else { return };
+        let mut all = kids.clone();
+        all.sort_by(cmp_recent);
+        let filtered: Vec<usize> = all.iter().copied().filter(|&c| listed_below(c)).collect();
+        let kept = cap_children(&filtered, |c| must_show[c]);
+        let before_kids = out.len();
+        for child in &kept {
+            flatten_node(*child, depth + 1, Some(pos), input, children, must_show, listed_below, cmp_recent, out);
+        }
+        if kept.len() < all.len() && out.len() > before_kids {
+            let parent = &input.sessions[cur];
+            if let Some(last) = out.last_mut() {
+                last.more.push(SubagentMore {
+                    parent_server: parent.server.clone(),
+                    parent_id: parent.id.clone(),
+                    count: all.len(),
+                    depth: depth + 1,
+                });
+            }
+        }
+    }
+
     let flatten_roots = |roots: Vec<usize>| -> Vec<SessionEntry> {
         if children.is_empty() {
-            return roots.into_iter().map(|idx| SessionEntry { idx, depth: 0, parent_pos: None }).collect();
+            return roots
+                .into_iter()
+                .map(|idx| SessionEntry { idx, depth: 0, parent_pos: None, more: Vec::new() })
+                .collect();
         }
         let mut out = Vec::with_capacity(roots.len());
-        let mut stack: Vec<(usize, usize, Option<usize>)> = Vec::new();
         for root in roots {
-            stack.push((root, 0, None));
-            while let Some((cur, depth, parent_pos)) = stack.pop() {
-                let pos = out.len();
-                out.push(SessionEntry { idx: cur, depth, parent_pos });
-                if let Some(kids) = children.get(&cur) {
-                    let mut sorted = kids.clone();
-                    sorted.sort_by(&cmp_recent);
-                    for child in sorted.into_iter().rev() {
-                        stack.push((child, depth + 1, Some(pos)));
-                    }
-                }
-            }
+            flatten_node(root, 0, None, input, &children, &must_show, &listed_below, &cmp_recent, &mut out);
         }
         out
     };
@@ -392,7 +454,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     specs.push(Spec { id: "archived".into(), kind: SectionKind::Archived, heading: Some(SectionHeading::Archived), entries: SpecEntries::Sessions(archived_entries) });
     specs.push(Spec { id: "working".into(), kind: SectionKind::Working, heading: Some(SectionHeading::Running), entries: SpecEntries::Sessions(build_entries(shelf_list, &cmp_started)) });
 
-    let make_session_row = |idx: usize, depth: usize| -> Row {
+    let make_session_row = |idx: usize, depth: usize, more: Vec<SubagentMore>| -> Row {
         let s = &input.sessions[idx];
         Row::Session(SessionRow {
             session: Rc::clone(s),
@@ -402,6 +464,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             selected: selected_key == Some(s.key.as_str()),
             archived: zones[idx] == Some(Zone::Archived),
             hidden_until_reply: !s.archived && super::hide::is_hidden_until_reply(s, s.hidden_at),
+            more,
         })
     };
 
@@ -430,7 +493,7 @@ fn finish(
     settings: &NavigationSettings,
     requests: &HashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
-    make_session_row: &dyn Fn(usize, usize) -> Row,
+    make_session_row: &dyn Fn(usize, usize, Vec<SubagentMore>) -> Row,
 ) -> Section {
     let collapsible = item.heading.is_some();
     let collapsed = collapsible && input.collapsed.contains(&item.id);
@@ -524,9 +587,9 @@ fn finish(
                 None
             };
             let mut rows = Vec::with_capacity(kept_count);
-            for (pos, e) in entries.iter().enumerate() {
+            for (pos, e) in entries.into_iter().enumerate() {
                 if keep[pos] {
-                    rows.push(make_session_row(e.idx, e.depth));
+                    rows.push(make_session_row(e.idx, e.depth, e.more));
                 }
             }
             Section {
@@ -543,4 +606,24 @@ fn finish(
             }
         }
     }
+}
+
+/// The newest `SUBAGENT_LIMIT` children, plus any that must show, preserving order
+/// (`capChildren`, `packages/app/src/shell/navigation/view.ts`, `opencode#68891`).
+fn cap_children(children: &[usize], must: impl Fn(usize) -> bool) -> Vec<usize> {
+    if children.len() <= SUBAGENT_LIMIT {
+        return children.to_vec();
+    }
+    let forced_count = children.iter().copied().filter(|&c| must(c)).count();
+    let mut rest_budget = SUBAGENT_LIMIT.saturating_sub(forced_count);
+    let mut out = Vec::with_capacity(children.len().min(SUBAGENT_LIMIT.max(forced_count)));
+    for &c in children {
+        if must(c) {
+            out.push(c);
+        } else if rest_budget > 0 {
+            rest_budget -= 1;
+            out.push(c);
+        }
+    }
+    out
 }

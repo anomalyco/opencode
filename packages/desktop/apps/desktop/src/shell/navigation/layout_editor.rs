@@ -22,7 +22,7 @@ const LANE_HEAD: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 const SUB_META: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
 
 pub fn open(s: &mut App, tx: &mut Tx) {
-    let initial = s.settings.new_navigation.row_layout.clone().unwrap_or_default();
+    let initial = s.settings.new_navigation.row_layout.clone().unwrap_or_else(RowLayout::default_custom);
     super::state_mut(s).layout_editor = Some(initial);
     s.on_overlay_opened(OVERLAY_ID, None);
     tx.instant();
@@ -84,7 +84,7 @@ fn sample_item_el(s: &App, p: &Pal, item: RowItem, layout: &RowLayout, sample: &
 
 fn preview_row(s: &App, p: &Pal, layout: &RowLayout, sample: &SampleRow<'_>) -> El {
     let mut c = col().key(sample.key).w_full().px(8.0).py(5.0).gap(2.0).radius(6.0);
-    for (idx, lane) in [&layout.line1, &layout.line2].into_iter().enumerate() {
+    for (idx, lane) in [&layout.line1, &layout.line2, &layout.line3].into_iter().enumerate() {
         if lane.is_empty() {
             continue;
         }
@@ -124,6 +124,7 @@ fn build_item_menu(layout: &RowLayout, item: RowItem) -> Menu {
         let lbl = match target {
             Lane::Line1 => t!("navigation.layout.moveTo.line1"),
             Lane::Line2 => t!("navigation.layout.moveTo.line2"),
+            Lane::Line3 => t!("navigation.layout.moveTo.line3"),
             Lane::Hidden => t!("navigation.layout.moveTo.hidden"),
         };
         menu = menu.item(Item::new(format!("nle:to:{}", target.name()), lbl));
@@ -145,6 +146,7 @@ fn apply_item_menu(s: &mut App, item: RowItem, picked: &str) {
         "nle:right" => cur.nudge_item(item, 1),
         "nle:to:line1" => cur.move_item(item, Lane::Line1, None),
         "nle:to:line2" => cur.move_item(item, Lane::Line2, None),
+        "nle:to:line3" => cur.move_item(item, Lane::Line3, None),
         "nle:to:hidden" => cur.move_item(item, Lane::Hidden, None),
         "nle:form:icon" => item.form_item().map_or(cur.clone(), |fi| cur.set_form(fi, ItemForm::Icon)),
         "nle:form:name" => item.form_item().map_or(cur.clone(), |fi| cur.set_form(fi, ItemForm::Name)),
@@ -220,7 +222,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let Some(layout) = super::state(s).layout_editor.as_ref() else {
         return Vec::new();
     };
-    let is_default = *layout == RowLayout::default();
+    let is_default = *layout == RowLayout::default_custom();
 
     let preview = col()
         .key("navigation-layout-preview")
@@ -267,7 +269,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .on_press_tx(move |s: &mut App, tx: &mut Tx| {
             if !is_default {
                 tx.instant();
-                super::state_mut(s).layout_editor = Some(RowLayout::default());
+                super::state_mut(s).layout_editor = Some(RowLayout::default_custom());
             }
         })
         .child(text(t!("navigation.layout.reset")).font(UI).color(if is_default { p.faint } else { p.muted }));

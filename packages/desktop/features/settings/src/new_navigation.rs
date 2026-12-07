@@ -301,7 +301,7 @@ impl NavigationSettings {
         match self.row_details {
             RowDetails::Compact => None,
             RowDetails::Detailed => Some(RowLayout::default()),
-            RowDetails::Custom => Some(self.row_layout.clone().unwrap_or_default()),
+            RowDetails::Custom => Some(self.row_layout.clone().unwrap_or_else(RowLayout::default_custom)),
         }
     }
 

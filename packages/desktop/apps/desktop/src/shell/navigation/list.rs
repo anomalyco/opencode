@@ -54,7 +54,7 @@ fn line_vkey(view: &ListView, line: NavLine) -> &str {
 
 fn space_above(lines: &[NavLine], i: usize) -> f32 {
     let Some(prev) = i.checked_sub(1).map(|j| lines[j]) else { return 0.0 };
-    if prev.sec() != lines[i].sec() { 10.0 } else { 2.0 }
+    if prev.sec() != lines[i].sec() { 12.0 } else { 2.0 }
 }
 
 fn lines_version(view: &ListView, lines: &[NavLine]) -> u64 {
@@ -348,12 +348,18 @@ pub fn view(s: &App, p: &Pal) -> El {
                         }
                         NavLine::Row { sec, row, pos, size } => {
                             let section = &built_view.sections[sec as usize];
+                            let row_idx = row as usize;
+                            let next_depth = section.rows.get(row_idx + 1).and_then(|r| match r {
+                                super::view_model::Row::Session(sr) => Some(sr.depth),
+                                super::view_model::Row::Draft(_) => None,
+                            });
                             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
                             let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
                             render_row(
                                 s,
                                 &pal,
-                                &section.rows[row as usize],
+                                &section.rows[row_idx],
+                                next_depth,
                                 pos as usize,
                                 size as usize,
                                 built_layout.as_ref(),
@@ -471,7 +477,18 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): group color
     // dot, project avatar, or server icon.
     let dot = match heading {
-        SectionHeading::Group(g) => Some(el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color))),
+        SectionHeading::Group(g) => {
+            let initial = g.name.chars().next().map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string());
+            let tint = groups::swatch_color(p, g.color);
+            Some(
+                el().key("group-avatar")
+                    .size(16.0, 16.0)
+                    .radius(4.0)
+                    .center()
+                    .fill(tint.alpha(0.18))
+                    .child(text(initial).font(TextStyle::new(10.0, 600.0).lh(12.0)).color(tint)),
+            )
+        }
         SectionHeading::Project { project_id: Some(pid), name } => {
             let proj = s.project(pid);
             Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj, name)))

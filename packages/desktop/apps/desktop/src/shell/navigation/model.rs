@@ -195,6 +195,20 @@ pub enum HiddenMark {
     Unread,
 }
 
+/// Most subagents a parent shows directly in the list (`SUBAGENT_LIMIT`, `opencode#68891`).
+/// Ones that need you or are selected still show past the limit; `View all` opens the parent.
+pub const SUBAGENT_LIMIT: usize = 3;
+
+/// A `View all N` link rendered below the last kept subagent of a parent with more than
+/// `SUBAGENT_LIMIT` children (`SessionRow.more`, `opencode#68891`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentMore {
+    pub parent_server: ServerKey,
+    pub parent_id: String,
+    pub count: usize,
+    pub depth: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionRow {
     pub session: Rc<NavSession>,
@@ -204,6 +218,7 @@ pub struct SessionRow {
     pub selected: bool,
     pub archived: bool,
     pub hidden_until_reply: bool,
+    pub more: Vec<SubagentMore>,
 }
 
 impl SessionRow {
