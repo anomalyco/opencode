@@ -7,6 +7,7 @@ use opencode_api::js::number_to_string;
 use opencode_local::cli_config::{CliConfig, Info, Permissions, Resolved, merge};
 use opencode_local::serial::Serial;
 use opencode_local::watch::Watch;
+use opencode_ui::palette::Row;
 use opencode_ui::select::{Choice, Detail, select};
 use opencode_ui::theme::ModeSetting;
 use serde_json::Map;
@@ -50,6 +51,8 @@ pub struct Setting {
     pub labels: &'static [&'static str],
     pub range: Option<Range>,
     pub keywords: &'static [&'static str],
+    /// What other tools and people call it, each a word or phrase of this setting only: the palette finds it by them.
+    pub words: &'static [&'static str],
     /// The default under the `rich_media` flag, when it differs.
     pub rich_media_default: Option<Lit>,
 }
@@ -57,6 +60,10 @@ pub struct Setting {
 impl Setting {
     pub fn id(&self) -> String {
         self.path.join(".")
+    }
+
+    const fn words(self, words: &'static [&'static str]) -> Self {
+        Self { words, ..self }
     }
 
     fn is_theme(&self) -> bool {
@@ -88,6 +95,7 @@ const fn choice(
         labels,
         range: None,
         keywords,
+        words: &[],
         rich_media_default: None,
     }
 }
@@ -126,6 +134,7 @@ const fn number(
         labels: &[],
         range: Some(range),
         keywords,
+        words: &[],
         rich_media_default: None,
     }
 }
@@ -145,7 +154,8 @@ pub const SETTINGS: &[Setting] = &[
         &[],
         &[],
         &["color scheme", "colors"],
-    ),
+    )
+    .words(&["colour"]),
     choice(
         "Color mode",
         "Appearance",
@@ -163,7 +173,8 @@ pub const SETTINGS: &[Setting] = &[
         "Whether spinners and transitions animate",
         false,
         &["motion", "effects"],
-    ),
+    )
+    .words(&["reduce motion"]),
     choice(
         "Sidebar",
         "Session",
@@ -211,7 +222,8 @@ pub const SETTINGS: &[Setting] = &[
         &[S("source"), S("rendered")],
         &[],
         &["syntax", "concealment", "rendering"],
-    ),
+    )
+    .words(&["raw"]),
     choice(
         "Tool grouping",
         "Session",
@@ -231,7 +243,8 @@ pub const SETTINGS: &[Setting] = &[
         &[S("low"), S("medium"), S("high")],
         &[],
         &["detail", "activity", "summary", "transcript"],
-    ),
+    )
+    .words(&["density", "verbose"]),
     rich_media_default(
         toggle(
             "Transcript images",
@@ -250,7 +263,8 @@ pub const SETTINGS: &[Setting] = &[
         "Whether tokens per second are shown for responses",
         true,
         &["tokens per second", "throughput"],
-    ),
+    )
+    .words(&["generation speed", "tok/s"]),
     toggle(
         "Session cost",
         "Session",
@@ -278,7 +292,8 @@ pub const SETTINGS: &[Setting] = &[
         &[S("prompt"), S("autoaccept")],
         &["prompt", "auto accept"],
         &["approve", "accept", "permission requests"],
-    ),
+    )
+    .words(&["approval mode", "bypass permissions", "yolo"]),
     choice(
         "Mode",
         "Tabs",
@@ -318,7 +333,8 @@ pub const SETTINGS: &[Setting] = &[
         &[S("status"), S("numbers")],
         &["status icons", "always show numbers"],
         &["tab numbers", "number mode", "status icons"],
-    ),
+    )
+    .words(&["tab index"]),
     choice(
         "Layout",
         "Diffs",
@@ -328,7 +344,8 @@ pub const SETTINGS: &[Setting] = &[
         &[S("auto"), S("split"), S("unified")],
         &[],
         &["diff layout", "split diff", "unified diff"],
-    ),
+    )
+    .words(&["inline view"]),
     choice(
         "Wrapping",
         "Diffs",
@@ -338,7 +355,8 @@ pub const SETTINGS: &[Setting] = &[
         &[S("none"), S("word")],
         &[],
         &["diff wrap", "word wrap", "line wrap"],
-    ),
+    )
+    .words(&["soft wrap"]),
     toggle(
         "File tree",
         "Diffs",
@@ -363,7 +381,8 @@ pub const SETTINGS: &[Setting] = &[
         3.0,
         Range { step: 0.25, min: 0.25, max: 10.0, format: |value| format!("{value:.2}") },
         &["scrolling"],
-    ),
+    )
+    .words(&["scroll sensitivity"]),
     toggle(
         "Acceleration",
         "Input",
@@ -372,7 +391,8 @@ pub const SETTINGS: &[Setting] = &[
         false,
         &["scroll acceleration"],
     ),
-    toggle("Mouse", "Input", &["mouse"], "Whether the interface responds to the mouse", true, &["mouse capture"]),
+    toggle("Mouse", "Input", &["mouse"], "Whether the interface responds to the mouse", true, &["mouse capture"])
+        .words(&["mouse mode", "mouse reporting"]),
     toggle(
         "Editor context",
         "Input",
@@ -380,7 +400,8 @@ pub const SETTINGS: &[Setting] = &[
         "Whether your editor's selection is added to prompts",
         true,
         &["file context", "prompt context", "editor selection"],
-    ),
+    )
+    .words(&["ide context", "ide integration"]),
     choice(
         "Large pastes",
         "Input",
@@ -390,7 +411,8 @@ pub const SETTINGS: &[Setting] = &[
         &[S("compact"), S("full")],
         &[],
         &["paste summary", "clipboard", "pasted content"],
-    ),
+    )
+    .words(&["pasted text"]),
     rich_media_default(
         toggle(
             "Image previews",
@@ -418,7 +440,8 @@ pub const SETTINGS: &[Setting] = &[
         2000.0,
         Range { step: 250.0, min: 250.0, max: 10000.0, format: |value| format!("{} ms", number_to_string(value)) },
         &["leader key", "shortcut timeout"],
-    ),
+    )
+    .words(&["prefix timeout", "timeoutlen"]),
     toggle(
         "Notifications",
         "Alerts",
@@ -434,7 +457,8 @@ pub const SETTINGS: &[Setting] = &[
         "Whether a sound plays when a session needs attention",
         false,
         &["audio", "sound effects", "alerts"],
-    ),
+    )
+    .words(&["bell", "mute"]),
     number(
         "Volume",
         "Alerts",
@@ -759,7 +783,7 @@ fn options(tui: &Tui) -> Vec<SelectOption<usize>> {
 }
 
 /// Settings commands shown while filtering the palette.
-pub fn palette_options(tui: &Tui) -> Vec<SelectOption<String>> {
+pub fn palette_rows(tui: &Tui) -> Vec<Row> {
     SETTINGS
         .iter()
         .map(|setting| {
@@ -768,11 +792,16 @@ pub fn palette_options(tui: &Tui) -> Vec<SelectOption<String>> {
             let mut option = SelectOption::new(setting.title, format!("setting:{id}"))
                 .category(setting.category)
                 .on_select(bind!(tui, |tui, _| show(&tui, Some(&open))));
-            if !setting.keywords.is_empty() {
-                option.search_text = Some(setting.keywords.join(" "));
-            }
             option.search_footer = Some(format!("Settings · {}", setting.category));
-            option
+            let values = setting.values.iter().filter_map(|value| match value {
+                S(text) => Some(*text),
+                _ => None,
+            });
+            let switch: &[&str] = if setting.values == OFF_ON { &["turn", "enable", "disable"] } else { &[] };
+            let text = [setting.keywords, setting.labels, switch, &[&id, setting.description]].concat();
+            let text = text.into_iter().chain(values).collect::<Vec<_>>().join(" ");
+            let names = setting.words.iter().map(|&word| word.to_owned()).collect();
+            Row { option, suggested: false, names, text, careful: false }
         })
         .collect()
 }
@@ -846,7 +875,8 @@ pub fn install(tui: &Rc<Tui>) {
     };
     let layer = KeymapLayer::global(vec![
         command("opencode.settings", "Open settings", "settings", |tui| show(tui, None))
-            .suggested(opentui::keymap::Condition::Always),
+            .suggested(opentui::keymap::Condition::Always)
+            .words(&["config", "preferences"]),
         command("opencode.debug", "View debug info", "debug", super::debug::show),
     ]);
     match tui.keymap.layer(layer) {

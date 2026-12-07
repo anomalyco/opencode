@@ -103,23 +103,45 @@ impl Inner {
         };
         let commands = vec![
             command("session.rename", "Rename session", Inner::rename).palette().slash(slash("rename", true)),
-            command("session.timeline", "Jump to message", Inner::timeline).palette().slash(slash("timeline", false)),
+            command("session.timeline", "Jump to message", Inner::timeline)
+                .palette()
+                .slash(slash("timeline", false))
+                .words(&["go to message"]),
             command("session.find", "Find in session", Inner::find)
                 .palette()
                 .enabled(find_enabled)
                 .slash(slash("find", false)),
-            command("session.fork", "Fork session", Inner::fork).palette().slash(slash("fork", false)),
-            command("session.compact", "Compact session", Inner::compact).palette().slash(slash("compact", false)),
-            command("session.undo", "Undo previous message", Inner::undo).palette().slash(slash("undo", false)),
-            command("session.redo", "Redo", Inner::redo).palette().enabled(reverted).slash(slash("redo", false)),
+            command("session.fork", "Fork session", Inner::fork)
+                .palette()
+                .slash(slash("fork", false))
+                .words(&["branch"]),
+            command("session.compact", "Compact session", Inner::compact)
+                .palette()
+                .slash(slash("compact", false))
+                .words(&["compress", "summarize"])
+                .careful(),
+            command("session.undo", "Undo previous message", Inner::undo)
+                .palette()
+                .slash(slash("undo", false))
+                .words(&["revert", "rewind"])
+                .careful(),
+            command("session.redo", "Redo", Inner::redo)
+                .palette()
+                .enabled(reverted)
+                .slash(slash("redo", false))
+                .careful(),
             command("messages.copy", "Copy last assistant message", Inner::copy_last)
                 .palette()
-                .slash(slash("copy", false)),
+                .slash(slash("copy", false))
+                .words(&["copy output", "copy response"]),
             command("session.copy.id", "Copy session ID", Inner::copy_id).palette(),
-            command("session.copy", "Copy session transcript", Inner::copy_transcript).palette(),
+            command("session.copy", "Copy session transcript", Inner::copy_transcript)
+                .palette()
+                .words(&["copy all", "copy conversation"]),
             command("session.export", "Export session transcript", Inner::export)
                 .palette()
-                .slash(slash("export", false)),
+                .slash(slash("export", false))
+                .words(&["export chat", "export conversation"]),
             command("session.parent", "Go to parent session", Inner::parent).enabled(child),
             command("session.media.view", "View media", Inner::media).palette().enabled(media),
         ];

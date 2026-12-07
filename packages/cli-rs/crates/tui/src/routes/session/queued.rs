@@ -209,6 +209,7 @@ impl Inner {
             .group("Prompt")
             .bind(Bind::Off)
             .palette()
+            .words(&["message queue"])
             .enabled(queued);
         for layer in [KeymapLayer::global(vec![command]), KeymapLayer::default().bindings(["session.queued_prompts"])] {
             match tui.keymap.layer(layer) {

@@ -1114,7 +1114,9 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                 }
                 true
             })
-            .palette(),
+            .palette()
+            .words(&["queue message"])
+            .careful(),
             command("prompt.editor_context.clear", "Remove editor context", "Prompt", |prompt, tui| {
                 prompt.dismiss_editor_context(tui);
                 tui.dialogs.clear();

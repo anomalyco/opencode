@@ -295,6 +295,7 @@ impl Inner {
             // line shows an open group's header.
             command("session.group.collapse", "Collapse group", |inner, tui| inner.transcript.collapse_group(tui))
                 .palette()
+                .words(&["fold"])
                 .enabled({
                     let this = self.this.clone();
                     Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.collapsible()))

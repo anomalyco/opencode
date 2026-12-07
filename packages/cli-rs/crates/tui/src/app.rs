@@ -827,7 +827,8 @@ fn install_keys(tui: &Rc<Tui>) {
         .title("Exit the app")
         .group("System")
         .palette()
-        .slash(slash("exit", &["quit", "q"])),
+        .slash(slash("exit", &["quit", "q"]))
+        .careful(),
         command("help.show", |tui| help::show(&tui.dialogs))
             .title("Help")
             .group("System")
@@ -838,23 +839,27 @@ fn install_keys(tui: &Rc<Tui>) {
             .group("Session")
             .palette()
             .suggested(Condition::when(bind!(tui, |tui| tui.data.read(|state| state.has_sessions()))))
-            .slash(slash("sessions", &["resume", "continue"])),
+            .slash(slash("sessions", &["resume", "continue"]))
+            .words(&["chats", "conversations", "threads"]),
         command("session.new", |tui| crate::features::clear::clear(tui, false))
             .title("New session")
             .group("Session")
             .palette()
             .suggested(Condition::when(bind!(tui, |tui| matches!(**tui.route.borrow(), Route::Session { .. }))))
-            .slash(slash("new", &[])),
+            .slash(slash("new", &[]))
+            .words(&["new chat", "new conversation", "new thread"]),
         command("open.menu", crate::dialogs::open::show)
             .title("Open session or project")
             .group("Session")
             .palette()
-            .slash(slash("open", &["projects", "project"])),
+            .slash(slash("open", &["projects", "project"]))
+            .words(&["open folder"]),
         command("automations.list", crate::dialogs::automations::show)
             .title("Automations")
             .group("System")
             .palette()
-            .slash(slash("automations", &[])),
+            .slash(slash("automations", &[]))
+            .words(&["routines", "scheduled tasks"]),
         command(COMMAND_PALETTE_COMMAND, crate::dialogs::palette::show),
     ]);
     let exit = KeymapLayer::default()

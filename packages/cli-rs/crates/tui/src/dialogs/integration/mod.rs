@@ -39,7 +39,8 @@ pub fn install(tui: &Rc<Tui>) {
         .group("Integration")
         .palette()
         .suggested(Condition::when(bind!(local, |local| !local.connected())))
-        .slash(Slash::new("connect").aliases(["login", "auth"]));
+        .slash(Slash::new("connect").aliases(["login", "auth"]))
+        .words(&["sign in"]);
     tui.keymap.install(
         "integration",
         [KeymapLayer::global(vec![command]), KeymapLayer::global(Vec::new()).bindings(["provider.connect"])],

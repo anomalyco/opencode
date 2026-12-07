@@ -399,13 +399,17 @@ fn apply_layer(tui: &Tui) {
     let in_session = Condition::when(bind!(weak, |tui| session(&tui).is_some()));
     let commands = vec![
         command("terminal.toggle", toggle).title(if shown { "Hide terminal pane" } else { "Show terminal pane" }),
-        command("terminal.select", pick).title("Select terminal"),
+        command("terminal.select", pick).title("Select terminal").words(&["switch terminal"]),
         command("terminal.close", close).title("Close terminal pane").enabled(if shown {
             Condition::Always
         } else {
             Condition::Never
         }),
-        command("session.terminal", new_terminal).title("New terminal").bind(Bind::Off).slash("terminal"),
+        command("session.terminal", new_terminal)
+            .title("New terminal")
+            .bind(Bind::Off)
+            .slash("terminal")
+            .words(&["create terminal"]),
     ];
     let layer = KeymapLayer::global(commands).enabled(in_session);
     match tui.keymap.layer(layer) {

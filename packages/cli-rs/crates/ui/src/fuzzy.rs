@@ -301,7 +301,7 @@ fn prepare(target: &str) -> Prepared {
 }
 
 /// `remove_accents`: Latin letters decomposed, and the marks U+0300 to U+036F dropped.
-fn remove_accents(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn remove_accents(text: &str) -> std::borrow::Cow<'_, str> {
     if text.is_ascii() {
         return text.into();
     }

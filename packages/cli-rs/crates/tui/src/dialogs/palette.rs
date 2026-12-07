@@ -3,7 +3,7 @@
 use opencode_api::generated::{SessionGetInput, SessionInfo};
 use opencode_store::Location;
 use opencode_ui::dialog::Dialogs;
-use opencode_ui::palette::{self, Lookup, Run};
+use opencode_ui::palette::{self, Lookup, Row, Run};
 use opencode_ui::select::Select;
 
 use super::session_list::{session_label, title};
@@ -26,7 +26,7 @@ pub fn show(tui: &Tui) {
     let palette = Rc::new(Palette {
         tui: tui.weak(),
         select: RefCell::new(None),
-        settings: crate::dialogs::settings::palette_options(tui),
+        settings: crate::dialogs::settings::palette_rows(tui),
         state: RefCell::new(State::default()),
     });
     tui.dialogs.replace(
@@ -55,7 +55,7 @@ pub fn show(tui: &Tui) {
 struct Palette {
     tui: Weak<Tui>,
     select: RefCell<Option<Select<String>>>,
-    settings: Vec<SelectOption<String>>,
+    settings: Vec<Row>,
     state: RefCell<State>,
 }
 
@@ -69,8 +69,9 @@ struct State {
 }
 
 impl Lookup for Palette {
-    fn options(&self, filter: &str) -> Vec<SelectOption<String>> {
-        self.session_option(filter).into_iter().collect()
+    fn options(&self, filter: &str) -> Option<Vec<SelectOption<String>>> {
+        session_id(&*self.tui.upgrade()?, filter)?;
+        Some(self.session_option(filter).into_iter().collect())
     }
 
     fn on_filter(self: Rc<Self>, filter: &str) {
@@ -143,7 +144,6 @@ impl Palette {
         let weak = tui.weak();
         let mut option = SelectOption::new(title(&session), format!("session:{}", session.id.0))
             .category("Session")
-            .search_text(filter.trim())
             .on_select(move |_: &Dialogs| {
                 let Some(tui) = weak.upgrade() else { return };
                 let id = id.clone();

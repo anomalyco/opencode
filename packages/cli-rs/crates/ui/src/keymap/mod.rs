@@ -120,6 +120,10 @@ pub struct TuiCommand {
     /// the palette and stay a command, as `variant.list` does while the model has no variants.
     pub palette: Condition,
     pub slash: Option<Slash>,
+    /// What other tools and people call it, each a word or phrase of this command only: the palette finds it by them.
+    pub words: &'static [&'static str],
+    /// Loses work, or is hard to undo: a palette search that had to guess never puts it under Enter.
+    pub careful: bool,
     pub suggested: Condition,
     pub run: CommandRun,
 }
@@ -147,6 +151,8 @@ impl TuiCommand {
             bind: Bind::Key(bind.into()),
             palette: Condition::Never,
             slash: None,
+            words: &[],
+            careful: false,
             suggested: Condition::Never,
             run: Rc::new(move |input, event| run(input, event).into_outcome()),
         }
@@ -188,6 +194,16 @@ impl TuiCommand {
 
     pub fn slash(mut self, slash: impl Into<Slash>) -> Self {
         self.slash = Some(slash.into());
+        self
+    }
+
+    pub fn words(mut self, words: &'static [&'static str]) -> Self {
+        self.words = words;
+        self
+    }
+
+    pub fn careful(mut self) -> Self {
+        self.careful = true;
         self
     }
 
@@ -279,6 +295,8 @@ pub struct CommandView {
     pub enabled: bool,
     pub palette: bool,
     pub slash: Option<Slash>,
+    pub words: &'static [&'static str],
+    pub careful: bool,
     pub suggested: bool,
 }
 
@@ -702,6 +720,8 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
                     enabled: check(&declared.enabled),
                     palette: check(&declared.palette),
                     slash: declared.slash.clone(),
+                    words: declared.words,
+                    careful: declared.careful,
                     suggested: check(&declared.suggested),
                 },
                 None => CommandView {
@@ -712,6 +732,8 @@ impl<T: Clone + PartialEq + 'static> TuiKeymap<T> {
                     enabled: check(&command.enabled),
                     palette: command.namespace.as_deref() == Some("palette"),
                     slash: None,
+                    words: &[],
+                    careful: true,
                     suggested: false,
                 },
             })

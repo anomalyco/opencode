@@ -51,7 +51,7 @@ fn routes(persistent_pty: bool) -> Vec<MemoryRoute> {
     routes
 }
 
-struct Terminal {
+pub struct Terminal {
     harness: Harness,
     memory: Memory,
     remotes: Arc<Mutex<Vec<Remote>>>,
@@ -62,7 +62,7 @@ struct Terminal {
 
 deref_harness!(Terminal);
 
-fn mount(persistent_pty: bool, selection: Option<Value>) -> Terminal {
+pub fn mount(persistent_pty: bool, selection: Option<Value>) -> Terminal {
     mount_at(100, persistent_pty, selection)
 }
 
