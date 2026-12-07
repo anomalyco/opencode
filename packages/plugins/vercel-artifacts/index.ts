@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { Plugin } from "@opencode/plugin"
 import type { ArtifactPublishInput, ArtifactTarget } from "@opencode/plugin/promise/artifact"
 
-const prompt = `Publishes to Vercel, at the project's production domain (<project>.vercel.app). Public by default. A private artifact turns on Vercel Authentication for every deployment, so only members of the Vercel team can open it.
+const prompt = `Publishes to Vercel, at the project's production domain (<project>.vercel.app). Every artifact is public.
 - Static files are served as uploaded. With "spa": true, paths that match no file serve index.html.
 - "server" is one self-contained ESM file with every dependency bundled in, since nothing is installed. It runs on Vercel's Node.js runtime. Its default export's fetch(request, env) gets the public URL as request.url, and env is process.env. Paths that match no static file go to it, so with a server, "spa" is up to the server.
 - Each "blob" binding gets its own private Vercel Blob store. Use the @vercel/blob SDK, bundled into the server, with { access: "private", storeId: process.env.<NAME>_STORE_ID }. Vercel authenticates it with OIDC. There's no env.<NAME> object as on Cloudflare.
@@ -66,28 +66,14 @@ export default Plugin.define({
       const team = (await resolveScope(signal)).team
       const previous = input.receipt as Receipt | undefined
       const name = input.destination.slice(input.destination.lastIndexOf("/") + 1)
-      const protection = input.visibility === "private" ? { deploymentType: "all" } : null
-
-      // Vercel Authentication is set before anything is uploaded, so a private artifact is never served openly.
-      type Project = { id: string; ssoProtection?: { deploymentType: string } | null }
-      const project: Project =
+      const project =
         previous === undefined
-          ? await call<Project>("POST", "/v11/projects", {
+          ? await call<{ id: string }>("POST", "/v11/projects", {
               team,
               signal,
-              body: { name, framework: null, ssoProtection: protection },
+              body: { name, framework: null, ssoProtection: null },
             })
-          : {
-              id: previous.projectId,
-              ...(protection &&
-                (await call<Project>("PATCH", `/v9/projects/${previous.projectId}`, {
-                  team,
-                  signal,
-                  body: { ssoProtection: protection },
-                }))),
-            }
-      if (protection && project.ssoProtection?.deploymentType !== "all")
-        throw new Error("Vercel didn't turn on Vercel Authentication for every deployment, so nothing was published.")
+          : { id: previous.projectId }
 
       const stores = { ...previous?.stores }
       for (const binding of manifest.bindings.filter((item) => stores[item.name] === undefined)) {
@@ -215,7 +201,7 @@ export default Plugin.define({
         id: "vercel",
         name: "Vercel",
         capabilities: ["static", "spa", "server-code", "blob", "cron"],
-        audiences: ["public", "private"],
+        audiences: ["public"],
         defaultAudience: "public",
         prompt,
         destination: async (target, context) =>

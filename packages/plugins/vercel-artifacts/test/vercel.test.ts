@@ -35,8 +35,6 @@ type Deployment = { id: string; projectId: string; files: Record<string, Uint8Ar
 function fakeVercel() {
   const state = {
     teams: ["team_1"],
-    /** Answers project changes as if the plan can't protect every deployment. */
-    ignoreProtection: false,
     requests: new Array<{ method: string; path: string; teamId: string | null; body: any; headers: Headers }>(),
     projects: new Map<string, Project>(),
     files: new Map<string, Uint8Array>(),
@@ -66,7 +64,7 @@ function fakeVercel() {
         const project = {
           id: `prj_${++next}`,
           name: body.name,
-          ssoProtection: state.ignoreProtection ? null : body.ssoProtection,
+          ssoProtection: body.ssoProtection,
           env: {},
         }
         state.projects.set(project.id, project)
@@ -75,10 +73,6 @@ function fakeVercel() {
       const projectRoute = url.pathname.match(/^\/v(?:9|10)\/projects\/([^/]+)(\/env)?$/)
       const project = projectRoute && state.projects.get(projectRoute[1] ?? "")
       if (projectRoute && !project) return Response.json({ error: { message: "Project not found" } }, { status: 404 })
-      if (project && request.method === "PATCH") {
-        if (!state.ignoreProtection) project.ssoProtection = body.ssoProtection
-        return Response.json(project)
-      }
       if (project && request.method === "DELETE") {
         state.projects.delete(project.id)
         return new Response(null, { status: 204 })
@@ -281,51 +275,16 @@ describe("Vercel artifacts", () => {
     ),
   )
 
-  it.live("protects a private artifact before uploading anything, and again before each update", () =>
+  it.live("refuses a private artifact before any request", () =>
     withVercel((vercel) =>
       Effect.gen(function* () {
         yield* start(vercel)
         const artifacts = yield* Artifact.Service
-        const info = yield* artifacts.create({
-          title: "Private",
-          provider,
-          visibility: "private",
-          files: { "index.html": "<p>secret</p>" },
-        })
-        const created = sent(vercel, "POST", /^\/v11\/projects$/)[0]
-        expect(created?.body.ssoProtection).toEqual({ deploymentType: "all" })
-        expect(firstIndex(vercel, "POST", /^\/v11\/projects$/)).toBeLessThan(
-          firstIndex(vercel, "POST", /^\/v2\/files$/),
-        )
-        expect((yield* read(vercel, info, "")).status).toBe(401)
-
         const before = vercel.state.requests.length
-        yield* artifacts.update(info.id, { files: { "index.html": "<p>secret v2</p>" } })
-        const patched = vercel.state.requests.findIndex(
-          (request, index) => index >= before && request.method === "PATCH",
-        )
-        expect(vercel.state.requests[patched]?.body.ssoProtection).toEqual({ deploymentType: "all" })
-        const uploaded = vercel.state.requests.findIndex(
-          (request, index) => index >= before && request.path === "/v2/files",
-        )
-        expect(patched).toBeGreaterThan(-1)
-        expect(patched).toBeLessThan(uploaded)
-      }),
-    ),
-  )
-
-  it.live("publishes nothing private when Vercel won't protect every deployment", () =>
-    withVercel((vercel) =>
-      Effect.gen(function* () {
-        vercel.state.ignoreProtection = true
-        yield* start(vercel)
-        const artifacts = yield* Artifact.Service
-        const error = yield* artifacts
+        yield* artifacts
           .create({ title: "Private", provider, visibility: "private", files: { "index.html": "<p>secret</p>" } })
           .pipe(Effect.flip)
-        expect(error.message).toContain("Vercel Authentication")
-        expect(sent(vercel, "POST", /^\/v2\/files$/)).toEqual([])
-        expect(sent(vercel, "POST", /^\/v13\/deployments$/)).toEqual([])
+        expect(vercel.state.requests.length).toBe(before)
       }),
     ),
   )

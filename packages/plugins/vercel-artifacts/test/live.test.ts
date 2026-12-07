@@ -1,9 +1,6 @@
 import { describe, expect } from "bun:test"
-import { eq } from "drizzle-orm"
 import { Effect, Layer } from "effect"
 import { Artifact } from "@opencode/core/artifact"
-import { ArtifactTable } from "@opencode/core/artifact/sql"
-import { Database } from "@opencode/core/database/database"
 import { Flag } from "@opencode/core/flag"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -85,40 +82,6 @@ describe.skipIf(!token)("Vercel artifacts, live", () => {
         const echo = yield* get(at(info, "deep/path?q=1&b=two"))
         expect(JSON.parse(new TextDecoder().decode(echo.bytes)).url).toBe(at(info, "deep/path?q=1&b=two"))
         expect((yield* get(at(info, "tasks/hourly"))).status).toBe(401)
-        yield* artifacts.remove(info.id)
-      }),
-    timeout,
-  )
-
-  it.live(
-    "keeps a private artifact from anonymous readers at its domain and its deployment URL",
-    () =>
-      Effect.gen(function* () {
-        yield* start()
-        const artifacts = yield* Artifact.Service
-        const database = yield* Database.Service
-        const marker = `private-${crypto.randomUUID()}`
-        const info = yield* artifacts.create({
-          title: "Live private",
-          provider,
-          visibility: "private",
-          files: { "index.html": `<p>${marker}</p>` },
-        })
-        const row = yield* database.db.select().from(ArtifactTable).where(eq(ArtifactTable.id, info.id)).get()
-        const deployment = yield* Effect.promise(async () => {
-          const url = new URL("https://api.vercel.com/v6/deployments")
-          url.searchParams.set("projectId", (row?.receipt as { projectId: string }).projectId)
-          url.searchParams.set("limit", "1")
-          if (team) url.searchParams.set("teamId", team)
-          const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } })
-          return ((await response.json()) as { deployments: { url: string }[] }).deployments[0]?.url
-        })
-        expect(deployment).toBeString()
-        for (const url of [info.url, `https://${deployment}/`]) {
-          const response = yield* get(url)
-          expect(response.status, url).not.toBe(200)
-          expect(new TextDecoder().decode(response.bytes), url).not.toContain(marker)
-        }
         yield* artifacts.remove(info.id)
       }),
     timeout,
