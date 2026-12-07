@@ -33,8 +33,8 @@ export function detectMedia(bytes: Uint8Array) {
 /** The bare type, lowercased and without parameters: `Application/PDF; name=a.pdf` is `application/pdf`. */
 export const essence = (mime: string) => mime.split(";", 1)[0].trim().toLowerCase()
 
-// Audio and video formats Gemini, the main model family that accepts them, documents. Other containers stay binary files,
-// since a stored attachment the provider rejects would fail every later request.
+// Audio and video containers the media sniffer identifies, plus formats hosted multimodal models document. Whether a
+// model accepts one is decided per model and API in SessionModelRequest; containers outside this list stay binary files.
 export const audioVideo = new Set([
   "audio/wav",
   "audio/mpeg",
@@ -51,6 +51,8 @@ export const audioVideo = new Set([
   "video/webm",
   "video/x-ms-wmv",
   "video/3gpp",
+  "video/ogg",
+  "video/x-matroska",
 ])
 
 export const isTextual = (mime: string) =>

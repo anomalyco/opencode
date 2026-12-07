@@ -814,6 +814,40 @@ describe("ReadToolFileSystem", () => {
     }),
   )
 
+  it.effect("reads videos as bounded media", () =>
+    Effect.gen(function* () {
+      const { environment, files, directory } = yield* fixture
+      const file = path.join(directory, "clip.mp4")
+      yield* files.writeFile(file, Buffer.from("\0\0\0\0ftypisom", "latin1"))
+
+      const result = yield* ReadToolFileSystem.read(environment, absolute(file), "clip.mp4")
+
+      expect(result).toEqual({
+        type: "media",
+        uri: pathToFileURL(file).href,
+        mime: "video/mp4",
+        name: "clip.mp4",
+        bytes: expect.any(Uint8Array),
+      })
+    }),
+  )
+
+  it.effect("applies the larger ingestion limit to audio and video", () =>
+    Effect.gen(function* () {
+      const { environment, files, directory } = yield* fixture
+      const file = path.join(directory, "oversized.mp4")
+      yield* files.writeFile(file, Buffer.from("\0\0\0\0ftypisom", "latin1"))
+      yield* files.truncate(file, ReadToolFileSystem.MAX_AV_INGEST_BYTES + 1)
+
+      const error = yield* ReadToolFileSystem.read(environment, absolute(file), "oversized.mp4").pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(ReadToolFileSystem.MediaIngestLimitError)
+      expect(error.message).toBe(
+        `Media exceeds ${ReadToolFileSystem.MAX_AV_INGEST_BYTES} byte ingestion limit: oversized.mp4`,
+      )
+    }),
+  )
+
   it.effect("reads PDFs as bounded media", () =>
     Effect.gen(function* () {
       const { environment, files, directory } = yield* fixture

@@ -12,6 +12,9 @@ import { AbsolutePath, NonNegativeInt, PositiveInt } from "../schema.js"
 export const MAX_READ_LINES = 2_000
 export const MAX_READ_BYTES = 50 * 1024
 export const MAX_MEDIA_INGEST_BYTES = 20 * 1024 * 1024
+// Audio and video are ingested whole for native multimodal input, and long clips run far larger than images, so they
+// get their own limit. SessionModelRequest.boundMedia keeps per-request totals in check afterwards.
+export const MAX_AV_INGEST_BYTES = 256 * 1024 * 1024
 const FIRST_CHUNK = 256 * 1024
 const MAX_SCAN_CHUNK = 4 * 1024 * 1024
 const TAIL_LINES = 100
@@ -133,8 +136,9 @@ export const read = Effect.fn("ReadTool.read")(function* (
 
   const media = Mime.detectMedia(first.bytes)
   if (media && (MEDIA_MIMES.has(media) || Mime.audioVideo.has(media))) {
-    if (first.info.size > MAX_MEDIA_INGEST_BYTES)
-      return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
+    const maximumBytes = Mime.audioVideo.has(media) ? MAX_AV_INGEST_BYTES : MAX_MEDIA_INGEST_BYTES
+    if (first.info.size > maximumBytes)
+      return yield* new MediaIngestLimitError({ resource, maximumBytes })
     const whole = yield* readFile(files, input, resource)
     return {
       type: "media" as const,
