@@ -1,6 +1,19 @@
 import { describe, expect, test } from "bun:test"
-import { isContextOverflow, isRetryable } from "../src/effect.js"
-import { AIError, HttpContext, RateLimitError, TransportError } from "../src/schema/index.js"
+import {
+  AIError,
+  AuthenticationError,
+  ContentPolicyError,
+  HttpContext,
+  InvalidProviderOutputError,
+  InvalidRequestError,
+  ProviderInternalError,
+  QuotaExceededError,
+  RateLimitError,
+  TimeoutError,
+  TransportError,
+  UnknownProviderError,
+  UnsupportedOperationError,
+} from "../src/schema/index.js"
 import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
@@ -257,7 +270,7 @@ describe("provider error classification", () => {
 
     const failure = classifyProviderFailure({ message, status: 500, rawBody: JSON.stringify(newapi) })
     expect(failure._tag).toBe("ContentPolicy")
-    expect(isRetryable(new AIError({ reason: failure }))).toBe(false)
+    expect(new AIError({ reason: failure }).isRetryable).toBe(false)
   })
 
   test("classifies OpenAI image moderation blocks directly and through the Vercel AI Gateway", () => {
@@ -494,8 +507,8 @@ describe("provider error classification", () => {
         }),
       })
       expect(error.reason._tag).toBe("RateLimit")
-      expect(isContextOverflow(error)).toBe(false)
-      expect(isRetryable(error)).toBe(true)
+      expect(error.details.kind === "context-overflow").toBe(false)
+      expect(error.isRetryable).toBe(true)
     }
     expect(isContextOverflowMessage("Too many tokens, please wait before trying again.")).toBe(false)
     expect(isContextOverflowMessage("Too many tokens per day, please wait before trying again.")).toBe(false)
@@ -520,7 +533,7 @@ describe("provider error classification", () => {
         }),
       })
       expect(error.reason).toMatchObject({ _tag: "RateLimit", retryAfterMs: 4000 })
-      expect(isRetryable(error)).toBe(true)
+      expect(error.isRetryable).toBe(true)
     }
   })
 
@@ -542,8 +555,8 @@ describe("provider error classification", () => {
       for (const message of ["Token limit exceeded", "Too many tokens, please try again later"]) {
         const error = new AIError({ reason: classifyProviderFailure({ ...input, message }) })
         expect(error.reason._tag).toBe("RateLimit")
-        expect(isContextOverflow(error)).toBe(false)
-        expect(isRetryable(error)).toBe(true)
+        expect(error.details.kind === "context-overflow").toBe(false)
+        expect(error.isRetryable).toBe(true)
       }
     }
     expect(
@@ -779,7 +792,7 @@ describe("provider error messages", () => {
   })
 })
 
-describe("AIError getters", () => {
+describe("AIError details", () => {
   const rateLimit = new AIError({
     reason: new RateLimitError({
       message: "Rate limit reached",
@@ -800,6 +813,78 @@ describe("AIError getters", () => {
     reason: new TransportError({ message: "socket hang up", transport: "http", operation: "request" }),
   })
 
+  test("reads each kind's fields from the reason", () => {
+    expect([rateLimit.details, invalidRequest.details, transport.details]).toStrictEqual([
+      { kind: "rate-limit", status: 429, code: undefined, retryAfterMs: 2000 },
+      { kind: "invalid-request", status: 404, code: "model_not_found", parameter: undefined },
+      { kind: "network", code: undefined },
+    ])
+    expect(
+      new AIError({
+        reason: new TransportError({ message: "reset", transport: "http", operation: "read", code: "ECONNRESET" }),
+      }).details,
+    ).toStrictEqual({ kind: "network", code: "ECONNRESET" })
+  })
+
+  const message = "failed"
+  // One of each reason, and of each value of the fields a kind is read from.
+  const everyReason = [
+    new InvalidRequestError({ message, classification: "context-overflow" }),
+    new InvalidRequestError({ message, classification: "payload-too-large" }),
+    new InvalidRequestError({ message, classification: "invalid-reasoning" }),
+    new InvalidRequestError({ message }),
+    new UnsupportedOperationError({ message, operation: "compact" }),
+    new AuthenticationError({ message }),
+    new RateLimitError({ message }),
+    new QuotaExceededError({ message }),
+    new ContentPolicyError({ message }),
+    new ProviderInternalError({ message }),
+    new TransportError({ message, transport: "http", operation: "request", code: "Timeout" }),
+    new TransportError({ message, transport: "websocket", operation: "read" }),
+    new InvalidProviderOutputError({ message }),
+    new UnknownProviderError({ message }),
+    new TimeoutError({ message, timeoutMs: 1000 }),
+  ].map((reason) => new AIError({ reason }))
+
+  test("names every reason's kind", () => {
+    expect(everyReason.map((error) => error.details.kind)).toEqual([
+      "context-overflow",
+      "payload-too-large",
+      "invalid-reasoning",
+      "invalid-request",
+      "unsupported",
+      "auth",
+      "rate-limit",
+      "quota-exceeded",
+      "content-filter",
+      "provider",
+      "timeout",
+      "network",
+      "provider",
+      "provider",
+      "timeout",
+    ])
+  })
+
+  test("context-overflow, payload-too-large and invalid-reasoning are exactly the classified invalid requests", () => {
+    const classified = (error: AIError, classification: string) =>
+      error.reason._tag === "InvalidRequest" && error.reason.classification === classification
+    for (const error of everyReason) {
+      expect(error.details.kind === "context-overflow").toBe(classified(error, "context-overflow"))
+      expect(error.details.kind === "payload-too-large").toBe(classified(error, "payload-too-large"))
+      expect(error.details.kind === "invalid-reasoning").toBe(classified(error, "invalid-reasoning"))
+    }
+  })
+
+  test("details carry the same status, code and retry delay as the getters", () => {
+    for (const error of [rateLimit, invalidRequest, transport, ...everyReason]) {
+      const details = error.details
+      if ("status" in details) expect(details.status).toBe(error.status)
+      if ("code" in details) expect(details.code).toBe(error.code)
+      if ("retryAfterMs" in details) expect(details.retryAfterMs).toBe(error.retryAfterMs)
+    }
+  })
+
   test("status", () => {
     expect([rateLimit.status, invalidRequest.status, transport.status]).toEqual([429, 404, undefined])
   })
@@ -816,7 +901,6 @@ describe("AIError getters", () => {
   test("isRetryable", () => {
     expect(invalidRequest.reason._tag).toBe("InvalidRequest")
     expect([rateLimit.isRetryable, invalidRequest.isRetryable, transport.isRetryable]).toEqual([true, false, true])
-    expect([rateLimit, invalidRequest, transport].map(isRetryable)).toEqual([true, false, true])
   })
 
   test("retryHint applies to failed responses, not streams that drop after a successful one", () => {

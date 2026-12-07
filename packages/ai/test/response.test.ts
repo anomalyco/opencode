@@ -12,7 +12,7 @@ describe("LLMResponse reducer", () => {
       StreamEvent.reasoningDelta({ id: "r1", text: "I should " }),
       StreamEvent.textStart({ id: "t1" }),
       StreamEvent.reasoningDelta({ id: "r1", text: "compare..." }),
-      StreamEvent.reasoningEnd({ id: "r1", providerMetadata: { anthropic: { signature: "sig" } } }),
+      StreamEvent.reasoningEnd({ id: "r1", native: { anthropic: { signature: "sig" } } }),
       StreamEvent.textDelta({ id: "t1", text: "Answer" }),
       StreamEvent.textEnd({ id: "t1" }),
       StreamEvent.finish({ reason: "stop", usage: { outputTokens: 5 } }),
@@ -37,7 +37,7 @@ describe("LLMResponse reducer", () => {
       {
         type: "reasoning",
         text: "I should compare...",
-        providerMetadata: { anthropic: { signature: "sig" } },
+        native: { anthropic: { signature: "sig" } },
       },
       { type: "text", text: "Answer" },
     ])
@@ -73,6 +73,27 @@ describe("LLMResponse reducer", () => {
 
     expect(response?.events).toHaveLength(50_002)
     expect(response?.text).toBe("0123456789".repeat(5_000))
+  })
+
+  test("completes a step without reading the partial input of its tool-input deltas", () => {
+    let reads = 0
+    // Like ToolStream's deltas, whose `input` parses every argument so far: reading each one is quadratic.
+    const delta = {
+      ...StreamEvent.toolInputDelta({ id: "call-1", name: "write", text: '{"path":' }),
+      get input() {
+        reads++
+        return {}
+      },
+    }
+    const response = LLMResponse.fromEvents([
+      StreamEvent.toolInputStart({ id: "call-1", name: "write" }),
+      delta,
+      StreamEvent.toolCall({ id: "call-1", name: "write", input: { path: "a.txt" } }),
+      StreamEvent.finish({ reason: "tool-calls" }),
+    ])
+
+    expect(reads).toBe(0)
+    expect(response?.events[1]).toBe(delta)
   })
 
   test("keeps completed responses independent of later folding", () => {

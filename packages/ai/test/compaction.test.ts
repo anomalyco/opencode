@@ -9,24 +9,23 @@ import {
   ProviderID,
 } from "../src/schema/index.js"
 import { ai, LanguageModel } from "../src/effect.js"
-import { OpenAI, Anthropic } from "../src/providers.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { Anthropic } from "../src/providers/anthropic.js"
 import { testEffect } from "./lib/effect.js"
 import { fixedResponse } from "./lib/http.js"
 
 test("runtime capability checks follow model and route updates", () => {
-  const supported = OpenAI.configure({ apiKey: "test" }).responses("fixture")
-  const unsupported = Anthropic.configure({ apiKey: "test" }).model("fixture")
+  const supported = OpenAI.openai({ apiKey: "test" }).model("fixture")
+  const unsupported = Anthropic.anthropic({ apiKey: "test" }).model("fixture")
   const request = ai.request({ model: supported, prompt: "hello" })
   expect(ai.canCompact(request)).toBe(true)
   expect(ai.canCompact({ ...request, messages: [] })).toBe(true)
   expect(ai.canCompact({ ...request, model: unsupported })).toBe(false)
   expect(
-    ai.canCompact(
-      ai.request({ model: LanguageModel.update(supported, { route: unsupported.route }), prompt: "Hello" }),
-    ),
+    ai.canCompact(ai.request({ model: LanguageModel.update(supported, { api: unsupported.api }), prompt: "Hello" })),
   ).toBe(false)
   expect(
-    ai.canCompact(ai.request({ model: LanguageModel.update(supported, { route: undefined }), prompt: "Hello" })),
+    ai.canCompact(ai.request({ model: LanguageModel.update(supported, { api: undefined }), prompt: "Hello" })),
   ).toBe(true)
   expect(ai.canCompact(supported)).toBe(true)
   expect(ai.canCompact(supported, { mechanism: "trigger" })).toBe(true)
@@ -97,7 +96,7 @@ testEffect(fixedResponse("")).effect(
   () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: Anthropic.configure({ apiKey: "test" }).model("fixture"),
+        model: Anthropic.anthropic({ apiKey: "test" }).model("fixture"),
         prompt: "hello",
       })
       expect(ai.canCompact(request)).toBe(false)
@@ -107,7 +106,7 @@ testEffect(fixedResponse("")).effect(
       if (error.reason._tag === "UnsupportedOperation") {
         expect(error.reason.operation).toBe("compact")
         expect(error.reason.provider).toBe("anthropic")
-        expect(error.reason.route).toBe("anthropic-messages")
+        expect(error.reason.route).toBe("messages")
       }
     }),
 )

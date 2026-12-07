@@ -66,6 +66,7 @@ test("an expanded background shell keeps its 1 MiB tail on a whole character", a
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -76,11 +77,12 @@ test("an expanded background shell keeps its 1 MiB tail on a whole character", a
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await waitForHighlightedFrame(setup, (frame) => frame.includes("Started it"))
     const row = setup
       .captureCharFrame()

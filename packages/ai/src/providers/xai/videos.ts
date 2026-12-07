@@ -1,2 +1,6 @@
-export { videoModel as model } from "../xai.js"
+import { Provider } from "../../provider.js"
+import { xai } from "../xai.js"
+
 export type { Settings } from "../xai.js"
+
+export const model = Provider.entrypoint(xai, { api: "xai-video" })

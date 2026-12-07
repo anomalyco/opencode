@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import { AI, ai } from "../src/effect.js"
-import { Route, Endpoint, Protocol, type Framing } from "../src/route.js"
+import { Api } from "../src/api.js"
+import { Protocol } from "../src/route/protocol.js"
+import type { Framing } from "../src/route/framing.js"
 import { compileRequest } from "../src/route/client.js"
 import { LanguageModel, LLMResponse } from "../src/schema/index.js"
 import { testEffect } from "./lib/effect.js"
@@ -68,27 +70,29 @@ const fakeProtocol = Protocol.make<FakeBody, FakeEvent, FakeEvent, void>({
   },
 })
 
-const fake = Route.make({
-  id: "fake",
+const fake = Api.http({
+  name: "fake",
+  kind: "language",
   protocol: fakeProtocol,
-  endpoint: Endpoint.path("/chat"),
+  path: "/chat",
   framing: fakeFraming,
 })
-const configuredFake = fake.with({ endpoint: { baseURL: "https://fake.local" } })
+const configuredFake = fake.with({ baseURL: "https://fake.local" })
 
-const gemini = Route.make({
-  id: "gemini-fake",
+const gemini = Api.http({
+  name: "gemini-fake",
+  kind: "language",
   protocol: fakeProtocol,
-  endpoint: Endpoint.path("/chat"),
+  path: "/chat",
   framing: fakeFraming,
 })
-const configuredGemini = gemini.with({ endpoint: { baseURL: "https://fake.local" } })
+const configuredGemini = gemini.with({ baseURL: "https://fake.local" })
 
 const request = ai.request({
   model: LanguageModel.make({
     id: "fake-model",
     provider: "fake-provider",
-    route: configuredFake,
+    api: configuredFake,
   }),
   prompt: "hello",
 })
@@ -140,25 +144,24 @@ describe("llm route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest({
         ...request,
-        model: updateModel(request.model, { route: configuredGemini }),
+        model: updateModel(request.model, { api: configuredGemini }),
       })
 
-      expect(prepared.route).toBe("gemini-fake")
+      expect(prepared.api).toBe("gemini-fake")
     }),
   )
 
   test("builds models from configured routes", () => {
-    const configured = fake.with({ provider: "fake-provider", endpoint: { baseURL: "https://fake.local" } })
-
-    expect(configured.model({ id: "fake-model" })).toMatchObject({
+    expect(LanguageModel.make({ id: "fake-model", provider: "fake-provider", api: configuredFake })).toMatchObject({
       provider: "fake-provider",
     })
   })
 
   it.effect("does not register duplicate route ids globally", () =>
     Effect.gen(function* () {
-      const duplicate = Route.make({
-        id: "fake",
+      const duplicate = Api.http({
+        name: "fake",
+        kind: "language",
         protocol: Protocol.make({
           ...fakeProtocol,
           body: {
@@ -166,11 +169,11 @@ describe("llm route", () => {
             from: () => Effect.succeed({ body: "late-default" }),
           },
         }),
-        endpoint: Endpoint.path("/chat", { baseURL: "https://fake.local" }),
+        path: "/chat",
         framing: fakeFraming,
-      })
+      }).with({ baseURL: "https://fake.local" })
 
-      const prepared = yield* compileRequest({ ...request, model: updateModel(request.model, { route: duplicate }) })
+      const prepared = yield* compileRequest({ ...request, model: updateModel(request.model, { api: duplicate }) })
 
       expect(prepared.body).toEqual({ body: "late-default" })
     }),

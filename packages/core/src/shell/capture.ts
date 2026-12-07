@@ -2,14 +2,11 @@ export * as ShellCapture from "./capture.js"
 
 import path from "path"
 import { createWriteStream, type WriteStream } from "node:fs"
-import { Duration, Effect, Fiber, Latch, Result, Semaphore } from "effect"
+import { Duration, Effect, Latch, Result } from "effect"
 import type { Shell } from "@opencode/schema/shell"
 import { Environment } from "../environment/index.js"
 
 export const OUTPUT_FILE_PATTERN = /^sh_[0-9a-f]{12}.*\.out$/
-// Bounded per-command in-memory tail and remote flush chunk size (keeps remote builds O(1) RAM on workerd).
-const REMOTE_CHUNK_BYTES = 128 * 1024
-const REMOTE_FLUSH_DELAY = Duration.seconds(1)
 const REMOTE_SWEEP_LIMIT = 250
 const REMOTE_SWEEP_TIMEOUT = Duration.seconds(10)
 const REMOTE_READ_RETRY_DELAYS = [
@@ -36,7 +33,6 @@ export type OutputStore = {
   readonly slice: (start: number, length: number) => Effect.Effect<OutputSlice>
   readonly newlines: () => number | undefined
   readonly error: () => string | undefined
-  readonly ensureFile: () => Effect.Effect<void>
   readonly removeFile: () => Effect.Effect<void>
 }
 
@@ -121,10 +117,7 @@ export const createFileStore = (options: {
   const recordFailure = (failure: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
     if (!retry) return
     const known = options.knownSize?.()
-    if (
-      known === 0 ||
-      (known === undefined && options.hasExited?.() === true && failure._tag === "Environment.NotFound")
-    ) {
+    if (known === 0 || (known === undefined && lastSize === 0 && failure._tag === "Environment.NotFound")) {
       readError = undefined
       return
     }
@@ -198,7 +191,6 @@ export const createFileStore = (options: {
     slice,
     newlines: options.newlines,
     error: () => options.writeError() ?? (options.knownSize?.() === 0 ? undefined : readError),
-    ensureFile: () => Effect.void,
     removeFile: () =>
       Effect.gen(function* () {
         removed = true
@@ -224,14 +216,8 @@ const closeStream = (stream: WriteStream) =>
       }),
   )
 
-// Captures spawned command output. Local environments stream straight to host disk; remote environments keep a
-// bounded sliding tail (O(1) RAM) and spill to target.files in bounded chunks or on demand.
-export const createCapture = Effect.fnUntraced(function* (
-  target: Environment.Interface,
-  storagePath: string,
-  runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>,
-  onFirstRemoteSpill: (target: Environment.Interface, storagePath: string) => void,
-) {
+/** Captures a locally spawned command's output straight to host disk, with its own byte and line counts. */
+export const createLocalCapture = Effect.fnUntraced(function* (storagePath: string) {
   let size = 0
   let newlines = 0
   let outputError: string | undefined
@@ -239,230 +225,52 @@ export const createCapture = Effect.fnUntraced(function* (
     for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, index + 1)) newlines++
     size += chunk.length
   }
-  if (target.local) {
-    const stream = yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        const next = createWriteStream(storagePath, { mode: 0o600 })
-        next.on("error", (cause) => {
-          outputError ??= cause.message
-        })
-        return next
-      }),
-      closeStream,
-    )
-    yield* Effect.callback<void>((resume) => {
-      if (stream.pending === false || stream.destroyed || stream.closed) {
-        resume(Effect.void)
-        return
-      }
-      const done = () => {
-        stream.off("open", done)
-        stream.off("error", done)
-        stream.off("close", done)
-        resume(Effect.void)
-      }
-      stream.once("open", done)
-      stream.once("error", done)
-      stream.once("close", done)
-      return Effect.sync(() => {
-        stream.off("open", done)
-        stream.off("error", done)
-        stream.off("close", done)
-      })
-    })
-    const store = createFileStore({
-      files: Environment.localFiles,
-      storagePath,
-      retry: false,
-      knownSize: () => (outputError === undefined ? size : undefined),
-      newlines: () => (outputError === undefined ? newlines : undefined),
-      writeError: () => outputError,
-    })
-    return {
-      ...store,
-      write: (chunk: Uint8Array) =>
-        Effect.sync(() => {
-          if (outputError !== undefined) return
-          stream.write(chunk)
-          scan(chunk)
-        }),
-      finish: () => Effect.void,
-      dispose: () => closeStream(stream),
-    }
-  }
-
-  const lock = Semaphore.makeUnsafe(1)
-  let spilled = false
-  let writeAttempted = false
-  let flushedBytes = 0
-  let closed = false
-  let removed = false
-  let flushFiber: Fiber.Fiber<void> | undefined
-  let pending: Uint8Array[] = []
-  let pendingBytes = 0
-  let tail: Uint8Array[] = []
-  let tailBytes = 0
-  let tailOffset = 0
-
-  const cancelScheduledFlush = Effect.suspend(() => {
-    const fiber = flushFiber
-    flushFiber = undefined
-    return fiber ? Fiber.interrupt(fiber) : Effect.void
-  })
-
-  const dispose = () =>
+  const stream = yield* Effect.acquireRelease(
     Effect.sync(() => {
-      closed = true
-    }).pipe(Effect.andThen(cancelScheduledFlush))
-
-  yield* Effect.addFinalizer(() => dispose())
-
-  const flushUnlocked = (force = false) =>
-    Effect.uninterruptible(
-      Effect.suspend(() => {
-        if (removed || outputError !== undefined || (pendingBytes === 0 && (spilled || !force))) return Effect.void
-        const batch = Buffer.concat(pending, pendingBytes)
-        pending = []
-        pendingBytes = 0
-        const first = !spilled
-        if (first) writeAttempted = true
-        return (first ? target.files.write(storagePath, batch) : target.files.append(storagePath, batch)).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              spilled = true
-              flushedBytes += batch.length
-              if (first) onFirstRemoteSpill(target, storagePath)
-            }),
-          ),
-          Effect.catch((error) =>
-            Effect.sync(() => {
-              outputError = error.cause instanceof Error ? error.cause.message : String(error.cause ?? error.message)
-            }),
-          ),
-        )
-      }),
-    )
-
-  const flush = (force = false) => lock.withPermits(1)(flushUnlocked(force))
-
-  const scheduleFlush = () => {
-    if (flushFiber || closed || removed || !spilled || pendingBytes === 0 || outputError !== undefined) return
-    const fiber = runFork(
-      Effect.sleep(REMOTE_FLUSH_DELAY).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            if (flushFiber === fiber) flushFiber = undefined
-          }),
-        ),
-        Effect.andThen(flush()),
-      ),
-    )
-    flushFiber = fiber
-  }
-
-  const appendTail = (chunk: Uint8Array) => {
-    if (chunk.length >= REMOTE_CHUNK_BYTES) {
-      const kept = chunk.slice(chunk.length - REMOTE_CHUNK_BYTES)
-      tail = [kept]
-      tailBytes = kept.length
-      tailOffset = size - tailBytes
+      const next = createWriteStream(storagePath, { mode: 0o600 })
+      next.on("error", (cause) => {
+        outputError ??= cause.message
+      })
+      return next
+    }),
+    closeStream,
+  )
+  yield* Effect.callback<void>((resume) => {
+    if (stream.pending === false || stream.destroyed || stream.closed) {
+      resume(Effect.void)
       return
     }
-    tail.push(chunk)
-    tailBytes += chunk.length
-    while (tail.length > 1 && tailBytes - tail[0].length >= REMOTE_CHUNK_BYTES) {
-      const dropped = tail.shift()
-      if (!dropped) break
-      tailBytes -= dropped.length
-      tailOffset += dropped.length
+    const done = () => {
+      stream.off("open", done)
+      stream.off("error", done)
+      stream.off("close", done)
+      resume(Effect.void)
     }
-  }
-
-  const readTail = (start: number, length: number) =>
-    Buffer.concat(tail, tailBytes).subarray(start - tailOffset, start - tailOffset + length)
-
-  const readRange = (
-    start: number,
-    length: number,
-  ): Effect.Effect<{ readonly bytes: Buffer; readonly unreadable?: boolean }> =>
-    Effect.gen(function* () {
-      if (length <= 0 || start >= size) return { bytes: Buffer.alloc(0) }
-      if (start >= tailOffset) return { bytes: readTail(start, length) }
-      const end = Math.min(size, start + length)
-      yield* flush()
-      if (flushedBytes >= end) {
-        const res = yield* target.files.read(storagePath, { offset: start, length: end - start })
-        return { bytes: Buffer.from(res.bytes) }
-      }
-      // Flush stopped early, so storagePath holds [0, flushedBytes) and tail holds [tailOffset, size) with
-      // tailOffset <= flushedBytes. Snapshot the tail suffix before awaiting the remote read.
-      const split = tailOffset
-      const diskLength = split - start
-      if (diskLength <= 0) return { bytes: readTail(start, end - start) }
-      const suffix = readTail(split, end - split)
-      const res = yield* target.files.read(storagePath, { offset: start, length: diskLength })
-      const prefix = Buffer.from(res.bytes)
-      if (prefix.length < diskLength) return { bytes: prefix }
-      return { bytes: Buffer.concat([prefix, suffix]) }
-    }).pipe(Effect.orElseSucceed(() => ({ bytes: Buffer.alloc(0), unreadable: true })))
-
-  const read = (start: number, length: number) => readRange(start, length).pipe(Effect.map((res) => res.bytes))
-
+    stream.once("open", done)
+    stream.once("error", done)
+    stream.once("close", done)
+    return Effect.sync(() => {
+      stream.off("open", done)
+      stream.off("error", done)
+      stream.off("close", done)
+    })
+  })
+  const store = createFileStore({
+    files: Environment.localFiles,
+    storagePath,
+    retry: false,
+    knownSize: () => (outputError === undefined ? size : undefined),
+    newlines: () => (outputError === undefined ? newlines : undefined),
+    writeError: () => outputError,
+  })
   return {
-    knownSize: () => size,
-    size: () => Effect.succeed(size),
-    newlines: () => newlines,
-    error: () => outputError,
-    read,
-    slice: (start: number, length: number): Effect.Effect<OutputSlice> =>
-      readRange(start, Math.max(0, Math.min(length, size - start))).pipe(
-        Effect.map((res) =>
-          res.unreadable ? { bytes: res.bytes, size, unreadable: true } : { bytes: res.bytes, size },
-        ),
-      ),
-    ensureFile: () => flush(true),
-    removeFile: () =>
-      Effect.gen(function* () {
-        removed = true
-        yield* cancelScheduledFlush
-        yield* lock.withPermits(1)(
-          Effect.suspend(() =>
-            spilled || writeAttempted ? target.files.remove(storagePath).pipe(Effect.ignore) : Effect.void,
-          ),
-        )
-      }),
+    ...store,
     write: (chunk: Uint8Array) =>
-      Effect.gen(function* () {
-        let offset = 0
-        while (offset < chunk.length) {
-          const stopped = yield* lock.withPermits(1)(
-            Effect.gen(function* () {
-              if (removed || outputError !== undefined) return true
-              const sliceEnd = Math.min(chunk.length, offset + Math.max(1, REMOTE_CHUNK_BYTES - pendingBytes))
-              const slice = offset === 0 && sliceEnd === chunk.length ? chunk : chunk.slice(offset, sliceEnd)
-              offset = sliceEnd
-              scan(slice)
-              appendTail(slice)
-              pending.push(slice)
-              pendingBytes += slice.length
-              if (pendingBytes >= REMOTE_CHUNK_BYTES) {
-                yield* cancelScheduledFlush
-                yield* flushUnlocked()
-                return false
-              }
-              scheduleFlush()
-              return false
-            }),
-          )
-          if (stopped) return
-        }
+      Effect.sync(() => {
+        if (outputError !== undefined) return
+        stream.write(chunk)
+        scan(chunk)
       }),
-    finish: () =>
-      Effect.gen(function* () {
-        closed = true
-        yield* cancelScheduledFlush
-        if (spilled) yield* flush()
-      }),
-    dispose,
+    dispose: () => closeStream(stream),
   }
 })

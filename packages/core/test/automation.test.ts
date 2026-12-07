@@ -262,7 +262,14 @@ const locations = makeGlobalNode({
                             )
                           : localEnvironment,
                       ),
-                      Machines.node.mock({ caseInsensitive: () => undefined }),
+                      Machines.node.mock({
+                        caseInsensitive: () => undefined,
+                        configureRelays: () => {},
+                        transferPolicy: () => ({
+                          chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+                          gateWrite: (effect) => effect,
+                        }),
+                      }),
                       SessionStore.node.replace(Layer.succeed(SessionStore.Service, store)),
                       PermissionSaved.node.replace(Layer.succeed(PermissionSaved.Service, saved)),
                       Location.node.replace(Layer.succeed(Location.Service, { ...ref, project })),
@@ -1382,6 +1389,39 @@ describe("Automation", () => {
       yield* Effect.repeat(Effect.yieldNow, { times: 5 })
       yield* Fiber.interrupt(runner)
       expect(yield* primary.get(externalID)).toMatchObject({ status: "done", runCount: 1, lastOutcome: "fired" })
+    }),
+  )
+
+  it.effect("keeps scheduling after a storage failure in the loop's own queries", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const { db } = yield* Database.Service
+      // Fail the lease claim, as a full disk or a lock held past busy_timeout would.
+      yield* db
+        .run(
+          "CREATE TRIGGER fail_lease BEFORE INSERT ON kv WHEN NEW.key = 'automation:leader' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+        )
+        .pipe(Effect.orDie)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "after the failure",
+        trigger: { type: "at", at: "in 10 seconds" },
+        action: prompt("still scheduled"),
+      })
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(runner.pollUnsafe()).toBeUndefined()
+
+      // The database recovers, but the loop waits out its MAX_SLEEP backoff instead of retrying at once.
+      yield* db.run("DROP TRIGGER fail_lease").pipe(Effect.orDie)
+      yield* TestClock.adjust("10 seconds")
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 0 })
+
+      yield* TestClock.adjust("20 seconds")
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      yield* Fiber.interrupt(runner)
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
     }),
   )
 

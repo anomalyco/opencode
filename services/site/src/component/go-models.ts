@@ -37,7 +37,6 @@ export const goModels: GoModel[] = [
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", requests: 1050, allowance: 15 },
   { id: "hy4", name: "Hy4", requests: 2710, allowance: 60 },
   { id: "hy4-flash", name: "Hy4 flash", requests: 60700, allowance: 100, featured: true, fresh: true },
-  { id: "hy4-preview", name: "Hy4 preview", requests: 1350, allowance: 30 },
   { id: "gpt-5.6-luna", name: "GPT 5.6 Luna", requests: 2050, allowance: 15 },
   { id: "minimax-m4", name: "MiniMax M4", requests: 790, allowance: 15, featured: true, fresh: true },
   { id: "minimax-m3", name: "MiniMax M3", requests: 3200, allowance: 60 },
@@ -93,6 +92,15 @@ export const goModels: GoModel[] = [
     allowance: Infinity,
     limitedTime: true,
   },
+  {
+    id: "subq-savant-1.4-free",
+    name: "SubQ Savant 1.4 Free",
+    requests: Infinity,
+    allowance: Infinity,
+    featured: true,
+    fresh: true,
+    limitedTime: true,
+  },
 ].sort((a, b) => a.requests - b.requests)
 
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
@@ -110,7 +118,6 @@ const plusLimits: Record<string, [number, number]> = {
   "deepseek-v4-pro": [4200, 60],
   hy4: [10840, 240],
   "hy4-flash": [121000, 200],
-  "hy4-preview": [5400, 120],
   "gpt-5.6-luna": [8200, 60],
   "minimax-m4": [3160, 60],
   "minimax-m3": [9600, 180],
@@ -129,6 +136,7 @@ const plusLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [90600, 120],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
+  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 const teamsLimits: Record<string, [number, number]> = {
@@ -145,7 +153,6 @@ const teamsLimits: Record<string, [number, number]> = {
   "deepseek-v4-pro": [1400, 20],
   hy4: [2936, 65],
   "hy4-flash": [63700, 105],
-  "hy4-preview": [1575, 35],
   "gpt-5.6-luna": [2733, 20],
   "minimax-m4": [1053, 20],
   "minimax-m3": [3467, 65],
@@ -164,6 +171,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "muse-spark-1.2-contributor": [49075, 65],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
+  "subq-savant-1.4-free": [Infinity, Infinity],
 }
 
 // A bonus multiplies a model's usual allowance, which is shown crossed out beside the current limits.

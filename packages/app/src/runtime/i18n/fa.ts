@@ -954,7 +954,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode متصل شد",
   "provider.connect.console.noModels":
     "حساب شما متصل است، اما این فضای کاری Console هیچ مدل در دسترسی ندارد. تنظیمات آن را در Console بررسی کنید و سپس تازه‌سازی کنید.",
-  "provider.connect.console.modelsLoading": "مدل‌های شما هنوز در حال بارگیری‌اند. برای بررسی دوباره، تازه‌سازی کنید.",
   "provider.connect.console.refresh": "تازه‌سازی مدل‌ها",
   "provider.connect.console.openingBrowser": "در حال باز کردن مرورگر",
   "provider.connect.remote.label": "روی ⁨{{server}}⁩",
@@ -1370,8 +1369,6 @@ export const dict = {
   "settings.providers.account.switched.description": "اکنون از ⁨{{account}}⁩ استفاده می‌شود.",
   "settings.providers.account.removed.title": "⁨{{account}}⁩ حذف شد",
   "settings.providers.account.removed.description": "⁨{{provider}}⁩ دیگر از این حساب استفاده نمی‌کند.",
-  "settings.providers.console.available.one": "⁨{{count}}⁩ ارائه‌دهنده در دسترس",
-  "settings.providers.console.available.other": "⁨{{count}}⁩ ارائه‌دهنده در دسترس",
   "settings.providers.tag.account": "حساب",
   "settings.models.enableAll": "فعال کردن همه مدل‌ها",
   "settings.models.disableAll": "غیرفعال کردن همه مدل‌ها",

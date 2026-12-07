@@ -61,7 +61,8 @@ export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Rec
     tokens: contextSizedTokens(billed, contextTokens),
     // What an endpoint says it charged beats the catalog, which can't see its peak pricing, subscriptions or routing.
     // A reported zero is authoritative.
-    cost: usage?.cost === undefined ? calculateCost(costs, billed, contextTokens) : Money.USD.make(usage.cost),
+    cost:
+      usage?.cost?.source === "provider" ? Money.USD.make(usage.cost.usd) : calculateCost(costs, billed, contextTokens),
   }
 }
 

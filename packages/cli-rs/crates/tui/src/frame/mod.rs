@@ -2,13 +2,16 @@
 
 pub mod layout;
 pub mod resize;
+pub mod ring;
+pub mod slide;
 
 use std::sync::OnceLock;
 
-use opencode_local::cli_config::TabsLayout;
+use opencode_local::cli_config::{Sidebar, TabsLayout};
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
 use opencode_plugin::{SlotInput, SlotMount, slot};
+use opencode_ui::toast::{ToastOptions, Variant};
 
 use crate::panel::{Host, Presentation};
 use crate::prelude::*;
@@ -21,6 +24,13 @@ pub struct Frame {
     pub(crate) rail: Custom<rail::Rail>,
     pub(crate) rail_tooltip: Custom<rail::Tooltip>,
     rail_handle: Custom<resize::Handle>,
+    /// The sidebar's handle: on its inner edge while it is docked, at the screen's right edge while it is hidden.
+    sidebar_edge: Custom<resize::Handle>,
+    sidebar_resize: Rc<PaneResize>,
+    /// Tests and captures take the terminal to show frames whole, which a test terminal does not report.
+    atomic_frames: Cell<bool>,
+    /// `session.sidebar` as last seen, so a change of it can be told from other config changes.
+    sidebar_config: Cell<Option<Sidebar>>,
     pub(crate) strip: Custom<strip::Strip>,
     main: View,
     /// The column under the routes that holds the `app` slot.
@@ -32,6 +42,10 @@ pub struct Frame {
     layout: RefCell<Value>,
     session: RefCell<Option<Weak<SessionState>>>,
     markers: Cell<bool>,
+    /// The layer of [`TOGGLE_TABS`], whose title says what it will do.
+    rail_command: RefCell<Option<Disposer>>,
+    /// The context ring's images in the terminal.
+    pub(crate) ring: ring::Images,
 }
 
 impl Frame {
@@ -45,7 +59,10 @@ impl Frame {
         let rail_tooltip = rail::tooltip(app, tui.clone());
         let tabs_resize = PaneResize::new(tabs_rules());
         let pane_resize = PaneResize::new(pane_rules());
-        let rail_handle = resize::handle(app, tui, tabs_resize.clone(), false);
+        let rail_handle = resize::handle(app, tui.clone(), tabs_resize.clone(), false);
+        let sidebar_resize = PaneResize::new(sidebar_rules());
+        let sidebar_edge =
+            resize::handle(app, tui, sidebar_resize.clone(), true).position(Edge::Right, 0).visible(false);
         let body = View::new(app)
             .row()
             .grow(1.0)
@@ -54,6 +71,7 @@ impl Frame {
             .child(&rail)
             .child(&column)
             .child(&rail_handle)
+            .child(&sidebar_edge)
             .child(&rail_tooltip);
         let strip_hover = strip.clone();
         strip.on_hover(move |cx, hovered| {
@@ -73,6 +91,10 @@ impl Frame {
             rail,
             rail_tooltip,
             rail_handle,
+            sidebar_edge,
+            sidebar_resize,
+            atomic_frames: Cell::new(false),
+            sidebar_config: Cell::default(),
             strip,
             main,
             column,
@@ -82,6 +104,8 @@ impl Frame {
             layout: RefCell::new(json!({})),
             session: RefCell::default(),
             markers: Cell::new(false),
+            rail_command: RefCell::default(),
+            ring: ring::Images::default(),
         }
     }
 
@@ -95,7 +119,19 @@ impl Frame {
 
     /// The vertical rail's width while it shows (`verticalTabsWidth` in `SessionFrame`), else 0.
     pub fn rail_width(&self, tui: &Tui) -> u16 {
-        if visible(tui) && vertical(tui) { self.tabs_resize.size(tui) } else { 0 }
+        if visible(tui) && vertical(tui) && !rail_hidden(tui) { self.tabs_resize.size(tui) } else { 0 }
+    }
+
+    /// Whether the viewed session's sidebar shows, as it last laid out.
+    pub fn sidebar_shown(&self) -> bool {
+        self.session().is_some_and(|state| state.sidebar_place.get().0)
+    }
+
+    /// Takes the terminal to show frames whole, so the floating sidebar slides where `drawer-slide` is on; for tests and
+    /// captures, whose terminal reports no synchronized output.
+    #[doc(hidden)]
+    pub fn assume_atomic_frames(&self) {
+        self.atomic_frames.set(true);
     }
 
     fn session(&self) -> Option<Rc<SessionState>> {
@@ -120,16 +156,62 @@ fn tabs_rules() -> Rules {
         default: Box::new(|_| SESSION_SIDEBAR_WIDTH),
         clamp: Box::new(|tui, width| layout::clamp_tabs_width(width, i64::from(tui.app.size().0))),
         from_mouse: Box::new(|_, x| i64::from(x) + 1),
-        commit: Box::new(|tui, width| save_layout(&tui.frame.tabs_resize, tui, "verticalTabsWidth", width)),
+        commit: Box::new(|tui, width| save_width(&tui.frame.tabs_resize, tui, "verticalTabsWidth", width)),
+        // Quiet, a drag past the compact rail's middle hides the tabs, and one out from the hidden edge shows them.
+        collapse: Some(resize::Collapse {
+            below: TABS_COLLAPSE,
+            hidden: Box::new(|tui| tabs_toggle_available(tui).then(|| stored_hidden(tui))),
+            end: Box::new(|tui, hidden| match hidden == stored_hidden(tui) {
+                true => refresh(tui),
+                false => set_rail_hidden(tui, hidden),
+            }),
+        }),
     }
 }
+
+fn sidebar_rules() -> Rules {
+    Rules {
+        default: Box::new(|_| layout::SESSION_SIDEBAR_WIDTH),
+        clamp: Box::new(|tui, width| {
+            let room = i64::from(tui.app.size().0) - i64::from(tui.frame.rail_width(tui));
+            layout::clamp_sidebar_width(width, room)
+        }),
+        from_mouse: Box::new(|tui, x| i64::from(tui.app.size().0) - i64::from(x)),
+        commit: Box::new(|tui, width| save_width(&tui.frame.sidebar_resize, tui, "sidebarWidth", width)),
+        // Quiet, a drag past half the narrowest sidebar hides it, and one out from the hidden edge shows it.
+        collapse: Some(resize::Collapse {
+            below: layout::SESSION_SIDEBAR_MIN_WIDTH / 2,
+            hidden: Box::new(|tui| sidebar_state(tui).map(|(shown, _)| !shown)),
+            end: Box::new(|tui, hidden| relay_sidebar(tui, Some(!hidden))),
+        }),
+    }
+}
+
+/// The sidebar's width: quiet, as stored, or as a drag under way has it, clamped to the room; otherwise TypeScript's
+/// fixed width.
+pub(crate) fn sidebar_width(tui: &Tui) -> u16 {
+    if !tui.settings.experiment("quiet-chrome") {
+        return layout::SESSION_SIDEBAR_WIDTH;
+    }
+    tui.frame.sidebar_resize.size(tui)
+}
+
+/// Whether a drag of the sidebar's handle under way hides it; `None` outside one.
+pub(crate) fn sidebar_collapsed(tui: &Tui) -> Option<bool> {
+    tui.frame.sidebar_resize.collapsed()
+}
+
+/// A drag that leaves the rail narrower than this hides the tabs: under half the compact rail, so the pointer passes
+/// the compact width, where the rail holds, before it hides.
+const TABS_COLLAPSE: i64 = 3;
 
 fn pane_rules() -> Rules {
     Rules {
         default: Box::new(|tui| (tui.panels.width() / 2).max(1) as u16),
         clamp: Box::new(|tui, width| layout::clamp_pane_width(width, tui.panels.width())),
         from_mouse: Box::new(|tui, x| i64::from(tui.app.size().0) - i64::from(x) - 1),
-        commit: Box::new(|tui, width| save_layout(&tui.frame.pane_resize, tui, "paneWidth", width)),
+        commit: Box::new(|tui, width| save_width(&tui.frame.pane_resize, tui, "paneWidth", width)),
+        collapse: None,
     }
 }
 
@@ -145,9 +227,13 @@ pub fn install(tui: &Rc<Tui>, shell: &View) {
     tui.app.on_message(bind!(tui, |tui, _, written: &LayoutWritten| {
         tui.frame.tabs_resize.written(written.0);
         tui.frame.pane_resize.written(written.0);
+        tui.frame.sidebar_resize.written(written.0);
     }));
     tui.app.on_resize(bind!(tui, |tui, _, _, _| refresh(&tui)));
     install_commands(tui);
+    install_rail_command(tui);
+    tui.frame.sidebar_config.set(configured_sidebar(tui));
+    tui.settings.on_change(follow_sidebar_setting);
     refresh(tui);
 }
 
@@ -187,23 +273,37 @@ pub fn reload(tui: &Tui, storage: &Storage) {
     let value = storage.load("layout", &json!({})).unwrap_or_else(|_| json!({}));
     let width = |key: &str| value.get(key).and_then(Value::as_u64).map(|width| width as u16);
     tui.frame.tabs_resize.set_value(width("verticalTabsWidth"));
+    tui.frame.sidebar_resize.set_value(width("sidebarWidth"));
     tui.frame.pane_resize.set_value(width("paneWidth").or_else(|| width("terminalWidth")));
+    let hidden = rail_hidden(tui);
     *tui.frame.layout.borrow_mut() = value;
+    if rail_hidden(tui) != hidden {
+        install_rail_command(tui);
+    }
     refresh(tui);
 }
 
-/// Writes one `layout` width under the storage lock, on one worker thread so the writes land in order. The worker
-/// then tells the pane which committed the width that its write completed.
-fn save_layout(resize: &Rc<PaneResize>, tui: &Tui, key: &'static str, width: u16) {
-    tui.frame.layout.borrow_mut()[key] = json!(width);
+/// Writes one `layout` width; the worker then tells the pane which committed the width that its write completed.
+fn save_width(resize: &Rc<PaneResize>, tui: &Tui, key: &'static str, width: u16) {
+    let commit = tui.storage().and_then(|_| resize.writing());
+    save_layout(tui, key, json!(width), commit);
+}
+
+/// The `layout` value of `key`, as last read or written; `Null` without one.
+pub(crate) fn layout_value(tui: &Tui, key: &str) -> Value {
+    tui.frame.layout.borrow()[key].clone()
+}
+
+/// Writes one `layout` value under the storage lock, on one worker thread so the writes land in order.
+pub(crate) fn save_layout(tui: &Tui, key: &'static str, value: Value, commit: Option<u64>) {
+    tui.frame.layout.borrow_mut()[key] = value.clone();
     let Some(storage) = tui.storage() else { return };
-    let commit = resize.writing();
     let proxy = tui.app.proxy();
     static WRITER: OnceLock<Serial> = OnceLock::new();
     WRITER.get_or_init(|| Serial::new("layout")).run(move || {
-        let result = storage.update("layout", &json!({}), |value| {
-            if let Some(object) = value.as_object_mut() {
-                object.insert(key.to_owned(), json!(width));
+        let result = storage.update("layout", &json!({}), |stored| {
+            if let Some(object) = stored.as_object_mut() {
+                object.insert(key.to_owned(), value);
             }
         });
         if let Err(error) = result {
@@ -229,9 +329,156 @@ fn visible(tui: &Tui) -> bool {
     available(tui) && !fullscreen_panel(tui)
 }
 
+/// Only the setting picks the orientation: no width turns the rail into the strip, which has no handle to drag back.
 fn vertical(tui: &Tui) -> bool {
     tui.config().tabs.layout == TabsLayout::Vertical
-        && layout::tabs_fit_vertically(i64::from(tui.app.size().0), tui.frame.tabs_resize.size(tui))
+}
+
+/// Shows or hides the vertical tabs (`quiet-chrome`).
+pub(crate) const TOGGLE_TABS: &str = "session.tabs.toggle";
+/// The `layout` key that hides the vertical tabs.
+const TABS_HIDDEN: &str = "tabsHidden";
+/// The `layout` key set once a hide has said how to bring the tabs back.
+const TABS_HINTED: &str = "tabsHiddenHinted";
+
+/// Whether the vertical tabs are hidden: `quiet-chrome` is on and the layout says so, or a drag of their handle
+/// under way has them hidden. The tabs stay on and open.
+pub(crate) fn rail_hidden(tui: &Tui) -> bool {
+    vertical(tui)
+        && tui.settings.experiment("quiet-chrome")
+        && tui.frame.tabs_resize.collapsed().unwrap_or_else(|| stored_hidden(tui))
+}
+
+fn stored_hidden(tui: &Tui) -> bool {
+    tui.frame.layout.borrow()[TABS_HIDDEN] == json!(true)
+}
+
+/// Hides the vertical tabs, or shows them again.
+pub(crate) fn toggle_rail(tui: &Tui) {
+    set_rail_hidden(tui, !rail_hidden(tui));
+}
+
+/// Hides or shows the vertical tabs, by key, command or drag. The first hide says how to bring them back.
+fn set_rail_hidden(tui: &Tui, hide: bool) {
+    save_layout(tui, TABS_HIDDEN, json!(hide), None);
+    if hide && tui.frame.layout.borrow()[TABS_HINTED] != json!(true) {
+        save_layout(tui, TABS_HINTED, json!(true), None);
+        let message = match tui.keymap.shortcut(TOGGLE_TABS) {
+            Some(key) => format!("Tabs hidden · {key}"),
+            None => "Tabs hidden".to_owned(),
+        };
+        let show = bind!(tui.weak(), |tui| if rail_hidden(&tui) {
+            toggle_rail(&tui)
+        });
+        tui.toasts.show(ToastOptions::new(Variant::Info, message).action("Show tabs", show));
+    }
+    // The command that ran is in the layer this replaces.
+    tui.app.defer(bind!(tui.weak(), |tui, _| install_rail_command(&tui)));
+    refresh(tui);
+}
+
+/// Whether the quiet footer shows the session's cost beside the tokens: the setting `session.footer_cost`.
+pub(crate) fn session_cost(tui: &Tui) -> bool {
+    tui.config().info.session.as_ref().and_then(|session| session.footer_cost).unwrap_or(false)
+}
+
+/// Whether [`TOGGLE_TABS`] runs: `quiet-chrome` is on and the vertical tabs have a tab to show.
+pub(crate) fn tabs_toggle_available(tui: &Tui) -> bool {
+    tui.settings.experiment("quiet-chrome") && vertical(tui) && available(tui)
+}
+
+/// The sidebar of `session` was laid out: shown or not, and docked or not.
+pub(crate) fn sidebar_placed(tui: &Tui, session: &SessionID, shown: bool, docked: bool) {
+    let Some(state) = tui.frame.session().filter(|state| state.session == *session) else { return };
+    state.sidebar_place.set((shown, docked));
+    sync_sidebar_edge(tui);
+}
+
+/// The `layout` key that holds `session.sidebar`'s value under `quiet-chrome`.
+pub(crate) const SIDEBAR_LAYOUT: &str = "sidebar";
+
+/// `session.sidebar` as the config holds it.
+pub(crate) fn configured_sidebar(tui: &Tui) -> Option<Sidebar> {
+    tui.config().info.session.as_ref().and_then(|session| session.sidebar)
+}
+
+/// A change of `session.sidebar` is the user's latest word on the sidebar: the shown state a quiet toggle kept in
+/// `layout` stops overriding it, until the next toggle.
+fn follow_sidebar_setting(tui: &Tui) {
+    let configured = configured_sidebar(tui);
+    if tui.frame.sidebar_config.replace(configured) == configured || layout_value(tui, SIDEBAR_LAYOUT).is_null() {
+        return;
+    }
+    save_layout(tui, SIDEBAR_LAYOUT, Value::Null, None);
+    relay_sidebar(tui, None);
+}
+
+/// What lays a session's sidebar out again (`None`), or shows or hides it (`Some(shown)`).
+pub(crate) type SidebarRelay = Rc<dyn Fn(&Tui, Option<bool>)>;
+
+/// The sidebar of `session` lays out again with `relay(None)`, and shows or hides with `relay(Some(shown))`, as
+/// its toggle does.
+pub(crate) fn sidebar_mounted(tui: &Tui, session: &SessionID, relay: SidebarRelay) {
+    if let Some(state) = tui.frame.session().filter(|state| state.session == *session) {
+        *state.sidebar.borrow_mut() = Some(relay);
+    }
+}
+
+fn relay_sidebar(tui: &Tui, shown: Option<bool>) {
+    let relay = tui.frame.session().and_then(|state| state.sidebar.borrow().clone());
+    if let Some(relay) = relay {
+        relay(tui, shown);
+    }
+}
+
+/// Where the sidebar's handle applies: in a session under `quiet-chrome`, while no panel or terminal takes the right
+/// side and the session is not a subagent's; then whether the sidebar shows, and whether it is docked.
+fn sidebar_state(tui: &Tui) -> Option<(bool, bool)> {
+    let route = tui.route();
+    let Route::Session { id } = &*route else { return None };
+    let state = tui.frame.session().filter(|state| state.session == *id)?;
+    let free = tui.settings.experiment("quiet-chrome")
+        && state.host.borrow().is_none()
+        && state.terminal.borrow().is_none()
+        && !tui.data.read(|data| data.session(id).is_some_and(|info| info.parent_id.is_some()));
+    free.then(|| state.sidebar_place.get())
+}
+
+/// The sidebar's handle sits on its inner edge while it is docked and at the screen's right edge while it is hidden;
+/// an overlay or a floating sidebar has none.
+fn sync_sidebar_edge(tui: &Tui) {
+    let place = match sidebar_state(tui) {
+        Some((false, _)) => Some(0),
+        Some((true, true)) => Some(sidebar_width(tui).saturating_sub(1)),
+        _ => None,
+    };
+    let edge = &tui.frame.sidebar_edge;
+    if let Some(right) = place {
+        edge.position(Edge::Right, right);
+    }
+    if edge.is_visible() != place.is_some() {
+        edge.visible(place.is_some());
+    }
+    tui.app.request_redraw();
+}
+
+/// Registers [`TOGGLE_TABS`] titled with what it will do, in place of the last.
+fn install_rail_command(tui: &Tui) {
+    let weak = tui.weak();
+    let enabled = Condition::when(bind!(weak, |tui| tabs_toggle_available(&tui)));
+    let command = TuiCommand::new(
+        TOGGLE_TABS,
+        bind!(weak, |tui, _: Option<&str>, _: Option<&opentui::input::KeyEvent>| { toggle_rail(&tui) }),
+    )
+    .bind(Bind::Key("<leader>v".to_owned()))
+    .title(if rail_hidden(tui) { "Show tabs" } else { "Hide tabs" })
+    .group("Session")
+    .enabled(enabled.clone())
+    .palette_when(enabled);
+    match tui.keymap.layer(KeymapLayer::global(vec![command])) {
+        Ok(layer) => *tui.frame.rail_command.borrow_mut() = Some(layer),
+        Err(error) => log::error!("tabs keymap layer: {error}"),
+    }
 }
 
 /// Lays the frame out again after the tabs, the route, the panel, or the terminal size changed.
@@ -239,9 +486,10 @@ pub fn refresh(tui: &Tui) {
     let frame = &tui.frame;
     let width = i64::from(tui.app.size().0);
     let vertical = vertical(tui);
+    let hidden = rail_hidden(tui);
     let rail_width = frame.tabs_resize.size(tui);
     // The split is measured even while a full-screen panel hides the tabs.
-    tui.panels.set_width(width - if available(tui) && vertical { i64::from(rail_width) } else { 0 });
+    tui.panels.set_width(width - if available(tui) && vertical && !hidden { i64::from(rail_width) } else { 0 });
     if let Some(panel) = tui.panels.current()
         && !matches!(&*tui.route(), Route::Session { id } if id.0 == panel.session)
     {
@@ -249,22 +497,27 @@ pub fn refresh(tui: &Tui) {
         return;
     }
     let visible = visible(tui);
+    let docked = visible && vertical && !hidden;
+    // Hidden, the rail's handle waits at the screen's left edge, where a click or a drag brings the tabs back.
+    let edge = visible && hidden && tabs_toggle_available(tui);
     frame.strip.visible(visible && !vertical);
-    frame.rail.visible(visible && vertical);
+    frame.rail.visible(docked);
     frame.rail.width(rail_width);
-    frame.rail_handle.visible(visible && vertical);
-    frame.rail_handle.position(Edge::Left, rail_width.saturating_sub(1));
+    frame.rail_handle.visible(docked || edge);
+    frame.rail_handle.position(Edge::Left, if docked { rail_width.saturating_sub(1) } else { 0 });
     if let Some(session) = frame.session() {
         session.layout(tui);
     }
+    relay_sidebar(tui, None);
     if !visible || vertical {
         strip::forget(&frame.strip);
     }
-    if !visible || !vertical {
+    if !docked {
         rail::forget(&tui.app, &frame.rail, &frame.rail_tooltip);
     } else {
         rail::sync_tooltip(tui);
     }
+    sync_sidebar_edge(tui);
     tui.app.request_redraw();
 }
 
@@ -305,6 +558,10 @@ struct SessionState {
     /// The panel and terminal of the last layout, to tell which of them just opened.
     shown: RefCell<(Option<crate::panel::Target>, Option<String>)>,
     active: Cell<Pane>,
+    /// The session's sidebar shows, and is docked, as its last layout placed it.
+    sidebar_place: Cell<(bool, bool)>,
+    /// What lays the session's sidebar out again, and shows or hides it ([`sidebar_mounted`]).
+    sidebar: RefCell<Option<SidebarRelay>>,
 }
 
 pub struct SessionFrame {
@@ -336,6 +593,8 @@ impl SessionFrame {
             terminal: RefCell::default(),
             shown: RefCell::default(),
             active: Cell::new(Pane::Session),
+            sidebar_place: Cell::new((false, false)),
+            sidebar: RefCell::default(),
         });
         *tui.frame.session.borrow_mut() = Some(Rc::downgrade(&state));
         // A click in the session pane takes input back from the right pane.

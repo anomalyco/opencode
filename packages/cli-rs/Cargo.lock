@@ -1333,6 +1333,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "unicode-segmentation",
  "unicode-width",
  "url",
 ]
@@ -1407,9 +1408,9 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opentui"
-version = "0.9.13"
+version = "0.9.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0d5fbe38f42bfbe94eae06e5f13b35b1f55ea75ee29afc3b045052b32f3bee2"
+checksum = "15258ff77c72ca4744321b7b1279147bbd96b0799fd69f108053c7a22ead3662"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -1425,9 +1426,9 @@ dependencies = [
 
 [[package]]
 name = "opentui-sys"
-version = "0.9.13"
+version = "0.9.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fd61de661af3aa1b546e666101fcbfa034b564b2a18d9f1af2aaf5de1ed74ed"
+checksum = "943a229b9c0f00bdc8848c8878edb443b62743128a29aaa6171be128509d5671"
 
 [[package]]
 name = "oxc_allocator"
@@ -1727,8 +1728,8 @@ dependencies = [
 
 [[package]]
 name = "psychoscript"
-version = "0.1.3"
-source = "git+https://github.com/anomalyco/psychoscript?rev=52337cb6114aa93ad24e2303984257b41fda7c52#52337cb6114aa93ad24e2303984257b41fda7c52"
+version = "0.2.0"
+source = "git+https://github.com/anomalyco/psychoscript?rev=aeba13aa135062cd007ef122d1cb0f20b9860bb6#aeba13aa135062cd007ef122d1cb0f20b9860bb6"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",

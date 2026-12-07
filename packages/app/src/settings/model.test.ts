@@ -7,7 +7,6 @@ import {
   settingsSchema,
   settingsPersistence,
   defaultSettings,
-  questionComposerAvailable,
   recentSessionsAvailable,
   resolveSidebarOrganize,
   newNavigationAvailable,
@@ -227,10 +226,6 @@ describe("settings schema", () => {
       Schema.encodeUnknownSync(settingsSchema)({ ...decode({}), appearance: { fontSize: "large" } }),
     ).toThrow()
   })
-})
-
-test.each(["local", "dev", "beta", "prod", undefined] as const)("question composer availability in %s", (channel) => {
-  expect(questionComposerAvailable(channel)).toBe(channel === "local" || channel === "dev")
 })
 
 test.each(["local", "dev", "beta", "prod", undefined] as const)("Recent availability in %s", (channel) => {

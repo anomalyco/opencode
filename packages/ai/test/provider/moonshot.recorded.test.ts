@@ -1,14 +1,15 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
-import { type LLMResponse } from "../../src/schema/index.js"
-import { Moonshot } from "../../src/providers.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
+import { Moonshot } from "../../src/providers/moonshot.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const apiKey = process.env.MOONSHOT_API_KEY ?? process.env.MOONSHOTAI_API_KEY ?? "fixture"
 const requires = [process.env.MOONSHOT_API_KEY ? "MOONSHOT_API_KEY" : "MOONSHOTAI_API_KEY"]
+const apiNames = { chat: "chat-completions", messages: "messages", responses: "responses" } as const
 
 for (const api of ["chat", "messages", "responses"] as const) {
   const recorded = recordedTests({ prefix: `moonshot-${api}`, provider: "moonshot", protocol: api, requires })
@@ -20,10 +21,10 @@ for (const api of ["chat", "messages", "responses"] as const) {
       () =>
         Effect.gen(function* () {
           const request = ai.request({
-            model: Moonshot.configure({
+            model: Moonshot.moonshot({
               apiKey,
-              providerOptions: api === "messages" ? { effort } : { reasoningEffort: effort },
-            })[api]("kimi-k3"),
+              ...(api === "messages" ? { effort } : { reasoningEffort: effort }),
+            }).model("kimi-k3", { api: apiNames[api] }),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
             maxTokens: 4096,
           })
@@ -68,7 +69,9 @@ for (const item of [
       Effect.gen(function* () {
         const response = yield* generateResponse(
           ai.request({
-            model: Moonshot.configure({ apiKey, providerOptions: { thinking: item.thinking } }).chat(item.model),
+            model: Moonshot.moonshot({ apiKey, thinking: item.thinking }).model(item.model, {
+              api: "chat-completions",
+            }),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
             maxTokens: 4096,
           }),
@@ -81,17 +84,6 @@ for (const item of [
     120_000,
   )
 }
-
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: {
-    type: "object",
-    properties: { city: { type: "string", enum: ["Paris"] } },
-    required: ["city"],
-    additionalProperties: false,
-  },
-})
 
 for (const item of [
   { api: "chat", model: "kimi-k3", options: { reasoningEffort: "low" } },
@@ -108,10 +100,10 @@ for (const item of [
     () =>
       Effect.gen(function* () {
         const request = ai.request({
-          model: Moonshot.configure({ apiKey, providerOptions: item.options })[item.api](item.model),
+          model: Moonshot.moonshot({ apiKey, ...item.options }).model(item.model, { api: apiNames[item.api] }),
           prompt:
             "Use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.",
-          tools: [weather],
+          tools: [parisWeatherTool],
           maxTokens: 4096,
         })
         const first = yield* generateResponse(request)
@@ -147,7 +139,7 @@ for (const item of [
                     .map((part) => ({
                       type: "thinking",
                       thinking: part.text,
-                      signature: part.providerMetadata?.moonshot?.signature ?? "",
+                      signature: part.native?.moonshot?.signature ?? "",
                     })),
                 ),
               }),
@@ -183,10 +175,4 @@ for (const item of [
       }),
     180_000,
   )
-}
-
-function expectUsage(response: LLMResponse) {
-  expect(response.usage?.inputTokens).toBeGreaterThan(0)
-  expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }

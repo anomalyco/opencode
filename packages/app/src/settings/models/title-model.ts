@@ -101,7 +101,7 @@ export function createTitleModelController() {
  * emits a single `PATCH /api/experimental/config` carrying both model and effort level.
  */
 export function createTitleModelSelection(
-  models: Pick<ReturnType<typeof useModels>, "ready" | "listed" | "find" | "favorite" | "setVisibility">,
+  models: Pick<ReturnType<typeof useModels>, "ready" | "list" | "find" | "favorite" | "setVisibility">,
   controller: Pick<ReturnType<typeof createTitleModelController>, "current" | "select">,
 ): ModelSelection {
   const parsed = () => parseTitleModelRef(controller.current())
@@ -144,7 +144,7 @@ export function createTitleModelSelection(
       list: () => models.favorite.list().flatMap((key) => models.find(key) ?? []),
       toggle: models.favorite.toggle,
     },
-    list: models.listed,
+    list: models.list,
     cycle() {},
     set: (key) => {
       if (!key) return
