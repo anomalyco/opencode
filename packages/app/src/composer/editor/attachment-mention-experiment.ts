@@ -12,7 +12,7 @@ const thumbnail = motionTuning.choice("composer.attachment-mentions.thumbnail", 
   description: "Image preview and size on attachment mentions in the composer",
   target: '[data-component="composer-editor"] [data-mention="attachment"]',
   experiment: true,
-  value: "16",
+  value: "14",
   labels: { "16": "16px", "14": "14px", "12": "12px" },
 })
 
@@ -20,14 +20,14 @@ const size = motionTuning.toggle("composer.attachment-mentions.size", {
   label: "Show size",
   group,
   subsection,
-  value: true,
+  value: false,
 })
 
 const replaceAt = motionTuning.toggle("composer.attachment-mentions.replace-at", {
   label: "Thumbnail replaces @",
   group,
   subsection,
-  value: false,
+  value: true,
 })
 
 const read = () => ({ thumbnail: Number(thumbnail()), size: size(), replaceAt: replaceAt() })

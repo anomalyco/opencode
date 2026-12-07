@@ -14,8 +14,8 @@
    sets it to `--attachment-thumbnail-size`. */
 [data-component="composer-editor"] [data-mention="attachment"][data-thumbnail]::before {
   content: "";
-  font-size: calc(var(--attachment-thumbnail-size, 16px) / 1.21);
-  padding-inline: calc(var(--attachment-thumbnail-size, 16px) / 2);
+  font-size: calc(var(--attachment-thumbnail-size, 14px) / 1.21);
+  padding-inline: calc(var(--attachment-thumbnail-size, 14px) / 2);
   margin-inline-end: 4px;
   border-radius: 3px;
   background: var(--attachment-thumbnail) center / cover no-repeat;
