@@ -6,47 +6,44 @@ import { TextInput } from "@opencode/ui/text-input"
 import { useFilteredList } from "@opencode/ui/hooks"
 import { For, Show, type Component } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useLocal } from "@/providers/models/selection"
-import { isFreeModel } from "@/providers/models/models"
+import { isFreeModel, useModels } from "@/providers/models/models"
 import { popularProviders } from "@/providers/catalog/providers"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { DialogConnectProvider } from "@/providers/connect/dialog"
-import { decode64 } from "@/runtime/persistence/base64"
 import { ProviderModelSections } from "@/providers/models/provider-group"
 import { createModelPaint, modelPaintKey } from "./paint"
 import "@/settings/settings.css"
 import "@/shell/search-list.css"
 import "./manage.css"
 
-type ModelItem = ReturnType<ReturnType<typeof useLocal>["model"]["list"]>[number]
+type ModelItem = ReturnType<ReturnType<typeof useModels>["list"]>[number]
 
-export const DialogManageModels: Component = () => {
-  const local = useLocal()
+export const DialogManageModels: Component<{ directory: string }> = (props) => {
+  const models = useModels()
   const language = useLanguage()
   const dialog = useDialog()
   const [store, setStore] = createStore<{ collapsed: Record<string, boolean> }>({ collapsed: {} })
-  const directory = () => decode64(local.slug())
 
   const handleConnectProvider = () => {
-    void dialog.show(() => <DialogConnectProvider directory={directory()} />)
+    void dialog.show(() => <DialogConnectProvider directory={props.directory} />)
   }
 
   const setProviderVisibility = (providerID: string, checked: boolean, free: boolean) => {
-    local.model
+    models
       .list()
       .filter((x) => x.provider.id === providerID && isFreeModel(x) === free)
       .forEach((x) => {
-        local.model.setVisibility({ modelID: x.id, providerID: x.provider.id }, checked)
+        models.setVisibility({ modelID: x.id, providerID: x.provider.id }, checked)
       })
   }
 
   const setModelVisibility = (item: ModelItem, checked: boolean) => {
-    local.model.setVisibility({ modelID: item.id, providerID: item.provider.id }, checked)
+    models.setVisibility({ modelID: item.id, providerID: item.provider.id }, checked)
   }
 
   const list = useFilteredList<ModelItem>({
-    items: () => local.model.list(),
+    items: () => models.list(),
     key: (x) => `${x.provider.id}:${x.id}`,
     filterKeys: ["provider.name", "name", "id"],
     sortBy: (a, b) => a.name.localeCompare(b.name),
@@ -71,12 +68,12 @@ export const DialogManageModels: Component = () => {
   const expanded = (key: string) => searching() || !store.collapsed[key]
 
   const paint = createModelPaint({
-    visible: local.model.visible,
-    setVisibility: local.model.setVisibility,
+    visible: models.visible,
+    setVisibility: models.setVisibility,
   })
 
   function ModelRows(props: { items: ModelItem[] }) {
-    const visible = (item: ModelItem) => local.model.visible({ modelID: item.id, providerID: item.provider.id })
+    const visible = (item: ModelItem) => models.visible({ modelID: item.id, providerID: item.provider.id })
 
     return (
       <div class="manage-models-rows">
