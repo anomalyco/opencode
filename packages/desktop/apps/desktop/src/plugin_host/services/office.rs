@@ -96,11 +96,21 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
             }
         };
         if !app.live() {
-            let file = std::path::Path::new(&directory).join(&path);
-            let bytes = match std::fs::metadata(&file) {
-                Ok(meta) if meta.len() > MAX_READ_BYTES => Err((meta.len(), format!("{}: file exceeds {MAX_READ_BYTES} bytes", file.display()))),
-                _ => std::fs::read(&file).map_err(|e| (0, format!("{}: {e}", file.display()))),
+            #[cfg(not(target_arch = "wasm32"))]
+            let bytes = match super::workspace::resolve_local_workspace_root() {
+                Ok(root) => {
+                    let candidate = if directory.is_empty() {
+                        path.clone()
+                    } else {
+                        std::path::Path::new(&directory).join(&path).to_string_lossy().into_owned()
+                    };
+                    super::workspace_fs::read_bytes_confined_limit(&root, &candidate, MAX_READ_BYTES)
+                }
+                Err(e) => Err((0, e)),
             };
+            #[cfg(target_arch = "wasm32")]
+            let bytes: Result<Vec<u8>, (u64, String)> =
+                Err((0, "Office.OpenAsync requires a live server on wasm32".into()));
             opened(bytes);
             return;
         }

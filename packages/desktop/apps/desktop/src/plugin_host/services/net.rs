@@ -64,7 +64,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
             Ok(())
         }
         _ => {
-            async_method(ctx, obj, "ReadFileAsync", read_file)?;
             async_method(ctx, obj, "SaveDownloadAsync", save_download)?;
             // The apps that open a path, where the server the window works against shares this
             // machine's files (`session.server.local`); none on another machine's.
@@ -571,17 +570,6 @@ fn send(
         }
         Err(e) => failed(e.to_string()),
     }
-}
-
-fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
-    let path = arg_str(ctx, args, 0)?;
-    crate::plugin_host::tasks::run(move || {
-        done.complete(match std::fs::read_to_string(&path) {
-            Ok(text) => map([("text", Data::String(text))]),
-            Err(e) => map([("error", Data::String(format!("{path}: {e}")))]),
-        });
-    });
-    Ok(())
 }
 
 fn save_download(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {

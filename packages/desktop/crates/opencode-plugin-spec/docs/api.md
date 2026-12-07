@@ -421,7 +421,7 @@ Files in the workspace and the apps that open them. Halves: window, app.
 
 | Member | Type | Description |
 |---|---|---|
-| `.ReadFileAsync` | `(path: string) => Promise<ReadResult>` | Reads a text file through the server. Async (`Promise`). |
+| `.ReadFileAsync` | `(path: string) => Promise<ReadResult>` | Reads a UTF-8 text file strictly confined within the active local workspace (bounded to 32 MiB). Async (`Promise`). |
 | `.SaveDownloadAsync` | `(name: string, content: string) => Promise<SaveResult>` | Saves content as a file in the downloads folder. Async (`Promise`). |
 | `.OpenDocument` | `(path: string) => CodeDocument` | Opens a file for `ui.codeView`. |
 | `.OpenTree` | `(directory: string) => FileTreeModel` | Opens a folder for `ui.fileTree`. |

@@ -1,7 +1,8 @@
-//! Contract 1.15 `Workspace` filesystem mutations, bounded binary reads, and native Save-As:
-//! `CreateDirAsync`, `DeleteFileAsync`, `RenameFileAsync`, `ReadBytesAsync`, `SaveFileAsAsync`.
-//! Every filesystem operation enforces pre-syscall confinement (`confine_path` / `confine_parent` +
-//! `pinned_local_root` + `App::persists`) and refuses root deletion or symlink escapes.
+//! `Workspace` filesystem mutations, bounded confined reads, and native Save-As:
+//! `ReadFileAsync`, `CreateDirAsync`, `DeleteFileAsync`, `RenameFileAsync`, `ReadBytesAsync`,
+//! `SaveFileAsAsync`. Every filesystem operation enforces pre-syscall confinement (`confine_path`
+//! / `confine_parent` + `pinned_local_root` + `App::persists`) and refuses root deletion or
+//! symlink escapes.
 
 #![forbid(unsafe_code)]
 
@@ -35,6 +36,7 @@ return (function(rawRead, take) {
 "#;
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    async_method(ctx, obj, "ReadFileAsync", read_file)?;
     async_method(ctx, obj, "CreateDirAsync", create_dir)?;
     async_method(ctx, obj, "DeleteFileAsync", delete_file)?;
     async_method(ctx, obj, "RenameFileAsync", rename_file)?;
@@ -304,6 +306,36 @@ fn rename_confined(root: &str, from: &str, to: &str, overwrite: bool) -> Result<
     rename_with_retry(&src_final, &dst_final).map_err(|e| format!("rename failed: {e}"))
 }
 
+fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
+    let path = arg_str(ctx, args, 0)?;
+    let root = match resolve_local_workspace_root() {
+        Ok(r) => r,
+        Err(e) => {
+            done.complete(map([("error", Data::String(e))]));
+            return Ok(());
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::plugin_host::tasks::run(move || {
+        done.complete(match read_bytes_confined_limit(&root, &path, MAX_READ_BYTES) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => map([("text", Data::String(text))]),
+                Err(e) => map([("error", Data::String(format!("file is not valid UTF-8: {e}")))]),
+            },
+            Err((_, e)) => map([("error", Data::String(e))]),
+        });
+    });
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (path, root);
+        done.complete(map([(
+            "error",
+            Data::String("Workspace.ReadFileAsync is not available on wasm32".into()),
+        )]));
+    }
+    Ok(())
+}
+
 fn read_bytes(
     ctx: &mut HostCtx<'_>,
     args: DirectArgs<'_>,
@@ -319,7 +351,7 @@ fn read_bytes(
     let stash = stash.clone();
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {
-        let Some(bytes) = read_bytes_confined(&root, &path) else {
+        let Ok(bytes) = read_bytes_confined_limit(&root, &path, MAX_READ_BYTES) else {
             done.complete(Data::Nil);
             return;
         };
@@ -336,31 +368,49 @@ fn read_bytes(
     Ok(())
 }
 
+/// Reads a regular file strictly confined inside `root` up to `max_bytes`. Enforces pre-syscall
+/// lexical validation, symlink/junction canonicalization containment, pre-open `is_file()`
+/// (preventing FIFO/named-pipe stalls), post-open `fstat`, and a bounded `take` against TOCTOU
+/// growth. Returns `Err((observed_size, message))` without leaking canonical host paths.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_bytes_confined(root: &str, rel: &str) -> Option<Vec<u8>> {
+pub(super) fn read_bytes_confined_limit(
+    root: &str,
+    rel: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, (u64, String)> {
     use std::io::Read as _;
     let (canon_root, target) =
-        opencode_plugin_runtime::watcher::confine_path(root, rel, false).ok()?;
-    let canon = std::fs::canonicalize(&target).ok()?;
+        opencode_plugin_runtime::watcher::confine_path(root, rel, false).map_err(|e| (0, e))?;
+    let canon =
+        std::fs::canonicalize(&target).map_err(|e| (0, format!("cannot resolve file: {e}")))?;
     if !canon.starts_with(&canon_root) {
-        return None;
+        return Err((0, "path escapes the active workspace".into()));
     }
     // Check metadata.is_file() BEFORE opening so a FIFO/named pipe cannot block forever.
-    let pre_meta = std::fs::metadata(&canon).ok()?;
-    if !pre_meta.is_file() || pre_meta.len() > MAX_READ_BYTES {
-        return None;
+    let pre_meta =
+        std::fs::metadata(&canon).map_err(|e| (0, format!("cannot stat file: {e}")))?;
+    if !pre_meta.is_file() {
+        return Err((0, "target path is not a regular file".into()));
     }
-    let file = std::fs::File::open(&canon).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_READ_BYTES {
-        return None;
+    if pre_meta.len() > max_bytes {
+        return Err((pre_meta.len(), format!("file exceeds {max_bytes} byte limit")));
     }
-    let mut bytes = Vec::with_capacity(meta.len().min(MAX_READ_BYTES) as usize);
-    file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_READ_BYTES {
-        return None;
+    let file = std::fs::File::open(&canon).map_err(|e| (0, format!("cannot open file: {e}")))?;
+    let meta = file.metadata().map_err(|e| (0, format!("cannot stat file: {e}")))?;
+    if !meta.is_file() {
+        return Err((0, "target path is not a regular file".into()));
     }
-    Some(bytes)
+    if meta.len() > max_bytes {
+        return Err((meta.len(), format!("file exceeds {max_bytes} byte limit")));
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| (0, format!("cannot read file: {e}")))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err((bytes.len() as u64, format!("file exceeds {max_bytes} byte limit")));
+    }
+    Ok(bytes)
 }
 
 fn save_file_as(

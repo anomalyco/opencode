@@ -2817,7 +2817,7 @@
       { "name": "Notify", "kind": "method", "sig": "(spec: NotificationSpec) -> ()", "doc": "Shows a notification when the window is not in front." }
     ] },
     { "name": "Workspace", "halves": ["window", "app"], "doc": "Files in the workspace and the apps that open them.", "members": [
-      { "name": "ReadFileAsync", "kind": "method", "sig": "(path: string) -> ReadResult", "yields": true, "doc": "Reads a text file through the server." },
+      { "name": "ReadFileAsync", "kind": "method", "sig": "(path: string) -> ReadResult", "yields": true, "doc": "Reads a UTF-8 text file strictly confined within the active local workspace (bounded to 32 MiB)." },
       { "name": "SaveDownloadAsync", "kind": "method", "sig": "(name: string, content: string) -> SaveResult", "yields": true, "doc": "Saves content as a file in the downloads folder." },
       { "name": "OpenDocument", "kind": "method", "sig": "(path: string) -> CodeDocument", "doc": "Opens a file for `ui.codeView`." },
       { "name": "OpenTree", "kind": "method", "sig": "(directory: string) -> FileTreeModel", "doc": "Opens a folder for `ui.fileTree`." },
