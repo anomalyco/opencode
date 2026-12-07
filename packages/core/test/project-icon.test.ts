@@ -35,11 +35,14 @@ for (const kind of ["ranked appiconset", "escaping symlink", "oversized file"] a
         )
       }
       if (kind === "escaping symlink") {
-        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "outside.svg"), "outside"))
-        yield* Effect.promise(() => fs.mkdir(path.join(root, "assets")))
-        yield* Effect.promise(() =>
-          fs.symlink(path.join(tmp.path, "outside.svg"), path.join(root, "assets/app-icon.svg")),
-        )
+        yield* Effect.promise(async () => {
+          const outside = path.join(tmp.path, "outside")
+          const assets = path.join(root, "assets")
+          await Bun.write(path.join(outside, "app-icon.svg"), svg + " ")
+          if (process.platform === "win32") return fs.symlink(outside, assets, "junction")
+          await fs.mkdir(assets)
+          await fs.symlink(path.join(outside, "app-icon.svg"), path.join(assets, "app-icon.svg"))
+        })
       }
       if (kind === "oversized file")
         yield* Effect.promise(() => Bun.write(path.join(root, "assets/app-icon.svg"), "x".repeat(64 * 1024 + 1)))
@@ -155,14 +158,19 @@ it.live("Composer backgrounds stay inert and malformed, oversized or escaping ma
       expect(yield* ProjectIcon.discover(filesystem, tmp.path)).toBeUndefined()
     }
     const outside = yield* tmpdirScoped()
-    yield* Effect.promise(() =>
-      Bun.write(
+    yield* Effect.promise(async () => {
+      await Bun.write(
         path.join(outside.path, "icon.json"),
         JSON.stringify({ groups: [{ layers: [{ "image-name": "logo.svg" }] }] }),
-      ),
-    )
-    yield* Effect.promise(() => fs.rm(manifest))
-    yield* Effect.promise(() => fs.symlink(path.join(outside.path, "icon.json"), manifest))
+      )
+      if (process.platform === "win32") {
+        await Bun.write(path.join(outside.path, "Assets/logo.svg"), svg)
+        await fs.rm(path.dirname(manifest), { recursive: true })
+        return fs.symlink(outside.path, path.dirname(manifest), "junction")
+      }
+      await fs.rm(manifest)
+      await fs.symlink(path.join(outside.path, "icon.json"), manifest)
+    })
     expect(yield* ProjectIcon.discover(filesystem, tmp.path)).toBeUndefined()
   }),
 )

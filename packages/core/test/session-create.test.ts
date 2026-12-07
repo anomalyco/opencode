@@ -1189,7 +1189,12 @@ describe("Session.create", () => {
         const created = yield* session.create({
           location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
         })
-        yield* session.environment({ sessionID: created.id, variables: { OPENCODE_SESSION_ENV_TEST: "attached" } })
+        // The session environment replaces the inherited environment. PowerShell needs SystemRoot to start.
+        const systemRoot = process.platform === "win32" ? process.env.SystemRoot : undefined
+        yield* session.environment({
+          sessionID: created.id,
+          variables: { ...(systemRoot ? { SystemRoot: systemRoot } : {}), OPENCODE_SESSION_ENV_TEST: "attached" },
+        })
 
         const command =
           process.platform === "win32"
