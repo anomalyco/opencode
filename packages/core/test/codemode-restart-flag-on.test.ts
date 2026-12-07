@@ -2,7 +2,7 @@
 import path from "node:path"
 import { describe, expect, test } from "bun:test"
 import { findTearBinary } from "@anomaly/tear/dst"
-import { BUG_FLAG_ON } from "../models/codemode-restart-flag-on.tear"
+import { BUG_DROPPED_RESPONSE, BUG_FLAG_ON } from "../models/codemode-restart-flag-on.tear"
 
 const MODEL_FILE = path.join(import.meta.dir, "..", "models", "codemode-restart-flag-on.tear.ts")
 const TEAR_BIN = findTearBinary(import.meta.dir)
@@ -102,5 +102,32 @@ describe("Code Mode restart Tear model B (full_codemode on)", () => {
       expect(replayed.reproducedFailure).toBe(true)
     },
     60_000,
+  )
+
+  // A suspend must be refused exactly when the saved state still reaches a live, unread fetch body. The planted bug
+  // refuses a script that dropped its response, as the collector-based check did when a collection missed it.
+  test.skipIf(process.env.CODEMODE_TEAR_PLANT_BUG !== "1")(
+    "detects and replays a handoff that refuses a script which dropped its fetch response",
+    async () => {
+      const found = await runTear([
+        "--seed",
+        "1",
+        "--runs",
+        "40",
+        "--max-steps",
+        "4",
+        "--max-trials",
+        "5",
+        "--bug-name",
+        BUG_DROPPED_RESPONSE,
+      ])
+      expect(found.status).toBe("fail")
+      expect(found.failure?.origin.operator).toBe("assert:suspend-refused-iff-live-response-reachable")
+
+      const replayed = await runTear(["--bug-name", BUG_DROPPED_RESPONSE, "--replay", found.failure!.replayToken])
+      expect(replayed.status).toBe("fail")
+      expect(replayed.reproducedFailure).toBe(true)
+    },
+    120_000,
   )
 })
