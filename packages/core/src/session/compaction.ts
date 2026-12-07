@@ -471,6 +471,12 @@ export const layer = Layer.effect(
       // A compaction just completed; let the runner rebuild the request from it first.
       const last = messages.at(-1)
       if (last?.type === "compaction" && last.status === "completed") return false
+      // With no response since the last compaction, there is no conversation to shrink: a summary would only drop the
+      // pending prompt. Send it as is; a request the provider rejects as too long still compacts as an overflow.
+      const compacted = messages.findLastIndex(
+        (message) => message.type === "compaction" && message.status === "completed",
+      )
+      if (!messages.slice(compacted + 1).some((message) => message.type === "assistant")) return false
       // An encrypted native window estimates as nothing, so wait for a response to measure it.
       const measured = messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       if (measured < messages.findLastIndex(SessionHistory.isNativeCompaction)) return false

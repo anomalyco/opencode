@@ -563,6 +563,32 @@ it.effect("auto compaction estimates current content against the buffered prompt
   }),
 )
 
+it.effect("auto compaction waits for a response before summarizing a pending prompt", () =>
+  Effect.gen(function* () {
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_pending_prompt"))
+    // A tool catalog estimated past the ceiling must not summarize away the only, still unanswered prompt.
+    const tools = {
+      definitions: [
+        ToolDefinition.make({
+          name: "catalog",
+          description: "x".repeat(resolved.limit.context * 8),
+          inputSchema: { type: "object" },
+        }),
+      ],
+      execute: () => Effect.die("Compaction must not execute tools"),
+    }
+    const prompt = textUser("Reply with the single word OK.")
+    const status = (messages: readonly SessionMessage.Info[]) =>
+      compaction
+        .compact({ reason: "auto", context: { ...loaded(session, messages), tools } })
+        .pipe(Effect.map((outcome) => outcome.status))
+
+    expect(yield* status([prompt])).toBe("skipped")
+    expect(yield* status([completedSummary("Earlier work"), prompt])).toBe("skipped")
+  }),
+)
+
 /** Seeds the global project plus one session row, returning the projected session. */
 const insertSession = (id: Session.ID, overrides?: Partial<typeof SessionTable.$inferInsert>) =>
   Effect.gen(function* () {
