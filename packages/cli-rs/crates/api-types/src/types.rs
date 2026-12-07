@@ -11533,17 +11533,33 @@ literal_enum! {
 /// `Artifact.Capability`
 ArtifactCapability {
     Static => "static",
+    Spa => "spa",
     ServerCode => "server-code",
     Sqlite => "sqlite",
+    Kv => "kv",
+    Blob => "blob",
+    Cron => "cron",
     DurableObjects => "durable-objects",
 }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+literal_enum! {
+/// `Artifact.Visibility`
+ArtifactVisibility {
+    Local => "local",
+    Private => "private",
+    Public => "public",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactProvider {
     pub id: String,
     pub name: String,
     pub capabilities: Vec<ArtifactCapability>,
+    pub audiences: Vec<ArtifactVisibility>,
+    #[serde(rename = "defaultAudience")]
+    pub default_audience: ArtifactVisibility,
     pub default: bool,
 }
 
@@ -11582,6 +11598,8 @@ pub struct ArtifactInfo {
     pub title: String,
     pub entry: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<ArtifactVisibility>,
     pub time: ArtifactTime,
 }
 
@@ -11599,6 +11617,7 @@ pub struct ExperimentalArtifactsCreateInput {
     pub files: IndexMap<String, String>,
     pub entry: Option<String>,
     pub provider: Option<String>,
+    pub visibility: Option<ArtifactVisibility>,
     pub session_id: Option<SessionID>,
 }
 
@@ -11615,13 +11634,22 @@ pub struct ExperimentalArtifactsGetInput {
     pub location: Option<LocationQueryInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+literal_enum! {
+ArtifactContentSource {
+    Live => "live",
+    Snapshot => "snapshot",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactContent {
     pub info: ArtifactInfo,
     pub files: IndexMap<String, String>,
+    pub omitted: IndexMap<String, f64>,
+    pub source: ArtifactContentSource,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExperimentalArtifactsGetOutput {
     pub location: LocationPublicRef,
     pub data: ArtifactContent,
