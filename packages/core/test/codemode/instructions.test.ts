@@ -72,6 +72,20 @@ describe("CodeModeInstructions", () => {
     }),
   )
 
+  it.effect("reports an existing tool's listing once it becomes pinned", () =>
+    Effect.gen(function* () {
+      const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [echo] }))
+      expect(initialized.text).toContain("- notes (1 tool, none shown)")
+
+      const pinned = yield* readUpdate(CodeModeInstructions.make({ tools: [{ ...echo, pinned: true }] }), initialized)
+      expect(pinned.text).toBe(
+        "The Code Mode tool catalog has changed.\n\n" +
+          "Changed tool listings supersede the previously listed ones:\n" +
+          `  - ${echo.signature} // ${echo.description}`,
+      )
+    }),
+  )
+
   it.effect("stores a canonical sorted snapshot so registration order does not churn history", () => {
     const alpha = {
       name: "alpha",

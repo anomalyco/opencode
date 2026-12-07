@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage } from "../schema/index.js"
-import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "openrouter-video", name: "OpenRouter Video", provider: "openrouter" })
@@ -181,8 +181,8 @@ const decodeResult = Effect.fn("OpenRouterVideo.decodeResult")(function* (
   const cost = job.usage?.cost ?? undefined
   return new VideoResponse({
     videos,
-    usage: cost === undefined ? undefined : new Usage({ cost }),
-    providerMetadata: {
+    usage: cost === undefined ? undefined : new Usage({ cost: ProviderShared.charged(cost) }),
+    native: {
       openrouter: {
         id: context.token,
         generationId: job.generation_id ?? undefined,

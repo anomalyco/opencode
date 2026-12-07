@@ -10,7 +10,7 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const openrouter = OpenRouter.openrouter({ apiKey: "test", baseURL: "https://openrouter.test/api/v1" })
-const model = openrouter.model("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
+const model = openrouter.video("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
 const id = "gen-vid-1-abc"
 const started = (input: HandlerInput) =>
   json(input, {
@@ -197,8 +197,8 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
         mediaType: "video/mp4",
         expiresAt: 1794633487000,
       })
-      expect(response.usage).toEqual({ cost: 0.03 })
-      expect(response.providerMetadata).toEqual({
+      expect(response.usage).toEqual({ cost: { usd: 0.03, source: "provider" } })
+      expect(response.native).toEqual({
         openrouter: { id: "gen-vid-1-abc", generationId: "gen-vid-1-abc", cost: 0.03, isByok: false },
       })
     }),

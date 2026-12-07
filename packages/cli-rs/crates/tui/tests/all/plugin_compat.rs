@@ -12,7 +12,7 @@ use opencode_tui::{Deps, Route};
 use opentui::input::{MouseButton, MouseEventKind};
 use serde_json::{Value, json};
 
-use crate::plugin_pipe::{Pipe, config, copy, open};
+use crate::plugin_pipe::{Pipe, config, copy, open, save, still};
 use crate::support;
 
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugin/examples/pipe");
@@ -740,9 +740,11 @@ fn a_page_whose_commands_have_no_id_draws_and_settles() {
     let (pipe, log) = probe(config);
     let tui = &pipe.harness.tui;
     tui.keymap.dispatch("v2probe.inline", None);
-    pipe.retired();
+    // A settle's last turns send the page's mount and input, and the pushes after them, with no ping after them: the
+    // baseline waits for a round that crosses nothing else (flakes-z: what the JS host wrote after an answer crossed
+    // during a 400 ms sleep).
+    pipe.quiet();
     let quiet = opencode_plugin::pipe::crossed();
-    std::thread::sleep(Duration::from_millis(400));
     for _ in 0..5 {
         pipe.harness.app.advance(Duration::from_millis(16));
     }
@@ -1210,7 +1212,7 @@ fn a_late_rejection_of_a_reloaded_plugin_fails_nothing() {
     let file = pipe.root.path().join("config/plugins/v2probe/tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
     let before = generation(&pipe);
-    std::fs::write(&file, format!("{source}\n// reloaded\n")).unwrap();
+    save(&file, format!("{source}\n// reloaded\n"));
     opencode_tui::plugins::host::reconcile(tui);
     // The new build loads and takes over; the old activation's late rejection comes as it ends.
     reloaded(&pipe, before);
@@ -1309,7 +1311,7 @@ fn a_save_after_approval_runs_nothing_unapproved() {
     });
     let file = dir.join("tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, source.replace("const MODULE = true", "const MODULE = \"saved\"")).unwrap();
+    save(&file, source.replace("const MODULE = true", "const MODULE = \"saved\""));
     pipe.settle();
     opencode_tui::plugins::host::reconcile(tui);
     pipe.settle();
@@ -1332,7 +1334,7 @@ fn a_save_before_the_approved_copy_runs_nothing() {
     assert_eq!(crate::plugin_pipe::decide(&pipe.harness, &target, &shown, Decision::Approved), Ok(true));
     let file = dir.join("tui.tsx");
     let source = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, source.replace("const MODULE = true", "const MODULE = \"saved\"")).unwrap();
+    save(&file, source.replace("const MODULE = true", "const MODULE = \"saved\""));
     pipe.scripts().pause_stages(false);
     pipe.harness.wait("the saved build is held", || {
         pipe.settle();
@@ -1975,4 +1977,30 @@ fn keys_typed_as_a_dialog_opens_go_to_its_field() {
     let screen = pipe.harness.app.text();
     assert!(screen.contains("Plain dialog"), "{screen}");
     assert!(!pipe.scripts().holds_input(), "the keys wait for a dialog with nothing to focus");
+}
+
+#[test]
+fn keys_typed_as_a_dialog_opens_wait_for_the_focus_its_first_tree_asks_for() {
+    let Some(config) = config() else { return };
+    let (pipe, log) = probe(config);
+    let (app, scripts) = (&pipe.harness.app, pipe.scripts());
+    let held = |kind: &str| scripts.held_types().iter().any(|held| held == kind);
+    // The JS host sends the focus the dialog's field asks for after the dialog's first tree, in a message of its own,
+    // which a loaded machine reads a turn later (flakes-z). Its messages are held, not its trees: the tree comes alone.
+    scripts.hold_answers(true);
+    app.press("f2");
+    app.type_text("ab");
+    pipe.until("the command answered", || held("done"));
+    while scripts.held_types().first().is_some_and(|kind| kind != "done") {
+        scripts.release_one();
+    }
+    scripts.release_one();
+    pipe.until("the dialog's first tree came, and its focus after it", || held("effects"));
+    // A frame adopts the tree, and the turn after runs what waited for it.
+    still(app);
+    still(app);
+    assert!(scripts.holds_input(), "the keys went on with the dialog's first tree, before its field had the focus");
+    scripts.hold_answers(false);
+    let ahead = || calls(&log).into_iter().filter_map(|call| call.get("ahead").cloned()).collect::<Vec<_>>();
+    pipe.until("the field heard the keys", || ahead().last() == Some(&json!("ab")));
 }

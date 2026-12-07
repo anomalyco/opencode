@@ -19123,6 +19123,9 @@
           "lastOutput": {
             "type": "string"
           },
+          "running": {
+            "type": "boolean"
+          },
           "state": {},
           "time": {
             "type": "object",
@@ -20389,10 +20392,10 @@
               "console_watches": {
                 "type": "boolean"
               },
-              "model_speeds": {
+              "full_codemode": {
                 "type": "boolean"
               },
-              "full_codemode": {
+              "codemode_repl": {
                 "type": "boolean"
               },
               "codemode_agents": {
@@ -20426,6 +20429,9 @@
                 "type": "boolean"
               },
               "go_usage": {
+                "type": "boolean"
+              },
+              "rich_media": {
                 "type": "boolean"
               },
               "video_generate": {
@@ -20518,6 +20524,20 @@
                 "anyOf": [
                   {
                     "type": "string"
+                  },
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  }
+                ]
+              },
+              "machine_relays": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   },
                   {
                     "type": "boolean",
@@ -24319,6 +24339,12 @@
                     "type": {
                       "type": "string",
                       "enum": ["iroh"]
+                    },
+                    "relays": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": ["type"],
@@ -25085,15 +25111,6 @@
               "$ref": "#/components/schemas/Model.Variant"
             }
           },
-          "experimental": {
-            "type": "object",
-            "properties": {
-              "speed": {
-                "$ref": "#/components/schemas/Model.Speed"
-              }
-            },
-            "additionalProperties": false
-          },
           "time": {
             "type": "object",
             "properties": {
@@ -25209,22 +25226,6 @@
             "additionalProperties": {}
           }
         ]
-      },
-      "Model.Speed": {
-        "type": "object",
-        "properties": {
-          "base": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "faster": {
-            "type": "boolean"
-          }
-        },
-        "required": ["base", "id", "faster"],
-        "additionalProperties": false
       },
       "Model.Type": {
         "anyOf": [

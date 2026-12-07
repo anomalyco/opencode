@@ -1,10 +1,12 @@
+import { internal } from "../api-internal.js"
 import { Cause, Effect, Option, Schema, Stream } from "effect"
 import { Api } from "../api.js"
-import { Auth } from "./auth.js"
+import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
 import type { HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from "./transport/index.js"
 import { applyCachePolicy } from "../cache-policy.js"
+import { costFacts, estimateCost } from "../cost.js"
 import { applyEffortUpdates } from "../effort-updates.js"
 import { mapToolUpdates, planToolUpdates } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
@@ -23,6 +25,8 @@ import {
   LanguageModel,
   Message,
   StreamEvent,
+  type Cost,
+  Usage,
   InvalidProviderOutputError,
   InvalidRequestError,
   ToolEntry,
@@ -80,8 +84,8 @@ export interface TriggerCompactOptions extends StreamOptions {
   readonly mechanism: "trigger"
 }
 
-type EndpointModel = LanguageModel<NativeOptions, { readonly endpoint: CompactOperation }>
-type TriggerModel = LanguageModel<NativeOptions, { readonly trigger: TriggerCompactOperation }>
+type EndpointModel = LanguageModel<NativeOptions, { readonly endpoint: true }>
+type TriggerModel = LanguageModel<NativeOptions, { readonly trigger: true }>
 
 /** A text request whose model supports explicit compaction. */
 export type CompactionRequest = LLMRequestInput & { readonly model: EndpointModel }
@@ -120,10 +124,10 @@ export function canCompact(
   target: LanguageModel | { readonly model: LanguageModel },
   options?: { readonly mechanism?: string },
 ) {
-  const model = target instanceof LanguageModel ? target : target.model
-  if (options?.mechanism === "trigger") return Api.record(model.api).compact?.trigger !== undefined
+  const model = "kind" in target ? target : target.model
+  if (options?.mechanism === "trigger") return internal(model.api).compact?.trigger !== undefined
   if (options?.mechanism !== undefined && options.mechanism !== "endpoint") return false
-  return Api.record(model.api).compact?.endpoint !== undefined
+  return internal(model.api).compact?.endpoint !== undefined
 }
 
 export const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefined) => {
@@ -204,7 +208,7 @@ export const label = (model: LanguageModel) => `${model.provider}/${model.api.na
  * sent. A model with no base URL fails here, before any I/O.
  */
 const resolveModel = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =>
-  Endpoint.resolve({ baseURL: Api.baseURL(Api.record(request.model.api).baseURL, request.model.id), path: "" }).pipe(
+  Endpoint.resolve({ baseURL: Api.baseURL(internal(request.model.api).baseURL, request.model.id), path: "" }).pipe(
     Effect.flatMap(({ baseURL }) => {
       if (baseURL === undefined)
         return Effect.fail(
@@ -212,7 +216,7 @@ const resolveModel = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =
             reason: new InvalidRequestError({ message: `${label(request.model)} needs a baseURL` }),
           }),
         )
-      if (baseURL === Api.record(request.model.api).baseURL) return Effect.succeed(request)
+      if (baseURL === internal(request.model.api).baseURL) return Effect.succeed(request)
       return Effect.succeed({
         ...request,
         model: LanguageModel.update(request.model, { api: request.model.api.with({ baseURL }) }),
@@ -237,7 +241,7 @@ export const prepareTransport = <Body>(
     body,
     request,
     endpoint: endpoint(api),
-    auth: Auth.fromAuthentication(api.auth),
+    auth: resolve(api.auth, request.model.auth, request.apiKey),
     encodeBody: ProviderShared.encodeJson,
     middleware: RequestExecutor.withFetch(request.http?.fetch, options?.http),
     webSocket: options?.webSocket,
@@ -350,7 +354,7 @@ const prepareRequest = (request: LLMRequest): LLMRequest => {
   const resolved = applyCachePolicy(
     applyEffortUpdates(mapToolUpdates({ ...updated, tools: project(updated.tools) }, project)),
   )
-  const headers = Api.record(resolved.model.api).headers?.({ request: resolved })
+  const headers = internal(resolved.model.api).headers?.({ request: resolved })
   return headers === undefined
     ? resolved
     : { ...resolved, http: { ...resolved.http, headers: { ...headers, ...resolved.http?.headers } } }
@@ -385,7 +389,7 @@ export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, 
       `Tool choice names "${forced}", which is not one of the request's tools`,
     )
   const resolved = prepareRequest(yield* resolveModel(request))
-  const api = Api.record(resolved.model.api)
+  const api = internal(resolved.model.api)
   const body = yield* api.protocol.body.from(resolved)
   const prepared = yield* prepareTransport(api, body, resolved, options)
   return { request: resolved, api, body, prepared }
@@ -422,9 +426,19 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
   Stream.unwrap(
     Effect.gen(function* () {
       const compiled = yield* compile(request, options)
-      return streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, options)
+      const stream = streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, options)
+      const cost = compiled.request.model.cost
+      return cost === undefined ? stream : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body)))
     }),
   )
+
+// A host's reported charge wins; without one, a model with prices gets its estimate when its usage arrives.
+const priced = (event: StreamEvent, cost: Cost, body: unknown): StreamEvent => {
+  if ((event.type !== "step-finish" && event.type !== "finish") || event.usage === undefined) return event
+  if (event.usage.cost !== undefined) return event
+  const usd = estimateCost(cost, event.usage, costFacts(event.usage, body))
+  return { ...event, usage: new Usage({ ...event.usage, cost: { usd, source: "estimate" } }) }
+}
 
 export const generateWith = (stream: TextOperations["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {
@@ -449,18 +463,17 @@ export const textOperations = (executor: RequestExecutor.Interface): TextOperati
   ): Effect.Effect<CompactionResponse, AIError>
   function compact(request: LLMRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
     return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
-      if (options?.mechanism === "trigger" && canCompact(request, options)) {
-        const trigger = Api.record(request.model.api).compact.trigger
+      const operations = internal(request.model.api).compact
+      const trigger = operations?.trigger
+      if (options?.mechanism === "trigger" && trigger)
         return resolveModel(request).pipe(
           Effect.flatMap((resolved) => trigger(prepareRequest(resolved), executor, options)),
         )
-      }
-      if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request)) {
-        const compactEndpoint = Api.record(request.model.api).compact.endpoint
+      const endpoint = operations?.endpoint
+      if ((options?.mechanism === undefined || options.mechanism === "endpoint") && endpoint)
         return resolveModel(request).pipe(
-          Effect.flatMap((resolved) => compactEndpoint(prepareRequest(resolved), executor, options)),
+          Effect.flatMap((resolved) => endpoint(prepareRequest(resolved), executor, options)),
         )
-      }
       return unsupportedCompaction(request.model, options?.mechanism)
     })
   }

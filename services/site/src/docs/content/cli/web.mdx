@@ -75,6 +75,26 @@ Without an interactive terminal, the command fails unless you pass `--yes` to
 accept. Once accepted, later runs skip the prompt, even after remote access has
 been turned off with `opencode service set remote false`.
 
+Remote access uses the public relay at `opentunnel.xyz`. To use your own
+OpenTunnel server instead, set `OPENTUNNEL_API` to its URL. `pair --remote`
+creates the tunnel from your shell and the background server connects it, so
+both need the variable:
+
+```bash
+$ opencode service set env OPENTUNNEL_API https://tunnel.example.com
+$ OPENTUNNEL_API=https://tunnel.example.com opencode pair --remote
+```
+
+A device keeps one tunnel, on the relay that created it. To move to another
+relay, first delete that tunnel with the
+[OpenTunnel CLI](https://github.com/anomalyco/opentunnel), with `OPENTUNNEL_API`
+pointing at the old relay (unset for `opentunnel.xyz`), then turn remote access
+on again as above:
+
+```bash
+$ opentunnel delete --yes
+```
+
 ## Configure
 
 Set any option with `opencode service set`:

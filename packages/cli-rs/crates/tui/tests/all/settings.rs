@@ -41,8 +41,11 @@ fn settings_table_matches_the_typescript_table() {
         std::process::Command::new("bun").arg("oracle/E.18a-settings.ts").current_dir(&parity).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Rust's own rows, recorded in parity/deviations/Q01-quiet-chrome.md, have no TypeScript counterpart.
+    let rust_only: &[&[&str]] = &[&["session", "footer_cost"], &["session", "context_ring"]];
     let actual: Vec<serde_json::Value> = settings::SETTINGS
         .iter()
+        .filter(|setting| !rust_only.contains(&setting.path))
         .zip(expected.as_array().unwrap().iter().chain(std::iter::repeat(&serde_json::Value::Null)))
         .map(|(setting, expected)| {
             let range = setting.range.map(|range| {
@@ -64,6 +67,7 @@ fn settings_table_matches_the_typescript_table() {
                 "labels": setting.labels,
                 "range": range,
                 "keywords": setting.keywords,
+                "richMediaDefault": setting.rich_media_default.map(|lit| lit.value()),
             })
         })
         .collect();
@@ -107,6 +111,13 @@ fn settings_dialog_shows_configured_values_as_typescript() {
     settings::show(&tui, None);
     app.type_text("speed");
     assert_dialog(&app, "E.18a/settings-config", "Scroll speed");
+
+    let app = TestApp::new(80, 30);
+    let tui =
+        support::mount_empty(&app, support::component_info(json!({ "experimental": { "rich_media": true } })), None);
+    settings::show(&tui, None);
+    app.type_text("images");
+    assert_dialog(&app, "E.18a/settings-rich-media", "Transcript images");
 }
 
 #[test]
@@ -139,6 +150,13 @@ fn experiments_dialog_matches_typescript() {
     experiments::show(&tui);
     app.press("down");
     assert_dialog(&app, "E.18a/experiments-on", "Experiments");
+
+    let app = TestApp::new(80, 24);
+    let tui =
+        support::mount_empty(&app, support::component_info(json!({ "experimental": { "all_flags": true } })), None);
+    experiments::show(&tui);
+    wait_for(&app, "Experiments");
+    assert_dialog(&app, "E.18a/experiments-flag", "Experiments");
 }
 
 fn column(line: &str, needle: &str) -> u16 {
@@ -236,6 +254,52 @@ fn experiments_toggle_and_new_designs_graduated() {
     assert_eq!(footer(&app, "TUI tools"), "on");
     app.press("return");
     assert!(!tui.settings.experiment("client-mcp"));
+}
+
+/// Toggling the Rich media entry writes the config unless `OPENCODE_FLAGS` decides the flag, which no setting
+/// overrides: then it says so and leaves the config alone, whatever the config held.
+#[test]
+fn opencode_flags_keeps_an_experiment_from_changing() {
+    // `OPENCODE_FLAGS`, and whether it decides `rich_media`.
+    let lists = [
+        (None, false),
+        (Some("rich_media"), true),
+        (Some("-rich_media"), true),
+        (Some("all"), true),
+        (Some(" all , -rich_media "), true),
+        (Some("-all"), false),
+        (Some("todo"), false),
+    ];
+    for (flags, decides) in lists {
+        for configured in [None, Some(true), Some(false)] {
+            let info = match configured {
+                Some(on) => json!({ "experimental": { "rich_media": on } }),
+                None => json!({}),
+            };
+            let deps = opencode_tui::Deps {
+                config: support::config(support::component_info(info)),
+                roots: None,
+                route: opencode_tui::Route::Home,
+                ..support::deps(std::sync::Arc::new(support::empty()))
+            };
+            let args = opencode_tui::Args { flags: flags.map(str::to_owned), ..opencode_tui::Args::default() };
+            let h = support::mount_on(TestApp::new(100, 24), deps, args);
+            let before = h.tui.settings.info().experimental.and_then(|flags| flags.get("rich_media").copied());
+            experiments::show(&h.tui);
+            wait_for(&h.app, "Rich media");
+            h.app.type_text("Rich media");
+            h.app.press("return");
+            let after = h.tui.settings.info().experimental.and_then(|flags| flags.get("rich_media").copied());
+            let case = format!("OPENCODE_FLAGS={flags:?}, experimental.rich_media={configured:?}");
+            let warned = h.app.text().contains("OPENCODE_FLAGS sets Rich media");
+            assert_eq!(warned, decides, "{case}:\n{}", h.app.text());
+            if decides {
+                assert_eq!(after, before, "{case} wrote the config");
+            } else {
+                assert!(after.is_some() && after != before, "{case} did not write the config: {after:?}");
+            }
+        }
+    }
 }
 
 #[test]

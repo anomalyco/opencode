@@ -8,6 +8,7 @@ export {
   FileContent,
   idempotent,
   isIdempotent,
+  RegistrationError,
   TextContent,
 } from "@opencode/schema/tool"
 export type {
@@ -26,7 +27,7 @@ export type {
 
 import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
-import { Tool } from "@opencode/schema/tool"
+import { RegistrationError, Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
 import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
@@ -39,6 +40,7 @@ import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { CodeModeJob } from "./codemode/job.js"
 import { CodeModeSnapshotFile } from "./codemode/snapshot-file.js"
 import { CodeModeSnapshots } from "./codemode/snapshots.js"
+import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
 import { Image } from "./image.js"
@@ -60,11 +62,6 @@ import {
   settle,
   settleError,
 } from "./tool/runtime.js"
-
-export class RegistrationError extends Schema.TaggedError<RegistrationError>()("Tool.RegistrationError", {
-  name: Schema.String,
-  message: Schema.String,
-}) {}
 
 type RegisteredTool = Tool.Info & { readonly id: string }
 
@@ -200,6 +197,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const snapshots = yield* CodeModeSnapshots.Service
     const handoff = yield* ServerHandoff.Service
+    const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
 
     type NormalizedItem = Tool.Content | "decode" | "size"
     const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
@@ -659,7 +657,7 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -683,6 +681,7 @@ const layer = Layer.effect(
                   options?.agents,
                   durableRunner(inventory.tools, reachable),
                   handoff,
+                  database?.db,
                 )
                 const entry = cached ?? {
                   inventory,

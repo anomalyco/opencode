@@ -176,7 +176,7 @@ responses.effect.with(
           maxTokens: 1024,
         }),
       )
-      const id = first.events.find((event) => event.type === "finish")?.providerMetadata?.alibaba?.responseId
+      const id = first.events.find((event) => event.type === "finish")?.native?.alibaba?.responseId
       expect(id).toBeString()
       if (typeof id !== "string") throw new Error("Missing Alibaba response ID")
       const second = yield* generateResponse(

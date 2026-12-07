@@ -13,7 +13,7 @@ import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Framing } from "../route/framing.js"
 import type { Protocol } from "../route/protocol.js"
-import { type LLMRequest, ProviderMetadata, ReasoningEffort } from "../schema/index.js"
+import { type LLMRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export interface GatewayOptions {
@@ -90,7 +90,7 @@ export type NativeOptionsInput = OpenResponsesNativeOptionsInput &
 
 const GatewayOptionsSchema = Schema.Struct({
   gateway: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  upstream: Schema.optional(ProviderMetadata),
+  upstream: Schema.optional(NativeMetadata),
   reasoningEffort: Schema.optional(ReasoningEffort),
   thinking: Schema.optional(
     Schema.Struct({

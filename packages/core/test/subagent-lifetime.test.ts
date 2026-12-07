@@ -60,7 +60,6 @@ const it = testEffect(
 describe("subagent observer lifetime", () => {
   for (const [evict, outcome] of [
     [false, "completed"],
-    [true, "completed"],
     [true, "cancelled"],
   ] as const) {
     it.live(

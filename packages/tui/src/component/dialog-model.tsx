@@ -116,8 +116,6 @@ function DialogConnectedModels(props: {
             model.providerID === props.integrationID ||
             providers().get(model.providerID)?.integrationID === props.integrationID,
         )
-        // A model's faster and slower speeds are chosen with the speed selector.
-        .filter((model) => !local.model.isSpeed({ providerID: model.providerID, modelID: model.id }))
         .map((model) => {
           const provider = providers().get(model.providerID)
           const value = { providerID: model.providerID, modelID: model.id }
@@ -249,7 +247,7 @@ function DialogConnectedModels(props: {
       flat={true}
       skipFilter={true}
       title={title()}
-      current={local.model.standard()}
+      current={local.model.current()}
     />
   )
 }

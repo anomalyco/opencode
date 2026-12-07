@@ -131,7 +131,7 @@ describe("xAI Responses route", () => {
       expect(response.message.content.find((part) => part.type === "reasoning")).toMatchObject({
         type: "reasoning",
         text: "Considering.",
-        providerMetadata: { xai: { itemId: "reasoning_1", reasoningEncryptedContent: "opaque" } },
+        native: { xai: { itemId: "reasoning_1", reasoningEncryptedContent: "opaque" } },
       })
     }),
   )
@@ -167,7 +167,7 @@ describe("xAI Responses route", () => {
 
       expect(response.reasoning).toBe("Considering.")
       expect(response.message.content.find((part) => part.type === "reasoning")).toMatchObject({
-        providerMetadata: { xai: { itemId: "reasoning_1", reasoningEncryptedContent: "opaque" } },
+        native: { xai: { itemId: "reasoning_1", reasoningEncryptedContent: "opaque" } },
       })
     }),
   )
@@ -186,7 +186,7 @@ describe("xAI Responses route", () => {
                 name: "x_search",
                 result: { type: "json", value: item },
                 providerExecuted: true,
-                providerMetadata: { xai: { itemId: "x_search_1" } },
+                native: { xai: { itemId: "x_search_1" } },
               },
             ]),
           ],
@@ -214,7 +214,7 @@ describe("xAI Responses route", () => {
               name: item.type,
               result: { type: "json", value: item },
               providerExecuted: true,
-              providerMetadata: { xai: { itemId: item.id } },
+              native: { xai: { itemId: item.id } },
             }),
           ),
         }),
@@ -321,11 +321,11 @@ describe("xAI Responses route", () => {
         name: "x_search",
         input: { query: "news" },
         providerExecuted: true,
-        providerMetadata: { xai: { itemId: "x_search_1" } },
+        native: { xai: { itemId: "x_search_1" } },
       })
       expect(response.events.find((event) => event.type === "tool-result")).toMatchObject({
         result: { type: "json", value: item },
-        providerMetadata: { xai: { itemId: "x_search_1" } },
+        native: { xai: { itemId: "x_search_1" } },
       })
     }),
   )

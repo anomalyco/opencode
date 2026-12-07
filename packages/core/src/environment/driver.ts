@@ -90,7 +90,7 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
             new Failed({
               path,
               cause,
-              ...(isTransientAcquireCause(cause) ? { transient: true } : {}),
+              ...(isTransientLinkFailure(cause) ? { transient: true } : {}),
             }),
         ),
         Effect.flatMap((driver) => use(makeFiles(driver))),
@@ -109,5 +109,11 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
   return { spawner, spawnToFile, overrides, options: config.options }
 }
 
-const isTransientAcquireCause = (cause: unknown) =>
-  cause !== null && typeof cause === "object" && "_tag" in cause && cause._tag === "Link.Closed"
+/** Whether `cause` represents a transient link drop, including errors wrapped in `Workspace.ProviderError` or `Environment.Failed`. */
+export const isTransientLinkFailure = (cause: unknown): boolean => {
+  if (cause instanceof Failed) return cause.transient === true
+  if (cause === null || typeof cause !== "object" || !("_tag" in cause)) return false
+  if (cause._tag === "Link.Closed") return true
+  if (cause._tag === "WorkspaceDriver.Error" && "cause" in cause) return isTransientLinkFailure(cause.cause)
+  return false
+}
