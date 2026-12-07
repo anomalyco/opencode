@@ -1,5 +1,5 @@
 import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
-import type { DiscoverOptions, EnsureOptions, StopOptions } from "../service.js"
+import type { DiscoverOptions, EnsureOptions, EnsureReason, StopOptions } from "../service.js"
 import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
@@ -26,6 +26,7 @@ export const discover = Effect.fn("service.discover")(function* (options: Discov
   const found = (yield* registered(options.file)).service
   if (found?.state !== "ready") return undefined
   if (!found.compatible) return undefined
+  if (!found.bootstrap) return undefined
   if (!matchesVersion(found.version, options)) return undefined
   return found.endpoint
 })
@@ -38,6 +39,7 @@ export const incumbent = Effect.fn("service.incumbent")(function* (
   if (info === undefined) return undefined
   const found = (yield* Effect.promise(() => probeResult({ ...info, url: options.url }))).service
   if (!found?.compatible) return undefined
+  if (!found.bootstrap) return undefined
   if (!matchesVersion(found.version, options)) return undefined
   return { endpoint: found.endpoint, state: found.state }
 })
@@ -51,7 +53,11 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
   const pool = contenderPool(timing)
   let timeouts: { readonly info: Info; readonly count: number } | undefined
   let announced = false
-  const announce = (reason: "missing" | "version-mismatch", previousVersion?: string) =>
+  // A session-stale service can only be replaced by a client that still lives in a login
+  // session. Replacing once is safe; a second stale answer means this client is stale too,
+  // and another restart would loop.
+  let staleReplacements = 0
+  const announce = (reason: EnsureReason, previousVersion?: string) =>
     Effect.sync(() => {
       if (announced) return
       announced = true
@@ -96,9 +102,21 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
         return Option.some(service)
       }
       if (decision._tag === "replace") {
-        yield* announce("version-mismatch", service.version)
-        if (service.state !== "ready")
-          yield* Effect.logWarning("Background service is not ready; replacement cannot preserve persistent terminals")
+        if (!service.bootstrap) {
+          staleReplacements += 1
+          if (staleReplacements > 1)
+            return yield* Effect.fail(
+              new Error(
+                "The background server is outside the macOS login session and this client cannot start a replacement in the current session. Restart your terminal and OpenCode again.",
+              ),
+            )
+          yield* announce("session-stale", service.version)
+          yield* Effect.logWarning("Background server lost its macOS login session; replacing it without persistent terminals")
+        } else {
+          yield* announce("version-mismatch", service.version)
+          if (service.state !== "ready")
+            yield* Effect.logWarning("Background service is not ready; replacement cannot preserve persistent terminals")
+        }
         yield* stop({ file: options.file, pty: decision.pty }).pipe(Effect.ignore)
         pool.evict(service.info.pid)
       }

@@ -13,6 +13,8 @@ export type LocalService = {
   readonly version?: string
   readonly state: "ready" | "waiting" | "failed"
   readonly compatible: boolean
+  /** False when the service lost the login session that owns its Mach bootstrap. */
+  readonly bootstrap: boolean
 }
 
 /**
@@ -20,6 +22,10 @@ export type LocalService = {
  * it starts, replace it because its version does not meet the requirement, or fail.
  */
 export function decide(service: LocalService, options: DiscoverOptions) {
+  // A service outside the current login session cannot reach DNS or directory
+  // services, and every terminal it owns inherits the same dead bootstrap, so
+  // it must be replaced rather than handed off.
+  if (!service.bootstrap) return { _tag: "replace", pty: "clear" } as const
   if (!matchesVersion(service.version, options))
     return { _tag: "replace", pty: service.state === "ready" ? "handoff" : "clear" } as const
   if (!service.compatible)
@@ -74,6 +80,7 @@ export async function probeResult(info: Info, timeout = defaultEnsureTiming.requ
         version: info.version,
         state: "ready",
         compatible: false,
+        bootstrap: true,
       } satisfies LocalService,
       timedOut: false,
     }
@@ -88,6 +95,7 @@ export async function probeResult(info: Info, timeout = defaultEnsureTiming.requ
       version: serverInfo.version,
       state: response.ok ? "ready" : response.status === 500 ? "failed" : "waiting",
       compatible: true,
+      bootstrap: serverInfo.bootstrap,
     } satisfies LocalService,
     timedOut: false,
   }
@@ -105,5 +113,7 @@ function decodeInfo(input: unknown) {
   if (typeof input !== "object" || input === null) return
   if (!("version" in input) || typeof input.version !== "string") return
   if (!("pid" in input) || typeof input.pid !== "number" || !Number.isInteger(input.pid) || input.pid < 0) return
-  return { version: input.version, pid: input.pid }
+  // Servers that predate the field cannot report a dead bootstrap; assume healthy.
+  const bootstrap = "bootstrap" in input && typeof input.bootstrap === "boolean" ? input.bootstrap : true
+  return { version: input.version, pid: input.pid, bootstrap }
 }
