@@ -42,6 +42,9 @@ export type Outcome = Data.TaggedEnum<{
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
 
+const isOverflowOrPayload = (error: AIError) =>
+  error.details.kind === "context-overflow" || error.details.kind === "payload-too-large"
+
 interface Input {
   readonly isLocationClosed: () => boolean
   /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
@@ -240,12 +243,13 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          streamFailure.details.kind === "context-overflow" &&
+          isOverflowOrPayload(streamFailure) &&
           (yield* restore(input.recoverOverflow))
         ) {
-          yield* Effect.logWarning("provider rejected the request as too long; compacting", {
+          yield* Effect.logWarning("provider rejected the request; compacting", {
             sessionID: input.sessionID,
             model: input.model.ref,
+            kind: streamFailure.details.kind,
             message: streamFailure?.message,
           })
           return Outcome.Compacted()
@@ -309,7 +313,7 @@ export const make = Effect.gen(function* () {
         )
           return Outcome.RecoverFull()
         const retry =
-          llmFailure && llmError && llmFailure.details.kind !== "context-overflow"
+          llmFailure && llmError && !isOverflowOrPayload(llmFailure)
             ? yield* restore(
                 input.retry(
                   llmFailure,
