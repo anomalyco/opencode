@@ -818,7 +818,7 @@ zenobi-us/opencode-skillful
 ~/Library/Application Support
 ~/projects/*
 ~/projects/personal/
-${config.github}/blob/dev/packages/sdk/js/src/gen/types.gen.ts
+${config.github}/blob/v1.19.4/packages/sdk/js/src/gen/types.gen.ts
 $HOME/intelephense/license.txt
 $HOME/projects/*
 $XDG_CONFIG_HOME/opencode/themes/*.json
