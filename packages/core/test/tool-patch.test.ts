@@ -76,6 +76,9 @@ const formatter = Layer.mock(Formatter.Service, {
   file: (target) => formatFile(target.absolute),
 })
 
+const conflictMessage = (resources: string) =>
+  `patch rejected: ${resources} changed on disk while the patch was waiting for approval. Nothing was written. Read the file again and reapply the patch.`
+
 const reset = () => {
   assertions.length = 0
   denyAction = undefined
@@ -464,7 +467,10 @@ describe("PatchTool", () => {
         expect(yield* Effect.promise(() => fs.readFile(latin1))).toEqual(bytes)
         // Deleting does not rewrite the bytes, so it stays allowed.
         expect(
-          yield* executeTool(registry, call("*** Begin Patch\n*** Delete File: Old.java\n*** End Patch", "call-delete")),
+          yield* executeTool(
+            registry,
+            call("*** Begin Patch\n*** Delete File: Old.java\n*** End Patch", "call-delete"),
+          ),
         ).toMatchObject({ status: "completed" })
         expect(yield* exists(doomed)).toBe(false)
       }),
@@ -478,7 +484,9 @@ describe("PatchTool", () => {
         expect(
           yield* executeTool(
             registry,
-            call("*** Begin Patch\n*** Update File: same.txt\n*** Move to: Same.txt\n@@\n-before\n+after\n*** End Patch"),
+            call(
+              "*** Begin Patch\n*** Update File: same.txt\n*** Move to: Same.txt\n@@\n-before\n+after\n*** End Patch",
+            ),
           ),
         ).toMatchObject({ status: "completed" })
         expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual(["Same.txt"])
@@ -497,7 +505,9 @@ describe("PatchTool", () => {
         expect(
           yield* executeTool(
             registry,
-            call("*** Begin Patch\n*** Update File: Foo/a.txt\n*** Move to: foo/a.txt\n@@\n-before\n+after\n*** End Patch"),
+            call(
+              "*** Begin Patch\n*** Update File: Foo/a.txt\n*** Move to: foo/a.txt\n@@\n-before\n+after\n*** End Patch",
+            ),
           ),
         ).toMatchObject({ status: "completed" })
         expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "foo", "a.txt"), "utf8"))).toBe("after\n")
@@ -1232,6 +1242,172 @@ describe("PatchTool", () => {
           ).toMatchObject({ status: "completed" })
           expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
         }),
+      )
+    }),
+  )
+
+  it.live("rejects an update changed during permission approval", () =>
+    withTempDir((tmp) => {
+      reset()
+      const target = path.join(tmp.path, "edited.txt")
+      afterEditApproval = () =>
+        Effect.promise(() => fs.writeFile(target, "first=old\nsecond=external\n")).pipe(Effect.orDie)
+      return Effect.promise(() => fs.writeFile(target, "first=old\nsecond=old\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(
+                  registry,
+                  call("*** Begin Patch\n*** Update File: edited.txt\n@@\n-first=old\n+first=new\n*** End Patch"),
+                ),
+              ).toMatchObject({
+                status: "error",
+                error: { message: conflictMessage("edited.txt") },
+              })
+              expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("first=old\nsecond=external\n")
+            }),
+          ),
+        ),
+      )
+    }),
+  )
+
+  it.live("rejects a delete changed during permission approval", () =>
+    withTempDir((tmp) => {
+      reset()
+      const target = path.join(tmp.path, "remove.txt")
+      afterEditApproval = () => Effect.promise(() => fs.writeFile(target, "remove\nkeep-me\n")).pipe(Effect.orDie)
+      return Effect.promise(() => fs.writeFile(target, "remove\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(registry, call("*** Begin Patch\n*** Delete File: remove.txt\n*** End Patch")),
+              ).toMatchObject({
+                status: "error",
+                error: { message: conflictMessage("remove.txt") },
+              })
+              expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("remove\nkeep-me\n")
+            }),
+          ),
+        ),
+      )
+    }),
+  )
+
+  it.live("rejects an update whose file is deleted during permission approval", () =>
+    withTempDir((tmp) => {
+      reset()
+      const target = path.join(tmp.path, "vanished.txt")
+      afterEditApproval = () => Effect.promise(() => fs.rm(target)).pipe(Effect.orDie)
+      return Effect.promise(() => fs.writeFile(target, "before\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(
+                  registry,
+                  call("*** Begin Patch\n*** Update File: vanished.txt\n@@\n-before\n+after\n*** End Patch"),
+                ),
+              ).toMatchObject({
+                status: "error",
+                error: { message: conflictMessage("vanished.txt") },
+              })
+              expect(yield* exists(target)).toBe(false)
+            }),
+          ),
+        ),
+      )
+    }),
+  )
+
+  it.live("writes none of a multi-file patch when one target changed during permission approval", () =>
+    withTempDir((tmp) => {
+      reset()
+      const steady = path.join(tmp.path, "steady.txt")
+      const changed = path.join(tmp.path, "changed.txt")
+      afterEditApproval = () => Effect.promise(() => fs.writeFile(changed, "two\nchanged\n")).pipe(Effect.orDie)
+      return Effect.promise(() => Promise.all([fs.writeFile(steady, "one\n"), fs.writeFile(changed, "two\n")])).pipe(
+        Effect.andThen(
+          withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(
+                  registry,
+                  call(
+                    [
+                      "*** Begin Patch",
+                      "*** Update File: steady.txt",
+                      "@@",
+                      "-one",
+                      "+ONE",
+                      "*** Update File: changed.txt",
+                      "@@",
+                      "-two",
+                      "+TWO",
+                      "*** End Patch",
+                    ].join("\n"),
+                  ),
+                ),
+              ).toMatchObject({
+                status: "error",
+                error: { message: conflictMessage("changed.txt") },
+              })
+              expect(yield* Effect.promise(() => fs.readFile(steady, "utf8"))).toBe("one\n")
+              expect(yield* Effect.promise(() => fs.readFile(changed, "utf8"))).toBe("two\nchanged\n")
+            }),
+          ),
+        ),
+      )
+    }),
+  )
+
+  it.live("applies an update when approval writes identical bytes", () =>
+    withTempDir((tmp) => {
+      reset()
+      const target = path.join(tmp.path, "steady.txt")
+      afterEditApproval = () => Effect.promise(() => fs.writeFile(target, "first=old\nsecond=old\n")).pipe(Effect.orDie)
+      return Effect.promise(() => fs.writeFile(target, "first=old\nsecond=old\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(
+                  registry,
+                  call("*** Begin Patch\n*** Update File: steady.txt\n@@\n-first=old\n+first=new\n*** End Patch"),
+                ),
+              ).toMatchObject({ status: "completed" })
+              expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("first=new\nsecond=old\n")
+            }),
+          ),
+        ),
+      )
+    }),
+  )
+
+  // Both trailing bytes decode to U+FFFD, so only the raw byte comparison sees this change.
+  it.live("rejects a change to invalid UTF-8 bytes during permission approval", () =>
+    withTempDir((tmp) => {
+      reset()
+      const target = path.join(tmp.path, "invalid.txt")
+      const initial = Buffer.concat([Buffer.from("remove\n"), Uint8Array.of(0xff)])
+      const external = Buffer.concat([Buffer.from("remove\n"), Uint8Array.of(0xfe)])
+      afterEditApproval = () => Effect.promise(() => fs.writeFile(target, external)).pipe(Effect.orDie)
+      return Effect.promise(() => fs.writeFile(target, initial)).pipe(
+        Effect.andThen(
+          withTool(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(registry, call("*** Begin Patch\n*** Delete File: invalid.txt\n*** End Patch")),
+              ).toMatchObject({
+                status: "error",
+                error: { message: conflictMessage("invalid.txt") },
+              })
+              expect(yield* Effect.promise(() => fs.readFile(target))).toEqual(external)
+            }),
+          ),
+        ),
       )
     }),
   )

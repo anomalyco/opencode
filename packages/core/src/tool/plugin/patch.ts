@@ -1,5 +1,6 @@
 export * as PatchTool from "./patch.js"
 
+import { isUtf8 } from "node:buffer"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
@@ -100,6 +101,12 @@ export const Plugin = {
               }
               const prepared: Prepared[] = []
               const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
+              // Every update and delete is derived from its file before approval. Remember the exact bytes
+              // each target had then, so a write that lands while the prompt is open is rejected instead of
+              // silently overwritten. Raw bytes also expose BOM, line-ending and invalid-UTF-8 changes.
+              // Adds keep their overwrite semantics, and a move destination is never read, so neither is
+              // covered by this check.
+              const originals = new Map<string, { readonly target: FileAccess.Target; readonly bytes: Uint8Array }>()
               const resolveTarget = Effect.fnUntraced(function* (value: string) {
                 const target = yield* access.resolve({ path: value, kind: "file" })
                 if (!target.externalDirectory) return target
@@ -108,6 +115,15 @@ export const Plugin = {
                   parentDir: target.externalDirectory.directory,
                 })
                 return target
+              })
+              const readOriginal = Effect.fnUntraced(function* (target: FileAccess.Target) {
+                const file = FileAccess.key(target)
+                const known = originals.get(file)
+                if (known) return known
+                const bytes = (yield* target.environment.files.read(target.absolute)).bytes
+                const original = { target, bytes }
+                originals.set(file, original)
+                return original
               })
               for (const hunk of hunks) {
                 yield* Effect.gen(function* () {
@@ -134,14 +150,16 @@ export const Plugin = {
                     const before =
                       previous !== undefined
                         ? Bom.split(previous).text
-                        : (yield* FileMutation.readText(target.environment.files, target.absolute).pipe(
-                            Effect.mapError(
-                              (error) =>
-                                new ToolFailure({
-                                  message: `patch verification failed: Failed to delete ${target.resource}: ${errorMessage(error)}`,
-                                }),
-                            ),
-                          )).text
+                        : Bom.decodeBytes(
+                            (yield* readOriginal(target).pipe(
+                              Effect.mapError(
+                                (error) =>
+                                  new ToolFailure({
+                                    message: `patch verification failed: Failed to delete ${target.resource}: ${errorMessage(error)}`,
+                                  }),
+                              ),
+                            )).bytes,
+                          ).text
                     prepared.push({ ...hunk, target, before, after: "" })
                     updates.set(file, { target, content: null })
                     return
@@ -155,19 +173,19 @@ export const Plugin = {
                   const original =
                     previous ??
                     (yield* Effect.gen(function* () {
-                      const content = yield* FileMutation.readEditableText(
-                        target.environment.files,
-                        target.absolute,
-                      ).pipe(
-                        Effect.mapError(
-                          (error) =>
-                            new ToolFailure({
-                              message: `patch verification failed: Failed to read file to update ${target.absolute}: ${errorMessage(error)}`,
-                            }),
-                        ),
-                      )
+                      const snapshot = yield* readOriginal(target)
+                      if (!isUtf8(snapshot.bytes))
+                        return yield* new FileMutation.InvalidUtf8Error({ path: target.absolute })
+                      const content = Bom.decodeBytes(snapshot.bytes)
                       return Bom.join(content.text, content.bom)
-                    }))
+                    }).pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new ToolFailure({
+                            message: `patch verification failed: Failed to read file to update ${target.absolute}: ${errorMessage(error)}`,
+                          }),
+                      ),
+                    ))
                   const before = Bom.split(original).text
                   const update = yield* Effect.try({
                     try: () => Patch.derive(hunk.path, hunk.chunks, original),
@@ -209,6 +227,32 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
+
+              const changed = (yield* Effect.forEach([...originals.values()], (original) =>
+                Effect.gen(function* () {
+                  // A file that vanished, moved or became a directory also changed.
+                  const current = yield* original.target.environment.files.read(original.target.absolute).pipe(
+                    Effect.map((result) => result.bytes),
+                    Effect.catchTag("Environment.NotFound", () => Effect.succeed(undefined)),
+                    Effect.catchTag("Environment.WrongKind", () => Effect.succeed(undefined)),
+                    Effect.mapError(
+                      (error) =>
+                        new ToolFailure({
+                          message: `Failed to verify ${original.target.resource} before writing: ${errorMessage(error)}`,
+                        }),
+                    ),
+                  )
+                  if (!current || !sameBytes(current, original.bytes)) return original.target.resource
+                  return undefined
+                }),
+              ))
+                .filter((resource): resource is string => resource !== undefined)
+                .sort()
+              if (changed.length > 0) {
+                return yield* new ToolFailure({
+                  message: `patch rejected: ${changed.join(", ")} changed on disk while the patch was waiting for approval. Nothing was written. Read the file again and reapply the patch.`,
+                })
+              }
 
               yield* Effect.forEach(
                 prepared,
@@ -299,6 +343,14 @@ export const Plugin = {
       )
       .pipe(Effect.orDie)
   }),
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array) {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index++) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
 }
 
 function errorMessage(error: unknown) {
