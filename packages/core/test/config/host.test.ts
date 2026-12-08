@@ -151,8 +151,12 @@ describe.skipIf(process.platform !== "win32")("ConfigHost.managedTrust on Window
     await using tmp = await tmpdir()
     const file = path.join(tmp.path, "opencode.json")
     await fs.writeFile(file, "{}")
-    // whoami prints "domain\\user","S-1-5-21-…".
-    const self = run("whoami", "/user", "/fo", "csv", "/nh").trim().split(",").at(-1)!.replaceAll('"', "")
+    // Windows' whoami, not Git for Windows' coreutils one on PATH, prints "domain\\user","S-1-5-21-…".
+    const self = run(path.win32.join(windowsDirectory(), "System32", "whoami.exe"), "/user", "/fo", "csv", "/nh")
+      .trim()
+      .split(",")
+      .at(-1)!
+      .replaceAll('"', "")
     secure(file, "", `*${USERS}:(RX)`, `*${self}:(F)`)
     expect(managedTrust(file)).toMatchObject({ level: "untrusted", owner: ADMINISTRATORS })
   })
