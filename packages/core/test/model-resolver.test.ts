@@ -46,6 +46,7 @@ interface RequestOptions {
   readonly variants?: Info["variants"]
   readonly limit?: Info["limit"]
   readonly freeform?: Info["capabilities"]["freeform"]
+  readonly temperature?: boolean
 }
 
 function model(packageName: string | undefined, options: RequestOptions = {}) {
@@ -61,7 +62,13 @@ function model(packageName: string | undefined, options: RequestOptions = {}) {
     settings: options.settings ?? {},
     headers: options.headers ?? { "x-test": "header" },
     body: options.body ?? { custom_extension: { enabled: true } },
-    capabilities: { tools: true, input: ["text"], output: ["text"], freeform: options.freeform?.slice() },
+    capabilities: {
+      tools: true,
+      input: ["text"],
+      output: ["text"],
+      freeform: options.freeform?.slice(),
+      temperature: options.temperature,
+    },
     variants: structuredClone(options.variants ?? []) as Model.MutableInfo["variants"],
     time: { released: 0 },
     cost: [],
@@ -92,6 +99,17 @@ describe("ModelResolver", () => {
         )
       expect(yield* formats(["text", "lark"])).toEqual(["text", "lark"])
       expect(yield* formats()).toEqual([])
+    }),
+  )
+
+  it.effect("gives the AI model the catalog's temperature support", () =>
+    Effect.gen(function* () {
+      const temperature = (supported?: boolean) =>
+        ModelResolver.fromCatalogModel(model(Provider.aisdk("@ai-sdk/openai"), { temperature: supported })).pipe(
+          Effect.map((resolved) => resolved.capabilities?.temperature),
+        )
+      expect(yield* temperature(false)).toBe(false)
+      expect(yield* temperature()).toBeUndefined()
     }),
   )
 

@@ -146,9 +146,15 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   const normalized = messages === request.messages ? request : { ...request, messages }
   const options = normalized.model.options
   const http = mergeTransport(options, normalized).http
+  const capabilities = normalized.model.capabilities
+  const generation = mergeGeneration(options, normalized)
   return {
     ...normalized,
-    ...mergeGeneration(options, normalized),
+    ...generation,
+    // Models that reject a sampling knob fail the whole request, so drop the ones the catalog marks unsupported.
+    temperature: capabilities?.temperature === false ? undefined : generation.temperature,
+    topP: capabilities?.topP === false ? undefined : generation.topP,
+    topK: capabilities?.topK === false ? undefined : generation.topK,
     native: mergeNativeOptions(options?.native, normalized.native),
     // Only a request carries `fetch`; the merge keeps the settings models and routes share.
     http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
