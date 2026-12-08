@@ -26,7 +26,7 @@ pub fn set_sheet(id: u64, sheet: usize) {
         }
         let ticket = open.sheet.ticket;
         open.sheet = Sheet { index: sheet, ticket, shown_ticket: ticket, ratio: open.sheet.ratio, ..Sheet::default() };
-        engine::send(Request::Layout { doc_id: id, sheet }, Vec::new());
+        engine::send(Request::Layout { doc_id: id, sheet }, None);
         doc.version += 1;
     });
 }
@@ -59,7 +59,7 @@ pub fn show_sheet(id: u64, viewport: [f64; 4]) {
                 pixel_height: ph,
                 ticket: open.sheet.ticket,
             },
-            Vec::new(),
+            None,
         );
     });
 }
@@ -209,7 +209,7 @@ pub fn drawn_at(mark: u32, ratio: f64) {
                 pixel_height: ph,
                 ticket: open.sheet.ticket,
             },
-            Vec::new(),
+            None,
         );
     });
 }
@@ -220,7 +220,7 @@ pub(super) fn send_asks(doc_id: u64, sheet: usize, asks: Vec<Ask>) {
             Ask::Cells { range, ticket, purpose } => Request::Cells { doc_id, sheet, range, ticket, purpose },
             Ask::Position { cell, ticket } => Request::Position { doc_id, sheet, cell, ticket },
         };
-        engine::send(req, Vec::new());
+        engine::send(req, None);
     }
 }
 
@@ -293,7 +293,7 @@ fn follow_link(id: u64, cell: Cell, changed: &mut bool) -> Option<UiEffect> {
         }
         let ticket = open.sheet.ticket;
         open.sheet = Sheet { index, ticket, shown_ticket: ticket, ratio: open.sheet.ratio, target: Some(target), ..Sheet::default() };
-        engine::send(Request::Layout { doc_id: id, sheet: index }, Vec::new());
+        engine::send(Request::Layout { doc_id: id, sheet: index }, None);
         None
     })
 }

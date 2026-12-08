@@ -15,7 +15,7 @@ mod trust;
 mod unpack;
 
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use office_protocol::{Request, Response};
 
@@ -247,7 +247,7 @@ fn fail_boot(generation: u64, fault: Fault) {
 }
 
 /// Sends a request to the running sidecar. Returns false when the engine is not Ready.
-pub(crate) fn send(req: Request, payload: Vec<u8>) -> bool {
+pub(crate) fn send(req: Request, payload: Option<Arc<Vec<u8>>>) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (req, payload);

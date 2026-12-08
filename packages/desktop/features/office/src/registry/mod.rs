@@ -10,8 +10,10 @@ use office_protocol::{GridMeta, HyperlinkRegion, Kind, PageInfo, Request, Respon
 
 use super::engine::{self, EngineEvent, EngineStatus};
 use super::sheet::select::{Cell, Selection};
+mod bitmaps;
 mod grid;
 
+pub use bitmaps::*;
 pub use grid::*;
 
 use super::sheet::state::{Ask, Grid, Read, UiEffect};
@@ -37,6 +39,7 @@ pub(super) struct Registry {
     by_target: HashMap<(u64, Target), u32>,
     next_doc: u64,
     next_mark: u32,
+    idle_sweep: bitmaps::IdleSweep,
 }
 
 static WAKERS: std::sync::Mutex<Vec<rune::Waker>> = std::sync::Mutex::new(Vec::new());
@@ -135,6 +138,15 @@ pub(super) struct Open {
     pages: Vec<PageInfo>,
     bitmaps: HashMap<usize, PageSlot>,
     page_ticket: u64,
+    /// Active page anchored strictly by the latest compositor paint frame; exempt from host-RAM
+    /// bitmap eviction so the displayed page stays instant.
+    anchor_page: Option<usize>,
+    /// Inclusive `(first, last)` page range observed in the latest compositor paint frame.
+    painted_range: Option<(usize, usize)>,
+    /// Monotonic per-doc counter incremented whenever the compositor paints page marks.
+    paint_epoch: u64,
+    /// Last instant a mark for this doc was painted (initialized at open for idle eviction).
+    last_painted: rune::time::Instant,
     /// Last reported vertical scroll `(offset_y, viewport_h)` so view rebuilds do not reset to page 0.
     page_scroll: Option<(f32, f32)>,
     /// Last device-pixel-per-CSS-px ratio observed by the compositor for page pre-rasterization.
@@ -148,6 +160,7 @@ struct PageSlot {
     bitmap: Option<Arc<Bitmap>>,
     asked_size: Option<[u32; 2]>,
     pub(super) ticket: u64,
+    paint_epoch: u64,
     failed: bool,
 }
 
@@ -271,7 +284,7 @@ pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>,
 fn send_open(id: u64, kind: Kind, bytes: &Arc<Vec<u8>>) {
     let cjk_dir = super::cjk::pack_dir().map(|p| p.to_string_lossy().into_owned());
     let req = Request::Open { doc_id: id, kind, cjk_dir, now_serial: now_serial() };
-    engine::send(req, (**bytes).clone());
+    engine::send(req, Some(Arc::clone(bytes)));
 }
 
 /// Retries downloading or starting the office engine and re-queues all waiting documents.
@@ -289,7 +302,7 @@ pub fn retry_engine() {
 
 /// Closes file id: drops its sidecar document worker and clears its marks.
 pub fn close(id: u64) {
-    engine::send(Request::Close { doc_id: id }, Vec::new());
+    engine::send(Request::Close { doc_id: id }, None);
     REGISTRY.with_borrow_mut(|r| {
         r.docs.remove(&id);
         r.marks.retain(|_, (doc, _)| *doc != id);
@@ -300,9 +313,6 @@ pub fn close(id: u64) {
 /// Polls engine status changes and sidecar replies; returns true when any view should redraw.
 pub fn poll() -> bool {
     let events = engine::drain_events();
-    if events.is_empty() {
-        return false;
-    }
     let mut changed = false;
     REGISTRY.with_borrow_mut(|r| {
         for event in events {
@@ -311,6 +321,7 @@ pub fn poll() -> bool {
                 EngineEvent::Message(resp, payload) => on_message(r, *resp, payload),
             };
         }
+        bitmaps::evict_idle_if_due(r);
     });
     changed
 }
@@ -400,12 +411,16 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
                 done(OpenAnswer { size, document: Some(record.clone()), error: None });
             }
             if doc.kind == Kind::Spreadsheet && !opened.sheets.is_empty() {
-                engine::send(Request::Layout { doc_id: id, sheet: 0 }, Vec::new());
+                engine::send(Request::Layout { doc_id: id, sheet: 0 }, None);
             }
             doc.state = State::Open(Box::new(Open {
                 pages: opened.pages,
                 bitmaps: HashMap::new(),
                 page_ticket: 0,
+                anchor_page: None,
+                painted_range: None,
+                paint_epoch: 0,
+                last_painted: rune::time::Instant::now(),
                 page_scroll: None,
                 page_ratio: 1.0,
                 sheet: Sheet::default(),
@@ -429,6 +444,9 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             open.pages = opened.pages;
             open.sheets = opened.sheets;
             open.bitmaps.clear();
+            open.anchor_page = None;
+            open.painted_range = None;
+            open.paint_epoch = 0;
             // Reject any in-flight frame rendered before this reopen (e.g. before CJK fonts arrived).
             open.sheet.shown_ticket = open.sheet.ticket;
             if doc.kind == Kind::Spreadsheet && !open.sheets.is_empty() {
@@ -437,7 +455,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
                     open.sheet.layout = None;
                 }
                 if open.sheet.layout.is_none() {
-                    engine::send(Request::Layout { doc_id: id, sheet: open.sheet.index }, Vec::new());
+                    engine::send(Request::Layout { doc_id: id, sheet: open.sheet.index }, None);
                 }
                 if let Some(viewport) = open.sheet.asked {
                     open.sheet.ticket += 1;
@@ -454,7 +472,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
                             pixel_height: ph,
                             ticket: open.sheet.ticket,
                         },
-                        Vec::new(),
+                        None,
                     );
                 } else {
                     open.sheet.frame = None;
@@ -476,7 +494,8 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             {
                 slot.bitmap = Some(Arc::new(Bitmap { seq: next_bitmap_seq(), css_width, css_height, pixel_width, pixel_height, rgba: payload }));
                 slot.failed = false;
-                return true;
+                bitmaps::enforce_budget(open);
+                return open.bitmaps.get(&page).is_some_and(|s| s.bitmap.is_some());
             }
             false
         }
@@ -686,12 +705,16 @@ pub fn need_size(mark: u32, want: [u32; 2]) {
                 }
             }
         }
+        open.anchor_page.get_or_insert(page);
+        let paint_epoch = open.paint_epoch;
         let slot = open.bitmaps.entry(page).or_insert_with(|| PageSlot {
             bitmap: None,
             asked_size: None,
             ticket: 0,
+            paint_epoch,
             failed: false,
         });
+        slot.paint_epoch = paint_epoch;
         if slot.asked_size == Some(want) {
             return;
         }
@@ -701,43 +724,8 @@ pub fn need_size(mark: u32, want: [u32; 2]) {
         slot.failed = false;
         engine::send(
             Request::RenderPage { doc_id: id, page, pixel_width: want[0], pixel_height: want[1], ticket: slot.ticket },
-            Vec::new(),
+            None,
         );
-    });
-}
-
-/// Pages from..to are on screen or near it: pre-requests missing pages at their device-pixel size
-/// (learned from the compositor) so HiDPI screens avoid double-rasterizing every page, and evicts
-/// far-away page bitmaps.
-pub fn show_pages(id: u64, from: usize, to: usize) {
-    REGISTRY.with_borrow_mut(|r| {
-        let Some(doc) = r.docs.get_mut(&id) else { return };
-        let State::Open(open) = &mut doc.state else { return };
-        let ratio = if open.page_ratio > 0.0 { open.page_ratio } else { 1.0 };
-        let to = to.min(open.pages.len());
-        for page in from..to {
-            if !open.bitmaps.contains_key(&page) {
-                let info = &open.pages[page];
-                let scale = f64::from(super::pages::fit(doc.width, doc.zoom, info.width).max(0.1));
-                let w = (info.width * scale * ratio).max(1.0);
-                let h = (info.height * scale * ratio).max(1.0);
-                let fit = (MAX_PAGE_PIXELS / (w * h)).sqrt().min(MAX_PAGE_DIM / w.max(h)).min(1.0);
-                let pw = (w * fit).round().max(1.0) as u32;
-                let ph = (h * fit).round().max(1.0) as u32;
-                open.page_ticket += 1;
-                let ticket = open.page_ticket;
-                open.bitmaps.insert(
-                    page,
-                    PageSlot { bitmap: None, asked_size: Some([pw, ph]), ticket, failed: false },
-                );
-                engine::send(
-                    Request::RenderPage { doc_id: id, page, pixel_width: pw, pixel_height: ph, ticket },
-                    Vec::new(),
-                );
-            }
-        }
-        let (keep_from, keep_to) = (from.saturating_sub(KEPT_AROUND), to + KEPT_AROUND);
-        open.bitmaps.retain(|page, slot| (keep_from..keep_to).contains(page) || slot.failed);
     });
 }
 
@@ -757,7 +745,7 @@ pub fn reopen_all() {
         let cjk_dir = super::cjk::pack_dir().map(|p| p.to_string_lossy().into_owned());
         for (id, doc) in &r.docs {
             if matches!(doc.state, State::Open(_)) {
-                engine::send(Request::Reopen { doc_id: *id, cjk_dir: cjk_dir.clone(), now_serial: now_serial() }, Vec::new());
+                engine::send(Request::Reopen { doc_id: *id, cjk_dir: cjk_dir.clone(), now_serial: now_serial() }, None);
             }
         }
     });

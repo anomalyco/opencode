@@ -22,7 +22,8 @@ use opencode_kernel::Slot;
 use rune::Tx;
 use session_view::composer::attachments::{self, FallbackText};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    OpenClipboard,
 };
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
@@ -59,11 +60,15 @@ pub(crate) struct PendingClipboard {
 
 pub(crate) static PENDING: Slot<PendingClipboard> = Slot::new();
 
+fn has_format(fmt: u32) -> bool {
+    // SAFETY: `IsClipboardFormatAvailable` takes only an integer format ID and needs no open clipboard.
+    unsafe { IsClipboardFormatAvailable(fmt) != 0 }
+}
+
 /// Fast kernel-flag check (does not open the clipboard) for whether `CF_DIBV5` or `CF_DIB`
 /// (including OS-synthesized `CF_BITMAP`) is currently available on the Windows clipboard.
 pub(crate) fn has_dib() -> bool {
-    // SAFETY: `IsClipboardFormatAvailable` takes only an integer format ID and needs no open clipboard.
-    unsafe { IsClipboardFormatAvailable(CF_DIBV5) != 0 || IsClipboardFormatAvailable(CF_DIB) != 0 }
+    has_format(CF_DIBV5) || has_format(CF_DIB)
 }
 
 /// Reads and PNG-encodes the Windows clipboard's `CF_DIBV5` / `CF_DIB` image on a worker thread,
@@ -157,10 +162,15 @@ impl Drop for ClipboardGuard {
     }
 }
 
-fn read_format_bytes(fmt: u32) -> Option<Vec<u8>> {
-    // SAFETY: caller holds `ClipboardGuard` open on this thread; handle is locked with `GlobalLock`
-    // and unlocked before returning.
+fn read_format_bytes(fmt: u32, expected_seq: Option<u32>) -> Option<(Vec<u8>, u32)> {
+    // SAFETY: caller holds `ClipboardGuard` open on this thread; `GetClipboardSequenceNumber`
+    // reads the window-station counter, and `handle` is locked with `GlobalLock` and unlocked
+    // before returning.
     unsafe {
+        let seq = GetClipboardSequenceNumber();
+        if expected_seq.is_some_and(|want| seq != 0 && seq != want) {
+            return None;
+        }
         if IsClipboardFormatAvailable(fmt) == 0 {
             return None;
         }
@@ -178,20 +188,34 @@ fn read_format_bytes(fmt: u32) -> Option<Vec<u8>> {
         }
         let bytes = core::slice::from_raw_parts(ptr, size).to_vec();
         let _ = GlobalUnlock(handle);
-        Some(bytes)
+        Some((bytes, seq))
     }
 }
 
-fn read_clipboard_dib_png() -> Option<Vec<u8>> {
-    let (dibv5, dib) = {
-        let _guard = ClipboardGuard::open()?;
-        (read_format_bytes(CF_DIBV5), read_format_bytes(CF_DIB))
+/// Reads and decodes one clipboard DIB format, returning `(decoded, observed_seq)` where
+/// `observed_seq` is `Some(seq)` when raw bytes were read under a non-zero clipboard sequence.
+fn try_read_and_decode(fmt: u32, expected_seq: Option<u32>) -> (Option<(u32, u32, Vec<u8>)>, Option<u32>) {
+    if !has_format(fmt) {
+        return (None, None);
+    }
+    let Some((raw, seq)) = ({
+        let Some(_guard) = ClipboardGuard::open() else { return (None, None) };
+        read_format_bytes(fmt, expected_seq)
+    }) else {
+        return (None, None);
     };
-    let (w, h, rgba) = dibv5
-        .as_deref()
-        .and_then(decode_dib)
-        .or_else(|| dib.as_deref().and_then(decode_dib))?;
+    // `raw` drops when this helper returns, before any `CF_DIB` fallback read or PNG encode.
+    (decode_dib(&raw), (seq != 0).then_some(seq))
+}
+
+fn read_clipboard_dib_png() -> Option<Vec<u8>> {
+    // Read and decode `CF_DIBV5` first, drop it immediately, and only touch `CF_DIB` when
+    // `CF_DIBV5` is absent or fails to decode (and the clipboard sequence number has not changed
+    // in between) so both DIB buffers are never resident at once.
+    let (decoded, seq) = try_read_and_decode(CF_DIBV5, None);
+    let (w, h, rgba) = decoded.or_else(|| try_read_and_decode(CF_DIB, seq).0)?;
     let image = rune::ClipboardImage::from_rgba(w, h, &rgba)?;
+    drop(rgba);
     Some(image.png().to_vec())
 }
 

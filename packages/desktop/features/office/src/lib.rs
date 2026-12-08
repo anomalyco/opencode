@@ -87,6 +87,12 @@ pub fn quit() {
     engine::quit();
 }
 
+/// Evicts off-page RGBA bitmaps from all open Office documents while keeping each document's
+/// active page instant; returns total RGBA bytes released.
+pub fn on_rest() -> usize {
+    registry::on_rest()
+}
+
 /// Takes the sidecar's and CJK font fetch's news, and runs any grid UI effects; true when a view
 /// should draw again.
 pub fn poll(app: &mut dyn OfficeHost, tx: &mut rune::Tx) -> bool {

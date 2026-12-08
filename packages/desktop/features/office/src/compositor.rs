@@ -93,6 +93,7 @@ impl OfficeCompositor {
             None => return false,
         };
         gpu.targets.retain(|m, _| slots.iter().any(|(s, _)| s == m));
+        registry::note_painted(&marks);
 
         let max_dim = device.limits().max_texture_dimension_2d;
         let max = f64::from(max_dim);

@@ -25,7 +25,7 @@ pub(crate) enum SidecarEvent {
 }
 
 pub(crate) struct Sidecar {
-    requests: Sender<(Request, Vec<u8>)>,
+    requests: Sender<(Request, Option<Arc<Vec<u8>>>)>,
     child: Arc<Mutex<Option<Child>>>,
     #[cfg(windows)]
     _job: Option<WinJob>,
@@ -145,13 +145,14 @@ impl Sidecar {
             }
         }
 
-        let (req_tx, req_rx) = mpsc::channel::<(Request, Vec<u8>)>();
+        let (req_tx, req_rx) = mpsc::channel::<(Request, Option<Arc<Vec<u8>>>)>();
         std::thread::Builder::new()
             .name("office-engine-stdin".into())
             .spawn(move || {
                 let mut writer = BufWriter::new(stdin);
                 while let Ok((req, payload)) = req_rx.recv() {
-                    match write_frame(&mut writer, &req, &payload) {
+                    let bytes = payload.as_deref().map_or(&[][..], Vec::as_slice);
+                    match write_frame(&mut writer, &req, bytes) {
                         Ok(()) => {}
                         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                             eprintln!("office: dropped oversized request to sidecar: {e}");
@@ -174,12 +175,12 @@ impl Sidecar {
         })
     }
 
-    pub(crate) fn send(&self, req: Request, payload: Vec<u8>) -> bool {
+    pub(crate) fn send(&self, req: Request, payload: Option<Arc<Vec<u8>>>) -> bool {
         self.requests.send((req, payload)).is_ok()
     }
 
     pub(crate) fn shutdown(&self) {
-        self.requests.send((Request::Shutdown, Vec::new())).ok();
+        self.requests.send((Request::Shutdown, None)).ok();
         let proc = self.child.lock().ok().and_then(|mut g| g.take());
         if let Some(mut p) = proc {
             p.kill().ok();

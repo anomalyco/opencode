@@ -1,7 +1,7 @@
 //! Desktop host adapter for `opencode-feature-office` (`features/office`).
 
 pub use opencode_feature_office::{
-    Kind, MAX_BYTES, OfficeCompositor, OfficeEnv, configure, engine, pages, poll, quit, sheet, status,
+    Kind, MAX_BYTES, OfficeCompositor, OfficeEnv, configure, engine, on_rest, pages, poll, quit, sheet, status,
 };
 
 use opencode_kernel::{Feature, KernelBuilder};
@@ -153,5 +153,8 @@ impl Feature<App> for OfficeFeature {
         office_poll.after("updater.poll");
         #[cfg(target_arch = "wasm32")]
         let _ = office_poll;
+        builder.add_rest("office.rest", |_, _| {
+            let _ = on_rest();
+        });
     }
 }
