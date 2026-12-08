@@ -118,11 +118,16 @@ export function NavigationTabs(props: {
 
   const displayed = () => sections().flatMap((section) => section.tabs)
 
+  const hasPins = createMemo(() => pins.visibleItems().length > 0)
+
+  // Made once under this owner: the strip also reads `leading` from shortcut handlers, which run outside any owner.
+  const pinnedContent = createMemo(() => (side() && hasPins() ? <PinnedArea orientation="vertical" divider /> : undefined))
+
   const leading = (): TabStripLeading | undefined =>
-    pins.visibleItems().length === 0
+    !hasPins()
       ? undefined
       : {
-          content: <PinnedArea orientation="vertical" divider />,
+          content: pinnedContent(),
           keys: pins.keys(),
           unread: pins.unread,
           navigate: pins.openKey,
