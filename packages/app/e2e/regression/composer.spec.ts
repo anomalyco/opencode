@@ -1092,6 +1092,16 @@ test.describe("touch keyboard", () => {
     await expect(suggestions).toBeHidden()
     await expect(view.editor).toHaveText("keep me now ")
   })
+
+  test("a new draft focuses the editor but waits for a tap to show the touch bar", async ({ page }) => {
+    const view = await openDraft(page, { name: "ComposerTouchDraft" })
+    const bar = page.locator('[data-slot="composer-touch-bar"]')
+
+    await expect(view.editor).toBeFocused()
+    await expect(bar).toHaveCount(0)
+    await view.editor.tap()
+    await expect(bar).toBeVisible()
+  })
 })
 
 test("a key-up never moves the caret back after later navigation", async ({ page }) => {
