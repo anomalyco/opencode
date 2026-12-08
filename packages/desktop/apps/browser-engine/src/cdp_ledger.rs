@@ -1048,6 +1048,7 @@ impl TabCdpObserver {
         if self.is_preview
             || self.prompts.agent_driven.load(std::sync::atomic::Ordering::Acquire)
             || !self.context_ready.load(std::sync::atomic::Ordering::Acquire)
+            || (ask.text.is_some() && !self.clipboard_gate.is_focused())
         {
             return ask.deny_msg;
         }
@@ -1059,24 +1060,33 @@ impl TabCdpObserver {
             .or_else(|| Some(self.snap.lock().unwrap().url.clone()))
             .unwrap_or_default();
         let req_raw = ask.origin.as_deref().unwrap_or("");
-        if crate::extensions::manifest::is_extension_scheme(req_raw) {
+        let allowed = if crate::extensions::manifest::is_extension_scheme(req_raw) {
             let req_id = crate::extensions::manifest::extension_id_from_url(req_raw);
             let top_id = crate::extensions::manifest::extension_id_from_url(&top_raw);
-            let allowed = !self.isolated
+            !self.isolated
                 && req_id.is_some()
                 && req_id == top_id
                 && req_id.is_some_and(|id| {
                     self.clipboard_gate.ext_has_clipboard_write(id)
                         && self.allowed_ext_ids.lock().unwrap().iter().any(|a| a == id)
-                });
-            return if allowed { ask.allow_msg } else { ask.deny_msg };
+                })
+        } else {
+            let top = crate::prompts::origin_of(&top_raw);
+            let origin = crate::prompts::origin_of(req_raw);
+            origin.is_some()
+                && origin == top
+                && origin.as_deref().is_some_and(crate::prompts::is_secure_origin)
+        };
+        if allowed {
+            if let Some(text) = ask.text
+                && !text.is_empty()
+            {
+                let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id: self.tab_id, text });
+            }
+            ask.allow_msg
+        } else {
+            ask.deny_msg
         }
-        let top = crate::prompts::origin_of(&top_raw);
-        let origin = crate::prompts::origin_of(req_raw);
-        let allowed = origin.is_some()
-            && origin == top
-            && origin.as_deref().is_some_and(crate::prompts::is_secure_origin);
-        if allowed { ask.allow_msg } else { ask.deny_msg }
     }
 
     fn surface(&self, browser: Option<&Browser>) -> crate::engine::Surface {

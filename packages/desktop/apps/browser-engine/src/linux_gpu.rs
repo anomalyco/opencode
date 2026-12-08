@@ -92,6 +92,18 @@ pub fn is_x11() -> bool {
     matches!(ozone(), Ozone::X11)
 }
 
+/// Whether the host app runs on Wayland while CEF uses X11 Ozone (XWayland), matching
+/// `browser_pane::client::host_is_wayland()` + `is_x11()` (#1308, #2711).
+pub fn uses_host_clipboard() -> bool {
+    if !is_x11() {
+        return false;
+    }
+    if std::env::var_os("WINIT_UNIX_BACKEND").is_some_and(|v| v.eq_ignore_ascii_case("x11")) {
+        return false;
+    }
+    set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")
+}
+
 /// The transport the engine starts with, from its EGL context's start.
 pub fn transport(gpu: Option<Result<Arc<Gpu>, String>>) -> Transport {
     let ozone = ozone();

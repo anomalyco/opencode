@@ -71,6 +71,13 @@ pub(crate) struct ManagedTab {
     pub(crate) screen_info_sync: crate::frame_crop::ScreenInfoSync,
 }
 
+impl ManagedTab {
+    pub(super) fn set_focus(&self, focused: bool) {
+        self.clipboard_gate.set_focused(focused);
+        self.host.set_focus(i32::from(focused));
+    }
+}
+
 pub struct EngineManager {
     tabs: HashMap<u64, ManagedTab>,
     /// Preserved download generations for hibernated tabs until woken or permanently closed.
@@ -522,7 +529,12 @@ impl EngineManager {
                 // The person's press takes the tab back before the click reaches the page, so a
                 // file picker this click opens is theirs (official `policy.ts:121-125`).
                 if !up {
-                    self.focused_tab = Some(tab_id);
+                    if let Some(prev) = self.focused_tab.replace(tab_id)
+                        && prev != tab_id
+                        && let Some(old) = self.tabs.get(&prev)
+                    {
+                        old.clipboard_gate.set_focused(false);
+                    }
                     self.set_user_reclaimed(tab_id, true);
                 }
                 if let Some(t) = self.tabs.get_mut(&tab_id) {
@@ -544,7 +556,7 @@ impl EngineManager {
                         t.held_buttons &= !flag;
                     } else {
                         t.held_buttons |= flag;
-                        t.host.set_focus(1);
+                        t.set_focus(true);
                         t.prompts.popup_credit.store(true, Ordering::Release);
                         t.prompts.menu_suppressed.store(false, Ordering::Release);
                     }
@@ -1344,7 +1356,11 @@ impl EngineManager {
         let passkeys = Arc::new(crate::passkeys::TabPasskeyGate::new(tab_id, agent_driven));
         let notification_gate = Arc::new(crate::notification_gate::TabNotificationGate::new());
         let ext_cw = is_allowed_ext_url.as_deref().is_some_and(|id| self.ext_clipboard_write_ids.lock().unwrap().contains(id));
-        let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(is_popup, is_preview, agent_driven, ext_cw, self.ext_clipboard_write_ids.clone(), first_load_url));
+        #[cfg(target_os = "linux")]
+        let host_clipboard = crate::linux_gpu::uses_host_clipboard();
+        #[cfg(not(target_os = "linux"))]
+        let host_clipboard = false;
+        let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url));
         let internal_picked = Arc::new(Mutex::new(Vec::new()));
         let pending_clears = Arc::new(Mutex::new(Vec::new()));
         let mut observer = TabCdpObserver::new(

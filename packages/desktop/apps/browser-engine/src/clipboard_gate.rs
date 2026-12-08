@@ -37,6 +37,11 @@ use serde_json::{Value, json};
 /// `1_550_000_000..1_575_000_000`, below `frame_authority::INTERNAL_ID_BASE = 1_600_000_000`).
 pub const CLIPBOARD_GATE_ID_BASE: i32 = 1_575_000_000;
 
+/// Max UTF-8 byte length of a `Runtime.bindingCalled` payload for host-bridged `writeText`:
+/// caps 4M UTF-16 code units of 3-byte UTF-8 (12 MiB) below `MAX_CDP_RESPONSE_BYTES` (16 MiB).
+const MAX_WRITE_TEXT_JSON_UNITS: usize = crate::menu_extras::MAX_COPIED_TEXT_BYTES + 65_536;
+const MAX_WRITE_TEXT_PAYLOAD_BYTES: usize = 3 * MAX_WRITE_TEXT_JSON_UNITS + 1024;
+
 /// Builds `BrowserSettings` for a pane tab, permanently disabling Blink C++
 /// `javascript_access_clipboard` & `javascript_dom_paste` on tabs born preview or agent-driven (N5).
 pub fn browser_settings(background_color: u32, disable_js_clipboard: bool) -> cef::BrowserSettings {
@@ -75,6 +80,7 @@ pub fn clipboard_gate_script(
     secret: &str,
     initial_blocked: bool,
     ext_clipboard_write: bool,
+    host_clipboard: bool,
 ) -> String {
     let binding_json = serde_json::to_string(binding).unwrap_or_else(|_| "\"_cb\"".to_owned());
     let answer_json = serde_json::to_string(answer).unwrap_or_else(|_| "\"_ca\"".to_owned());
@@ -82,6 +88,9 @@ pub fn clipboard_gate_script(
     let secret_json = serde_json::to_string(secret).unwrap_or_else(|_| "\"_ck\"".to_owned());
     let init_js = if initial_blocked { "true" } else { "false" };
     let ext_js = if ext_clipboard_write { "true" } else { "false" };
+    let bridge_js = if host_clipboard { "true" } else { "false" };
+    let max_write = crate::menu_extras::MAX_COPIED_TEXT_BYTES;
+    let max_write_json = MAX_WRITE_TEXT_JSON_UNITS;
     format!(
         r#"(() => {{
   "use strict"
@@ -98,9 +107,19 @@ pub fn clipboard_gate_script(
   const reflectGet = Reflect.get
   const define = Object.defineProperty
   const ProxyCtor = Proxy
-  const StringCtor = String
+  const getter = (proto, prop) => proto && Object.getOwnPropertyDescriptor(proto, prop)?.get
+  const StringCtor = String, TypeErrorCtor = TypeError, jsonStringify = JSON.stringify
   const fnBind = Function.prototype.bind
-  const strToLower = String.prototype.toLowerCase
+  const strToLower = String.prototype.toLowerCase, strSlice = String.prototype.slice, strToWellFormed = String.prototype.toWellFormed
+  const docHasFocus = globalThis.Document && Document.prototype.hasFocus, docRef = globalThis.document, navRef = globalThis.navigator
+  const navProto = globalThis.Navigator && Navigator.prototype
+  const navClipGet = getter(navProto, "clipboard"), navPermGet = getter(navProto, "permissions"), userActGet = getter(navProto, "userActivation")
+  const userActActiveGet = getter(globalThis.UserActivation && UserActivation.prototype, "isActive")
+  const permProto = globalThis.Permissions && Permissions.prototype
+  const origQuery = permProto && typeof permProto.query === "function" ? permProto.query : null
+  const statusProto = globalThis.PermissionStatus && PermissionStatus.prototype
+  const statusNameGetter = getter(statusProto, "name"), statusStateGetter = getter(statusProto, "state")
+  const bridgeHost = {bridge_js}
   const MapCtor = Map
   const mapGet = Map.prototype.get
   const mapSet = Map.prototype.set
@@ -170,6 +189,54 @@ pub fn clipboard_gate_script(
 
   const canWriteSync = () => !blocked && isSameOriginTop && (isExtPage ? extWriteAllowed : isSecureWeb)
 
+  const bridgeWriteText = (self, args) => {{
+    let ownClip = null
+    try {{ ownClip = navClipGet && navRef ? apply(navClipGet, navRef, []) : null }} catch {{}}
+    if (!ownClip || self !== ownClip) return promiseReject(new TypeErrorCtor("Illegal invocation"))
+    if (!canWriteSync() || typeof ask !== "function") return promiseReject(denied())
+    if (args.length < 1) return promiseReject(new TypeErrorCtor("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present."))
+    let text
+    try {{ text = `${{args[0]}}` }} catch (err) {{ return promiseReject(err) }}
+    let focused = false
+    try {{ focused = !!(docHasFocus && docRef && apply(docHasFocus, docRef, [])) }} catch {{}}
+    if (!focused) return promiseReject(new DomExc("Document is not focused.", "NotAllowedError"))
+    let activated = isExtPage
+    if (!activated && userActGet && userActActiveGet && navRef) {{
+      try {{ const ua = apply(userActGet, navRef, []); activated = !!(ua && apply(userActActiveGet, ua, [])) }} catch {{}}
+    }}
+    if (!activated) return promiseReject(denied())
+    if (text.length > {max_write}) text = apply(strSlice, text, [0, {max_write}])
+    if (strToWellFormed) text = apply(strToWellFormed, text, [])
+    const textJson = jsonStringify(text)
+    if (typeof textJson !== "string" || textJson.length > {max_write_json}) {{
+      return promiseReject(new DomExc("Clipboard text exceeds maximum supported size.", "DataError"))
+    }}
+    const sendAsk = () => {{
+      const p = new PromiseCtor((resolve) => {{
+        const id = ++next
+        apply(mapSet, waiting, [id, resolve])
+        try {{ ask('{{"id":' + id + ',"text":' + textJson + '}}') }} catch (e) {{ apply(mapDel, waiting, [id]); throw e }}
+      }})
+      return apply(promiseThen, p, [(allowed) => (allowed ? undefined : promiseReject(denied()))])
+    }}
+    if (!isExtPage && origQuery && navPermGet && statusStateGetter && navRef) {{
+      try {{
+        const perms = apply(navPermGet, navRef, [])
+        if (perms) {{
+          return apply(promiseThen, apply(origQuery, perms, [{{ name: "clipboard-write" }}]), [
+            (status) => {{
+              let state = ""
+              try {{ state = status ? apply(statusStateGetter, status, []) : "" }} catch {{}}
+              return state === "denied" ? promiseReject(denied()) : sendAsk()
+            }},
+            sendAsk,
+          ])
+        }}
+      }} catch {{}}
+    }}
+    return sendAsk()
+  }}
+
   const clipProto = globalThis.Clipboard && Clipboard.prototype
   if (clipProto) {{
     for (const name of ["writeText", "write"]) {{
@@ -177,9 +244,8 @@ pub fn clipboard_gate_script(
       if (typeof orig !== "function") continue
       const wrapped = new ProxyCtor(orig, {{
         apply(target, self, args) {{
-          if (!canWriteSync() || typeof ask !== "function") {{
-            return promiseReject(denied())
-          }}
+          if (bridgeHost && name === "writeText") return bridgeWriteText(self, args)
+          if (!canWriteSync() || typeof ask !== "function") return promiseReject(denied())
           const p = new PromiseCtor((resolve) => {{
             const id = ++next
             apply(mapSet, waiting, [id, resolve])
@@ -252,10 +318,7 @@ pub fn clipboard_gate_script(
     }})
   }}
 
-  const permProto = globalThis.Permissions && Permissions.prototype
-  if (permProto && typeof permProto.query === "function") {{
-    const origQuery = permProto.query
-    const statusNameGetter = globalThis.PermissionStatus && Object.getOwnPropertyDescriptor(PermissionStatus.prototype, "name")?.get
+  if (permProto && origQuery) {{
     const wrappedQuery = new ProxyCtor(origQuery, {{
       apply(target, self, args) {{
         let name = ""
@@ -290,11 +353,15 @@ pub fn clipboard_gate_script(
 #[derive(Deserialize)]
 struct Ask {
     id: u32,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 /// A pending async `navigator.clipboard.write{Text}` call awaiting the browser-process verdict.
 pub struct ClipboardAsk {
     pub origin: Option<String>,
+    /// `Some` when `writeText()` is routed to the host clipboard (Wayland + X11 Ozone, #2711).
+    pub text: Option<String>,
     pub allow_msg: String,
     pub deny_msg: String,
 }
@@ -328,8 +395,10 @@ pub fn first_load_urls(agent_driven: bool, context_defers: bool, extension_url: 
 
 pub struct TabClipboardGate {
     pass_through_popup: bool,
+    host_clipboard: bool,
     is_preview: bool,
     blocked: AtomicBool,
+    focused: AtomicBool,
     ext_clipboard_write_ids: Arc<Mutex<HashSet<String>>>,
     generation: AtomicU64,
     binding: String,
@@ -351,17 +420,20 @@ impl TabClipboardGate {
         is_preview: bool,
         agent_driven: bool,
         initial_ext_cw: bool,
+        host_clipboard: bool,
         ext_clipboard_write_ids: Arc<Mutex<HashSet<String>>>,
         first_load: Option<String>,
     ) -> Self {
         // Extension popups that explicitly declared `"clipboardWrite"` (e.g. Bitwarden) pass
-        // through without page-side wrapping; popups without `"clipboardWrite"` stay gated.
-        let pass_through_popup = is_popup && initial_ext_cw && !is_preview && !agent_driven;
+        // through without page-side wrapping unless `host_clipboard` must bridge writes to Wayland.
+        let pass_through_popup = !host_clipboard && is_popup && initial_ext_cw && !is_preview && !agent_driven;
         let initially_blocked = !pass_through_popup && (is_preview || agent_driven || (is_popup && !initial_ext_cw));
         Self {
             pass_through_popup,
+            host_clipboard,
             is_preview,
             blocked: AtomicBool::new(initially_blocked),
+            focused: AtomicBool::new(false),
             ext_clipboard_write_ids,
             generation: AtomicU64::new(0),
             binding: crate::passkeys::random_token(),
@@ -417,6 +489,9 @@ impl TabClipboardGate {
         self.first_load.lock().unwrap().take()
     }
 
+    pub fn set_focused(&self, focused: bool) { self.focused.store(focused, Ordering::Release); }
+    pub fn is_focused(&self) -> bool { self.focused.load(Ordering::Acquire) }
+
     pub fn ext_has_clipboard_write(&self, ext_id: &str) -> bool {
         self.ext_clipboard_write_ids.lock().unwrap().contains(ext_id)
     }
@@ -435,7 +510,7 @@ impl TabClipboardGate {
     fn add_script_msg(&self, session_id: Option<&str>, blocked: bool, epoch: u64, run_immediately: bool) -> String {
         // Non-popup extension contexts start fail-closed (`false`) and receive their exact
         // per-extension verdict in `Runtime.executionContextCreated` (`#643-B4`).
-        let source = clipboard_gate_script(&self.binding, &self.answer, &self.sync_fn, &self.secret, blocked, false);
+        let source = clipboard_gate_script(&self.binding, &self.answer, &self.sync_fn, &self.secret, blocked, false, self.host_clipboard);
         let (id, msg) = self.build_cdp(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": source, "runImmediately": run_immediately }),
@@ -672,12 +747,22 @@ impl TabClipboardGate {
                     return (false, Vec::new(), None);
                 }
                 let payload = params["payload"].as_str().unwrap_or("");
+                let max_len = if self.host_clipboard { MAX_WRITE_TEXT_PAYLOAD_BYTES } else { 128 };
+                if payload.len() > max_len {
+                    return (true, Vec::new(), None);
+                }
                 let (Some(ctx_id), Ok(ask)) = (params["executionContextId"].as_i64(), serde_json::from_str::<Ask>(payload)) else {
                     return (true, Vec::new(), None);
                 };
-                if payload.len() > 128 || ask.id == 0 {
+                if ask.id == 0
+                    || (ask.text.is_some() && !self.host_clipboard)
+                    || (ask.text.is_none() && payload.len() > 128)
+                {
                     return (true, Vec::new(), None);
                 }
+                let text = ask.text.map(|t| {
+                    crate::menu_extras::truncate_utf8(&t, crate::menu_extras::MAX_COPIED_TEXT_BYTES)
+                });
                 let origin = self
                     .state
                     .lock()
@@ -692,6 +777,7 @@ impl TabClipboardGate {
                     Vec::new(),
                     Some(ClipboardAsk {
                         origin,
+                        text,
                         allow_msg: self.answer_msg(ask.id, true, ctx_id, session),
                         deny_msg: self.answer_msg(ask.id, false, ctx_id, session),
                     }),
