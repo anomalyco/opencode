@@ -112,6 +112,7 @@
     "./providers/openai-compatible/images": "./src/providers/openai-compatible/images.ts",
     "./providers/openai-compatible/responses": "./src/providers/openai-compatible/responses.ts",
     "./providers/openai/chat": "./src/providers/openai/chat.ts",
+    "./providers/openai/decisions": "./src/providers/openai/decisions.ts",
     "./providers/openai/embeddings": "./src/providers/openai/embeddings.ts",
     "./providers/openai/images": "./src/providers/openai/images.ts",
     "./providers/openai/responses": "./src/providers/openai/responses.ts",
