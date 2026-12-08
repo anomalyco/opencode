@@ -137,6 +137,16 @@ pub fn background_shell(session_id: &str, shell_id: &str) -> Vec<Value> {
     ]
 }
 
+/// The delegation tool call of a subagent spawned in the background: the tool returns while the child runs.
+pub fn background_subagent(session_id: &str, child_id: &str) -> Vec<Value> {
+    let call = format!("call_{child_id}");
+    vec![
+        tool_started(session_id, &call, "subagent"),
+        tool_called(session_id, &call, json!({ "agent": "general", "description": "Research", "prompt": "look" })),
+        tool_succeeded(session_id, &call, json!({ "sessionID": child_id, "status": "running" }), "backgrounded"),
+    ]
+}
+
 /// A finished shell's notice. A background job's carries its job ID; a user's shell command's has none.
 pub fn shell_notice(session_id: &str, inbox_id: &str, shell_id: &str, job: bool) -> Value {
     let mut metadata = json!({ "source": "shell", "shellID": shell_id });
