@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Formatter, Schema } from "effect"
+import { Cause, Effect, Exit, Formatter, Option, Schema } from "effect"
 import type { DiagnosticKind } from "./codemode.js"
 import { ToolError, toolError } from "./tool-error.js"
 import { Host, HostFailure, type Json, type Run } from "psychoscript/effect"
@@ -461,7 +461,7 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
   input: SearchInput,
   output: SearchOutput,
   execute: (input) =>
-    Effect.sync(() => {
+    Effect.suspend(() => {
       const request = input as typeof SearchInput.Type
       const query = request.query ?? ""
       const offset = request.offset ?? 0
@@ -473,6 +473,20 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
       const inScope = (entry: SearchEntry) =>
         ns === undefined || entry.description.path === ns || entry.description.path.startsWith(`${ns}.`)
       const scoped = ns === undefined ? searchIndex : searchIndex.filter(inScope)
+      if (ns !== undefined && scoped.length === 0) {
+        const closest = closestNamespaces(ns, searchIndex)
+        return Effect.fail(
+          toolRuntimeError(
+            "UnknownTool",
+            `Unknown tool namespace '${ns}'.`,
+            closest.length > 0
+              ? [
+                  `Did you mean ${new Intl.ListFormat("en", { type: "disjunction" }).format(closest.map((name) => `'${name}'`))}?`,
+                ]
+              : ["Use search({}) to list available tools."],
+          ),
+        )
+      }
       const trimmed = query.trim()
       const pathQuery = trimmed.startsWith("tools.") ? trimmed.slice("tools.".length) : trimmed
       const lookup = exactLookup(searchIndex)
@@ -483,25 +497,103 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
               .filter((entry): entry is SearchEntry => entry !== undefined && inScope(entry))
               .toSorted((left, right) => left.position - right.position)[0]
       if (exact !== undefined) {
-        return {
+        return Effect.succeed({
           items: [{ ...exact.description, path: toolExpression(exact.description.path) }],
           remaining: 0,
           next: null,
-        }
+        })
       }
-      const ranked = rank(scoped, pathQuery, searchIndex)
+      if (pathQuery !== "" && searchWords(pathQuery).length === 0) {
+        return Effect.fail(
+          toolRuntimeError("InvalidToolInput", `Search query '${trimmed}' has no searchable words.`, [
+            'Search with words from a tool\'s name or description, such as search("send message").',
+          ]),
+        )
+      }
+      // A tool whose own name is the query comes first, ahead of the rest of the ranking.
+      const named = namedOnce(scoped, pathQuery)
+      const ranked =
+        named === undefined
+          ? rank(scoped, pathQuery, searchIndex)
+          : [named, ...rank(scoped, pathQuery, searchIndex).filter((entry) => entry !== named)]
       const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
         ...description,
         path: toolExpression(description.path),
       }))
       const remaining = Math.max(0, ranked.length - offset - items.length)
-      return {
+      return Effect.succeed({
         items,
         remaining,
         next: remaining > 0 ? { offset: offset + items.length } : null,
-      }
+      })
     }),
 })
+
+// The one tool in scope whose path ends with the query: a bare name (`slack_send_message`) or a partial path
+// (`session.read`). A name several tools share names none of them.
+const namedOnce = (scoped: ReadonlyArray<SearchEntry>, query: string) => {
+  if (!/^[^\s.][^\s]*$/.test(query)) return undefined
+  const named = scoped.filter((entry) => entry.description.path.endsWith(`.${query}`))
+  return named.length === 1 ? named[0] : undefined
+}
+
+/**
+ * Up to 3 namespaces close to one that doesn't exist: those sharing a word with it first (`slack` →
+ * `anomaly_slack`), then those within a few typos of it (`browse` → `browser`), then those sharing a word with a typo
+ * (`slak` → `anomaly_slack`).
+ */
+const closestNamespaces = (requested: string, searchIndex: ReadonlyArray<SearchEntry>) => {
+  const wanted = requested.toLowerCase().replace(/[-\s]+/g, "_")
+  const wantedWords = splitWords(requested)
+  const namespaces = new Set(
+    searchIndex.flatMap((entry) => {
+      const segments = entry.description.path.split(".")
+      return segments.slice(0, -1).map((_, index) => segments.slice(0, index + 1).join("."))
+    }),
+  )
+  return [...namespaces]
+    .map((namespace) => {
+      const name = namespace.toLowerCase().replace(/-/g, "_")
+      const distance = Math.min(editDistance(wanted, name), editDistance(wanted, name.split(".").at(-1) ?? name))
+      const words = splitWords(namespace)
+      const shared = wantedWords.filter((word) => words.includes(word)).length
+      const near = wantedWords.filter(
+        (word) =>
+          word.length >= 4 &&
+          !words.includes(word) &&
+          words.some((other) => other.length >= 4 && editDistance(word, other) <= 1),
+      ).length
+      const typo = wanted.length >= 3 && distance <= Math.max(1, Math.floor(wanted.length / 3))
+      const tier = shared > 0 ? 0 : typo ? 1 : near > 0 ? 2 : 3
+      return { namespace, tier, shared: shared + near, distance }
+    })
+    .filter((candidate) => candidate.tier < 3)
+    .sort(
+      (left, right) =>
+        left.tier - right.tier ||
+        right.shared - left.shared ||
+        left.distance - right.distance ||
+        compareText(left.namespace, right.namespace),
+    )
+    .slice(0, 3)
+    .map((candidate) => candidate.namespace)
+}
+
+/** Edits between two words, counting a swap of neighbouring letters as one (optimal string alignment). */
+const editDistance = (left: string, right: string) => {
+  const rows = Array.from({ length: left.length + 1 }, (_, i) =>
+    Array.from({ length: right.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)),
+  )
+  for (let i = 1; i <= left.length; i++) {
+    for (let j = 1; j <= right.length; j++) {
+      const cost = left[i - 1] === right[j - 1] ? 0 : 1
+      rows[i]![j] = Math.min(rows[i - 1]![j]! + 1, rows[i]![j - 1]! + 1, rows[i - 1]![j - 1]! + cost)
+      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1])
+        rows[i]![j] = Math.min(rows[i]![j]!, rows[i - 2]![j - 2]! + 1)
+    }
+  }
+  return rows[left.length]![right.length]!
+}
 
 /** Exact callable signature of the built-in `search` function, for host-owned instructions. */
 export const searchSignature = (() => {
@@ -766,12 +858,16 @@ export const globals = <R>(
     effect.pipe(
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+        // Search reports a wrong namespace or query with its own diagnostic and suggestions.
+        const failed = Cause.findErrorOption(cause)
         return Effect.fail(
-          toolError(
-            Cause.prettyErrors(cause)
-              .map((error) => (error.cause ? Formatter.format(error) : error.message || error.name))
-              .join("\n"),
-          ),
+          Option.isSome(failed) && failed.value instanceof HostFailure
+            ? failed.value
+            : toolError(
+                Cause.prettyErrors(cause)
+                  .map((error) => (error.cause ? Formatter.format(error) : error.message || error.name))
+                  .join("\n"),
+              ),
         )
       }),
     )

@@ -102,7 +102,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "InvalidToolOutput",
-      message: "Error: Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])\n    at <program>:1:14",
+      message:
+        "Error: Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])\n    at <program>:1:14",
       location: { line: 1, column: 14 },
     })
   })
@@ -1191,6 +1192,79 @@ describe("CodeMode public contract", () => {
     expect((await search({ query: "linear.list_issues", namespace: "github" })).map((item) => item.path)).toEqual([
       "tools.github.list_issues",
     ])
+  })
+
+  test("a unique bare tool name or partial path ranks its tool first", async () => {
+    const simple = (description: string) =>
+      Tool.make({
+        description,
+        input: Schema.Struct({ id: Schema.String }),
+        output: Schema.String,
+        execute: () => Effect.succeed("ok"),
+      })
+    const runtime = CodeMode.make({
+      tools: {
+        anomaly_slack: {
+          slack_send_message: simple("Send a message"),
+          send_message: simple("Send a Slack message to a channel"),
+        },
+        opencode: { session: { read: simple("Read a session") } },
+        history: { read_session: simple("Read session messages from a session") },
+      },
+    })
+    const paths = async (query: string) => {
+      const result = await Effect.runPromise(runtime.execute(`return search(${JSON.stringify(query)})`))
+      if (!result.ok) throw new Error(result.error.message)
+      return (result.value as { items: Array<{ path: string }> }).items.map((item) => item.path)
+    }
+
+    // Word ranking alone puts `send_message` first.
+    expect(await paths("slack_send_message")).toStrictEqual([
+      "tools.anomaly_slack.slack_send_message",
+      "tools.anomaly_slack.send_message",
+      "tools.history.read_session",
+    ])
+    expect((await paths("session.read"))[0]).toBe("tools.opencode.session.read")
+  })
+
+  test("an unknown namespace or a query without words fails with suggestions", async () => {
+    const simple = (description: string) =>
+      Tool.make({
+        description,
+        input: Schema.Struct({ id: Schema.String }),
+        output: Schema.String,
+        execute: () => Effect.succeed("ok"),
+      })
+    const runtime = CodeMode.make({
+      tools: {
+        anomaly_slack: { send: simple("Send") },
+        anomaly_github: { open: simple("Open") },
+        browse: { open: simple("Open a tab") },
+        clickhouse: { query: simple("Run a query") },
+        "cua-driver": { click: simple("Click") },
+      },
+    })
+    const failure = async (input: unknown) => {
+      const result = await Effect.runPromise(runtime.execute(`return search(${JSON.stringify(input)})`))
+      if (result.ok) throw new Error("expected a failure")
+      return { kind: result.error.kind, suggestions: result.error.suggestions }
+    }
+
+    expect(await failure({ namespace: "slack" })).toStrictEqual({
+      kind: "UnknownTool",
+      suggestions: ["Did you mean 'anomaly_slack'?"],
+    })
+    expect((await failure({ namespace: "github_enterprise", query: "open" })).suggestions).toStrictEqual([
+      "Did you mean 'anomaly_github'?",
+    ])
+    expect((await failure({ namespace: "slak" })).suggestions).toStrictEqual(["Did you mean 'anomaly_slack'?"])
+    expect((await failure({ namespace: "browser" })).suggestions).toStrictEqual(["Did you mean 'browse'?"])
+    expect((await failure({ namespace: "clickhose" })).suggestions).toStrictEqual(["Did you mean 'clickhouse'?"])
+    expect((await failure({ namespace: "cua_driver" })).suggestions).toStrictEqual(["Did you mean 'cua-driver'?"])
+    expect((await failure({ namespace: "statecharts" })).suggestions).toStrictEqual([
+      "Use search({}) to list available tools.",
+    ])
+    expect((await failure("🚀 ???")).kind).toBe("InvalidToolInput")
   })
 
   test("matches input parameter names and partial-word substrings", async () => {
