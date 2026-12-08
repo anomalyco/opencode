@@ -1484,9 +1484,9 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "psychoscript"
-version = "0.2.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e7c0fb6a3665486b4bbf23dc90ae1980b52228a143bb51b8c42ed82bcd2343d"
+checksum = "8e3bc560e33c7c094a78fb5f850dccddd662009322e56aaa28e693b1cd831b67"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",
@@ -1521,9 +1521,9 @@ dependencies = [
 
 [[package]]
 name = "psychoscript-gpu"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0032cd5b5b99c0d47e27de9fc664660360cfb71aa59343676071ee5d380dcf0d"
+checksum = "ccbb9c76acaf586ef3552f88bbf23b3b6bb4426f3c4dd04a59f360048acc2bfa"
 dependencies = [
  "serde_json",
  "wgpu",
@@ -1531,9 +1531,9 @@ dependencies = [
 
 [[package]]
 name = "psychoscript-mobile"
-version = "0.3.0"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a92c1d1f9b4f28562bfa00f59ac30a1e19e4076f857b6f30b5622f8bcf819d76"
+checksum = "ba79b6759cdde0eebe5fbf9da46e876d8076612c56156835e4c0e6c862f8d625"
 dependencies = [
  "libc",
  "psychoscript",
