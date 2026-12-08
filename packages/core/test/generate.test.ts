@@ -12,7 +12,7 @@ import {
   TransportError,
 } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/internal"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
 import { Credential } from "@opencode/core/credential"
@@ -38,7 +38,7 @@ const selected = Info.make({
 const runtime = LanguageModel.make({
   id: "gemini",
   provider: "test-provider",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
 })
 const reference = Ref.make({ providerID: selected.providerID, id: selected.id })
 
