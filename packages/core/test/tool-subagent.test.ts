@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
 import { AIError, InvalidRequestError, LanguageModel, StreamEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import path from "path"
 import { Money } from "@opencode/schema/money"
@@ -172,7 +172,7 @@ const completionIt = testEffect(
                 LanguageModel.make({
                   id: "child",
                   provider: "test",
-                  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
                 }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },

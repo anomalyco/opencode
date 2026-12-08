@@ -896,8 +896,8 @@ impl Guest {
             // inbox never goes.
             let scripts = self.scripts.upgrade();
             let untaken = scripts.as_ref().and_then(|scripts| scripts.untaken(&snapshot));
-            let stuck =
-                untaken.is_some() && scripts.is_some_and(|scripts| bytes.div_ceil(3) * 4 > scripts.config.limits.inbox);
+            let stuck = untaken.is_some()
+                && scripts.is_some_and(|scripts| !scripts.admits_within(&snapshot, scripts.config.limits.inbox));
             (untaken.map(|size| format!("the read's snapshot is {size} bytes, more than the JS host takes")), stuck)
         };
         let charged = if error.is_some() { 0 } else { bytes as u64 };

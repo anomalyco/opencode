@@ -20,10 +20,10 @@ fn fake(session: Value, messages: Vec<Value>, inbox: Vec<Value>) -> Fake {
         match (seen.method.as_str(), seen.path.as_str()) {
             ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
             ("GET", p) if p == base => (200, json!({ "data": session })),
-            ("GET", p) if p == format!("{base}/message") => {
-                let page: Vec<_> = messages.iter().rev().cloned().collect();
-                (200, json!({ "data": page, "cursor": {} }))
-            }
+            ("GET", p) if p == format!("{base}/message") => (
+                200,
+                support::message_page(&messages, &seen.param("limit"), &seen.param("order"), &seen.param("cursor")),
+            ),
             ("GET", p) if p == format!("{base}/inbox") => (200, json!({ "data": inbox })),
             ("GET", p) if p.starts_with("/api/session/ses_") => {
                 let other = p.trim_start_matches("/api/session/");
@@ -439,6 +439,42 @@ fn undo_cancels_a_prompt_still_in_the_inbox() {
     assert_eq!(kit.wait_writes(1), ["DELETE /api/session/ses_a/inbox/msg_05 null"]);
     let found = kit.app.wait_until(WAIT, || kit.prompt_text() == "draft\n\nQueued question");
     assert!(found, "{:?}", kit.prompt_text());
+}
+
+/// Paged away from the tail (`Home`), the sidebar keeps the context use and todo list it read there, and undo still
+/// takes back the prompt waiting in the inbox.
+#[test]
+fn home_keeps_the_tail_for_the_sidebar_and_undo() {
+    let mut messages: Vec<Value> =
+        (0..60).map(|n| user(&format!("msg_00{n:03}"), 1_772_539_000_000 + n, &format!("Old {n}"))).collect();
+    messages.extend(turns());
+    let last = messages.last_mut().unwrap();
+    last["tokens"] = json!({ "input": 1234, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
+    last["content"].as_array_mut().unwrap().push(json!({
+        "type": "tool", "id": "call_todo", "name": "todowrite", "time": { "created": 1, "completed": 2 },
+        "state": { "status": "completed", "input": { "todos": [{ "content": "Ship the window", "status": "pending" }] }, "content": [] },
+    }));
+    let inbox = vec![json!({
+        "id": "msg_05", "sessionID": "ses_a", "time": { "created": 1_772_539_300_000_u64 }, "type": "user",
+        "payload": { "text": "Queued question" }, "delivery": "queue",
+    })];
+    let kit = Kit::sized(160, 40, session("ses_a", json!({})), messages, inbox);
+    kit.wait_for_all(&["1,234 tokens", "Ship the window", "Queued question"]);
+    kit.app.press("ctrl+g");
+    let screen = kit.wait_for("Old 0");
+    assert!(screen.contains("1,234 tokens") && screen.contains("Ship the window"), "{screen}");
+    kit.leader("u");
+    assert_eq!(kit.wait_writes(1), ["DELETE /api/session/ses_a/inbox/msg_05 null"]);
+    // Back at the tail, the prompt in the inbox has its row again, which undo takes back.
+    kit.clear();
+    kit.app.press("ctrl+g");
+    kit.wait_for("Old 0");
+    kit.app.press("end");
+    let id = SessionID("ses_a".into());
+    let shown = kit.app.wait_until(WAIT, || kit.tui.data.read(|state| state.message(&id, "msg_05").is_some()));
+    assert!(shown, "{}", kit.app.text());
+    kit.leader("u");
+    assert_eq!(kit.wait_writes(1), ["DELETE /api/session/ses_a/inbox/msg_05 null"]);
 }
 
 #[test]

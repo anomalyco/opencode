@@ -21482,6 +21482,22 @@
               }
             },
             "additionalProperties": false
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "mcp_apps": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false

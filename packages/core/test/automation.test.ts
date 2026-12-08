@@ -271,7 +271,9 @@ const locations = makeGlobalNode({
                         caseInsensitive: () => undefined,
                         configureRelays: () => {},
                         transferPolicy: () => ({
+                          relayed: () => false,
                           chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+                          gateRead: (effect) => effect,
                           gateWrite: (effect) => effect,
                         }),
                       }),

@@ -10,7 +10,6 @@ import {
   type ImageModel,
   type VideoModel,
 } from "@opencode/ai/effect"
-import { Api, mergeTransport, ProviderShared, type ProviderPackage } from "@opencode/ai/internal"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
@@ -191,7 +190,7 @@ export const withVariant = (
 }
 
 export interface Dependencies {
-  readonly loadPackage?: (specifier: string) => Effect.Effect<ProviderPackage.Definition, Provider.LoadError>
+  readonly loadPackage?: (specifier: string) => Effect.Effect<Provider.Package, Provider.LoadError>
   readonly loadAISDK?: (model: RuntimeInfo) => Effect.Effect<LanguageModel, AISDK.InitError>
 }
 
@@ -248,33 +247,32 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
-  // Packages check their settings and read the environment when the base URL is read; read it now so a misconfigured
-  // model fails here, before any step runs.
-  const api = yield* Api.resolveBaseURL(built).pipe(Effect.mapError((cause) => constructionError(resolved, cause)))
-  const runtime = api === built.api ? built : LanguageModel.update(built, { api })
   return yield* Effect.try({
     try: () => {
       const timeouts = Provider.timeouts(configured, resolved.family)
       const base = resolved.compatibility
-        ? capabilities(runtime.capabilities, resolved.compatibility)
-        : runtime.capabilities
-      return LanguageModel.update(runtime, {
+        ? capabilities(built.capabilities, resolved.compatibility)
+        : built.capabilities
+      return LanguageModel.update(built, {
         provider: resolved.canonical ?? resolved.providerID,
         // The catalog's freeform formats decide whether the AI package sends a tool as raw text, and with which grammar.
-        capabilities: { ...base, tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] } },
+        capabilities: {
+          ...base,
+          tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] },
+          ...(model.capabilities.temperature === undefined ? {} : { temperature: model.capabilities.temperature }),
+        },
         compatibility: resolved.compatibility
-          ? Object.assign({}, runtime.compatibility, Struct.omit(resolved.compatibility, CAPABILITY_KEYS))
-          : runtime.compatibility,
+          ? Object.assign({}, built.compatibility, Struct.omit(resolved.compatibility, CAPABILITY_KEYS))
+          : built.compatibility,
         // Timeouts and body encoding are transport policy, so they land on the model's options instead of package settings.
         options: {
-          ...runtime.options,
-          ...mergeTransport(runtime.options, {
-            http: {
-              timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-              encoding: defaultEncoding(resolved, configured, ProviderShared.baseURL(runtime)),
-              tls: Provider.tls(configured),
-            },
-          }),
+          ...built.options,
+          http: {
+            ...built.options?.http,
+            timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
+            encoding: defaultEncoding(resolved, configured, built.api.baseURL),
+            tls: Provider.tls(configured),
+          },
         },
       })
     },
@@ -376,12 +374,13 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   if (!is(adapted)) return yield* unsupported(resolved)
   return {
     ...adapted,
-    transport: mergeTransport(adapted.transport, {
+    transport: {
       http: {
+        ...adapted.transport?.http,
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
         tls: Provider.tls(configured),
       },
-    }),
+    },
   }
 })
 

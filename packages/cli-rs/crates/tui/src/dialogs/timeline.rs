@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 
 use opencode_api::error::Error;
 use opencode_api::generated::MessageListInputType;
-use opencode_store::LoadMore;
+use opencode_store::Window;
 use opencode_util::time::Zone;
 
 use crate::prelude::*;
@@ -13,6 +13,11 @@ use crate::routes::session::history::{self, Pages};
 pub type OnMove = Rc<dyn Fn(&Tui, String)>;
 
 const KEY: &str = "timeline";
+
+thread_local! {
+    /// The newest listing of prompts: an older one that answers late shows nothing.
+    static LISTING: Cell<u64> = const { Cell::new(0) };
+}
 
 /// A prompt as `(id, title, created)`; a title is the text on one line.
 pub(crate) type Prompt = (String, String, f64);
@@ -34,6 +39,9 @@ pub fn show(tui: &Tui, session: SessionID, on_move: OnMove) {
                 )))
             })
             .collect();
+        // The page of a prompt still loading when the Timeline closes moves nothing.
+        let (data, closed) = (tui.data.clone(), session.clone());
+        let on_close: Box<dyn FnOnce()> = Box::new(move || data.message_window_cancel(&closed));
         tui.dialogs.replace(
             move |cx| {
                 let mut props = SelectProps::new("Timeline", options.clone());
@@ -47,21 +55,19 @@ pub fn show(tui: &Tui, session: SessionID, on_move: OnMove) {
                 ))));
                 select::select(cx, props).0
             },
-            None,
+            Some(on_close),
             DialogOptions::new(DialogSize::Large).key(KEY),
         );
     });
 }
 
-/// Shows the actions of prompt `message` once the store holds it. A prompt older than the loaded messages loads the
-/// older pages first, as `Home` does, and the transcript then jumps to it (`jump`), as moving onto it would have,
+/// Shows the actions of prompt `message` once the store holds it. A prompt outside the loaded messages loads the page
+/// that holds it in their place first, and the transcript then jumps to it (`jump`), as moving onto it would have,
 /// unless the Timeline closed meanwhile.
 fn open(tui: &Tui, session: SessionID, message: String, on_move: OnMove, jump: bool) {
-    let (loaded, more) =
-        tui.data.read(|state| (state.message(&session, &message).is_some(), state.has_more_messages(&session)));
-    if !loaded && more {
+    if !jump && tui.data.read(|state| state.message(&session, &message).is_none()) {
         tui.app.spawn(
-            tui.data.message_load_more(&session, LoadMore { all: true, ..LoadMore::default() }),
+            tui.data.message_window(&session, Window::Around(message.clone()), None),
             bind!(tui, |tui, _, result| match result {
                 Ok(()) if tui.dialogs.key().as_deref() == Some(KEY) => open(&tui, session, message, on_move, true),
                 Ok(()) => {}
@@ -77,26 +83,45 @@ fn open(tui: &Tui, session: SessionID, message: String, on_move: OnMove, jump: b
 }
 
 /// Calls `then` with the prompts of `session`, oldest first: at once from the loaded messages when they reach the
-/// first one, or once the server has listed the older ones.
+/// first one, or once the server has listed the older ones; every one from the server when the loaded messages do
+/// not reach the newest.
 pub(crate) fn with_prompts(tui: &Tui, session: &SessionID, then: impl FnOnce(&Tui, Vec<Prompt>) + 'static) {
-    let (loaded, cursor) =
-        tui.data.read(|state| (prompts(state.messages(session)), state.older_messages(session).map(str::to_owned)));
+    let (loaded, cursor) = tui.data.read(|state| match history::reaches_tail(state, session) {
+        true => {
+            let cursor = state.older_messages(session).map(|(cursor, asc)| Some((cursor.to_owned(), asc)));
+            (prompts(state.messages(session)), cursor)
+        }
+        // The prompts in the inbox come after every listed one, as their rows at the tail do.
+        false => (prompts(&history::pending_rows(state, session)), Some(None)),
+    });
+    let listing = LISTING.with(|newest| newest.replace(newest.get() + 1) + 1);
     let Some(cursor) = cursor else { return then(tui, loaded) };
-    let (client, session) = (tui.data.client().clone(), session.clone());
+    // Titles only: the pages keep files as `media:` refs instead of their bytes.
+    let (client, session) = (tui.data.remote().media().clone(), session.clone());
+    let route = Route::Session { id: session.clone() };
+    let shown = (tui.dialogs.len(), tui.dialogs.key());
     tui.app.spawn(
         async move { older_prompts(&client, &session, cursor, loaded).await },
-        bind!(tui, |tui, _, result| match result {
-            Ok(prompts) => then(&tui, prompts),
-            Err(error) => tui.toasts.error(error.tui_message()),
+        bind!(tui, |tui, _, result| {
+            // Not over a dialog opened since, nor once the reader left the session or asked again.
+            let current = LISTING.with(Cell::get) == listing
+                && *tui.route() == route
+                && (tui.dialogs.is_empty() || (tui.dialogs.len(), tui.dialogs.key()) == shown);
+            match result {
+                Ok(prompts) if current => then(&tui, prompts),
+                Err(error) if current => tui.toasts.error(error.tui_message()),
+                _ => {}
+            }
         }),
     );
 }
 
-/// The prompts the server lists before `cursor` (`State::older_messages`), oldest first, then `loaded`.
+/// The prompts the server lists before `cursor` (`State::older_messages`), or all of them without one, oldest first,
+/// then `loaded`.
 pub(crate) async fn older_prompts(
     pages: &impl Pages,
     session: &SessionID,
-    cursor: String,
+    cursor: Option<(String, bool)>,
     loaded: Vec<Prompt>,
 ) -> Result<Vec<Prompt>, Error> {
     let mut older = Vec::new();

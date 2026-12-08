@@ -2650,6 +2650,11 @@ pub trait Read {
     fn message(&self, session: &str, message: &str, visit: &mut dyn FnMut(Option<&SessionMessageInfo>)) {
         self.messages(session, &mut |messages| visit(messages.iter().find(|item| item.id() == message)));
     }
+    /// Whether the loaded messages of session `id` reach its newest one. They stop short of it while the reader pages
+    /// through older history (`Home`), so a view of the session's latest state keeps what it read before.
+    fn at_tail(&self, _id: &str) -> bool {
+        true
+    }
     /// The models of `location`, or of the location the TUI works in for `None`; `None` while they are not loaded.
     fn models(&self, _location: Option<&LocationRef>) -> Option<std::sync::Arc<[ModelInfo]>> {
         None

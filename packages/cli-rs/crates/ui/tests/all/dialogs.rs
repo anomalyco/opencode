@@ -729,7 +729,10 @@ fn a_long_select_mounts_only_the_rows_near_the_view() {
     let options = (0..2_000)
         .map(|i| {
             let title = if i % 5 == 0 { format!("Item {i:04}\nmore") } else { format!("Item {i:04}") };
-            SelectOption::new(title, i).category(format!("Group {:03}", i / 7))
+            // Multi-line descriptions and headers take their rows too.
+            let header = if i / 7 % 4 == 0 { "\nmore" } else { "" };
+            let option = SelectOption::new(title, i).category(format!("Group {:03}{header}", i / 7));
+            if i % 3 == 0 { option.description("a\nb") } else { option }
         })
         .collect();
     let select = open_select(&kit, options);
@@ -767,6 +770,26 @@ fn a_long_select_mounts_only_the_rows_near_the_view() {
     kit.app.click(30, row);
     kit.app.advance(Duration::from_millis(1));
     assert_eq!(select.selected().unwrap().value, items[0]);
+}
+
+#[test]
+fn options_prepended_before_a_kept_selection_show_it_in_the_same_frame() {
+    let kit = kit(72, 30);
+    let slot = Rc::new(RefCell::new(None));
+    let handle = slot.clone();
+    let open = move |cx: &_| {
+        let mut props = SelectProps::new("Pick", numbered(30, |i| format!("Item {i:03}.")));
+        props.preserve_selection = true;
+        let (view, select) = select::select(cx, props);
+        *handle.borrow_mut() = Some(select);
+        view
+    };
+    kit.dialogs.replace(open, None, Default::default());
+    kit.app.render();
+    let options = (0..130).map(|i| SelectOption::new(format!("Item {i:03}."), (i + 30) % 130)).collect();
+    slot.take().unwrap().set_options(options);
+    let screen = kit.app.render().text();
+    assert!(screen.contains("Item 100."), "{screen}");
 }
 
 #[test]

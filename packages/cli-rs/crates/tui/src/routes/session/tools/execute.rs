@@ -145,7 +145,7 @@ impl Execute {
         }
         drop(rows);
 
-        let output = props.output.as_deref().filter(|_| failed).map(|output| strip_ansi_sequences(output.trim()));
+        let output = props.output().filter(|_| failed).map(|output| strip_ansi_sequences(output.trim()));
         let preview = output.filter(|output| !output.is_empty()).map(|output| {
             let width = (content_width(cx) - 6).max(20) as usize;
             collapse_tool_output(&output, 4, 4 * width).0
