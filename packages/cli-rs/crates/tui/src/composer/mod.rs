@@ -598,12 +598,11 @@ fn pick(tabs: &[Tab], active: Tab, requested: Option<Tab>, reopened: bool, chose
 pub(crate) fn busy(state: &opencode_store::State, session: &SessionID) -> (usize, usize, usize) {
     let jobs = state.jobs(session);
     let scripts = jobs.iter().filter(|job| crate::plugins::host::is_script(job, session)).count();
+    let owned = state.owned_jobs(&jobs);
     let subagents = state
         .family(session)
         .iter()
-        .filter(|id| {
-            *id != session && (state.status(id) == SessionStatus::Running || !state.owned_jobs(&jobs, id).is_empty())
-        })
+        .filter(|id| *id != session && (state.status(id) == SessionStatus::Running || owned.contains_key(id.as_str())))
         .count();
     (scripts, subagents, state.session_shells(session).len())
 }
