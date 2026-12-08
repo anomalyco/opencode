@@ -337,12 +337,19 @@ export const SettingsProviders: Component<{
     void dialog.push(() => (
       <DialogConfirmProviderRemoval
         title={language.t("settings.providers.account.remove.title", { account: account.label })}
-        description={language.t(
-          providerAccounts(integration(provider)).length === 1
-            ? "settings.providers.account.remove.finalDescription"
-            : "settings.providers.account.remove.description",
-          { provider: providerName },
-        )}
+        description={
+          // An identity's sign-in is shared, so removing it signs out everything that uses the identity.
+          account.experimental?.identity
+            ? language.t("settings.providers.account.remove.identityDescription", {
+                identity: account.experimental.identity,
+              })
+            : language.t(
+                providerAccounts(integration(provider)).length === 1
+                  ? "settings.providers.account.remove.finalDescription"
+                  : "settings.providers.account.remove.description",
+                { provider: providerName },
+              )
+        }
         action={language.t("dialog.provider.accounts.remove")}
         // The account list can change while the dialog is open, so whether this is the last one is read on confirm.
         onConfirm={() =>

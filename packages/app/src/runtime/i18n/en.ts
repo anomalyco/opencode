@@ -1594,6 +1594,8 @@ export const dict = {
   "settings.providers.account.remove.description": "{{provider}} will no longer use this account.",
   "settings.providers.account.remove.finalDescription":
     "This is your only {{provider}} account, so {{provider}} will be disconnected.",
+  "settings.providers.account.remove.identityDescription":
+    "This is your {{identity}} sign-in, so every provider and MCP server that uses {{identity}} will be signed out.",
   "settings.providers.disconnect.title": "Disconnect {{provider}}?",
   "settings.providers.disconnect.description":
     "Its saved credentials will be removed and its models will no longer be available.",
