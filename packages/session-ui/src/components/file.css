@@ -1,4 +1,5 @@
-[data-component="file"] {
+/* CodeView needs the scroll height to be current on its first render. */
+[data-component="file"]:not([data-scrollable]) {
   content-visibility: auto;
 }
 
@@ -11,7 +12,7 @@
   content-visibility: visible;
 }
 
-[data-component="file"][data-mode="text"] {
+[data-component="file"][data-mode="text"]:not([data-scrollable]) {
   overflow: hidden;
 }
 

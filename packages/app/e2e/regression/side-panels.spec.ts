@@ -3,6 +3,52 @@ import { fileDiff, fileNode, openSession } from "../utils/workspace"
 import { openFileLauncher, openReviewLauncher, storedStrips } from "../utils/side-panel"
 import { expectSessionTitle } from "../utils/waits"
 import { base64Encode } from "@opencode/util/encode"
+import { assistantMessage, directory, setupTimeline, textPart, userMessage } from "../utils/timeline"
+
+test("linked lines stay visible when opening and switching positions in a wrapped source preview", async ({ page }) => {
+  const path = "src/wrapped.ts"
+
+  const contents = Array.from({ length: 432 }, (_, index) =>
+    `// Source line ${index + 1} ${"wrap at the pane edge ".repeat(index < 423 ? index % 7 : 0)}`,
+  ).join("\n")
+
+  await setupTimeline(page, {
+    messages: [
+      userMessage(),
+      assistantMessage([textPart("prt_file_lines", `[Line 188](${path}#L188) and [Line 424](${path}#L424)`)]),
+    ],
+    findFiles: () => [fileNode(directory, path)],
+    fileContent: (name) => (name === path ? contents : ""),
+  })
+
+  const panel = page.locator("#review-panel")
+  const tab = panel.getByRole("tab", { name: "wrapped.ts", exact: true })
+  const scroller = panel.locator('[data-component="file"][data-scrollable]')
+  const remainingScroll = () => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+
+  const jump = async (line: number) => {
+    await page.getByRole("link", { name: `Line ${line}`, exact: true }).click()
+    await expect(tab).toHaveAttribute("aria-selected", "true")
+    await expect(panel.locator(`[data-content] [data-line="${line}"][data-selected-line]`)).toBeInViewport()
+  }
+
+  await jump(188)
+  await jump(424)
+  await expect.poll(remainingScroll).toBeLessThanOrEqual(1)
+  await panel.locator('[data-pane-tab="file://src/wrapped.ts"] [data-slot="tabs-trigger-close-button"]').click()
+  await expect(tab).toHaveCount(0)
+  await jump(424)
+  await expect.poll(remainingScroll).toBeLessThanOrEqual(1)
+  await jump(188)
+
+  const mod = await page.evaluate(() => (/(Mac|iPod|iPhone|iPad)/.test(navigator.platform) ? "Meta" : "Control"))
+  await page.keyboard.press(`${mod}+f`)
+  const find = page.getByRole("textbox", { name: "Find" })
+
+  await expect(find).toBeFocused()
+  await find.fill("Source line 188")
+  await expect(page.getByText("1/1", { exact: true })).toBeVisible()
+})
 
 test("review content stays aligned with the side region in both directions", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 })
@@ -307,7 +353,7 @@ test("a session open in a shell tab keeps its side tabs when the layout forgets 
   await openFileLauncher(panel)
   await panel.getByRole("treeitem", { name: "long.txt" }).click()
   await expect(panel.getByRole("tab", { name: "long.txt", exact: true })).toHaveAttribute("aria-selected", "true")
-  const code = panel.locator("[data-scrollable]", { has: page.locator('[data-component="file"]') })
+  const code = panel.locator('[data-component="file"][data-scrollable]')
   await expect.poll(() => code.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0)
   await code.hover()
   await page.mouse.wheel(0, 2_000)

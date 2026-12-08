@@ -882,7 +882,7 @@ test("rereads a file each time an artifact link opens it", async ({ page }) => {
   const link = page.getByRole("link", { name: "shopping.txt", exact: true })
   const panel = page.locator("#review-panel")
   const tab = panel.getByRole("tab", { name: "shopping.txt" })
-  const code = panel.locator("[data-scrollable]", { has: page.locator('[data-component="file"]') })
+  const code = panel.locator('[data-component="file"][data-scrollable]')
 
   // A long file mounts only the rows near the viewport, so its last line needs a scroll. A reopened tab may restore its
   // earlier scroll position, so this starts from wherever the view is once its rows overflow.

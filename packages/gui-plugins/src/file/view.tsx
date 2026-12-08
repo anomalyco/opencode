@@ -1,7 +1,7 @@
 import { createMemo, createSignal, Match, on, onCleanup, Switch, untrack } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { makeEventListener } from "@solid-primitives/event-listener"
-import type { FileSearchHandle } from "@opencode/session-ui/file"
+import type { FileSearchHandle, FileScrollControl } from "@opencode/session-ui/file"
 import { useFileComponent } from "@opencode/ui/context/file"
 import { previewSelectedLines } from "@opencode/session-ui/pierre/selection-bridge"
 import { createLineCommentControllerV2 } from "@opencode/session-ui/v2/line-comment-annotations-v2"
@@ -259,6 +259,12 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
 
   const path = createMemo(() => fileTabPath(file, props.id))
 
+  const reveal = createMemo(() => {
+    const p = path()
+
+    if (p && active()) return shared.reveal.get(props.session.key, p)
+  })
+
   const current = createMemo(() => {
     const p = path()
 
@@ -297,7 +303,7 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
         shown: active(),
       }
     },
-    get: () => layout.scroll.get(props.session, key()),
+    get: () => (reveal() ? undefined : layout.scroll.get(props.session, key())),
     write: (sessionKey, scrollKey, position) => {
       const session = [props.session, shown.previous].find((item) => item?.key === sessionKey)
 
@@ -480,67 +486,53 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
     },
   )
 
-  createKeyed(
-    () => {
+  const scroll: FileScrollControl = {
+    mount: scrollSync.setViewport,
+    onScroll: scrollSync.handleScroll,
+    get reveal() {
+      return reveal()
+    },
+    takingReveal() {
       const p = path()
 
-      return p ? { session: props.session.key, path: p } : undefined
+      if (!p) return
+
+      commentsUi.clearPassive()
+      scrollSync.reveal()
+      shared.reveal.clear(props.session.key, p)
     },
-    (target) =>
-      onCleanup(
-        shared.reveal.register(target.session, target.path, () => {
-          commentsUi.clearPassive()
-          scrollSync.reveal()
-        }),
-      ),
-    { equals: (previous, next) => previous?.session === next?.session && previous?.path === next?.path },
-  )
+  }
 
-  const renderFile = () => (
-    <div class="relative overflow-hidden pb-40">
-      <Dynamic
-        component={fileComponent}
-        mode="text"
-        file={{
-          name: path() ?? "",
-          contents: contents(),
-          cacheKey: cacheKey(),
-        }}
-        enableLineSelection
-        enableGutterUtility
-        selectedLines={commentsUi.selected() ?? selectedLines()}
-        commentedLines={commentedLines()}
-        onRendered={scrollSync.requestRestore}
-        annotations={commentsUi.annotations()}
-        renderAnnotation={commentsUi.renderAnnotation}
-        renderGutterUtility={commentsUi.renderGutterUtility}
-        onCommentSelection={commentsUi.commentSelection()}
-        onLineSelected={(range: LineRange | null) => {
-          commentsUi.onLineSelected(range)
-        }}
-        onLineSelectionEnd={(range: LineRange | null) => {
-          commentsUi.onLineSelectionEnd(range)
-        }}
-        search={search}
-        class="select-text"
-        // Media and previews have their own viewers below; the code view only ever shows text.
-        media={{ mode: "off" }}
-      />
-    </div>
-  )
-
-  // The code view scrolls in its own container so line state and scroll position persist per tab.
-  // It reads the text itself: `Show` tracks its fallback, so passing the content in would rebuild the view, scrolled to
-  // the top, each time a reread stores a new content object.
   const codeView = () => (
-    <div
-      data-scrollable
-      class="min-h-0 flex-1 overflow-y-auto"
-      ref={scrollSync.setViewport}
-      onScroll={scrollSync.handleScroll}
-    >
-      {renderFile()}
-    </div>
+    <Dynamic
+      component={fileComponent}
+      mode="text"
+      file={{
+        name: path() ?? "",
+        contents: contents(),
+        cacheKey: cacheKey(),
+      }}
+      enableLineSelection
+      enableGutterUtility
+      selectedLines={commentsUi.selected() ?? selectedLines()}
+      scroll={scroll}
+      commentedLines={commentedLines()}
+      onRendered={scrollSync.requestRestore}
+      annotations={commentsUi.annotations()}
+      renderAnnotation={commentsUi.renderAnnotation}
+      renderGutterUtility={commentsUi.renderGutterUtility}
+      onCommentSelection={commentsUi.commentSelection()}
+      onLineSelected={(range: LineRange | null) => {
+        commentsUi.onLineSelected(range)
+      }}
+      onLineSelectionEnd={(range: LineRange | null) => {
+        commentsUi.onLineSelectionEnd(range)
+      }}
+      search={search}
+      class="select-text"
+      // Media and previews have their own viewers below; the code view only ever shows text.
+      media={{ mode: "off" }}
+    />
   )
 
   return (

@@ -22,8 +22,8 @@ export type FileScrollContext = {
 
 export type FileScrollState =
   /**
-   * Returns to the stored scroll when the view mounts, shows, loads, reveals a line range or renders rows, until the
-   * user scrolls, points, touches or keys the view. Scroll events a restore or a layout clamp fires are not stored.
+   * Restores saved scroll as the view mounts, shows, loads or renders rows, until input or a line jump takes over.
+   * Scroll events a restore or a layout clamp fires are not stored.
    */
   | {
       readonly status: "restoring"
@@ -46,7 +46,7 @@ export type FileScrollEvent =
   | { readonly type: "context.synced"; readonly context: FileScrollContext }
   /** The file finished rendering or updating its rows. */
   | { readonly type: "restore.requested" }
-  /** A link stored a line range's offset for this file; the view scrolls there even after the user scrolled. */
+  /** The source viewer is taking over scroll for an explicit line jump. */
   | { readonly type: "reveal.requested" }
   /** The restore frame scheduled for `attempt` ran. */
   | { readonly type: "restore.stepped"; readonly attempt: number }
@@ -117,17 +117,11 @@ export function transitionFileScroll(state: FileScrollState, event: FileScrollEv
       ? restore(state.context, state.attempt + 1, NONE)
       : unchanged(state)
 
-  // The reveal's offset is already stored; an unsaved user offset must not overwrite it.
-  if (event.type === "reveal.requested") {
-    const cancel = framed(state) ? CANCEL : NONE
-
-    if (restorable(state.context)) return restore(state.context, state.attempt + 1, cancel)
-
+  if (event.type === "reveal.requested")
     return {
-      state: { status: "restoring", context: state.context, restoreQueued: false, attempt: state.attempt + 1 },
-      effects: cancel,
+      state: { status: "settled", context: state.context, pending: undefined, attempt: state.attempt + 1 },
+      effects: framed(state) ? CANCEL : NONE,
     }
-  }
 
   if (event.type === "restore.stepped")
     return state.status === "restoring" && state.restoreQueued && event.attempt === state.attempt
