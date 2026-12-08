@@ -94,6 +94,7 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/google/interactions", () => import("@opencode/ai/providers/google/interactions")],
   ["@opencode/ai/providers/google/embeddings", () => import("@opencode/ai/providers/google/embeddings")],
   ["@opencode/ai/providers/google/images", () => import("@opencode/ai/providers/google/images")],
+  ["@opencode/ai/providers/google/speech", () => import("@opencode/ai/providers/google/speech")],
   ["@opencode/ai/providers/google/transcriptions", () => import("@opencode/ai/providers/google/transcriptions")],
   ["@opencode/ai/providers/google/videos", () => import("@opencode/ai/providers/google/videos")],
   ["@opencode/ai/providers/google-vertex", () => import("@opencode/ai/providers/google-vertex")],
@@ -108,6 +109,7 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/google-vertex/responses", () => import("@opencode/ai/providers/google-vertex/responses")],
   ["@opencode/ai/providers/google-vertex/embeddings", () => import("@opencode/ai/providers/google-vertex/embeddings")],
   ["@opencode/ai/providers/google-vertex/images", () => import("@opencode/ai/providers/google-vertex/images")],
+  ["@opencode/ai/providers/google-vertex/speech", () => import("@opencode/ai/providers/google-vertex/speech")],
   [
     "@opencode/ai/providers/google-vertex/transcriptions",
     () => import("@opencode/ai/providers/google-vertex/transcriptions"),
@@ -134,6 +136,7 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/openai/chat", () => import("@opencode/ai/providers/openai/chat")],
   ["@opencode/ai/providers/openai/decisions", () => import("@opencode/ai/providers/openai/decisions")],
   ["@opencode/ai/providers/openai/responses", () => import("@opencode/ai/providers/openai/responses")],
+  ["@opencode/ai/providers/openai/speech", () => import("@opencode/ai/providers/openai/speech")],
   ["@opencode/ai/providers/openai/transcriptions", () => import("@opencode/ai/providers/openai/transcriptions")],
   ["@opencode/ai/providers/openai/images", () => import("@opencode/ai/providers/openai/images")],
   ["@opencode/ai/providers/openai/embeddings", () => import("@opencode/ai/providers/openai/embeddings")],
@@ -151,6 +154,7 @@ const builtins = new Map<string, () => Promise<unknown>>([
     "@opencode/ai/providers/openai-compatible/embeddings",
     () => import("@opencode/ai/providers/openai-compatible/embeddings"),
   ],
+  ["@opencode/ai/providers/openai-compatible/speech", () => import("@opencode/ai/providers/openai-compatible/speech")],
   [
     "@opencode/ai/providers/openai-compatible/transcriptions",
     () => import("@opencode/ai/providers/openai-compatible/transcriptions"),
