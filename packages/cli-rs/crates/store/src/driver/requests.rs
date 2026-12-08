@@ -266,6 +266,15 @@ impl Data {
         self.write(|state| state.evict(id));
     }
 
+    /// Drops the transcript of `id` alone, keeping its info, inbox and requests; the next view reads it again.
+    pub fn evict_session(&self, id: &SessionID) {
+        self.write(|state| {
+            if let Some(key) = state.sessions.key(id) {
+                state.drop_transcript(key);
+            }
+        });
+    }
+
     /// Optimistic creation: admits a local record under a client-minted ID so a session view can
     /// open at once, then creates the session. Prompts to it wait for the request; a failure
     /// removes the record unless the server acknowledged it.
