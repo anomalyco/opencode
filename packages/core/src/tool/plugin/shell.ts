@@ -26,6 +26,7 @@ import { Shell } from "../../shell.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
+import { Workspace } from "../../workspace.js"
 import { toolFailure } from "../runtime.js"
 
 export const name = "shell"
@@ -350,6 +351,28 @@ export const Plugin = {
     const flags = yield* Flag.Service
     const ripgrep = yield* RipgrepBinary.Service
 
+    class WorkdirError extends Error {}
+
+    const isPairedMachine = (target: FileAccess.Target) =>
+      target.machine !== undefined && !Workspace.isID(target.machine)
+
+    const validateWorkdir = (target: FileAccess.Target) =>
+      Effect.gen(function* () {
+        const workdir = yield* Environment.typeFollowing(target.environment.files, target.absolute).pipe(
+          Effect.catchTag("Environment.NotFound", () =>
+            Effect.fail(
+              new WorkdirError(
+                target.machine === undefined
+                  ? `Working directory does not exist: ${target.absolute}`
+                  : `Working directory does not exist on ${target.machine}: ${target.absolute}`,
+              ),
+            ),
+          ),
+        )
+        if (workdir !== "directory")
+          return yield* Effect.fail(new WorkdirError(`Working directory is not a directory: ${target.absolute}`))
+      })
+
     const prepare = Effect.fn("ShellTool.prepare")(function* (
       invocation: ShellCreateBefore,
       context: Tool.Context,
@@ -386,21 +409,11 @@ export const Plugin = {
         (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
         { discard: true },
       )
-      // Approval can outlive the directory, so validate immediately before spawning.
-      const workdir = yield* Environment.typeFollowing(target.environment.files, target.absolute).pipe(
-        Effect.catchTag("Environment.NotFound", () =>
-          Effect.fail(
-            new Error(
-              target.machine === undefined
-                ? `Working directory does not exist: ${target.absolute}`
-                : `Working directory does not exist on ${target.machine}: ${target.absolute}`,
-            ),
-          ),
-        ),
-      )
-      if (workdir !== "directory")
-        return yield* Effect.fail(new Error(`Working directory is not a directory: ${target.absolute}`))
-      return timeout
+      // Local and workspace targets validate the directory upfront so a missing cwd fails before spawning.
+      // Paired machines skip the upfront stat RPC (saving 1 full wire RTT per shell call) because the worker
+      // validates cwd on spawn; we stat only on spawn failure to report the exact directory error.
+      if (!isPairedMachine(target)) yield* validateWorkdir(target)
+      return { timeout, target }
     })
 
     // Not in this Location's scope: a daemon command outlives a Location that closes while the server runs, and
@@ -525,6 +538,7 @@ export const Plugin = {
             )
             // The rg the grep and glob tools use, if already there; the shell never downloads it.
             const rg = target.environment.local ? yield* ripgrep.installed : undefined
+            const preparedTarget: { value: FileAccess.Target | undefined } = { value: undefined }
             const info = yield* shell.create(
               {
                 command: input.command,
@@ -561,12 +575,26 @@ export const Plugin = {
                     invocation.env[key] = [invocation.env[key], path.dirname(rg)].filter(Boolean).join(path.delimiter)
                   }
                   // Asking for permission can take a while; a stop then ends the call before any command starts.
-                  finalTimeout.value = yield* restore(
+                  const prepared = yield* restore(
                     Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
                   )
+                  finalTimeout.value = prepared.timeout
+                  preparedTarget.value = prepared.target
                   // A direct foreground timeout moves the command to the background instead of stopping it.
                   if (timeoutBackgrounds) invocation.timeout = 0
                 }),
+            ).pipe(
+              Effect.catch((error) => {
+                if (preparedTarget.value === undefined || !isPairedMachine(preparedTarget.value))
+                  return Effect.fail(error)
+                return restore(Effect.raceFirst(validateWorkdir(preparedTarget.value), stoppedBeforeStart)).pipe(
+                  Effect.catchIf(
+                    (workdirError) => !(workdirError instanceof WorkdirError),
+                    () => Effect.fail(error),
+                  ),
+                  Effect.andThen(Effect.fail(error)),
+                )
+              }),
             )
             // Until start returns its data nothing else can release the shell, so a failure here stops it.
             const started = yield* Effect.gen(function* () {
