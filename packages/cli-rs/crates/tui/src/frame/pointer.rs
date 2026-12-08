@@ -35,7 +35,7 @@ pub(crate) fn seen(tui: &Tui, event: &MouseEvent) {
         return;
     }
     rest(tui, None);
-    if !matches!(event.kind, MouseEventKind::Moved | MouseEventKind::Up(_)) {
+    if matches!(event.kind, MouseEventKind::Down(_) | MouseEventKind::Drag(_)) {
         return;
     }
     if tui.tabs.blurred() {

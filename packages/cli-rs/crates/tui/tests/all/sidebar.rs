@@ -305,8 +305,8 @@ fn quiet_the_last_toggle_or_sidebar_setting_wins() {
     }
 }
 
-// For any moves, focus changes and pauses, the hidden sidebar's bar shows exactly while the terminal has the focus and
-// the pointer was last seen on it, less than a second ago.
+// For any moves, wheel steps, focus changes and pauses, the hidden sidebar's bar shows exactly while the terminal has
+// the focus and the pointer was last seen on it, less than a second ago.
 #[test]
 fn an_edge_bar_shows_only_under_a_pointer_that_is_still_there() {
     let config = json!({ "animations": false, "experimental": { "quiet-chrome": true } });
@@ -323,7 +323,14 @@ fn an_edge_bar_shows_only_under_a_pointer_that_is_still_there() {
         match action {
             0 | 1 => {
                 let x = [99, 98, 60][pick as usize % 3];
-                h.app.hover(x, 5 + (pick % 10) as u16);
+                let y = 5 + (pick % 10) as u16;
+                if action == 0 {
+                    h.app.hover(x, y)
+                } else {
+                    h.app.scroll(x, y, true)
+                }
+                // A wheel step moves the hover once its frame is out.
+                h.app.render();
                 rested = (focused && x >= 98).then_some(0);
             }
             2 => {
