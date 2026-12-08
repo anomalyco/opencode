@@ -4,11 +4,11 @@ use std::io::Write;
 
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, MediaHash,
-    MessageListInputType, ModelRef, PromptAgentAttachment, PromptFileAttachment, PromptFileSource, PromptMention,
-    PromptSkillAttachment, ProviderID, SessionInboxCancelInput, SessionInboxInfo, SessionInfo, SessionInterruptInput,
-    SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageID, SessionMessageUser,
-    SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
+    ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, FileNotFoundError,
+    MediaHash, MessageListInputType, ModelRef, PromptAgentAttachment, PromptFileAttachment, PromptFileSource,
+    PromptMention, PromptSkillAttachment, ProviderID, SessionInboxCancelInput, SessionInboxInfo, SessionInfo,
+    SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageID,
+    SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
 };
 use opencode_ui::keymap::Slash;
 
@@ -481,8 +481,9 @@ fn has_refs(prompt: &Value) -> bool {
 
 /// Calls `then` with `prompt` once each of its `media:` files is read back into a `data:` URI (`restoredPromptInput`):
 /// a draft then keeps its bytes after the server releases the blob (an inbox cancel, or a committed revert), and the
-/// composer previews and resends it like a pasted image. A file the server no longer has is left out, with a warning.
-/// A `strict` caller has changed nothing yet, so a read that did not reach the server stops it instead, to retry.
+/// composer previews and resends it like a pasted image. A file the server no longer has (`FileNotFoundError`) is left
+/// out with a warning. Any other failed read may leave a file that still exists: a `strict` caller, which has changed
+/// nothing yet, stops instead, to retry (`usePromptRestore`); the others leave the file out too.
 pub(crate) fn read_back(tui: &Tui, mut prompt: Value, strict: bool, then: impl FnOnce(&Tui, Value) + 'static) {
     let refs: Vec<String> = prompt["files"]
         .as_array()
@@ -505,17 +506,21 @@ pub(crate) fn read_back(tui: &Tui, mut prompt: Value, strict: bool, then: impl F
     tui.app.spawn(
         futures_util::future::join_all(reads),
         bind!(tui, |tui, _, mut read: Vec<Result<String, opencode_api::error::Error>>| {
-            let unsent = read.iter().find_map(|read| {
-                read.as_ref().err().filter(|error| matches!(error, opencode_api::error::Error::Transport(_)))
-            });
-            if let Some(error) = unsent.filter(|_| strict) {
-                tui.toasts.error(format!("Failed to read the prompt's attachments: {}", error.tui_message()));
+            let missing = |error: &opencode_api::error::Error| {
+                error.declared().is_some_and(|declared| declared.is::<FileNotFoundError>())
+            };
+            let failed = read.iter().find_map(|read| read.as_ref().err().filter(|error| !missing(error)));
+            if let Some(error) = failed.filter(|_| strict) {
+                tui.toasts.error(error.tui_message());
                 return;
             }
-            let lost = read.iter().filter(|read| read.is_err()).count();
-            if lost > 0 {
-                let message = format!("{lost} attachment(s) could not be restored");
-                tui.toasts.show(ToastOptions::new(Variant::Warning, message).duration(Duration::from_millis(5000)));
+            let message = match read.iter().filter(|read| read.is_err()).count() {
+                0 => None,
+                1 => Some("An image in this message is no longer stored, so it can't be restored".to_owned()),
+                lost => Some(format!("{lost} images in this message are no longer stored, so they can't be restored")),
+            };
+            if let Some(message) = message {
+                tui.toasts.show(ToastOptions::new(Variant::Warning, message));
             }
             read.reverse();
             if let Some(files) = prompt["files"].as_array_mut() {

@@ -4,9 +4,9 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use opencode_api::generated::{
     ExperimentalSessionWaitInput, MessageListInput, MessageListInputOrder, SessionBackgroundInput,
-    SessionInboxDelivery, SessionInboxInfo, SessionInboxListInput, SessionInfo, SessionInterruptInput,
-    SessionMessageAssistantContentItem, SessionMessageID, SessionMessageUser, SessionRevertCommitInput,
-    SessionRevertStageInput,
+    SessionInboxDelivery, SessionInboxListInput, SessionInfo, SessionInterruptInput,
+    SessionMessageAssistantContentItem, SessionMessageID, SessionMessageUser, SessionRevertClearInput,
+    SessionRevertCommitInput, SessionRevertStageInput,
 };
 use opencode_local::cli_config::Permissions;
 use opencode_local::jsonl::empty_prompt;
@@ -191,21 +191,17 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
     );
 }
 
-/// Reverts prompt `id` for good and puts `prompt` back in the composer, unless a prompt was admitted after it while
-/// the interrupt settled: the commit would delete that one from the inbox without a trace.
+/// Reverts prompt `id` for good and puts `prompt` back in the composer, unless a prompt was admitted while the
+/// interrupt settled: the commit would delete it from the inbox without a trace. The composer was empty and nothing
+/// waited when the take-back began, so anything in the inbox now came since.
 fn commit_take_back(tui: &Tui, session: SessionID, id: SessionMessageID, prompt: Value) {
-    if tui.data.read(|state| queued_after(state.pending(&session), &id)) {
+    if tui.data.read(|state| !state.pending(&session).is_empty()) {
         return;
     }
     let client = tui.data.client().clone();
     let target = session.clone();
     tui.app.spawn(
         async move {
-            // The store may not have the admission yet; the server's inbox has it.
-            let inbox = client.session_inbox_list(&SessionInboxListInput { session_id: session.clone() }).await?;
-            if queued_after(&inbox, &id) {
-                return Ok(false);
-            }
             // The model called no tool, so any file that changed meanwhile is the user's own edit.
             client
                 .session_revert_stage(&SessionRevertStageInput {
@@ -214,6 +210,13 @@ fn commit_take_back(tui: &Tui, session: SessionID, id: SessionMessageID, prompt:
                     files: Some(false),
                 })
                 .await?;
+            // The store may not have the admission yet; the server's inbox has it. Checked last, just before the
+            // commit, and a staged revert is undone.
+            let inbox = client.session_inbox_list(&SessionInboxListInput { session_id: session.clone() }).await?;
+            if !inbox.is_empty() {
+                client.session_revert_clear(&SessionRevertClearInput { session_id: session }).await?;
+                return Ok(false);
+            }
             // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of
             // leaving a "reverted" notice to redo from.
             client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await.map(|()| true)
@@ -224,11 +227,6 @@ fn commit_take_back(tui: &Tui, session: SessionID, id: SessionMessageID, prompt:
             Err(error) => interrupt_error(&tui, &error),
         }),
     );
-}
-
-/// Whether the inbox holds an item admitted at or after prompt `id`, which a revert to `id` deletes.
-fn queued_after(pending: &[SessionInboxInfo], id: &SessionMessageID) -> bool {
-    pending.iter().any(|item| item.id() >= id.as_str())
 }
 
 fn interrupt_error(tui: &Tui, error: &opencode_api::error::Error) {
@@ -1276,19 +1274,6 @@ mod tests {
             "type": "assistant", "id": id, "agent": "build",
             "model": { "providerID": "p", "id": "m" }, "time": { "created": 2 }, "content": content,
         }))
-    }
-
-    /// A prompt queued while the interrupt settled keeps the one before it from being taken back.
-    #[test]
-    fn take_back_spares_a_prompt_queued_after() {
-        let item = |id: &str| -> SessionInboxInfo {
-            let time = json!({ "created": 1 });
-            serde_json::from_value(json!({ "type": "user", "id": id, "sessionID": "ses", "time": time,
-                "payload": { "text": "b" }, "delivery": "queue" }))
-            .unwrap()
-        };
-        let a = SessionMessageID("msg_2".into());
-        assert!(!queued_after(&[item("msg_1")], &a) && queued_after(&[item("msg_1"), item("msg_3")], &a));
     }
 
     #[test]
