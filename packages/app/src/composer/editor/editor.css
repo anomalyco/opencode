@@ -1,3 +1,8 @@
+[data-component="composer-editor"] {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+
 [data-component="composer-editor"]:empty::before {
   content: "\200B";
 }

@@ -24,6 +24,17 @@
   font-style: normal;
 }
 
+/* Vazirmatn, the Persian UI and prose font (SIL OFL 1.1, /assets/Vazirmatn-OFL.txt).
+   Scoped via unicode-range so the browser only fetches it when Persian/Arabic script is rendered. */
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("./assets/fonts/Vazirmatn.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200D;
+}
+
 /* OpenMono, the code and terminal font: the app build of OpenMono Nerd 1.001, which has no ligatures and every
    character one cell wide (script/openmono.py builds these files from it; SIL OFL 1.1, /assets/OpenMono-OFL.txt).
    These faces take the name ahead of an installed OpenMono, which has ligatures. Regular covers every weight below

@@ -314,6 +314,7 @@
     position: relative;
     direction: ltr;
     unicode-bidi: isolate;
+    text-align: left;
   }
 
   [data-component="markdown-mermaid"] {
@@ -639,8 +640,10 @@
   }
 }
 
-[data-component="markdown"] > * {
+[data-component="markdown"] > *,
+[data-component="markdown"] :is(p, h1, h2, h3, h4, h5, h6, blockquote, li) {
   unicode-bidi: plaintext;
+  text-align: start;
 }
 
 :root body [data-component="markdown"] {
