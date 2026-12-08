@@ -2,29 +2,29 @@
   "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "9be296bac52689c125eacf1c709a4e8e30c78508",
+  "upstream_head": "1eac5b253dd42cd2e3560834be5569edf4789aff",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "fefe9be7a1",
-  "post_1114_commit_count": 1588,
-  "post_1114_in_ledger": 508,
-  "post_1114_skipped": 1080,
+  "rune_desktop_head": "cfc0076280",
+  "post_1114_commit_count": 1603,
+  "post_1114_in_ledger": 509,
+  "post_1114_skipped": 1094,
   "post_1114_skipped_breakdown": {
-    "test-only": 76,
+    "test-only": 77,
     "ci-bench-deps": 50,
     "docs-site-data": 154,
-    "tui-only": 53,
-    "cli-acp-only": 108,
-    "server-core-ai-codemode-internal": 639
+    "tui-only": 54,
+    "cli-acp-only": 116,
+    "server-core-ai-codemode-internal": 643
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 529,
+  "total_ledger_rows": 530,
   "status_counts": {
     "have it": 383,
     "not applicable": 144,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -14027,6 +14027,44 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-509",
+      "window": "post-1120",
+      "pr": 68890,
+      "sha": "1eac5b253d",
+      "title": "feat: show MCP Apps in the desktop app",
+      "merged": "2026-12-08",
+      "packages": [
+        "app",
+        "session-ui",
+        "ui",
+        "core",
+        "server",
+        "protocol",
+        "schema",
+        "client"
+      ],
+      "main_files": [
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/src/groups/mcp.ts",
+        "packages/server/src/handlers/mcp.ts",
+        "packages/app/src/shell/routes/session-ui-provider.tsx",
+        "packages/session-ui/src/tools/mcp-app.ts",
+        "packages/session-ui/src/tools/mcp-app-machine.ts",
+        "packages/session-ui/src/tools/mcp-app-view.tsx",
+        "packages/session-ui/src/timeline-next/tools/tool-display.tsx",
+        "packages/session-ui/src/timeline-next/tools/context-group.tsx",
+        "packages/ui/src/i18n/en.ts"
+      ],
+      "summary": "Adds MCP Apps (io.modelcontextprotocol/ui) gated behind the mcp_apps server flag: fetches ui:// HTML resources via /api/experimental/mcp/app/resource, renders each MCP tool's interactive HTML/JS app in a sandboxed opaque-origin frame (height 160..640 px) under the tool row or context group, and bridges JSON-RPC 2.0 postMessage requests (ui/initialize, tools/call, resources/read, ui/open-link, size/theme notifications).",
+      "size": "XL",
+      "status": "missing",
+      "rune_files": [],
+      "status_evidence": "Not yet implemented on Rune desktop: requires embedding a sandboxed opaque-origin CEF/webview HTML+JS frame inline inside native Rune session timeline rows with CSP injection, dynamic 160..640 px resizing, and a bidirectional JSON-RPC 2.0 postMessage bridge (/api/experimental/mcp/app/resource and /api/experimental/mcp/app/call) gated on GET /api/experimental/flag mcp_apps.",
+      "depends_on": "browser-engine inline sandboxed frame & JSON-RPC bridge",
+      "risks": "Requires apps/browser-engine protocol + ENGINE_REVISION bump, opaque-origin CSP enforcement, and inline timeline OSR viewport hosting inside crates/session-view.",
+      "workstream": "BROWSER-UI"
     }
   ],
   "browser_security_review": {
