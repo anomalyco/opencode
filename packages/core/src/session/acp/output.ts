@@ -88,13 +88,13 @@ export function output(
   const tools = new Map<string, Entry>()
   const unsupported = new Set<string>()
   let active: { type: "text" | "reasoning"; id: string } | undefined
-  const end = () => {
+  const endActive = () => {
     if (!active) return
     emit(active.type === "text" ? StreamEvent.textEnd({ id: active.id }) : StreamEvent.reasoningEnd({ id: active.id }))
     active = undefined
   }
   const tool = (update: ToolCallUpdate, request = false) => {
-    end()
+    endActive()
     let entry = tools.get(update.toolCallId)
     if (!entry) {
       entry = {
@@ -111,8 +111,8 @@ export function output(
     if (!entry.published && !fillsMissingTarget(entry.update, update)) entry.conflicting = true
     entry.update = mergeUpdate(entry.update, update)
     const terminal = entry.update.status === "completed" || entry.update.status === "failed"
-    const translated = adapter.normalize(entry.update, options?.cwd)
     if (!entry.published) {
+      const translated = adapter.normalize(entry.update, options?.cwd)
       const incomplete =
         !translated.permission &&
         (permissionKinds.has(entry.update.kind ?? "") ||
@@ -120,19 +120,19 @@ export function output(
           (entry.update.kind == null &&
             entry.update.name == null &&
             (entry.update.rawInput == null ||
-              (isRecord(entry.update.rawInput) && Object.keys(entry.update.rawInput).length === 0))))
+              (isRecord(entry.update.rawInput) && Object.keys(entry.update.rawInput).length === 0))) ||
+          adapter.waitForInput?.(translated.name, translated.input) === true)
       if (!terminal && !request && incomplete) return entry
       Object.assign(entry, translated, { published: true })
       emit(StreamEvent.toolCall({ id: entry.id, name: entry.name, providerExecuted: true, input: entry.input }))
     }
-    const currentInput = translated.name === entry.name ? translated.input : entry.input
     if (!terminal) {
-      const title = adapter.title?.(entry.name, entry.update, currentInput)
+      const title = adapter.title?.(entry.name, entry.update, entry.input)
       progress(entry.id, title ? { ...entry.update, title } : entry.update)
       return entry
     }
     entry.settled = true
-    const result = adapter.format(entry.name, entry.update, currentInput, options?.cwd)
+    const result = adapter.format(entry.name, entry.update, entry.input, options?.cwd)
     const formatted = unsupported.has(entry.id)
       ? {
           ...result,
@@ -164,7 +164,7 @@ export function output(
       if (update.sessionUpdate === "plan") {
         const todos = parseTodos(update.entries)
         if (!todos) return
-        end()
+        endActive()
         const id = crypto.randomUUID()
         emit(StreamEvent.toolCall({ id, name: TodoTool.name, providerExecuted: true, input: { todos } }))
         const summary = TodoTool.summarize(todos)
@@ -186,7 +186,7 @@ export function output(
       if (update.content.type !== "text" || !update.content.text) return
       const type = update.sessionUpdate === "agent_message_chunk" ? "text" : "reasoning"
       if (active?.type !== type) {
-        end()
+        endActive()
         active = { type, id: crypto.randomUUID() }
         emit(type === "text" ? StreamEvent.textStart({ id: active.id }) : StreamEvent.reasoningStart({ id: active.id }))
       }
@@ -249,6 +249,15 @@ export function output(
       }
       return { outcome: { outcome: "selected" as const, optionId: allow.optionId } }
     },
-    end,
+    end() {
+      endActive()
+      for (const entry of tools.values()) {
+        if (entry.published || entry.settled) continue
+        const translated = adapter.normalize(entry.update, options?.cwd)
+        if (adapter.waitForInput?.(translated.name, translated.input) !== true) continue
+        Object.assign(entry, translated, { published: true })
+        emit(StreamEvent.toolCall({ id: entry.id, name: entry.name, providerExecuted: true, input: entry.input }))
+      }
+    },
   }
 }

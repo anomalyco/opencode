@@ -467,6 +467,7 @@ export const make = Effect.gen(function* () {
                   stopListening()
                   selectedOwner.client.requestPermission = cancelled
                   selectedOwner.client.sessionUpdate = () => {}
+                  turn.end()
                   permissionLifetime.abort()
                   await Promise.allSettled(pendingPermissions)
                   selectedOwner.idle = setTimeout(

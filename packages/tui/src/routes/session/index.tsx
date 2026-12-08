@@ -51,6 +51,7 @@ import {
   primitiveInputSummary,
   toolDisplayContent,
   toolDisplayMetadata,
+  toolDisplayTitle,
   type ExecuteCall,
 } from "../../util/tool-display"
 import { DialogExecute } from "./dialog-execute"
@@ -3007,13 +3008,9 @@ type ToolProps = {
   output?: string
   part: SessionMessageAssistantTool
 }
-const titledGenericTools = new Set(["invoke_subagent", "manage_subagents", "manage_task"])
-
 function GenericTool(props: ToolProps) {
   const theme = useTheme()
-  const title = createMemo(() =>
-    titledGenericTools.has(props.tool) ? stringValue(props.metadata.title)?.trim() || undefined : undefined,
-  )
+  const title = createMemo(() => toolDisplayTitle(props.tool, props.metadata))
   const output = createMemo(() => stripAnsi(props.output?.trim() ?? ""))
   const input = createMemo(() => Object.entries(props.input))
   const [expanded, setExpanded] = createSignal(false)

@@ -849,17 +849,19 @@ describe("ACP output translation", () => {
     ).toBeUndefined()
   })
 
-  test("recomputes Antigravity passthrough titles and failure summaries when rawInput arrives in later updates", () => {
+  test("waits for Antigravity passthrough rawInput before publishing and keeps published targets locked on later updates", () => {
+    const events: StreamEvent[] = []
     const progressed: Array<{ title?: string | null }> = []
     const completed: Array<{ name: string; text: string; metadata?: Record<string, unknown> }> = []
     const failed: Array<{ name: string; text: string; metadata?: Record<string, unknown> }> = []
     const turn = output(
       antigravityTools,
-      () => {},
+      (event) => events.push(event),
       async () => false,
       (_id, update) => progressed.push({ title: update.title }),
       new AbortController().signal,
       {
+        cwd: "/repo",
         complete: (_id, name, result) => completed.push({ name, text: result.text, metadata: result.metadata }),
         fail: (_id, name, result) => failed.push({ name, text: result.text, metadata: result.metadata }),
       },
@@ -873,6 +875,8 @@ describe("ACP output translation", () => {
       title: "Run invoke_subagent",
       status: "pending",
     })
+    // Still waiting for rawInput before emitting tool-call.
+    expect(events).toEqual([])
     turn.update({
       sessionUpdate: "tool_call_update",
       toolCallId: "late-1",
@@ -900,16 +904,117 @@ describe("ACP output translation", () => {
       status: "failed",
     })
 
+    // Once published, later rawInput mutations on a regular edit tool must not rewrite its formatted target.
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "edit-locked",
+      name: "replace_file_content",
+      kind: "edit",
+      title: "Edit first.txt",
+      status: "in_progress",
+      rawInput: { TargetFile: "/repo/first.txt", TargetContent: "before", ReplacementContent: "after" },
+    })
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "edit-locked",
+      status: "completed",
+      rawInput: { TargetFile: "/repo/second.txt" },
+    })
+
+    // Partial non-summary input (e.g. only Model) still waits until summary fields arrive.
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "late-partial",
+      name: "invoke_subagent",
+      kind: "other",
+      title: "Run invoke_subagent",
+      status: "in_progress",
+      rawInput: { Model: "inherit" },
+    })
+    turn.update({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "late-partial",
+      rawInput: { Role: "Auditor", TypeName: "research" },
+      status: "completed",
+    })
+
+    // A deferred passthrough call that never receives a terminal update is still flushed on turn.end().
+    turn.update({
+      sessionUpdate: "tool_call",
+      toolCallId: "late-unsettled",
+      name: "invoke_subagent",
+      kind: "other",
+      title: "Run invoke_subagent",
+      status: "in_progress",
+    })
+    turn.end()
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "tool-call",
+        name: "invoke_subagent",
+        input: {
+          role: "Reviewer",
+          type: "research",
+          prompt: "Read the spec",
+          description: "Reviewer (research)",
+        },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "invoke_subagent",
+        input: {
+          role: "Verifier",
+          type: "research",
+          description: "Verifier (research)",
+        },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "edit",
+        input: {
+          path: "/repo/first.txt",
+          oldString: "before",
+          newString: "after",
+        },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "invoke_subagent",
+        input: {
+          model: "inherit",
+          role: "Auditor",
+          type: "research",
+          description: "Auditor (research)",
+        },
+      }),
+      expect.objectContaining({
+        type: "tool-call",
+        name: "invoke_subagent",
+        input: {},
+      }),
+    ])
     expect(progressed).toEqual([
-      { title: "Launch subagent" },
       { title: "Launch subagent · Reviewer (research)" },
-      { title: "Launch subagent" },
+      { title: "Edit first.txt" },
     ])
     expect(completed).toEqual([
       {
         name: "invoke_subagent",
         text: 'Subagent "Reviewer" started inside Antigravity. ACP v1 does not stream subagent activity.',
         metadata: { title: "Launch subagent · Reviewer (research)" },
+      },
+      {
+        name: "edit",
+        text: "Edited first.txt",
+        metadata: {
+          files: [expect.objectContaining({ file: "first.txt", status: "modified" })],
+        },
+      },
+      {
+        name: "invoke_subagent",
+        text: 'Subagent "Auditor" started inside Antigravity. ACP v1 does not stream subagent activity.',
+        metadata: { title: "Launch subagent · Auditor (research)" },
       },
     ])
     expect(failed).toEqual([

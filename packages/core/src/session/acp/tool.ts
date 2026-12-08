@@ -20,6 +20,7 @@ export type ToolAdapter = {
   normalize: (update: ToolCallUpdate, cwd?: string) => NormalizedTool
   format: (name: string, update: ToolCallUpdate, input: Record<string, unknown>, cwd?: string) => ToolResult
   title?: (name: string, update: ToolCallUpdate, input: Record<string, unknown>) => string | undefined
+  waitForInput?: (name: string, input: Record<string, unknown>) => boolean
 }
 
 // Unmapped ACP tools avoid colliding with OpenCode's built-in tool renderers.

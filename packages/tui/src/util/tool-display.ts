@@ -48,6 +48,14 @@ export function webSearchProviderLabel(provider: unknown) {
   return name ? `Web Search via ${name}` : "Web Search"
 }
 
+const titledTools = new Set(["invoke_subagent", "manage_subagents", "manage_task"])
+
+export function toolDisplayTitle(tool: string, metadata: Record<string, unknown>) {
+  if (!titledTools.has(tool)) return undefined
+  const title = metadata.title
+  return typeof title === "string" && title.trim() ? title.trim() : undefined
+}
+
 export function toolDisplayMetadata(state: unknown): Record<string, unknown> {
   if (!state || typeof state !== "object" || Array.isArray(state)) return {}
   if (!("status" in state) || state.status === "streaming") return {}
