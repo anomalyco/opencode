@@ -207,6 +207,19 @@ pub fn read_kept(prompt: &Value) -> Vec<(usize, String, String)> {
         .collect()
 }
 
+/// Puts what [`read_kept`] read into `prompt`, in each file that still has the uri it was read for; whether any.
+pub fn put_kept(prompt: &mut Value, read: Vec<(usize, String, String)>) -> bool {
+    let mut changed = false;
+    for (index, uri, data) in read {
+        let file = prompt.get_mut("files").and_then(Value::as_array_mut).and_then(|files| files.get_mut(index));
+        if let Some(file) = file.filter(|file| file["uri"].as_str() == Some(uri.as_str())) {
+            file["uri"] = Value::String(data);
+            changed = true;
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -223,5 +236,13 @@ mod tests {
         std::fs::remove_file(kept["files"][0]["path"].as_str().unwrap()).unwrap();
         assert!(super::read_kept(&kept).is_empty());
         assert_eq!(super::sendable(&kept, true, None).1, ["a.png"]);
+    }
+
+    /// A read that lands after its prompt left the composer finds no file to put its bytes in.
+    #[test]
+    fn a_kept_read_after_its_prompt_left_changes_nothing() {
+        let mut cleared = json!({ "text": "", "files": [] });
+        let read = vec![(0, "file:///s/a.png".to_owned(), "data:image/png;base64,iVBO".to_owned())];
+        assert!(!super::put_kept(&mut cleared, read));
     }
 }

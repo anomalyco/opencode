@@ -624,16 +624,7 @@ impl Inner {
         self.app.spawn(async move { tokio::task::spawn_blocking(read).await.unwrap_or_default() }, move |_, read| {
             let Some(inner) = weak.upgrade().filter(|inner| inner.restores.get() == restore) else { return };
             let waiting = inner.kept.take().and_then(|(_, waiting)| waiting);
-            let mut prompt = inner.prompt.borrow_mut();
-            let mut changed = false;
-            for (index, uri, data) in read {
-                let file = prompt.get_mut("files").and_then(Value::as_array_mut).and_then(|files| files.get_mut(index));
-                if let Some(file) = file.filter(|file| file["uri"].as_str() == Some(uri.as_str())) {
-                    file["uri"] = Value::String(data);
-                    changed = true;
-                }
-            }
-            drop(prompt);
+            let changed = super::media::put_kept(&mut inner.prompt.borrow_mut(), read);
             if changed {
                 inner.parts_changed();
             }
