@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Media, Message } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { MediaLimit } from "../src/session/media-limit.js"
-import { boundMedia, countMedia, totalMediaBytes } from "../src/session/model-request.js"
+import { boundMedia, measureMedia } from "../src/session/model-request.js"
 import type { SessionRunnerModel } from "../src/session/runner/model.js"
 import { SessionSchema } from "../src/session/schema.js"
 
@@ -17,6 +17,7 @@ describe("MediaLimit.parseMediaCountLimit", () => {
         50,
       ],
       ["Total number of images exceeds the maximum allowed of 20.", ["image"], 20],
+      ["too many images: maximum allowed for model gemini-4-neon is 10, got 12", ["image"], 10],
       ["At most 8 image(s) may be provided in one prompt.", ["image"], 8],
       ["[invalid_parameter] Image count exceeds limit: 101 (max: 100)", ["image"], 100],
       ["Exceeded maximum number of images (50) allowed in the request.", ["image"], 50],
@@ -46,17 +47,17 @@ describe("MediaLimit.parseMediaCountLimit", () => {
 
     const five = Array.from({ length: 5 }, (_, i) => img(i))
     expect(removed(boundMedia(five, overrides))).toBe(2)
-    expect(countMedia(boundMedia(five, overrides)).image).toBe(3)
+    expect(measureMedia(boundMedia(five, overrides)).counts.image).toBe(3)
 
     // Adding a 6th image leaves 4 retained (<= trigger 4), so the removed prefix does not move.
     const six = [...five, img(5)]
     expect(removed(boundMedia(six, overrides))).toBe(2)
-    expect(countMedia(boundMedia(six, overrides)).image).toBe(4)
+    expect(measureMedia(boundMedia(six, overrides)).counts.image).toBe(4)
 
     // A 7th image crosses trigger 4 and trims down to target 3.
     const seven = [...six, img(6)]
     expect(removed(boundMedia(seven, overrides))).toBe(4)
-    expect(countMedia(boundMedia(seven, overrides)).image).toBe(3)
+    expect(measureMedia(boundMedia(seven, overrides)).counts.image).toBe(3)
   })
 
   test("totalBytes drops a single oversized file while keeping a smaller follow-up file", () => {
@@ -73,13 +74,13 @@ describe("MediaLimit.parseMediaCountLimit", () => {
     const overrides: MediaLimit.Bounds = { totalBytes: { trigger: 999, target: 499 } }
 
     const first = boundMedia([huge], overrides)
-    expect(totalMediaBytes(first)).toBe(0)
+    expect(measureMedia(first).bytes).toBe(0)
     expect(first[0]?.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("PDF was removed") })
 
     const second = boundMedia([huge, small], overrides)
     expect(second[0]?.content[0]).toMatchObject({ type: "text" })
     expect(second[1]).toBe(small)
-    expect(totalMediaBytes(second)).toBe(100)
+    expect(measureMedia(second).bytes).toBe(100)
   })
 
   test("shares explicit request caps across the route, while keeping unnumbered halving and per-turn caps per session", () => {

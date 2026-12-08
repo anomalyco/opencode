@@ -257,7 +257,7 @@ export const make = Effect.gen(function* () {
         }
 
         if (
-          !publisher.record().outputStarted &&
+          !recorded.outputStarted &&
           streamFailure instanceof AIError &&
           (streamFailure.details.kind === "context-overflow" || streamFailure.details.kind === "payload-too-large") &&
           (yield* restore(input.recoverOverflow))

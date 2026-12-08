@@ -280,9 +280,12 @@ export const unsupportedParts = (
 ) =>
   replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, media.data, capabilities, provider, api))
 
+const mediaKind = (mime: string): MediaLimit.MediaKind | undefined => mimeToModality(Mime.essence(mime))
+
 const removedNote = (media: { mime: string; name: string | undefined }) => {
-  if (isImage(media.mime)) return IMAGE_REMOVED
-  const label = isPdf(media.mime) ? "PDF" : isAudio(media.mime) ? "audio" : isVideo(media.mime) ? "video" : "attachment"
+  const kind = mediaKind(media.mime)
+  if (kind === "image") return IMAGE_REMOVED
+  const label = kind === "pdf" ? "PDF" : (kind ?? "attachment")
   return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
 }
 
@@ -301,111 +304,67 @@ const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, si
   }
 }
 
-const collectSizes = (messages: LLMRequest["messages"], matches: (mime: string) => boolean) => {
-  const sizes: Array<number> = []
+/** Counts sendable media parts per kind and sums their inline byte size in `boundMedia` units. */
+export const measureMedia = (messages: LLMRequest["messages"]) => {
+  const counts = { image: 0, pdf: 0, video: 0, audio: 0 }
+  let bytes = 0
   forEachMedia(messages, (mime, size) => {
-    if (matches(mime)) sizes.push(size)
+    const kind = mediaKind(mime)
+    if (kind === undefined) return
+    counts[kind]++
+    bytes += size
   })
-  return sizes
-}
-
-/** Counts sendable media parts per kind in the shaped request messages. */
-export const countMedia = (messages: LLMRequest["messages"]): MediaLimit.MediaCounts => {
-  let image = 0
-  let pdf = 0
-  let video = 0
-  let audio = 0
-  forEachMedia(messages, (mime) => {
-    if (isImage(mime)) image++
-    else if (isPdf(mime)) pdf++
-    else if (isVideo(mime)) video++
-    else if (isAudio(mime)) audio++
-  })
-  return { image, pdf, video, audio }
-}
-
-/** Sums inline media payload size using the same units enforced by `boundMedia`. */
-export const totalMediaBytes = (messages: LLMRequest["messages"]) => {
-  let total = 0
-  forEachMedia(messages, (mime, size) => {
-    if (isAnyMedia(mime)) total += size
-  })
-  return total
+  return { counts, bytes }
 }
 
 /** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
 export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLimit.Bounds) => {
-  const imageSizes: Array<number> = []
-  const avSizes: Array<number> = []
-  forEachMedia(messages, (mime, size) => {
-    if (isImage(mime)) {
-      imageSizes.push(size)
-      return
-    }
-    if (isAudioVideo(mime)) avSizes.push(size)
-  })
   const base = bound(
     bound(
       messages,
-      imageSizes,
-      isImage,
+      (mime) => mediaKind(mime) === "image",
       { bytes: IMAGE_BYTES_TRIGGER },
       { bytes: IMAGE_BYTES_TARGET },
-      () => IMAGE_REMOVED,
     ),
-    avSizes,
-    isAudioVideo,
+    (mime) => {
+      const kind = mediaKind(mime)
+      return kind === "audio" || kind === "video"
+    },
     AUDIO_VIDEO_TRIGGER,
     AUDIO_VIDEO_TARGET,
-    removedNote,
   )
   if (overrides === undefined) return base
-  const counted = KIND_MATCHERS.reduce((current, [kind, matches]) => {
+  const counted = MediaLimit.KINDS.reduce((current, kind) => {
     const cap = overrides.counts?.[kind]
     if (cap === undefined) return current
     return bound(
       current,
-      collectSizes(current, matches),
-      matches,
+      (mime) => mediaKind(mime) === kind,
       { bytes: Infinity, count: cap.trigger },
       { bytes: Infinity, count: cap.target },
-      removedNote,
     )
   }, base)
   if (overrides.totalBytes === undefined) return counted
   return bound(
     counted,
-    collectSizes(counted, isAnyMedia),
-    isAnyMedia,
+    (mime) => mediaKind(mime) !== undefined,
     { bytes: overrides.totalBytes.trigger },
     { bytes: overrides.totalBytes.target },
-    removedNote,
   )
 }
-
-const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
-const isPdf = (mime: string) => Mime.essence(mime) === "application/pdf"
-const isAudio = (mime: string) => mime.toLowerCase().startsWith("audio/")
-const isVideo = (mime: string) => mime.toLowerCase().startsWith("video/")
-const isAudioVideo = (mime: string) => isAudio(mime) || isVideo(mime)
-const isAnyMedia = (mime: string) => isImage(mime) || isPdf(mime) || isAudioVideo(mime)
-const KIND_MATCHERS: ReadonlyArray<readonly [MediaLimit.MediaKind, (mime: string) => boolean]> = [
-  ["image", isImage],
-  ["pdf", isPdf],
-  ["video", isVideo],
-  ["audio", isAudio],
-]
 
 type Budget = { readonly bytes: number; readonly count?: number }
 
 const bound = (
   messages: LLMRequest["messages"],
-  sizes: ReadonlyArray<number>,
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
-  removed: (media: { mime: string; name: string | undefined }) => string,
 ) => {
+  const sizes: Array<number> = []
+  forEachMedia(messages, (mime, size) => {
+    if (matches(mime)) sizes.push(size)
+  })
   if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
@@ -422,7 +381,7 @@ const bound = (
   let index = 0
   return replaceMedia(messages, (media) => {
     if (!matches(media.mime)) return
-    return index++ < cut ? removed(media) : undefined
+    return index++ < cut ? removedNote(media) : undefined
   })
 }
 
