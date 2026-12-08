@@ -153,6 +153,16 @@ test("with full_codemode, execute names Bun's file APIs instead of ruling out fi
   expect(description.split("\n")[0]).toBe(
     "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results.",
   )
+  // claude-agent serves tools over MCP, which cuts every description at 2048 characters.
+  const longest = CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: { full: true, agents: false, repl: true },
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
+    permission: allowAll,
+    services: codeModeServices(process.cwd()),
+  }).description
+  expect(longest).toContain("Persistent REPL")
+  expect(longest.length).toBeLessThanOrEqual(2048)
 })
 
 test("canonical execution distinguishes declared, model-only, and raw schema outputs", async () => {
