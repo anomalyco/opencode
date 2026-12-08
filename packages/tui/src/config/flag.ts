@@ -28,6 +28,13 @@ export function useRichMedia() {
   return () => flagEnabled("rich_media", config.data.experimental, app.channel)
 }
 
+/** Reactive accessor for the `home_activity` feature flag. */
+export function useHomeActivity() {
+  const config = useConfig()
+  const app = useTuiApp()
+  return () => flagEnabled("home_activity", config.data.experimental, app.channel)
+}
+
 /**
  * Whether the transcript shows the files tools return: with rich media unless `session.image_preview` is false, and
  * otherwise only when it is true.

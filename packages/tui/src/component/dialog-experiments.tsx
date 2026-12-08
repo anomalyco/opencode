@@ -47,6 +47,12 @@ export const experiments: Experiment[] = [
     description: "Inline video, a fullscreen media viewer and picture-in-picture",
     flag: "rich_media",
   },
+  {
+    id: "home_activity",
+    title: "Home activity",
+    description: "Show yearly session activity and usage on Home",
+    flag: "home_activity",
+  },
 ]
 
 export function DialogExperiments() {
