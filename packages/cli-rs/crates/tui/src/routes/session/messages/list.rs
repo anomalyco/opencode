@@ -21,7 +21,7 @@ use opencode_api::generated::{
 use opencode_local::cli_config::{Markdown as MarkdownMode, Resolved, TurnTokens, Visibility};
 use opencode_plugin::claim::ToolClaims;
 use opencode_store::location::{Catalog, Location};
-use opencode_store::{LoadMore, MessageKey, Parts, State};
+use opencode_store::{Keep, LoadMore, MessageKey, Parts, State, Window};
 use opencode_ui::markdown::CodeBlockRenderers;
 use opencode_ui::theme::ThemeMode;
 use opencode_ui::tool_info::ToolKind;
@@ -40,6 +40,8 @@ pub const TAIL_ROWS: usize = 40;
 pub const BACKFILL_CHUNK: usize = 60;
 /// The rows, by weight, the window keeps past the edge of the view it moves away from.
 pub const MARGIN: usize = BACKFILL_CHUNK;
+/// Older pages a turn cut by the oldest page boundary reads before it gives up on its prompt.
+const BOUNDARY_PAGES: u8 = 3;
 
 #[derive(Clone)]
 pub struct Transcript(Rc<Inner>);
@@ -182,12 +184,16 @@ struct Model {
     /// The height of the rows dropped above the view since the last layout, and the frame number then, so a same-frame
     /// resize anchors against the kept rows' future positions.
     dropped_above: Option<(u64, f32)>,
-    /// An older page is loading.
+    /// A page is loading.
     loading: bool,
+    /// The loaded messages stop short of the newest, at the last render: the window's end is not the tail.
+    detached: bool,
     /// Message navigation or its slack holds the view, so the bottom it reaches is not the tail.
     navigating: bool,
     /// Message count at the last group-boundary page request.
     boundary: Option<usize>,
+    /// Group-boundary pages read since the oldest row last was not a group.
+    boundary_pages: u8,
     width: Option<u16>,
     /// Counts the renders.
     revision: u64,
@@ -490,7 +496,17 @@ impl Transcript {
         if top > f64::from(inner.scroll.rect().height) {
             return false;
         }
-        inner.grow(tui, false) || inner.load_older(tui)
+        if inner.grow(tui, false) {
+            // A page ahead loads while the reader reads the rows that mounted, so reaching the top does not wait for it.
+            let model = inner.model.borrow();
+            let near = grouping::rows_before(&model.weights, model.window_start(), BACKFILL_CHUNK) == 0;
+            drop(model);
+            if near {
+                inner.load_older(tui, true);
+            }
+            return true;
+        }
+        inner.load_older(tui, false)
     }
 
     /// Publishes the transcript with `scroll` as its mover. Its moves, whatever moved it, and its resizes run the
@@ -782,6 +798,11 @@ impl Transcript {
         self.0.grow(tui, down)
     }
 
+    /// The oldest and newest message of the mounted rows (see [`opencode_store::LoadMore::keep`]).
+    pub fn keep(&self, tui: &Tui) -> Option<Keep> {
+        self.0.keep(tui)
+    }
+
     pub fn to_tail(&self, tui: &Tui) {
         self.clear_resize_pin();
         self.0.show(tui, Start::Tail, None);
@@ -803,7 +824,8 @@ impl Transcript {
         self.0.unstick(tui);
     }
 
-    /// Near the bottom of the mounted rows, mounts newer ones and drops the rows far above the view.
+    /// Near the bottom of the mounted rows, mounts newer ones and drops the rows far above the view. Short of the tail, a
+    /// newer page loads once the window comes near the last loaded row.
     pub fn reveal_newer(&self, tui: &Tui) -> bool {
         let inner = &self.0;
         let (_, top) = inner.scroll.scroll_position();
@@ -812,7 +834,14 @@ impl Transcript {
         if top + viewport < content - viewport {
             return false;
         }
-        inner.grow(tui, true)
+        let grew = inner.grow(tui, true);
+        let model = inner.model.borrow();
+        let near = grouping::rows_after(&model.weights, model.window_end(), BACKFILL_CHUNK) >= model.specs.len();
+        drop(model);
+        if near {
+            inner.load_newer(tui);
+        }
+        grew
     }
 
     /// Mounted rows with their message and content y, top to bottom (`anchors.messagePositions`
@@ -885,7 +914,7 @@ impl Transcript {
     /// view must reach past the window's end before it can move. Returns whether there were rows to mount.
     pub fn mount_newer(&self, tui: &Tui) -> bool {
         let model = self.0.model.borrow();
-        if model.at_end() {
+        if model.rows_end() {
             return false;
         }
         let next = grouping::rows_after(&model.weights, model.window_end(), BACKFILL_CHUNK);
@@ -895,12 +924,26 @@ impl Transcript {
         true
     }
 
-    /// Loads every older page in one publication (`session.first`). The window stays until `done`
-    /// mounts the head; a failure reaches it as the error's message alone (`toast.error`).
-    pub fn load_all(&self, tui: &Tui, done: impl FnOnce(&Tui, Result<(), String>) + 'static) {
+    /// Moves the loaded messages to the first page (`session.first`), or to the page that holds message `around`,
+    /// unless they hold it already. The window stays until `done` mounts what loaded; a failure reaches it as the
+    /// error's message alone (`toast.error`).
+    pub fn load_window(
+        &self,
+        tui: &Tui,
+        around: Option<String>,
+        done: impl FnOnce(&Tui, Result<(), String>) + 'static,
+    ) {
         let Some(session) = self.session() else { return };
+        let window = around.map_or(Window::First, Window::Around);
+        let loaded = tui.data.read(|state| match &window {
+            Window::Around(id) => state.message(&session, id).is_some(),
+            _ => !state.has_more_messages(&session),
+        });
+        if loaded {
+            return done(tui, Ok(()));
+        }
         tui.app.spawn(
-            tui.data.message_load_more(&session, LoadMore { all: true, ..LoadMore::default() }),
+            tui.data.message_window(&session, window, None),
             bind!(self.0.this, |inner, _, result| {
                 let Some(tui) = inner.tui.upgrade() else { return };
                 done(&tui, result.map_err(|error| error.tui_message()));
@@ -919,7 +962,13 @@ impl Model {
         window_end(self.end.map(|end| end.index(&self.specs)), self.window_start(), self.specs.len())
     }
 
+    /// The window reaches the newest row, and the loaded messages reach the tail.
     fn at_end(&self) -> bool {
+        !self.detached && self.rows_end()
+    }
+
+    /// The window reaches the newest loaded row.
+    fn rows_end(&self) -> bool {
         self.end.is_none() || self.window_end() >= self.specs.len()
     }
 
@@ -1533,6 +1582,7 @@ impl Inner {
         let layout = (self.scroll.content_view().rect().height, tui.app.frame_number());
         let stops = tui.data.read(|state| {
             let visible = Visible::of(state, &session);
+            self.model.borrow_mut().detached = state.has_newer_messages(&session);
             let plan = self.model.borrow().plan(state, &visible, &self.groups, layout);
             let mut mounted = std::mem::take(&mut self.model.borrow_mut().mounted);
             let cx = self.context(tui, state, &visible, (&paint, &keys), plan.legacy, find.as_ref());
@@ -1742,12 +1792,16 @@ impl Inner {
     /// The background hint and the revert banner after the rows.
     fn trailing(&self, tui: &Tui, visible: &Visible<'_>, keys: &Keys) {
         self.background.update(visible.lookup.visible, keys.background.as_deref(), errors::now());
+        // Short of the tail, the banner shows only when the loaded messages reach what a staged revert takes back, and
+        // counts those as the least it takes back.
+        let detached = self.model.borrow().detached;
         let revert = visible
             .info
             .and_then(|info| info.revert.as_ref())
+            .filter(|revert| !detached || visible.all.iter().any(|message| message.id() == revert.message_id.as_str()))
             .map(|revert| (revert.message_id.as_str(), revert.files.as_deref().unwrap_or_default()));
         let width = usize::from(self.model.borrow().content_width(tui));
-        self.revert.update(visible.session, revert, visible.all, keys.redo.as_deref(), width);
+        self.revert.update(visible.session, revert, visible.all, detached, keys.redo.as_deref(), width);
     }
 
     fn context<'a>(
@@ -1798,17 +1852,26 @@ impl Inner {
     }
 
     /// `completeGroupBoundary`: a page boundary can cut the oldest group in half, so while the oldest row is a
-    /// group, older pages load until something precedes it. The footer's turn duration needs that turn's prompt.
+    /// group, older pages load until something precedes it, at most [`BOUNDARY_PAGES`] of them (a deviation: TS reads
+    /// on). The footer's turn duration needs that turn's prompt.
     fn complete_group_boundary(&self, tui: &Tui) {
-        let model = self.model.borrow();
-        let group = !model.loading && matches!(model.specs.first(), Some(Spec::Group(_)));
-        let Some(session) = group.then(|| model.session.clone()).flatten() else { return };
+        let mut model = self.model.borrow_mut();
+        // Short of the tail, the oldest rows are pages the window dropped, not a cut turn the footer needs.
+        if model.loading || model.detached {
+            return;
+        }
+        if !matches!(model.specs.first(), Some(Spec::Group(_))) {
+            model.boundary_pages = 0;
+            return;
+        }
+        let Some(session) = model.session.clone().filter(|_| model.boundary_pages < BOUNDARY_PAGES) else { return };
         drop(model);
         let count = tui.data.read(|state| state.has_more_messages(&session).then(|| state.messages(&session).len()));
         // A page that adds nothing would otherwise load again forever.
         let Some(count) = count.filter(|count| self.model.borrow().boundary != Some(*count)) else { return };
         let mut model = self.model.borrow_mut();
         (model.boundary, model.loading) = (Some(count), true);
+        model.boundary_pages += 1;
         drop(model);
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore::default()),
@@ -1872,7 +1935,7 @@ impl Inner {
     /// row that way.
     fn grow(&self, tui: &Tui, down: bool) -> bool {
         let model = self.model.borrow();
-        if if down { model.at_end() } else { model.window_start() == 0 } {
+        if if down { model.rows_end() } else { model.window_start() == 0 } {
             return false;
         }
         drop(model);
@@ -2024,17 +2087,26 @@ impl Inner {
         visible
     }
 
-    fn load_older(&self, tui: &Tui) -> bool {
+    /// Loads an older page, which mounts at once unless it is a `prefetch` the window reaches later. Past
+    /// [`opencode_store::MAX_MESSAGES`], the newest pages a page below the mounted rows drop.
+    fn load_older(&self, tui: &Tui, prefetch: bool) -> bool {
         let Some(session) = self.model.borrow().session.clone() else { return false };
-        if self.model.borrow().loading || !tui.data.read(|state| state.has_more_messages(&session)) {
+        if !tui.data.read(|state| state.has_more_messages(&session)) {
             return false;
         }
+        let keep = self.keep(tui);
         let mut model = self.model.borrow_mut();
-        (model.loading, model.start) = (true, Start::Top);
+        if !prefetch {
+            // A page already loading mounts when it lands.
+            model.start = Start::Top;
+            self.hint.visible(true);
+        }
+        if std::mem::replace(&mut model.loading, true) {
+            return false;
+        }
         drop(model);
-        self.hint.visible(true);
         tui.app.spawn(
-            tui.data.message_load_more(&session, LoadMore::default()),
+            tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
             bind!(self.this, |inner, _, result| {
                 inner.model.borrow_mut().loading = false;
                 inner.hint.visible(false);
@@ -2049,6 +2121,54 @@ impl Inner {
             }),
         );
         true
+    }
+
+    /// Loads the next newer page while the loaded messages stop short of the tail. Past
+    /// [`opencode_store::MAX_MESSAGES`], the oldest pages a page above the mounted rows drop.
+    fn load_newer(&self, tui: &Tui) {
+        let Some(session) = self.model.borrow().session.clone() else { return };
+        if self.model.borrow().loading || !tui.data.read(|state| state.has_newer_messages(&session)) {
+            return;
+        }
+        let keep = self.keep(tui);
+        let mut model = self.model.borrow_mut();
+        model.loading = true;
+        // The page mounts as the reader moves on, not all at once; rows that drop above the window move the index of
+        // its end, so the end holds by its row.
+        let end = model.window_end();
+        if let Some(last) = end.checked_sub(1).and_then(|last| model.specs.get(last)) {
+            model.end = Some(End::After(last.key(), end));
+        }
+        drop(model);
+        tui.app.spawn(
+            tui.data.message_window(&session, Window::Newer, keep),
+            bind!(self.this, |inner, _, result| {
+                inner.model.borrow_mut().loading = false;
+                if let (Err(error), Some(tui)) = (result, inner.tui.upgrade()) {
+                    tui.toasts.error(error.tui_message());
+                }
+            }),
+        );
+    }
+
+    /// The oldest and newest message of the mounted rows: a page that loads drops pages only past these.
+    fn keep(&self, tui: &Tui) -> Option<Keep> {
+        let model = self.model.borrow();
+        let session = model.session.as_ref()?;
+        tui.data.read(|state| {
+            let transcript = state.transcript(session)?;
+            let mut span: Option<(usize, usize)> = None;
+            for spec in &model.specs[model.window_start()..model.window_end()] {
+                spec.messages(&mut |key| {
+                    if let Some(at) = transcript.position(key) {
+                        span = Some(span.map_or((at, at), |(first, last)| (first.min(at), last.max(at))));
+                    }
+                });
+            }
+            let (first, last) = span?;
+            let id = |at: usize| transcript.items()[at].id().to_owned();
+            Some(Keep { oldest: id(first), newest: id(last) })
+        })
     }
 }
 

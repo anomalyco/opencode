@@ -565,7 +565,7 @@ fn store_reread() {
     let data = runtime.block_on(async { Data::local(client, options) });
     runtime.block_on(async {
         data.message_sync(&id).await.unwrap();
-        data.message_load_more(&id, LoadMore { all: true, cancel: None }).await.unwrap();
+        data.message_load_more(&id, LoadMore { all: true, cancel: None, keep: None }).await.unwrap();
     });
     let probe = Probe::start();
     data.message_invalidate(&id);
