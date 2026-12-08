@@ -137,4 +137,5 @@ pub(crate) const ORDER: &[&str] = &[
     "Tabs/Snooze",
     "Prototypes/Readability",
     "Prototypes/Tables",
+    "Timeline/Status traces",
 ];

@@ -150,10 +150,16 @@ pub const WORKING_DIRECTION: Knob = Knob::choice("Direction", &["Left to right",
 /// Seconds of rest between passes.
 pub const WORKING_PAUSE: Knob = Knob::new("Pause", 0.0, 3.0, 0.0).step(0.05).about("Seconds of rest between Working sweeps");
 
+/// The status line's steadiness (`working::steady`): a new activity shows once it has read steady
+/// this long, so a 10 ms thought between two calls never flashes Thinking.
+pub const STATUS_SETTLE: Knob = Knob::new("Status settle", 0.0, 1.0, 0.25).step(0.05).about("Seconds a new status must hold first");
+/// The least a status shows before the next replaces it.
+pub const STATUS_DWELL: Knob = Knob::new("Status dwell", 0.0, 1.5, 0.5).step(0.05).about("Least seconds a status stays shown");
+
 pub const WORKING: Group = Group::new(
     "Working",
     "working",
-    &[WORKING_PACE, WORKING_SPEED, WORKING_PERIOD, WORKING_BAND, WORKING_UNIT, WORKING_INTENSITY, WORKING_SOFTNESS, WORKING_DIRECTION, WORKING_PAUSE],
+    &[WORKING_PACE, WORKING_SPEED, WORKING_PERIOD, WORKING_BAND, WORKING_UNIT, WORKING_INTENSITY, WORKING_SOFTNESS, WORKING_DIRECTION, WORKING_PAUSE, STATUS_SETTLE, STATUS_DWELL],
 );
 
 /// Bit-exact stamp of all 9 `WORKING_*` shimmer knobs for `TurnTail` memo invalidation.

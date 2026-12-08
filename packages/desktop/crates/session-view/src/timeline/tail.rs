@@ -213,6 +213,24 @@ pub(super) fn sync_fades<S: TimelineHost>(
     Some(f.visible_mask(tk))
 }
 
+/// Inline heading for a grouped `Thinking` status line when collapsed (`!thought_open`): the live
+/// trailing thought's heading if present, else the heading `working::Steady` holds across its dwell
+/// after the thought ended.
+pub(super) fn thought_heading<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    live_thought: Option<&crate::working::LiveThoughts<'_>>,
+    thought_open: bool,
+) -> Option<String> {
+    if thought_open {
+        return None;
+    }
+    if let Some(h) = live_thought.and_then(|lt| lt.heading.as_deref()) {
+        return Some(h.to_owned());
+    }
+    s.working_state().steady.borrow().heading(session).map(str::to_owned)
+}
+
 /// The run's turn's tail (`StatusLane`): the status line while it runs (`busy`; Working, or what
 /// it waits on, `working::status`), then reply `reply`'s Copy footer in the same lane. `run_key`:
 /// the run's first prompt, which keys its fades, so a new run's lane lands at once and a steer
@@ -250,7 +268,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
     let compacting = live_compaction(t, revert);
     let working = working_shown(tail_state, &detail, compacting);
-    let words = crate::working::status(s, session, run);
+    let words = crate::working::status(s, run);
     let retry = match tail_state {
         TurnTailState::Live(LiveActivity::Retrying) => crate::run_state::open_retry(t, revert).map(|r| retry_note(s, p, r)),
         _ => None,
@@ -270,17 +288,15 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     // (39.4 pt) lane heights settle while the reply is still climbing -> 0.0 pt shift at turn end!
     let footer = lane_footer(last_text, has_text, interrupted, sources.is_some());
     let delay_working_in = fades.is_some_and(|f| f.footer.is_visible_for(&tk) || f.interrupted.is_visible_for(&tk));
-    let live_thought = (is_thinking && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Grouped)
+    let grouped_thinking = is_thinking && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Grouped;
+    let live_thought = grouped_thinking
         .then(|| crate::working::live_thoughts(&t.messages[..t.visible_len(revert)], &detail))
         .flatten();
     let default_open = detail.expanded(crate::detail::Category::Thinking);
     let thought_open = live_thought.as_ref().is_some_and(|lt| lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open));
     let thought_closing = live_thought.as_ref().is_some_and(|lt| lt.has_details && !thought_open && crate::disclosure::is_shutting(s, &lt.key));
-    let thought_heading = live_thought
-        .as_ref()
-        .filter(|_| !thought_open)
-        .and_then(|lt| lt.heading.as_ref())
-        .map(|h| (format!("status-thought-{session}"), h.clone()));
+    let heading = grouped_thinking.then(|| thought_heading(s, session, live_thought.as_ref(), thought_open)).flatten();
+    let thought_heading = heading.as_ref().map(|h| (format!("status-thought-{session}"), h.clone()));
     let thought_hold = format!("{row_key}/lane");
     // Collapse-only fallback for `sweeps_end`: skip walking reasoning text while shut or closing.
     let thought_hint = live_thought.as_ref().filter(|_| thought_open).map_or(0.0, |lt| crate::style::thought_height_hint(&lt.parts));
@@ -291,7 +307,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
         row: row_key.to_owned(),
         hold: thought_hold.clone(),
         hint: thought_hint,
-        label: match (!thought_open).then_some(lt.heading.as_deref()).flatten() {
+        label: match heading.as_deref() {
             Some(head) => format!("{} {head}", opencode_i18n::t!("ui.sessionTurn.status.thinking")),
             None => opencode_i18n::t!("ui.sessionTurn.status.thinking").to_string(),
         },

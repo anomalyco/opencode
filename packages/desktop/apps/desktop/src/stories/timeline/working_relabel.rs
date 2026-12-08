@@ -16,7 +16,7 @@ const KEYS: &[Trigger] = &[replay(open)];
 const STEP: &str = "msg_zzzzrelabel_a";
 
 /// Shell calls as (start, how long), in seconds from the run's start: some short, some long,
-/// with Working between them for longer than its hold.
+/// with Working between them for longer than the line's settle (`working::Steady`).
 const CALLS: &[(f64, f64)] = &[(1.2, 1.1), (3.1, 0.7), (4.6, 1.6), (7.0, 0.5), (8.3, 1.3)];
 
 /// How long the run lasts.

@@ -12,15 +12,16 @@
 //!
 //! The active session's last lane fades Working and Interrupted on [`Fade`] tracks: what the
 //! server brings lands in a commit no input caused, which mounts and unmounts at once. Its
-//! words change in one slot ([`WordMorph`]), and "Waiting for shell" or Thinking holds a moment
-//! when the run drops back to Working ([`Hold`]), so calls and thoughts back to back don't flap
-//! the line.
+//! words change in one slot ([`WordMorph`]), and only once the run has read steady a moment
+//! ([`Steady`]), so calls and thoughts back to back don't flap the line.
 
 use std::collections::HashMap;
 
 mod fade;
 mod heading;
+mod steady;
 pub use fade::{Fade, Fades};
+pub(crate) use steady::{Steady, Timing};
 pub use heading::{STAGGER as HEADING_STAGGER, heading_row, heading_row_with, reasoning_heading};
 
 use rune::{Color, Easing, El, LoopSpec, TextStyle, el, text};
@@ -65,8 +66,10 @@ pub struct Working {
     shown: Option<(String, &'static str)>,
     /// Working's words and Interrupted fading on the active session's last lane.
     pub fades: Fades,
-    /// "Waiting for shell" holding after its call returned.
-    hold: Hold,
+    /// The active session's status line held steady over a run's quick back-and-forth.
+    /// Interior-mutable so suppressed sub-settle blips arm their wake timer without dirtying
+    /// `Tracked<Working>`; visible transitions still write through `working_state_mut` in `sync`.
+    pub(crate) steady: std::cell::RefCell<Steady>,
     /// Synchronized turn-end handoff state for the active session's last lane.
     handoff: Handoff,
     /// Last live activity seen on the active session while settling, so `Handoff::Settling`
@@ -97,53 +100,6 @@ struct TurnInfoCache {
     info: Option<TurnInfo>,
 }
 
-/// How long "Waiting for shell" or Thinking holds once the run drops back to plain Working:
-/// the next call or thought usually follows within a few hundred milliseconds, and Working
-/// shown for less than this only flickers between them. Anything else the run moves on to
-/// (Thinking, a shell, a wait on the user, a retry, the turn ending) shows at once.
-const HOLD: f64 = 0.45;
-
-/// The active session's status words held over a short gap between calls.
-#[derive(Clone, Debug, Default, PartialEq)]
-enum Hold {
-    #[default]
-    Steady,
-    /// `session`'s call returned: `words` show until `until` on the app clock, unless the run
-    /// moves on to something other than Working first.
-    Holding { session: String, words: &'static str, until: f64 },
-}
-
-/// What [`sync`] saw for the active session: the words its run reads as now (`raw`), and the
-/// words the line showed (`shown`), each with its session, at `now`.
-struct HoldSeen<'a> {
-    raw: Option<(&'a str, &'static str)>,
-    shown: Option<(&'a str, &'static str)>,
-    now: f64,
-}
-
-enum HoldNext<'a> { Keep, Steady, Start(&'a str, &'static str, f64) }
-
-/// The hold after `seen`, and the words the line shows: a drop from Waiting for shell back to
-/// Working holds the old words for [`HOLD`], so shells back to back read as one steady state
-/// rather than flashing Working between them. Thinking has its own live row, so it never holds
-/// in the status lane.
-fn hold_step<'a>(hold: &Hold, seen: HoldSeen<'a>) -> (HoldNext<'a>, Option<&'static str>) {
-    let Some((id, now)) = seen.raw else {
-        return (if matches!(hold, Hold::Steady) { HoldNext::Keep } else { HoldNext::Steady }, None);
-    };
-    let working = opencode_i18n::t!("session.timeline.status.working");
-    let held = [opencode_i18n::t!("session.timeline.status.waitingShell")];
-    match hold {
-        Hold::Holding { session, words, until } if session == id && now == working && seen.now < *until => (HoldNext::Keep, Some(*words)),
-        Hold::Steady if now == working && seen.shown.is_some_and(|(at, was)| at == id && held.contains(&was)) => {
-            let words = seen.shown.map_or(working, |(_, was)| was);
-            (HoldNext::Start(id, words, seen.now + HOLD), Some(words))
-        }
-        Hold::Steady => (HoldNext::Keep, Some(now)),
-        Hold::Holding { .. } => (HoldNext::Steady, Some(now)),
-    }
-}
-
 /// The sweep across a change of the label's words (Kit's design: Desktop's `TextShimmer` starts
 /// a new text's sweep afresh, `text-shimmer/machine.ts` has no such phase).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -165,24 +121,12 @@ pub enum Waiting {
 }
 
 /// The status line's words under a working turn (`timeline-next/status.ts`'s `timelineStatus`,
-/// [`LiveActivity::words`]): the active session's held words while they hold, else Working
-/// unless the turn waits on the user, on a shell command or on its subagents. The subagent wait
-/// is this app's own: official's status line goes with its session's own run, and here a session
-/// whose subagents still run stays live under it (`TimelineHost::is_session_live`), where Working
-/// read as the model thinking while nothing in the session itself ran.
-pub fn status<S: TimelineHost>(s: &S, session: &str, run: SessionRunState) -> &'static str {
-    if !run.is_running() {
-        return words_of(s, run);
-    }
-    match &s.working_state().hold {
-        Hold::Holding { session: at, words, .. } if at == session => words,
-        _ => words_of(s, run),
-    }
-}
-
-/// The run's own words, with no hold: the host's while it starts the session, then the
-/// storybook's label (its L), then the activity's.
-fn words_of<S: TimelineHost>(s: &S, run: SessionRunState) -> &'static str {
+/// [`LiveActivity::words`]): the host's while it starts the session, then the storybook's label
+/// (its L), then the activity's as [`Steady`] holds it. The subagent wait is this app's own:
+/// official's status line goes with its session's own run, and here a session whose subagents
+/// still run stays live under it (`TimelineHost::is_session_live`), where Working read as the
+/// model thinking while nothing in the session itself ran.
+pub fn status<S: TimelineHost>(s: &S, run: SessionRunState) -> &'static str {
     match run.activity() {
         Some(LiveActivity::Preparing(words)) => words,
         activity => s.working_state().label.unwrap_or_else(|| activity.map_or(opencode_i18n::t!("session.timeline.status.working"), LiveActivity::words)),
@@ -360,7 +304,6 @@ enum HandoffNext<'a> { Keep, Idle, Active(&'a str, &'a str, bool), Settling(&'a 
 struct SyncUpdate {
     active_sid: Option<String>,
     active_has_prose: bool,
-    hold: Option<Hold>,
     handoff: Option<Handoff>,
     shown: Option<Option<(String, &'static str)>>,
     relabel: Option<Relabel>,
@@ -373,6 +316,7 @@ fn eval_sync<S: TimelineHost>(
     active_sid: Option<&str>,
     active_live: bool,
     turn_info: Option<(&str, Option<&str>)>,
+    steady_changed: bool,
 ) -> Option<SyncUpdate> {
     let w = s.working_state();
     let active_draining = active_sid.zip(turn_info.and_then(|(_, r)| r)).is_some_and(|(id, mid)| s.line_hold().is_draining(id, mid));
@@ -381,15 +325,8 @@ fn eval_sync<S: TimelineHost>(
     let raw = active_run.and_then(|(id, run)| {
         let separate = s.timeline_detail().placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
         // Where Thinking stands apart, `Block::Thought { live: true }` stands in for the status lane.
-        (!(separate && run.activity() == Some(LiveActivity::Thinking))).then(|| (id, words_of(s, run)))
+        (!(separate && run.activity() == Some(LiveActivity::Thinking))).then(|| (id, status(s, run)))
     });
-    let (mut hold_next, mut held) = hold_step(&w.hold, HoldSeen { raw, shown: w.shown.as_ref().map(|(id, x)| (id.as_str(), *x)), now: clock });
-    // Clear "Waiting for shell" hold immediately once prose streams or the run stops.
-    let holding = matches!(hold_next, HoldNext::Start(..)) || (matches!(hold_next, HoldNext::Keep) && matches!(w.hold, Hold::Holding { .. }));
-    if active_has_prose && holding && raw.is_some_and(|(_, x)| x == opencode_i18n::t!("session.timeline.status.working")) {
-        hold_next = if matches!(w.hold, Hold::Steady) { HoldNext::Keep } else { HoldNext::Steady };
-        held = raw.map(|(_, x)| x);
-    }
     let handoff_next = match (&w.handoff, active_sid, turn_info) {
         (cur, Some(sid), Some((rk, r))) if active_live || active_draining => {
             if matches!(cur, Handoff::Active { session, run_key, saw_reply } if session == sid && run_key == rk && *saw_reply == r.is_some()) {
@@ -410,9 +347,21 @@ fn eval_sync<S: TimelineHost>(
         (Handoff::Idle, _, _) => HandoffNext::Keep,
         _ => HandoffNext::Idle,
     };
-    let words = raw.zip(held).map(|((id, _), words)| (id, words));
+    let live_activity = active_run.and_then(|(_, run)| run.activity());
+    let next_idle_or_settled = match handoff_next {
+        HandoffNext::Keep => matches!(w.handoff, Handoff::Idle | Handoff::Settled { .. }),
+        HandoffNext::Idle | HandoffNext::Settled(..) => true,
+        HandoffNext::Active(..) | HandoffNext::Settling(..) => false,
+    };
+    let next_activity = match (active_sid, live_activity) {
+        (Some(sid), Some(act)) => Some((sid, act)),
+        _ if next_idle_or_settled => None,
+        _ => w.last_activity.as_ref().map(|(sid, act)| (sid.as_str(), *act)),
+    };
+    let same_activity = w.last_activity.as_ref().map(|(sid, act)| (sid.as_str(), *act)) == next_activity;
+    let words = raw;
     let same_words = w.shown.as_ref().map(|(a, x)| (a.as_str(), *x)) == words;
-    let mut quiet = same_words && matches!(hold_next, HoldNext::Keep) && matches!(handoff_next, HandoffNext::Keep)
+    let mut quiet = !steady_changed && same_words && same_activity && matches!(handoff_next, HandoffNext::Keep)
         && !w.fades.due(clock) && pass_end(s, w).is_none_or(|end| clock < end) && w.since.keys().all(|id| s.is_session_live(id));
     if quiet {
         s.for_each_tracked_session(|id| if quiet { quiet = w.since.contains_key(id) || !s.is_session_live(id); });
@@ -424,11 +373,6 @@ fn eval_sync<S: TimelineHost>(
         (Some((a, old)), Some((b, new))) if a == b && old != &new => Some(relabeled(s, w, b, old, new, clock)),
         _ => None,
     };
-    let hold = match hold_next {
-        HoldNext::Keep => None,
-        HoldNext::Steady => Some(Hold::Steady),
-        HoldNext::Start(session, words, until) => Some(Hold::Holding { session: session.to_owned(), words, until }),
-    };
     let handoff = match handoff_next {
         HandoffNext::Keep => None,
         HandoffNext::Idle => Some(Handoff::Idle),
@@ -439,32 +383,33 @@ fn eval_sync<S: TimelineHost>(
     Some(SyncUpdate {
         active_sid: active_sid.map(str::to_owned),
         active_has_prose,
-        hold,
         handoff,
         shown: (!same_words).then(|| words.map(|(id, words)| (id.to_owned(), words))),
         relabel,
-        live_activity: active_run.and_then(|(_, run)| run.activity()),
+        live_activity,
     })
 }
 
 /// After the frame's events: starts the clock of each run that began and drops those that
 /// ended, and ends a pass a new label interrupted once it's over. True when what's drawn
-/// changed. It asks `tx` to wake when a fade finishes leaving, a finishing pass ends, or a
-/// status hold expires, so none waits on input that never comes.
+/// changed. It asks `tx` to wake when a fade finishes leaving, a finishing pass ends, or the
+/// status line's waiting activity may show, so none waits on input that never comes.
 pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     // Every poll comes here: with every live session counted, none ended, the active one's
-    // words as they were, no finishing pass over and no fade out, nothing below changes, so
-    // the state isn't written (a write marks it changed for every view that reads it).
+    // words and activity as they were, no finishing pass over and no fade out, nothing below
+    // changes, so the state isn't written (a write marks `Tracked<Working>` changed for every
+    // view that reads it). Suppressed sub-settle blips only arm `tx.wake_after` below.
+    let clock = s.clock();
+    s.working_state().poll_clock.set(clock);
+    let steady_changed = step_steady(s, clock);
     let sr: &S = s;
-    let clock = sr.clock();
-    sr.working_state().poll_clock.set(clock);
     let active_sid = sr.active_session_id();
     let active_live = active_sid.is_some_and(|id| sr.is_session_live(id));
     let need_turn_info = active_sid.is_some()
         && (active_live || !sr.line_hold().is_empty() || !matches!(sr.working_state().handoff, Handoff::Idle));
     let update = match active_sid.filter(|_| need_turn_info) {
-        Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info)),
-        None => eval_sync(sr, clock, active_sid, active_live, None),
+        Some(sid) => read_turn_info(sr, sid, |info| eval_sync(sr, clock, active_sid, active_live, info, steady_changed)),
+        None => eval_sync(sr, clock, active_sid, active_live, None, steady_changed),
     };
     let Some(update) = update else {
         arm(s, clock, tx);
@@ -473,10 +418,8 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     let active_sid = update.active_sid;
     let mut working = std::mem::take(s.working_state_mut());
     let handoff_changed = update.handoff.is_some();
-    let hold_changed = update.hold.is_some();
     let words_changed = update.shown.is_some();
     let fades_settled = working.fades.settle(clock);
-    if let Some(hold) = update.hold { working.hold = hold; }
     if let Some(handoff) = update.handoff { working.handoff = handoff; }
     if let Some(shown) = update.shown { working.shown = shown; }
     let next_activity = match (active_sid.as_deref(), update.live_activity) {
@@ -485,8 +428,8 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
         _ => working.last_activity.clone(),
     };
     let activity_changed = working.last_activity != next_activity;
-    let mut active_changed = words_changed || hold_changed || handoff_changed || fades_settled || activity_changed;
-    let mut changed = words_changed || hold_changed || handoff_changed || fades_settled;
+    let mut active_changed = words_changed || steady_changed || handoff_changed || fades_settled || activity_changed;
+    let mut changed = words_changed || steady_changed || handoff_changed || fades_settled || activity_changed;
     working.last_activity = next_activity;
     // Advance fades in background when a turn settles while scrolled offscreen so scrolling back
     // never replays a stale Working -> Copy transition.
@@ -537,6 +480,26 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     changed
 }
 
+/// Steps the active session's [`Steady`] line by what its run reads as now without dirtying
+/// `Tracked<Working>`. True only when the line's visible output (`(session, shown, heading)`)
+/// changed; suppressed blips mutate pending settle timing inside `RefCell<Steady>` and return false.
+fn step_steady<S: TimelineHost>(s: &S, clock: f64) -> bool {
+    let seen = s.active_session_id().and_then(|id| crate::run_state::derive_raw(s, id).activity().map(|a| (id, a)));
+    let detail = s.timeline_detail();
+    let placement = detail.placement(crate::detail::Category::Thinking);
+    let separate = placement == crate::detail::Placement::Separate;
+    // The heading only shows where thoughts group into the status line (`tail::turn_tail`).
+    let heading = seen.filter(|(_, a)| *a == LiveActivity::Thinking && placement == crate::detail::Placement::Grouped).and_then(|(id, _)| {
+        let revert = s.session_revert(id);
+        s.with_transcript(id, |t| live_thoughts(&t.messages[..t.visible_len(revert)], &detail).and_then(|lt| lt.heading)).flatten()
+    });
+    steady::step(
+        &mut s.working_state().steady.borrow_mut(),
+        steady::Event::Seen { active: seen, heading, now: clock, timing: Timing::of(s.knobs()), separate },
+    )
+    .changed
+}
+
 /// When the pass a new label interrupted ends, on the app clock, while one is finishing:
 /// at once (`NEG_INFINITY`) when the active session has no run to count it from.
 fn pass_end<S: TimelineHost>(s: &S, w: &Working) -> Option<f64> {
@@ -570,18 +533,15 @@ fn pass_phase(t: f64, since: f64, period: f64) -> f32 {
 }
 
 /// Asks `tx` to wake when the next fade finishes leaving, the finishing pass ends, or the status
-/// hold expires.
+/// line's waiting activity may show.
 fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) {
     let w = s.working_state();
-    let hold = match w.hold {
-        Hold::Holding { until, .. } => Some(until),
-        Hold::Steady => None,
-    };
+    let steady = w.steady.borrow().due(Timing::of(s.knobs()));
     let settle = match w.handoff {
         Handoff::Settling { deadline, .. } => Some(deadline),
         _ => None,
     };
-    let due = [w.fades.leaving_until(), pass_end(s, w), hold, settle].into_iter().flatten().fold(f64::INFINITY, f64::min);
+    let due = [w.fades.leaving_until(), pass_end(s, w), steady, settle].into_iter().flatten().fold(f64::INFINITY, f64::min);
     if due.is_finite() {
         let wait = (due - clock).max(0.0);
         if let Some(armed) = w.wake_due.get()

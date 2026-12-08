@@ -472,33 +472,33 @@ impl RowSpec {
                     let compacting = super::tail::live_compaction(t, s.session_revert(session));
                     let fades_mask = super::tail::sync_fades(s, session, &tk, tail_state, &detail, compacting, shown, interrupted, has_text);
                     let footer_vis = fades_mask.is_some_and(|m| m[2]);
-                    let words = crate::working::status(s, session, run_st);
+                    let words = crate::working::status(s, run_st);
                     let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
                     let live_thought_ver = (is_thinking
                         && detail.placement(Category::Thinking) == crate::detail::Placement::Grouped)
                         .then(|| {
                             let revert = s.session_revert(session);
-                            let lt = crate::working::live_thoughts(&t.messages[..t.visible_len(revert)], &detail)?;
+                            let lt = crate::working::live_thoughts(&t.messages[..t.visible_len(revert)], &detail);
                             let default_open = detail.expanded(Category::Thinking);
-                            let open = lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open);
-                            let closing = lt.has_details && !open && crate::disclosure::is_shutting(s, &lt.key);
-                            let async_ver = (open || closing).then(|| {
-                                let has_math = lt.parts.iter().any(|pt| rune_kit::math::may_have_math(pt.body));
-                                if has_math && let Some(m) = s.math_client() { m.hold(); }
-                                (
-                                    has_math.then(super::row_height::math_version_tracked),
-                                    lt.parts.iter().any(|pt| has_mermaid_fence(pt.body)).then(|| s.diagrams().open_id()),
-                                )
+                            let open = lt.as_ref().is_some_and(|lt| lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open));
+                            let heading = super::tail::thought_heading(s, session, lt.as_ref(), open);
+                            let details = lt.map(|lt| {
+                                let closing = lt.has_details && !open && crate::disclosure::is_shutting(s, &lt.key);
+                                let async_ver = (open || closing).then(|| {
+                                    let has_math = lt.parts.iter().any(|pt| rune_kit::math::may_have_math(pt.body));
+                                    if has_math && let Some(m) = s.math_client() { m.hold(); }
+                                    (has_math.then(super::row_height::math_version_tracked), lt.parts.iter().any(|pt| has_mermaid_fence(pt.body)).then(|| s.diagrams().open_id()))
+                                });
+                                let body_hash = (open || closing).then(|| {
+                                    let mut h = std::hash::DefaultHasher::new();
+                                    fade.to_bits().hash(&mut h);
+                                    for part in &lt.parts { (part.body, part.streaming).hash(&mut h); }
+                                    h.finish()
+                                });
+                                (lt.key, lt.has_details, open, closing, body_hash, async_ver)
                             });
-                            let body_hash = (open || closing).then(|| {
-                                let mut h = std::hash::DefaultHasher::new();
-                                fade.to_bits().hash(&mut h);
-                                for part in &lt.parts { (part.body, part.streaming).hash(&mut h); }
-                                h.finish()
-                            });
-                            Some((lt.key, lt.heading, lt.has_details, open, closing, body_hash, async_ver))
-                        })
-                        .flatten();
+                            (heading, details)
+                        });
                     {
                         let launch_ver = is_active.then(|| {
                             let f = &s.working_state().fades;

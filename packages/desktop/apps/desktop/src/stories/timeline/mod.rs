@@ -12,6 +12,7 @@ pub(crate) mod question;
 pub(crate) mod rewind;
 pub(crate) mod selection;
 pub(crate) mod status_move;
+pub(crate) mod status_traces;
 pub(crate) mod submit;
 pub(crate) mod stop;
 pub(crate) mod thinking_toggle;
