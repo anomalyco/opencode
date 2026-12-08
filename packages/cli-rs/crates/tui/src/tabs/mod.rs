@@ -90,6 +90,9 @@ pub struct Tabs {
     /// Closed tabs that a write still in flight must not bring back (`cancelledTabs`).
     cancelled: RefCell<HashSet<String>>,
     pulses: RefCell<HashMap<String, u32>>,
+    /// Each tab's [`status`] without its prompt pulses, as of the store's last sync: the tab bar reads it on every
+    /// frame, and only a sync that changes one asks for a frame.
+    statuses: RefCell<HashMap<String, Status>>,
     groups: RefCell<HashMap<String, HashMap<String, bool>>>,
     anchors: RefCell<HashMap<String, ScrollAnchor>>,
     new_tab: Cell<bool>,
@@ -169,7 +172,13 @@ impl Tabs {
 
     pub fn status(&self, tui: &Tui, session: &str) -> Status {
         let pulse = self.pulses.borrow().get(session).copied().unwrap_or(0);
-        tui.data.read(|state| status(state, session, pulse))
+        let cached = self.statuses.borrow().get(session).copied();
+        let status = cached.unwrap_or_else(|| {
+            let status = tui.data.read(|state| status(state, session, 0));
+            self.statuses.borrow_mut().insert(session.to_owned(), status);
+            status
+        });
+        Status { prompt_pulse: pulse, ..status }
     }
 
     pub fn expanded_groups(&self, session: &str) -> HashMap<String, bool> {
@@ -400,7 +409,27 @@ pub fn sync(tui: &Tui, changes: &Changes) {
             update(tui, move |scope| scope.tabs = normalize(&scope.tabs));
         }
     }
+    let statuses = changes
+        .any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS)
+        && sync_statuses(tui);
+    // The tab bar draws the tabs' statuses, titles, projects and branches.
+    if Tabs::enabled(tui) && (statuses || changes.sessions() || changes.projects() || changes.any_location()) {
+        tui.app.request_redraw();
+    }
     acknowledge(tui);
+}
+
+/// Brings the open tabs' cached statuses up to the store; whether one changed.
+fn sync_statuses(tui: &Tui) -> bool {
+    let open = tui.tabs.tabs(tui);
+    let mut statuses = tui.tabs.statuses.borrow_mut();
+    statuses.retain(|session, _| open.iter().any(|tab| tab.session_id == *session));
+    tui.data.read(|state| {
+        open.iter().fold(false, |changed, tab| {
+            let next = status(state, &tab.session_id, 0);
+            changed | (statuses.insert(tab.session_id.clone(), next) != Some(next))
+        })
+    })
 }
 
 /// Prefetch tab families and location metadata when tabs change or the connection returns.

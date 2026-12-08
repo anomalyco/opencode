@@ -349,7 +349,7 @@ impl Tui {
             crate::features::events::deltas(self);
             let changes = Changes::new(&dirty, &self.data);
             if !changes.is_empty() {
-                self.sync_changes(&changes);
+                opencode_plugin::ticking(true, || self.sync_changes(&changes));
             }
             self.dirty.set(dirty);
         }
@@ -376,7 +376,7 @@ impl Tui {
         crate::plugins::host::sync(self);
         self.local.sync(changes);
         crate::tabs::sync(self, changes);
-        crate::frame::refresh(self);
+        crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
         // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
         if changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
