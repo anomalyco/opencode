@@ -1,6 +1,8 @@
 import { describe, expect } from "bun:test"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
+import { Instructions } from "@opencode/core/instructions/index"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -83,6 +85,47 @@ describe("CodeModeInstructions", () => {
           "Changed tool listings supersede the previously listed ones:\n" +
           `  - ${echo.signature} // ${echo.description}`,
       )
+    }),
+  )
+
+  it.effect("tells the model which Code Mode globals it has after any sequence of changes", () =>
+    Effect.gen(function* () {
+      // What the model believes about `agent()` and `llm()`, read from the guide and its updates.
+      const read = (belief: { agent: boolean; llm: boolean }, text: string) => {
+        if (text.includes("## agent(), agent.start() and llm() in Code Mode"))
+          Object.assign(belief, { agent: true, llm: true })
+        // The llm()-only guide alone doesn't say agent() went away.
+        if (text.includes("## llm() in Code Mode")) belief.llm = true
+        if (text.includes("agent() and agent.start() are no longer available")) belief.agent = false
+        if (text.includes("agent(), agent.start() and llm() are no longer available"))
+          Object.assign(belief, { agent: false, llm: false })
+      }
+      const states = [
+        { enabled: true, spawn: true },
+        { enabled: true, spawn: false },
+        { enabled: false, spawn: true },
+      ]
+      for (const seed of Array.from({ length: 50 }, (_, index) => index)) {
+        const sources = (state: (typeof states)[number]) =>
+          Instructions.combine([
+            CodeModeInstructions.make({ tools: [echo] }),
+            CodeModeAgents.instructions(state.enabled, state.spawn),
+          ])
+        let state = states[seed % 3]!
+        let current = yield* readInitial(sources(state))
+        const belief = { agent: false, llm: false }
+        read(belief, current.text)
+        for (const step of Array.from({ length: 10 }, (_, index) => index)) {
+          state = states[Math.floor(seed / 3 ** (step % 4)) % 3]!
+          current = yield* readUpdate(sources(state), current)
+          read(belief, current.text)
+          expect({ seed, step, belief }).toEqual({
+            seed,
+            step,
+            belief: { agent: state.enabled && state.spawn, llm: state.enabled },
+          })
+        }
+      }
     }),
   )
 
