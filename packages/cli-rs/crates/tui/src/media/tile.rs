@@ -175,7 +175,7 @@ pub(super) struct TileInner {
     file_key: std::cell::OnceCell<String>,
     /// The still is of the file as it was when the tile came near the screen, or there is none to have.
     pub checked: Cell<bool>,
-    /// The video does not load.
+    /// The video did not load, at the last try.
     pub failed: Cell<bool>,
     root: View,
     mode: Cell<Option<Mode>>,
@@ -497,8 +497,13 @@ impl TileInner {
         *self.video.borrow_mut() = Some(video);
     }
 
+    /// A video that does not play stops; it keeps its still, and shows its kind and name without one. A later
+    /// still clears that.
     fn fail(self: &Rc<Self>, tui: &Tui) {
-        self.failed.set(true);
+        if tui.media.stills.get(self.file_key(), |_| ()).is_none() {
+            self.failed.set(true);
+        }
+        super::set_active(tui, None);
         self.refresh(tui);
     }
 

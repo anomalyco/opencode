@@ -170,6 +170,7 @@ fn start(tui: &Tui, tile: &Rc<TileInner>, target: Size, version: Option<String>)
                     stills.cache.borrow_mut().insert(file, still);
                     if let Some(tile) = weak.upgrade() {
                         tui.media.note_duration(&tile.item, duration);
+                        tile.failed.set(false);
                     }
                 }
             }
