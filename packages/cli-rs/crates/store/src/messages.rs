@@ -437,10 +437,11 @@ impl State {
         record.head_read.as_ref().filter(|read| read.ticket == head.read)
     }
 
-    /// Loaded messages that are where the server placed them, oldest first: empty when the transcript is not
-    /// anchored or `read` overflowed, and excluding pending/outbox inputs (which sit where they were admitted until
-    /// delivered) and rows events created during `read` (which `publish_head` places by `durable.seq`).
-    fn history_for_head(&self, session: &SessionID, read: &HeadRead) -> Vec<&SessionMessageInfo> {
+    /// Where the loaded messages that are where the server placed them are in the transcript, oldest first: none
+    /// when the transcript is not anchored or `read` overflowed, and excluding pending/outbox inputs (which sit where
+    /// they were admitted until delivered) and rows events created during `read` (which `publish_head` places by
+    /// `durable.seq`).
+    fn history_for_head(&self, session: &SessionID, read: &HeadRead) -> Vec<usize> {
         let Some(record) = self.sessions.get(session) else { return Vec::new() };
         if read.overflowed {
             return Vec::new();
@@ -455,10 +456,12 @@ impl State {
         let created: HashSet<&str> = read.created.iter().map(|(id, _)| id.as_str()).collect();
         items
             .iter()
-            .filter(|item| {
+            .enumerate()
+            .filter(|(_, item)| {
                 let id = item.id();
                 !self.outbox.contains(id) && !pending.contains(id) && !created.contains(id)
             })
+            .map(|(position, _)| position)
             .collect()
     }
 
@@ -466,17 +469,24 @@ impl State {
     /// `head` ended, has no anchored history, or already meets it.
     pub(crate) fn head_gap(&self, head: &Head, first: &str) -> Option<String> {
         let read = self.live_head(head)?;
+        let items = self.messages(&head.session);
         let history = self.history_for_head(&head.session, read);
-        let oldest = history.first()?.id();
-        (!history.iter().any(|item| item.id() == first)).then(|| oldest.to_owned())
+        let oldest = items[*history.first()?].id();
+        (!history.iter().any(|&position| items[position].id() == first)).then(|| oldest.to_owned())
     }
 
     /// Loaded messages older than `first` that are still running and must be read again while `head` is live.
     pub(crate) fn head_unsettled(&self, head: &Head, first: &str) -> Vec<SessionMessageID> {
         let Some(read) = self.live_head(head) else { return Vec::new() };
+        let items = self.messages(&head.session);
         let history = self.history_for_head(&head.session, read);
-        let Some(at) = history.iter().position(|item| item.id() == first) else { return Vec::new() };
-        history[..at].iter().filter(|item| unsettled(item)).map(|item| SessionMessageID(item.id().to_owned())).collect()
+        let Some(at) = history.iter().position(|&position| items[position].id() == first) else { return Vec::new() };
+        history[..at]
+            .iter()
+            .map(|&position| &items[position])
+            .filter(|item| unsettled(item))
+            .map(|item| SessionMessageID(item.id().to_owned()))
+            .collect()
     }
 
     /// Publishes the head pages of a transcript (models M2); true when the order of what overtook the read is unknown,
@@ -491,6 +501,8 @@ impl State {
     /// Message IDs never decide the order. A page row created during the read keeps its local copy; the durable edits
     /// that overtook the read then replay onto the rest. Each sets a whole value, so a replay the page holds changes
     /// nothing.
+    ///
+    /// The kept messages stay where they are, or move: a long transcript is never copied to be compared.
     fn publish_head(&mut self, session: &SessionID, read: HeadRead, pages: HeadPages) -> bool {
         let seq = |id: &str| read.created.iter().find(|(created, _)| created == id).map(|(_, seq)| *seq);
         // The stream saw the whole life of a row it created during the read, deltas included.
@@ -506,23 +518,20 @@ impl State {
             .collect();
         fetched.reverse();
         let ids: HashSet<String> = fetched.iter().map(|item| item.id().to_owned()).collect();
+        let mut refreshed: HashMap<String, SessionMessageInfo> =
+            pages.refreshed.into_iter().map(|(id, item)| (id, self.stored(item))).collect();
         // The pages the reader loaded stay when the fetched messages start inside them: the messages before that point
-        // cannot have been removed, since a revert removes from its boundary to the end.
-        let prefix: Option<Vec<SessionMessageInfo>> = fetched.first().and_then(|first| {
-            let history = self.history_for_head(session, &read);
-            let at = history.iter().position(|item| item.id() == first.id())?;
-            if history[..at].iter().any(|item| ids.contains(item.id())) {
+        // cannot have been removed, since a revert removes from its boundary to the end. `prefix` holds their
+        // positions in the transcript, ascending.
+        let prefix: Option<Vec<usize>> = fetched.first().and_then(|first| {
+            let items = self.messages(session);
+            let mut history = self.history_for_head(session, &read);
+            let at = history.iter().position(|&position| items[position].id() == first.id())?;
+            if history[..at].iter().any(|&position| ids.contains(items[position].id())) {
                 return None;
             }
-            Some(
-                history[..at]
-                    .iter()
-                    .map(|item| match pages.refreshed.get(item.id()) {
-                        Some(refreshed) => self.stored(refreshed.clone()),
-                        None => (*item).clone(),
-                    })
-                    .collect(),
-            )
+            history.truncate(at);
+            Some(history)
         });
         // Kept pages keep the cursor to the page before them. When `fetched` starts at the first loaded message
         // (`prefix` is empty) and the server reports no older pages, drop the old cursor too.
@@ -533,17 +542,23 @@ impl State {
             }
             _ => pages.next,
         };
+        let prefix = prefix.unwrap_or_default();
+        let transcript = self.transcript(session);
+        let in_prefix = |id: &str| {
+            let position = transcript.and_then(|transcript| transcript.index.get(id));
+            position.is_some_and(|position| prefix.binary_search(position).is_ok())
+        };
         let mut kept = ids.clone();
-        if let Some(prefix) = &prefix {
-            kept.extend(prefix.iter().map(|item| item.id().to_owned()));
-        }
         let anchor = fetched.iter().filter_map(|item| seq(item.id())).min();
-        let mut streamed: Vec<&(String, i64)> = read.created.iter().filter(|(id, _)| !kept.contains(id)).collect();
+        let mut streamed: Vec<&(String, i64)> =
+            read.created.iter().filter(|(id, _)| !kept.contains(id) && !in_prefix(id)).collect();
         let unknown = read.overflowed || (next.is_some() && anchor.is_none() && !streamed.is_empty());
         streamed.sort_by_key(|(_, seq)| *seq);
         let streamed: Vec<_> = streamed
             .into_iter()
-            .filter(|(id, seq)| !unknown && (next.is_none() || Some(*seq) > anchor) && kept.insert(id.clone()))
+            .filter(|(id, seq)| {
+                !unknown && (next.is_none() || Some(*seq) > anchor) && !in_prefix(id) && kept.insert(id.clone())
+            })
             .filter_map(|(id, _)| self.message(session, id).cloned())
             .collect();
         // A read racing an admission must not wipe its local transcript row.
@@ -557,7 +572,9 @@ impl State {
             .messages(session)
             .iter()
             .filter(|item| {
-                (self.outbox.contains(item.id()) || admitted.contains(item.id())) && kept.insert(item.id().to_owned())
+                (self.outbox.contains(item.id()) || admitted.contains(item.id()))
+                    && !in_prefix(item.id())
+                    && kept.insert(item.id().to_owned())
             })
             .cloned()
             .collect();
@@ -565,42 +582,54 @@ impl State {
         // inbox.delivered event (and maybe its enqueued echo) while the event stream was down.
         let delivered: Vec<String> =
             admitted.iter().filter(|id| ids.contains(**id)).map(|id| (*id).to_owned()).collect();
-        let mut messages = prefix.unwrap_or_default();
-        messages.extend(fetched);
-        messages.extend(streamed);
-        messages.extend(local);
+        let mut rest = fetched;
+        rest.extend(streamed);
+        rest.extend(local);
         for id in &delivered {
             self.outbox.remove(id);
             self.remove_pending(session, id);
         }
         let key = self.sessions.entry(session);
         let record = &mut self.sessions[key];
-        record.anchored = if unknown { Anchor::Prefix(messages.len()) } else { Anchor::Live };
-        let paged = record.cursor.is_some() == next.is_some();
+        record.anchored = if unknown { Anchor::Prefix(prefix.len() + rest.len()) } else { Anchor::Live };
+        let paged = record.cursor.is_some() == next.is_some() && record.transcript.is_some();
         record.cursor = next;
+        let transcript = record.transcript.get_or_insert_default();
         // Like TS `reconcile`: the same IDs in the same order only update the changed messages.
-        let current = record.transcript.as_mut().filter(|transcript| {
-            paged
-                && transcript.items().iter().map(SessionMessageInfo::id).eq(messages.iter().map(SessionMessageInfo::id))
-        });
-        match current {
-            None => {
-                record.transcript.get_or_insert_default().replace(messages);
-                self.touch_key(key, Touched::SHAPE);
-            }
-            Some(transcript) => {
-                let mut changed = false;
-                for (position, message) in messages.into_iter().enumerate() {
-                    if transcript.items()[position] != message {
-                        self.log.message(key, transcript.keys()[position]);
-                        transcript.items_mut()[position] = message;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.touch_key(key, Touched::CONTENT);
+        let same = paged
+            && transcript.items.len() == prefix.len() + rest.len()
+            && prefix.iter().enumerate().all(|(at, position)| at == *position)
+            && transcript.items[prefix.len()..]
+                .iter()
+                .map(SessionMessageInfo::id)
+                .eq(rest.iter().map(SessionMessageInfo::id));
+        if same {
+            let mut changed = false;
+            let fresh = prefix
+                .iter()
+                .filter_map(|&position| Some((position, refreshed.remove(transcript.items[position].id())?)));
+            let rest = rest.into_iter().enumerate().map(|(offset, message)| (prefix.len() + offset, message));
+            for (position, message) in fresh.collect::<Vec<_>>().into_iter().chain(rest) {
+                if transcript.items[position] != message {
+                    self.log.message(key, transcript.keys[position]);
+                    transcript.items[position] = message;
+                    changed = true;
                 }
             }
+            if changed {
+                self.touch_key(key, Touched::CONTENT);
+            }
+        } else {
+            let mut wanted = prefix.iter().copied().peekable();
+            let mut messages: Vec<_> = std::mem::take(&mut transcript.items)
+                .into_iter()
+                .enumerate()
+                .filter(|(position, _)| wanted.next_if_eq(position).is_some())
+                .map(|(_, item)| refreshed.remove(item.id()).unwrap_or(item))
+                .collect();
+            messages.extend(rest);
+            transcript.replace(messages);
+            self.touch_key(key, Touched::SHAPE);
         }
         // A replayed edit already asked for what it reads when it arrived.
         let mut ignored = Vec::new();
