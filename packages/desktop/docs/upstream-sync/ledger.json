@@ -1,26 +1,26 @@
 {
-  "generated_at": "2026-12-08",
+  "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "d28cae6902579cf12bef7c8330a6e8a41b472d21",
+  "upstream_head": "d5ff934e425ffb9e077ef0067916322ee729000e",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "317a2632ab",
-  "post_1114_commit_count": 1549,
-  "post_1114_in_ledger": 500,
-  "post_1114_skipped": 1049,
+  "rune_desktop_head": "346daf4bf0",
+  "post_1114_commit_count": 1581,
+  "post_1114_in_ledger": 507,
+  "post_1114_skipped": 1074,
   "post_1114_skipped_breakdown": {
-    "test-only": 75,
+    "test-only": 76,
     "ci-bench-deps": 50,
-    "docs-site-data": 150,
-    "tui-only": 52,
-    "cli-acp-only": 93,
-    "server-core-ai-codemode-internal": 629
+    "docs-site-data": 153,
+    "tui-only": 53,
+    "cli-acp-only": 108,
+    "server-core-ai-codemode-internal": 634
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 521,
+  "total_ledger_rows": 528,
   "status_counts": {
-    "have it": 376,
+    "have it": 383,
     "not applicable": 143,
     "differs on purpose": 1,
     "partly": 1,
@@ -13795,6 +13795,210 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "[verified-hunks] SolidJS / @tanstack/solid-query Suspense quirk only (packages/app/src/home/sessions/search.ts:118-119); Rune native Rust UI has no Suspense or view-remount mechanism and features/workspace-tools/src/remote_search.rs RemoteSearch::results_for reads &[SessionInfo] synchronously, returning &[] while the initial query is pending without clearing input. Independently verified against dev afd493f8e7 and #2746 (317a2632ab).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-501",
+      "window": "post-1120",
+      "pr": 69104,
+      "sha": "e979441d78",
+      "title": "feat(app): New navigation truncates only the project name beside a branch",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/row.tsx"
+      ],
+      "summary": "Truncates only the project name beside a branch name on New navigation rows, wrapping the full branch name out of the clipped line when tight while leaving the branch icon and tooltip.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/navigation/row.rs"
+      ],
+      "status_evidence": "Ported in #2751 (b3575984e3) and refined in #2752 (4ad75d1231): truncates ProjectName beside Branch down to min(natural, 56 pt) while keeping the branch name full or wrapping it out of the clipped run leaving its icon + tooltip.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-502",
+      "window": "post-1120",
+      "pr": 69105,
+      "sha": "9c777887e9",
+      "title": "feat(app): New navigation loads branches itself, and Recent drops one-server Server grouping",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/sidebar.tsx",
+        "packages/app/src/shell/titlebar/recent-sessions.tsx",
+        "packages/app/src/shell/titlebar/recent-view-menu.tsx"
+      ],
+      "summary": "Loads per-directory git branches for rendered New navigation rows whenever the active row layout includes Branch, and hides/falls back Recent's Server grouping to None when fewer than 2 servers are visible.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/navigation/model.rs",
+        "apps/desktop/src/shell/navigation/source.rs",
+        "apps/desktop/src/session/inbox/model.rs",
+        "apps/desktop/src/shell/view/sidebar/recent_view.rs",
+        "apps/desktop/src/shell/view/sidebar/recent.rs"
+      ],
+      "status_evidence": "Ported in #2751 (b3575984e3): populates NavSession::branch from per-directory branch lookups, observes rendered New navigation session directories via navigation::source::branch_dirs when RowItem::Branch is in the layout, and adds recent_view::effective(s) + omits Server in RecentViewMenu for <2 servers.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-503",
+      "window": "post-1120",
+      "pr": 69108,
+      "sha": "8bb36e8210",
+      "title": "feat(app): close projects from Settings and the session sidebar",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/server/persistence.ts",
+        "packages/app/src/runtime/server/registry.tsx",
+        "packages/app/src/runtime/server/runtime.tsx",
+        "packages/app/src/settings/workspaces/project-options.tsx",
+        "packages/app/src/shell/navigation/list.tsx",
+        "packages/app/src/shell/navigation/sidebar.tsx",
+        "packages/app/src/shell/navigation/source.ts",
+        "packages/app/src/shell/tabs/project-sessions.ts",
+        "packages/app/src/shell/titlebar/sidebar-customized.tsx"
+      ],
+      "summary": "Persists closedProjectIDs per server until a project is used again, adds Close to Settings ProjectOptions and Edit/Close menus to project headers in New navigation and Customize sidebars, closes project tabs on close, and filters closed projects' sessions out of both sidebars except the active session.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "features/projects/src/lib.rs",
+        "apps/desktop/src/workspace/servers/half.rs",
+        "apps/desktop/src/workspace/servers/runtime.rs",
+        "apps/desktop/src/workspace/projects.rs",
+        "features/settings/src/host.rs",
+        "features/settings/src/pages/project.rs",
+        "apps/desktop/src/dialogs/settings/mod.rs",
+        "apps/desktop/src/shell/navigation/list.rs",
+        "apps/desktop/src/shell/navigation/source.rs",
+        "apps/desktop/src/shell/view/sidebar/customized.rs",
+        "apps/desktop/src/shell/view/sidebar/rows.rs"
+      ],
+      "status_evidence": "Ported in #2753 (5f1086ea37): persists closedProjectIDs per server scope, adds App::close_project / open_project_settings / is_project_closed, adds Close in Settings ProjectOptions, filters closed projects out of New navigation and Customize sidebars except the active session, and adds Edit project + Close menus to project headers.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-504",
+      "window": "post-1120",
+      "pr": 69106,
+      "sha": "5b65d2f28b",
+      "title": "feat(app): clip only the New navigation branch run, not the whole row line",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/row.tsx"
+      ],
+      "summary": "Wraps only the ProjectName..=Branch run inside a 16 px clipped flex-wrap container and caps Worktree width inside the run so items outside the run (status, time, subagents) keep their place.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/navigation/row.rs",
+        "apps/desktop/src/shell/navigation/row_actions.rs"
+      ],
+      "status_evidence": "Ported in #2752 (4ad75d1231): isolates ProjectName..=Branch inside a 16 pt clipped nav-branch-run wrapper, caps Worktree width inside the run, and keeps trailing items outside the run unclipped.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-505",
+      "window": "post-1120",
+      "pr": 69103,
+      "sha": "0a00bd481b",
+      "title": "feat(app): no Server grouping in New navigation with one server",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/model.ts",
+        "packages/app/src/shell/navigation/settings-page.tsx",
+        "packages/app/src/shell/navigation/source.ts",
+        "packages/app/src/shell/navigation/view-menu.tsx",
+        "packages/app/src/shell/navigation/view.ts"
+      ],
+      "summary": "Adds groupBysFor and effectiveGroupBy so New navigation omits Server grouping from Settings and List options while only 1 server is visible and treats saved Server grouping as None until a second server appears.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "features/settings/src/new_navigation.rs",
+        "features/settings/src/pages/sidebar_nav.rs",
+        "apps/desktop/src/shell/navigation/customize.rs",
+        "apps/desktop/src/shell/navigation/view_model.rs"
+      ],
+      "status_evidence": "Ported in #2752 (4ad75d1231): adds GroupBy::for_servers and GroupBy::effective in new_navigation.rs and wires them through Settings > Sidebar (sidebar_nav.rs), List options (customize.rs), and view_model.rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-506",
+      "window": "post-1120",
+      "pr": 69110,
+      "sha": "50a0608278",
+      "title": "feat(app): clip the New navigation branch run only beside the project name",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/row.tsx"
+      ],
+      "summary": "Restricts New navigation's clipped branch run so only Worktree may sit between ProjectName and Branch, preventing unrelated items from wrapping out of the run.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/navigation/row.rs"
+      ],
+      "status_evidence": "Ported in #2752 (4ad75d1231): branch_run in apps/desktop/src/shell/navigation/row.rs verifies line[start + 1..end].iter().all(|&x| x == RowItem::Worktree) before creating the clipped nav-branch-run wrapper.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-507",
+      "window": "post-1120",
+      "pr": 69113,
+      "sha": "4802b22ce2",
+      "title": "fix(app): close a project's tabs when closing it from Settings or Home",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/home/projects/actions.tsx",
+        "packages/app/src/settings/surface.tsx",
+        "packages/app/src/settings/workspaces/project-options.tsx",
+        "packages/app/src/shell/tabs/project-sessions.ts"
+      ],
+      "summary": "Routes project Close from Home and Settings through closeProject so all open tabs belonging to the project close before hiding it, and ensures leaving Settings does not reopen a closed tab.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/view/home/projects.rs",
+        "apps/desktop/src/dialogs/settings/mod.rs"
+      ],
+      "status_evidence": "Ported in #2754 (346daf4bf0): Home project Close and SettingsHost::hide_project both delegate to App::close_project on the active server; Rune's Settings overlay rides over the live Route updated by App::close_tab so leaving Settings never reopens a closed tab.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
