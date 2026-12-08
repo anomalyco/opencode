@@ -1539,6 +1539,10 @@ describe("Automation", () => {
         .get()
         .pipe(Effect.orDie)
       expect((lease?.value as { until: number } | undefined)?.until).toBeGreaterThan(yield* Clock.currentTimeMillis)
+
+      // Deleting the stuck automation stops its run, so nothing is left running here.
+      yield* automations.remove(stuck.id)
+      expect(yield* automations.list()).toSatisfy((rows) => rows.every((row) => row.running === undefined))
       yield* Fiber.interrupt(runner)
     }),
   )

@@ -824,7 +824,20 @@ const layer = Layer.effect(
       return started
     }, Effect.withSpan("Automation.tick"))
 
-    const tick = Clock.currentTimeMillis.pipe(Effect.flatMap(startDue), Effect.flatMap(Fiber.joinAll), Effect.asVoid)
+    // A run interrupted by remove, or by losing leadership, just didn't happen.
+    const tick = Clock.currentTimeMillis.pipe(
+      Effect.flatMap(startDue),
+      Effect.flatMap((started) =>
+        Effect.forEach(
+          started,
+          (fiber) =>
+            Fiber.join(fiber).pipe(
+              Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.failCause(cause))),
+            ),
+          { discard: true },
+        ),
+      ),
+    )
 
     // Rows due by `from` that could not run (a failed prompt, a retry_at not yet reached) are rechecked after at most
     // MAX_SLEEP, not in a spin.
@@ -1416,6 +1429,8 @@ const layer = Layer.effect(
         yield* findVisible(id)
         yield* db.delete(AutomationTable).where(eq(AutomationTable.id, id)).run().pipe(Effect.orDie)
         yield* FiberMap.remove(watches, id)
+        // Frees the slot of a run that never ends.
+        yield* FiberMap.remove(runs, id)
       }),
       enabled: (directory) => settings(directory).pipe(Effect.map((value) => value.enabled)),
       tick,
