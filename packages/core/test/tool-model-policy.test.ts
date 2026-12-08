@@ -70,7 +70,6 @@ describe("modelTools", () => {
   test("leaves built-ins in Code Mode for all models when fullCodeMode is on", () => {
     for (const model of [
       makeModel("anthropic", "custom-sonnet"),
-      makeModel("claude-agent", "opus"),
       makeModel("deepseek", "deepseek-reasoner"),
       makeModel("zhipu", "glm-5.3"),
       makeModel("google", "gemini-4-neon"),
@@ -83,7 +82,7 @@ describe("modelTools", () => {
 
   test("applies patch and websearch rules when fullCodeMode is off", () => {
     expect(policy(makeModel("openai", "gpt-5"), true, false)).toEqual({ direct: [], hidden: ["edit", "write"] })
-    expect(policy(makeModel("claude-agent", "opus"), false, false)).toEqual({
+    expect(policy(makeModel("anthropic", "claude-opus-5-5"), false, false)).toEqual({
       direct: [],
       hidden: ["patch", "websearch"],
     })
