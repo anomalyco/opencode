@@ -1,4 +1,6 @@
 import { Effect } from "effect"
+import { Api } from "../api.js"
+import type { CompactionOperations } from "../route/client.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { BedrockConverse } from "../protocols/bedrock-converse.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
@@ -8,7 +10,13 @@ import { claudeVersion } from "../protocols/utils/claude-model.js"
 import { readNow } from "../api-internal.js"
 import { Provider } from "../provider.js"
 import { Endpoint } from "../route/endpoint.js"
-import { ProviderConfigurationError, ProviderID, mergeRequestOptions, type RequestOptions } from "../schema/index.js"
+import {
+  ProviderConfigurationError,
+  ProviderID,
+  mergeRequestOptions,
+  type NativeOptions,
+  type RequestOptions,
+} from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -62,29 +70,9 @@ export type Settings = Provider.Settings<BedrockConverse.OptionsInput> & {
  * `AWS_BEARER_TOKEN_BEDROCK` is read when a request is sent.
  */
 export const amazonBedrock = (input: Settings = {}) => {
-  const { apiKey, auth, baseURL, credentials, profile, region, topP, ...settings } = input
+  const { apiKey, auth, baseURL, credentials, profile, topP, ...settings } = input
   const mode = auth === "bearer" || auth === "sigv4" ? auth : undefined
-  // One region for the host and the signature, so a request is never signed for another region than it is sent to.
-  const configured = BedrockAuth.region({ region: input.region, credentials })
-  const region = Effect.isEffect(configured) ? readNow(configured) : configured
-  const host = (name: string, url: (region: string) => string) =>
-    Effect.gen(function* () {
-      const fail = (message: string) =>
-        Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("amazon-bedrock"), message }))
-      if (mode === "sigv4" && apiKey !== undefined) return yield* fail(`${name} SigV4 auth does not accept apiKey`)
-      // Only an omitted key needs the environment's token.
-      if (
-        mode === "bearer" &&
-        apiKey === undefined &&
-        (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.orDie)) === undefined
-      )
-        return yield* fail(`${name} bearer auth requires apiKey`)
-      if (baseURL !== undefined && baseURL !== null) return baseURL
-      return url(region)
-    })
-  // Settings that need no check keep a plain URL.
-  const at = (name: string, url: (region: string) => string) =>
-    mode === undefined ? (baseURL ?? url(region)) : host(name, url)
+  const { region, at } = endpoint(input)
   const converse = BedrockAuth.auth({ apiKey, credentials, profile, region }, { mode })
   const mantle = BedrockAuth.auth(
     { apiKey, credentials, profile, region },
@@ -129,39 +117,39 @@ export const amazonBedrock = (input: Settings = {}) => {
 
 /** Chat Completions, Responses and Anthropic Messages on the same `bedrock-runtime` endpoint as Converse. */
 export const bedrockRuntime = (input: Settings = {}) => {
-  const { apiKey, auth, baseURL, credentials, profile, region, topP, ...settings } = input
-  const mode = auth === "bearer" || auth === "sigv4" ? auth : undefined
-  const host = Effect.gen(function* () {
-    const fail = (message: string) =>
-      Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("amazon-bedrock"), message }))
-    if (mode === "sigv4" && apiKey !== undefined)
-      return yield* fail("Amazon Bedrock Runtime SigV4 auth does not accept apiKey")
-    if (
-      mode === "bearer" &&
-      apiKey === undefined &&
-      (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.orDie)) === undefined
-    )
-      return yield* fail("Amazon Bedrock Runtime bearer auth requires apiKey")
-    if (baseURL !== undefined && baseURL !== null) return Endpoint.trimBaseUrl(baseURL)
-    const scope = BedrockAuth.region({ region, credentials })
-    const resolved = Effect.isEffect(scope) ? yield* scope.pipe(Effect.orDie) : scope
-    return `https://bedrock-runtime.${resolved}.amazonaws.com`
-  })
-  const plain = mode === undefined && (region ?? credentials?.region) !== undefined
-  const root = plain
-    ? Endpoint.trimBaseUrl(baseURL ?? `https://bedrock-runtime.${region ?? credentials!.region}.amazonaws.com`)
-    : host
+  const { apiKey, auth, credentials, profile, topP, ...settings } = input
+  const mode = input.auth === "bearer" || input.auth === "sigv4" ? input.auth : undefined
+  const { region, at } = endpoint(input, Endpoint.trimBaseUrl)
+  const root = at("Amazon Bedrock Runtime", (region) => `https://bedrock-runtime.${region}.amazonaws.com`)
   const runtimeURL = (prefix: "/openai/v1" | "/anthropic/v1") => {
-    const at = (root: string) => {
-      if (prefix === "/anthropic/v1" && /^https?:\/\/[^/?#]+\/anthropic$/.test(root)) return `${root}/v1`
-      return /^https?:\/\/[^/?#]+$/.test(root) ? `${root}${prefix}` : root
+    const normalize = (root: string) => {
+      if (prefix === "/anthropic/v1" && /^https?:\/\/[^/?#]+\/anthropic\/?$/.test(root))
+        return `${Endpoint.trimBaseUrl(root)}/v1`
+      return /^https?:\/\/[^/?#]+\/?$/.test(root) ? `${Endpoint.trimBaseUrl(root)}${prefix}` : root
     }
-    return Effect.isEffect(root) ? root.pipe(Effect.map(at)) : at(root)
+    const base = (baseURL: Api.Connection["baseURL"]): Api.Connection["baseURL"] => {
+      const apply = (baseURL: Api.BaseURL | undefined): Api.BaseURL | undefined =>
+        Effect.isEffect(baseURL)
+          ? baseURL.pipe(Effect.map(normalize))
+          : baseURL === undefined
+            ? undefined
+            : normalize(baseURL)
+      return typeof baseURL === "function"
+        ? (modelID: string): Api.BaseURL => {
+            const value = Api.baseURL(baseURL, modelID)
+            if (value === undefined) throw new Error("Bedrock Runtime baseURL function returned undefined")
+            return apply(value) as Api.BaseURL
+          }
+        : apply(baseURL)
+    }
+    return {
+      root: Effect.isEffect(root) ? root.pipe(Effect.map(normalize)) : normalize(root),
+      baseURL: base,
+    }
   }
-  const runtime = BedrockAuth.auth(
-    { apiKey, credentials, profile, region },
-    { name: "Bedrock Runtime", mode },
-  )
+  const chat = runtimeURL("/openai/v1")
+  const messages = runtimeURL("/anthropic/v1")
+  const runtime = BedrockAuth.auth({ apiKey, credentials, profile, region }, { name: "Bedrock Runtime", mode })
   const messagesAuth = BedrockAuth.auth(
     { apiKey, credentials, profile, region },
     { name: "Bedrock Runtime", mode, apiKeyHeader: "x-api-key" },
@@ -178,21 +166,21 @@ export const bedrockRuntime = (input: Settings = {}) => {
           metadataKey: "bedrock",
           options: sampling,
         }),
-        OpenAIChat.api.with<OpenAINativeOptionsInput>({
-          baseURL: runtimeURL("/openai/v1"),
+        withRuntimeBaseURL(OpenAIChat.api, chat).with<OpenAINativeOptionsInput>({
+          baseURL: chat.root,
           auth: runtime,
           metadataKey: "bedrock-runtime",
           compatibility: { maxTokensField: "max_tokens" },
           options: openai,
         }),
-        OpenResponses.api.with<OpenAINativeOptionsInput>({
-          baseURL: runtimeURL("/openai/v1"),
+        withRuntimeBaseURL(OpenResponses.api, chat).with<OpenAINativeOptionsInput>({
+          baseURL: chat.root,
           auth: runtime,
           metadataKey: "bedrock-runtime",
           options: (modelID) => mergeRequestOptions(statelessResponses, openai(modelID)),
         }),
-        AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({
-          baseURL: runtimeURL("/anthropic/v1"),
+        withRuntimeBaseURL(AnthropicMessages.api, messages).with<AnthropicMessages.NativeOptionsInput>({
+          baseURL: messages.root,
           auth: messagesAuth,
           metadataKey: "bedrock-runtime",
           options: sampling,
@@ -200,6 +188,49 @@ export const bedrockRuntime = (input: Settings = {}) => {
       ],
     },
   })(settings)
+}
+
+const withRuntimeBaseURL = <
+  Name extends string,
+  Compact extends CompactionOperations | undefined,
+  Body,
+  Options extends NativeOptions,
+>(
+  api: Api.Http<Name, Compact, Body, Options>,
+  route: {
+    readonly baseURL: (baseURL: Api.Connection["baseURL"]) => Api.Connection["baseURL"]
+  },
+): Api.Http<Name, Compact, Body, Options> => ({
+  ...api,
+  with: <Next extends NativeOptions = Options>(settings: Api.LanguagePatch) =>
+    withRuntimeBaseURL(api.with<Next>({ ...settings, baseURL: route.baseURL(settings.baseURL) }), route),
+})
+
+const endpoint = (input: Settings, normalizeBaseURL: (url: string) => string = (url) => url) => {
+  const mode = input.auth === "bearer" || input.auth === "sigv4" ? input.auth : undefined
+  // One region for the host and the signature, so a request is never signed for another region than it is sent to.
+  const configured = BedrockAuth.region({ region: input.region, credentials: input.credentials })
+  const region = Effect.isEffect(configured) ? readNow(configured) : configured
+  const host = (name: string, url: (region: string) => string) =>
+    Effect.gen(function* () {
+      const fail = (message: string) =>
+        Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("amazon-bedrock"), message }))
+      if (mode === "sigv4" && input.apiKey !== undefined)
+        return yield* fail(`${name} SigV4 auth does not accept apiKey`)
+      // Only an omitted key needs the environment's token.
+      if (
+        mode === "bearer" &&
+        input.apiKey === undefined &&
+        (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.orDie)) === undefined
+      )
+        return yield* fail(`${name} bearer auth requires apiKey`)
+      if (input.baseURL !== undefined && input.baseURL !== null) return normalizeBaseURL(input.baseURL)
+      return url(region)
+    })
+  // Settings that need no check keep a plain URL.
+  const at = (name: string, url: (region: string) => string) =>
+    mode === undefined ? normalizeBaseURL(input.baseURL ?? url(region)) : host(name, url)
+  return { region, at }
 }
 
 export type RuntimeConverseSettings = Provider.SettingsOf<typeof bedrockRuntime, "converse">
