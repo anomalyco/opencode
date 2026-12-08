@@ -231,7 +231,7 @@ impl RowSpec {
                                         return self.wrap(s, turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, live, fade, &extra_after).pt(*pt));
                                     }
                                     let blocks = turns::fold_with_flags(&entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
-                                    self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..end, live, fade, *pt, flat_exec))
+                                    self.wrap_block(s, &t.session, &blocks, *block, live, flat_exec, turns::block_row(s, p, &t.session, &blocks, *block, *start..end, live, fade, *pt, flat_exec))
                                 });
                             }
                         }
@@ -296,7 +296,7 @@ impl RowSpec {
                                         (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::stamp(s)),
                                     );
                                     return self.memo_row(p, shell, ver, || {
-                                        self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, payload).pt(*pt))
+                                        self.wrap_question(s, id, status, payload, crate::question_row::view(s, p, &t.session, id, status, payload).pt(*pt))
                                     });
                                 }
                             }
@@ -376,7 +376,7 @@ impl RowSpec {
                                             Some(st) => turns::output_after_from_script(st, &steps),
                                             None => HashMap::new(),
                                         };
-                                        self.wrap(s, turns::calls_row(s, p, &t.session, *ckind, &steps, live, after, &out_after, *pt))
+                                        self.wrap_calls(s, &t.session, *ckind, &steps, live, after, turns::calls_row(s, p, &t.session, *ckind, &steps, live, after, &out_after, *pt))
                                     });
                                 }
                             }
@@ -752,7 +752,7 @@ impl RowSpec {
                         if let Some(at) = loc
                             && let Some(Step::Tool { id, status, payload, .. }) = at.step(&t.messages[*start..end], script_diffs)
                         {
-                            return self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, payload).pt(*pt));
+                            return self.wrap_question(s, id, status, payload, crate::question_row::view(s, p, &t.session, id, status, payload).pt(*pt));
                         }
                     }
                     TurnRowKind::Thought { thinking } => {
@@ -775,20 +775,20 @@ impl RowSpec {
                                     Some(st) => turns::output_after_from_script(st, &steps),
                                     None => HashMap::new(),
                                 };
-                                return self.wrap(s, turns::calls_row(s, p, &t.session, *ckind, &steps, live, after, &out_after, *pt));
+                                return self.wrap_calls(s, &t.session, *ckind, &steps, live, after, turns::calls_row(s, p, &t.session, *ckind, &steps, live, after, &out_after, *pt));
                             }
                         }
                     }
                     TurnRowKind::Fallback => {}
                 }
                 let blocks = turns::fold_with_flags(&entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
-                match blocks.get(*block) {
+                return match blocks.get(*block) {
                     Some(Block::Text { body, live, msg, part, .. }) => {
                         let mi = start + msg;
-                        return self.text_row(s, p, t, mi, *part, body, fade, *live, *pt, footer_text(t, mi, *part));
+                        self.text_row(s, p, t, mi, *part, body, fade, *live, *pt, footer_text(t, mi, *part))
                     }
-                    _ => turns::block_row(s, p, &t.session, &blocks, *block, *start..end, live, fade, *pt, flat_exec),
-                }
+                    _ => self.wrap_block(s, &t.session, &blocks, *block, live, flat_exec, turns::block_row(s, p, &t.session, &blocks, *block, *start..end, live, fade, *pt, flat_exec)),
+                };
             }
         };
         self.wrap(s, el)
