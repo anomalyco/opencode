@@ -2,7 +2,7 @@ import { zstdDecompressSync } from "node:zlib"
 import { describe, expect } from "bun:test"
 import { zstdCompressSync } from "node:zlib"
 import { TestClock } from "effect/testing"
-import { CodeMode, Tool } from "@opencode/codemode"
+import { CodeMode, Extension, Tool } from "@opencode/codemode"
 import { Context, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "@opencode/core/codemode/sql"
@@ -92,7 +92,7 @@ describe("CodeModeRepl", () => {
 
       const run = (runID: string, code: string, messageID = mid1, runtime = rt) =>
         Effect.gen(function* () {
-          const empty = yield* repl.isEmpty(db, sid, "full:plain")
+          const empty = yield* repl.isEmpty(db, sid)
           const outcome = yield* repl
             .program({
               db,
@@ -187,7 +187,7 @@ describe("CodeModeRepl", () => {
       const earlyForkID = Session.ID.make("ses_repl_early_fork")
       yield* insertSession(earlyForkID)
       yield* repl.fork(db, forkID, earlyForkID, -1)
-      expect(yield* repl.isEmpty(db, earlyForkID, "full:plain")).toBe(true)
+      expect(yield* repl.isEmpty(db, earlyForkID)).toBe(true)
       const earlyRead = yield* repl
         .program({
           db,
@@ -207,7 +207,7 @@ describe("CodeModeRepl", () => {
       yield* repl.releaseFrom(db, forkID, 0)
       yield* repl.releaseFrom(db, forkID, 0)
       expect(yield* db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
-      expect(yield* repl.isEmpty(db, forkID, "full:plain")).toBe(true)
+      expect(yield* repl.isEmpty(db, forkID)).toBe(true)
       const afterRevert = yield* repl
         .program({
           db,
@@ -227,7 +227,7 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("resets cleanly with a notice when modeKey changes and preserves per-cell inputs scoping", () =>
+  it.live("keeps REPL state when modeKey changes and preserves per-cell inputs scoping", () =>
     Effect.gen(function* () {
       const { db, insertSession, repl } = yield* setupDb
       const sid = Session.ID.make("ses_repl_2")
@@ -265,8 +265,8 @@ describe("CodeModeRepl", () => {
         .run()
       expect(r2).toMatchObject({ ok: true, value: ["hello", "undefined"] })
 
-      // Mode key mismatch treats the row as empty and deletes the stale snapshot before the next execute.
-      expect(yield* repl.isEmpty(db, sid, "full:agents")).toBe(true)
+      // A mode change moves the state onto the new extensions instead of discarding it.
+      expect(yield* repl.isEmpty(db, sid)).toBe(false)
       const r3 = yield* repl
         .program({
           db,
@@ -280,7 +280,7 @@ describe("CodeModeRepl", () => {
           bindings: undefined,
         })
         .run()
-      expect(r3).toMatchObject({ ok: true, value: ["undefined", 7] })
+      expect(r3).toMatchObject({ ok: true, value: ["string", 7] })
 
       repl.forget(sid)
       const r4 = yield* repl
@@ -554,41 +554,36 @@ describe("CodeModeRepl", () => {
       }).pipe(Effect.scoped),
   )
 
-  it.live("skips persisting an empty row on a zero-binding first cell", () =>
+  it.live("persists a first cell that only changes a built-in", () =>
     Effect.gen(function* () {
       const { db, insertSession, repl } = yield* setupDb
-      const sid = Session.ID.make("ses_empty_skip")
+      const sid = Session.ID.make("ses_builtin_only")
       yield* insertSession(sid)
+      const run = (runID: string, code: string) =>
+        repl
+          .program({
+            db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime: CodeMode.make({}),
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
       try {
-        expect(
-          yield* repl
-            .program({
-              db,
-              sessionID: sid,
-              messageID: undefined,
-              runID: "empty_1",
-              runtime: CodeMode.make({}),
-              extensions: [],
-              modeKey: "full:plain",
-              code: "1 + 1",
-              bindings: undefined,
-            })
-            .run(),
-        ).toMatchObject({ ok: true, value: 2 })
-        const row = yield* db
-          .select()
-          .from(CodeModeReplSessionTable)
-          .where(eq(CodeModeReplSessionTable.session_id, sid))
-          .get()
-          .pipe(Effect.orDie)
-        expect(row).toBeUndefined()
+        yield* run("m1", "Math.auditMarker = 17")
+        repl.forget(sid)
+        expect(yield* run("m2", "Math.auditMarker")).toMatchObject({ ok: true, value: 17 })
       } finally {
         repl.forget(sid)
       }
     }).pipe(Effect.scoped),
   )
 
-  it.live("keeps isEmpty read-only on mode mismatch and ignores non-REPL background markers", () =>
+  it.live("keeps isEmpty read-only and ignores non-REPL background markers", () =>
     Effect.gen(function* () {
       const { db, insertSession, insertMessage, repl } = yield* setupDb
       const sid = Session.ID.make("ses_readonly_empty")
@@ -614,7 +609,7 @@ describe("CodeModeRepl", () => {
           })
           .run()
         repl.forget(sid)
-        expect(yield* repl.isEmpty(db, sid, "full:agents")).toBe(true)
+        expect(yield* repl.isEmpty(db, sid)).toBe(false)
         const row = yield* db
           .select()
           .from(CodeModeReplSessionTable)
@@ -874,8 +869,7 @@ describe("CodeModeRepl", () => {
       const setup = yield* setupDb
       const sidA = Session.ID.make("ses_gt_a")
       const sidB = Session.ID.make("ses_gt_b")
-      const sidEmpty = Session.ID.make("ses_gt_empty")
-      yield* Effect.all([setup.insertSession(sidA), setup.insertSession(sidB), setup.insertSession(sidEmpty)])
+      yield* Effect.all([setup.insertSession(sidA), setup.insertSession(sidB)])
       const rt = CodeMode.make({})
       const run = (sessionID: Session.ID, runID: string, code: string) =>
         setup.repl
@@ -893,18 +887,6 @@ describe("CodeModeRepl", () => {
           .run()
 
       try {
-        // Untouched 1-shot cell still skips empty-cell-1 persistence.
-        expect(yield* run(sidEmpty, "e1", "return 1 + 1")).toMatchObject({ ok: true, value: 2 })
-        const emptyRow = yield* setup.db
-          .select()
-          .from(CodeModeReplSessionTable)
-          .where(eq(CodeModeReplSessionTable.session_id, sidEmpty))
-          .get()
-          .pipe(Effect.orDie)
-        expect(emptyRow).toBeUndefined()
-        setup.repl.forget(sidEmpty)
-        expect(yield* setup.repl.isEmpty(setup.db, sidEmpty, "full:plain")).toBe(true)
-
         // Cell 1 with only globalThis mutations (no top-level declarations) still persists.
         expect(yield* run(sidA, "a1", "const initial = Object.keys(globalThis); return initial")).toMatchObject({
           ok: true,
@@ -930,7 +912,7 @@ describe("CodeModeRepl", () => {
         // Warm eviction + SQLite restore preserves both data and guest closures.
         setup.repl.forget(sidB)
         expect(setup.repl.isWarm(sidB)).toBe(false)
-        expect(yield* setup.repl.isEmpty(setup.db, sidB, "full:plain")).toBe(false)
+        expect(yield* setup.repl.isEmpty(setup.db, sidB)).toBe(false)
         expect(yield* run(sidB, "b3", "[globalThis.x, globalThis.fn(10), Object.keys(globalThis)]")).toMatchObject({
           ok: true,
           value: [42, 20, ["x", "fn"]],
@@ -955,7 +937,6 @@ describe("CodeModeRepl", () => {
       } finally {
         setup.repl.forget(sidA)
         setup.repl.forget(sidB)
-        setup.repl.forget(sidEmpty)
       }
     }).pipe(Effect.scoped),
   )
@@ -1102,6 +1083,110 @@ describe("CodeModeRepl", () => {
         ).toMatchObject({ ok: true, value: [9, 10, ["added"]] })
       } finally {
         setup.repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("restores a row without metadata and records it on the next save", () =>
+    Effect.gen(function* () {
+      const setup = yield* setupDb
+      const sid = Session.ID.make("ses_repl_null_meta")
+      const stale = Session.ID.make("ses_repl_null_meta_stale")
+      yield* Effect.all([setup.insertSession(sid), setup.insertSession(stale)])
+      const rt = CodeMode.make({})
+      const legacy = rt.experimental.session()
+      yield* legacy.eval("const prior = 9")
+      const snap = yield* legacy.save()
+      const insertRow = (sessionID: Session.ID, snapshot: CodeMode.Snapshot) =>
+        setup.db
+          .insert(CodeModeReplSessionTable)
+          .values({
+            session_id: sessionID,
+            visible_seq: 1,
+            root_blob: zstdCompressSync(CodeMode.toBytes(snapshot)),
+            bytes: 1,
+            metadata: null,
+            time_updated: NOW,
+          })
+          .run()
+          .pipe(Effect.orDie)
+      yield* insertRow(sid, snap)
+      yield* insertRow(stale, { ...snap, header: { ...snap.header, build: "0.0.0+old" } })
+
+      try {
+        expect(yield* setup.repl.isEmpty(setup.db, sid)).toBe(false)
+        expect(yield* setup.repl.isEmpty(setup.db, stale)).toBe(true)
+        expect(
+          yield* setup.repl
+            .program({
+              db: setup.db,
+              sessionID: sid,
+              messageID: undefined,
+              runID: "null_meta",
+              runtime: rt,
+              extensions: [],
+              modeKey: "full:plain",
+              code: "prior + 1",
+              bindings: undefined,
+            })
+            .run(),
+        ).toMatchObject({ ok: true, value: 10 })
+        const row = yield* setup.db
+          .select({ metadata: CodeModeReplSessionTable.metadata })
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(row?.metadata).toEqual({ mode: "full:plain", build: snap.header.build })
+      } finally {
+        setup.repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("keeps a row it can't restore yet, without overwriting it, and retries it on the next call", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sid = Session.ID.make("ses_repl_unrestorable")
+      yield* insertSession(sid)
+      const host = Extension.make({ name: "host", globals: { helper: () => 1 } })
+      const rt = CodeMode.make({ extensions: [host] })
+      const run = (runID: string, code: string, agents: boolean) =>
+        repl
+          .program({
+            db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: agents ? [host] : [],
+            modeKey: CodeModeRepl.modeKey(agents),
+            code,
+            bindings: undefined,
+          })
+          .run()
+      const root = db
+        .select({ blob: CodeModeReplSessionTable.root_blob })
+        .from(CodeModeReplSessionTable)
+        .where(eq(CodeModeReplSessionTable.session_id, sid))
+        .get()
+        .pipe(Effect.orDie)
+
+      try {
+        yield* run("u1", "const saved = helper; const keep = 5", true)
+        repl.forget(sid)
+        const saved = yield* root
+        // Without the extension the `helper` global is missing, so the saved state can't be restored.
+        expect(yield* run("u2", "const fresh = 1; typeof keep", false)).toMatchObject({
+          ok: true,
+          value: "undefined",
+          logs: [expect.stringContaining("The saved state is unchanged")],
+        })
+        expect(yield* repl.isEmpty(db, sid)).toBe(false)
+        expect(Buffer.compare((yield* root)!.blob, saved!.blob)).toBe(0)
+        expect(yield* run("u3", "[keep, typeof fresh]", true)).toMatchObject({ ok: true, value: [5, "undefined"] })
+      } finally {
+        repl.forget(sid)
       }
     }).pipe(Effect.scoped),
   )
@@ -1292,6 +1377,20 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.live("keeps persisted REPL state when an unloaded blob is missing", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_missing_blob")
+      yield* fx.insertSession(sid)
+      yield* fx
+        .prog(sid, "seed", `const big = "x".repeat(${CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT}); const keep = 99`)
+        .run()
+      yield* fx.db.delete(CodeModeReplBlobTable).run().pipe(Effect.orDie)
+      expect(yield* fx.prog(sid, "fault", "big.length").run()).toMatchObject({ ok: false })
+      expect(yield* fx.prog(sid, "after", "keep").run()).toMatchObject({ ok: true, value: 99 })
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("keeps dirty state on save failure and batches >100 SQLite params", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb
@@ -1396,8 +1495,8 @@ describe("CodeModeRepl", () => {
       yield* fx.repl.fork(fx.db, src, src, 0)
       expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
 
-      yield* fx.prog(empty, "e1", "1 + 1").run()
-      expect(yield* fx.repl.isEmpty(fx.db, empty, "full:plain")).toBe(true)
+      yield* fx.prog(empty, "e1", "const broken = (").run()
+      expect(yield* fx.repl.isEmpty(fx.db, empty)).toBe(true)
     }).pipe(Effect.scoped),
   )
 })

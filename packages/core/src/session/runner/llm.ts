@@ -258,7 +258,7 @@ const layer = Layer.effect(
     const loadContext = Effect.fn("SessionRunner.loadContext")(function* (selected: SessionContext.Selection) {
       const loaded = yield* context.load(selected)
       if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
-        if (yield* repl.isEmpty(db, selected.session.id, selected.replModeKey)) {
+        if (yield* repl.isEmpty(db, selected.session.id)) {
           yield* bus.publish(SessionEvent.Synthetic, {
             sessionID: selected.session.id,
             text: CodeModeRepl.EMPTY_NOTICE,

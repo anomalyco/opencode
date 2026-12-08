@@ -49,6 +49,15 @@ function currentBuildId(): string {
   return cachedBuildId
 }
 
+// Rows saved before metadata was recorded carry their build only in the snapshot header.
+function headerBuild(root: Uint8Array): string | undefined {
+  try {
+    return (CodeMode.fromBytes(decompress(root)) as CodeMode.Snapshot).header.build
+  } catch {
+    return undefined
+  }
+}
+
 /** Stable identifier for the Code Mode REPL extension profile. */
 export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}`
 const compress = (bytes: Uint8Array) => zstdCompressSync(bytes, zstdOptions)
@@ -153,9 +162,9 @@ interface WarmEntry {
   epoch: number
   dirty: boolean
   persisted: boolean
-  pendingCleanup: boolean
   maxVisibleSeq: number
   committing: number
+  restoreError: string | undefined
   suspendState: SuspendState
   flushing?: Effect.Effect<void>
   resumed?: {
@@ -214,8 +223,8 @@ export interface Interface {
   readonly resume: <R>(input: ResumeInput<R>) => CodeMode.Program<R, CodeMode.SnapshotError>
   /** Cancels and releases an unclaimed sibling program from a resumed multi-cell snapshot. */
   readonly dropResumed: (sessionID: SessionSchema.ID, runID: string, snapshotBytes?: Uint8Array) => Effect.Effect<void>
-  /** Pure read-only check for whether `sessionID` has no live or restorable REPL state for `expectedModeKey`. */
-  readonly isEmpty: (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) => Effect.Effect<boolean>
+  /** Pure read-only check for whether `sessionID` has no live REPL state and no saved state this build could restore. */
+  readonly isEmpty: (db: DB, sessionID: SessionSchema.ID) => Effect.Effect<boolean>
   /** Drops any live in-memory interpreter for `sessionID` without touching persisted SQLite state. */
   readonly forget: (sessionID: SessionSchema.ID) => void
   /** Drops idle warm interpreters last used at `ref` when its Location shuts down; SQLite state stays intact. */
@@ -264,11 +273,6 @@ const GLOBAL_THIS = "globalThis"
 
 const isUntouchedGlobalThis = (item: CodeMode.SessionBinding) =>
   item.name === GLOBAL_THIS && item.cellId === "cell-1" && item.lastCell === 1 && item.sizeHint === 0
-
-function hasNoUserBindings(session: CodeMode.Session<never>): boolean {
-  const bindings = session.bindings()
-  return bindings.length === 0 || (bindings.length === 1 && isUntouchedGlobalThis(bindings[0]!))
-}
 
 // Seed an empty per-session `globalThis` bag as a real binding so cell-1 writes persist and cold values unload cleanly.
 const seedGlobalThis = (session: CodeMode.Session<never>) =>
@@ -583,6 +587,7 @@ export const make = Effect.gen(function* () {
     readonly dirty?: boolean
     readonly persisted?: boolean
     readonly maxVisibleSeq?: number
+    readonly restoreError?: string | undefined
   }): WarmEntry => ({
     session: init.session,
     runtime: init.runtime,
@@ -599,9 +604,9 @@ export const make = Effect.gen(function* () {
     epoch: init.epoch,
     dirty: init.dirty ?? false,
     persisted: init.persisted ?? false,
-    pendingCleanup: false,
     maxVisibleSeq: init.maxVisibleSeq ?? 0,
     committing: 0,
+    restoreError: init.restoreError,
     suspendState: { _tag: "Live" },
   })
 
@@ -796,13 +801,6 @@ export const make = Effect.gen(function* () {
     const isCurrent = () =>
       input.lock.epoch === entry.epoch && warm.get(input.sessionID) === entry && !isSuspended(entry)
     if (!isCurrent()) return
-    if (!entry.persisted && entry.cellCounter === 0 && hasNoUserBindings(entry.session)) {
-      entry.dirty = false
-      entry.pendingMessageIDs.clear()
-      if (isCurrent()) touchWarm(input.sessionID, entry)
-      evictIfNeeded(input.sessionID)
-      return
-    }
     if (entry.db !== undefined) {
       yield* unloadCold(entry)
       if (!isCurrent()) return
@@ -1001,22 +999,35 @@ export const make = Effect.gen(function* () {
       evictIfNeeded(sessionID)
     }).pipe(Effect.uninterruptible)
 
-  const isEmpty = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) {
+  const isEmpty = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
     const lock = locks.get(sessionID)
     if (lock !== undefined && (lock.acquiring > 0 || lock.liveEntries.size > 0)) return false
     const cached = warm.get(sessionID)
-    if (entryBusy(cached)) return false
-    if (cached?.modeKey === expectedModeKey) {
-      return cached.cellCounter === 0 && !cached.persisted && hasNoUserBindings(cached.session)
+    // Without a database the warm interpreter is the only copy of the state.
+    if (cached !== undefined && (entryBusy(cached) || cached.persisted || cached.dirty || cached.db === undefined)) {
+      return false
     }
+    const where = eq(CodeModeReplSessionTable.session_id, sessionID)
     const row = yield* db
       .select({ metadata: CodeModeReplSessionTable.metadata })
       .from(CodeModeReplSessionTable)
-      .where(eq(CodeModeReplSessionTable.session_id, sessionID))
+      .where(where)
       .get()
       .pipe(Effect.orDie)
     if (row === undefined) return true
-    return row.metadata?.mode !== expectedModeKey || row.metadata?.build !== currentBuildId()
+    // A row this build could restore stays non-empty even when restoring it fails for now: it is kept and retried.
+    const build =
+      row.metadata?.build ??
+      (yield* db
+        .select({ root: CodeModeReplSessionTable.root_blob })
+        .from(CodeModeReplSessionTable)
+        .where(where)
+        .get()
+        .pipe(
+          Effect.orDie,
+          Effect.map((blob) => blob && headerBuild(blob.root)),
+        ))
+    return build !== undefined && build !== currentBuildId()
   })
 
   const releaseSession = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID) {
@@ -1164,29 +1175,11 @@ export const make = Effect.gen(function* () {
                     entry.resumed === undefined &&
                     warm.get(input.sessionID) === entry
                   const flush = needsCommit ? commitEntryIfIdle(lock, input.sessionID, entry) : Effect.void
-                  const deferredCleanup =
-                    entry.pendingCleanup &&
-                    entry.runs.size === 0 &&
-                    entry.db !== undefined &&
-                    warm.get(input.sessionID) === undefined
-                      ? lock.semaphore.withPermit(
-                          Effect.suspend(() => {
-                            if (!entry.pendingCleanup || entry.runs.size > 0 || lock.liveEntries.size > 1) {
-                              return Effect.void
-                            }
-                            entry.pendingCleanup = false
-                            return warm.get(input.sessionID) === undefined
-                              ? deletePersisted(entry.db!, input.sessionID)
-                              : Effect.void
-                          }),
-                        )
-                      : Effect.void
                   return Deferred.fail(
                     started,
                     new CodeMode.SuspendError({ message: "The REPL cell ended before starting.", running: [] }),
                   ).pipe(
                     Effect.andThen(flush),
-                    Effect.andThen(deferredCleanup),
                     Effect.ensuring(
                       Effect.sync(() => {
                         if (
@@ -1210,20 +1203,13 @@ export const make = Effect.gen(function* () {
               Effect.catch((error) =>
                 Effect.gen(function* () {
                   blobFailed = true
+                  // Keep the saved row: the next call restores it again instead of starting empty.
                   yield* lock.semaphore.withPermit(
-                    Effect.gen(function* () {
+                    Effect.sync(() => {
                       if (lock.epoch !== active.entry.epoch) return
                       lock.epoch++
                       if (warm.get(input.sessionID) === active.entry) warm.delete(input.sessionID)
                       active.entry.resumed = undefined
-                      // Defer deleting persisted blobs while a sibling cell can still fault them in; keep rows on DB read errors.
-                      if (input.db !== undefined && active.entry.store.readError === undefined) {
-                        if (active.entry.runs.size <= 1 && lock.liveEntries.size <= 1) {
-                          yield* deletePersisted(input.db, input.sessionID)
-                        } else {
-                          active.entry.pendingCleanup = true
-                        }
-                      }
                     }),
                   )
                   return {
@@ -1246,7 +1232,18 @@ export const make = Effect.gen(function* () {
               return rawOutcome
             }
 
-            const outcome = formatOutcome(rawOutcome)
+            const formatted = formatOutcome(rawOutcome)
+            const restoreError = active.entry.restoreError
+            const outcome =
+              restoreError === undefined || formatted.ok === "suspended"
+                ? formatted
+                : {
+                    ...formatted,
+                    logs: [
+                      `The saved REPL state could not be restored (${restoreError}), so this call ran in an empty REPL and nothing it defined is kept. The saved state is unchanged; the next execute call tries to restore it again.`,
+                      ...(formatted.logs ?? []),
+                    ],
+                  }
             finishedOutcome = outcome
             // Compile/parse failures stop in psychoscript's prepareCell before any JS executes or bindings change;
             // runtime SyntaxErrors (e.g. JSON.parse, new RegExp) and UnsupportedSyntax carry other kinds and still persist.
@@ -1309,8 +1306,8 @@ export const make = Effect.gen(function* () {
                 // Defer runtime swap while another cell is actively running on this interpreter.
                 return cached
               }
-              if (cached.modeKey === input.modeKey) {
-                // Tool inventory changed (e.g. MCP added/removed): transfer state onto the new runtime.
+              if (!entryBusy(cached)) {
+                // Tool inventory or mode changed (e.g. MCP added/removed): transfer state onto the new runtime.
                 yield* cached.session.unload().pipe(Effect.ignore)
                 const saved = yield* cached.session.save().pipe(Effect.option)
                 if (saved._tag === "Some") {
@@ -1351,11 +1348,10 @@ export const make = Effect.gen(function* () {
               cached.resumed = undefined
               detachEntryIfIdle(lock, cached)
               epoch = ++lock.epoch
-              // Skip deleting persisted blobs while an older-epoch cell can still lazy-fault them; next save overwrites.
-              yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
             }
 
             let clearedState: "cleared" | "busy" = "cleared"
+            let restoreError: string | undefined
             if (input.db !== undefined) {
               const row = yield* input.db
                 .select()
@@ -1365,15 +1361,20 @@ export const make = Effect.gen(function* () {
                 .pipe(Effect.orDie)
               if (row !== undefined) {
                 const tracked = makeStore(input.db, undefined)
-                const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
-                const restored =
-                  raw._tag === "Some" &&
-                  row.metadata?.mode === input.modeKey &&
-                  row.metadata?.build === currentBuildId()
-                    ? yield* input.runtime.experimental
-                        .restore(raw.value, { extensions: input.extensions, store: tracked.store })
-                        .pipe(Effect.result)
-                    : undefined
+                const build = row.metadata?.build ?? headerBuild(row.root_blob)
+                // Only a row from another build is discarded; the next save records this build and mode.
+                const incompatible = build !== undefined && build !== currentBuildId()
+                const restored = incompatible
+                  ? undefined
+                  : yield* Effect.try({
+                      try: () => decompress(row.root_blob),
+                      catch: () => new CodeMode.SnapshotError("The saved REPL snapshot is unreadable."),
+                    }).pipe(
+                      Effect.flatMap((raw) =>
+                        input.runtime.experimental.restore(raw, { extensions: input.extensions, store: tracked.store }),
+                      ),
+                      Effect.result,
+                    )
                 if (restored !== undefined && restored._tag === "Success") {
                   const session = restored.success as unknown as CodeMode.Session<never>
                   yield* seedGlobalThis(session)
@@ -1401,7 +1402,8 @@ export const make = Effect.gen(function* () {
                   })
                   return yield* Effect.fail(restored.failure)
                 }
-                clearedState = yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
+                if (restored !== undefined) restoreError = restored.failure.message
+                if (incompatible) clearedState = yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
               }
             }
 
@@ -1424,8 +1426,10 @@ export const make = Effect.gen(function* () {
               bytes: WARM_SESSION_OVERHEAD_BYTES,
               cellCounter: 0,
               epoch,
+              restoreError,
             })
-            touchWarm(input.sessionID, fresh)
+            // Leave a VM that replaced an unrestorable row uncached so it never saves over it and the next call retries.
+            if (restoreError === undefined) touchWarm(input.sessionID, fresh)
             return fresh
           })
 
