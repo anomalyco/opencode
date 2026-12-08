@@ -114,6 +114,31 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("skips a pending migration another process applied after the journal was read", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        // The first migration stands in for a concurrent process: it applies the
+        // second one and records it after applyOnly has read the journal.
+        const other = {
+          id: "20990101000001_other",
+          statements: [
+            "CREATE TABLE `raced` (`id` text PRIMARY KEY)",
+            "INSERT INTO `migration` (id, time_completed) VALUES ('20990101000002_raced', 0)",
+          ],
+        }
+        const raced = { id: "20990101000002_raced", statements: ["CREATE TABLE `raced` (`id` text PRIMARY KEY)"] }
+
+        yield* DatabaseMigration.applyOnly(db, [other, raced])
+
+        expect(yield* db.all(sql`SELECT id FROM migration ORDER BY id`)).toEqual([
+          { id: "20990101000001_other" },
+          { id: "20990101000002_raced" },
+        ])
+      }),
+    )
+  })
+
   test("imports unnamed legacy Drizzle journal entries by their actual migration timestamps", async () => {
     await run(
       Effect.gen(function* () {
