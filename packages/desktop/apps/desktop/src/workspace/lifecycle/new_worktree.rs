@@ -100,13 +100,15 @@ impl NewWorktreeHost for App {
     }
 
     fn last_used_destination(&self, project_id: &str) -> Option<&str> {
-        self.settings.last_used.get(project_id).map(String::as_str)
+        let scope = crate::servers::runtime::active(self).scope().to_string();
+        self.settings.last_used_for(&scope, project_id)
     }
 
     fn set_last_used_destination(&mut self, project_id: String, place: &str) {
+        let scope = crate::servers::runtime::active(self).scope().to_string();
         let place = place.to_owned();
         self.change_settings(|s| {
-            s.last_used.insert(project_id, place);
+            s.set_last_used_for(&scope, &project_id, place);
         });
     }
 

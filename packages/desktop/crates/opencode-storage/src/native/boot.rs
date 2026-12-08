@@ -259,7 +259,7 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
         FastBoot::UseSqlite(why) if why == "no database file" && no_legacy_files(&config) => {
             report.raw_miss = Some(why);
             // Only an open that imports commits a seed.
-            let collected = config.import.as_ref().map(|import| super::seed::collect(&config.official, &config.path.parent().map_or_else(|| import.dir.clone(), std::path::Path::to_path_buf)));
+            let collected = config.import.as_ref().map(|import| super::seed::collect(&config.official, &config.path.parent().map_or_else(|| import.dir.clone(), std::path::Path::to_path_buf), (config.clock)()));
             rune::marks::mark("storage.seed.read");
             let p = collected.as_ref().and_then(super::seed::Collected::packet).unwrap_or_default();
             owe.seed = collected;

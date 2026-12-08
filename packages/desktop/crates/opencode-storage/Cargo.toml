@@ -20,6 +20,9 @@ opencode-search = { path = "../opencode-search" }
 opencode-servers = { path = "../opencode-servers" }
 memmap2 = "0.9"
 zstd = { version = "0.13", default-features = false }
+rusty-leveldb = { version = "4.0.2", default-features = false }
+snap = "1.1.2"
+url = "2.5.8"
 opencode-kit = { path = "../opencode-kit" }
 
 [target.'cfg(windows)'.dependencies]

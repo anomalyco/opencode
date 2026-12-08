@@ -496,7 +496,7 @@ fn auto_accept<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Projec
         ("on".to_owned(), t!("project.settings.autoAccept.on").to_owned()),
         ("off".to_owned(), t!("project.settings.autoAccept.off").to_owned()),
     ];
-    let current = match s.settings().project_auto_accept.get(&x.id) {
+    let current = match s.project_auto_accept(&x.id) {
         Some(true) => "on",
         Some(false) => "off",
         None => "default",

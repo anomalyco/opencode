@@ -13,7 +13,13 @@ static FIRST_LAUNCH: AtomicBool = AtomicBool::new(false);
 /// (`lifecycle/onboarding.ts`, `renderer/onboarding`) makes `Documents/Default Project`, adds it as
 /// a project and opens a new session there with its composer ready, rather than an empty Home.
 pub(super) fn first_launch(s: &mut App, tx: &mut Tx) {
-    if !s.window.fresh || !s.persists() || *s.route != Route::Home || !s.tabs.is_empty() || !crate::servers::list().is_empty() {
+    if !s.window.fresh
+        || !s.persists()
+        || *s.route != Route::Home
+        || !s.tabs.is_empty()
+        || !crate::servers::list().is_empty()
+        || crate::storage::json("opencode.settings", "firstLaunchOnboardingComplete").and_then(|v| v.as_bool()) == Some(true)
+    {
         return;
     }
     if FIRST_LAUNCH.swap(true, Ordering::Relaxed) {

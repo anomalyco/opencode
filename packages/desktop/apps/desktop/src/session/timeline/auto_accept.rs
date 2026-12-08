@@ -13,24 +13,29 @@ impl AutoAcceptHost for App {
         self.settings.auto_accept
     }
 
-    fn project_auto_accept(&self, project_id: &str) -> Option<bool> {
-        self.settings.project_auto_accept.get(project_id).copied()
+    fn project_auto_accept(&self, scope: &str, project_id: &str) -> Option<bool> {
+        self.settings.project_auto_accept_for(scope, project_id)
     }
 
     fn set_auto_accept_default(&mut self, on: bool) {
         self.change_settings(|s| s.auto_accept = on);
     }
 
-    fn set_project_auto_accept_override(&mut self, project_id: &str, on: Option<bool>) {
+    fn set_project_auto_accept_override(&mut self, scope: &str, project_id: &str, on: Option<bool>) {
+        let scope = scope.to_owned();
         let project = project_id.to_owned();
-        self.change_settings(|s| match on {
-            Some(on) => {
-                s.project_auto_accept.insert(project, on);
-            }
-            None => {
-                s.project_auto_accept.remove(&project);
-            }
-        });
+        self.change_settings(|s| s.set_project_auto_accept_for(&scope, &project, on));
+    }
+
+    fn session_scope(&self, _session_id: &str) -> String {
+        // `self.pending`, `self.session()`, and `self.project_for_session()` all belong to the
+        // window's active checked-out server, so scope must match `active(self)` (never the first
+        // tab sharing a bare session ID across servers). Also compiles on `wasm32`.
+        crate::servers::runtime::active(self).scope().to_string()
+    }
+
+    fn active_scope(&self) -> String {
+        crate::servers::runtime::active(self).scope().to_string()
     }
 
     fn project_id_for_session(&self, session_id: &str) -> Option<&str> {

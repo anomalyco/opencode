@@ -236,16 +236,12 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         self.settings_mut().auto_accept = on;
         crate::persist_settings_diff(self.persists(), &before, self.settings());
     }
+    fn project_auto_accept(&self, project_id: &str) -> Option<bool> {
+        self.settings().project_auto_accept_for("local", project_id)
+    }
     fn set_project_auto_accept(&mut self, project_id: &str, value: Option<bool>) {
         let before = self.settings().to_json();
-        match value {
-            Some(on) => {
-                self.settings_mut().project_auto_accept.insert(project_id.to_owned(), on);
-            }
-            None => {
-                self.settings_mut().project_auto_accept.remove(project_id);
-            }
-        }
+        self.settings_mut().set_project_auto_accept_for("local", project_id, value);
         crate::persist_settings_diff(self.persists(), &before, self.settings());
     }
     fn set_pinch_zoom(&mut self, on: bool, tx: &mut Tx) {

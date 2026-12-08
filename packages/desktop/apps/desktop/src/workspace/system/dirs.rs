@@ -111,11 +111,25 @@ pub fn updates() -> Option<PathBuf> {
     Some(cache.join("Updates"))
 }
 
-/// OpenCode Desktop's Electron `userData` folders (production, Beta, Dev), whose `drafts.sqlite`
-/// seeds a fresh profile, read-only, after the first frame.
+/// OpenCode Desktop's Electron `userData` folders in deterministic channel priority order
+/// (`packages/desktop/src/main/identity.ts:12-31`):
+/// - `stable` release: strictly production (`ai.opencode.desktop`) — never cross-imports beta/dev.
+/// - `beta` release: strictly Beta (`ai.opencode.desktop.beta`).
+/// - `dev` / PR / debug / `RUNE_DIRS_ROOT`: Dev first (`ai.opencode.desktop.dev`), falling back
+///   to production (`ai.opencode.desktop`) only when Dev is confirmed absent (also matches
+///   `perf/launch.bench.ts`, which places its fixture under `config/ai.opencode.desktop`).
 pub fn official() -> Vec<PathBuf> {
     let Some(app) = app() else { return Vec::new() };
-    ["ai.opencode.desktop", "ai.opencode.desktop.beta", "ai.opencode.desktop.dev"].iter().map(|n| app.sibling(n).config().to_owned()).collect()
+    let names: &[&str] = if app.is_rooted() || cfg!(debug_assertions) {
+        &["ai.opencode.desktop.dev", "ai.opencode.desktop"]
+    } else {
+        match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+            Some("stable") => &["ai.opencode.desktop"],
+            Some("beta") => &["ai.opencode.desktop.beta"],
+            _ => &["ai.opencode.desktop.dev", "ai.opencode.desktop"],
+        }
+    };
+    names.iter().map(|n| app.sibling(n).config().to_owned()).collect()
 }
 
 /// The browser and office engines' folders (installed versions, profiles, sockets), shared

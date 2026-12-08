@@ -281,7 +281,22 @@ fn connect(path: &Path) -> rusqlite::Result<(Connection, bool)> {
         }
         Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::CannotOpen => {
             if let Some(dir) = path.parent() {
+                #[cfg(unix)]
+                let existed = dir.exists();
                 std::fs::create_dir_all(dir).ok();
+                #[cfg(unix)]
+                if !existed {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    drop(std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)));
+                }
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                for suffix in ["", "-wal", "-shm"] {
+                    let p = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+                    drop(std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p));
+                }
             }
             let conn = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_CREATE)?;
             sql::persist_wal(&conn);

@@ -234,12 +234,16 @@ fn drive(state: &mut ImportState, effects: Effects<ImportEffect>, d: &mut Driver
                     .unwrap_or_else(std::env::temp_dir);
                 let settle_flags = d.flags | d.groups | FLAG_SEED_SETTLED;
                 // Read by the open before the database existed (a new profile), or here.
-                let collected = d.collected.take().unwrap_or_else(|| super::seed::collect(d.official, &scratch));
+                let collected = d.collected.take().unwrap_or_else(|| super::seed::collect(d.official, &scratch, d.now_ms));
                 match super::seed::commit(d.conn, collected, settle_flags, d.now_ms) {
-                    super::seed::SeedOutcome::NoSource => {
+                    super::seed::SeedOutcome::NoSource { settled: true, .. } => {
                         d.flags = settle_flags;
                         d.summary.reports.push("no Desktop database to seed from".into());
                         Some(ImportEvent::OfficialSeedSettled)
+                    }
+                    super::seed::SeedOutcome::NoSource { settled: false, error } => {
+                        let msg = error.unwrap_or_else(|| "failed to settle empty seed".into());
+                        Some(ImportEvent::OfficialSeedFailed { error: msg })
                     }
                     super::seed::SeedOutcome::Seeded { rows, dropped_drafts, source_dir, report } => {
                         d.flags = settle_flags;
@@ -250,12 +254,12 @@ fn drive(state: &mut ImportState, effects: Effects<ImportEffect>, d: &mut Driver
                         d.seeded = rows;
                         Some(ImportEvent::OfficialSeedSettled)
                     }
-                    super::seed::SeedOutcome::Failed { exhausted: true, report } => {
+                    super::seed::SeedOutcome::Failed { settled: true, report } => {
                         d.flags = settle_flags;
                         d.summary.reports.push(report);
                         Some(ImportEvent::OfficialSeedSettled)
                     }
-                    super::seed::SeedOutcome::Failed { exhausted: false, report } => {
+                    super::seed::SeedOutcome::Failed { settled: false, report } => {
                         Some(ImportEvent::OfficialSeedFailed { error: report })
                     }
                 }

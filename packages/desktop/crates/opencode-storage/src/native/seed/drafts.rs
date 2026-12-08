@@ -2,7 +2,8 @@
 //! prompt history (`opencode.global.dat:prompt-history{,-shell}`) into Rune's `draft_doc` and
 //! `prompt-history.v1` documents.
 
-use std::collections::{HashMap, HashSet};
+use super::legacy::OfficialState;
+use super::workspace::workspace_namespace_candidates;
 
 use base64::Engine as _;
 use opencode_kit::model::PromptComment;
@@ -163,61 +164,109 @@ pub(super) fn parse_official_doc_strict(raw: &str, official: &Connection, has_bl
     decode_text_chunks_strict(&parsed, official, has_blobs, &mut budget)
 }
 
-/// Reads an Official document by key, parses JSON once, and strictly resolves all text chunks.
+/// Reads an Official document by key (checking UTF-8 byte length in SQL first), parses JSON once,
+/// and strictly resolves all text chunks.
 pub(super) fn read_official_doc(official: &Connection, key: &str, has_blobs: bool) -> Result<Option<Value>, String> {
-    let raw: Option<String> = official
-        .prepare_cached("SELECT value FROM document WHERE key = ?1")
-        .and_then(|mut s| s.query_row([key], |r| r.get(0)).optional())
+    let cap = i64::try_from(MAX_SEED_DOC_BYTES).unwrap_or(i64::MAX);
+    let hit: Option<Option<String>> = official
+        .prepare_cached(
+            "SELECT CASE WHEN LENGTH(CAST(value AS BLOB)) <= ?2 THEN value ELSE NULL END              FROM document WHERE key = ?1",
+        )
+        .and_then(|mut s| s.query_row((key, cap), |r| r.get(0)).optional())
         .map_err(|e| format!("read document {key}: {e}"))?;
-    let Some(stored) = raw else { return Ok(None) };
+    let stored = match hit {
+        None => return Ok(None),
+        Some(None) => return Err(format!("document {key} exceeds {MAX_SEED_DOC_BYTES} B cap")),
+        Some(Some(s)) => s,
+    };
     parse_official_doc_strict(&stored, official, has_blobs).map(Some)
 }
 
-/// Escapes SQLite `LIKE` wildcards (`\`, `%`, `_`) for use with `ESCAPE '\'`.
-fn escape_like(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 4);
-    for ch in s.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(ch);
+/// Parses an Official document JSON string strictly without a SQLite connection (for legacy
+/// `.dat`-only profiles; fails closed if a text chunk blob ref is encountered).
+pub(super) fn parse_legacy_doc_strict(raw: &str) -> Result<Value, String> {
+    if raw.len() > MAX_SEED_DOC_BYTES {
+        return Err(format!("document exceeds {MAX_SEED_DOC_BYTES} B cap"));
     }
-    out
+    if raw.contains("\"kind\":\"text\"") {
+        return Err("legacy draft references external text chunk blob without drafts.sqlite".into());
+    }
+    serde_json::from_str(raw).map_err(|e| format!("invalid document JSON: {e}"))
 }
 
-/// Loads Official Desktop's `*:session:<sid>:prompt` documents ONLY for `open_sessions` (bounded
-/// frame-0 scan; never loads closed historical sessions into RAM).
-pub(super) fn load_session_docs(official: &Connection, open_sessions: &HashSet<String>) -> Result<HashMap<String, String>, String> {
-    let mut out: HashMap<String, String> = HashMap::new();
-    if open_sessions.is_empty() {
-        return Ok(out);
+/// Reads Official Desktop's unsent prompt document for ONE specific `(scope, directory, sid)`
+/// tab using exact primary-key lookups across Desktop's base64url workspace namespace and legacy
+/// path aliases (`composer/persistence.tsx:90`, `runtime/persistence/storage.ts:372-397`).
+///
+/// Never uses wildcard `LIKE '%:session:<sid>:prompt'`, preventing cross-server unsent-draft leaks
+/// and eliminating per-tab full-table scans. If two legacy aliases hold distinct non-empty drafts,
+/// fails closed (`Err`) rather than guessing.
+pub(super) fn read_session_doc_exact(
+    official: Option<&Connection>,
+    has_doc: bool,
+    state: &OfficialState<'_>,
+    scope: &str,
+    directory: &str,
+    sid: &str,
+) -> Result<Option<String>, String> {
+    if sid.is_empty() || sid.contains(':') || directory.is_empty() {
+        return Ok(None);
     }
-    let mut stmt = official
-        .prepare("SELECT value FROM document WHERE key LIKE ?1 ESCAPE '\\'")
-        .map_err(|e| format!("prepare session documents: {e}"))?;
-    for sid in open_sessions {
-        if sid.is_empty() || sid.contains(':') {
-            continue;
-        }
-        let pattern = format!("%:session:{}:prompt", escape_like(sid));
-        let rows = stmt
-            .query_map([&pattern], |r| r.get::<_, String>(0))
-            .map_err(|e| format!("query session document {sid}: {e}"))?;
-        for row in rows {
-            let val = row.map_err(|e| format!("read session document {sid}: {e}"))?;
-            if val.len() > MAX_SEED_DOC_BYTES {
-                continue;
+    let namespaces = workspace_namespace_candidates(scope, directory, true);
+    let mut found: Option<String> = None;
+    let state_key = format!("session:{sid}:prompt");
+    let cap = i64::try_from(MAX_SEED_DOC_BYTES).unwrap_or(i64::MAX);
+
+    for ns in &namespaces {
+        let mut raw: Option<String> = None;
+        if let Some(conn) = official
+            && has_doc
+        {
+            let doc_key = format!("{ns}:{state_key}");
+            let hit: Option<Option<String>> = conn
+                .prepare_cached(
+                    "SELECT CASE WHEN LENGTH(CAST(value AS BLOB)) <= ?2 THEN value ELSE NULL END                      FROM document WHERE key = ?1",
+                )
+                .and_then(|mut s| s.query_row((&doc_key, cap), |r| r.get(0)).optional())
+                .map_err(|e| format!("read session document {doc_key}: {e}"))?;
+            match hit {
+                Some(Some(v)) => raw = Some(v),
+                Some(None) => return Err(format!("document {doc_key} exceeds {MAX_SEED_DOC_BYTES} B cap")),
+                None => {}
             }
-            let replace = match out.get(sid) {
-                None => true,
-                Some(prev) => prev.contains("\"content\":\"\"") && !val.contains("\"content\":\"\""),
-            };
-            if replace {
-                out.insert(sid.clone(), val);
+        }
+        if raw.is_none() {
+            raw = state.get_legacy_draft_state(ns, &state_key, MAX_SEED_DOC_BYTES);
+        }
+        let Some(candidate) = raw else { continue };
+        match &found {
+            None => found = Some(candidate),
+            Some(prev) if prev == &candidate => {}
+            Some(prev) => {
+                let prev_empty = is_empty_composer_raw(prev);
+                let cand_empty = is_empty_composer_raw(&candidate);
+                match (prev_empty, cand_empty) {
+                    (true, false) => found = Some(candidate),
+                    (false, true) | (true, true) => {}
+                    (false, false) => return Err("ambiguous session draft across workspace aliases".into()),
+                }
             }
         }
     }
-    Ok(out)
+    Ok(found)
+}
+
+fn is_empty_composer_raw(raw: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else { return false };
+    let empty_prompt = v["prompt"].as_array().is_some_and(|arr| {
+        arr.iter().all(|p| {
+            p["type"].as_str() == Some("text")
+                && p["content"].as_str().is_some_and(|c| c.trim().is_empty())
+        })
+    });
+    let empty_ctx = v["context"]["items"].as_array().is_none_or(Vec::is_empty);
+    let normal_mode = v["mode"].as_str().is_none_or(|m| m != "shell");
+    empty_prompt && empty_ctx && normal_mode
 }
 
 /// Formats Official Desktop's prompt mention part into Rune's mandatory `kind:value` pill id
@@ -255,7 +304,7 @@ struct PartsOut {
 
 fn convert_prompt_parts(
     parts: &[Value],
-    official: &Connection,
+    official: Option<&Connection>,
     has_blobs: bool,
     blobs_out: &mut Vec<(String, Vec<u8>)>,
     blob_budget: &mut usize,
@@ -310,7 +359,7 @@ fn convert_prompt_parts(
                     let b = decode_data_url(u).ok_or_else(|| format!("invalid inline image dataUrl for {name}"))?;
                     let id = hex_sha256(&b);
                     (id, b)
-                } else if !blob_id.is_empty() && has_blobs {
+                } else if !blob_id.is_empty() && has_blobs && let Some(official) = official {
                     let b: Option<Vec<u8>> = official
                         .prepare_cached("SELECT data FROM blob WHERE id = ?1")
                         .and_then(|mut s| s.query_row([blob_id], |r| r.get(0)).optional())
@@ -357,7 +406,7 @@ fn parse_context_comment(item: &Value) -> Option<PromptComment> {
 /// attachment blob is missing/oversized (caller drops the draft tab rather than opening it blank).
 pub(super) fn convert_composer_value(
     val: &Value,
-    official: &Connection,
+    official: Option<&Connection>,
     has_blobs: bool,
     blobs_out: &mut Vec<(String, Vec<u8>)>,
     blob_budget: &mut usize,

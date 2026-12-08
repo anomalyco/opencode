@@ -27,9 +27,10 @@ export function desktopProfile(dir: string, opts: Desktop) {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, "opencode.settings"), JSON.stringify({ windowIds: ["main"], firstLaunchOnboardingComplete: true, zoomLevel: 1, backgroundColor: "#121212" }, null, "\t"))
   writeFileSync(join(dir, "window-state-main.json"), JSON.stringify({ x: 120, y: 80, width: 1280, height: 800, isMaximized: false, isFullScreen: false, displayBounds: { x: 0, y: 0, width: 1920, height: 1200 } }))
-  const tabs = Array.from({ length: 6 }, (_, i) => ({ type: "session", server: "sidecar", sessionID: i === 0 ? opts.session : `ses_e37949d95ffeScaleSes${String(i).padStart(6, "0")}` }))
-  const info = Object.fromEntries(tabs.map((t, i) => [`session:sidecar:${t.sessionID}`, { title: `Session ${i}`, directory: "/repo" }]))
   const b64 = Buffer.from("sidecar").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  const tabs = Array.from({ length: 6 }, (_, i) => ({ type: "session", server: "sidecar", sessionId: i === 0 ? opts.session : `ses_e37949d95ffeScaleSes${String(i).padStart(6, "0")}` }))
+  const tabKey = (id: string) => `sidecar\n/server/${b64}/session/${id}`
+  const info = Object.fromEntries(tabs.map((t, i) => [tabKey(t.sessionId), { title: `Session ${i}`, directory: "/repo" }]))
   const file = join(dir, "drafts.sqlite")
   const db = new Database(file)
   db.exec("PRAGMA page_size = 16384; PRAGMA journal_mode = WAL; CREATE TABLE migration (id TEXT PRIMARY KEY, time_completed INTEGER NOT NULL);")
@@ -40,10 +41,13 @@ export function desktopProfile(dir: string, opts: Desktop) {
   }
   const state = db.query("INSERT INTO state (name, key, value, updated_at) VALUES (?1, ?2, ?3, ?4)")
   db.transaction(() => {
+    state.run("default.dat", "settings.v3", JSON.stringify({ general: { tabGroups: true }, appearance: { tabLayout: "vertical", sidebarOpen: true } }), now)
     state.run("opencode.global.dat", "language", JSON.stringify({ locale: "en" }), now)
+    state.run("opencode.global.dat", "model", JSON.stringify({ favorite: [{ providerID: "opencode", modelID: "claude-opus-5-5" }], recent: [], user: [], variant: {} }), now)
     state.run("opencode.window.main.dat", "tabs", JSON.stringify(tabs), now)
     state.run("opencode.window.main.dat", "tabs.info", JSON.stringify(info), now)
-    state.run("opencode.window.main.dat", "lastActiveUrl", JSON.stringify(`/server/${b64}/session/${opts.session}`), now)
+    state.run("opencode.window.main.dat", "tabs.recent", JSON.stringify({ key: tabKey(opts.session), target: { server: "sidecar", directory: "/repo" } }), now)
+    state.run("opencode.window.main.dat", "tabs.groups", JSON.stringify({ mode: "project", groupOrder: [], collapsed: {}, overrides: {}, manualGroups: [], manualAssignments: {}, colors: {} }), now)
   })()
   // Attachments of drafts long sent: what makes a real file big, and nothing the seed takes.
   const blob = db.query("INSERT INTO blob (id, data, touched_at) VALUES (?1, ?2, ?3)")

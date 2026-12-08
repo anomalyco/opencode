@@ -478,6 +478,78 @@ impl Settings {
         format!("{}", (zoom * 100.0).round() as i32)
     }
 
+    /// Formats Desktop's `ScopedKey.from(scope, projectID)` (`scope\0projectID`,
+    /// `packages/app/src/runtime/server/scope.ts:11-24`). Returns `None` when either component is
+    /// empty or contains an embedded `\0` so a remote-supplied project ID can never select or
+    /// overwrite another scope's stored entry.
+    pub fn scoped_project_key(scope: &str, project_id: &str) -> Option<String> {
+        if scope.is_empty() || project_id.is_empty() || scope.contains('\0') || project_id.contains('\0') {
+            return None;
+        }
+        Some(format!("{scope}\0{project_id}"))
+    }
+
+    /// Reads a per-project auto-accept override for `(scope, project_id)`
+    /// (`packages/app/src/settings/model.tsx:50-53,700-721`).
+    /// - Rejects IDs containing `\0` (fail-closed: returns `Some(false)` if malformed).
+    /// - On `"local"`, falls back to any legacy bare `project_id` entry.
+    /// - On remotes, preserves a legacy bare `false` (explicit denial from pre-scoped Rune)
+    ///   while **never** extending a legacy bare `true` grant to a remote server.
+    pub fn project_auto_accept_for(&self, scope: &str, project_id: &str) -> Option<bool> {
+        let scoped = Self::scoped_project_key(scope, project_id)?;
+        if let Some(&on) = self.project_auto_accept.get(&scoped) {
+            return Some(on);
+        }
+        match self.project_auto_accept.get(project_id).copied() {
+            Some(v) if scope == "local" => Some(v),
+            Some(false) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Writes or clears a per-project auto-accept override under its scoped key. Rejects empty or
+    /// NUL-containing IDs. On `"local"`, removes any legacy bare `project_id` entry; on remotes,
+    /// clears a legacy bare `false` only when explicitly overwritten via scoped entry.
+    pub fn set_project_auto_accept_for(&mut self, scope: &str, project_id: &str, on: Option<bool>) {
+        let Some(scoped) = Self::scoped_project_key(scope, project_id) else { return };
+        match on {
+            Some(v) => {
+                self.project_auto_accept.insert(scoped, v);
+            }
+            None => {
+                self.project_auto_accept.remove(&scoped);
+            }
+        }
+        // Only remove a legacy bare `true` grant; preserve a legacy bare `false` denial so
+        // editing local overrides never silently unlocks auto-approve on a remote server.
+        // Scoped `"local\0<id>"` shadows the bare key on local reads.
+        if scope == "local" && self.project_auto_accept.get(project_id) == Some(&true) {
+            self.project_auto_accept.remove(project_id);
+        }
+    }
+
+    /// Reads `workspaces.lastUsed` for `(scope, project_id)` (`settings/model.tsx:737-745`),
+    /// falling back to a legacy bare key only on `"local"`.
+    pub fn last_used_for(&self, scope: &str, project_id: &str) -> Option<&str> {
+        let scoped = Self::scoped_project_key(scope, project_id)?;
+        if let Some(v) = self.last_used.get(&scoped) {
+            return Some(v.as_str());
+        }
+        if scope == "local" {
+            return self.last_used.get(project_id).map(String::as_str);
+        }
+        None
+    }
+
+    /// Writes `workspaces.lastUsed` under its scoped key, clearing any legacy bare local key.
+    pub fn set_last_used_for(&mut self, scope: &str, project_id: &str, place: String) {
+        let Some(scoped) = Self::scoped_project_key(scope, project_id) else { return };
+        self.last_used.insert(scoped, place);
+        if scope == "local" {
+            self.last_used.remove(project_id);
+        }
+    }
+
     /// Whether the window resolves to dark mode given system contrast window colour and dark flag.
     pub fn is_dark(&self, system_contrast_window: Option<Color>, system_dark: bool) -> bool {
         if let Some(window) = system_contrast_window {
