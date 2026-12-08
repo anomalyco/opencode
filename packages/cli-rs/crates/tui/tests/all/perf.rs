@@ -390,6 +390,46 @@ fn model_picker() {
     assert!(h.app.text().contains("Search models"), "the picker is not open:\n{}", h.app.text());
 }
 
+/// The model picker over 10,000 models in a 200x60 terminal: open it, step a page and a half down, type a query and
+/// erase it. A mounted row is mostly OpenTUI's native memory, so the line carries the malloc peak too.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn model_picker_large() {
+    let h = mount(Server::new().providers(200), Route::Home, 200, 60);
+    let local = h.tui.local.clone();
+    let loaded = h.app.wait_until(WAIT, || {
+        local.ready() && local.catalog_ready() && local.connected() && local.models(|models| models.len() >= 10_000)
+    });
+    assert!(loaded, "the catalog never loaded:\n{}", h.app.text());
+    settle(&h.app);
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    opencode_tui::dialogs::model::show(&local, None);
+    settle(&h.app);
+    malloc.sample();
+    let mut keys = 0;
+    let mut key = |press: &dyn Fn()| {
+        press();
+        frame(&h.app);
+        malloc.sample();
+        keys += 1;
+    };
+    for _ in 0..36 {
+        key(&|| h.app.press("down"));
+    }
+    let query = "model 4 7";
+    for character in query.chars() {
+        key(&|| h.app.type_text(&character.to_string()));
+    }
+    for _ in query.chars() {
+        key(&|| h.app.press("backspace"));
+    }
+    settle(&h.app);
+    let malloc = malloc.finish();
+    probe.finish_with("model_picker_large", keys, malloc);
+    assert!(h.app.text().contains("Search models"), "the picker is not open:\n{}", h.app.text());
+}
+
 #[test]
 #[ignore = "performance scenario; run with `bun run perf`"]
 fn store_open() {
@@ -661,10 +701,15 @@ impl Server {
     }
 
     /// [`PROVIDERS`] providers of [`MODELS_PER_PROVIDER`] models each.
-    fn models(mut self) -> Self {
+    fn models(self) -> Self {
+        self.providers(PROVIDERS)
+    }
+
+    /// `count` providers of [`MODELS_PER_PROVIDER`] models each.
+    fn providers(mut self, count: usize) -> Self {
         let directory = support::DIRECTORY;
-        let providers: Vec<Value> = (0..PROVIDERS).map(provider).collect();
-        let models: Vec<Value> = (0..PROVIDERS)
+        let providers: Vec<Value> = (0..count).map(provider).collect();
+        let models: Vec<Value> = (0..count)
             .flat_map(|provider| {
                 (0..MODELS_PER_PROVIDER).map(move |model| {
                     json!({
