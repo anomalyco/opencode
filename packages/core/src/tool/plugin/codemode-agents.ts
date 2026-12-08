@@ -5,7 +5,7 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Cause, Duration, Effect, Exit, Option, Result, type Schema, Scope } from "effect"
+import { Cause, Duration, Effect, Exit, Option, Result, type Schema, Schedule, Scope } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeRepl } from "../../codemode/repl.js"
@@ -613,10 +613,21 @@ export const Plugin = {
       input: CodeModeAgents.BatchInput,
     ): Effect.fn.Return<ReadonlyArray<CodeModeAgents.BatchResult>, unknown> {
       const backend = yield* batchBackend(data.providerID, data.batchID)
+      // The batch keeps running and charging whatever happens to this wait, so a failure that may pass, such as the
+      // provider being unreachable for a while, is retried rather than failing a call the script would resubmit.
+      const patiently = <A>(call: () => Effect.Effect<A, ModelBatch.BatchError>) =>
+        Effect.suspend(call).pipe(
+          Effect.retry({
+            while: (error) => error.retryable === true,
+            schedule: Schedule.min([Schedule.exponential(Duration.seconds(1)), Schedule.spaced(Duration.minutes(5))]),
+          }),
+        )
       // Checks often while a batch is new, when most end, then less often.
-      for (let polls = 0; !(yield* backend.status(data.batchID)).ended; polls++)
+      for (let polls = 0; !(yield* patiently(() => backend.status(data.batchID))).ended; polls++)
         yield* Effect.sleep(polls < 12 ? Duration.seconds(10) : polls < 30 ? Duration.seconds(30) : Duration.minutes(1))
-      const outcomes = new Map((yield* backend.results(data.batchID)).map((outcome) => [outcome.customID, outcome]))
+      const outcomes = new Map(
+        (yield* patiently(() => backend.results(data.batchID))).map((outcome) => [outcome.customID, outcome]),
+      )
       return input.items.map((item): CodeModeAgents.BatchResult => {
         const outcome = outcomes.get(item.id)
         if (outcome === undefined) return { id: item.id, error: "The provider returned no result for this item" }

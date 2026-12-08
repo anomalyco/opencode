@@ -87,19 +87,25 @@ export const backend = (
               new ModelBatch.BatchError({
                 message: `OpenCode Console couldn't be reached: ${String(cause)}`,
                 limit: false,
+                retryable: true,
               }),
           ),
         ),
       ),
     )
-  const refused = (response: HttpClientResponse.HttpClientResponse) =>
+  /**
+   * A refusal in Console's words. On submit, no balance, a full set of open batches or a rate limit refuses another
+   * batch the same way, so it's a limit; while reading a batch that's already running, a 429 or a 5xx only means trying
+   * again.
+   */
+  const refused = (response: HttpClientResponse.HttpClientResponse, submit = false) =>
     ConsoleAccess.problem(response, Problem).pipe(
       Effect.flatMap((problem) =>
         Effect.fail(
           new ModelBatch.BatchError({
             message: problem?.error.message ?? `OpenCode Console answered ${response.status}`,
-            // No balance, a full set of open batches or a rate limit: another batch would be refused the same way.
-            limit: response.status === 402 || response.status === 429,
+            limit: submit && (response.status === 402 || response.status === 429),
+            retryable: response.status >= 500 || (!submit && response.status === 429),
           }),
         ),
       ),
@@ -126,7 +132,7 @@ export const backend = (
         model: input.model,
         requests: input.requests.map((request) => ({ custom_id: request.customID, body: body(request) })),
       }).pipe(
-        Effect.flatMap((response) => (response.status === 202 ? decode(Submitted)(response) : refused(response))),
+        Effect.flatMap((response) => (response.status === 202 ? decode(Submitted)(response) : refused(response, true))),
         Effect.scoped,
       ),
     // The first results page answers 409 until the batch ended and its results were charged.

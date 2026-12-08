@@ -93,6 +93,17 @@ describe("OpencodeBatches", () => {
     })
   })
 
+  test("marks a 5xx or 429 while reading a running batch as worth retrying, not as a limit", async () => {
+    const { backend: busy } = backend(() =>
+      Response.json({ error: { code: 429, message: "Too many requests" } }, { status: 429 }),
+    )
+    const { backend: down } = backend(() => new Response("upstream down", { status: 503 }))
+    const flip = (exit: Effect.Effect<unknown, { readonly limit: boolean; readonly retryable?: boolean }>) =>
+      Effect.runPromise(Effect.flip(exit))
+    expect(await flip(busy.status("batch_1"))).toMatchObject({ limit: false, retryable: true })
+    expect(await flip(down.results("batch_1"))).toMatchObject({ limit: false, retryable: true })
+  })
+
   test("waits on the first results page's 409, then reads every page of results", async () => {
     let ready = false
     const { calls, backend: batches } = backend((call) => {

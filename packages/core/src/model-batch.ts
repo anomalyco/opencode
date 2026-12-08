@@ -29,10 +29,14 @@ export interface Status {
   readonly ended: boolean
 }
 
-/** A refused or failed batch call. `limit` marks a usage, quota or rate limit. */
+/**
+ * A refused or failed batch call. `limit` marks a usage, quota or rate limit that refuses another batch; `retryable` a
+ * failure that may not happen again, such as the provider being unreachable, its 5xx or a 429 while reading a batch.
+ */
 export class BatchError extends Schema.TaggedError<BatchError>()("ModelBatch.BatchError", {
   message: Schema.String,
   limit: Schema.Boolean,
+  retryable: Schema.optional(Schema.Boolean),
 }) {}
 
 export interface Backend {

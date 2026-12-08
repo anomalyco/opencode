@@ -50,35 +50,45 @@ import { noToolCalls, registerToolPlugin } from "./lib/tool"
 
 const e2e = testEffect(Layer.empty)
 
-/** What the test provider's batch backend was sent; it answers each prompt that names a JSON answer with it. */
-const batched: Array<ReadonlyArray<ModelBatch.Request>> = []
-const testBatches: ModelBatch.Backend = {
-  maxRequests: 3,
-  submit: (input) =>
-    Effect.sync(() => {
-      batched.push(input.requests)
-      return { id: `batch_${batched.length}` }
-    }),
-  status: () => Effect.succeed({ ended: true }),
-  results: (id) =>
-    Effect.sync(() =>
-      (batched[Number(id.slice("batch_".length)) - 1] ?? []).map((request) =>
-        request.prompt.startsWith("json:")
-          ? { customID: request.customID, text: request.prompt.slice("json:".length) }
-          : { customID: request.customID, error: "refused" },
+/**
+ * A batch backend for the test provider and the batches it was sent: it answers each prompt that starts with
+ * `json:` with the rest, refuses the others, and fails its first `flaky` status checks as the provider being down.
+ */
+const testBatches = (flaky = 0) => {
+  const batched: Array<ReadonlyArray<ModelBatch.Request>> = []
+  let failures = flaky
+  const backend: ModelBatch.Backend = {
+    maxRequests: 3,
+    submit: (input) =>
+      Effect.sync(() => {
+        batched.push(input.requests)
+        return { id: `batch_${batched.length}` }
+      }),
+    status: () =>
+      failures-- > 0
+        ? Effect.fail(new ModelBatch.BatchError({ message: "unreachable", limit: false, retryable: true }))
+        : Effect.succeed({ ended: true }),
+    results: (id) =>
+      Effect.sync(() =>
+        (batched[Number(id.slice("batch_".length)) - 1] ?? []).map((request) =>
+          request.prompt.startsWith("json:")
+            ? { customID: request.customID, text: request.prompt.slice("json:".length) }
+            : { customID: request.customID, error: "refused" },
+        ),
       ),
-    ),
-  cancel: () => Effect.void,
+    cancel: () => Effect.void,
+  }
+  return { batched, backend }
 }
 
-const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | undefined>) =>
+const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | undefined>, batches: ModelBatch.Backend) =>
   makeLocationNode({
     name: "test/codemode-agents-plugins",
     layer: Layer.effectDiscard(
       Effect.gen(function* () {
         const hooks = yield* PluginHooks.Service
         const registry = yield* CodeModeAgents.Service
-        yield* (yield* ModelBatch.Service).register("test", testBatches)
+        yield* (yield* ModelBatch.Service).register("test", batches)
         yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
           session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
         })
@@ -151,7 +161,7 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
     queues.get(request.model.id)?.shift() ?? TestLLM.text("unexpected request", "unexpected")
 }
 
-const harness = Effect.fnUntraced(function* () {
+const harness = Effect.fnUntraced(function* (batches: ModelBatch.Backend = testBatches().backend) {
   const dir = yield* tmpdirScoped()
   yield* Effect.promise(() =>
     Bun.write(
@@ -172,7 +182,7 @@ const harness = Effect.fnUntraced(function* () {
       Database.node.replace(Database.configured({ path: ":memory:" })),
       Global.node.replace(Layer.succeedContext(global)),
       offlineModels,
-      PluginSupervisor.node.replace(pluginSupervisor(captured)),
+      PluginSupervisor.node.replace(pluginSupervisor(captured, batches)),
       LayerNodePlatform.aiClient.replace(Layer.succeedContext(llmContext as Context.Context<AI.Service>)),
       SessionRunnerModel.node.replace(modelLayer),
     ]),
@@ -851,7 +861,8 @@ describe("agent.start() worker handles", () => {
 describe("llm.batch()", () => {
   e2e.live("sends every prompt as one batch on the session's provider and checks each answer against the schema", () =>
     Effect.gen(function* () {
-      const { run } = yield* harness()
+      const batches = testBatches()
+      const { run } = yield* harness(batches.backend)
       const output = yield* run(
         `return JSON.stringify(await llm.batch(
   [{ id: "a", prompt: 'json:{"ok":true}' }, { id: "b", prompt: "json:not json" }, { id: "c", prompt: "plain" }],
@@ -865,7 +876,9 @@ describe("llm.batch()", () => {
         { id: "c", error: "refused" },
       ])
       expect(
-        batched.at(-1)?.map((request) => [request.customID, request.maxOutputTokens, request.schema !== undefined]),
+        batches.batched
+          .at(-1)
+          ?.map((request) => [request.customID, request.maxOutputTokens, request.schema !== undefined]),
       ).toEqual([
         ["a", 256, true],
         ["b", 256, true],
@@ -879,6 +892,16 @@ describe("llm.batch()", () => {
       const { run } = yield* harness()
       const output = yield* run(`return await llm.batch(["a", "b", "c", "d"]).catch((error) => error.message)`, {})
       expect(output).toContain("llm.batch() takes at most 3 items on test; split the 4 items into several calls.")
+    }),
+  )
+
+  e2e.live("keeps waiting through a provider outage instead of failing a batch that's still running", () =>
+    Effect.gen(function* () {
+      const batches = testBatches(1)
+      const { run } = yield* harness(batches.backend)
+      const output = yield* run(`return JSON.stringify(await llm.batch(['json:"done"']))`, {})
+      expect(JSON.parse(output.slice(output.indexOf("[")))).toEqual([{ id: "0", value: '"done"' }])
+      expect(batches.batched).toHaveLength(1)
     }),
   )
 })
