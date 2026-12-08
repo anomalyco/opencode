@@ -558,6 +558,10 @@ const layer = Layer.effect(
         yield* result.get(sessionID)
         const backgrounded = yield* jobs.backgroundAll({ sessionID })
         if (backgrounded.length === 0) return
+        const active = new Set(repl.activeRuns(sessionID))
+        for (const job of backgrounded) {
+          if (job.type === "codemode" && active.has(job.id)) repl.markBackground(sessionID, job.id)
+        }
         yield* result
           .synthetic({
             sessionID,
@@ -580,8 +584,18 @@ const layer = Layer.effect(
           sessions.operations.revert.stage(input.sessionID, {
             messageID: input.messageID,
             files: input.files,
-            beforeRestore: Effect.forEach(repl.backgroundRuns(input.sessionID), (runID) => jobs.cancel(runID), {
-              discard: true,
+            beforeRestore: Effect.gen(function* () {
+              const active = new Set(repl.activeRuns(input.sessionID))
+              const ids = new Set(repl.backgroundRuns(input.sessionID))
+              for (const recovery of yield* jobs.runningBackground) {
+                if (
+                  recovery.kind === "codemode" &&
+                  recovery.sessionID === input.sessionID &&
+                  active.has(recovery.jobID)
+                )
+                  ids.add(recovery.jobID)
+              }
+              yield* Effect.forEach(ids, (runID) => jobs.cancel(runID), { discard: true })
             }),
           }),
         clear: sessions.operations.revert.clear,

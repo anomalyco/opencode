@@ -179,7 +179,9 @@ fn slash_names_and_aliases_match_the_typescript_sources() {
         .filter(|entry| !actual.contains(entry))
         .filter(|entry| !SLASH_ELSEWHERE.iter().any(|name| entry.contains(&format!(" /{name} "))))
         .collect();
-    let extra: Vec<_> = actual.iter().filter(|entry| !expected.contains(entry)).collect();
+    // Rust's own (X03-automations-dialog).
+    let own = "automations.list /automations []";
+    let extra: Vec<_> = actual.iter().filter(|entry| !expected.contains(entry) && *entry != own).collect();
     assert!(missing.is_empty() && extra.is_empty(), "TypeScript only: {missing:#?}\nRust only: {extra:#?}");
 }
 

@@ -239,12 +239,18 @@ fn a_failed_socket_reads_as_a_disconnect_unless_the_terminal_exited() {
         harness.run("terminal.toggle");
         harness.attach();
         let deliver = harness.remotes.lock().unwrap()[0].deliver.clone();
+        deliver.try_send(Incoming::Binary(b"some output".to_vec())).unwrap();
+        assert!(harness.wait(|harness| harness.app.render().text().contains("some output")));
+        let marker = std::rc::Rc::new(());
+        support::mark_at(&harness.app, "some output", 1, &marker);
         if exited {
             deliver.try_send(Incoming::Text(r#"{"type":"exited","exitCode":0}"#.into())).unwrap();
         }
         deliver.try_send(Incoming::Failed("reset".into())).unwrap();
         let shown = |harness: &Terminal| harness.app.render().text().contains(text);
         assert!(harness.wait(shown), "{}", harness.app.text());
+        // The failure takes the terminal's place and frees it, scrollback and all.
+        assert!(harness.wait(|_| std::rc::Rc::strong_count(&marker) == 1), "the terminal outlived its failure");
     }
 }
 

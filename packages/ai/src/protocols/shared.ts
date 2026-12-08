@@ -11,7 +11,6 @@ import {
   type LanguageModel,
   type LLMRequest,
   SystemMessage,
-  ToolDefinition,
   ToolMessage,
   type ContentPart,
   MediaPart,
@@ -26,8 +25,9 @@ import {
 } from "../schema/index.js"
 import { Json, decodeJson, encodeJson } from "../utils/json.js"
 import { isRecord } from "../utils/record.js"
-import { foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
+import { flattenTools, foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
 export { Json, decodeJson, encodeJson, isRecord }
+export { flattenTools }
 
 const isJson = Schema.is(Schema.Json)
 export const JsonObject = Schema.Record(Schema.String, Schema.Unknown)
@@ -409,21 +409,6 @@ export const unsupportedOperation = (input: {
       cause: input.cause,
     }),
   })
-
-/**
- * Lower namespaces to flat definitions for protocols without a native
- * namespace construct. Leaf names join their namespace path with `_` because
- * `.` is not broadly accepted in provider tool names. A no-op on tools `flattenRequest` already flattened; adapters call
- * it to type their tools.
- */
-export const flattenTools = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArray<string> = []) => {
-  const flat = tools.flatMap((tool): ReadonlyArray<ToolDefinition> => {
-    if (tool.type === "namespace") return flattenTools(tool.tools, [...path, tool.name])
-    if (path.length === 0) return [tool]
-    return [new ToolDefinition({ ...tool, name: [...path, tool.name].join("_") })]
-  })
-  return [...new Map(flat.map((tool) => [tool.name, tool])).values()]
-}
 
 /**
  * The request as a protocol without native namespaces sees it: tools, tool updates, past calls and a forced choice all

@@ -111,6 +111,32 @@ pub fn respond(status: u16, body: &Value) -> Response {
     }
 }
 
+/// v2.4.6 `session.message.list` over `messages`, oldest first: `limit` messages in `order` (newest first unless
+/// `asc`), or on from `cursor` in its order, with cursors past the page's first and last message. A cursor here is
+/// `<a|d>:<index>:<p|n>`: `next` lists on in the page's order, `previous` back toward the other end.
+pub fn message_page(messages: &[Value], limit: &str, order: &str, cursor: &str) -> Value {
+    let (len, limit) = (messages.len(), limit.parse().unwrap_or(50));
+    let parts: Vec<&str> = cursor.split(':').collect();
+    let asc = if cursor.is_empty() { order == "asc" } else { parts[0] == "a" };
+    let range = match parts[..] {
+        [_, at, direction] => {
+            let at: usize = at.parse().unwrap();
+            match asc == (direction == "n") {
+                true => (at + 1).min(len)..(at + 1 + limit).min(len),
+                false => at.saturating_sub(limit)..at,
+            }
+        }
+        _ if asc => 0..limit.min(len),
+        _ => len.saturating_sub(limit)..len,
+    };
+    let page: Vec<usize> = if asc { range.collect() } else { range.rev().collect() };
+    let cursor = |index: &usize, direction: &str| format!("{}:{index}:{direction}", if asc { "a" } else { "d" });
+    json!({
+        "data": page.iter().map(|index| messages[*index].clone()).collect::<Vec<_>>(),
+        "cursor": { "previous": page.first().map(|index| cursor(index, "p")), "next": page.last().map(|index| cursor(index, "n")) },
+    })
+}
+
 pub fn not_found() -> Reply {
     (404, json!({}))
 }
@@ -141,7 +167,6 @@ pub fn base(seen: &Seen, directory: &str) -> Reply {
             | "/api/skill"
             | "/api/reference",
         ) => (200, list(directory, json!([]))),
-        ("GET", _) if path.ends_with("/form") || path.ends_with("/permission") => (200, json!({ "data": [] })),
         ("GET", "/api/config") => (200, json!([])),
         // Report migration complete; a fixture 404 would produce an unrelated delayed toast.
         ("GET", "/api/experimental/migration/v1") => (200, json!({ "status": "completed" })),
@@ -196,14 +221,11 @@ pub fn test_session(id: &str, title: &str) -> Value {
 
 pub fn session_routes(session: &Value) -> Vec<memory::Route> {
     let path = format!("/api/session/{}", session["id"].as_str().unwrap());
-    let mut routes = vec![
+    vec![
         memory::Route::json("GET", &path, 200, &json!({ "data": session })),
         memory::Route::json("GET", &format!("{path}/message"), 200, &json!({ "data": [], "cursor": {} })),
-    ];
-    for list in ["inbox", "permission", "form"] {
-        routes.push(memory::Route::json("GET", &format!("{path}/{list}"), 200, &json!({ "data": [] })));
-    }
-    routes
+        memory::Route::json("GET", &format!("{path}/inbox"), 200, &json!({ "data": [] })),
+    ]
 }
 
 pub fn catalog_session() -> Value {

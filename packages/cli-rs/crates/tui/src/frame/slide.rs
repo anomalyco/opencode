@@ -1,5 +1,5 @@
-//! The floating sidebar slides in from its edge and back out (`drawer-slide`, with `quiet-chrome`): in a handful of
-//! steps on the app's animation clock, easing out, and only where frames reach the terminal whole.
+//! The floating sidebar slides in from its edge and back out: in a handful of steps on the app's animation clock,
+//! easing out, and only where frames reach the terminal whole.
 
 use std::time::Instant;
 
@@ -56,14 +56,10 @@ pub fn offset(width: u16, openness: f64) -> u16 {
     ((1.0 - openness.clamp(0.0, 1.0)) * f64::from(width)).round() as u16
 }
 
-/// Whether a floating panel slides: `quiet-chrome` and `drawer-slide` are on, motion runs, and the terminal
-/// shows frames whole. A multiplexer or a remote link can tear a frame, and without synchronized output any terminal
+/// Whether a floating panel slides: motion runs, and the terminal shows frames whole. A multiplexer or a remote link can tear a frame, and without synchronized output any terminal
 /// can; there the panel appears at once.
 pub(crate) fn slides(tui: &Tui) -> bool {
-    tui.settings.experiment("quiet-chrome")
-        && tui.settings.experiment("drawer-slide")
-        && opencode_ui::motion::enabled(tui.config().info.animations)
-        && (tui.frame.atomic_frames.get() || atomic(&tui.app))
+    opencode_ui::motion::enabled(tui.config().info.animations) && (tui.frame.atomic_frames.get() || atomic(&tui.app))
 }
 
 /// Whether the terminal presents each frame whole: it has synchronized output, locally, outside a multiplexer.

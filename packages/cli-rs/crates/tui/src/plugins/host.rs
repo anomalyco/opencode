@@ -22,7 +22,6 @@ use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_ui::dialog::DialogKeymap;
 use opencode_ui::markdown::CodeBlockRenderers;
 
-use crate::dialogs::experiments::EXPERIMENTS;
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
 use crate::prelude::*;
@@ -863,6 +862,7 @@ impl abi::Read for Reader<'_> {
     fn family(&self, id: &str) -> abi::Family {
         self.session(id, |state, id| {
             let jobs = state.jobs(id);
+            let owned = state.owned_jobs(&jobs);
             abi::Family {
                 members: state
                     .family(id)
@@ -873,7 +873,7 @@ impl abi::Read for Reader<'_> {
                         parent: info.parent_id.as_ref().map(|parent| parent.0.clone()),
                         status: status(state.status(&info.id)),
                         updated: info.time.updated,
-                        jobs: state.owned_jobs(&jobs, &info.id).len(),
+                        jobs: owned.get(info.id.as_str()).map_or(0, Vec::len),
                     })
                     .collect(),
                 cost: state.cost(id),
@@ -893,6 +893,14 @@ impl abi::Read for Reader<'_> {
     fn messages(&self, id: &str, visit: &mut dyn FnMut(&[SessionMessageInfo])) {
         // The store's reads nest, so `visit` may read again.
         self.session(id, |state, id| visit(state.messages(id)));
+    }
+
+    fn message(&self, session: &str, message: &str, visit: &mut dyn FnMut(Option<&SessionMessageInfo>)) {
+        self.session(session, |state, id| visit(state.message(id, message)));
+    }
+
+    fn at_tail(&self, id: &str) -> bool {
+        self.tui.data.read(|state| !state.has_newer_messages(id))
     }
 
     fn pending(&self, id: &str) -> Vec<abi::types::SessionInboxInfo> {
@@ -1058,13 +1066,7 @@ impl abi::Read for Reader<'_> {
     }
 
     fn setting(&self, name: &str) -> Option<Value> {
-        // The experiments read as `experimental.<id>`, so the built-in footer follows `quiet-chrome`; no plugin sets them.
-        let experiment =
-            name.strip_prefix("experimental.").filter(|id| EXPERIMENTS.iter().any(|known| known.id == *id));
-        if let Some(id) = experiment {
-            return Some(Value::Bool(self.tui.settings.experiment(id)));
-        }
-        // The setting that shows the session's cost in the quiet footer. A constant, so the event-name scan
+        // The setting that shows the session's cost in the prompt footer. A constant, so the event-name scan
         // (`api-types/tests/event_names.rs`) does not read the comparison as an event.
         const FOOTER_COST: &str = "session.footer_cost";
         if name == FOOTER_COST {
@@ -1602,6 +1604,8 @@ pub fn external_with(tui: &Rc<Tui>, external: External, scripts: Option<JsHost>)
             loader.reconcile(&host(&tui), &tui.plugins);
             watch(&tui, &loader, &watches);
             tell_skipped(&tui);
+            // A script plugin build or reload frees what it compiled.
+            crate::features::release::freed(&tui.app);
         })
     });
     let plugins = RefCell::new(tui.config().info.plugins.clone());

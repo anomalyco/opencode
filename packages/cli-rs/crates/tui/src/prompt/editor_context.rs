@@ -14,6 +14,8 @@ use crate::prelude::*;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 const ZED_POLL: Duration = Duration::from_secs(1);
+/// How often a client with no IDE looks for one again, once the backoff has reached its cap.
+const IDE_POLL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Default)]
 pub struct Source {
@@ -543,6 +545,7 @@ async fn worker(source: Arc<Source>, directory: String, generation: u64, proxy: 
     let post = |event: Event| proxy.send(Posted { generation, event }).is_ok();
     let mut attempt: u32 = 0;
     let mut request_id: i64 = 0;
+    let (mut disabled, mut seen) = (false, zed::Seen::default());
     loop {
         let connection = {
             let (source, directory) = (source.clone(), directory.clone());
@@ -550,6 +553,7 @@ async fn worker(source: Arc<Source>, directory: String, generation: u64, proxy: 
         };
         let delay = match connection {
             Some(connection) => {
+                disabled = false;
                 if !post(Event::Status(Status::Connecting)) {
                     return;
                 }
@@ -570,13 +574,13 @@ async fn worker(source: Arc<Source>, directory: String, generation: u64, proxy: 
             }
             None if source.zed_terminal => {
                 let (source, directory) = (source.clone(), directory.clone());
-                let read = tokio::task::spawn_blocking(move || {
-                    let db = source.zed_db.iter().find(|path| path.is_file())?;
-                    zed::resolve(db, Path::new(&directory))
+                let (read, last) = tokio::task::spawn_blocking(move || {
+                    let db = source.zed_db.iter().find(|path| path.is_file());
+                    (db.and_then(|db| zed::resolve(db, Path::new(&directory), &mut seen)), seen)
                 })
                 .await
-                .ok()
-                .flatten();
+                .unwrap_or_default();
+                seen = last;
                 if let Some(selection) = read
                     && !post(Event::Zed(selection))
                 {
@@ -585,11 +589,11 @@ async fn worker(source: Arc<Source>, directory: String, generation: u64, proxy: 
                 ZED_POLL
             }
             None => {
-                if !post(Event::Status(Status::Disabled)) {
+                if !std::mem::replace(&mut disabled, true) && !post(Event::Status(Status::Disabled)) {
                     return;
                 }
                 attempt += 1;
-                backoff(attempt)
+                if attempt > 5 { IDE_POLL } else { backoff(attempt) }
             }
         };
         tokio::time::sleep(delay).await;
@@ -703,8 +707,24 @@ pub mod zed {
     /// The selection of the active editor in the Zed workspace that contains `cwd`: `Some(Some(_))` for a
     /// selection, `Some(None)` when Zed shows no editor there, and `None` when the database cannot tell
     /// (`resolveZedSelection`'s `unavailable`, which keeps the last selection), as when SQLite does not load.
-    pub fn resolve(db: &Path, cwd: &Path) -> Option<Option<Selection>> {
-        resolve_with(Sqlite::system(), db, cwd)
+    pub fn resolve(db: &Path, cwd: &Path, seen: &mut Seen) -> Option<Option<Selection>> {
+        resolve_with(Sqlite::system(), db, cwd, seen)
+    }
+
+    /// The active editor, its buffer's version and its selections as the last poll read them: a poll that finds the
+    /// same reads no buffer and tells nothing (`None`), as the selection it made is the one shown.
+    #[derive(Default)]
+    pub struct Seen(Option<Option<Read>>);
+
+    /// An editor, its buffer, the buffer's [`version`] and its selections.
+    type Read = (i64, String, Version, Vec<(usize, usize)>);
+    type Version = (i64, Option<std::time::SystemTime>);
+
+    impl Seen {
+        /// Records `read`; whether it is new.
+        fn read(&mut self, read: Option<Read>) -> bool {
+            self.0.replace(read.clone()) != Some(read)
+        }
     }
 
     #[doc(hidden)]
@@ -713,14 +733,23 @@ pub mod zed {
         Connection::open(sqlite, db, READ_WRITE_CREATE).ok_or("cannot open the database")?.exec(sql)
     }
 
-    pub(super) fn resolve_with(sqlite: Option<&Sqlite>, db: &Path, cwd: &Path) -> Option<Option<Selection>> {
+    pub(super) fn resolve_with(
+        sqlite: Option<&Sqlite>,
+        db: &Path,
+        cwd: &Path,
+        seen: &mut Seen,
+    ) -> Option<Option<Selection>> {
         let db = Connection::open(sqlite?, db, READ_ONLY)?;
-        let Some(editor) = active_editor(&db, cwd)? else { return Some(None) };
-        let Some(buffer) = editor.buffer_path.clone() else { return Some(None) };
+        let Some(editor) = active_editor(&db, cwd)? else { return seen.read(None).then_some(None) };
+        let Some(buffer) = editor.buffer_path.clone() else { return seen.read(None).then_some(None) };
         let editor_id = editor.editor_id?;
         let mut ranges = selections(&db, editor_id, editor.workspace_id)?;
         ranges.sort();
         if ranges.is_empty() {
+            return None;
+        }
+        let version = version(&db, editor_id, editor.workspace_id, &buffer)?;
+        if !seen.read(Some((editor_id, buffer.clone(), version, ranges.clone()))) {
             return None;
         }
         let text = match contents(&db, editor_id, editor.workspace_id) {
@@ -835,6 +864,20 @@ pub mod zed {
                 })
                 .collect(),
         )
+    }
+
+    /// The buffer's version without reading it: the length of the contents Zed keeps, else the file's size and time.
+    fn version(db: &Connection, editor: i64, workspace: i64, buffer: &str) -> Option<Version> {
+        let rows = db.rows(
+            "select length(contents) from editors where item_id = ?1 and workspace_id = ?2",
+            &[editor, workspace],
+            1,
+        )?;
+        match rows.into_iter().next()?.into_iter().next()? {
+            Sql::Integer(length) => Some((length, None)),
+            Sql::Null => std::fs::metadata(buffer).ok().map(|file| (file.len() as i64, file.modified().ok())),
+            _ => None,
+        }
     }
 
     fn contents(db: &Connection, editor: i64, workspace: i64) -> Option<Option<String>> {
@@ -1194,11 +1237,14 @@ mod tests {
         )
         .unwrap();
         let cwd = abs("/w");
-        assert_eq!(zed::resolve(&db, Path::new(&cwd)).unwrap().unwrap().ranges[0].text, "ab");
+        let mut seen = zed::Seen::default();
+        assert_eq!(zed::resolve(&db, Path::new(&cwd), &mut seen).unwrap().unwrap().ranges[0].text, "ab");
+        // The same editor, buffer and selections again: nothing new to read.
+        assert_eq!(zed::resolve(&db, Path::new(&cwd), &mut seen), None);
         let missing = sqlite::Sqlite::load("libsqlite3-missing.so.0");
         assert!(missing.is_none());
         // The caller keeps the last selection and polls again, as for a database it cannot read.
-        assert_eq!(zed::resolve_with(missing.as_ref(), &db, Path::new(&cwd)), None);
+        assert_eq!(zed::resolve_with(missing.as_ref(), &db, Path::new(&cwd), &mut zed::Seen::default()), None);
     }
 
     #[test]
