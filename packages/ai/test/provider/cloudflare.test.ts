@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Message } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolCallPart, ToolResultPart } from "../../src/effect.js"
 import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -249,6 +249,26 @@ describe("Cloudflare", () => {
         messages: [{ role: "user", content: "Say hello." }],
         stream: true,
       })
+    }),
+  )
+
+  it.effect("replays tool-call-only assistant messages with empty content for models that reject null", () =>
+    Effect.gen(function* () {
+      const provider = CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "test-token" })
+      const content = (modelID: string) =>
+        compileRequest(
+          ai.request({
+            model: provider.model(modelID),
+            messages: [
+              Message.user("Weather?"),
+              Message.assistant([ToolCallPart.make({ id: "call_1", name: "weather", input: {} })]),
+              Message.tool(ToolResultPart.make({ id: "call_1", name: "weather", result: "sunny" })),
+            ],
+          }),
+        ).pipe(Effect.map((prepared) => (prepared.body.messages as Array<{ content: unknown }>)[1]?.content))
+
+      expect(yield* content("@cf/openai/gpt-oss-120b")).toBe("")
+      expect(yield* content("@cf/zai-org/glm-5.3")).toBeNull()
     }),
   )
 
