@@ -27,6 +27,7 @@ pub const FLAGS: &[&str] = &[
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "codemode_repl",
+    "identities",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.
