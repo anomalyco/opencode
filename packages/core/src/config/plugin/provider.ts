@@ -56,6 +56,10 @@ export const Plugin = define({
     }
     yield* ctx.provider.transform((providers) => {
       const next: typeof sources.models = new Map()
+      const entries = configuredProviders(loaded.entries)
+      const explicit = explicitPackages(providers, entries)
+      const recommended = recommendedPackages(providers)
+      const baseURLs = configuredBaseURLs(providers, entries)
       for (const [id, item] of configuredProviders(loaded.entries)) {
         const providerID = id
         const { current, source, changed } = overlayProvider(providers, providerID, item)
@@ -80,6 +84,8 @@ export const Plugin = define({
               providers.models.update(providerID, id, (model) => {
                 delete model.settings?.baseURL
               })
+        for (const [id] of current?.models ?? [])
+          conservativeBedrockPackage(providers, recommended, explicit, baseURLs, providerID, id)
         next.set(item, { providerID, models: definitions })
       }
       for (const [item, definition] of next) {
@@ -230,8 +236,13 @@ function overlay(
     if (config.settings !== undefined) model.settings = Provider.mergeOverlay(model.settings, config.settings)
     if (config.headers !== undefined) model.headers = Provider.mergeHeaders(model.headers, config.headers)
     if (config.body !== undefined) model.body = Provider.mergeOverlay(model.body, config.body)
-    if (config.capabilities !== undefined)
+    if (config.capabilities !== undefined) {
       model.capabilities = Model.mergeCapabilities(config.capabilities, model.capabilities)
+      if (config.capabilities.reasoning !== undefined) {
+        const reasoning = config.capabilities.reasoning
+        model.reasoning = reasoning.supported ? { ...reasoning, effort: reasoning.effort?.slice() } : undefined
+      }
+    }
     if (config.limit !== undefined) model.limit = { ...model.limit, ...config.limit }
   })
   // Variants are spelled for the final package, which the update above normalizes from `aisdk:*`.
@@ -270,5 +281,98 @@ function overlay(
       }))
     }
     if (config.disabled !== undefined) model.enabled = !config.disabled
+  })
+}
+
+const BEDROCK = "@opencode/ai/providers/amazon-bedrock"
+const BEDROCK_RUNTIME = new Set(["/chat", "/responses", "/messages"].map((suffix) => `${BEDROCK}${suffix}`))
+
+/** The package models.dev selected before config, so a fallback can be reconsidered when a later URL changes. */
+function recommendedPackages(providers: ProviderEditor) {
+  return new Map(
+    providers.list().flatMap((record) => {
+      const explicit = record.provider.settings?.package !== undefined
+      return Array.from(record.models, ([id, model]) => [
+        `${record.provider.id}/${id}`,
+        model.package ?? (explicit || record.provider.package !== BEDROCK ? model.package : record.provider.package),
+      ])
+    }),
+  )
+}
+
+/** Final provider and per-model URL precedence across layered config documents. */
+function configuredBaseURLs(providers: ProviderEditor, entries: ReturnType<typeof configuredProviders>) {
+  const urls = new Map(
+    providers.list().flatMap((record) =>
+      Array.from(record.models, ([id, model]) => [
+        `${record.provider.id}/${id}`,
+        model.settings?.baseURL ?? record.provider.settings?.baseURL,
+      ]),
+    ),
+  )
+  for (const [providerID, item] of entries) {
+    for (const [id] of providers.get(providerID)?.models ?? [])
+      if (item.settings?.baseURL !== undefined) urls.set(`${providerID}/${id}`, item.settings.baseURL)
+    for (const [id, model] of Object.entries(item.models ?? {}))
+      if (model.settings?.baseURL !== undefined) {
+        urls.set(`${providerID}/${id}`, model.settings.baseURL)
+        if (model.modelID !== undefined) urls.set(`${providerID}/${model.modelID}`, model.settings.baseURL)
+      }
+  }
+  return urls
+}
+
+/** Package names selected in user or project config rather than inherited from models.dev. */
+function explicitPackages(providers: ProviderEditor, entries: ReturnType<typeof configuredProviders>) {
+  const selected = new Map<string, { readonly provider?: string; readonly models: ReadonlyMap<string, string> }>()
+  for (const [providerID, item] of entries) {
+    const previous = selected.get(providerID)
+    const models = new Map(previous?.models)
+    if (item.package !== undefined) {
+      models.clear()
+      selected.set(providerID, { provider: item.package, models })
+    }
+    for (const [id, model] of Object.entries(item.models ?? {}))
+      if (model.package !== undefined) models.set(id, model.package)
+    if (!selected.has(providerID)) selected.set(providerID, { models })
+  }
+  for (const record of providers.list()) {
+    const providerID = record.provider.id
+    if (!selected.has(providerID)) selected.set(providerID, { provider: record.provider.package, models: new Map() })
+  }
+  return selected
+}
+
+/**
+ * A custom path can describe a Converse-only proxy, so a catalog recommendation alone must not move it to another
+ * protocol. An explicit provider/model package still wins. Host-only custom URLs, including Bedrock VPC endpoints,
+ * keep following the catalog because Runtime owns their complete API paths.
+ */
+function conservativeBedrockPackage(
+  providers: ProviderEditor,
+  recommended: ReturnType<typeof recommendedPackages>,
+  explicit: ReturnType<typeof explicitPackages>,
+  baseURLs: ReturnType<typeof configuredBaseURLs>,
+  providerID: string,
+  id: string,
+) {
+  const current = providers.get(providerID)
+  const model = current?.models.get(id)
+  const selected = current?.provider.package
+  if (!model || selected !== BEDROCK) return
+  const chosen = explicit.get(providerID)
+  const configured = chosen?.models.get(id)
+  const route = configured ?? (model.package === BEDROCK ? recommended.get(`${providerID}/${id}`) : model.package)
+  if (route === undefined || !BEDROCK_RUNTIME.has(route)) return
+  if (configured !== undefined) return
+  if (chosen?.provider !== undefined && chosen.provider !== BEDROCK) return
+  const baseURL = baseURLs.get(`${providerID}/${id}`)
+  const path = baseURL !== undefined && URL.canParse(baseURL) && new URL(baseURL).pathname !== "/"
+  if (!path && model.package === route) return
+  providers.models.update(providerID, id, (model) => {
+    model.package = path ? BEDROCK : route
+    model.variants = [
+      ...Variant.resolve(model, model.reasoning === undefined ? undefined : Variant.supports(model.reasoning)),
+    ]
   })
 }

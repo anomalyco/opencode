@@ -46,6 +46,20 @@ export interface Ref extends Schema.Schema.Type<typeof Ref> {}
 
 export { Compatibility, MaxTokensField, MediaInput, ReasoningField }
 
+/** models.dev reasoning support, kept so config can spell variants after changing the selected API. */
+export const Reasoning = Schema.Union([
+  Schema.Struct({ supported: Schema.Literal(false) }),
+  Schema.Struct({
+    supported: Schema.Literal(true),
+    toggle: Schema.Boolean.pipe(optional),
+    effort: Schema.String.pipe(Schema.Array, optional),
+    budget: Schema.Struct({
+      min: Schema.Int.pipe(optional),
+      max: Schema.Int.pipe(optional),
+    }).pipe(optional),
+  }),
+]).annotate({ identifier: "Model.Reasoning" })
+
 export const Family = Schema.String.pipe(Schema.brand("Model.Family"))
 export type Family = typeof Family.Type
 
@@ -129,6 +143,7 @@ export const Info = Schema.Struct({
   package: Provider.Package.pipe(optional),
   ...Overlays,
   capabilities: Capabilities,
+  reasoning: Reasoning.pipe(optional),
   variants: Schema.Array(Variant),
   time: Schema.Struct({
     released: Schema.Finite,

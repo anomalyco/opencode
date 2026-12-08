@@ -35,6 +35,128 @@ function required<T>(value: T | undefined): T {
 const decode = Schema.decodeUnknownSync(Info)
 
 describe("ConfigProviderPlugin.Plugin", () => {
+  it.effect("keeps custom-path Bedrock proxies on Converse unless their package is explicit", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("amazon-bedrock")
+      const claude = Model.ID.make("global.anthropic.claude-sonnet-4-6")
+      const explicitModel = Model.ID.make("explicit-model")
+      const explicitProvider = Provider.ID.make("explicit-provider")
+      const seed = (id: Provider.ID) =>
+        providers.transform((editor) => {
+          editor.add({
+            info: {
+              ...Provider.Info.empty(id),
+              activation: "enabled",
+              package: "@opencode/ai/providers/amazon-bedrock",
+            },
+            models: [
+              {
+                ...Model.Info.default(id, claude),
+                package: "@opencode/ai/providers/amazon-bedrock/messages",
+                reasoning: { supported: true, effort: ["low", "high"] },
+                variants: [{ id: Model.VariantID.make("high"), settings: { effort: "high" } }],
+              },
+              {
+                ...Model.Info.default(id, Model.ID.make("bare-origin")),
+                package: "@opencode/ai/providers/amazon-bedrock/messages",
+                settings: { baseURL: "https://vpce.example/" },
+              },
+            ],
+          })
+        })
+      yield* seed(providerID)
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              [providerID]: {
+                package: "@opencode/ai/providers/amazon-bedrock",
+                settings: { baseURL: "https://proxy.example/bedrock" },
+                models: {
+                  [claude]: {},
+                  [explicitModel]: { package: "@opencode/ai/providers/amazon-bedrock/messages" },
+                },
+              },
+            },
+          }),
+        }),
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              [providerID]: {
+                models: {
+                  [claude]: {},
+                  "bare-origin": { settings: { baseURL: "https://vpce.example/" } },
+                },
+              },
+            },
+          }),
+        }),
+      ])
+      yield* seed(explicitProvider)
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              [explicitProvider]: {
+                package: "@opencode/ai/providers/amazon-bedrock/messages",
+                settings: { baseURL: "https://proxy.example/anthropic" },
+                models: { [claude]: {} },
+              },
+            },
+          }),
+        }),
+      ])
+
+      const fallback = required(yield* models.get(providerID, claude))
+      expect(fallback.package).toBe("@opencode/ai/providers/amazon-bedrock")
+      expect(fallback.variants).toEqual([
+        {
+          id: Model.VariantID.make("low"),
+          body: {
+            additionalModelRequestFields: {
+              thinking: { type: "adaptive", display: "summarized" },
+              output_config: { effort: "low" },
+            },
+          },
+        },
+        {
+          id: Model.VariantID.make("medium"),
+          body: {
+            additionalModelRequestFields: {
+              thinking: { type: "adaptive", display: "summarized" },
+              output_config: { effort: "medium" },
+            },
+          },
+        },
+        {
+          id: Model.VariantID.make("high"),
+          body: {
+            additionalModelRequestFields: {
+              thinking: { type: "adaptive", display: "summarized" },
+              output_config: { effort: "high" },
+            },
+          },
+        },
+      ])
+      expect((yield* ModelResolver.fromCatalogModel(fallback)).api.name).toBe("converse")
+      expect((yield* models.get(providerID, explicitModel))?.package).toBe(
+        "@opencode/ai/providers/amazon-bedrock/messages",
+      )
+      const bareOrigin = required(yield* models.get(providerID, Model.ID.make("bare-origin")))
+      expect(bareOrigin.package).toBe("@opencode/ai/providers/amazon-bedrock/messages")
+      expect((yield* ModelResolver.fromCatalogModel(bareOrigin)).api.name).toBe("messages")
+      const explicit = required(yield* models.get(explicitProvider, claude))
+      expect(explicit.package).toBe("@opencode/ai/providers/amazon-bedrock/messages")
+      expect((yield* ModelResolver.fromCatalogModel(explicit)).api.name).toBe("messages")
+    }),
+  )
+
   it.effect("inherits the provider compaction setting with model overrides and rejects unsupported routes", () =>
     Effect.gen(function* () {
       const models = yield* Model.Service

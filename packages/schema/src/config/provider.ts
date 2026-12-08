@@ -2,7 +2,7 @@ export * as ConfigProvider from "./provider.js"
 
 import { Schema, Struct } from "effect"
 import { Money } from "../money.js"
-import { Capabilities, Compatibility, Family, ID, Model, Type, VariantID } from "../model.js"
+import { Capabilities, Compatibility, Family, ID, Model, Reasoning, Type, VariantID } from "../model.js"
 import { ProviderCompatibility } from "../model-compatibility.js"
 import { Provider } from "../provider.js"
 import { optional } from "../schema.js"
@@ -58,18 +58,7 @@ class Limit extends Schema.Class<Limit>("Config.Model.Limit")({
 }) {}
 
 // models.dev v2's `capabilities.reasoning`. OpenCode builds the model's variants from it; no control means none.
-export const Reasoning = Schema.Union([
-  Schema.Struct({ supported: Schema.Literal(false) }),
-  Schema.Struct({
-    supported: Schema.Literal(true),
-    toggle: Schema.Boolean.pipe(optional),
-    effort: Schema.String.pipe(Schema.Array, optional),
-    budget: Schema.Struct({
-      min: Schema.Int.pipe(optional),
-      max: Schema.Int.pipe(optional),
-    }).pipe(optional),
-  }),
-]).annotate({ identifier: "Config.Model.Reasoning" })
+export { Reasoning }
 export type Reasoning = typeof Reasoning.Type
 
 class ModelConfig extends Schema.Class<ModelConfig>("Config.Model")({
