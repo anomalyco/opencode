@@ -124,7 +124,7 @@ describe("navigationView", () => {
     expect(keys(section(expanded.sections, "main"))).toContain(key("loose"))
   })
 
-  test("Show limits every headed group when grouped", () => {
+  test("Show limits every project when grouped, with no Show more", () => {
     const five = view({}, { groupBy: "project", show: "5" }).sections
 
     const all = view({}, { groupBy: "project", show: "all" }).sections
@@ -136,7 +136,7 @@ describe("navigationView", () => {
     ])
     five.forEach((item) => {
       expect(item.rows.length).toBeLessThanOrEqual(5)
-      expect(item.more).toBe(item.total - item.rows.length)
+      expect(item.more).toBe(0)
     })
     expect(section(five, `project:${key("app")}`)?.rows).toHaveLength(5)
     expect(five[0]?.heading).toEqual({ type: "project", server: LOCAL, projectID: "app", name: "App" })
@@ -158,7 +158,22 @@ describe("navigationView", () => {
 
     expect(app?.rows).toHaveLength(19)
     expect(keys(app)).not.toContain(key("app-19"))
-    expect(app?.more).toBe(1)
+    expect(app?.more).toBe(0)
+  })
+
+  test("a project with nothing inside Show drops out, unless every project would", () => {
+    const old = (id: string) => session(id, { activity: NOW - 30 * day })
+
+    const sessions = [session("app-0"), session("web-0", { projectID: "web", activity: NOW - 30 * day })]
+
+    const ids = view({ sessions }, { groupBy: "project", show: "week" }).sections.map((item) => item.id)
+
+    expect(ids).toEqual([`project:${key("app")}`])
+
+    const stale = view({ sessions: [old("app-0")] }, { groupBy: "project", show: "week" }).sections
+
+    expect(stale.map((item) => item.id)).toEqual([`project:${key("app")}`])
+    expect(stale[0]?.more).toBe(1)
   })
 
   test("sessions that need you and the selected one show past the limit", () => {
@@ -179,7 +194,7 @@ describe("navigationView", () => {
       key("app-15"),
       key("app-18"),
     ])
-    expect(app?.more).toBe(13)
+    expect(app?.more).toBe(0)
   })
 
   test("Show more adds Show's step to a group and to the ungrouped list", () => {

@@ -295,7 +295,10 @@ export function NavigationList(props: NavigationListProps) {
       onKeyDown={onKeyDown}
       onFocusIn={onFocusIn}
     >
-      <div class="relative flex w-full shrink-0 flex-col gap-[3px]">
+      <div
+        class="relative flex w-full shrink-0 flex-col gap-[3px]"
+        classList={{ "[&>button:last-of-type]:pe-8": !!props.options }}
+      >
         <div data-slot="navigation-new-session-row" class="relative flex w-full">
           <ListAction
             action="navigation-new-session"
@@ -488,7 +491,9 @@ function SectionView(props: {
               label={text()}
               leading={leading()}
               count={
-                ["status", "pinned", "group", "server", "project"].includes(props.section.heading?.type ?? "")
+                ["status", "pinned", "group", "server", "project", "running"].includes(
+                  props.section.heading?.type ?? "",
+                )
                   ? undefined
                   : props.section.total
               }
@@ -772,11 +777,7 @@ function GroupMenuItems(props: { group: NavigationGroup; actions: NavigationGrou
 }
 
 /** Edit project and Close, for a project section's header. */
-function ProjectMenuItems(props: {
-  server: ServerConnection.Key
-  projectID: string
-  actions: NavigationGroupActions
-}) {
+function ProjectMenuItems(props: { server: ServerConnection.Key; projectID: string; actions: NavigationGroupActions }) {
   const language = useLanguage()
 
   return (

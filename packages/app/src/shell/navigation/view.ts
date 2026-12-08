@@ -205,9 +205,21 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     ),
   ]
 
-  const sections = specs.flatMap((item) =>
+  const finished = specs.flatMap((item) =>
     item.entries.length > 0 || item.heading?.type === "group" ? [finish(item, input, settings)] : [],
   )
+
+  // Projects list only what Show allows, and one with nothing in that window drops out, unless that would leave the
+  // list with no rows at all; then they keep Show more so older sessions stay reachable.
+  const project = (section: Section) => section.heading?.type === "project"
+
+  const kept = finished.flatMap((section) => {
+    if (!project(section)) return [section]
+
+    return section.collapsed || section.rows.length > 0 ? [{ ...section, more: 0 }] : []
+  })
+
+  const sections = kept.some((section) => section.rows.length > 0) ? kept : finished
 
   const base = input.sessions.filter((session) => listed(session) && (active(session) || settings.archived))
 

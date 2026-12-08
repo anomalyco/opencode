@@ -563,10 +563,8 @@ function RowLines(props: {
     return !props.ctx.narrow && !line.includes("projectName") ? "name" : "icon"
   }
 
-  // Beside a project name, the branch name shows in full or not at all: only the project name truncates, and when the
-  // branch name can't fit too it wraps out of a clipped run from the project name to the branch, leaving its icon and
-  // giving its room back to the project name. Only a worktree may sit between them, so nothing else can wrap out of
-  // the run; items outside it (status, time, subagents) keep their place.
+  // Beside a project name, the project name truncates first, down to about 56px (80px with its avatar), and only then the branch name. Only a
+  // worktree may sit between them; items outside the run (status, time, subagents) keep their place.
   const fitsBranch = (line: RowItem[]) => {
     const start = line.indexOf("projectName")
 
@@ -663,7 +661,9 @@ function RowLines(props: {
           classList={{
             "max-w-[45%] shrink-0": !namedProject() && !fitsBranch(line),
             shrink: namedProject() && !fitsBranch(line),
-            "max-w-max shrink grow basis-14": fitsBranch(line),
+            "max-w-max shrink-0 grow": fitsBranch(line),
+            "basis-14": fitsBranch(line) && !namedProject(),
+            "basis-20": fitsBranch(line) && namedProject(),
           }}
         >
           <Show when={namedProject()}>
@@ -685,7 +685,7 @@ function RowLines(props: {
               <Icon name="branch" size="small" class="shrink-0 text-v2-icon-icon-muted" />
             </span>
           </Tooltip>
-          <span data-slot="navigation-row-branch-name" dir="auto" class="-ms-1 shrink-0 whitespace-nowrap">
+          <span data-slot="navigation-row-branch-name" dir="auto" class="-ms-1 min-w-0 truncate">
             {branch()}
           </span>
         </>
@@ -693,7 +693,7 @@ function RowLines(props: {
 
     if (item === "branch") return <Meta icon="branch" text={branch() ?? ""} form={branchForm(line)} />
 
-    // In the branch run a long worktree name truncates instead of wrapping out with the branch.
+    // In the branch run a long worktree name truncates rather than squeezing out the project and branch names.
     if (item === "worktree")
       return (
         <Meta
@@ -736,7 +736,7 @@ function RowLines(props: {
                   <For each={line.slice(0, run()[0])}>{(item) => entry(item, line)}</For>
                   <span
                     data-slot="navigation-row-branch-run"
-                    class="flex h-4 min-w-20 shrink-[1000] flex-wrap items-center gap-x-2 overflow-hidden"
+                    class="flex h-4 min-w-20 shrink-[1000] items-center gap-2 overflow-hidden"
                   >
                     <For each={line.slice(run()[0], run()[1])}>{(item) => entry(item, line)}</For>
                   </span>
