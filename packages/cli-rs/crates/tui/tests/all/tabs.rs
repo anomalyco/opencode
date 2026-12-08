@@ -32,6 +32,8 @@ fn routes() -> Vec<MemoryRoute> {
         .collect();
     routes.push(MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [], "cursor": {} })));
     routes.push(MemoryRoute::json("GET", "/api/config", 200, &json!([])));
+    // A 404 here toasts "Data migration failed" late, a frame in the middle of a count.
+    routes.push(MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })));
     routes
 }
 
@@ -545,8 +547,12 @@ fn clicking_the_open_tab_leaves_the_transcript_as_it_is() {
 #[test]
 fn a_background_stream_paints_no_frames() {
     let h = mount(120, json!({ "animations": false }));
+    // Still, so a plugin call slowed by a loaded machine does not cost the frame that ends the monitor's count.
+    let now = std::time::Instant::now();
+    h.tui.plugins.monitor().set_clock(move || now);
     h.open("ses_b");
     h.wait_for("Write the docs");
+    h.settled(&both_tabs());
     let event = |seq: u64, kind: &str, data: Value| {
         let durable = json!({ "aggregateID": "ses_a", "seq": seq, "version": 1 });
         let event = json!({ "id": format!("evt_{seq}"), "created": 10_000 + seq, "type": kind, "durable": durable, "data": data });
@@ -556,6 +562,8 @@ fn a_background_stream_paints_no_frames() {
     h.tui
         .data
         .apply(vec![event(1, "session.step.started", part.clone()), event(2, "session.text.started", part.clone())]);
+    // Twice: the replies to the reads the first settle's timers sent land during the second.
+    frames(&h);
     frames(&h);
     let painted = (3..103).filter(|seq| {
         let mut delta = part.clone();
