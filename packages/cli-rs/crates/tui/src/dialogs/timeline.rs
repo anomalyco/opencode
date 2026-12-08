@@ -14,6 +14,11 @@ pub type OnMove = Rc<dyn Fn(&Tui, String)>;
 
 const KEY: &str = "timeline";
 
+thread_local! {
+    /// The newest listing of prompts: an older one that answers late shows nothing.
+    static LISTING: Cell<u64> = const { Cell::new(0) };
+}
+
 /// A prompt as `(id, title, created)`; a title is the text on one line.
 pub(crate) type Prompt = (String, String, f64);
 
@@ -89,13 +94,24 @@ pub(crate) fn with_prompts(tui: &Tui, session: &SessionID, then: impl FnOnce(&Tu
         // The prompts in the inbox come after every listed one, as their rows at the tail do.
         false => (prompts(&history::pending_rows(state, session)), Some(None)),
     });
+    let listing = LISTING.with(|newest| newest.replace(newest.get() + 1) + 1);
     let Some(cursor) = cursor else { return then(tui, loaded) };
-    let (client, session) = (tui.data.client().clone(), session.clone());
+    // Titles only: the pages keep files as `media:` refs instead of their bytes.
+    let (client, session) = (tui.data.remote().media().clone(), session.clone());
+    let route = Route::Session { id: session.clone() };
+    let shown = (tui.dialogs.len(), tui.dialogs.key());
     tui.app.spawn(
         async move { older_prompts(&client, &session, cursor, loaded).await },
-        bind!(tui, |tui, _, result| match result {
-            Ok(prompts) => then(&tui, prompts),
-            Err(error) => tui.toasts.error(error.tui_message()),
+        bind!(tui, |tui, _, result| {
+            // Not over a dialog opened since, nor once the reader left the session or asked again.
+            let current = LISTING.with(Cell::get) == listing
+                && *tui.route() == route
+                && (tui.dialogs.is_empty() || (tui.dialogs.len(), tui.dialogs.key()) == shown);
+            match result {
+                Ok(prompts) if current => then(&tui, prompts),
+                Err(error) if current => tui.toasts.error(error.tui_message()),
+                _ => {}
+            }
         }),
     );
 }

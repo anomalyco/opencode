@@ -4,7 +4,8 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use opencode_api::generated::{
     ExperimentalSessionWaitInput, MessageListInput, MessageListInputOrder, SessionBackgroundInput,
-    SessionInboxDelivery, SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageUser,
+    SessionInboxDelivery, SessionInboxListInput, SessionInfo, SessionInterruptInput,
+    SessionMessageAssistantContentItem, SessionMessageID, SessionMessageUser, SessionRevertClearInput,
     SessionRevertCommitInput, SessionRevertStageInput,
 };
 use opencode_local::cli_config::Permissions;
@@ -181,28 +182,49 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
                     message.skills.as_deref(),
                 ),
             );
-            let client = tui.data.client().clone();
-            let session = target.clone();
-            let id = message.id;
-            tui.app.spawn(
-                async move {
-                    // The model called no tool, so any file that changed meanwhile is the user's own edit.
-                    client
-                        .session_revert_stage(&SessionRevertStageInput {
-                            session_id: session.clone(),
-                            message_id: id,
-                            files: Some(false),
-                        })
-                        .await?;
-                    // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead
-                    // of leaving a "reverted" notice to redo from.
-                    client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await
-                },
-                bind!(tui, |tui, _, result| match result {
-                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
-                    Err(error) => interrupt_error(&tui, &error),
-                }),
-            );
+            // The commit releases the prompt's `media:` files, so their bytes are read back first.
+            let (session, id) = (target.clone(), message.id);
+            crate::routes::session::actions::read_back(&tui, prompt, true, move |tui, prompt| {
+                commit_take_back(tui, session, id, prompt);
+            });
+        }),
+    );
+}
+
+/// Reverts prompt `id` for good and puts `prompt` back in the composer, unless a prompt was admitted while the
+/// interrupt settled: the commit would delete it from the inbox without a trace. The composer was empty and nothing
+/// waited when the take-back began, so anything in the inbox now came since.
+fn commit_take_back(tui: &Tui, session: SessionID, id: SessionMessageID, prompt: Value) {
+    if tui.data.read(|state| !state.pending(&session).is_empty()) {
+        return;
+    }
+    let client = tui.data.client().clone();
+    let target = session.clone();
+    tui.app.spawn(
+        async move {
+            // The model called no tool, so any file that changed meanwhile is the user's own edit.
+            client
+                .session_revert_stage(&SessionRevertStageInput {
+                    session_id: session.clone(),
+                    message_id: id,
+                    files: Some(false),
+                })
+                .await?;
+            // The store may not have the admission yet; the server's inbox has it. Checked last, just before the
+            // commit, and a staged revert is undone.
+            let inbox = client.session_inbox_list(&SessionInboxListInput { session_id: session.clone() }).await?;
+            if !inbox.is_empty() {
+                client.session_revert_clear(&SessionRevertClearInput { session_id: session }).await?;
+                return Ok(false);
+            }
+            // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of
+            // leaving a "reverted" notice to redo from.
+            client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await.map(|()| true)
+        },
+        bind!(tui, |tui, _, result| match result {
+            Ok(true) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
+            Ok(false) => {}
+            Err(error) => interrupt_error(&tui, &error),
         }),
     );
 }

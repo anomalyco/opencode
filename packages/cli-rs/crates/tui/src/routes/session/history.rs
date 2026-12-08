@@ -137,7 +137,8 @@ pub fn answer<T: Send + 'static>(
         Scan::Found(found) => return then(tui, found),
         scan => scan,
     };
-    let (client, session) = (tui.data.client().clone(), session.clone());
+    // Older prompts keep their files as `media:` refs, which a restore reads back, rather than their bytes.
+    let (client, session) = (tui.data.remote().media().clone(), session.clone());
     tui.app.spawn(
         async move { scan.finish(&client, &session, kind, pick).await },
         bind!(tui, |tui, _, result| match result {
