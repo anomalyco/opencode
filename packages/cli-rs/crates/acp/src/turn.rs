@@ -378,6 +378,7 @@ impl Turns {
             state = inherit(&inherited);
             // `inherit` predates reports; carry them like the other background work.
             state.reports = inherited.reports.clone();
+            state.subagent_tools = inherited.subagent_tools.clone();
         }
         let scope = self.scope.child_token();
         let id = self.serial.fetch_add(1, Ordering::Relaxed);
