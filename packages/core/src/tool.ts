@@ -213,7 +213,7 @@ const layer = Layer.effect(
         if (base64 === undefined) return Effect.succeed(item)
         if (!Mime.isValidBase64(base64)) return Effect.succeed("decode" as const)
         const detected = Mime.detectMediaFromBase64(base64)
-        if (detected !== undefined && !Mime.image.has(detected)) return Effect.succeed("decode" as const)
+        if (detected !== undefined && !detected.startsWith("image/")) return Effect.succeed("decode" as const)
         const mime = detected ?? declared
         const fallback = mime === item.mime ? item : { ...item, uri: `data:${mime};base64,${base64}`, mime }
         const resource = item.name ?? `${mime} tool output`

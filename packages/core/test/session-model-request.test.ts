@@ -296,6 +296,16 @@ describe("SessionModelRequest.unsupportedParts", () => {
       ),
     ]
 
+    // Valid BMP stays intact on models that accept image/bmp.
+    const bmp = Buffer.alloc(18)
+    bmp.set([0x42, 0x4d], 0)
+    bmp.writeUInt32LE(54, 10)
+    bmp.writeUInt32LE(40, 14)
+    const bmpMsg = [
+      Message.user({ type: "media", media: Media.base64(bmp.toString("base64"), "image/bmp"), filename: "ok.bmp" }),
+    ]
+    expect(unsupportedParts(bmpMsg, capabilities(["text", "image/bmp"]))[0]).toBe(bmpMsg[0])
+
     const result = unsupportedParts(messages, accepts, "xai")
     expect(result[0]?.content).toMatchObject([
       { type: "media", filename: "photo.png", media: { mediaType: "image/jpeg" } },

@@ -185,7 +185,7 @@ const unsupportedMedia = (
       media.inline.kind === "base64"
         ? Mime.detectMediaFromBase64(media.inline.data)
         : Mime.detectMedia(media.inline.data.subarray(0, 64))
-    if (detected !== undefined && !Mime.image.has(detected))
+    if (detected !== undefined && !detected.startsWith("image/"))
       return `ERROR: Cannot read ${label} (unsupported image format: ${detected}). Inform the user.`
     if (detected !== undefined) mime = detected
   }

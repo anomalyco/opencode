@@ -33,9 +33,6 @@ export function detectMedia(bytes: Uint8Array) {
 /** The bare type, lowercased and without parameters: `Application/PDF; name=a.pdf` is `application/pdf`. */
 export const essence = (mime: string) => mime.split(";", 1)[0].trim().toLowerCase()
 
-/** Raster image formats supported inline across model providers. */
-export const image = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
 const validBase64 = (value: string) =>
   value.length > 0 &&
