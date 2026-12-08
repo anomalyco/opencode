@@ -167,7 +167,7 @@ const layer = Layer.effect(
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
 
-      yield* mcpTools.flush
+      const mcpHidden = yield* mcpTools.session(session.id)
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
@@ -195,6 +195,7 @@ const layer = Layer.effect(
         agents: codeModeAgents,
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
+      const allowed = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -205,7 +206,7 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         agents: Context.make(CodeModeAgents.Service, agentRunner),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
+        tools: { ...allowed, hidden: new Set([...allowed.hidden, ...mcpHidden]) },
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(

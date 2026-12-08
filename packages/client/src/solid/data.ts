@@ -1919,6 +1919,7 @@ export function createData(config: CreateDataInput) {
         model?: ModelRef
         location?: LocationRef
         projectID?: string
+        experimental?: { mcpApps?: boolean }
       }) {
         const { projectID, ...payload } = input
         const id = payload.id ?? SessionID.create()

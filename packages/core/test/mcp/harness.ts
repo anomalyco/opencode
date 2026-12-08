@@ -223,6 +223,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
             Location.node,
             Tool.node,
             McpTool.node,
+            Database.node,
             plugins(!input.unconfigured),
           ]),
           [
@@ -265,6 +266,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
         commands: Context.get(context, Command.Service),
         tools: Context.get(context, Tool.Service),
         mcpTool: Context.get(context, McpTool.Service),
+        database: Context.get(context, Database.Service),
         events,
         /** The events of one kind this Location saw, decoded, with where they fall among all its events. */
         published: <A>(definition: {
