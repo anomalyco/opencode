@@ -336,6 +336,48 @@ fn omit_message_file_data(message: &mut SessionMessageInfo) {
     }
 }
 
+/// Drops what no reader of the store uses and what it would cost to keep: the provider's replay state (`native`,
+/// reasoning signatures among it), the step's snapshots and raw finish reason, and a running tool's durable `data`. Of
+/// a compaction's `native` only whether it carries the provider's window stays (`{ "messages": true }`), which its row
+/// shows.
+fn drop_unread(message: &mut SessionMessageInfo) {
+    match message {
+        SessionMessageInfo::Assistant(assistant) => {
+            (assistant.native, assistant.snapshot, assistant.raw_finish) = (None, None, None);
+            for part in &mut assistant.content {
+                match part {
+                    SessionMessageAssistantContentItem::Text(text) => text.native = None,
+                    SessionMessageAssistantContentItem::Reasoning(reasoning) => reasoning.native = None,
+                    SessionMessageAssistantContentItem::Tool(tool) => {
+                        tool.native = None;
+                        if let SessionMessageAssistantToolState::Running(state) = &mut tool.state {
+                            state.data = None;
+                        }
+                    }
+                    SessionMessageAssistantContentItem::Unknown(_) => {}
+                }
+            }
+        }
+        SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(done)) => {
+            done.native = provider_window(done.native.as_ref());
+        }
+        _ => {}
+    }
+}
+
+/// `{ "messages": true }` when a compaction's `native` carries the provider's window.
+fn provider_window(native: Option<&SessionMessageNative>) -> Option<SessionMessageNative> {
+    let messages = native?.get("messages")?;
+    let empty = match messages {
+        Value::Null => true,
+        Value::Bool(value) => !value,
+        Value::Number(number) => number.as_f64().is_none_or(|number| number == 0.0),
+        Value::String(text) => text.is_empty(),
+        Value::Array(_) | Value::Object(_) => false,
+    };
+    (!empty).then(|| SessionMessageNative::from([("messages".to_owned(), Value::Bool(true))]))
+}
+
 impl State {
     pub fn messages(&self, session: &SessionID) -> &[SessionMessageInfo] {
         self.transcript(session).map(Transcript::items).unwrap_or_default()
@@ -368,6 +410,7 @@ impl State {
         if self.omit_file_data {
             omit_message_file_data(&mut message);
         }
+        drop_unread(&mut message);
         message
     }
 
@@ -686,15 +729,10 @@ impl State {
             existing.retry = None;
             existing.error = None;
             existing.finish = None;
-            existing.raw_finish = None;
-            existing.native = None;
             existing.time.created = started;
             existing.time.first_token = None;
             existing.time.streamed = None;
             existing.time.completed = None;
-            if let Some(snapshot) = &data.snapshot {
-                existing.snapshot.get_or_insert_default().start = Some(snapshot.clone());
-            }
             self.message_changed(session, &data.assistant_message_id);
             return;
         }
@@ -710,10 +748,6 @@ impl State {
             agent: data.agent.clone(),
             model: data.model.clone(),
             metadata: event.metadata.clone(),
-            snapshot: data.snapshot.as_ref().map(|snapshot| SessionMessageAssistantSnapshot {
-                start: Some(snapshot.clone()),
-                ..Default::default()
-            }),
             time: SessionMessageAssistantTime { created: started, ..Default::default() },
             ..Default::default()
         };
@@ -739,13 +773,8 @@ impl State {
         self.edit_assistant(&data.session_id, &data.assistant_message_id, |assistant| {
             assistant.time.completed = Some(event.created);
             assistant.finish = Some(data.finish.clone());
-            assistant.raw_finish = data.raw_finish.clone();
-            assistant.native = data.native.clone();
             assistant.cost = Some(data.cost);
             assistant.tokens = Some(data.tokens.clone());
-            if let Some(snapshot) = &data.snapshot {
-                assistant.snapshot.get_or_insert_default().end = Some(snapshot.clone());
-            }
         });
     }
 
@@ -754,8 +783,6 @@ impl State {
         self.edit_assistant(&data.session_id, &data.assistant_message_id, |assistant| {
             assistant.time.completed = Some(event.created);
             assistant.finish = Some(SessionMessageAssistantFinish::from(data.finish.as_deref().unwrap_or("error")));
-            assistant.raw_finish = data.raw_finish.clone();
-            assistant.native = data.native.clone();
             assistant.error = Some(data.error.clone());
             assistant.retry = None;
             if let (Some(cost), Some(tokens)) = (data.cost, &data.tokens) {
@@ -809,7 +836,7 @@ impl State {
             assistant.content.push(SessionMessageAssistantContentItem::Reasoning(SessionMessageAssistantReasoning {
                 r#type: tag::Reasoning,
                 text: String::new(),
-                native: data.native.clone(),
+                native: None,
                 time: Some(SessionMessageShellTime { created: event.created, completed: None }),
             }));
         });
@@ -825,9 +852,6 @@ impl State {
                 created: reasoning.time.as_ref().map_or(event.created, |time| time.created),
                 completed: Some(event.created),
             });
-            if data.native.is_some() {
-                reasoning.native = data.native.clone();
-            }
         });
     }
 
@@ -869,21 +893,12 @@ impl State {
         self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
             tool.time.ran = Some(event.created);
             tool.executed = Some(data.executed);
-            tool.native = data.native.clone();
             tool.state = SessionMessageAssistantToolState::Running(SessionMessageToolStateRunning {
                 status: tag::Running,
                 input: data.input.clone(),
                 metadata: Default::default(),
                 data: None,
             });
-        });
-    }
-
-    pub(crate) fn on_tool_durable(&mut self, data: &SessionToolDurableData) {
-        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
-            if let SessionMessageAssistantToolState::Running(state) = &mut tool.state {
-                state.data = Some(data.data.clone());
-            }
         });
     }
 
@@ -911,7 +926,6 @@ impl State {
                 content,
             });
             tool.executed = Some(data.executed || tool.executed == Some(true));
-            merge_native(&mut tool.native, &data.native);
             tool.time.completed = Some(event.created);
         });
     }
@@ -937,7 +951,6 @@ impl State {
                 content,
             });
             tool.executed = Some(data.executed || tool.executed == Some(true));
-            merge_native(&mut tool.native, &data.native);
             tool.time.completed = Some(event.created);
         });
     }
@@ -1089,7 +1102,7 @@ impl State {
                 status: tag::Completed,
                 reason: data.reason.clone(),
                 model: data.model.clone(),
-                native: data.native.clone(),
+                native: provider_window(data.native.as_ref()),
                 summary: data.text.clone(),
                 cost: data.cost,
                 tokens: data.tokens.clone(),
@@ -1170,12 +1183,6 @@ fn last_reasoning(assistant: &mut SessionMessageAssistant) -> Option<&mut Sessio
     })
 }
 
-fn merge_native(target: &mut Option<SessionMessageNative>, next: &Option<SessionMessageNative>) {
-    if let Some(next) = next {
-        target.get_or_insert_default().extend(next.iter().map(|(key, value)| (key.clone(), value.clone())));
-    }
-}
-
 /// What overtook one head read of a transcript (models M2): the rows events created, each with its event's
 /// `durable.seq`, and the durable edits in arrival order. Past [`OVERLAY_LIMIT`] records it overflows: the read then
 /// publishes its page alone and reads again.
@@ -1227,7 +1234,6 @@ fn edit_session(event: &V2Event) -> Option<&SessionID> {
         V2Event::SessionToolInputStarted(event) => &event.data.session_id,
         V2Event::SessionToolInputEnded(event) => &event.data.session_id,
         V2Event::SessionToolCalled(event) => &event.data.session_id,
-        V2Event::SessionToolDurable(event) => &event.data.session_id,
         V2Event::SessionToolSuccess(event) => &event.data.session_id,
         V2Event::SessionToolFailed(event) => &event.data.session_id,
         V2Event::SessionRetryScheduled(event) => &event.data.session_id,
