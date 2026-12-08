@@ -183,6 +183,31 @@ export interface LlmInput {
   readonly output?: Output
 }
 
+/** One request of an `llm.batch()` call: the ID its result comes back with, and its prompt. */
+export interface BatchItem {
+  readonly id: string
+  readonly prompt: string
+}
+
+export interface BatchInput {
+  readonly items: ReadonlyArray<BatchItem>
+  readonly model?: string
+  readonly system?: string
+  readonly output?: Output
+  readonly maxTokens: number
+}
+
+/** What a durable `llm.batch()` call keeps across a suspend: the provider batch its wait reconnects to. */
+export type BatchData = {
+  readonly providerID: string
+  readonly batchID: string
+}
+
+/** One `llm.batch()` result, in the order its items came: the answer (checked against the schema), or why not. */
+export type BatchResult =
+  | { readonly id: string; readonly value: unknown }
+  | { readonly id: string; readonly error: string }
+
 /** A failed agent() or llm() call. `limit` marks a usage, quota or rate limit, which stops the run starting more. */
 export class CallError extends Schema.TaggedError<CallError>()("CodeModeAgents.CallError", {
   message: Schema.String,
@@ -204,6 +229,19 @@ export interface Implementation {
   }
   readonly start: (input: StartInput, execution: Execution) => Effect.Effect<Worker, CallError>
   readonly llm: (input: LlmInput, execution: Execution) => Effect.Effect<unknown, CallError>
+  /**
+   * `llm.batch()`: a durable call like `agent`, whose `start` submits a provider batch and `wait` reads its results.
+   * Absent while the `codemode_batch` flag is off.
+   */
+  readonly batch?: {
+    readonly start: (input: BatchInput, execution: Execution) => Effect.Effect<BatchData, CallError>
+    readonly wait: (
+      data: BatchData,
+      input: BatchInput,
+      execution: Execution,
+    ) => Effect.Effect<ReadonlyArray<BatchResult>, CallError>
+    readonly cancel: (data: BatchData, execution: Execution) => Effect.Effect<void>
+  }
 }
 
 export interface Interface {
@@ -251,19 +289,26 @@ const llmOnlyGuide = `## llm() in Code Mode
 Scripts you run with \`execute\` also have this global:
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to the model's low variant; pass \`model: "providerID/modelID#variant"\` to pick another, see \`tools.opencode.models\`). Use it whenever the script already has the text to classify, extract, summarize or verify. After any usage/rate limit, no more calls start.`
 
+// prettier-ignore
+const batchGuide = `
+
+\`await llm.batch(items, { schema?, system?, model?, maxTokens? })\` sends many \`llm()\` prompts as one provider batch at about half the price, for classifying, extracting or summarizing a large list when nobody waits for the answers. \`items\` are prompt strings or \`{ id, prompt }\`; it resolves to \`[{ id, value } | { id, error }]\` in the same order, once the whole batch ends: usually minutes, up to 24 hours. It runs only on models whose provider has a batch API (OpenCode Console's models today) and fails otherwise. Each answer gets at most \`maxTokens\` output tokens (default 4096). Providers keep a batch's requests and results for up to about 30 days.`
+
 const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
 
 /** The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them. */
-export const instructions = (enabled: boolean, canSpawnAgents = true): Instructions.List =>
+export const instructions = (enabled: boolean, canSpawnAgents = true, batch = false): Instructions.List =>
   Instructions.make({
     key: instructionsKey,
     codec: instructionsCodec,
-    read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide : llmOnlyGuide),
+    read: Effect.succeed(
+      !enabled ? Instructions.removed : `${canSpawnAgents ? guide : llmOnlyGuide}${batch ? batchGuide : ""}`,
+    ),
     render: {
       initial: (text) => text,
       changed: (previous, current) =>
-        current === llmOnlyGuide && previous.startsWith("## agent()")
+        current.startsWith(llmOnlyGuide) && previous.startsWith("## agent()")
           ? `agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n${current}`
           : current,
       removed: () => "agent(), agent.start() and llm() are no longer available in Code Mode scripts.",
@@ -368,7 +413,40 @@ export const extension = Extension.make({
           )
           return yield* runCall(run, "llm", input.options?.retries ?? 0, call)
         }),
-      { type: "async", idempotent: true },
+      {
+        type: "async",
+        idempotent: true,
+        properties: {
+          batch: Host.durableFn({
+            start: (args) =>
+              Effect.gen(function* () {
+                const input = yield* parseBatch(args)
+                const run = yield* runState
+                if (run.stopped !== undefined)
+                  return yield* Effect.fail(
+                    new Error(`llm.batch() was not started: an earlier call hit a limit (${run.stopped}).`),
+                  )
+                const batch = yield* requireBatch
+                const execution = yield* CodeModeExecution.Service
+                return yield* batch.start(input, execution).pipe(recordLimit(run), toError)
+              }),
+            wait: (data, call) =>
+              Effect.gen(function* () {
+                const input = yield* parseBatch(call.args)
+                const run = yield* runState
+                const batch = yield* requireBatch
+                const execution = yield* CodeModeExecution.Service
+                return yield* batch.wait(data, input, execution).pipe(recordLimit(run), toError)
+              }),
+            cancel: (data) =>
+              Effect.gen(function* () {
+                const batch = yield* requireBatch
+                const execution = yield* CodeModeExecution.Service
+                yield* batch.cancel(data, execution)
+              }),
+          }),
+        },
+      },
     ),
   },
 })
@@ -381,6 +459,15 @@ export const display = (name: string, args: ReadonlyArray<unknown>) => {
       ...(typeof options.label === "string" ? { label: options.label } : {}),
       ...(typeof options.agent === "string" ? { agent: options.agent } : {}),
       ...(typeof options.model === "string" ? { model: options.model } : {}),
+    }
+  }
+  if (name === "llm.batch") {
+    const options = isRecord(args[1]) ? args[1] : {}
+    return {
+      ...(Array.isArray(args[0]) ? { items: args[0].length } : {}),
+      ...(typeof options.label === "string" ? { label: options.label } : {}),
+      ...(typeof options.model === "string" ? { model: options.model } : {}),
+      ...(options.schema !== undefined ? { schema: true } : {}),
     }
   }
   const prompt = typeof args[0] === "string" ? args[0] : ""
@@ -478,6 +565,12 @@ const requireImplementation = Effect.gen(function* () {
   return yield* Effect.fail(new Error("agent() and llm() are not available in this session."))
 })
 
+const requireBatch = Effect.gen(function* () {
+  const implementation = yield* requireImplementation
+  if (implementation.batch) return implementation.batch
+  return yield* Effect.fail(new Error("llm.batch() is not available in this session."))
+})
+
 /** The error a call fails with once an earlier call hit a usage or rate limit. */
 const stoppedError = (run: RunState) =>
   run.stopped === undefined
@@ -572,8 +665,56 @@ const LlmOptions = Schema.Struct({
   retries: Schema.optional(Retries),
 })
 
+const BatchOptions = Schema.Struct({
+  model: Schema.optional(Schema.String),
+  system: Schema.optional(Schema.String),
+  label: Schema.optional(Schema.String),
+  schema: Schema.optional(Schema.Unknown),
+  maxTokens: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128_000 }))),
+})
+
+/** Output tokens each `llm.batch()` answer gets without `maxTokens`: room to think, and a bounded balance hold. */
+export const BATCH_MAX_TOKENS = 4096
+
+/** The longest ID a provider batch takes for a request, the Console Batch API's `custom_id`. */
+const BATCH_ID_LENGTH = 64
+
+/** `llm.batch(items, options?)`'s arguments, the same for its start and its resumed wait. */
+export const batchInput = (items: unknown, options: unknown): Result.Result<BatchInput, TypeError> => {
+  if (!Array.isArray(items) || items.length === 0)
+    return Result.fail(
+      new TypeError("llm.batch(items, options?) needs a non-empty array of prompts or { id, prompt }."),
+    )
+  const parsed: Array<BatchItem> = []
+  const seen = new Set<string>()
+  for (const [index, item] of items.entries()) {
+    const id = typeof item === "string" ? String(index) : isRecord(item) ? item.id : undefined
+    const prompt = typeof item === "string" ? item : isRecord(item) ? item.prompt : undefined
+    if (typeof prompt !== "string" || prompt.trim() === "")
+      return Result.fail(new TypeError(`llm.batch(): items[${index}] needs a non-empty prompt.`))
+    if (typeof id !== "string" || id === "" || id.length > BATCH_ID_LENGTH)
+      return Result.fail(
+        new TypeError(`llm.batch(): items[${index}].id must be a string of 1 to ${BATCH_ID_LENGTH} characters.`),
+      )
+    if (seen.has(id)) return Result.fail(new TypeError(`llm.batch(): items[${index}].id ${id} appears more than once.`))
+    seen.add(id)
+    parsed.push({ id, prompt })
+  }
+  return Result.flatMap(parseOptionsResult(BatchOptions, "llm.batch", options), (parsedOptions) =>
+    Result.map(parseOutputResult("llm.batch", parsedOptions?.schema), (output) => ({
+      items: parsed,
+      ...(parsedOptions?.model === undefined ? {} : { model: parsedOptions.model }),
+      ...(parsedOptions?.system === undefined ? {} : { system: parsedOptions.system }),
+      ...(output === undefined ? {} : { output }),
+      maxTokens: parsedOptions?.maxTokens ?? BATCH_MAX_TOKENS,
+    })),
+  )
+}
+
+const parseBatch = (args: ReadonlyArray<unknown>) => Effect.fromResult(batchInput(args[0], args[1]))
+
 const parseOptionsResult = <
-  S extends typeof AgentOptions | typeof LlmOptions | typeof StartOptions | typeof AskOptions,
+  S extends typeof AgentOptions | typeof LlmOptions | typeof StartOptions | typeof AskOptions | typeof BatchOptions,
 >(
   options: S,
   name: string,

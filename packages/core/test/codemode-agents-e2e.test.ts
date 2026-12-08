@@ -20,6 +20,7 @@ import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
+import { ModelBatch } from "@opencode/core/model-batch"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -49,6 +50,27 @@ import { noToolCalls, registerToolPlugin } from "./lib/tool"
 
 const e2e = testEffect(Layer.empty)
 
+/** What the test provider's batch backend was sent; it answers each prompt that names a JSON answer with it. */
+const batched: Array<ReadonlyArray<ModelBatch.Request>> = []
+const testBatches: ModelBatch.Backend = {
+  maxRequests: 3,
+  submit: (input) =>
+    Effect.sync(() => {
+      batched.push(input.requests)
+      return { id: `batch_${batched.length}` }
+    }),
+  status: () => Effect.succeed({ ended: true }),
+  results: (id) =>
+    Effect.sync(() =>
+      (batched[Number(id.slice("batch_".length)) - 1] ?? []).map((request) =>
+        request.prompt.startsWith("json:")
+          ? { customID: request.customID, text: request.prompt.slice("json:".length) }
+          : { customID: request.customID, error: "refused" },
+      ),
+    ),
+  cancel: () => Effect.void,
+}
+
 const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | undefined>) =>
   makeLocationNode({
     name: "test/codemode-agents-plugins",
@@ -56,6 +78,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Effect.gen(function* () {
         const hooks = yield* PluginHooks.Service
         const registry = yield* CodeModeAgents.Service
+        yield* (yield* ModelBatch.Service).register("test", testBatches)
         yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
           session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
         })
@@ -67,6 +90,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Agent.node,
       CodeModeAgents.node,
       CodeModeRepl.node,
+      ModelBatch.node,
       Config.node,
       Environment.node,
       FileAccess.node,
@@ -130,7 +154,10 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
 const harness = Effect.fnUntraced(function* () {
   const dir = yield* tmpdirScoped()
   yield* Effect.promise(() =>
-    Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { codemode_agents: true } })),
+    Bun.write(
+      path.join(dir.path, "opencode.json"),
+      JSON.stringify({ experimental: { codemode_agents: true, codemode_batch: true } }),
+    ),
   )
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
   const captured = yield* Ref.make<CodeModeAgents.Implementation | undefined>(undefined)
@@ -817,6 +844,41 @@ describe("agent.start() worker handles", () => {
       expect(CodeModeAgents.isClosedWorker(deadWorkerID, updated.metadata)).toBe(true)
       const promptError = yield* h.sessions.prompt({ sessionID: deadWorkerID, text: "after restart" }).pipe(Effect.flip)
       expect(promptError._tag).toBe("Session.ClosedError")
+    }),
+  )
+})
+
+describe("llm.batch()", () => {
+  e2e.live("sends every prompt as one batch on the session's provider and checks each answer against the schema", () =>
+    Effect.gen(function* () {
+      const { run } = yield* harness()
+      const output = yield* run(
+        `return JSON.stringify(await llm.batch(
+  [{ id: "a", prompt: 'json:{"ok":true}' }, { id: "b", prompt: "json:not json" }, { id: "c", prompt: "plain" }],
+  { schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] }, maxTokens: 256 },
+))`,
+        {},
+      )
+      expect(JSON.parse(output.slice(output.indexOf("[")))).toEqual([
+        { id: "a", value: { ok: true } },
+        { id: "b", error: "The answer was not valid JSON" },
+        { id: "c", error: "refused" },
+      ])
+      expect(
+        batched.at(-1)?.map((request) => [request.customID, request.maxOutputTokens, request.schema !== undefined]),
+      ).toEqual([
+        ["a", 256, true],
+        ["b", 256, true],
+        ["c", 256, true],
+      ])
+    }),
+  )
+
+  e2e.live("refuses more items than the provider's batch API takes", () =>
+    Effect.gen(function* () {
+      const { run } = yield* harness()
+      const output = yield* run(`return await llm.batch(["a", "b", "c", "d"]).catch((error) => error.message)`, {})
+      expect(output).toContain("llm.batch() takes at most 3 items on test; split the 4 items into several calls.")
     }),
   )
 })

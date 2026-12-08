@@ -18,6 +18,8 @@ export const registry = {
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_agents:
     "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
+  codemode_batch:
+    "Let Code Mode scripts send many single-turn model calls as one provider batch with llm.batch(), at the provider's batch price, its results within 24 hours. Runs on OpenCode Console's models for now. Requires codemode_agents.",
   machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
   home_memory:
     "Give sessions a shared global memory/, docs/ and scripts/ workspace the agent can use freely, tidied by a daily maintenance session that reads recent conversations across projects.",

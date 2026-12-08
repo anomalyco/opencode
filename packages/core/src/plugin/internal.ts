@@ -11,6 +11,7 @@ import { App } from "../app.js"
 import { Artifact } from "../artifact.js"
 import { BlobStore } from "../blob-store.js"
 import { Model } from "../model.js"
+import { ModelBatch } from "../model-batch.js"
 import { Provider } from "../provider.js"
 import { Command } from "../command.js"
 import { Config } from "../config.js"
@@ -140,6 +141,7 @@ const nodes = [
   BlobStore.node,
   CodeModeAgents.node,
   CodeModeRepl.node,
+  ModelBatch.node,
   Provider.node,
   Model.node,
   Command.node,

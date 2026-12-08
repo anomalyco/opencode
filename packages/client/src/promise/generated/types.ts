@@ -3000,6 +3000,7 @@ export type ConfigEntry =
           full_codemode?: boolean
           codemode_repl?: boolean
           codemode_agents?: boolean
+          codemode_batch?: boolean
           machines?: boolean
           home_memory?: boolean
           project_overlay?: boolean

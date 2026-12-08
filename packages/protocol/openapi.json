@@ -20653,6 +20653,9 @@
               "codemode_agents": {
                 "type": "boolean"
               },
+              "codemode_batch": {
+                "type": "boolean"
+              },
               "machines": {
                 "type": "boolean"
               },

@@ -232,6 +232,7 @@ const layer = Layer.effect(
           CodeModeAgents.instructions(
             codeModeAgents && tools.codeModeCatalog !== undefined,
             !Permission.Policy.isActionDenied(policy, "subagent"),
+            agentsImplementation?.batch !== undefined,
           ),
           loaded.mcp,
           loaded.references,

@@ -5,7 +5,7 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Cause, Effect, Exit, Result, type Schema, Scope } from "effect"
+import { Cause, Duration, Effect, Exit, Option, Result, type Schema, Scope } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeRepl } from "../../codemode/repl.js"
@@ -14,6 +14,7 @@ import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
+import { ModelBatch } from "../../model-batch.js"
 import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
@@ -62,6 +63,9 @@ export const Plugin = {
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
     const repl = yield* CodeModeRepl.Service
+    // Absent where the host provides no batch backends, as in plugin tests.
+    const batches = Option.getOrUndefined(yield* Effect.serviceOption(ModelBatch.Service))
+    const batching = batches !== undefined && (yield* Flag.enabled("codemode_batch"))
     const pluginScope = yield* Effect.scope
 
     const expectedOutput = (sessionID: SessionSchema.ID) =>
@@ -571,6 +575,63 @@ export const Plugin = {
       return yield* attempt(undefined, LLM_ATTEMPTS)
     })
 
+    const batchBackend = Effect.fn("CodeModeAgents.batchBackend")(function* (providerID: string, model: string) {
+      const backend = batches === undefined ? undefined : yield* batches.get(providerID)
+      if (backend !== undefined) return backend
+      return yield* fail(
+        `llm.batch() runs only on models whose provider has a batch API, which today is OpenCode Console's (opencode/...). ${providerID}/${model} can't be batched; use llm() instead.`,
+      )
+    })
+
+    const startBatch = Effect.fn("CodeModeAgents.startBatch")(function* (
+      input: CodeModeAgents.BatchInput,
+      execution: Parameters<CodeModeAgents.Implementation["llm"]>[1],
+    ): Effect.fn.Return<CodeModeAgents.BatchData, unknown> {
+      const parent = yield* sessions.get(execution.sessionID)
+      const model = input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model)
+      if (model === undefined) return yield* fail('llm.batch() needs a model: pass { model: "providerID/modelID" }.')
+      const backend = yield* batchBackend(model.providerID, model.id)
+      if (input.items.length > backend.maxRequests)
+        return yield* fail(
+          `llm.batch() takes at most ${backend.maxRequests.toLocaleString("en-US")} items on ${model.providerID}; split the ${input.items.length.toLocaleString("en-US")} items into several calls.`,
+        )
+      const submitted = yield* backend.submit({
+        model: model.id,
+        requests: input.items.map((item) => ({
+          customID: item.id,
+          prompt: item.prompt,
+          ...(input.system === undefined ? {} : { system: input.system }),
+          ...(input.output === undefined ? {} : { schema: input.output.json }),
+          maxOutputTokens: input.maxTokens,
+        })),
+      })
+      return { providerID: model.providerID, batchID: submitted.id }
+    })
+
+    const waitBatch = Effect.fn("CodeModeAgents.waitBatch")(function* (
+      data: CodeModeAgents.BatchData,
+      input: CodeModeAgents.BatchInput,
+    ): Effect.fn.Return<ReadonlyArray<CodeModeAgents.BatchResult>, unknown> {
+      const backend = yield* batchBackend(data.providerID, data.batchID)
+      // Checks often while a batch is new, when most end, then less often.
+      for (let polls = 0; !(yield* backend.status(data.batchID)).ended; polls++)
+        yield* Effect.sleep(polls < 12 ? Duration.seconds(10) : polls < 30 ? Duration.seconds(30) : Duration.minutes(1))
+      const outcomes = new Map((yield* backend.results(data.batchID)).map((outcome) => [outcome.customID, outcome]))
+      return input.items.map((item): CodeModeAgents.BatchResult => {
+        const outcome = outcomes.get(item.id)
+        if (outcome === undefined) return { id: item.id, error: "The provider returned no result for this item" }
+        if ("error" in outcome) return { id: item.id, error: outcome.error }
+        const output = input.output
+        if (output === undefined) return { id: item.id, value: outcome.text }
+        const parsed = Result.try(() => JSON.parse(outcome.text) as unknown)
+        if (Result.isFailure(parsed)) return { id: item.id, error: "The answer was not valid JSON" }
+        const checked = CodeModeAgents.check(output, parsed.success)
+        return Result.isSuccess(checked)
+          ? { id: item.id, value: checked.success }
+          : { id: item.id, error: `The answer did not match the schema:\n${checked.failure}` }
+      })
+    })
+
     yield* registry.register({
       agent: {
         start: (input, execution) => startAgent(input, execution).pipe(Effect.mapError(callError)),
@@ -579,6 +640,19 @@ export const Plugin = {
       },
       start: (input, execution) => start(input, execution).pipe(Effect.mapError(callError)),
       llm: (input, execution) => llm(input, execution).pipe(Effect.mapError(callError)),
+      ...(batching
+        ? {
+            batch: {
+              start: (input, execution) => startBatch(input, execution).pipe(Effect.mapError(callError)),
+              wait: (data, input) => waitBatch(data, input).pipe(Effect.mapError(callError)),
+              cancel: (data) =>
+                batchBackend(data.providerID, data.batchID).pipe(
+                  Effect.flatMap((backend) => backend.cancel(data.batchID)),
+                  Effect.ignoreCause,
+                ),
+            },
+          }
+        : {}),
     })
 
     yield* skills.transform((editor) => {
@@ -613,6 +687,8 @@ const isLimit = (type: string) => /rate-limit|quota|-limit$/.test(type)
 
 const callError = (error: unknown) => {
   if (error instanceof CodeModeAgents.CallError) return error
+  if (error instanceof ModelBatch.BatchError)
+    return new CodeModeAgents.CallError({ message: error.message, limit: error.limit })
   const session = toSessionError(error)
   return new CodeModeAgents.CallError({ message: session.message, limit: isLimit(session.type) })
 }

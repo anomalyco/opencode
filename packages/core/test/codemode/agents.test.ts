@@ -754,3 +754,83 @@ describe("durable agent() and idempotent llm()", () => {
     expect(await Effect.runPromise(Fiber.join(fiber))).toMatchObject({ ok: true, value: "done" })
   })
 })
+
+describe("llm.batch()", () => {
+  const base: CodeModeAgents.Implementation = {
+    agent: {
+      start: () => Effect.succeed({ childSessionID: "ses_child" }),
+      wait: () => Effect.succeed("done"),
+      cancel: () => Effect.void,
+    },
+    start: () => Effect.succeed(makeWorker("w1")),
+    llm: () => Effect.succeed("done"),
+  }
+
+  test("submits every item with its options and resolves to the batch's results in order", async () => {
+    const started: Array<CodeModeAgents.BatchInput> = []
+    const result = await executeWith(
+      {
+        ...base,
+        batch: {
+          start: (input) =>
+            Effect.sync(() => {
+              started.push(input)
+              return { providerID: "opencode", batchID: "batch_1" }
+            }),
+          wait: (data, input) =>
+            Effect.succeed(
+              input.items.map((item) =>
+                item.id === "b"
+                  ? { id: item.id, error: "no answer" }
+                  : { id: item.id, value: `${data.batchID}:${item.prompt}` },
+              ),
+            ),
+          cancel: () => Effect.void,
+        },
+      },
+      `return await llm.batch(["first", { id: "b", prompt: "second" }], { model: "opencode/claude-haiku-5-5", system: "Be brief." })`,
+    )
+    expect(result).toMatchObject({
+      ok: true,
+      value: [
+        { id: "0", value: "batch_1:first" },
+        { id: "b", error: "no answer" },
+      ],
+    })
+    expect(started).toEqual([
+      {
+        items: [
+          { id: "0", prompt: "first" },
+          { id: "b", prompt: "second" },
+        ],
+        model: "opencode/claude-haiku-5-5",
+        system: "Be brief.",
+        maxTokens: CodeModeAgents.BATCH_MAX_TOKENS,
+      },
+    ])
+  })
+
+  test("refuses an empty list, an item without a prompt and a repeated id before submitting", () => {
+    const why = (items: unknown) => {
+      const parsed = CodeModeAgents.batchInput(items, undefined)
+      return Result.isFailure(parsed) ? parsed.failure.message : "valid"
+    }
+    expect(why([])).toBe("llm.batch(items, options?) needs a non-empty array of prompts or { id, prompt }.")
+    expect(why([{ id: "a" }])).toBe("llm.batch(): items[0] needs a non-empty prompt.")
+    expect(
+      why([
+        { id: "a", prompt: "x" },
+        { id: "a", prompt: "y" },
+      ]),
+    ).toBe("llm.batch(): items[1].id a appears more than once.")
+    expect(why([{ id: "x".repeat(65), prompt: "x" }])).toBe(
+      "llm.batch(): items[0].id must be a string of 1 to 64 characters.",
+    )
+  })
+
+  test("is unavailable while nothing provides batches", async () => {
+    const result = await executeWith(base, `return await llm.batch(["first"])`)
+    expect(result).toMatchObject({ ok: false })
+    expect(JSON.stringify(result)).toContain("llm.batch() is not available in this session.")
+  })
+})

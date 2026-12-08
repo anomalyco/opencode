@@ -29,7 +29,9 @@ import { SharedCache } from "../../shared-cache.js"
 import { Skill } from "../../skill.js"
 import { SkillDiscovery } from "../../skill/discovery.js"
 import { WebSearch } from "../../websearch.js"
+import { ModelBatch } from "../../model-batch.js"
 import { OpencodeArtifacts } from "./opencode-artifacts.js"
+import { OpencodeBatches } from "./opencode-batches.js"
 import { OpencodeWatches } from "./opencode-watches.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -223,6 +225,36 @@ export const OpencodePlugin = define<
     let explainers: Effect.Success<ReturnType<typeof ctx.session.hook>>[] = []
     const watches = yield* OpencodeWatches.make(ctx, http)
     const artifacts = yield* OpencodeArtifacts.make(ctx, http)
+    // Code Mode's llm.batch() runs OpenCode's models on the Console Batch API, signed in as the provider's requests are.
+    const modelBatch = Option.getOrUndefined(yield* Effect.serviceOption(ModelBatch.Service))
+    if (modelBatch && (yield* flags.enabled("codemode_batch")))
+      yield* modelBatch.register(
+        Provider.ID.opencode,
+        OpencodeBatches.backend(
+          http,
+          Effect.gen(function* () {
+            const connection = snapshot.connection
+            const credential = connection && (yield* ctx.integration.connection.resolve(connection))
+            if (credential && credential.type !== "external")
+              return { server: ConsoleAccess.server(credential), headers: ConsoleAccess.headers(credential) }
+            const key = process.env.OPENCODE_API_KEY
+            if (key) return { server: ConsoleAccess.defaultServer, headers: { authorization: `Bearer ${key}` } }
+            return yield* new ModelBatch.BatchError({
+              message: "llm.batch() needs OpenCode Console: sign in with /connect, or set OPENCODE_API_KEY.",
+              limit: false,
+            })
+          }).pipe(
+            Effect.mapError((cause) =>
+              cause instanceof ModelBatch.BatchError
+                ? cause
+                : new ModelBatch.BatchError({
+                    message: `OpenCode Console sign-in failed: ${String(cause)}`,
+                    limit: false,
+                  }),
+            ),
+          ),
+        ),
+      )
 
     // Every project signed in to the same workspace shares one fetch, reused while it is younger than `maxAge`.
     const load = Effect.fn("OpencodePlugin.load")(function* (maxAge: Duration.Input = pollInterval) {

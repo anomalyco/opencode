@@ -1130,6 +1130,7 @@ function progressHooks(
         case "agent":
         case "agent.start":
         case "llm":
+        case "llm.batch":
           return start(call, {
             tool: call.name,
             status: "running",
