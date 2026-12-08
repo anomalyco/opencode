@@ -2,26 +2,26 @@
   "generated_at": "2026-12-08",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "a93d0e6289bb25ddb5e32c73fba261a2c27dc9cc",
+  "upstream_head": "d28cae6902579cf12bef7c8330a6e8a41b472d21",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "99d297f38e",
-  "post_1114_commit_count": 1536,
-  "post_1114_in_ledger": 496,
-  "post_1114_skipped": 1040,
+  "rune_desktop_head": "317a2632ab",
+  "post_1114_commit_count": 1549,
+  "post_1114_in_ledger": 500,
+  "post_1114_skipped": 1049,
   "post_1114_skipped_breakdown": {
-    "test-only": 74,
+    "test-only": 75,
     "ci-bench-deps": 50,
-    "docs-site-data": 148,
+    "docs-site-data": 150,
     "tui-only": 52,
-    "cli-acp-only": 88,
-    "server-core-ai-codemode-internal": 628
+    "cli-acp-only": 93,
+    "server-core-ai-codemode-internal": 629
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 517,
+  "total_ledger_rows": 521,
   "status_counts": {
-    "have it": 374,
-    "not applicable": 141,
+    "have it": 376,
+    "not applicable": 143,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -13692,6 +13692,109 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Official monorepo release version bump (CHANGELOG.md, bun.lock, package.json files only); no runtime or UI changes.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-497",
+      "window": "post-1120",
+      "pr": 68928,
+      "sha": "e119a62a3a",
+      "title": "feat(app): nest the Code Mode timeline toggle under New timeline",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/settings/experimental/experimental.tsx",
+        "packages/app/src/settings/row.tsx",
+        "packages/app/src/settings/settings.css"
+      ],
+      "summary": "Nests the Experimental Code Mode timeline toggle visually under the New timeline experiment switch with an L-shaped connector and disables it when New timeline is off.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Rune desktop has no legacy vs New timeline experiment switch (the native Rune timeline is always active); settings-new-code-mode-timeline in features/settings/src/pages/experimental.rs is a standalone toggle with no parent New timeline row to nest under.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-498",
+      "window": "post-1120",
+      "pr": 68921,
+      "sha": "2e4117b173",
+      "title": "fix(app): hide Working while a compaction runs in the New timeline",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/timeline/message-timeline.tsx",
+        "packages/app/e2e/regression/timeline-stream.spec.ts"
+      ],
+      "summary": "Hides the Working status indicator when the active turn contains a running compaction row so the compaction row's own Compacting indicator does not duplicate Working.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/timeline/tail.rs",
+        "crates/session-view/src/timeline/row_build.rs"
+      ],
+      "status_evidence": "Ported in #2745 (34c36d156c): adds live_compaction and working_shown in crates/session-view/src/timeline/tail.rs (shared by sync_fades and turn_tail) and includes compacting in RowContent::TurnTail's memo stamp in crates/session-view/src/timeline/row_build.rs so LiveActivity::Working steps aside while a compaction runs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-499",
+      "window": "post-1120",
+      "pr": 68892,
+      "sha": "4940003eed",
+      "title": "fix(app): search every session from Home",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/home/sessions/controller.tsx",
+        "packages/app/src/home/sessions/queries.ts",
+        "packages/app/src/home/sessions/search-machine.ts",
+        "packages/app/src/home/sessions/search.ts"
+      ],
+      "summary": "Adds debounced (150 ms) server-side session title search from Home (limit 50 per directory/archived page), merging server matches through the live store so sessions older than the bounded local index are searchable.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "features/workspace-tools/src/remote_search.rs",
+        "features/workspace-tools/src/lib.rs",
+        "features/workspace-tools/src/home_search.rs",
+        "apps/desktop/src/workspace/search/home_search.rs",
+        "apps/desktop/src/shell/view/home/search.rs"
+      ],
+      "status_evidence": "Ported in #2746 (317a2632ab): adds RemoteSearch in features/workspace-tools/src/remote_search.rs querying /api/session?parentID=null&search=...&archived=...&limit=50 after a 150 ms debounce across selected project directories (or whole server) with separate active/archived pages and same-scope placeholder retention, wired into home_search.rs and view/home/search.rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-500",
+      "window": "post-1120",
+      "pr": 69099,
+      "sha": "d28cae6902",
+      "title": "fix(app): keep Home search from suspending while the server search loads",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/home/sessions/search.ts"
+      ],
+      "summary": "Guards remote.data with remote.isPending in Home search so reading a pending TanStack Solid Query resource does not trigger Solid Suspense and remount Home.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "[verified-hunks] SolidJS / @tanstack/solid-query Suspense quirk only (packages/app/src/home/sessions/search.ts:118-119); Rune native Rust UI has no Suspense or view-remount mechanism and features/workspace-tools/src/remote_search.rs RemoteSearch::results_for reads &[SessionInfo] synchronously, returning &[] while the initial query is pending without clearing input. Independently verified against dev afd493f8e7 and #2746 (317a2632ab).",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
