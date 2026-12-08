@@ -8,6 +8,7 @@ import { Location } from "../location.js"
 import { Mcp } from "../mcp/index.js"
 import PROMPT_INITIALIZE from "./command/initialize.txt"
 import PROMPT_REVIEW from "./command/review.txt"
+import { Skill } from "../skill.js"
 
 export const Plugin = define({
   id: "opencode.command",
@@ -40,6 +41,26 @@ export const Plugin = define({
                 ...input.prompt,
                 sessionID: input.sessionID,
                 text: append(template.replace("${path}", location.project.directory), input.prompt.text),
+                delivery: input.delivery,
+              })
+              .pipe(Effect.asVoid),
+        })
+      }
+      // /feedback is an alias of /report: both attach the built-in report skill, which drafts a GitHub issue.
+      for (const [name, description] of [
+        ["report", "report a bug or share feedback as a GitHub issue"],
+        ["feedback", "share feedback or report a bug (alias of /report)"],
+      ] as const) {
+        editor.add({
+          name,
+          description,
+          execute: (input) =>
+            ctx.session
+              .prompt({
+                ...input.prompt,
+                sessionID: input.sessionID,
+                text: input.prompt.text.trim() || REPORT_PROMPT,
+                skills: [...(input.prompt.skills ?? []), { id: Skill.ID.make("report") }],
                 delivery: input.delivery,
               })
               .pipe(Effect.asVoid),
@@ -96,6 +117,8 @@ export const Plugin = define({
     })
   }),
 })
+
+const REPORT_PROMPT = "I want to report an issue or share feedback about opencode."
 
 function append(template: string, input: string) {
   const value = input.trim()
