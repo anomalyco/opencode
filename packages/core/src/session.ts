@@ -100,6 +100,10 @@ type CreateBaseInput = {
   permissions?: Permission.Ruleset
   /** Experimental: a working directory for bare paths and commands; a child inherits its parent's when omitted. */
   cwd?: Environment.Place
+  experimental?: {
+    /** The creating client draws MCP App views (see the `mcp_apps` flag); a child inherits its parent's when omitted. */
+    readonly mcpApps?: boolean
+  }
 }
 type CreateInput = CreateBaseInput &
   ({ location: Location.Ref; parentID?: never } | { parentID: SessionSchema.ID; location?: never })
@@ -358,6 +362,9 @@ const layer = Layer.effect(
           input.cwd === undefined && input.parentID ? yield* SessionCwd.read(db, input.parentID) : undefined
         const cwd = input.cwd ?? inherited
         if (cwd) yield* SessionCwd.write(db, sessionID, cwd)
+        const mcpApps =
+          input.experimental?.mcpApps ?? (input.parentID ? yield* SessionCwd.readMcpApps(db, input.parentID) : false)
+        if (mcpApps) yield* SessionCwd.writeMcpApps(db, sessionID)
         // TODO: Restore recorded sessions onto replacement synchronized workspaces in a future API slice.
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),

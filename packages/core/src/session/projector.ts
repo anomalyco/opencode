@@ -982,7 +982,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
             title: event.data.title,
             agent: event.data.agent,
             model: event.data.model,
-            metadata: SessionCwdStore.writeStored(event.data.metadata, undefined),
+            metadata: SessionCwdStore.writeStored(event.data.metadata, {}),
             permission: event.data.permissions,
             version: event.data.version,
             time_created: event.created,
@@ -1025,7 +1025,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
       return setSession(db, event.data.sessionID, { title: event.data.title, time_updated: event.created })
     case SessionEvent.MetadataUpdated.type:
       return Effect.gen(function* () {
-        const existing = yield* SessionCwdStore.read(db, event.data.sessionID)
+        const existing = yield* SessionCwdStore.readInternal(db, event.data.sessionID)
         yield* setSession(db, event.data.sessionID, {
           metadata: SessionCwdStore.writeStored(event.data.metadata, existing),
           time_updated: event.created,

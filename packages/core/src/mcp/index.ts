@@ -93,6 +93,17 @@ export type ResourceContent = Mcp.ResourceContent
 export const AppCallResult = Mcp.AppCallResult
 export type AppCallResult = Mcp.AppCallResult
 
+/** The view an MCP Apps tool names in `_meta.ui` and who may call it, which is everyone for other tools. */
+export const appView = (tool: McpClient.Tool) => {
+  const ui = isRecord(tool._meta?.ui) ? tool._meta.ui : {}
+  // `_meta["ui/resourceUri"]` is the extension's deprecated spelling, which servers still send.
+  const uri = typeof ui.resourceUri === "string" ? ui.resourceUri : tool._meta?.["ui/resourceUri"]
+  return {
+    resourceUri: typeof uri === "string" && uri.startsWith("ui://") ? uri : undefined,
+    visibility: Array.isArray(ui.visibility) ? ui.visibility : ["model", "app"],
+  }
+}
+
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("MCP.NotFoundError", {
   server: ServerName,
 }) {
@@ -120,6 +131,22 @@ type ServerEntry = {
   // The credential that authenticated this connection (null for anonymous, undefined before first selection).
   credentialID?: string | null
   registration?: State.Registration
+  /** Opens the server's MCP Apps connection; absent while the `mcp_apps` flag is off or the config is invalid. */
+  readonly openViews?: (events: McpConnection.Events) => McpConnection.Connection
+  views?: Views
+}
+
+// MCP Apps: a second connection to a server, which alone declares the extension, for Sessions whose client draws
+// views. Servers may answer a client that declares it with other tools, so Sessions shown where views can't draw keep
+// the first connection's. A server that lists no tool with a view on it is closed again, and those Sessions use the
+// first connection too.
+type Views = {
+  readonly connection: McpConnection.Connection
+  readonly started: number
+  readonly settled: Latch.Latch
+  state: "starting" | "ready" | "none" | "failed"
+  retryAt?: number
+  tagged?: { readonly source: ReadonlyArray<McpClient.Tool>; readonly tools: ReadonlyArray<Tool> }
 }
 
 // Only a remote server whose config parsed can sign in.
@@ -158,6 +185,9 @@ type AttachedEntry = {
 
 // How long a model call may wait for a server that is still connecting, counted from when it began.
 const STARTUP_GRACE_MS = 2_000
+
+// How long a failed MCP Apps connection waits before a Session that draws views asks for it again.
+const VIEWS_RETRY_MS = 30_000
 
 // Bounds re-listing the tools of an attached connection that takes over the top of its stack.
 const FALLBACK_LIST_TIMEOUT = "5 seconds"
@@ -207,17 +237,28 @@ export interface Interface extends State.Transformable<Editor> {
    * name until it closes, then the most recent remaining connection takes over.
    */
   readonly attach: (name: string, transport: Transport) => Effect.Effect<void, McpClient.ConnectError, Scope.Scope>
-  readonly tools: () => Effect.Effect<Tool[]>
+  /**
+   * With `apps`, the tools each server lists on its MCP Apps connection where that connection is up, and on its
+   * first connection elsewhere.
+   */
+  readonly tools: (options?: { readonly apps?: boolean }) => Effect.Effect<Tool[]>
   /**
    * Waits for servers that are still connecting, each until it settles or until its startup grace
    * window ends. Servers past their window never wait.
    */
   readonly awaitStartup: () => Effect.Effect<void>
+  /**
+   * Experimental: opens the MCP Apps connection of each connected server that has none, for a Session whose client
+   * draws views, and waits for those still connecting as `awaitStartup` waits. Does nothing with the `mcp_apps` flag off.
+   */
+  readonly awaitApps: () => Effect.Effect<void>
+  /** With `apps`, calls through the server's MCP Apps connection while it is up. */
   readonly callTool: (input: {
     readonly server: ServerName | string
     readonly name: string
     readonly args?: Record<string, unknown>
     readonly sessionID?: Session.ID
+    readonly apps?: boolean
   }) => Effect.Effect<ToolResult, NotFoundError | ToolCallError>
   readonly instructions: () => Effect.Effect<ServerInstructions[]>
   readonly prompts: () => Effect.Effect<Prompt[]>
@@ -228,9 +269,11 @@ export interface Interface extends State.Transformable<Editor> {
   }) => Effect.Effect<PromptResult | undefined, NotFoundError | Error>
   readonly resourceCatalog: () => Effect.Effect<ResourceCatalog>
   readonly resources: (input: { readonly server: ServerName | string }) => Effect.Effect<ResourceCatalog, Error>
+  /** With `apps`, reads through the server's MCP Apps connection while it is up. */
   readonly readResource: (input: {
     readonly server: ServerName | string
     readonly uri: string
+    readonly apps?: boolean
   }) => Effect.Effect<ResourceContent | undefined, Error>
   /** Experimental: skills that connected servers list through MCP Skills. */
   readonly skills: () => Effect.Effect<Skill[]>
@@ -466,6 +509,8 @@ export const layer = (options?: Options) =>
         Effect.forkIn(effect, root, { startImmediately: true }).pipe(Effect.flatMap(Fiber.join))
       // Attached connections lock separately so a configured server of the same name never contends.
       const attachedLocks = KeyedMutex.makeUnsafe<ServerName>()
+      // MCP Apps connections lock apart from their server's first connection, which may hold its lock to stop them.
+      const viewLocks = KeyedMutex.makeUnsafe<ServerName>()
       // Legacy era only: pending URL-mode elicitation forms, settled by notifications/elicitation/complete.
       const urlElicitations = new Map<string, Form.ID>()
 
@@ -767,8 +812,9 @@ export const layer = (options?: Options) =>
           ? { _tag: "NeedsAuth", error: failure.error, retained }
           : { _tag: "Failed", error: failure.error, retained, retry }
 
-      const restart = Effect.fnUntraced(function* (entry: ServerEntry) {
+      const restart = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         advance(entry, { _tag: "Reset", retained: snapshotOf(entry) })
+        yield* stopViews(name, entry)
         yield* entry.connection.stop
         yield* entry.connection.start
       })
@@ -776,6 +822,7 @@ export const layer = (options?: Options) =>
       // Runs under the server lock. Another account's tools never carry over, even when the new start ends in
       // needs_auth; swap directly to a listing saved for the new credential (or none) in one step.
       const switchCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        yield* stopViews(name, entry)
         yield* entry.connection.stop
         const previous = McpLifecycle.retained(entry.phase)
         const saved = yield* readSaved(name, entry)
@@ -792,10 +839,72 @@ export const layer = (options?: Options) =>
         snapshot?: McpConnection.Snapshot,
       ) {
         const toolsChanged = advance(entry, fail(failure, snapshotOf(entry, snapshot), { failures: 0, retryAt: 0 }))
+        yield* stopViews(name, entry)
         yield* entry.connection.stop
         yield* Effect.logWarning("mcp connection dropped", { server: name, error: failure.error })
         if (toolsChanged) yield* retainedChanged(name)
         yield* bus.publish(McpEvent.StatusChanged, { server: name })
+      })
+
+      // Opens a server's MCP Apps connection for Sessions whose client draws views, once its first connection is up.
+      // One that failed is opened again only after a while; one that showed no views stays closed.
+      const demandViews = (name: ServerName, entry: ServerEntry, now: number) => {
+        if (!entry.openViews || !entry.connection.client) return
+        const current = entry.views
+        if (current && !(current.state === "failed" && now >= (current.retryAt ?? 0))) return
+        const failed = Effect.fnUntraced(function* () {
+          views.state = "failed"
+          views.retryAt = (yield* Clock.currentTimeMillis) + VIEWS_RETRY_MS
+        })
+        const views: Views = {
+          started: now,
+          settled: Latch.makeUnsafe(),
+          state: "starting",
+          connection: entry.openViews({
+            connecting: Effect.void,
+            connected: Effect.gen(function* () {
+              views.state = views.connection.tools?.some((tool) => appView(tool).resourceUri) ? "ready" : "none"
+              yield* Effect.logInfo("mcp apps connected", { server: name, views: views.state === "ready" })
+              if (views.state === "ready") yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+            }),
+            failed: (failure) =>
+              failed().pipe(
+                Effect.andThen(Effect.logWarning("mcp apps connect failed", { server: name, status: failure })),
+              ),
+            settled: Effect.gen(function* () {
+              if (views.state === "starting") yield* failed()
+              yield* views.settled.open
+            }),
+            closed: (failure) =>
+              Effect.gen(function* () {
+                yield* failed()
+                yield* views.connection.stop
+                yield* Effect.logWarning("mcp apps connection dropped", { server: name, error: failure.error })
+                yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+              }),
+            changed: (kind) =>
+              kind === "tools" && entry.views === views && views.state === "ready"
+                ? bus.publish(McpEvent.ToolsChanged, { server: name })
+                : Effect.void,
+          }),
+        }
+        entry.views = views
+        fork(
+          Effect.gen(function* () {
+            if (entry.views !== views) return
+            yield* views.connection.start
+            if (views.state === "none") yield* views.connection.stop
+          }).pipe(viewLocks.withLock(name), Effect.ensuring(views.settled.open)),
+        )
+      }
+
+      // Runs under the server lock, whenever its first connection stops: the next Session that draws views opens it again.
+      const stopViews = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const views = entry.views
+        if (!views) return
+        entry.views = undefined
+        yield* views.connection.stop.pipe(viewLocks.withLock(name))
+        if (views.state === "ready") yield* bus.publish(McpEvent.ToolsChanged, { server: name })
       })
 
       const elicitation: McpClient.ElicitationHandler = {
@@ -974,14 +1083,15 @@ export const layer = (options?: Options) =>
               }),
           },
         }
-        const connection = (spec: McpConnection.Spec) =>
+        // `clear`: a change of account drops the first connection's retained tools.
+        const connection = (spec: McpConnection.Spec, input = base, clear = true) =>
           pooled
             ? pool.connection({
-                ...base,
+                ...input,
                 spec,
                 select: Effect.gen(function* () {
                   if (spec.target.type === "remote") {
-                    const credential = yield* selectCredential(name, entry)
+                    const credential = yield* selectCredential(name, entry, clear)
                     return {
                       key: McpPool.key({ ...spec, config: spec.target.config, credential: credential?.id }),
                       authProvider: connectProvider(name, entry, credential),
@@ -996,11 +1106,11 @@ export const layer = (options?: Options) =>
                       config: spec.target.config,
                       cwd,
                     }),
-                    authProvider: base.authProvider,
+                    authProvider: input.authProvider,
                   }
                 }),
               })
-            : McpConnection.make({ ...base, spec, endpointLoads: pool.endpointLoads })
+            : McpConnection.make({ ...input, spec, endpointLoads: pool.endpointLoads })
         const target = McpTarget.parse(name, config)
         const entry: ServerEntry = {
           config,
@@ -1015,19 +1125,44 @@ export const layer = (options?: Options) =>
                 directory: location.directory,
                 clientInfo: options?.clientInfo,
                 skills,
-                apps,
               }),
+          openViews:
+            apps && Result.isSuccess(target)
+              ? (events) =>
+                  connection(
+                    {
+                      name,
+                      target: target.success,
+                      directory: location.directory,
+                      clientInfo: options?.clientInfo,
+                      apps: true,
+                    },
+                    {
+                      ...base,
+                      events,
+                      lock: viewLocks.withLock(name),
+                      authProvider: Effect.suspend(() =>
+                        selectCredential(name, entry, false).pipe(
+                          Effect.flatMap((credential) => connectProvider(name, entry, credential)),
+                        ),
+                      ),
+                    },
+                    false,
+                  )
+              : undefined,
         }
         return entry
       }
 
       // MCP.tools() runs every step and the tool registry compares tools by identity, so tag the
       // connection's list once per listing instead of on every read.
-      const serverTools = (name: ServerName, entry: ServerEntry) => {
-        const source = entry.connection.tools ?? McpLifecycle.retained(entry.phase)?.tools
+      const serverTools = (name: ServerName, entry: ServerEntry, apps?: boolean) => {
+        const views = apps ? readyViews(entry) : undefined
+        const owner = views ?? entry
+        const source = views?.connection.tools ?? entry.connection.tools ?? McpLifecycle.retained(entry.phase)?.tools
         if (!source) return []
-        if (entry.tagged?.source !== source)
-          entry.tagged = {
+        if (owner.tagged?.source !== source)
+          owner.tagged = {
             source,
             tools: source.map(
               (tool): Tool => ({
@@ -1037,8 +1172,12 @@ export const layer = (options?: Options) =>
               }),
             ),
           }
-        return entry.tagged.tools
+        return owner.tagged.tools
       }
+
+      // The MCP Apps connection a Session that draws views uses, while it is up.
+      const readyViews = (entry: ServerEntry) =>
+        entry.views?.state === "ready" && entry.views.connection.client ? entry.views : undefined
 
       const toCatalog = (name: ServerName, catalog: McpConnection.Catalog) =>
         ResourceCatalog.make({
@@ -1064,6 +1203,7 @@ export const layer = (options?: Options) =>
 
       const disposeServer = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         const toolsChanged = advance(entry, { _tag: "Reset" })
+        yield* stopViews(name, entry)
         yield* entry.connection.stop
         if (toolsChanged) yield* retainedChanged(name)
         if (entry.registration) yield* entry.registration.dispose
@@ -1319,7 +1459,7 @@ export const layer = (options?: Options) =>
           yield* transition(
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
-              yield* restart(entry)
+              yield* restart(name, entry)
             }).pipe(locks.withLock(name)),
           )
         }),
@@ -1328,6 +1468,7 @@ export const layer = (options?: Options) =>
           yield* transition(
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
+              yield* stopViews(name, entry)
               yield* entry.connection.stop
               const toolsChanged = advance(entry, { _tag: "Disabled" })
               if (toolsChanged) yield* retainedChanged(name)
@@ -1345,9 +1486,9 @@ export const layer = (options?: Options) =>
           yield* attach(ServerName.make(client), transport)
         }),
         // Reads report what is connected now; servers still starting contribute once they publish a change.
-        tools: Effect.fn("MCP.tools")(function* () {
+        tools: Effect.fn("MCP.tools")(function* (options) {
           const compare = (a: Tool, b: Tool) => a.server.localeCompare(b.server) || a.name.localeCompare(b.name)
-          const configured = Array.from(entries).flatMap(([name, entry]) => serverTools(name, entry))
+          const configured = Array.from(entries).flatMap(([name, entry]) => serverTools(name, entry, options?.apps))
           if (attached.size === 0) return configured.sort(compare)
           const clients = Array.from(attached.values()).flatMap((stack) => stack.at(-1)?.tools ?? [])
           if (clients.length === 0) return configured.sort(compare)
@@ -1372,6 +1513,20 @@ export const layer = (options?: Options) =>
               if (!attempt || attempt.retained || attempt.retry) return []
               const remaining = attempt.started + STARTUP_GRACE_MS - now
               return remaining > 0 ? [attempt.settled.await.pipe(Effect.raceFirst(Effect.sleep(remaining)))] : []
+            }),
+            { concurrency: "unbounded", discard: true },
+          )
+        }),
+        awaitApps: Effect.fn("MCP.awaitApps")(function* () {
+          if (!apps) return
+          const now = yield* Clock.currentTimeMillis
+          for (const [name, entry] of entries) demandViews(name, entry, now)
+          yield* Effect.all(
+            Array.from(entries.values()).flatMap((entry) => {
+              const views = entry.views
+              if (views?.state !== "starting") return []
+              const remaining = views.started + STARTUP_GRACE_MS - now
+              return remaining > 0 ? [views.settled.await.pipe(Effect.raceFirst(Effect.sleep(remaining)))] : []
             }),
             { concurrency: "unbounded", discard: true },
           )
@@ -1419,6 +1574,9 @@ export const layer = (options?: Options) =>
                   : error,
               ),
             )
+          const views = input.apps ? readyViews(target.entry) : undefined
+          if (views?.connection.client)
+            return yield* views.connection.recovering(views.connection.client, once).pipe(failed("server"))
           return yield* target.entry.connection.recovering(target.client, once).pipe(failed("server"))
         }),
         instructions: Effect.fn("MCP.instructions")(function* () {
@@ -1477,8 +1635,10 @@ export const layer = (options?: Options) =>
           const name = ServerName.make(input.server)
           const target = yield* connected(name)
           if (!target.client) return undefined
-          const result = yield* target.entry.connection.recovering(target.client, (connection) =>
-            connection.readResource({ uri: input.uri }),
+          const views = input.apps ? readyViews(target.entry) : undefined
+          const result = yield* (views?.connection ?? target.entry.connection).recovering(
+            views?.connection.client ?? target.client,
+            (connection) => connection.readResource({ uri: input.uri }),
           )
           if (!result) return undefined
           return ResourceContent.make({

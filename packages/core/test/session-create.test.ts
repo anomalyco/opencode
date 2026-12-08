@@ -23,6 +23,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionCwd } from "@opencode/core/session/cwd"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
@@ -490,6 +491,31 @@ describe("Session.create", () => {
       expect(
         yield* session.setMetadata({ sessionID: Session.ID.create(), metadata: replacement }).pipe(Effect.flip),
       ).toBeInstanceOf(Session.NotFoundError)
+    }),
+  )
+
+  it.effect("marks sessions whose client draws MCP App views, through children and forks, apart from metadata", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const metadata = { thread: "views" }
+
+      const created = yield* session.create({ location, metadata, experimental: { mcpApps: true } })
+      expect(created.metadata).toEqual(metadata)
+      expect(yield* SessionCwd.readMcpApps(db, created.id)).toBe(true)
+      expect(yield* SessionCwd.readMcpApps(db, (yield* session.create({ parentID: created.id })).id)).toBe(true)
+      const declined = yield* session.create({ parentID: created.id, experimental: { mcpApps: false } })
+      expect(yield* SessionCwd.readMcpApps(db, declined.id)).toBe(false)
+      expect(yield* SessionCwd.readMcpApps(db, (yield* session.create({ location })).id)).toBe(false)
+
+      yield* session.setMetadata({ sessionID: created.id, metadata: { thread: "updated" } })
+      expect((yield* session.get(created.id)).metadata).toEqual({ thread: "updated" })
+      expect(yield* SessionCwd.readMcpApps(db, created.id)).toBe(true)
+
+      yield* session.prompt({ sessionID: created.id, text: "Fork context", resume: false })
+      yield* SessionInbox.promote(db, bus, created.id, "steer")
+      expect(yield* SessionCwd.readMcpApps(db, (yield* session.fork({ sessionID: created.id })).id)).toBe(true)
     }),
   )
 

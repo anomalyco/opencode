@@ -38,7 +38,7 @@ export const registry = {
   rich_media:
     "In the TUI, show videos inline, in a fullscreen viewer and in picture-in-picture, and attach videos to prompts.",
   mcp_apps:
-    "Show MCP Apps (the io.modelcontextprotocol/ui extension) in the desktop app: the interactive view an MCP server attaches to a tool draws in a sandboxed frame under the call, and can call that server's tools with the session's permissions. Tools the server shows only to its app are hidden from the model.",
+    "Show MCP Apps (the io.modelcontextprotocol/ui extension) in the desktop app: the interactive view an MCP server attaches to a tool draws in a sandboxed frame under the call, and can call that server's tools with the session's permissions. Only sessions the desktop app creates declare the extension, on a second connection to each server, so other clients keep the tools servers offer without it. Tools the server shows only to its app are hidden from the model.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

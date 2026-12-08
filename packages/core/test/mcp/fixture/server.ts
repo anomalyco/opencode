@@ -20,8 +20,12 @@ export interface Spec {
   readonly resources?: false
   /** Sends no instructions. */
   readonly instructions?: false
-  /** Offers an MCP App: `chart` shows the `ui://fixture/chart` view, and `refresh` is for that view alone. */
-  readonly apps?: boolean
+  /**
+   * Offers an MCP App: `chart` shows the `ui://fixture/chart` view, and `refresh` is for that view alone.
+   * "negotiated" offers it only to a client that declares the extension, which also sees `dashboard`, another view;
+   * any other client gets `chart` without its view and `chart_table` instead.
+   */
+  readonly apps?: boolean | "negotiated"
 }
 
 export type Era = "modern" | "legacy"
@@ -76,6 +80,8 @@ export function make(spec: Spec, state: State, changed: () => void) {
     },
   )
   server.server.registerCapabilities({ tools: { listChanged: true } })
+  const declaresApps = () =>
+    server.server.getClientCapabilities()?.extensions?.["io.modelcontextprotocol/ui"] !== undefined
   server.server.setRequestHandler("tools/list", () =>
     Promise.resolve({
       tools: [
@@ -97,12 +103,20 @@ export function make(spec: Spec, state: State, changed: () => void) {
           annotations: { readOnlyHint: false, idempotentHint: true },
           outputSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
         },
-        ...(spec.apps
+        ...(spec.apps === true || (spec.apps === "negotiated" && declaresApps())
           ? [
               { name: "chart", inputSchema: object, _meta: { ui: { resourceUri: CHART.uri } } },
               { name: "refresh", inputSchema: object, _meta: { ui: { resourceUri: CHART.uri, visibility: ["app"] } } },
+              ...(spec.apps === "negotiated"
+                ? [{ name: "dashboard", inputSchema: object, _meta: { ui: { resourceUri: CHART.uri } } }]
+                : []),
             ]
-          : []),
+          : spec.apps === "negotiated"
+            ? [
+                { name: "chart", inputSchema: object },
+                { name: "chart_table", inputSchema: object },
+              ]
+            : []),
         ...state.added.map((name) => ({ name, inputSchema: object })),
       ],
     }),
@@ -192,6 +206,8 @@ export function make(spec: Spec, state: State, changed: () => void) {
         changed()
         return Promise.resolve({ content: [{ type: "text" as const, text: "changed" }] })
       case "chart":
+      case "chart_table":
+      case "dashboard":
       case "refresh":
         return Promise.resolve({
           content: [{ type: "text" as const, text: `${request.params.name}: 3 points` }],
