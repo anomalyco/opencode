@@ -422,11 +422,13 @@ pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
     })
 }
 
-/// Clears renderer-scoped RPC state (`frames`, `refs`, `cdp_bootstrapped`, `bootstrap_frame_reqs`)
-/// and bumps `generation` ON HIBERNATE so pre-hibernation authorizations are invalidated
-/// immediately, while wire tab IDs, diagnostics, captures, and downloads stay intact. Subsequent
-/// `inspect: true` calls wake the tab before computing `target`/`generation`, and direct
-/// authorized commands against a hibernated/waking tab fail `DOCUMENT_CHANGED` for re-inspection.
+/// Clears renderer-scoped RPC state (`frames`, `refs`, `cdp_bootstrapped`, `bootstrap_frame_reqs`),
+/// releases `diagnostics` buffers (preserving monotonic IDs and `dropped` counts), and bumps
+/// `generation` ON HIBERNATE so pre-hibernation authorizations are invalidated immediately and
+/// stale console/network logs do not pin heap memory while the CEF renderer is torn down; wire tab
+/// IDs, captures, and downloads stay intact. Subsequent `inspect: true` calls wake the tab before
+/// computing `target`/`generation`, and direct authorized commands against a hibernated/waking tab
+/// fail `DOCUMENT_CHANGED` for re-inspection.
 pub fn on_tab_hibernated(app: &mut App, host_id: u64) {
     let st = app.kernel.slots.get_mut(&super::super::BROWSER_RPC);
     for att in st.sessions.values_mut() {
@@ -435,6 +437,9 @@ pub fn on_tab_hibernated(app: &mut App, host_id: u64) {
             att.refs.remove(&host_id);
             att.cdp_bootstrapped.remove(&host_id);
             att.bootstrap_frame_reqs.retain(|(h, _, _)| *h != host_id);
+            if let Some(d) = att.diagnostics.get_mut(&host_id) {
+                d.release();
+            }
             att.bump_generation(host_id);
         }
     }

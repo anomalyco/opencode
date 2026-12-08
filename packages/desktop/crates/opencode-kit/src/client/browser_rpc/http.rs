@@ -641,11 +641,12 @@ impl Server {
         if let Some(t) = timeout {
             config_builder = config_builder.timeout_global(Some(t));
         }
-        let agent: ureq::Agent = if is_loopback {
-            config_builder.proxy(None).build().into()
+        let config = if is_loopback {
+            config_builder.proxy(None).build()
         } else {
-            config_builder.build().into()
+            config_builder.build()
         };
+        let agent: ureq::Agent = net_trust::build_agent(config);
         if !abort.register_agent(&agent) {
             agent.shutdown();
             return Err(RpcCallError::Aborted);
