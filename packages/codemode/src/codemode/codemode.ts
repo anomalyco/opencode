@@ -449,15 +449,15 @@ const extensionValue = <R>(
   hooks: ToolRuntime.Hooks<R>,
   run: Run,
 ): unknown => {
-  if (value instanceof Host.Fn || value instanceof Host.DurableFn || value instanceof Host.Namespace) {
+  if (
+    value instanceof Host.Fn ||
+    value instanceof Host.DurableFn ||
+    value instanceof Host.Namespace ||
+    typeof value === "function"
+  ) {
     const observing = observeHooks(extension, label, hooks, run)
     const made = lowered(value) as Host.Fn<unknown> | Host.DurableFn<unknown> | Host.Namespace<unknown>
     return observing === undefined ? made : Host.observe(made, observing)
-  }
-  if (typeof value === "function") {
-    const plain = extensionPlain(value)
-    const observing = observeHooks(extension, label, hooks, run)
-    return observing === undefined ? plain : Host.observe(plain, observing)
   }
   if (typeof value !== "object" || value === null) return value
   const prototype = Object.getPrototypeOf(value)
