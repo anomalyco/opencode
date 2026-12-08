@@ -562,9 +562,22 @@ function RowLines(props: {
   }
 
   // Beside a project name, the branch name shows in full or not at all: only the project name truncates, and when the
-  // branch name can't fit too it wraps out of the clipped line, leaving its icon.
+  // branch name can't fit too it wraps out of a clipped run from the project name to the branch, leaving its icon and
+  // giving its room back to the project name. Items outside the run (status, time, subagents) keep their place.
   const fitsBranch = (line: RowItem[]) =>
-    line.includes("projectName") && line.includes("branch") && !line.includes("title") && branchForm(line) === "name"
+    line.indexOf("projectName") !== -1 &&
+    line.indexOf("projectName") < line.indexOf("branch") &&
+    !line.includes("title") &&
+    branchForm(line) === "name"
+
+  const branchRun = (line: RowItem[]) =>
+    fitsBranch(line) ? ([line.indexOf("projectName"), line.indexOf("branch") + 1] as const) : undefined
+
+  const inBranchRun = (line: RowItem[], item: RowItem) => {
+    const run = branchRun(line)
+
+    return run !== undefined && line.indexOf(item) >= run[0] && line.indexOf(item) < run[1]
+  }
 
   const age = () => {
     const seconds = Math.max(0, Math.floor((props.ctx.now - session().activity) / 1000))
@@ -669,8 +682,16 @@ function RowLines(props: {
 
     if (item === "branch") return <Meta icon="branch" text={session().branch ?? ""} form={branchForm(line)} />
 
+    // In the branch run a long worktree name truncates instead of wrapping out with the branch.
     if (item === "worktree")
-      return <Meta icon="outline-worktree" text={session().worktree ?? ""} form={form("worktree")} />
+      return (
+        <Meta
+          icon="outline-worktree"
+          text={session().worktree ?? ""}
+          form={form("worktree")}
+          class={inBranchRun(line, "worktree") ? "max-w-[40%]" : undefined}
+        />
+      )
 
     if (item === "server") return <Meta icon="server" text={serverName()} form={form("server")} />
 
@@ -693,13 +714,25 @@ function RowLines(props: {
             data-slot="navigation-row-line"
             class="flex h-4 w-full min-w-0 shrink-0 items-center gap-2 text-[13px] leading-4 tracking-[-0.04px]"
             classList={{
-              "flex-wrap overflow-hidden": fitsBranch(line),
               "text-v2-text-text-muted": index() > 0,
               "text-v2-text-text-faint": index() === 0,
               "ps-6": index() > 0 && iconLeads() && !props.flush,
             }}
           >
-            <For each={line}>{(item) => entry(item, line)}</For>
+            <Show when={branchRun(line)} fallback={<For each={line}>{(item) => entry(item, line)}</For>}>
+              {(run) => (
+                <>
+                  <For each={line.slice(0, run()[0])}>{(item) => entry(item, line)}</For>
+                  <span
+                    data-slot="navigation-row-branch-run"
+                    class="flex h-4 min-w-20 shrink-[1000] flex-wrap items-center gap-x-2 overflow-hidden"
+                  >
+                    <For each={line.slice(run()[0], run()[1])}>{(item) => entry(item, line)}</For>
+                  </span>
+                  <For each={line.slice(run()[1])}>{(item) => entry(item, line)}</For>
+                </>
+              )}
+            </Show>
             <Show when={index() === 0}>
               <Show when={!line.includes("title")}>
                 <span class="min-w-0 flex-1" />
@@ -718,7 +751,7 @@ function RowLines(props: {
 }
 
 /** An item with an icon, and its name unless it shows as an icon only; then the name is its tooltip. */
-function Meta(props: { icon: string; text: string; form: "icon" | "name" }) {
+function Meta(props: { icon: string; text: string; form: "icon" | "name"; class?: string }) {
   return (
     <Show
       when={props.form === "name"}
@@ -731,7 +764,11 @@ function Meta(props: { icon: string; text: string; form: "icon" | "name" }) {
         </Tooltip>
       }
     >
-      <span data-slot="navigation-row-meta" data-form="name" class="flex min-w-0 shrink items-center gap-1">
+      <span
+        data-slot="navigation-row-meta"
+        data-form="name"
+        class={`flex min-w-0 shrink items-center gap-1 ${props.class ?? ""}`}
+      >
         <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
         <span dir="auto" class="min-w-0 truncate">
           {props.text}
