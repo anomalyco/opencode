@@ -1,7 +1,5 @@
-// Desktop's built-in Context plugin (`packages/gui-plugins/src/context`): the session header's
-// context ring (its `session.header` slot, order 10) with the session's tokens and spend, which
-// opens the Context tab; and that tab, with the session's token and cost figures, its system
-// prompt and its raw messages, which it exports.
+// Built-in Context plugin: session header context ring (`session.header` slot, order 10)
+// and the unified Context tab (compact proportional Map + temporal strip + granular Ledger).
 
 const plugin = require("@opencode/plugin");
 const indicator = require("./indicator");
@@ -10,36 +8,35 @@ const tab = require("./tab");
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
     let handle = null;
-    const state = {
-        open: {},
-        toggles: 0,
-        export: { kind: "idle" },
-        session: null,
-        parsed: {},
-        pages: {},
-    };
+    let rawDlgHandle = null;
+    const state = tab.newState();
+
     const env = {
         Sessions: ctx.GetService("Sessions"),
         Models: ctx.GetService("Models"),
         Server: ctx.GetService("Server"),
+        Images: ctx.GetService("Images"),
         I18n,
         Theme: ctx.GetService("Theme"),
         Toast: ctx.GetService("Toast"),
         Workspace: ctx.GetService("Workspace"),
         Layout: ctx.GetService("Layout"),
         Popover: ctx.GetService("Popover"),
+        Dialog: ctx.GetService("Dialog"),
+        System: ctx.GetService("System"),
         state,
         refresh: () => {
             if (handle) handle.Refresh();
+            if (rawDlgHandle) rawDlgHandle.Refresh();
         },
     };
 
-    // The raw messages shown open survive a reload.
     ctx.BindHotState(
-        () => state.open,
+        () => ({ selectedCat: state.selectedCat, timeMode: state.timeMode }),
         (saved) => {
             if (saved && typeof saved === "object") {
-                state.open = saved;
+                if (typeof saved.selectedCat === "string") state.selectedCat = saved.selectedCat;
+                if (saved.timeMode === "added" || saved.timeMode === "total" || saved.timeMode === "cache") state.timeMode = saved.timeMode;
             }
         }
     );
@@ -57,7 +54,16 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view, props) => indicator.menu(env, view, props),
     });
 
-    // Opened from its header button, so it has no New tab card (Desktop gives it no menu item).
+    rawDlgHandle = ctx.AddDialog({
+        id: "raw",
+        title: "Raw context",
+        size: "x-large",
+        render: (view) => tab.rawDialog(env, view),
+        onDismiss: () => {
+            tab.closeRawModal(env);
+        },
+    });
+
     handle = ctx.AddPanel({
         id: "main",
         title: I18n.T("tab.title"),
@@ -66,7 +72,6 @@ module.exports = plugin.defineWindow((ctx) => {
         launcher: false,
         first: true,
         fallback: true,
-        // A narrow window offers it as More > Usage.
         mobile: { title: I18n.T("mobile.title"), order: 40, kind: "menu", icon: "status" },
         render: (view, props) => tab.panel(env, view, props),
         label: (view, props) => indicator.label(env, view, props),
