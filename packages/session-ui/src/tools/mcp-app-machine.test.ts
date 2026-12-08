@@ -4,10 +4,8 @@ import { createMcpAppState, transitionMcpApp, viewMcpApp } from "./mcp-app-machi
 
 const document: McpAppDocument = {
   html: "<html></html>",
-  allow: "",
   border: true,
   csp: { connectDomains: [], resourceDomains: [], frameDomains: [], baseUriDomains: [] },
-  permissions: [],
 }
 
 describe("MCP App machine", () => {

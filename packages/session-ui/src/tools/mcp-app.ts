@@ -20,6 +20,8 @@ const Call = Schema.Struct({
   server: Schema.String,
   tool: Schema.String,
   resourceUri: Schema.String,
+  /** The result's content blocks as the server sent them. Calls recorded before these were kept have none. */
+  content: lenient(Schema.Array(JsonRecord)),
   structuredContent: lenient(Schema.Json),
   meta: lenient(JsonRecord),
 })
@@ -29,8 +31,6 @@ export type McpAppCall = typeof Call.Type
 const decodeCall = Schema.decodeUnknownOption(Schema.Struct({ mcpApp: Call }))
 
 const Domains = lenient(Schema.Array(Schema.String))
-
-const Granted = lenient(JsonRecord)
 
 /** The view's own settings in its resource's `_meta.ui`. */
 const decodeViewMeta = Schema.decodeUnknownOption(
@@ -44,9 +44,6 @@ const decodeViewMeta = Schema.decodeUnknownOption(
             frameDomains: Domains,
             baseUriDomains: Domains,
           }),
-        ),
-        permissions: lenient(
-          Schema.Struct({ camera: Granted, microphone: Granted, geolocation: Granted, clipboardWrite: Granted }),
         ),
         prefersBorder: lenient(Schema.Boolean),
       }),
@@ -88,8 +85,6 @@ const decodeErrorMessage = Schema.decodeUnknownOption(Schema.Struct({ message: S
 export const mcpAppErrorMessage = (error: Error | string) =>
   Option.getOrUndefined(decodeErrorMessage(error))?.message ?? String(error)
 
-export type McpAppPermission = "camera" | "microphone" | "geolocation" | "clipboardWrite"
-
 export type McpAppCsp = {
   readonly connectDomains: readonly string[]
   readonly resourceDomains: readonly string[]
@@ -97,14 +92,11 @@ export type McpAppCsp = {
   readonly baseUriDomains: readonly string[]
 }
 
-/** A view ready to load: its HTML with OpenCode's CSP added, and what its frame grants. */
+/** A view ready to load: its HTML with OpenCode's CSP added. */
 export type McpAppDocument = {
   readonly html: string
-  /** The frame's `allow` attribute, from the permissions the view asks for. */
-  readonly allow: string
   readonly border: boolean
   readonly csp: McpAppCsp
-  readonly permissions: readonly McpAppPermission[]
 }
 
 export type McpAppHostContext = {
@@ -152,21 +144,20 @@ export function mcpAppDocument(content: McpResourceContent, uri: string): McpApp
     baseUriDomains: sources(ui?.csp?.baseUriDomains),
   }
 
-  const permissions = FEATURES.flatMap(([key]) => (ui?.permissions?.[key] ? [key] : []))
-
   return {
     html: withPolicy(part.type === "text" ? part.text : decodeBase64(part.blob), policy(csp)),
-    allow: FEATURES.flatMap(([key, feature]) => (permissions.includes(key) ? [feature] : [])).join("; "),
     border: ui?.prefersBorder !== false,
     csp,
-    permissions,
   }
 }
 
-/** The result a view reads in `ui/notifications/tool-result`, rebuilt from the call's text and metadata. */
+/**
+ * The result a view reads in `ui/notifications/tool-result`: the server's own blocks, or for a call recorded before
+ * they were kept, the call's text.
+ */
 export function mcpAppToolResult(call: McpAppCall, output: string | undefined) {
   return {
-    content: output ? [{ type: "text", text: output }] : [],
+    content: call.content ?? (output ? [{ type: "text", text: output }] : []),
     structuredContent: call.structuredContent,
     _meta: call.meta,
   }
@@ -196,10 +187,9 @@ export function createMcpAppBridge(input: {
           serverTools: {},
           serverResources: {},
           logging: {},
-          sandbox: {
-            csp: input.document.csp,
-            permissions: Object.fromEntries(input.document.permissions.map((key) => [key, {}])),
-          },
+          // The desktop grants no frame camera, microphone, geolocation or clipboard access
+          // (packages/desktop/src/main/windows/security.ts), so a view is offered none of them.
+          sandbox: { csp: input.document.csp, permissions: {} },
         },
         hostContext: {
           ...input.host.context(),
@@ -300,13 +290,6 @@ const invalid = (message: string) => new McpAppRpcError(-32602, message)
 
 const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"])
 
-const FEATURES = [
-  ["camera", "camera"],
-  ["microphone", "microphone"],
-  ["geolocation", "geolocation"],
-  ["clipboardWrite", "clipboard-write"],
-] as const
-
 // An origin a server may declare, optionally with a wildcard subdomain or port; anything else could break out of its
 // CSP directive.
 const SOURCE = /^(?:https?|wss?):\/\/(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::(?:\d+|\*))?(?:\/[\w\-./~%]*)?$/i
@@ -342,21 +325,12 @@ export function policy(csp: McpAppCsp) {
 }
 
 /**
- * Puts the CSP first in the document, after any doctype. The parser moves a leading `<meta>` into the head it implies,
- * ahead of every script, so markup before the document's own `<head>` (or a `<head>` in a comment) cannot run first.
+ * Puts OpenCode's own doctype and CSP before everything the server sent. The parser moves the `<meta>` into the head it
+ * implies, ahead of every script, and nothing in the view's markup (its doctype, a comment, a script before its
+ * `<head>`) is parsed before the policy. The view's own doctype then comes too late and is ignored.
  */
 export function withPolicy(html: string, policy: string) {
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html)
-
-  return insert(
-    html,
-    doctype ? doctype[0].length : 0,
-    `<meta http-equiv="Content-Security-Policy" content="${policy}">`,
-  )
-}
-
-function insert(text: string, index: number, value: string) {
-  return text.slice(0, index) + value + text.slice(index)
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${html}`
 }
 
 function decodeBase64(value: string) {

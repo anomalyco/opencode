@@ -98,17 +98,16 @@ function McpApp(props: McpAppProps) {
   const run = (effect: McpAppEffect) =>
     void props.source
       .read({ sessionID: props.sessionID, server: props.call.server, uri: props.call.resourceUri }, controller.signal)
-      .then(
-        (content) => {
-          const document = mcpAppDocument(content, props.call.resourceUri)
-          dispatch(
-            document
-              ? { type: "loaded", attempt: effect.attempt, document }
-              : { type: "failed", attempt: effect.attempt, message: i18n.t("ui.mcpApp.unsupported") },
-          )
-        },
-        (error) => dispatch({ type: "failed", attempt: effect.attempt, message: mcpAppErrorMessage(error) }),
-      )
+      .then((content) => {
+        // Decoding can throw too, as on a blob that isn't base64, so it fails the card like a failed read.
+        const document = mcpAppDocument(content, props.call.resourceUri)
+        dispatch(
+          document
+            ? { type: "loaded", attempt: effect.attempt, document }
+            : { type: "failed", attempt: effect.attempt, message: i18n.t("ui.mcpApp.unsupported") },
+        )
+      })
+      .catch((error) => dispatch({ type: "failed", attempt: effect.attempt, message: mcpAppErrorMessage(error) }))
 
   const dispatch = (event: McpAppEvent) => {
     const next = transitionMcpApp(state(), event)
@@ -190,7 +189,6 @@ function McpAppFrame(props: McpAppProps & { document: McpAppDocument }) {
       // No allow-same-origin: the view runs in an opaque origin, away from the app and the server's credentials.
       srcdoc={props.document.html}
       sandbox="allow-scripts allow-forms"
-      allow={props.document.allow || undefined}
       referrerPolicy="no-referrer"
       style={{ height: `${height() ?? MCP_APP_INITIAL_HEIGHT}px` }}
     />

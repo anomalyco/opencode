@@ -231,6 +231,8 @@ export interface CallToolResult {
   readonly isError: boolean
   readonly structured?: unknown
   readonly content: ReadonlyArray<CallToolContent>
+  /** The content blocks as the server sent them, for MCP App views; `content` is what the model gets. */
+  readonly blocks: ReadonlyArray<Record<string, unknown>>
   readonly meta?: Record<string, unknown>
 }
 
@@ -1175,6 +1177,7 @@ function toCallToolResult(result: SdkCallToolResult): CallToolResult {
     isError: result.isError === true,
     structured: result.structuredContent,
     ...(isRecord(result._meta) ? { meta: result._meta } : {}),
+    blocks: result.content,
     content: result.content.flatMap((part): CallToolContent[] => {
       if (part.type === "text") return [{ type: "text", text: part.text }]
       if (part.type === "image" || part.type === "audio")

@@ -64,6 +64,7 @@ describe("MCP Apps", () => {
             server: "charts",
             tool: "chart",
             resourceUri: CHART.uri,
+            content: [{ type: "text", text: "chart: 3 points" }],
             structuredContent: { points: [1, 2, 3] },
             meta: { rendered: "chart" },
           },
@@ -84,15 +85,21 @@ describe("MCP Apps", () => {
         structuredContent: { points: [1, 2, 3] },
         _meta: { rendered: "refresh" },
       })
-      // A result without `_meta` or structured content, as most servers send.
+      // A result without `_meta` or structured content, as most servers send. The view gets the server's own blocks,
+      // which the model's text drops parts of.
+      const blocks = [
+        { type: "text", text: "plain", annotations: { audience: ["user"] } },
+        { type: "resource_link", uri: "docs://readme", name: "Readme", mimeType: "text/plain" },
+        { type: "resource", resource: { uri: "docs://readme", mimeType: "text/plain", text: "hello" } },
+      ] as const
       expect(
         yield* place.mcpTool.appCall({
           sessionID: SESSION,
           server: "charts",
           name: "result",
-          args: { result: { content: [{ type: "text", text: "plain" }] } },
+          args: { result: { content: blocks } },
         }),
-      ).toEqual({ isError: false, content: [{ type: "text", text: "plain" }] })
+      ).toEqual({ isError: false, content: blocks })
       expect(asked.at(-1)).toMatchObject({
         action: "charts_result",
       })

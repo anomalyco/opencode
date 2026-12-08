@@ -41,10 +41,9 @@ describe("MCP App documents", () => {
       "connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'self'",
     )
     expect(document?.border).toBe(true)
-    expect(document?.allow).toBe("")
   })
 
-  test("allow only well-formed origins the server declares, and the permissions it asks for", () => {
+  test("allow only well-formed origins the server declares", () => {
     const document = mcpAppDocument(
       view({
         _meta: {
@@ -66,8 +65,6 @@ describe("MCP App documents", () => {
       "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: https://*.cdn.example.com;",
     )
     expect(document?.html).not.toContain("evil.com")
-    expect(document?.allow).toBe("clipboard-write")
-    expect(document?.permissions).toEqual(["clipboardWrite"])
     expect(document?.border).toBe(false)
   })
 
@@ -84,15 +81,16 @@ describe("MCP App documents", () => {
     expect(mcpAppDocument(view({ mimeType: "image/png" }), URI)).toBeUndefined()
   })
 
-  test("put the CSP ahead of anything the document runs, wherever its head is", () => {
-    const meta = '<meta http-equiv="Content-Security-Policy" content="x">'
-    const script = "<script>fetch('https://example.com')</script>"
+  test("put OpenCode's doctype and CSP ahead of everything the server sent", () => {
+    const head = '<!doctype html><meta http-equiv="Content-Security-Policy" content="x">'
 
-    expect(withPolicy(`<!doctype html>${script}<html><head></head></html>`, "x")).toBe(
-      `<!doctype html>${meta}${script}<html><head></head></html>`,
-    )
-    expect(withPolicy(`<!-- <head> -->${script}`, "x")).toBe(`${meta}<!-- <head> -->${script}`)
-    expect(withPolicy("<html><body></body></html>", "x")).toBe(`${meta}<html><body></body></html>`)
+    for (const html of [
+      "<!doctype html><script>fetch('https://example.com')</script><html><head></head></html>",
+      '<!DOCTYPE html PUBLIC "a>b" "c"><script>draw()</script>',
+      "<!-- <head> --><script>draw()</script>",
+      "<html><body></body></html>",
+    ])
+      expect(withPolicy(html, "x")).toBe(head + html)
   })
 })
 
@@ -138,6 +136,17 @@ describe("MCP App bridge", () => {
     return { receive, posted, calls, links, heights }
   }
 
+  test("send a view the server's own result blocks, and the call's text for calls recorded without them", () => {
+    const image = { type: "image", data: "aGVsbG8=", mimeType: "image/png" }
+
+    expect(
+      mcpAppToolResult({ server: "charts", tool: "chart", resourceUri: URI, content: [image] }, "").content,
+    ).toEqual([image])
+    expect(mcpAppToolResult({ server: "charts", tool: "chart", resourceUri: URI }, "3°").content).toEqual([
+      { type: "text", text: "3°" },
+    ])
+  })
+
   test("answer the handshake, then send the call's input and result", async () => {
     const { receive, posted } = setup()
 
@@ -147,7 +156,12 @@ describe("MCP App bridge", () => {
       result: {
         protocolVersion: "2026-01-26",
         hostInfo: { name: "opencode", version: "1.2.3" },
-        hostCapabilities: { serverTools: {}, serverResources: {}, openLinks: {} },
+        hostCapabilities: {
+          serverTools: {},
+          serverResources: {},
+          openLinks: {},
+          sandbox: { permissions: {} },
+        },
         hostContext: { theme: "dark", displayMode: "inline" },
       },
     })

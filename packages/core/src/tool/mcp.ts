@@ -152,6 +152,7 @@ export const layer = Layer.effect(
                                 server: tool.server,
                                 tool: tool.name,
                                 resourceUri: view,
+                                content: result.blocks,
                                 ...(result.structured === undefined ? {} : { structuredContent: result.structured }),
                                 ...(result.meta ? { meta: result.meta } : {}),
                               },
@@ -248,7 +249,7 @@ export const layer = Layer.effect(
               // Absent fields stay absent: the schema's optional keys refuse an explicit undefined.
               decodeAppResult({
                 isError: result.isError,
-                content: result.content.map(toBlock),
+                content: result.blocks,
                 ...(result.structured === undefined ? {} : { structuredContent: result.structured }),
                 ...(result.meta === undefined ? {} : { _meta: result.meta }),
               }),
@@ -269,15 +270,6 @@ export const layer = Layer.effect(
     })
   }),
 )
-
-/** A result part back in the shape MCP sends it, for a view that reads the server's own blocks. */
-const toBlock = (part: Mcp.ToolResultContent) => {
-  if (part.type === "text") return { type: "text", text: part.text }
-  if (part.uri !== undefined)
-    return { type: "resource", resource: { uri: part.uri, mimeType: part.mimeType, blob: part.data } }
-  const type = part.mimeType.startsWith("audio/") ? "audio" : "image"
-  return { type, data: part.data, mimeType: part.mimeType }
-}
 
 /** The view an MCP Apps tool names in `_meta.ui` and who may call it, which is everyone for other tools. */
 const appView = (tool: Mcp.Tool) => {
