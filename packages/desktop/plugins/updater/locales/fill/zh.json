@@ -1,10 +1,12 @@
 {
-  "action.reload": "重新加载以更新",
-  "action.reloading": "正在重新加载…",
-  "web.ready.message": "OpenCode 新版本已就绪。重新加载即可在所有打开的窗口中使用。",
-  "web.ready.title": "更新已就绪",
-  "web.reload": "重新加载",
-  "web.reset.action": "从服务器重新加载",
-  "web.reset.description": "清除应用的已保存副本，并加载服务器上的当前版本",
-  "web.reset.title": "从服务器重新加载"
+  "action.unavailable": "更新不可用",
+  "autoCheck.description": "在 OpenCode 启动时检查，并在运行时每 10 分钟检查一次",
+  "autoCheck.title": "自动检查更新",
+  "check.isolated": "此隔离运行环境（RUNE_DIRS_ROOT）已关闭更新。",
+  "check.unavailable": "此版本在 OpenCode 外部更新，例如通过你的包管理器。",
+  "dialog.available.message": "OpenCode {{version}} 已可供下载。",
+  "dialog.available.title": "有可用更新",
+  "installOnQuit.description": "退出 OpenCode 时自动安装已下载的更新",
+  "installOnQuit.pendingMac": "已下载的更新仍会在本次退出时安装；后续更新将不再自动安装。",
+  "installOnQuit.title": "退出时安装更新"
 }
