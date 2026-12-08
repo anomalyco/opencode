@@ -563,12 +563,21 @@ function RowLines(props: {
 
   // Beside a project name, the branch name shows in full or not at all: only the project name truncates, and when the
   // branch name can't fit too it wraps out of a clipped run from the project name to the branch, leaving its icon and
-  // giving its room back to the project name. Items outside the run (status, time, subagents) keep their place.
-  const fitsBranch = (line: RowItem[]) =>
-    line.indexOf("projectName") !== -1 &&
-    line.indexOf("projectName") < line.indexOf("branch") &&
-    !line.includes("title") &&
-    branchForm(line) === "name"
+  // giving its room back to the project name. Only a worktree may sit between them, so nothing else can wrap out of
+  // the run; items outside it (status, time, subagents) keep their place.
+  const fitsBranch = (line: RowItem[]) => {
+    const start = line.indexOf("projectName")
+
+    const end = line.indexOf("branch")
+
+    return (
+      start !== -1 &&
+      start < end &&
+      line.slice(start + 1, end).every((item) => item === "worktree") &&
+      !line.includes("title") &&
+      branchForm(line) === "name"
+    )
+  }
 
   const branchRun = (line: RowItem[]) =>
     fitsBranch(line) ? ([line.indexOf("projectName"), line.indexOf("branch") + 1] as const) : undefined
