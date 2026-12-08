@@ -16,9 +16,11 @@ import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionEnvironment } from "@opencode/core/session/environment"
+import { ShellSelect } from "@opencode/core/shell/select"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { Removed, Updated } from "@opencode/schema/persistent-pty"
 import { Pty } from "@opencode/schema/pty"
+import { withEnv } from "./fixture/env"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { it } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
@@ -277,6 +279,139 @@ const layer = (daemon: { readonly options: PersistentPty.Options }) =>
       offlineModels,
     ],
   )
+
+describe("PersistentPty login shell args", () => {
+  it.live("starts login-capable shells with -l without duplicating existing login flags", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const sessionID = Session.ID.make("ses_login")
+
+        yield* pty.create(sessionID, {
+          command: "/usr/bin/bash",
+          args: [],
+          cwd: directory.path,
+          title: "bash",
+          env: {},
+        })
+        expect(daemon.requests.at(-1)).toMatchObject({
+          op: "create_pty",
+          program: "/usr/bin/bash",
+          args: ["-l"],
+        })
+
+        yield* pty.create(sessionID, {
+          command: "C:\\msys64\\usr\\bin\\zsh.exe",
+          args: [],
+          cwd: directory.path,
+          title: "msys2-zsh",
+          env: {},
+        })
+        expect(daemon.requests.at(-1)).toMatchObject({
+          op: "create_pty",
+          program: "C:\\msys64\\usr\\bin\\zsh.exe",
+          args: ["-l"],
+        })
+
+        yield* pty.create(sessionID, {
+          command: "/usr/bin/bash",
+          args: ["-c", "echo hi"],
+          cwd: directory.path,
+          title: "bash-c",
+          env: {},
+        })
+        expect(daemon.requests.at(-1)).toMatchObject({
+          op: "create_pty",
+          program: "/usr/bin/bash",
+          args: ["-l", "-c", "echo hi"],
+        })
+
+        yield* pty.create(sessionID, {
+          command: "/usr/bin/zsh",
+          args: ["-l"],
+          cwd: directory.path,
+          title: "zsh-short-login",
+          env: {},
+        })
+        expect(daemon.requests.at(-1)).toMatchObject({
+          op: "create_pty",
+          program: "/usr/bin/zsh",
+          args: ["-l"],
+        })
+
+        yield* pty.create(sessionID, {
+          command: "/usr/bin/bash",
+          args: ["--login"],
+          cwd: directory.path,
+          title: "bash-long-login",
+          env: {},
+        })
+        expect(daemon.requests.at(-1)).toMatchObject({
+          op: "create_pty",
+          program: "/usr/bin/bash",
+          args: ["--login"],
+        })
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+
+  it.live("applies login detection to the default shell and leaves non-login shells unchanged", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const sessionID = Session.ID.make("ses_shell_types")
+        const bash = process.platform === "win32" ? undefined : Bun.which("bash")
+
+        yield* withEnv(bash ? { SHELL: bash } : {}, () =>
+          pty.create(sessionID, {
+            args: [],
+            cwd: directory.path,
+            title: "default",
+            env: {},
+          }),
+        )
+        const request = daemon.requests.at(-1)
+        const program = typeof request?.program === "string" ? request.program : ""
+        expect(program.length).toBeGreaterThan(0)
+        if (bash) expect(program).toBe(bash)
+        expect(request).toMatchObject({
+          op: "create_pty",
+          args: ShellSelect.login(program) ? ["-l"] : [],
+        })
+
+        yield* pty.create(sessionID, {
+          command: "C:\\Windows\\System32\\cmd.exe",
+          args: [],
+          cwd: directory.path,
+          title: "cmd",
+          env: {},
+        })
+        expect(daemon.requests.at(-1)).toMatchObject({
+          op: "create_pty",
+          program: "C:\\Windows\\System32\\cmd.exe",
+          args: [],
+        })
+
+        yield* pty.create(sessionID, {
+          command: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+          args: ["-NoLogo"],
+          cwd: directory.path,
+          title: "pwsh",
+          env: {},
+        })
+        expect(daemon.requests.at(-1)).toMatchObject({
+          op: "create_pty",
+          program: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+          args: ["-NoLogo"],
+        })
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+})
 
 describe("PersistentPty handoff", () => {
   it.live("prepares a handoff more than once on the same owner connection", () =>
