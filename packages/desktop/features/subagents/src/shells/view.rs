@@ -149,7 +149,7 @@ pub fn end<H: SubagentsHost + 'static>(host: &H, p: &Pal, key: &str, kind: Kind,
 
 /// The panel of the shell the list opened: back, its command, run time and Stop (or how it
 /// ended) over the last lines of its output, on the code face over the page's fill.
-pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
+pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
     let (sh, phase, read, back_lit) = host.shells().activity.shown()?;
     let back = build_back_button_shell(p, back_lit)
         .on_hover_change(|s: &mut H, inside, _: &mut Tx| back_hover_changed(s, inside))
@@ -170,8 +170,8 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     };
     let (header, output_box, output_inner) = build_panel_sections(host, p, sh, phase, read, back, status);
     // `session-activity-shell-output`: a plain `overflow-y: auto` box's bar (`activity-chips.css:207-212`).
-    let output = session_view::scroller::scroller("shell-output").stick_bottom().build::<H>(p, output_box, output_inner);
-    Some(build_panel_frame(host.knobs(), p, header, output).on_press(|_: &mut H| {}))
+    let output = session_view::scroller::scroller(format!("shell-output-{id}")).stick_bottom().build::<H>(p, output_box, output_inner);
+    Some(build_panel_frame(host.knobs(), p, id, header, output).on_press(|_: &mut H| {}))
 }
 
 fn select_shell(host: &mut dyn SubagentsHost, shell: Shell, tx: &mut Tx) {
@@ -365,12 +365,12 @@ fn build_panel_sections(host: &dyn SubagentsHost, p: &Pal, sh: &Shell, phase: Ph
     (header, output_box, output_inner)
 }
 
-fn build_panel_frame(knobs: &Knobs, p: &Pal, header: El, output: El) -> El {
+fn build_panel_frame(knobs: &Knobs, p: &Pal, id: &str, header: El, output: El) -> El {
     col()
-        .key("activity-panel")
+        .key(format!("activity-panel-{id}"))
         .role("menu")
         .label_static(opencode_i18n::t!("session.activity.section.shells"))
-        .above("activity-chip", 8.0)
+        .above(format!("activity-chip-{id}"), 8.0)
         .w(WIDE)
         .padding(PANEL_PAD)
         .radius(PANEL_RADIUS)

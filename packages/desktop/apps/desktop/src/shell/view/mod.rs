@@ -256,6 +256,22 @@ fn observe_browser_window_size(s: &mut App, w: f32, h: f32) -> bool {
     closed
 }
 
+/// Whether the routed session's conversation timeline is currently drawn in [`shell`] (not
+/// occluded by inline Settings at `:381`, a standalone Settings window, a narrow mobile panel tab,
+/// or a held tab transition).
+pub(crate) fn session_timeline_visible(s: &App) -> bool {
+    if s.window.is_settings() || s.settings_open() {
+        return false;
+    }
+    let Route::Session { id, .. } = &*s.route else {
+        return false;
+    };
+    if s.narrow() && s.fixture_run.stage.is_none() && crate::narrow::narrow_view(s) != crate::narrow::machine::CONVERSATION {
+        return false;
+    }
+    !s.loading_session(id) && s.displayed_session(id) == Some(id.as_str())
+}
+
 fn shell(s: &App, cx: &mut Cx<App>) -> El {
     let p = pal(s.dark(cx));
     cx.time_scale(crate::knobs::time_scale(s));

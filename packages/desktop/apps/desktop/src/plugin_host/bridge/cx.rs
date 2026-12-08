@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use crate::App;
 
-pub use opencode_plugin_runtime::ui_nodes::{rendering, rendering_as};
+pub use opencode_plugin_runtime::ui_nodes::{rendering, rendering_surface};
 
 thread_local! {
     static APP: Cell<*const App> = const { Cell::new(std::ptr::null()) };

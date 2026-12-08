@@ -309,7 +309,7 @@ fn capsule_group(st: &CapsuleStyle<'_>, key: &str, label: &str, n: usize, traili
         (None, label)
     };
 
-    let mut grp = row().key(format!("chip-grp-{key}")).gap(0.0).center_y();
+    let mut grp = row().key(format!("chip-grp-{key}-{id}")).gap(0.0).center_y();
     if !reduced {
         grp = grp.animate_layout().animated_changes().motion(SLIDE);
     }
@@ -367,7 +367,8 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     let summary = activity::summary(subs, scr, sh);
     // Leading glyph sits 8 in and 6 from the words, which keep their own 8 apart
     // (`composer-lane.css:62-66`, `session-activity-summary`'s `gap-2`).
-    let mut chip = chip(host, p, "activity-chip", summary.label, host.shells().activity.is_open())
+    let chip_key = format!("activity-chip-{id}");
+    let mut chip = chip(host, p, &chip_key, summary.label, host.shells().activity.is_open())
         .pl(8.0)
         .gap(6.0)
         .child(activity_ring_sized(p, 16.0));
@@ -376,7 +377,7 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     }
     // Clip words at the capsule's animated inner width (full chip height so the odometer's
     // vertical roll is never cut) while keeping the outer chip's raised box_shadow unclipped.
-    let mut words = row().key("chip-summary").h(session_view::jump::chip_height()).gap(0.0).center_y().clip_soft(0.0);
+    let mut words = row().key(format!("chip-summary-{id}")).h(session_view::jump::chip_height()).gap(0.0).center_y().clip_soft(0.0);
     if !reduced {
         words = words.animate_layout().animated_changes().motion(SLIDE);
     }
@@ -455,7 +456,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
         return None;
     }
     if host.shells().activity.shown().is_some() {
-        return shells_view::panel(host, p);
+        return shells_view::panel(host, p, id);
     }
     let layout = prepare_panel_layout(host, id)?;
     let clock = panel_clock(host);
@@ -486,10 +487,10 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     }
     // `MenuScroll` (`activity-chips.tsx:214`). What it holds comes in with the list, not on fades
     // of its own.
-    let rows = session_view::scroller::scroller("activity-scroll")
+    let rows = session_view::scroller::scroller(format!("activity-scroll-{id}"))
         .bar(session_view::scroller::Bar::MenuScroll)
         .build::<H>(p, col().w_full().h(layout.h).scroll_edge_fade(12.0).scroll_margin(PANEL_PAD).instant_changes(), list);
-    Some(build_panel_frame(host.knobs(), p, layout.width, layout.label, rows).on_press(|_: &mut H| {}))
+    Some(build_panel_frame(host.knobs(), p, id, layout.width, layout.label, rows).on_press(|_: &mut H| {}))
 }
 
 struct PanelLayout {
@@ -580,12 +581,12 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
     r
 }
 
-fn build_panel_frame(knobs: &Knobs, p: &Pal, width: f32, label: String, rows: El) -> El {
+fn build_panel_frame(knobs: &Knobs, p: &Pal, id: &str, width: f32, label: String, rows: El) -> El {
     col()
-        .key("activity-panel")
+        .key(format!("activity-panel-{id}"))
         .role("menu")
         .label(label)
-        .above("activity-chip", 8.0)
+        .above(format!("activity-chip-{id}"), 8.0)
         .w(width)
         .radius(PANEL_RADIUS)
         .fill(p.layer1)

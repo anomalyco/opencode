@@ -380,15 +380,16 @@ fn pill_shell(host: &dyn TodosHost, p: &Pal, id: &str) -> Option<El> {
     let todos = shown_todos_rc(host, id);
     let now = current(&todos)?;
     let more = todos.iter().filter(|t| t.status == Status::InProgress).count().saturating_sub(1);
-    let mut chip = host.todo_chip(p, "todo-pill", label(&todos), host.todo_open())
+    let pill_key = format!("todo-pill-{id}");
+    let mut chip = host.todo_chip(p, &pill_key, label(&todos), host.todo_open())
         .pl(8.0).gap(6.0).shrink().min_w(0.0)
         .child(glyph(p, now.status, 0.0, None))
-        .child(text(now.content.clone()).key("todo-now").dir(rune::Direction::Auto).font(UI).color(p.text).truncate_fade().max_w(PILL_TEXT_MAX).shrink().min_w(0.0));
+        .child(text(now.content.clone()).key(format!("todo-now-{id}")).dir(rune::Direction::Auto).font(UI).color(p.text).truncate_fade().max_w(PILL_TEXT_MAX).shrink().min_w(0.0));
     if more > 0 {
         // Desktop's compact `Badge`: 16 tall, a hairline over `layer-02`.
         let hairline = rune::Shadow { spread: 0.5, color: p.border, inset: true, ..rune::Shadow::default() };
         chip = chip.child(
-            row().key("todo-more").h(16.0).px(4.0).center().radius(2.0).fill(p.layer2).box_shadow(hairline)
+            row().key(format!("todo-more-{id}")).h(16.0).px(4.0).center().radius(2.0).fill(p.layer2).box_shadow(hairline)
                 .child(text(opencode_i18n::t!("session.todo.moreInProgress", count = more)).dir(rune::Direction::Ltr).font(BADGE).color(p.muted)),
         );
     }
@@ -404,8 +405,8 @@ pub fn panel<H: TodosHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> 
     // `MenuScroll` (`todo-pill.tsx:85`). What it holds comes in with the list, not on fades of its
     // own, and changes at once; only a finishing todo's fill springs, on its own curves.
     let viewport = col().transition(rune::Transition::none()).w_full().max_h(MAX_H).scroll_edge_fade(12.0).scroll_margin(PAD).motion(rune::Spring::NONE);
-    let rows = session_view::scroller::scroller("todo-scroll").bar(session_view::scroller::Bar::MenuScroll).build::<H>(p, viewport, content.list);
-    Some(build_panel_frame::<H>(host.knobs(), p, content.width, content.label, rows).on_press(|_: &mut H| {}))
+    let rows = session_view::scroller::scroller(format!("todo-scroll-{id}")).bar(session_view::scroller::Bar::MenuScroll).build::<H>(p, viewport, content.list);
+    Some(build_panel_frame::<H>(host.knobs(), p, id, content.width, content.label, rows).on_press(|_: &mut H| {}))
 }
 
 struct PanelContent {
@@ -444,9 +445,9 @@ fn build_panel_content(host: &dyn TodosHost, p: &Pal, id: &str) -> Option<PanelC
     Some(PanelContent { list, width, label: label(&todos) })
 }
 
-fn build_panel_frame<H: TodosHost + 'static>(knobs: &Knobs, p: &Pal, width: f32, label: String, rows: El) -> El {
-    session_view::popover::surface::<H>(p, session_view::popover::LIST, "todo-panel", label)
-        .role("dialog").above("todo-pill", 8.0).w(width).clip_soft(0.0)
+fn build_panel_frame<H: TodosHost + 'static>(knobs: &Knobs, p: &Pal, id: &str, width: f32, label: String, rows: El) -> El {
+    session_view::popover::surface::<H>(p, session_view::popover::LIST, format!("todo-panel-{id}"), label)
+        .role("dialog").above(format!("todo-pill-{id}"), 8.0).w(width).clip_soft(0.0)
         .transition(session_view::popover::motion::transition(knobs, rune::Side::Top, rune::Align::Start))
         .child(rows)
 }
@@ -454,7 +455,7 @@ fn build_panel_frame<H: TodosHost + 'static>(knobs: &Knobs, p: &Pal, width: f32,
 /// Keeps the todo in progress in view when the list opens or the plan moves on.
 pub fn reveal_current(host: &dyn TodosHost, id: &str, tx: &mut Tx) {
     if let Some(k) = shown_todos_rc(host, id).iter().position(|t| t.status == Status::InProgress) {
-        tx.scroll_into_view_in("todo-scroll", format!("todo-{k}"));
+        tx.scroll_into_view_in(format!("todo-scroll-{id}"), format!("todo-{k}"));
     }
 }
 

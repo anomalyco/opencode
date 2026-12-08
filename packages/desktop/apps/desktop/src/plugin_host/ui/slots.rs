@@ -724,9 +724,13 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                 let Some(cp) = c.composer_pills.get(idx) else { continue };
                 (cp.spec.id.clone(), cp.f("renderMenu").is_some(), cp.f("run").cloned())
             };
-            let anchor = format!("plugin-pill-{key}");
+            let anchor = format!("plugin-pill-{session}-{key}");
             let plugin = pl.half.id.clone();
-            let open = plugins.overlay.pill_open(&plugin, &id);
+            let open = matches!(
+                &plugins.overlay,
+                Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
+                    if *pl_id == plugin && pill_id == &id && a == &anchor
+            );
             let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, ver);
             out.push(rune::region_with(anchor.clone(), inputs, || {
                 let name = view.title.clone().unwrap_or_else(|| view.label.clone());
@@ -749,7 +753,11 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                         let dir = s.session(&sid).map_or("", |info| info.directory.as_str()).to_owned();
                         let props = map([("sessionId", Data::String(sid.clone())), ("directory", Data::String(dir))]);
                         if menu {
-                            if s.plugins.overlay.pill_open(&plugin, &id) {
+                            if matches!(
+                                &s.plugins.overlay,
+                                Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
+                                    if *pl_id == plugin && pill_id == &id && a == &anchor
+                            ) {
                                 return requests::close_popover(s, tx);
                             }
                             s.plugins.overlay = Overlay::PillMenu { plugin: plugin.clone(), id: id.clone(), anchor: anchor.clone(), data: props };

@@ -231,7 +231,7 @@ fn pills(s: &App, p: &Pal, id: &str) -> Vec<El> {
     // Keep each plugin pill's `region_with` placeholder unmodified for Rune's `same_root_el`
     // flattened-node reuse by applying margin and enter transition to a thin keyed wrapper.
     for (k, pill) in plugin_pills.into_iter().enumerate() {
-        let wrap_key = pill.key_ref().map_or_else(|| format!("plugin-pill-wrap-{k}"), |name| format!("{name}-wrap"));
+        let wrap_key = pill.key_ref().map_or_else(|| format!("plugin-pill-wrap-{id}-{k}"), |name| format!("{name}-wrap"));
         out.push(enter(el().key(wrap_key).shrink().min_w(0.0).ml(if k == 0 { gap } else { 8.0 }).child(pill)));
     }
     out

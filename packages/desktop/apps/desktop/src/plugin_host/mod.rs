@@ -192,7 +192,7 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     }
     if scope == SurfaceScope::Composer {
         let open_pill = match &plugins.overlay {
-            Overlay::PillMenu { plugin, id, .. } => Some((plugin.as_ref(), id.as_str())),
+            Overlay::PillMenu { plugin, id, anchor, .. } => Some((plugin.as_ref(), id.as_str(), anchor.as_str())),
             _ => None,
         };
         open_pill.hash(&mut h);

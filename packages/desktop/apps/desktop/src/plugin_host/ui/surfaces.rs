@@ -101,8 +101,8 @@ pub(super) fn render_opt_lazy(
         let perf_label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(plugin.tier, &plugin.manifest.id));
         let (built, rec) = crate::shell::perf::spans::record_opt(
             perf_spans.as_ref(), crate::shell::perf::spans::VIEW_PLUGIN_SURFACE, perf_label,
-            || cx::recording(|| cx::rendering_as(&id, || super::tooltip::with_surface(surface, || {
-                cx::enter(app, || script.render_fn::<App>(surface, version, p.dark, f, &[props]))
+            || cx::recording(|| cx::rendering_surface(&id, surface, &props, || super::tooltip::with_surface(surface, || {
+                cx::enter(app, || script.render_fn::<App>(surface, version, p.dark, f, std::slice::from_ref(&props)))
             }))),
         );
         let ran = script.metrics().renders > before;
@@ -347,7 +347,7 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
         // plugin's, and the view's title (else its label) names it (`plugin-pills.tsx`).
         let name = view.title.unwrap_or(view.label);
         let card = col()
-            .key(format!("plugin-pill-popover-{key}"))
+            .key(if sid.is_empty() { format!("plugin-pill-popover-{key}") } else { format!("plugin-pill-popover-{sid}-{key}") })
             .role("dialog")
             .label(name)
             .w(320.0)

@@ -230,7 +230,7 @@ impl RowSpec {
                                         let extra_after = extra_after_for(&steps, after);
                                         return self.wrap(s, turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, live, fade, &extra_after).pt(*pt));
                                     }
-                                    let blocks = turns::fold_with_flags(&entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
+                                    let blocks = turns::fold_with_flags((&t.session, *start), &entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
                                     self.wrap_block(s, &t.session, &blocks, *block, live, flat_exec, turns::block_row(s, p, &t.session, &blocks, *block, *start..end, live, fade, *pt, flat_exec))
                                 });
                             }
@@ -781,7 +781,7 @@ impl RowSpec {
                     }
                     TurnRowKind::Fallback => {}
                 }
-                let blocks = turns::fold_with_flags(&entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
+                let blocks = turns::fold_with_flags((&t.session, *start), &entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
                 return match blocks.get(*block) {
                     Some(Block::Text { body, live, msg, part, .. }) => {
                         let mi = start + msg;

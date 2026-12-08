@@ -116,6 +116,9 @@ impl session_view::TimelineHost for App {
             _ => None,
         }
     }
+    fn is_timeline_visible(&self) -> bool {
+        super::super::session_timeline_visible(self)
+    }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         rune::Tracked::untracked(&self.transcripts).get(session)
     }

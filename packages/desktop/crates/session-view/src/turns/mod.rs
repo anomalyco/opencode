@@ -251,11 +251,36 @@ pub fn ends_in_thought(messages: &[opencode_kit::model::Message], detail: &Detai
     false
 }
 
-/// A row of thoughts' key: its first thought's.
-fn thought_row_key(steps: &[Step]) -> String {
+/// A row of thoughts' key: its first thought's, with a deterministic `(session, loc)` fallback.
+fn thought_row_key(steps: &[Step], locs: &[Loc], scope: (&str, usize)) -> String {
     match steps.first() {
-        Some(Step::Thought { msg, index, .. }) => format!("th-{msg}-{index}"),
-        _ => String::from("th-"),
+        Some(Step::Thought { msg, index, .. }) if !msg.is_empty() => format!("th-{msg}-{index}"),
+        _ => {
+            let loc = locs.first().copied().unwrap_or(Loc { entry: 0, part: 0, kind: LocKind::Thought(0) });
+            format!("th-{}", fallback_step_id(scope, loc))
+        }
+    }
+}
+
+fn fallback_step_id((session, entry_base): (&str, usize), loc: Loc) -> String {
+    let entry = entry_base + loc.entry as usize;
+    let tag = match loc.kind {
+        LocKind::Direct => format!("{entry}-{}", loc.part),
+        LocKind::Notice => format!("n{entry}-{}", loc.part),
+        LocKind::Thought(n) => format!("{entry}-{}-th{n}", loc.part),
+        LocKind::Change(n) => format!("{entry}-{}-ch{n}", loc.part),
+        LocKind::FlattenedCall(n) => format!("{entry}-{}-fc{n}", loc.part),
+        LocKind::FlattenedError => format!("{entry}-{}-fe", loc.part),
+    };
+    if session.is_empty() { tag } else { format!("{session}:{tag}") }
+}
+
+fn flush_group<'a>(scope: (&str, usize), out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>) {
+    let seeded = key.take().filter(|k| k.len() > 2);
+    if !group.is_empty() {
+        let loc = at.first().copied().unwrap_or(Loc { entry: 0, part: 0, kind: LocKind::Direct });
+        let key = seeded.unwrap_or_else(|| format!("c-{}", fallback_step_id(scope, loc)));
+        out.push(Block::Group { key, steps: std::mem::take(group), at: std::mem::take(at) });
     }
 }
 
@@ -281,13 +306,14 @@ fn launched(group: &[Step], e: &events::Event) -> bool {
 /// A turn's `entries` as rows, by `detail`. `live`: the last step is still streaming. A block's
 /// `msg` is its entry's index.
 pub fn fold_with<'a>(entries: &[Entry<'a>], live: bool, detail: &Detail) -> Vec<Block<'a>> {
-    fold_with_flags(entries, live, detail, false, false)
+    fold_with_flags(("", 0), entries, live, detail, false, false)
 }
 
-/// Like [`fold_with`], gated by `script_diffs` (the server's `full_codemode` flag,
-/// `opencode#66509`) and `flatten_code_mode` (`opencode#67515`): with `flatten_code_mode`,
-/// scripts flatten into native rows while `script_diffs` keeps script file diff cards active.
+/// Like [`fold_with`], scoped to `(session, entry_base)` and gated by `script_diffs` (the server's
+/// `full_codemode` flag, `opencode#66509`) and `flatten_code_mode` (`opencode#67515`): with
+/// `flatten_code_mode`, scripts flatten into native rows while `script_diffs` keeps script file diff cards active.
 pub fn fold_with_flags<'a>(
+    scope: (&str, usize),
     entries: &[Entry<'a>],
     live: bool,
     detail: &Detail,
@@ -300,14 +326,6 @@ pub fn fold_with_flags<'a>(
     let mut group: Vec<Step<'a>> = Vec::new();
     let mut at: Vec<Loc> = Vec::new();
     let mut key: Option<String> = None;
-    // A group takes the key its first step seeded; one no step used (a live thought row's, or
-    // one a separate block split off) never leaks past it.
-    let flush = |out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>| {
-        let seeded = key.take();
-        if !group.is_empty() {
-            out.push(Block::Group { key: seeded.unwrap_or_else(|| String::from("c-")), steps: std::mem::take(group), at: std::mem::take(at) });
-        }
-    };
     // An events block joins the one before it only while nothing came between.
     let push_event = |out: &mut Vec<Block<'a>>, key: String, step: Step<'a>, loc: Loc| {
         let notice = matches!(step, Step::Notice(_));
@@ -324,23 +342,28 @@ pub fn fold_with_flags<'a>(
                 // its own; a shell's, right after the group that started it, finishes there, else
                 // it is an event of its own.
                 if let Some(ev) = events::notice_event(n) {
+                    let loc = Loc { entry: mi as u32, part: 0, kind: LocKind::Notice };
                     if ev.kind == events::Kind::Subagent {
-                        flush(&mut out, &mut group, &mut at, &mut key);
-                        out.push(Block::Subagent { key: notice_row_key(n, detail), step: Step::Notice(n), at: Loc { entry: mi as u32, part: 0, kind: LocKind::Notice } });
+                        flush_group(scope, &mut out, &mut group, &mut at, &mut key);
+                        let row_key = if n.id.is_empty() { format!("a-{}", fallback_step_id(scope, loc)) } else { notice_row_key(n, detail) };
+                        out.push(Block::Subagent { key: row_key, step: Step::Notice(n), at: loc });
                     } else if !ev.failed && launched(&group, &ev) {
                         group.push(Step::Notice(n));
-                        at.push(Loc { entry: mi as u32, part: 0, kind: LocKind::Notice });
+                        at.push(loc);
                     } else {
-                        flush(&mut out, &mut group, &mut at, &mut key);
-                        push_event(&mut out, notice_row_key(n, detail), Step::Notice(n), Loc { entry: mi as u32, part: 0, kind: LocKind::Notice });
+                        flush_group(scope, &mut out, &mut group, &mut at, &mut key);
+                        let row_key = if n.id.is_empty() { format!("c-ev-{}", fallback_step_id(scope, loc)) } else { notice_row_key(n, detail) };
+                        push_event(&mut out, row_key, Step::Notice(n), loc);
                     }
                     continue;
                 }
                 if all_thoughts(&group) {
-                    flush(&mut out, &mut group, &mut at, &mut key);
+                    flush_group(scope, &mut out, &mut group, &mut at, &mut key);
                 }
                 if group.is_empty() {
-                    key = Some(format!("c-{}", n.id));
+                    let loc = Loc { entry: mi as u32, part: 0, kind: LocKind::Notice };
+                    let id = if n.id.is_empty() { fallback_step_id(scope, loc) } else { n.id.clone() };
+                    key = Some(format!("c-{id}"));
                 }
                 group.push(Step::Notice(n));
                 at.push(Loc { entry: mi as u32, part: 0, kind: LocKind::Notice });
@@ -372,13 +395,18 @@ pub fn fold_with_flags<'a>(
                     if text.trim().is_empty() {
                         continue;
                     }
+                    let msg_stem = if a.id.is_empty() {
+                        fallback_step_id(scope, Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct })
+                    } else {
+                        a.id.clone()
+                    };
                     let placement = if commentary.binary_search(&(mi, pi)).is_ok() { detail.placement(Category::Commentary) } else { Placement::Separate };
                     match placement {
                         Placement::Hidden => {}
-                        Placement::Grouped => fold_in(&mut group, &mut at, &mut key, &|| format!("c-{}-t{n}", a.id), Step::Text { body: text }, LocKind::Direct),
+                        Placement::Grouped => fold_in(&mut group, &mut at, &mut key, &|| format!("c-{msg_stem}-t{n}"), Step::Text { body: text }, LocKind::Direct),
                         Placement::Separate => {
-                            flush(&mut out, &mut group, &mut at, &mut key);
-                            out.push(Block::Text { key: format!("t-{}-{n}", a.id), body: text, msg: mi, part: pi, live: is_last });
+                            flush_group(scope, &mut out, &mut group, &mut at, &mut key);
+                            out.push(Block::Text { key: format!("t-{msg_stem}-{n}"), body: text, msg: mi, part: pi, live: is_last });
                         }
                     }
                 }
@@ -388,6 +416,8 @@ pub fn fold_with_flags<'a>(
                     if detail.placement(Category::Thinking) == Placement::Hidden {
                         continue;
                     }
+                    let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) };
+                    let msg_stem = if a.id.is_empty() { fallback_step_id(scope, loc) } else { a.id.clone() };
                     let step = Step::thought(&a.id, n, text, *started, *completed);
                     // The thought the model is writing stands at the end of the turn, even before
                     // its first words (`textShows`, `stepEvent`'s `reasoning`), after the finished
@@ -402,21 +432,21 @@ pub fn fold_with_flags<'a>(
                             // Working <-> Thinking (+ live heading) in one slot without mounting a
                             // separate floating Thinking row above Working.
                             if all_notices(&group) {
-                                flush(&mut out, &mut group, &mut at, &mut key);
+                                flush_group(scope, &mut out, &mut group, &mut at, &mut key);
                             }
                             if group.is_empty() && key.is_none() {
-                                key = Some(format!("c-{}-{n}", a.id));
+                                key = Some(format!("c-{msg_stem}-{n}"));
                             }
                             if !text.trim().is_empty() {
-                                fold_in(&mut group, &mut at, &mut key, &|| format!("c-{}-{n}", a.id), step, LocKind::Thought(n as u32));
+                                fold_in(&mut group, &mut at, &mut key, &|| format!("c-{msg_stem}-{n}"), step, LocKind::Thought(n as u32));
                             }
                             continue;
                         }
                         let (mut steps, mut locs, _kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
-                        flush(&mut out, &mut group, &mut at, &mut key);
+                        flush_group(scope, &mut out, &mut group, &mut at, &mut key);
                         steps.push(step);
-                        locs.push(Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) });
-                        let key = thought_row_key(&steps);
+                        locs.push(loc);
+                        let key = thought_row_key(&steps, &locs, scope);
                         out.push(Block::Thought { key, steps, at: locs, live: true });
                         continue;
                     }
@@ -424,27 +454,28 @@ pub fn fold_with_flags<'a>(
                         // It still seeds the activity group's key, as it did while it ran, so
                         // the group a call after it opens is the row its Thinking stood on.
                         if grouped && group.is_empty() && key.is_none() {
-                            key = Some(format!("c-{}-{n}", a.id));
+                            key = Some(format!("c-{msg_stem}-{n}"));
                         }
                         continue;
                     }
                     match detail.placement(Category::Thinking) {
                         Placement::Grouped => {
                             if all_notices(&group) {
-                                flush(&mut out, &mut group, &mut at, &mut key);
+                                flush_group(scope, &mut out, &mut group, &mut at, &mut key);
                             }
-                            fold_in(&mut group, &mut at, &mut key, &|| format!("c-{}-{n}", a.id), step, LocKind::Thought(n as u32))
+                            fold_in(&mut group, &mut at, &mut key, &|| format!("c-{msg_stem}-{n}"), step, LocKind::Thought(n as u32))
                         }
                         // A thought right after a row of thoughts joins it (`projection.ts:956-988`).
                         _ if group.is_empty() && matches!(out.last(), Some(Block::Thought { live: false, .. })) => {
                             if let Some(Block::Thought { steps, at: locs, .. }) = out.last_mut() {
                                 steps.push(step);
-                                locs.push(Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) });
+                                locs.push(loc);
                             }
                         }
                         _ => {
-                            flush(&mut out, &mut group, &mut at, &mut key);
-                            out.push(Block::Thought { key: format!("th-{}-{n}", a.id), steps: vec![step], at: vec![Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) }], live: false });
+                            flush_group(scope, &mut out, &mut group, &mut at, &mut key);
+                            let (steps, locs) = (vec![step], vec![loc]);
+                            out.push(Block::Thought { key: thought_row_key(&steps, &locs, scope), steps, at: locs, live: false });
                         }
                     }
                 }
@@ -453,13 +484,13 @@ pub fn fold_with_flags<'a>(
                         let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.iter().cloned().partition(|p| !p.id.ends_with(":error"));
                         for p in calls {
                             let loc_kind = p.id.rsplit(":call:").next().and_then(|s| s.parse::<u32>().ok()).map_or(LocKind::Direct, LocKind::FlattenedCall);
-                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), loc_kind);
+                            place_tool(scope, &mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), loc_kind);
                         }
                         if script_diffs {
-                            place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
+                            place_changes(scope, &mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
                         }
                         for p in errors {
-                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), LocKind::FlattenedError);
+                            place_tool(scope, &mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), LocKind::FlattenedError);
                         }
                         continue;
                     }
@@ -470,21 +501,21 @@ pub fn fold_with_flags<'a>(
                     }
                     if rules::stopped_summary(status, sum) && sum.input.empty_input {
                         if script_diffs {
-                            place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
+                            place_changes(scope, &mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
                         }
                         continue;
                     }
                     if rule.alone {
                         if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
-                            flush(&mut out, &mut group, &mut at, &mut key);
+                            flush_group(scope, &mut out, &mut group, &mut at, &mut key);
                             out.push(Block::Question { id, status, payload, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
                         }
                         continue;
                     }
                     let step = Step::Tool { id, name, title, status, files, payload };
-                    place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), step, LocKind::Direct);
+                    place_tool(scope, &mut out, &mut group, &mut at, &mut key, detail, (mi, pi), step, LocKind::Direct);
                     if script_diffs {
-                        place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
+                        place_changes(scope, &mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
                     }
                 }
             }
@@ -495,9 +526,9 @@ pub fn fold_with_flags<'a>(
     // thoughts in place, so they never duplicate inside the activity group above it.
     let live_thinking = live && live_thinking_shows(detail);
     let (tail, tail_at, _kept) = if live_thinking { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), Vec::new(), None) };
-    flush(&mut out, &mut group, &mut at, &mut key);
+    flush_group(scope, &mut out, &mut group, &mut at, &mut key);
     if !tail.is_empty() && detail.placement(Category::Thinking) == Placement::Separate {
-        let key = thought_row_key(&tail);
+        let key = thought_row_key(&tail, &tail_at, scope);
         out.push(Block::Thought { key, steps: tail, at: tail_at, live: true });
     }
     out
@@ -506,6 +537,7 @@ pub fn fold_with_flags<'a>(
 /// Places one direct or flattened tool step according to `detail` (`turnRows`, `opencode#67341`).
 #[allow(clippy::too_many_arguments)]
 fn place_tool<'a>(
+    scope: (&str, usize),
     out: &mut Vec<Block<'a>>,
     group: &mut Vec<Step<'a>>,
     at: &mut Vec<Loc>,
@@ -521,19 +553,14 @@ fn place_tool<'a>(
     if rule.hidden {
         return;
     }
-    let id = t.id.to_owned();
+    let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
+    let id = if t.id.is_empty() { fallback_step_id(scope, loc) } else { t.id.to_owned() };
     let failed = rules::failed_summary(t.name, t.status, sum);
     let placement = detail.placement(rule.category);
-    let flush = |out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>| {
-        let seeded = key.take();
-        if !group.is_empty() {
-            out.push(Block::Group { key: seeded.unwrap_or_else(|| String::from("c-")), steps: std::mem::take(group), at: std::mem::take(at) });
-        }
-    };
     if rule.category == Category::Subagents {
         if placement != Placement::Hidden {
-            flush(out, group, at, key);
-            out.push(Block::Subagent { key: format!("a-{id}"), step, at: Loc { entry: mi as u32, part: pi as u32, kind: loc_kind } });
+            flush_group(scope, out, group, at, key);
+            out.push(Block::Subagent { key: format!("a-{id}"), step, at: loc });
         }
         return;
     }
@@ -544,11 +571,10 @@ fn place_tool<'a>(
                 *key = Some(format!("c-{id}"));
             }
             group.push(step);
-            at.push(Loc { entry: mi as u32, part: pi as u32, kind: loc_kind });
+            at.push(loc);
         }
         _ if rule.layout == rules::Layout::Event => {
-            flush(out, group, at, key);
-            let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
+            flush_group(scope, out, group, at, key);
             let notice = matches!(step, Step::Notice(_));
             match out.last_mut() {
                 Some(Block::Events { steps, at: locs, .. }) if events_of_notices(steps) == notice => { steps.push(step); locs.push(loc); }
@@ -556,8 +582,7 @@ fn place_tool<'a>(
             }
         }
         _ => {
-            flush(out, group, at, key);
-            let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
+            flush_group(scope, out, group, at, key);
             let kind = if grouped_read(&step) {
                 Calls::Reads
             } else if !failed && file_tool(&step) {
@@ -576,8 +601,9 @@ fn place_tool<'a>(
 /// A script's changes, right after it, placed by the Edits setting even where the script itself
 /// hides (`scriptChangeItems`, `placeScriptChange`): in the group, beside the files edited around
 /// them, or not at all. `(mi, pi)`: the script's entry and part.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn place_changes<'a>(
+    scope: (&str, usize),
     out: &mut Vec<Block<'a>>,
     group: &mut Vec<Step<'a>>,
     at: &mut Vec<Loc>,
@@ -591,23 +617,25 @@ fn place_changes<'a>(
         return;
     }
     for (k, file) in rules::script_change_summaries(name, status, payload.summary()) {
+        let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Change(k as u32) };
+        let stem = if !msg.is_empty() || !id.is_empty() {
+            format!("{msg}-{id}-f{k}")
+        } else {
+            fallback_step_id(scope, loc)
+        };
         let step = Step::Change { msg, script: id, index: k, file, payload };
         if placement == Placement::Grouped {
             if group.is_empty() {
-                *key = Some(format!("c-{msg}-{id}-f{k}"));
+                *key = Some(format!("c-{stem}"));
             }
             group.push(step);
-            at.push(Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Change(k as u32) });
+            at.push(loc);
             continue;
         }
-        if !group.is_empty() {
-            let key = key.take().unwrap_or_else(|| String::from("c-"));
-            out.push(Block::Group { key, steps: std::mem::take(group), at: std::mem::take(at) });
-        }
-        let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Change(k as u32) };
+        flush_group(scope, out, group, at, key);
         match out.last_mut() {
             Some(Block::Calls { kind: Calls::Files, steps, at: locs, .. }) => { steps.push(step); locs.push(loc); }
-            _ => out.push(Block::Calls { key: format!("p-{msg}-{id}-f{k}"), kind: Calls::Files, steps: vec![step], at: vec![loc] }),
+            _ => out.push(Block::Calls { key: format!("p-{stem}"), kind: Calls::Files, steps: vec![step], at: vec![loc] }),
         }
     }
 }

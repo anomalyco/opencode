@@ -138,6 +138,12 @@ pub trait TimelineHost: Sized + 'static {
     }
 
     fn active_session_id(&self) -> Option<&str>;
+    /// Whether `active_session_id()`'s timeline is currently visible on screen (not covered by a
+    /// full-page surface such as Settings), so streaming pacers pause wakes and snap unwatched
+    /// bytes cleanly while occluded.
+    fn is_timeline_visible(&self) -> bool {
+        true
+    }
     fn transcript(&self, _session: &str) -> Option<&Transcript> {
         None
     }

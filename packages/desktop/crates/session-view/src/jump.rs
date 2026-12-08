@@ -181,6 +181,11 @@ impl Ends {
         self.far_sessions.borrow().contains(id)
     }
 
+    /// Non-subscribing read of [`Self::far`] for per-frame polls (`line_reveal`).
+    pub(crate) fn is_far_untracked(&self, id: &str) -> bool {
+        self.far_sessions.borrow().contains(id)
+    }
+
     /// Updates `far` while `id` is already detached without taking `&mut self`, avoiding a write
     /// bump on the outer `Tracked<Ends>`. Returns `None` only when `at_end` must also flip.
     pub fn try_set_far_detached(&self, id: &str, far: bool) -> Option<bool> {

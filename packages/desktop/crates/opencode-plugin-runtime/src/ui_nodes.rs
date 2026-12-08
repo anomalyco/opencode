@@ -15,26 +15,85 @@ use rune_psychoscript::{Data, HostNode, NodeArgs};
 
 use crate::icons;
 
-thread_local! {
-    static PLUGIN: RefCell<Option<Rc<str>>> = const { RefCell::new(None) };
+struct RenderCtx {
+    plugin: Option<Rc<str>>,
+    surface: String,
+    session: String,
 }
 
-/// Runs `f` as plugin `plugin`'s render: nodes that act for their plugin (`ui.icon`, `ui.flyoutRow`,
-/// `ui.image`, `ui.video`) read it with [`rendering`].
-pub fn rendering_as<R>(plugin: &Rc<str>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Rc<str>>);
+#[derive(Default)]
+struct RenderStack {
+    depth: usize,
+    slots: Vec<RenderCtx>,
+}
+
+impl RenderStack {
+    fn active(&self) -> Option<&RenderCtx> {
+        self.depth.checked_sub(1).and_then(|i| self.slots.get(i))
+    }
+}
+
+thread_local! {
+    static RENDER_STACK: RefCell<RenderStack> = RefCell::new(RenderStack::default());
+}
+
+fn prop_session_id(props: &Data) -> Option<&str> {
+    let Data::Map(m) = props else { return None };
+    if let Some(Data::String(sid)) = m.get("sessionId") && !sid.is_empty() {
+        return Some(sid.as_str());
+    }
+    if let Some(Data::Map(inner)) = m.get("data")
+        && let Some(Data::String(sid)) = inner.get("sessionId")
+        && !sid.is_empty()
+    {
+        return Some(sid.as_str());
+    }
+    None
+}
+
+/// Runs `f` as plugin `plugin`'s render on `surface`: nodes that act for their plugin (`ui.icon`,
+/// `ui.flyoutRow`, `ui.image`, `ui.video`) read `plugin` with [`rendering`], and stateful host
+/// primitives (`ui.metric` odometers) scope their keys lazily to `surface` and any routed
+/// `sessionId` in `props` so tab switches never roll digits.
+pub fn rendering_surface<R>(plugin: &Rc<str>, surface: &str, props: &Data, f: impl FnOnce() -> R) -> R {
+    struct Restore(usize);
     impl Drop for Restore {
         fn drop(&mut self) {
-            PLUGIN.set(self.0.take());
+            RENDER_STACK.with_borrow_mut(|s| {
+                if let Some(slot) = s.slots.get_mut(self.0) {
+                    slot.plugin = None;
+                }
+                s.depth = self.0;
+            });
         }
     }
-    let _restore = Restore(PLUGIN.replace(Some(plugin.clone())));
+    let sid = prop_session_id(props).unwrap_or("");
+    let prev = RENDER_STACK.with_borrow_mut(|s| {
+        let idx = s.depth;
+        if idx == s.slots.len() {
+            s.slots.push(RenderCtx {
+                plugin: Some(plugin.clone()),
+                surface: surface.to_owned(),
+                session: sid.to_owned(),
+            });
+        } else {
+            let slot = &mut s.slots[idx];
+            slot.plugin = Some(plugin.clone());
+            slot.surface.clear();
+            slot.surface.push_str(surface);
+            slot.session.clear();
+            slot.session.push_str(sid);
+        }
+        s.depth = idx + 1;
+        idx
+    });
+    let _restore = Restore(prev);
     f()
 }
 
 /// The plugin whose render runs now.
 pub fn rendering() -> Option<Rc<str>> {
-    PLUGIN.with_borrow(Clone::clone)
+    RENDER_STACK.with_borrow(|s| s.active().and_then(|c| c.plugin.clone()))
 }
 
 /// Icon `name`: the rendering plugin's own (`icons/<name>.svg`), else the host's or the app's.
@@ -254,8 +313,19 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
     if !animate {
         return Ok(text(words).font(font).color(color));
     }
-    let key = a.string("key").unwrap_or("metric").to_owned();
-    Ok(odometer::odometer_end(format!("js:{key}"), words, value, font, color))
+    let key = a.string("key").unwrap_or("metric");
+    let odo_key = RENDER_STACK.with_borrow(|s| match s.active() {
+        Some(c) => {
+            let plugin = c.plugin.as_deref().unwrap_or_default();
+            if !c.session.is_empty() && !c.surface.split(':').any(|seg| seg == c.session) {
+                format!("js:{plugin}:{}:{}:{key}", c.surface, c.session)
+            } else {
+                format!("js:{plugin}:{}:{key}", c.surface)
+            }
+        }
+        None => format!("js:{key}"),
+    });
+    Ok(odometer::odometer_end(odo_key, words, value, font, color))
 }
 
 fn keybind(a: &mut NodeArgs, catalog_chord: fn(&str) -> Option<Chord>) -> Result<El, String> {
