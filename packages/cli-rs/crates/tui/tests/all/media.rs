@@ -801,10 +801,16 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     h.app.click(x, y);
     let screen = h.wait_for("2 of 3");
     assert!(screen.contains("clip.mp4"), "{screen}");
-    // The next item keeps the cards; a narrower terminal replaces them with narrower ones, and frees them.
+    // Keys that would leave the session do nothing behind the viewer, and shift and an arrow seek the video.
+    h.leader("n");
+    h.app.press("shift+right");
+    h.app.render();
+    assert!(matches!(&*h.tui.route(), Route::Session { .. }) && h.app.text().contains("2 of 3"), "{}", h.app.text());
+    // An arrow moves off the video and keeps the cards; a narrower terminal replaces them with narrower ones, and
+    // frees them.
     let marker = std::rc::Rc::new(());
     support::mark_at(&h.app, "▶", 2, &marker);
-    h.app.press("]");
+    h.app.press("right");
     h.wait_for("3 of 3");
     assert!(std::rc::Rc::strong_count(&marker) > 1, "the card was built again");
     h.app.resize(40, 40);

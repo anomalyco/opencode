@@ -245,6 +245,10 @@ impl Tui {
             None
         };
         let before = self.route.replace(Rc::new(route.clone()));
+        // The viewer shows the media of the route it was opened over.
+        if *before != route {
+            crate::media::viewer::close(self);
+        }
         match &route {
             Route::Plugin { .. } if *before != route => {
                 self.before_plugin.borrow_mut().push(Rc::unwrap_or_clone(before))
@@ -874,7 +878,10 @@ fn install_keys(tui: &Rc<Tui>) {
     let layers = [
         commands,
         KeymapLayer::default().bindings([COMMAND_PALETTE_COMMAND, "help.show", "opencode.settings"]),
-        KeymapLayer::global(Vec::new()).bindings(["session.list", "session.new", "open.menu"]),
+        // Not while the media viewer is open: it shows one session's media, over that session.
+        KeymapLayer::global(Vec::new())
+            .enabled(Condition::when(bind!(tui, |tui| !tui.media.viewer_open())))
+            .bindings(["session.list", "session.new", "open.menu"]),
         exit,
     ];
     for layer in layers {

@@ -319,8 +319,9 @@ fn install_commands(tui: &Rc<Tui>) {
     );
 }
 
+/// While tabs are on and the media viewer is closed: it shows one session's media, over that session.
 fn enabled(weak: &std::rc::Weak<Tui>) -> Condition {
-    Condition::when(bind!(weak, |tui| Tabs::enabled(&tui)))
+    Condition::when(bind!(weak, |tui| Tabs::enabled(&tui) && !tui.media.viewer_open()))
 }
 
 /// After a route change: admit the routed session as a tab and record it in the history.

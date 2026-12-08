@@ -28,8 +28,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
         "Playback",
         &[
             ("space", "Play or pause"),
-            ("← →", "Seek 5 seconds"),
-            ("⇧← ⇧→", "Seek 1 second"),
+            ("⇧← ⇧→", "Seek 5 seconds"),
             (", .", "Step one frame"),
             ("0–9", "Jump to 0–90%"),
             ("↑ ↓", "Volume"),
@@ -37,21 +36,14 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("l", "Loop"),
         ],
     ),
-    (
-        "Navigate",
-        &[
-            ("[ ]", "Previous or next"),
-            ("← →", "Previous or next image"),
-            ("p", "Picture-in-picture"),
-            ("esc", "Close"),
-        ],
-    ),
+    ("Navigate", &[("← →", "Previous or next"), ("p", "Picture-in-picture"), ("esc", "Close")]),
     (
         "View",
         &[
             ("+ -", "Zoom"),
             ("f", "Fit, fill, actual size"),
             ("r", "Reset zoom"),
+            ("⇧← ⇧→", "Pan a zoomed picture"),
             ("drag", "Pan a zoomed picture"),
             ("i", "Details"),
             ("c", "Copy path"),
@@ -354,12 +346,14 @@ impl Viewer {
             }),
             command("[,pageup", "Previous item", |viewer, tui| viewer.go(tui, -1)),
             command("],pagedown", "Next item", |viewer, tui| viewer.go(tui, 1)),
-            command("left", "Previous image, pan or seek back", |viewer, tui| viewer.arrow(tui, -1, 0)),
-            command("right", "Next image, pan or seek forward", |viewer, tui| viewer.arrow(tui, 1, 0)),
+            command("left", "Previous item", |viewer, tui| viewer.go(tui, -1)),
+            command("right", "Next item", |viewer, tui| viewer.go(tui, 1)),
             command("up", "Pan up or volume up", |viewer, tui| viewer.arrow(tui, 0, -1)),
             command("down", "Pan down or volume down", |viewer, tui| viewer.arrow(tui, 0, 1)),
-            command("shift+left", "Seek back 1s", |viewer, _| viewer.seek_by(-1.0, Some("−1s"))),
-            command("shift+right", "Seek forward 1s", |viewer, _| viewer.seek_by(1.0, Some("+1s"))),
+            command("shift+left", "Pan left or seek back", |viewer, tui| viewer.arrow(tui, -1, 0)),
+            command("shift+right", "Pan right or seek forward", |viewer, tui| viewer.arrow(tui, 1, 0)),
+            command("shift+up", "Pan up", |viewer, tui| viewer.arrow(tui, 0, -1)),
+            command("shift+down", "Pan down", |viewer, tui| viewer.arrow(tui, 0, 1)),
             command("space", "Play or pause", |viewer, _| viewer.toggle()),
             command(".", "Next frame", |viewer, _| viewer.step(1)),
             command("m", "Mute", |viewer, _| viewer.toggle_mute()),
@@ -552,9 +546,6 @@ impl Viewer {
             return self.scroll_keys(tui, dy);
         }
         if self.current().kind == MediaKind::Image && !self.zoomed() {
-            if dx != 0 {
-                self.go(tui, dx);
-            }
             return;
         }
         if self.current().kind == MediaKind::Image {
