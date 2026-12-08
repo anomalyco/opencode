@@ -344,4 +344,69 @@ describe("shell commands across a graceful restart", () => {
       yield* resumed.wait(session.id)
     }),
   )
+
+  it.effect("pays at most one recovery wave across sequential session directories when the daemon stays wedged", () =>
+    Effect.gen(function* () {
+      const { daemon, llm, project, server } = yield* world
+      const secondProject = (yield* tmpdirScoped()).path
+      const called = new Set<string>()
+      yield* llm.serve((request) => {
+        const key = JSON.stringify(request.messages[0])
+        if (request.tools.some((tool) => tool.name === "shell") && !called.has(key)) {
+          called.add(key)
+          return TestLLM.toolCall(`call-${called.size}`, "shell", { command: idleCommand })
+        }
+        return TestLLM.text("Done", "done")
+      })
+
+      const first = yield* Scope.make()
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const sessionA = yield* sessions.create({
+        location: { directory: AbsolutePath.make(project) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      const sessionB = yield* sessions.create({
+        location: { directory: AbsolutePath.make(secondProject) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      for (const item of [sessionA, sessionB]) {
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+          Effect.provide(Context.get(one, LocationServiceMap.Service).get(item.location)),
+        )
+      }
+      yield* sessions.prompt({ sessionID: sessionA.id, text: "first dir" })
+      yield* sessions.prompt({ sessionID: sessionB.id, text: "second dir" })
+      yield* until(() => daemon.processes.length === 2 && daemon.processes.every((proc) => daemon.waiters(proc.id) > 0))
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+
+      // Wedge every `list` call permanently; SessionRestart sweeping two directories sequentially must run only 1 wave (7 attempts, not 14).
+      const lists = () => daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      daemon.holdList.count = 99
+
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* server(second)
+      let done = false
+      const resuming = yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions.pipe(
+        Effect.tap(() => Effect.sync(() => (done = true))),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      while (!done) {
+        yield* Effect.promise(() => Bun.sleep(5))
+        if (done) break
+        yield* TestClock.adjust("1 second")
+      }
+      yield* Fiber.join(resuming)
+      expect(lists()).toBe(before + 7)
+
+      const resumed = Context.get(two, Session.Service)
+      yield* resumed.wait(sessionA.id)
+      yield* resumed.wait(sessionB.id)
+    }),
+  )
 })

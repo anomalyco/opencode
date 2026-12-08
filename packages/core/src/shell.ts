@@ -647,7 +647,7 @@ export const daemonNode = makeGlobalNode({
       }
       const places = new Map<string, DaemonRuns>()
       let flight: Flight | undefined
-      let snapshot: { readonly pipes: ReadonlyArray<PersistentPty.PipeInfo>; readonly expiresAt: number } | undefined
+      let snapshot: { readonly pipes?: ReadonlyArray<PersistentPty.PipeInfo>; readonly expiresAt: number } | undefined
       // Fibers run with the server's context in its scope, so a Location closing never interrupts them.
       const fork = (effect: Effect.Effect<void>) =>
         effect.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.setContext(context))
@@ -741,6 +741,10 @@ export const daemonNode = makeGlobalNode({
         }).pipe(
           Effect.ensuring(
             Effect.gen(function* () {
+              if (current.pipes === undefined) {
+                const now = yield* Clock.currentTimeMillis
+                snapshot = { expiresAt: now + Duration.toMillis(RECOVERY_SNAPSHOT_TTL) }
+              }
               if (flight === current) flight = undefined
               current.createdIDs.clear()
               current.places.length = 0
@@ -786,6 +790,16 @@ export const daemonNode = makeGlobalNode({
           ).pipe(Effect.asVoid)
         const now = yield* Clock.currentTimeMillis
         if (snapshot && now < snapshot.expiresAt) {
+          if (!snapshot.pipes) {
+            const runs: DaemonRuns = {
+              ...placed.runs,
+              recovered: Effect.void,
+              settled: Effect.void,
+              isRecovering: () => false,
+            }
+            places.set(key, runs)
+            return runs
+          }
           const awaitAdopted = Deferred.await(adopted)
           const runs: DaemonRuns = {
             ...placed.runs,
