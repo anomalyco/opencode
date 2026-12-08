@@ -69,11 +69,12 @@ pub(super) enum WorkerMsg {
     AttachEnded {
         server_key: ServerKey,
         session_id: String,
+        generation: u64,
         attempt: u64,
         outcome: AttachOutcome,
     },
     /// The session's Location answered its plugin list (`AttachEffect::ListPlugins`): `any` when it names a plugin.
-    PluginsListed { server_key: ServerKey, session_id: String, attempt: u64, any: bool },
+    PluginsListed { server_key: ServerKey, session_id: String, generation: u64, attempt: u64, any: bool },
     /// Prewarmed binary WebSocket stream connected and now owns attachment liveness (`opencode#66217`).
     StreamActivated { server_key: ServerKey, session_id: String, attempt: u64 },
     /// Liveness-owning binary WebSocket stream closed or was replaced (`opencode#66217`).
@@ -353,20 +354,30 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     for msg in msgs {
         changed = true;
         match msg {
-            WorkerMsg::AttachEnded { server_key, session_id, attempt, outcome } => {
+            WorkerMsg::AttachEnded { server_key, session_id, generation, attempt, outcome } => {
                 let key = (server_key, session_id);
                 let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-                if let Some(att) = st.sessions.get_mut(&key) {
+                if let Some(att) = st.sessions.get_mut(&key)
+                    && att.generation == generation
+                {
+                    if att.attach_abort.as_ref().is_some_and(|(a, _)| *a == attempt) {
+                        att.attach_abort = None;
+                    }
                     let effs = att.attach.step(AttachEvent::AttachEnded { attempt, outcome }, now);
+                    if !att.attach.is_attached() {
+                        att.stop_outbound();
+                    }
                     if !effs.is_empty() {
                         pending_effects.push((key, effs));
                     }
                 }
             }
-            WorkerMsg::PluginsListed { server_key, session_id, attempt, any } => {
+            WorkerMsg::PluginsListed { server_key, session_id, generation, attempt, any } => {
                 let key = (server_key, session_id);
                 let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-                if let Some(att) = st.sessions.get_mut(&key) {
+                if let Some(att) = st.sessions.get_mut(&key)
+                    && att.generation == generation
+                {
                     let effs = att.attach.step(AttachEvent::PluginsListed { attempt, any }, now);
                     if !effs.is_empty() {
                         pending_effects.push((key, effs));
@@ -385,6 +396,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 let st = app.kernel.slots.get_mut(&BROWSER_RPC);
                 if let Some(att) = st.sessions.get_mut(&key) {
                     let effs = att.attach.step(AttachEvent::StreamEnded { attempt, replaced, reason }, now);
+                    if !att.attach.is_attached() {
+                        att.stop_outbound();
+                    }
                     if !effs.is_empty() {
                         pending_effects.push((key, effs));
                     }

@@ -43,12 +43,22 @@ pub(super) fn connected_bases_version() -> u64 {
     CONNECTED_BASES_VER.load(Ordering::Relaxed)
 }
 
-use opencode_kit::browser_rpc::AbortHandle;
+use opencode_kit::browser_rpc::{AbortHandle, AttachOutcome, RpcCallError};
 use opencode_kit::client::PluginEndpoint;
 use rune::Waker;
 
 use super::WorkerMsg;
 use super::session::SessionAttachment;
+
+/// Stack reservation for each held `browser-rpc-attach` blocking HTTP thread.
+/// Rust's `std::thread` defaults to `2 MiB` on Windows when no size is given; `1 MiB` in release
+/// halves per-attachment virtual address space while leaving headroom for `ureq` + `rustls` /
+/// `webpki` (`net-trust`). Debug keeps `2 MiB` for unoptimized (`opt-level = 0`) frames and
+/// `net_trust::roots()` initialization.
+#[cfg(debug_assertions)]
+const ATTACH_STACK_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(not(debug_assertions))]
+const ATTACH_STACK_BYTES: usize = 1024 * 1024;
 
 /// Starts the held `attach` call for `attempt`, ending any earlier one.
 pub(super) fn attach(att: &mut SessionAttachment, attempt: u64, connection_id: String, tx: Sender<WorkerMsg>, wake: Option<Waker>) {
@@ -57,39 +67,80 @@ pub(super) fn attach(att: &mut SessionAttachment, attempt: u64, connection_id: S
     }
     let abort = AbortHandle::new();
     att.attach_abort = Some((attempt, abort.clone()));
+    let generation = att.generation;
     let server = att.server.clone();
     let location = att.location.clone();
     let session_id = att.session_id.clone();
     let server_key = att.server_key.clone();
-    std::thread::Builder::new()
+    let tx_err = tx.clone();
+    let wake_err = wake.clone();
+    if let Err(err) = std::thread::Builder::new()
         .name("browser-rpc-attach".into())
+        .stack_size(ATTACH_STACK_BYTES)
         .spawn(move || {
             let outcome = server.browser_rpc_attach(&location, &session_id, &connection_id, &abort);
-            let _ = tx.send(WorkerMsg::AttachEnded { server_key, session_id, attempt, outcome });
+            drop(tx.send(WorkerMsg::AttachEnded {
+                server_key,
+                session_id,
+                generation,
+                attempt,
+                outcome,
+            }));
             if let Some(w) = wake {
                 w();
             }
         })
-        .ok();
+    {
+        att.attach_abort = None;
+        drop(tx_err.send(WorkerMsg::AttachEnded {
+            server_key: att.server_key.clone(),
+            session_id: att.session_id.clone(),
+            generation,
+            attempt,
+            outcome: AttachOutcome::Transport(format!("Failed to spawn browser-rpc-attach thread: {err}")),
+        }));
+        if let Some(w) = wake_err {
+            w();
+        }
+    }
 }
 
 /// Asks the session's Location for its plugins and answers the attach machine with
-/// `WorkerMsg::PluginsListed`: a failed request lists none.
+/// `WorkerMsg::PluginsListed`: a failed request or task spawn lists none.
 pub(super) fn list_plugins(att: &SessionAttachment, attempt: u64, tx: Sender<WorkerMsg>, wake: Option<Waker>) {
+    let generation = att.generation;
     let server = att.server.clone();
     let directory = att.location.directory.clone();
     let session_id = att.session_id.clone();
     let server_key = att.server_key.clone();
-    std::thread::Builder::new()
-        .name("browser-rpc-plugins".into())
-        .spawn(move || {
-            let any = matches!(server.list_plugins(Some(&directory)), Ok(PluginEndpoint::Supported(plugins)) if !plugins.is_empty());
-            let _ = tx.send(WorkerMsg::PluginsListed { server_key, session_id, attempt, any });
-            if let Some(w) = wake {
-                w();
-            }
-        })
-        .ok();
+    let tx_err = tx.clone();
+    let wake_err = wake.clone();
+    if rune::task::spawn("browser-rpc-plugins", move || {
+        let any = matches!(server.list_plugins(Some(&directory)), Ok(PluginEndpoint::Supported(plugins)) if !plugins.is_empty());
+        drop(tx.send(WorkerMsg::PluginsListed {
+            server_key,
+            session_id,
+            generation,
+            attempt,
+            any,
+        }));
+        if let Some(w) = wake {
+            w();
+        }
+    })
+    .is_err()
+    {
+        drop(tx_err.send(WorkerMsg::PluginsListed {
+            server_key: att.server_key.clone(),
+            session_id: att.session_id.clone(),
+            generation,
+            attempt,
+            any: false,
+        }));
+        if let Some(w) = wake_err {
+            w();
+        }
+    }
 }
 
 /// Fetches one command payload (`experimental.browser/command`) off the UI thread.
@@ -101,25 +152,38 @@ pub(super) fn fetch_command(
     wake: Option<Waker>,
 ) {
     let abort = AbortHandle::new();
-    att.fetch_aborts.insert(request_id.clone(), abort.clone());
+    let conn_err = connection_id.clone();
+    let req_err = request_id.clone();
+    att.fetch_aborts.insert(req_err.clone(), abort.clone());
     let server = att.server.clone();
     let location = att.location.clone();
     let sid = att.session_id.clone();
     let skey = att.server_key.clone();
-    std::thread::Builder::new()
-        .name("browser-rpc-cmd".into())
-        .spawn(move || {
-            let result = server.browser_rpc_command_abortable(&location, &sid, &connection_id, &request_id, &abort);
-            let _ = tx.send(WorkerMsg::CommandFetched {
-                server_key: skey,
-                session_id: sid,
-                connection_id,
-                request_id,
-                result,
-            });
-            if let Some(w) = wake {
-                w();
-            }
-        })
-        .ok();
+    let tx_err = tx.clone();
+    let wake_err = wake.clone();
+    if let Err(err) = rune::task::spawn("browser-rpc-cmd", move || {
+        let result = server.browser_rpc_command_abortable(&location, &sid, &connection_id, &request_id, &abort);
+        drop(tx.send(WorkerMsg::CommandFetched {
+            server_key: skey,
+            session_id: sid,
+            connection_id,
+            request_id,
+            result,
+        }));
+        if let Some(w) = wake {
+            w();
+        }
+    }) {
+        att.fetch_aborts.remove(&req_err);
+        drop(tx_err.send(WorkerMsg::CommandFetched {
+            server_key: att.server_key.clone(),
+            session_id: att.session_id.clone(),
+            connection_id: conn_err,
+            request_id: req_err,
+            result: Err(RpcCallError::Internal(format!("Failed to spawn browser-rpc-cmd task: {err}"))),
+        }));
+        if let Some(w) = wake_err {
+            w();
+        }
+    }
 }

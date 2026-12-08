@@ -113,21 +113,34 @@ pub(super) fn maybe_start_capability_probe(app: &mut App) {
         (st.worker_tx.clone(), st.waker.clone(), generation)
     };
     let location = LocationRef::new(probe_dir, None);
-    std::thread::Builder::new()
-        .name("browser-rpc-probe".into())
-        .spawn(move || {
-            let supported = server.browser_rpc_probe(&location);
-            let _ = worker_tx.send(WorkerMsg::ProbeEnded {
-                server_key: active_server,
-                server,
-                generation,
-                supported,
-            });
-            if let Some(w) = waker {
-                w();
-            }
-        })
-        .ok();
+    let tx_err = worker_tx.clone();
+    let wake_err = waker.clone();
+    let key_err = active_server.clone();
+    let srv_err = server.clone();
+    if rune::task::spawn("browser-rpc-probe", move || {
+        let supported = server.browser_rpc_probe(&location);
+        drop(worker_tx.send(WorkerMsg::ProbeEnded {
+            server_key: active_server,
+            server,
+            generation,
+            supported,
+        }));
+        if let Some(w) = waker {
+            w();
+        }
+    })
+    .is_err()
+    {
+        drop(tx_err.send(WorkerMsg::ProbeEnded {
+            server_key: key_err,
+            server: srv_err,
+            generation,
+            supported: None,
+        }));
+        if let Some(w) = wake_err {
+            w();
+        }
+    }
 }
 
 pub(super) fn sync_mcp_suppression(app: &mut App) {
