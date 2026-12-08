@@ -656,7 +656,8 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 ## LiteLLM
 
 <Callout type="warning">
-  LiteLLM support is experimental. Turn it on with `"experimental": { "litellm": true }`; it may change in any release.
+  LiteLLM support is experimental and may change in any release. It's on in development builds; in releases, turn it on
+  with `"experimental": { "litellm": true }` or `OPENCODE_FLAGS=litellm`.
 </Callout>
 
 For a team, put the proxy's URL in the [system config](/config#locations) on every machine. Add

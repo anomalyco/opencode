@@ -691,16 +691,51 @@ describe("LiteLLMPlugin", () => {
     ),
   )
 
-  it.effect("does nothing while its flag is off", () =>
+  it.live("says so when the proxy can't be reached for sign-in", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        const closed = Bun.serve({ port: 0, fetch: () => new Response() })
+        const origin = closed.url.origin
+        yield* Effect.promise(() => closed.stop(true))
+        yield* configure({ litellm: { settings: { baseURL: origin } } })
+        yield* install()
+
+        const error = yield* integrations.oauth.connect({ integrationID, methodID }).pipe(Effect.flip)
+        expect(error.message).toBe(`Couldn't reach the LiteLLM proxy at ${origin}. Check its URL and try again.`)
+      }),
+    ),
+  )
+
+  it.effect("leaves a hand-written litellm provider alone while its flag is off", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
         const litellm = yield* proxy
         const integrations = yield* Integration.Service
-        yield* configure({ litellm: { settings: { baseURL: litellm.origin, apiKey: "sk-config" } } }, false)
+        yield* configure(
+          {
+            litellm: {
+              package: "@opencode/ai/providers/openai-compatible",
+              settings: { baseURL: litellm.origin, apiKey: "sk-config" },
+              models: { "hand-listed": {} },
+            },
+          },
+          false,
+        )
         yield* install()
         yield* drain
-
         expect(yield* integrations.get(integrationID)).toBeUndefined()
+
+        const plugin = yield* Plugin.Service
+        yield* ConfigProviderPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+        yield* drain
+        expect(yield* integrations.get(integrationID)).toMatchObject({
+          methods: [{ type: "key", label: "Manually enter API Key" }],
+        })
+        expect(yield* modelIDs).toEqual(["hand-listed"])
+        expect(yield* integrations.oauth.connect({ integrationID, methodID }).pipe(Effect.exit)).toMatchObject({
+          _tag: "Failure",
+        })
         expect(litellm.state.requests).toEqual([])
       }),
     ),

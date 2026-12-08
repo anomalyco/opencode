@@ -2,8 +2,8 @@ import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect
 import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import { Money } from "@opencode/schema/money"
-import { Clock, Deferred, Effect, Exit, Option, Result, Schema, Stream } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schema, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
 import { Config } from "../../config.js"
@@ -555,7 +555,13 @@ function discoverSignIn(http: HttpClient.HttpClient, app: App.Info, root: string
     .pipe(
       Effect.flatMap(HttpClientResponse.schemaBodyJson(Contract)),
       Effect.timeout("15 seconds"),
-      Effect.mapError(() => new Error(tooOld)),
+      // Any answer other than the document means the proxy predates browser sign-in.
+      Effect.mapError((error) =>
+        Cause.isTimeoutError(error) ||
+        (HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError")
+          ? new Error(`Couldn't reach the LiteLLM proxy at ${root}. Check its URL and try again.`)
+          : new Error(tooOld),
+      ),
       Effect.flatMap((contract) => {
         if (!contract.code_challenge_methods_supported.includes("S256"))
           return Effect.fail(new Error("This LiteLLM proxy doesn't support PKCE S256 sign-in"))
