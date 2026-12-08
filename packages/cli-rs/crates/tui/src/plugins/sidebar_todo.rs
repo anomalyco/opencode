@@ -58,12 +58,14 @@ struct Last {
 impl Last {
     /// Refresh the displayed list only when a relevant message or boundary changes.
     fn update(&mut self, read: &dyn abi::Read, changed: &Changed, fresh: bool) -> bool {
-        let info = fresh || changed.session(&self.session);
-        if info {
-            self.boundary =
+        let mut messages = fresh || changed.list(&self.session);
+        // Status and usage change the session's info every step; only its revert boundary moves the list.
+        if fresh || changed.session(&self.session) {
+            let boundary =
                 read.session(&self.session).and_then(|session| session.info.revert).map(|revert| revert.message_id.0);
+            messages |= boundary != self.boundary;
+            self.boundary = boundary;
         }
-        let mut messages = info || changed.list(&self.session);
         // Inspect changed messages individually; unrelated deltas must not rescan the transcript.
         for (session, id) in &changed.messages {
             if messages {

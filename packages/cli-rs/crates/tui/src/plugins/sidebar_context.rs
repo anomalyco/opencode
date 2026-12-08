@@ -75,13 +75,16 @@ impl Last {
     }
 
     pub fn update(&mut self, read: &dyn abi::Read, changed: &Changed, fresh: bool) -> Model {
-        let info = fresh || changed.session(&self.session);
-        if info {
+        // Status and usage change the session's info every step; only its location and revert boundary change usage.
+        let mut moved = fresh;
+        if fresh || changed.session(&self.session) {
             let session = read.session(&self.session).map(|session| session.info);
-            self.location = session
+            let location = session
                 .as_ref()
                 .map(|info| abi::LocationRef { directory: info.location.directory.0.clone(), workspace: None });
-            self.boundary = session.and_then(|info| info.revert).map(|revert| revert.message_id.0);
+            let boundary = session.and_then(|info| info.revert).map(|revert| revert.message_id.0);
+            moved |= location != self.location || boundary != self.boundary;
+            (self.location, self.boundary) = (location, boundary);
         }
         let family = |id: &String| *id == self.session || self.family.contains(id);
         if fresh
@@ -105,11 +108,15 @@ impl Last {
             self.family = family.members.into_iter().map(|member| member.id).collect();
             self.cost = family.cost;
         }
-        let models = info || self.location.as_ref().is_some_and(|location| changed.location(location));
-        if models {
-            self.models = self.location.as_ref().and_then(|location| read.models(Some(location)));
+        let mut stale = moved || changed.list(&self.session);
+        if moved || self.location.as_ref().is_some_and(|location| changed.location(location)) {
+            let models = self.location.as_ref().and_then(|location| read.models(Some(location)));
+            stale |= match (&models, &self.models) {
+                (Some(models), Some(was)) => !std::sync::Arc::ptr_eq(models, was),
+                (models, was) => models.is_some() || was.is_some(),
+            };
+            self.models = models;
         }
-        let mut stale = models || changed.list(&self.session);
         // Re-read only changed messages that can affect usage; streamed text alone does not invalidate the total.
         for (session, id) in &changed.messages {
             if stale {
