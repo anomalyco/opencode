@@ -112,7 +112,8 @@ function within(file: string, directory: string) {
 
 test("an item resolves to its own file on this machine, else to bytes from its URI, read from a remote server only inside the session's location", async () => {
   await using temporary = await tmpdir()
-  const files = createMediaFiles(path.join(temporary.path, "media"))
+  const store = path.join(temporary.path, "media")
+  const files = createMediaFiles(store)
   const here = path.join(temporary.path, "here.mp4")
   await Bun.write(here, "here")
   const local = [here, path.join(temporary.path, "gone.mp4")].map((file) => pathToFileURL(file).href)
@@ -144,7 +145,7 @@ test("an item resolves to its own file on this machine, else to bytes from its U
     const sources = { files, localServer: input.localServer, media, readFile }
     const resolve = input.kind === "video" ? resolveVideoFile : resolveImageSource
     const copied = async (value: string | Uint8Array) =>
-      typeof value !== "string" || !value.includes("/media/")
+      typeof value !== "string" || path.dirname(value) !== store
         ? value
         : { name: path.basename(value), bytes: await Bun.file(value).bytes() }
     const outcome = await resolve({ ...input, id: "x", uri, location }, sources).then(copied, () => "rejected")

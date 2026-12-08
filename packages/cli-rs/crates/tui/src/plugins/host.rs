@@ -22,7 +22,6 @@ use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_ui::dialog::DialogKeymap;
 use opencode_ui::markdown::CodeBlockRenderers;
 
-use crate::dialogs::experiments::EXPERIMENTS;
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
 use crate::prelude::*;
@@ -165,14 +164,17 @@ impl Host for Tui {
 
     fn slow(&self, id: &str, cost: &str) {
         // A failed or disabled plugin already has its own report.
-        if !self.plugins.entries().iter().any(|entry| entry.id == id && entry.status == Status::Active) {
+        let entries = self.plugins.entries();
+        let Some(entry) = entries.iter().find(|entry| entry.id == id && entry.status == Status::Active) else { return };
+        tell_plugins(self);
+        // A slow built-in is ours to fix, and a stalled machine can cause it: the log and `/plugins` say so.
+        if entry.source == opencode_plugin::Source::Builtin {
             return;
         }
         let options = ToastOptions::new(Variant::Warning, format!("{cost}. Run /plugins for details."))
             .title(format!("Plugin is slow: {id}"))
             .keep();
-        tell_plugins(self);
-        // Keep the manager available to reopen `/plugins`.
+        // Keep the manager available to reopen `/plugins`, also one that replaces ours.
         if id == super::manager::ID {
             return self.toasts.show(options);
         }
@@ -1055,13 +1057,7 @@ impl abi::Read for Reader<'_> {
     }
 
     fn setting(&self, name: &str) -> Option<Value> {
-        // The experiments read as `experimental.<id>`, so the built-in footer follows `quiet-chrome`; no plugin sets them.
-        let experiment =
-            name.strip_prefix("experimental.").filter(|id| EXPERIMENTS.iter().any(|known| known.id == *id));
-        if let Some(id) = experiment {
-            return Some(Value::Bool(self.tui.settings.experiment(id)));
-        }
-        // The setting that shows the session's cost in the quiet footer. A constant, so the event-name scan
+        // The setting that shows the session's cost in the prompt footer. A constant, so the event-name scan
         // (`api-types/tests/event_names.rs`) does not read the comparison as an event.
         const FOOTER_COST: &str = "session.footer_cost";
         if name == FOOTER_COST {
@@ -1599,6 +1595,8 @@ pub fn external_with(tui: &Rc<Tui>, external: External, scripts: Option<JsHost>)
             loader.reconcile(&host(&tui), &tui.plugins);
             watch(&tui, &loader, &watches);
             tell_skipped(&tui);
+            // A script plugin build or reload frees what it compiled.
+            crate::features::release::freed(&tui.app);
         })
     });
     let plugins = RefCell::new(tui.config().info.plugins.clone());

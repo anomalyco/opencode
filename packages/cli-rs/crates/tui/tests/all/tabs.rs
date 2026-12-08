@@ -131,11 +131,14 @@ fn tabs_open_close_and_persist_in_the_cwd_scope() {
     let screen = h.wait_for("Parse it all");
     assert!(screen.lines().next().unwrap().contains("Parse it all"), "{screen}");
 
+    h.app.type_text("half a thought");
     h.app.press("ctrl+x");
     h.app.press("w");
     h.wait_tabs(&["ses_a"], Some("ses_a"));
     h.app.press("ctrl+shift+t");
     h.wait_tabs(&["ses_a", "ses_b"], Some("ses_b"));
+    // A tab that can be reopened keeps its draft.
+    h.wait_for("half a thought");
 }
 
 #[test]
@@ -143,6 +146,7 @@ fn deleting_the_open_tab_selects_another_without_a_toast() {
     let h = mount(100, json!({ "animations": false }));
     h.open("ses_b");
     h.wait_for("Write the docs");
+    h.app.type_text("half a thought");
     h.memory.emit(&json!({
         "id": "evt_1", "created": 3, "type": "session.deleted",
         "durable": { "aggregateID": "ses_b", "seq": 1, "version": 1 },
@@ -153,6 +157,7 @@ fn deleting_the_open_tab_selects_another_without_a_toast() {
     assert!(moved, "{:?}", h.tui.route());
     assert_eq!(h.ids(), ["ses_a"]);
     assert!(!h.app.text().contains("was deleted"), "{}", h.app.text());
+    assert!(h.tui.prompt.drafts.take(Some(&SessionID::from("ses_b"))).is_none(), "the deleted session kept its draft");
 }
 
 #[test]
@@ -216,7 +221,8 @@ fn a_background_tab_reads_its_pending_permission() {
     std::fs::write(storage.join("tabs.json"), tabs.to_string()).unwrap();
     let mut routes = routes();
     let request = json!({ "id": "per_1", "sessionID": "ses_b", "action": "read", "resources": ["notes.md"] });
-    routes.insert(0, MemoryRoute::json("GET", "/api/session/ses_b/permission", 200, &json!({ "data": [request] })));
+    let waiting = support::list(support::DIRECTORY, json!([request]));
+    routes.insert(0, MemoryRoute::json("GET", "/api/permission/request", 200, &waiting));
     let deps = Deps {
         config: support::config(support::decode(r#"{ "animations": false }"#)),
         roots: support::roots(paths, CHANNEL),

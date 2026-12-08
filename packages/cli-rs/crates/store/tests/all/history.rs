@@ -137,6 +137,7 @@ impl Setup {
 async fn reading_the_newest_page_again_keeps_the_loaded_history() {
     let reverted: Vec<Value> = notes(1, 25).into_iter().chain(notes(36, 38)).collect();
     let cases = [
+        ("with nothing new", 30, notes(1, 30), vec!["message?limit=20&order=desc"]),
         ("after fewer new messages than a page", 30, notes(1, 35), vec!["message?limit=20&order=desc"]),
         (
             "after more new messages than a page",
@@ -152,6 +153,8 @@ async fn reading_the_newest_page_again_keeps_the_loaded_history() {
         setup.data.message_sync(&session).await.unwrap();
         setup.data.message_load_more(&session, LoadMore { all: true, cancel: None }).await.unwrap();
         assert_eq!(setup.ids(), note_ids(&notes(1, loaded)), "{name}");
+        let first = || setup.data.read(|state| state.messages(&session_id())[0].id().as_ptr());
+        let kept = first();
 
         {
             let mut state = setup.server.lock().unwrap();
@@ -165,6 +168,8 @@ async fn reading_the_newest_page_again_keeps_the_loaded_history() {
         assert_eq!(setup.requests(), expected_requests, "{name}");
         // The history was loaded to its start, and still is.
         assert!(!setup.data.read(|state| state.has_more_messages(&session)), "{name}");
+        // It stayed in place: a long history is not copied to be compared.
+        assert_eq!(first(), kept, "{name}");
     }
 }
 

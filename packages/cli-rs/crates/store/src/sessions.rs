@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::{Index, IndexMut};
 
 use indexmap::IndexMap;
@@ -6,8 +6,8 @@ use opencode_api::generated::*;
 
 use crate::changes::Touched;
 use crate::core::{Effect, Info, Ticket};
-use crate::forms::Form;
 use crate::inbox::{PendingUpdate, now};
+use crate::location::Location;
 use crate::messages::{HeadRead, Transcript, from_event};
 use crate::reads::{Read, ReadKey, ReadState, SessionRead, SessionReads};
 use crate::state::{Compacting, Error, Overlay, SessionStatus, State};
@@ -76,10 +76,6 @@ pub(crate) struct Session {
     pub(crate) loading: bool,
     /// Pending inbox items in admission order.
     pub(crate) pending: Vec<SessionInboxInfo>,
-    /// Pending permission requests; `None` until read or asked.
-    pub(crate) permissions: Option<Vec<PermissionRequest>>,
-    /// Pending forms; `None` until read or created.
-    pub(crate) forms: Option<Vec<Form>>,
     /// The token of the transcript window that ended last, while it is one of the newest that ended; else 0.
     pub(crate) incarnation: u64,
     pub(crate) reads: SessionReads,
@@ -87,8 +83,6 @@ pub(crate) struct Session {
     pub(crate) dirty: u32,
     /// The inbox read in flight, by token, with the inbox events that overtook it.
     pub(crate) pending_read: Option<(u64, IndexMap<String, PendingUpdate>)>,
-    /// The permission read in flight, with the asks and replies that overtook it.
-    pub(crate) permission_read: Option<Overlay<PermissionRequest>>,
     /// The head read in flight, with what overtook it.
     pub(crate) head_read: Option<HeadRead>,
     /// The token of the older-page load in flight.
@@ -211,13 +205,10 @@ impl Session {
             anchored,
             loading,
             pending,
-            permissions,
-            forms,
             incarnation,
             reads,
             dirty,
             pending_read,
-            permission_read,
             head_read,
             message_load,
             sending,
@@ -234,13 +225,10 @@ impl Session {
             && *anchored == Anchor::None
             && !loading
             && pending.is_empty()
-            && permissions.is_none()
-            && forms.is_none()
             && *incarnation == 0
             && reads.is_idle()
             && *dirty == 0
             && pending_read.is_none()
-            && permission_read.is_none()
             && head_read.is_none()
             && message_load.is_none()
             && sending.is_none()
@@ -257,6 +245,11 @@ impl Sessions {
 
     pub(crate) fn get(&self, id: &(impl AsRef<str> + ?Sized)) -> Option<&Session> {
         self.live(self.key(id)?)
+    }
+
+    /// True when `id` was deleted after the epoch a read started at.
+    pub(crate) fn deleted_since(&self, id: &(impl AsRef<str> + ?Sized), started: u64) -> bool {
+        self.get(id).and_then(|session| session.life.deleted()).unwrap_or(0) > started
     }
 
     pub(crate) fn get_mut(&mut self, id: &(impl AsRef<str> + ?Sized)) -> Option<&mut Session> {
@@ -418,6 +411,12 @@ impl State {
         self.sessions.get(self.root(id)).map(|root| root.family.as_slice()).unwrap_or_default()
     }
 
+    /// The locations of `sessions` with info, each once.
+    pub fn session_locations<'a>(&self, sessions: impl IntoIterator<Item = &'a SessionID>) -> BTreeSet<Location> {
+        let directories = sessions.into_iter().filter_map(|id| Some(self.session(id)?.location.directory.as_str()));
+        directories.collect::<BTreeSet<_>>().into_iter().map(Location::new).collect()
+    }
+
     /// A child's own cost, or a root's cost with every known descendant.
     pub fn cost(&self, id: &(impl AsRef<str> + ?Sized)) -> f64 {
         let Some(session) = self.sessions.get(id.as_ref()) else { return 0.0 };
@@ -426,6 +425,12 @@ impl State {
             return info.cost;
         }
         session.family.iter().map(|member| self.session(member).map_or(0.0, |info| info.cost)).sum()
+    }
+
+    /// The cursor of the page before the loaded messages of `session`, while older ones remain: a
+    /// `session.message.list` from it, of any type, lists what the loaded messages leave out.
+    pub fn older_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> Option<&str> {
+        self.sessions.get(session.as_ref())?.cursor.as_deref()
     }
 
     pub fn status(&self, id: &(impl AsRef<str> + ?Sized)) -> SessionStatus {
@@ -506,8 +511,8 @@ impl State {
         session.anchored = Anchor::None;
         session.loading = false;
         session.pending = Vec::new();
-        session.permissions = None;
-        session.forms = None;
+        self.permissions.forget(id.as_str());
+        self.forms.forget(id.as_str());
         self.remove_job_tree(key);
         for (root, session) in self.sessions.entries_mut() {
             if session.family.contains(id) {
@@ -766,12 +771,14 @@ impl State {
         Info { ticket, id, children, started: self.deletion_epoch }
     }
 
-    /// Stores what a session read found, but not a session deleted since it began.
+    /// Stores what a session read found, but not a session deleted since it began. A known child that the list of
+    /// children lacks was deleted while no event could say so, or created since: its own read tells which.
     pub(crate) fn complete_session_read(
         &mut self,
         read: Info,
         result: Result<(SessionInfo, Vec<SessionInfo>), Error>,
         evicts: bool,
+        effects: &mut Vec<Effect>,
     ) {
         let (info, children) = match result {
             Ok(found) => found,
@@ -782,12 +789,24 @@ impl State {
                 return;
             }
         };
+        if read.children {
+            let listed: HashSet<&SessionID> = children.iter().map(|child| &child.id).collect();
+            let child = |id: &&SessionID| self.session(*id).and_then(|info| info.parent_id.as_ref()) == Some(&read.id);
+            let family = self.family(&read.id).iter().filter(child);
+            let unlisted: Vec<SessionID> = family.filter(|id| !listed.contains(id)).cloned().collect();
+            for id in unlisted {
+                self.revalidate(&id, effects);
+            }
+        }
         for session in std::iter::once(info).chain(children) {
             if self.deleted_since(&session.id, read.started) {
                 continue;
             }
             self.remember(session);
         }
+        // The next ancestor of a request whose family is not loaded yet.
+        let waiting: Vec<String> = self.permission_sessions().chain(self.form_sessions()).map(str::to_owned).collect();
+        waiting.iter().for_each(|owner| self.place(owner, effects));
     }
 
     /// Admits an optimistic session under `input.id` or a fresh ID, so a session view can open at once, and says how

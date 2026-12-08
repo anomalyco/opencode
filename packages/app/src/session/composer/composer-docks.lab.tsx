@@ -7,7 +7,7 @@ import {
 import { SessionTimeline } from "@opencode/session-ui/timeline"
 import { motionTuning } from "@opencode/ui/motion-tuning"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
-import { createEffect, on, onCleanup } from "solid-js"
+import { createEffect, on, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { FormInfo } from "@opencode/client/promise"
 import { Composer } from "@/composer/composer"
@@ -264,16 +264,21 @@ export const PermissionResponding = { args: { permission: true, responding: true
 
 export const Subagent = { args: { subagent: true } }
 
-// Opens a question, then answers it and dismisses the next one: the closes a reviewer should watch.
+// Opens a question, then picks an answer and dismisses it with ×: the close a reviewer should watch. The Lab doesn't run
+// `play`, so the steps run from the state itself, a moment after it mounts.
 export const AnsweredAndDismissed = {
   args: { question: true, queue: 2 },
-  play: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
-    const dock = () => canvasElement.querySelector('[data-component="dock-prompt"][data-kind="question"]')
-    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-    await wait(800)
-    dock()?.querySelector<HTMLElement>('[role="radio"]')?.click()
-    ;[...(dock()?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
-      .find((button) => button.getAttribute("aria-keyshortcuts") === "Escape")
-      ?.click()
+  render: (args: DockArgs) => {
+    onMount(() => {
+      const timer = setTimeout(() => {
+        const dock = document.querySelector('[data-component="session-question-dock"]')
+        dock?.querySelector<HTMLElement>('[role="option"], [role="radio"]')?.click()
+        dock?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="Escape"]')?.click()
+      }, 800)
+
+      onCleanup(() => clearTimeout(timer))
+    })
+
+    return <ComposerDocksPreview {...args} />
   },
 }

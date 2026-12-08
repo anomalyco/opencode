@@ -496,7 +496,10 @@ pub(super) mod tests {
         };
         match rng.below(5) {
             0 => prompt(AutomationTarget::Object(AutomationTargetObject { session: SessionID("ses_target".into()) })),
-            1 => prompt(AutomationTarget::Object2(AutomationTargetObject2 { subagent: AgentID("general".into()) })),
+            1 => prompt(AutomationTarget::Object2(AutomationTargetObject2 {
+                subagent: AgentID("general".into()),
+                ..Default::default()
+            })),
             2 => AutomationAction::Code(AutomationActionCode { code: "return".into(), ..Default::default() }),
             3 => AutomationAction::Shell(AutomationActionShell { command: "cargo test".into(), ..Default::default() }),
             _ => AutomationAction::Unknown(serde_json::json!({ "type": "webhook" })),

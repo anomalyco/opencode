@@ -72,6 +72,7 @@ test.skipIf(process.platform === "win32")("session wheel scrolling preserves pan
     },
   })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -82,11 +83,12 @@ test.skipIf(process.platform === "win32")("session wheel scrolling preserves pan
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await setup.waitForFrame((frame) => frame.includes("History message 0019"))
     await setup.mockInput.typeText("/terminal")
     await setup.waitForFrame((frame) => frame.includes("New terminal"))

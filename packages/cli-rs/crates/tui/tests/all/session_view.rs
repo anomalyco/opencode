@@ -310,16 +310,14 @@ fn the_sidebar_and_footer_skip_other_sessions_and_follow_their_own() {
     assert_eq!(h.next_widget(), before + 1, "{}", h.app.text());
 
     // The session's own step ends show, from an earlier reply until the last one has tokens.
-    // The usage limits toast covers the section's first lines; its share and the prompt footer show.
+    // The usage limits toast covers the section's first lines; its share shows.
     h.ended(21, "msg_029b", 2_000);
     h.wait_for("1% used");
-    h.wait_for("2.0K (1%)");
     h.ended(22, "msg_030b", 12_000);
     h.wait_for("6% used");
-    h.wait_for("12.0K (6%)");
     h.ended(23, "msg_029b", 30_000);
     let screen = h.settle();
-    assert!(screen.contains("6% used") && screen.contains("12.0K (6%)"), "{screen}");
+    assert!(screen.contains("6% used"), "{screen}");
 }
 
 #[test]
@@ -445,7 +443,7 @@ fn the_sidebar_limit_shows_once_the_limits_load() {
     h.wait_for("$5 remaining");
 }
 
-/// Fails the first read of `ses_a`'s permissions, then answers with one pending request.
+/// Fails the first read of the pending permissions, then answers with one of `ses_a`.
 struct Flaky {
     memory: Memory,
     failed: AtomicBool,
@@ -453,7 +451,7 @@ struct Flaky {
 
 impl Transport for Flaky {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
-        if request.url.path() != "/api/session/ses_a/permission" {
+        if request.url.path() != "/api/permission/request" {
             return self.memory.send(request);
         }
         let first = !self.failed.swap(true, Ordering::SeqCst);
@@ -462,7 +460,7 @@ impl Transport for Flaky {
                 return Ok(support::respond(500, &json!({ "_tag": "Unknown", "message": "busy" })));
             }
             let pending = json!({ "id": "per_1", "sessionID": "ses_a", "action": "read", "resources": ["notes.md"] });
-            Ok(support::respond(200, &json!({ "data": [pending] })))
+            Ok(support::respond(200, &support::list("/a", json!([pending]))))
         })
     }
 }
@@ -639,7 +637,6 @@ fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
         MemoryRoute::json("GET", "/api/session/ses_tall", 200, &json!({ "data": session("ses_tall", "/a", "Tall") })),
         MemoryRoute::json("GET", "/api/session/ses_tall/message", 200, &json!({ "data": tall, "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/ses_tall/inbox", 200, &json!({ "data": [] })),
-        MemoryRoute::json("GET", "/api/session/ses_tall/permission", 200, &json!({ "data": [] })),
         MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })),
     ]);
     let config = json!({ "animations": false, "theme": theme, "session": { "verbosity": "low" } });

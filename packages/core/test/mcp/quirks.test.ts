@@ -5,6 +5,7 @@ import FastCheck from "fast-check"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Environment } from "@opencode/core/environment/index"
+import { McpClient } from "@opencode/core/mcp/client"
 import { McpTarget } from "@opencode/core/mcp/target"
 import { Effect, Fiber, Layer, Schema, type Scope } from "effect"
 import { TestClock } from "effect/testing"
@@ -376,11 +377,10 @@ describe("MCP protocol quirks", () => {
 
   it.live("a stdio server that ignores the version probe speaks legacy", () =>
     Effect.gen(function* () {
-      // The probe waits out the startup timeout before falling back; Windows needs room to start Bun.
-      const config = stdio({ era: "legacy", silent: true }, { timeout: { startup: 500 } })
-      const place = yield* (yield* world).open({ servers: { fixture: config } })
+      const place = yield* (yield* world).open({ servers: { fixture: stdio({ era: "legacy", silent: true }) } })
       expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
-    }),
+      // Only the probe is cut short. The server keeps the whole startup timeout, which Windows needs to start Bun.
+    }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
   )
 
   it.live("a local server runs in its cwd, resolved from the Location, with its environment", () =>

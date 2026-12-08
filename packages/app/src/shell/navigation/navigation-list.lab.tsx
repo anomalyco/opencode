@@ -26,7 +26,7 @@ import {
 } from "./model"
 import { NavigationList } from "./list"
 
-type Preset = "compact" | "detailed" | "status" | "project" | "subagents" | "shelf" | "empty" | "noMatch"
+type Preset = "compact" | "detailed" | "status" | "project" | "subagents" | "shelf" | "empty"
 
 type Args = { preset: Preset; details: RowDetails; width: number; height: number }
 
@@ -237,7 +237,6 @@ const fixtures: Record<Preset, SectionFixture[]> = {
     },
   ],
   empty: [],
-  noMatch: [],
 }
 
 fixtures.detailed = fixtures.compact
@@ -280,7 +279,6 @@ function listView(preset: Preset, state: LabState): ListView {
     sections,
     order: sections.flatMap((section) => section.rows.map((item) => item.key)),
     empty: preset === "empty",
-    filteredOut: preset === "noMatch",
   }
 }
 
@@ -357,21 +355,20 @@ function Surface(props: Args) {
           now={now}
           servers={servers}
           groups={groups}
-          filter={
+          options={
             <IconButton
               variant="ghost-muted"
               size="small"
               icon={<Icon name="sliders" />}
-              aria-label={language.t("navigation.filter.title")}
+              aria-label={language.t("navigation.view.title")}
               class="focus-visible:-outline-offset-2"
-              onClick={() => log("Filter")}
+              onClick={() => log("List options")}
             />
           }
           onOpen={(key) => setState("selected", key)}
           onToggleSection={(id) => setState("collapsed", id, (value) => !value)}
           onShowMore={(id) => setState("expanded", id, true)}
           onNewSession={() => log("New session")}
-          onClearFilters={() => log("Clear filters")}
           onPin={(key, pinned) => log(`${pinned ? "Pin" : "Unpin"} ${key.split("\0")[1]}`)}
           onAssignGroup={(key, group) => log(`Group ${key.split("\0")[1]} → ${group ?? "none"}`)}
           onNewGroup={(key) => log(`New group with ${key.split("\0")[1]}`)}
@@ -397,7 +394,7 @@ export default {
   argTypes: {
     preset: {
       control: "select",
-      options: ["compact", "detailed", "status", "project", "subagents", "shelf", "empty", "noMatch"],
+      options: ["compact", "detailed", "status", "project", "subagents", "shelf", "empty"],
     },
     details: { control: "select", options: ["compact", "detailed"] },
     width: { control: { type: "range", min: 136, max: 480, step: 4 } },
@@ -432,5 +429,3 @@ export const RunningShelf = { args: { preset: "shelf", height: 480 } }
 export const Narrow = { args: { preset: "detailed", width: 160 } }
 
 export const Empty = { args: { preset: "empty" } }
-
-export const NoMatch = { args: { preset: "noMatch" } }

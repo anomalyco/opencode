@@ -36,13 +36,13 @@ const it = testEffect(
 )
 
 const tool = (full: boolean) =>
-  CodeModeTool.create(
-    { tools: new Map(), namespaces: new Map() },
-    { full, agents: false },
-    () => Effect.die("unused"),
-    {} as Permission.Interface,
-    full ? (Context.empty() as never) : undefined,
-  )
+  CodeModeTool.create({
+    inventory: { tools: new Map(), namespaces: new Map() },
+    mode: { full, agents: false },
+    executeTool: () => Effect.die("unused"),
+    permission: {} as Permission.Interface,
+    services: full ? (Context.empty() as never) : undefined,
+  })
 
 const context = (sessionID: string): Tool.Context => ({
   sessionID: Session.ID.make(sessionID),

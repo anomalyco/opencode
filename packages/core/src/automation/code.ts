@@ -22,6 +22,7 @@ const CODE_LIMITS: CodeMode.ExecutionLimits = {
   timeoutMs: TIMEOUT_MS,
   maxOutputBytes: MAX_OUTPUT_BYTES,
 }
+const VALUE_TRUNCATED = `exceeds the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value]`
 
 export function boundedOutput(text: string) {
   if (Buffer.byteLength(text) <= MAX_OUTPUT_BYTES) return text
@@ -250,6 +251,14 @@ export const run = Effect.fnUntraced(
 
     const output = result.logs?.length ? boundedOutput(result.logs.join("\n")) : undefined
     if (!result.ok) return { ok: false as const, error: result.error.message, output }
+    // Logs can be cut too, so only a value replaced by Code Mode's truncation notice means the result was lost.
+    if (result.truncated && typeof result.value === "string" && result.value.endsWith(VALUE_TRUNCATED)) {
+      return {
+        ok: false as const,
+        error: `The automation's return value exceeded the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value`,
+        output,
+      }
+    }
     const decoded = Automation.decodeCodeResult(result.value)
     if (Result.isFailure(decoded)) {
       return {
