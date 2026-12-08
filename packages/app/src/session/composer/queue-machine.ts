@@ -878,7 +878,7 @@ export function queuedPromptRows(
         attachments: edit
           ? edit.attachments
           : deduplicateAttached(queuedPromptFiles(item)).length + (presentation?.attachments.length ?? 0),
-        incoming: isRestorablePrompt(item.payload) ? undefined : true,
+        ...(!isRestorablePrompt(item.payload) && { incoming: true }),
         pending: moves.some(([old, next]) => old === item.id || next === item.id) ? true : undefined,
       },
     ]
