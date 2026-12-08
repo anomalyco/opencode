@@ -2,25 +2,25 @@
   "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "769bf6bef91fc554cabf0766f09725f19bbbe44a",
+  "upstream_head": "1e6e8dc1ce1a5efa4dc849946fbc963517a6bf37",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4687880138",
-  "post_1114_commit_count": 1622,
-  "post_1114_in_ledger": 511,
-  "post_1114_skipped": 1111,
+  "rune_desktop_head": "1086ca67dc",
+  "post_1114_commit_count": 1638,
+  "post_1114_in_ledger": 512,
+  "post_1114_skipped": 1126,
   "post_1114_skipped_breakdown": {
-    "test-only": 78,
+    "test-only": 81,
     "ci-bench-deps": 50,
-    "docs-site-data": 155,
-    "tui-only": 54,
-    "cli-acp-only": 119,
-    "server-core-ai-codemode-internal": 655
+    "docs-site-data": 156,
+    "tui-only": 55,
+    "cli-acp-only": 125,
+    "server-core-ai-codemode-internal": 659
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 532,
+  "total_ledger_rows": 533,
   "status_counts": {
-    "have it": 383,
+    "have it": 384,
     "not applicable": 145,
     "differs on purpose": 1,
     "partly": 1,
@@ -14126,6 +14126,33 @@
       "depends_on": "UP-509 (#68890 MCP Apps)",
       "risks": "none",
       "workstream": "BROWSER-UI"
+    },
+    {
+      "id": "UP-512",
+      "window": "post-1120",
+      "pr": 69175,
+      "sha": "a93e3ba505",
+      "title": "fix(app): show the touch dock only while composing",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/composer/editor/editor.tsx",
+        "packages/app/src/composer/editor/interaction.ts",
+        "packages/app/src/new-session/screen.tsx",
+        "packages/app/src/session/composer/controller.ts"
+      ],
+      "summary": "Shows the mobile/touch composer dock only while actively composing or while a run can be stopped, hiding it when focus leaves the composer so reading replies reclaims screen space while keeping touch inline-action suppression active.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/view/composer/touch.rs"
+      ],
+      "status_evidence": "Ported in #2768 (2edda41b3f): apps/desktop/src/shell/view/composer/touch.rs::bar(s, p) returns None when !mounted(s) || (!s.composer.focused && !stopping(s)), while mounted(s) / App::composer_docked_actions() stays true for touch sessions and crate::auto_focus_composer keeps touch sessions unfocused until tapped.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "DONE"
     }
   ],
   "browser_security_review": {
