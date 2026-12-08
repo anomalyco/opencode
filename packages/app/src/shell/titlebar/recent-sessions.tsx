@@ -24,6 +24,7 @@ import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { createSessionExporter } from "@/session/commands/export-session"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { errorMessage } from "@/shell/layout/helpers"
@@ -1302,6 +1303,7 @@ function PinnedSessionRow(props: RecentSessionTabProps & { index: () => number }
 export function RecentSessionTab(props: RecentSessionTabProps & { dragging?: boolean }) {
   const global = useGlobal()
   const language = useLanguage()
+  const titleRegenerator = useSessionTitleRegenerator()
 
   const item = () => props.item()
   const server = () => ServerConnection.Key.make(item().server)
@@ -1338,7 +1340,26 @@ export function RecentSessionTab(props: RecentSessionTabProps & { dragging?: boo
 
   const menu = (rename: () => void) => (
     <>
-      <Menu.Item onSelect={rename}>{language.t("common.rename")}</Menu.Item>
+      <Menu.Item
+        disabled={titleRegenerator.regenerating({ server: server(), sessionID: item().session.id })}
+        onSelect={rename}
+      >
+        {language.t("common.rename")}
+      </Menu.Item>
+      <Menu.Item
+        disabled={
+          !!item().session.parentID || titleRegenerator.regenerating({ server: server(), sessionID: item().session.id })
+        }
+        onSelect={() =>
+          titleRegenerator.regenerate({
+            server: server(),
+            sessionID: item().session.id,
+            previousTitle: item().session.title,
+          })
+        }
+      >
+        {language.t("common.regenerateTitle")}
+      </Menu.Item>
       <Show
         when={props.pinned}
         fallback={<Menu.Item onSelect={props.onPin}>{language.t("sidebar.recent.pin")}</Menu.Item>}

@@ -1,6 +1,7 @@
 export * as Variant from "./variant.js"
 
 import { ConfigProvider } from "@opencode/schema/config/provider"
+import { AISDKNative } from "./aisdk-native.js"
 import { Model } from "./model.js"
 import { Provider } from "./provider.js"
 
@@ -684,7 +685,7 @@ const PROTOCOLS = new Map(
       [vercelChat, ["@opencode/ai/providers/vercel-ai-gateway/chat"]],
       [vercelMessages, ["@opencode/ai/providers/vercel-ai-gateway/messages"]],
       [vercelResponses, ["@opencode/ai/providers/vercel-ai-gateway/responses"]],
-      [sapAICore, [Provider.aisdk("@jerome-benoit/sap-ai-provider-v2")]],
+      [sapAICore, AISDKNative.SAP_AI_CORE_PACKAGES.map(Provider.aisdk)],
       [gitlab, [Provider.aisdk("gitlab-ai-provider")]],
     ] satisfies ReadonlyArray<readonly [Protocol, readonly string[]]>
   ).flatMap(([protocol, names]) => names.map((name): [string, Protocol] => [name, protocol])),

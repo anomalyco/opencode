@@ -963,7 +963,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode qoşuldu",
   "provider.connect.console.noModels":
     "Hesabınız qoşuldu, lakin bu Console iş sahəsində mövcud model yoxdur. Onun quraşdırmasını Console-da yoxlayın, sonra yeniləyin.",
-  "provider.connect.console.modelsLoading": "Modelləriniz hələ yüklənir. Yenidən yoxlamaq üçün yeniləyin.",
   "provider.connect.console.refresh": "Modelləri yenilə",
   "provider.connect.console.openingBrowser": "Brauzer açılır",
   "provider.connect.remote.label": "{{server}} serverində",
@@ -1381,8 +1380,6 @@ export const dict = {
   "settings.providers.account.switched.description": "İndi {{account}} istifadə olunur.",
   "settings.providers.account.removed.title": "{{account}} silindi",
   "settings.providers.account.removed.description": "{{provider}} artıq bu hesabdan istifadə etməyəcək.",
-  "settings.providers.console.available.one": "{{count}} provayder mövcuddur",
-  "settings.providers.console.available.other": "{{count}} provayder mövcuddur",
   "settings.providers.tag.account": "Hesab",
   "settings.models.enableAll": "Bütün modelləri aktivləşdir",
   "settings.models.disableAll": "Bütün modelləri deaktivləşdir",

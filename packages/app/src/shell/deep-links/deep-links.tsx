@@ -5,8 +5,10 @@ import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/
 import { getFilename } from "@opencode/util/path"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { usePluginServers } from "@/runtime/plugin/servers"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
+import { showToast } from "@/shell/notifications/toast"
 import { useTabs } from "@/shell/tabs/tabs"
 import {
   INITIAL_DEEP_LINK_STATE,
@@ -14,8 +16,10 @@ import {
   type DeepLink,
   type DeepLinkEffect,
   type DeepLinkEvent,
+  type FolderDeepLink,
 } from "./machine"
 import { promptPreview } from "./prompt-preview"
+import { findSession } from "./session"
 
 /** Opens the `opencode://` links the desktop app receives, for as long as the shell lives. */
 export function useDeepLinks() {
@@ -24,18 +28,24 @@ export function useDeepLinks() {
   const global = useGlobal()
   const tabs = useTabs()
   const dialog = useDialog()
+  const language = useLanguage()
+  const pluginServers = usePluginServers()
 
   const own = createMemo(() => servers.list.find(ServerConnection.builtin))
 
-  // The app's own server can open projects: connected, with its project list loaded.
+  // The app's own server can open projects: connected, with its project list loaded. Tabs opened before the window's
+  // tabs hydrate would be replaced by them, and a session lookup can only reach plugin servers once they're listed.
   const ready = createMemo(() => {
     const conn = own()
     const ctx = conn && global.serverCtx(ServerConnection.key(conn))
+
+    if (!tabs.ready() || !pluginServers.ready()) return false
 
     return !!ctx && ctx.sdk.connection.status() === "connected" && ctx.sync.project.ready()
   })
 
   const machine = { state: INITIAL_DEEP_LINK_STATE }
+  const lifecycle = new AbortController()
 
   const dispatch = (event: DeepLinkEvent) => {
     const next = transitionDeepLinks(machine.state, event)
@@ -62,27 +72,79 @@ export function useDeepLinks() {
     )
   }
 
-  // A project that can't be added shows the server's error (`projects.add`); one that can opens in a new session.
   const open = (link: DeepLink) => {
     const conn = untrack(own)
 
     if (!conn) return
     const server = ServerConnection.key(conn)
-    const ctx = untrack(() => global.serverCtx(server))
+
+    opening.last = opening.last.then(() => openLink(server, link, lifecycle.signal))
+    // A tab that failed to open must not stop the links after it.
+    opening.last = opening.last.catch((error) => console.error("[deep-links] failed to open", error))
+  }
+
+  const openLink = async (own: ServerConnection.Key, link: DeepLink, signal: AbortSignal) => {
+    if (link.type === "session") return openSession(own, link.sessionID, signal)
+    const ctx = untrack(() => global.serverCtx(own))
 
     if (!ctx) return
+    // A project that can't be added shows the server's error (`projects.add`); one that can opens in a new session.
+    const project = await ctx.projects.add(link.directory)
 
-    opening.last = opening.last.then(async () => {
-      const project = await ctx.projects.add(link.directory)
+    if (!project) return
 
-      if (!project) return
+    const prompt = link.type === "new-session" ? link.prompt : undefined
 
-      const prompt = link.type === "new-session" ? link.prompt : undefined
+    await tabs.newDraft({ server: own, directory: project.worktree }, prompt)
+  }
 
-      await tabs.newDraft({ server, directory: project.worktree }, prompt)
-    })
-    // A tab that failed to open must not stop the links after it.
-    opening.last = opening.last.catch(() => undefined)
+  // The app's own server first, then the others, all asked at once; the first in that list that has the session
+  // opens it, and a subagent's session opens under its root session's tab. A lookup that finds nothing, or runs
+  // out of time, says so.
+  const openSession = async (own: ServerConnection.Key, sessionID: string, signal: AbortSignal) => {
+    const others = untrack(() => servers.list)
+      .map(ServerConnection.key)
+      .filter((key) => key !== own)
+
+    const result = await findSession(
+      {
+        sessionID,
+        servers: [own, ...others],
+        cached: (server, id) => untrack(() => global.serverCtx(server)?.data.session.get(id)),
+        fetch: (server, id, fetchSignal) => {
+          const ctx = untrack(() => global.serverCtx(server))
+
+          if (!ctx) return Promise.resolve(undefined)
+
+          return ctx.sdk.api.session.get({ sessionID: id }, { signal: fetchSignal }).then(
+            (session) => {
+              ctx.data.session.remember(session)
+
+              return session
+            },
+            () => undefined,
+          )
+        },
+      },
+      signal,
+    )
+
+    // The window went away: nothing to open the tab for, and nothing to tell the user.
+    if (signal.aborted) return
+
+    if (result.status === "not-found") {
+      showToast({ title: language.t("session.error.notFound") })
+
+      return
+    }
+
+    const child = result.rootID !== sessionID
+    const route = child ? { routeSessionId: sessionID, routeParentId: result.session.parentID } : {}
+    const tab = tabs.addSessionTab({ server: result.server, sessionId: result.rootID, ...route })
+
+    if (tab.type !== "session") return
+    tabs.rememberSessionRoute(tab, sessionID, result.session.parentID)
+    tabs.select({ ...tab, ...route })
   }
 
   createEffect(() => {
@@ -92,10 +154,13 @@ export function useDeepLinks() {
 
   const stop = platform.onDeepLinks?.((urls) => dispatch({ type: "links.received", urls }))
 
-  if (stop) onCleanup(stop)
+  onCleanup(() => {
+    lifecycle.abort()
+    stop?.()
+  })
 }
 
-function DialogOpenDeepLink(props: { link: DeepLink; onOpen: () => void }) {
+function DialogOpenDeepLink(props: { link: FolderDeepLink; onOpen: () => void }) {
   const dialog = useDialog()
   const language = useLanguage()
   const prompt = createMemo(() => promptPreview(props.link))

@@ -1015,7 +1015,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode forbundet",
   "provider.connect.console.noModels":
     "Din konto er forbundet, men dette Console-arbejdsområde har ingen tilgængelige modeller. Tjek opsætningen i Console, og opdater derefter.",
-  "provider.connect.console.modelsLoading": "Dine modeller indlæses stadig. Opdater for at tjekke igen.",
   "provider.connect.console.refresh": "Opdater modeller",
   "provider.connect.console.openingBrowser": "Åbner browser",
   "provider.connect.remote.label": "på {{server}}",
@@ -1427,8 +1426,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Bruger nu {{account}}.",
   "settings.providers.account.removed.title": "{{account}} fjernet",
   "settings.providers.account.removed.description": "{{provider}} vil ikke længere bruge denne konto.",
-  "settings.providers.console.available.one": "{{count}} udbyder tilgængelig",
-  "settings.providers.console.available.other": "{{count}} udbydere tilgængelige",
   "settings.providers.tag.account": "Konto",
   "settings.models.enableAll": "Aktivér alle modeller",
   "settings.models.disableAll": "Deaktiver alle modeller",

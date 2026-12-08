@@ -107,7 +107,7 @@ export const SnowflakeCortexPlugin = define({
             if (!account) return yield* Effect.fail(new Error("Snowflake account is required"))
             const role = typeof answer.role === "string" ? answer.role.trim() : ""
             const { verifier, challenge } = yield* OauthLoopback.pkce(48)
-            const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
+            const state = OauthLoopback.random()
             const code = yield* Deferred.make<string, Error>()
             const { port } = yield* OauthLoopback.listenLoopback({
               port: 0,
@@ -128,9 +128,11 @@ export const SnowflakeCortexPlugin = define({
                 response
                   .writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
                   .end(
-                    error
-                      ? OauthCallbackPage.error(error, { provider: "Snowflake" })
-                      : OauthCallbackPage.success({ provider: "Snowflake" }),
+                    !error
+                      ? OauthCallbackPage.success({ provider: "Snowflake" })
+                      : url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                        ? OauthCallbackPage.cancelled({ provider: "Snowflake" })
+                        : OauthCallbackPage.error(error, { provider: "Snowflake" }),
                   )
               },
             })

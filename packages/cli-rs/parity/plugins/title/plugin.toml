@@ -1,5 +1,5 @@
 # The P0b title plugin's opencode-native side, which parity/scenarios/P.0b/fixture.ts installs beside `tui.ts`: the TS
-# client loads `tui.ts`, opencode-native this Luau plugin.
+# client loads `tui.ts`, opencode-native this script plugin.
 id = "parity.title"
 name = "P0b title"
 version = "0.1.0"

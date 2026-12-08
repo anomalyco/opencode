@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-// P-COMP fixtures for the model, agent, variant, speed, usage, model usage, and Go upsell dialogs (E.16):
+// P-COMP fixtures for the model, agent, variant, usage, model usage, and Go upsell dialogs (E.16):
 // crates/tui/tests/all/models.rs. Each dialog opens over the real TUI providers, LocalProvider included, against
 // the routes in parity/fixtures/E.16/server.json and the model.json below, which the Rust test serves too. Times
 // render in UTC here; the Rust test shifts each `resetsAt` by its local offset.
@@ -14,7 +14,6 @@ import type { JSX } from "solid-js"
 import { DialogAgent } from "../../../tui/src/component/dialog-agent"
 import { DialogGoUpsell } from "../../../tui/src/component/dialog-go-upsell"
 import { DialogModel } from "../../../tui/src/component/dialog-model"
-import { DialogSpeed } from "../../../tui/src/component/dialog-speed"
 import { DialogVariant } from "../../../tui/src/component/dialog-variant"
 import { DialogUsage, DialogUsageModel } from "../../../tui/src/component/usage"
 import { ConfigProvider } from "../../../tui/src/config"
@@ -49,7 +48,6 @@ const model = (
     variants?: string[]
     context?: number
     status?: string
-    speed?: { base: string; id: string; faster: boolean }
   } = {},
 ) => ({
   id,
@@ -63,7 +61,6 @@ const model = (
   limit: { context: extra.context ?? 200_000, output: 32_000 },
   time: { released: 0 },
   variants: (extra.variants ?? []).map((id) => ({ id })),
-  ...(extra.speed ? { experimental: { speed: extra.speed } } : {}),
 })
 
 const provider = (id: string, name: string, integrationID?: string) => ({
@@ -104,15 +101,6 @@ const budget = (id: string, extra: Record<string, unknown>) => ({
 export const server = {
   "/api/model": [
     model("anthropic", "claude-sonnet", "Claude Sonnet", 3, { variants: ["low", "high"] }),
-    // Claude Sonnet served slower and faster: speeds of it, which the model list leaves out.
-    model("anthropic", "claude-sonnet-flex", "Claude Sonnet Flex", 1.5, {
-      variants: ["low", "high"],
-      speed: { base: "claude-sonnet", id: "flex", faster: false },
-    }),
-    model("anthropic", "claude-sonnet-fast", "Claude Sonnet Fast", 6, {
-      variants: ["low", "high"],
-      speed: { base: "claude-sonnet", id: "fast", faster: true },
-    }),
     model("anthropic", "claude-haiku", "Claude Haiku", 1),
     model("openai", "gpt-5", "GPT-5", 1.25),
     model("openai", "gpt-4", "GPT-4", 30, { status: "deprecated" }),
@@ -173,12 +161,16 @@ async function capture(options: {
   dialog: () => JSX.Element
   ready: (frame: string) => boolean
   act?: (setup: Setup) => Promise<void> | void
+  // The workspace's Go allowance.
+  go?: Record<"rolling" | "weekly" | "monthly", { percent: number; limited: boolean; resetsAt: number }>
   // Whether the terminal reports 24-bit color, which picks the Go upsell art's glyphs (DLG07).
   rgb?: boolean
 }) {
   const state = await mkdtemp(path.join(tmpdir(), "opencode-e16-"))
   await Bun.write(path.join(state, "model.json"), JSON.stringify(preferences))
   const calls = createFetch((url) => {
+    if (options.go && url.pathname === "/api/experimental/usage/limits")
+      return json({ location, data: { ...server[url.pathname], go: options.go } })
     const data = server[url.pathname as keyof typeof server]
     if (data) return json({ location, data })
     if (url.pathname === "/api/config") return json([])
@@ -277,7 +269,6 @@ await capture({
 })
 await capture({ ...size, fixture: "agent", dialog: () => <DialogAgent />, ready: (f) => f.includes("plan") })
 await capture({ ...size, fixture: "variant", dialog: () => <DialogVariant />, ready: (f) => f.includes("high") })
-await capture({ ...size, fixture: "speed", dialog: () => <DialogSpeed />, ready: (f) => f.includes("Standard") })
 await capture({ ...size, fixture: "usage", dialog: () => <DialogUsage />, ready: (f) => f.includes("left") })
 await capture({
   ...size,
@@ -285,6 +276,17 @@ await capture({
   dialog: () => <DialogUsage />,
   ready: (f) => f.includes("left"),
   act: (setup) => setup.mockInput.pressArrow("down"),
+})
+await capture({
+  ...size,
+  fixture: "usage-go",
+  dialog: () => <DialogUsage />,
+  ready: (f) => f.includes("5-hour"),
+  go: {
+    rolling: { percent: 100, limited: true, resetsAt },
+    weekly: { percent: 61.5, limited: false, resetsAt },
+    monthly: { percent: 0.4, limited: false, resetsAt },
+  },
 })
 await capture({
   ...size,

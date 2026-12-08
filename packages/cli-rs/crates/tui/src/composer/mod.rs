@@ -52,8 +52,11 @@ struct Inner {
     session: SessionID,
     root: View,
     panel: View,
-    header: View,
-    body: View,
+    tab_bar: View,
+    tab_labels: RefCell<Vec<(Tab, Text)>>,
+    esc: Text,
+    empty: Text,
+    rows: Vec<RowSlot>,
     footer: View,
     requested: Cell<bool>,
     tab: Cell<Option<Tab>>,
@@ -81,8 +84,16 @@ impl Composer {
     pub fn new(tui: &Tui, session: &SessionID, on_toggle: OnToggle) -> Self {
         let app = &tui.app;
         let theme = tui.page();
-        let header = View::new(app).row().justify(Justify::SpaceBetween).padding_edge(Edge::Left, 1);
-        let body = View::new(app).column().shrink(0.0).height(ROWS as u32);
+        let tab_bar = View::new(app).row().gap(2);
+        let esc = Text::new(app, "esc").mouse_pointer(MousePointer::POINTER);
+        let header =
+            View::new(app).row().justify(Justify::SpaceBetween).padding_edge(Edge::Left, 1).child(&tab_bar).child(&esc);
+        let empty = Text::new(app, "").visible(false);
+        let rows: Vec<RowSlot> = (0..ROWS).map(|_| RowSlot::new(app)).collect();
+        let body = View::new(app).column().shrink(0.0).height(ROWS as u32).child(&empty);
+        for row in &rows {
+            body.add(&row.view);
+        }
         let footer = View::new(app).row().gap(2).padding_edge(Edge::Left, 1).shrink(0.0);
         let panel = View::new(app)
             .column()
@@ -99,8 +110,11 @@ impl Composer {
             session: session.clone(),
             root,
             panel,
-            header,
-            body,
+            tab_bar,
+            tab_labels: RefCell::default(),
+            esc,
+            empty,
+            rows,
             footer,
             requested: Cell::new(false),
             tab: Cell::new(None),
@@ -121,6 +135,7 @@ impl Composer {
             mode: RefCell::default(),
             layers: RefCell::default(),
         });
+        inner.wire_mouse();
         inner.paint(&theme);
         inner.register(tui);
         tui.terminals.set_picker(Some(Rc::new(bind!(inner, |inner, tui| inner.show(tui, Some(Tab::Terminals))))));
@@ -169,8 +184,55 @@ impl Drop for Composer {
 }
 
 impl Inner {
+    fn wire_mouse(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.esc.on_mouse(move |_, event| {
+            if !matches!(event.kind, MouseEventKind::Up(_)) {
+                return;
+            }
+            let Some(inner) = weak.upgrade() else { return };
+            let Some(tui) = inner.tui.upgrade() else { return };
+            tui.app.defer(bind!(inner, |inner, _| {
+                if let Some(tui) = inner.tui.upgrade() {
+                    inner.close(&tui);
+                }
+            }));
+        });
+        for (slot, row) in self.rows.iter().enumerate() {
+            let weak = Rc::downgrade(self);
+            row.view.on_mouse(move |_, event| {
+                let Some(inner) = weak.upgrade() else { return };
+                let Some(tui) = inner.tui.upgrade() else { return };
+                match event.kind {
+                    MouseEventKind::Moved => inner.hover_row(&tui, slot),
+                    MouseEventKind::Up(_) => inner.click_row(&tui, slot),
+                    _ => {}
+                }
+            });
+        }
+    }
+
+    fn hover_row(self: &Rc<Self>, tui: &Tui, slot: usize) {
+        match self.active.get() {
+            Tab::Subagents => subagents::hover(self, tui, slot),
+            Tab::Shell => shell::hover(self, tui, slot),
+            Tab::Scripts => scripts::hover(self, tui, slot),
+            Tab::Terminals => terminals::hover(self, tui, slot),
+        }
+    }
+
+    fn click_row(self: &Rc<Self>, tui: &Tui, slot: usize) {
+        match self.active.get() {
+            Tab::Subagents => subagents::click(self, tui, slot),
+            Tab::Shell => shell::click(self, tui, slot),
+            Tab::Scripts => {}
+            Tab::Terminals => terminals::click(self, tui, slot),
+        }
+    }
+
     fn paint(&self, theme: &Theme) {
         self.panel.border_color(theme.border.base).bg(theme.background.raised.base);
+        self.esc.fg(theme.text.muted);
     }
 
     fn register(self: &Rc<Self>, tui: &Tui) {
@@ -358,63 +420,80 @@ impl Inner {
         }));
     }
 
+    fn draw_header(self: &Rc<Self>, tui: &Tui, theme: &Theme, tabs: &[Tab]) {
+        let same = {
+            let current = self.tab_labels.borrow();
+            current.len() == tabs.len() && current.iter().zip(tabs).all(|((drawn, _), tab)| drawn == tab)
+        };
+        if !same {
+            self.tab_bar.clear();
+            let clickable = tabs.len() > 1;
+            let mut built = Vec::with_capacity(tabs.len());
+            for &tab in tabs {
+                let label = Text::new(&tui.app, tab.label());
+                if clickable {
+                    let weak = Rc::downgrade(self);
+                    label.mouse_pointer(MousePointer::POINTER).on_mouse(move |_, event| {
+                        if !matches!(event.kind, MouseEventKind::Up(_)) {
+                            return;
+                        }
+                        let Some(inner) = weak.upgrade() else { return };
+                        let Some(tui) = inner.tui.upgrade() else { return };
+                        inner.active.set(tab);
+                        inner.chosen.set(true);
+                        inner.redraw_later(&tui);
+                    });
+                }
+                self.tab_bar.add(&label);
+                built.push((tab, label));
+            }
+            *self.tab_labels.borrow_mut() = built;
+        }
+        let active_tab = self.active.get();
+        let multi = tabs.len() > 1;
+        for (tab, label) in self.tab_labels.borrow().iter() {
+            let active = !multi || *tab == active_tab;
+            label.fg(if active { theme.text.base } else { theme.text.muted }).attributes(if active {
+                Attributes::BOLD
+            } else {
+                Attributes::NONE
+            });
+        }
+        self.esc.fg(theme.text.muted);
+    }
+
     fn draw(self: &Rc<Self>, tui: &Tui) {
         let app = &tui.app;
         let theme = tui.page();
         let tabs = self.tabs.borrow().clone();
-        self.header.clear();
-        if tabs.len() > 1 {
-            let labels = View::new(app).row().gap(2);
-            for tab in &tabs {
-                let active = *tab == self.active.get();
-                let label = Text::new(app, tab.label()).fg(if active { theme.text.base } else { theme.text.muted });
-                if active {
-                    label.bold();
-                }
-                let (weak, tab) = (Rc::downgrade(self), *tab);
-                label.on_mouse(move |_, event| {
-                    if !matches!(event.kind, MouseEventKind::Up(_)) {
-                        return;
-                    }
-                    let Some(inner) = weak.upgrade() else { return };
-                    let Some(tui) = inner.tui.upgrade() else { return };
-                    inner.active.set(tab);
-                    inner.chosen.set(true);
-                    inner.redraw_later(&tui);
-                });
-                labels.add(&label);
-            }
-            self.header.add(&labels);
-        } else {
-            let label = tabs.first().map_or("", |tab| tab.label());
-            self.header.add(&Text::new(app, label).fg(theme.text.base).bold());
-        }
-        let esc = Text::new(app, "esc").fg(theme.text.muted);
-        let weak = Rc::downgrade(self);
-        esc.mouse_pointer(MousePointer::POINTER).on_mouse(move |_, event| {
-            if !matches!(event.kind, MouseEventKind::Up(_)) {
-                return;
-            }
-            let Some(inner) = weak.upgrade() else { return };
-            let Some(tui) = inner.tui.upgrade() else { return };
-            tui.app.defer(bind!(inner, |inner, _| {
-                if let Some(tui) = inner.tui.upgrade() {
-                    inner.close(&tui);
-                }
-            }));
-        });
-        self.header.add(&esc);
+        self.draw_header(tui, &theme, &tabs);
 
-        self.body.clear();
-        let hints = match self.active.get() {
-            Tab::Subagents => subagents::draw(self, tui, &theme),
-            Tab::Shell => shell::draw(self, tui, &theme),
-            Tab::Scripts => scripts::draw(self, tui, &theme),
-            Tab::Terminals => terminals::draw(self, tui, &theme),
+        let page = match self.active.get() {
+            Tab::Subagents => subagents::page(self, tui),
+            Tab::Shell => shell::page(self, tui),
+            Tab::Scripts => scripts::page(self, tui),
+            Tab::Terminals => terminals::page(self, tui),
         };
+        match &page.empty {
+            Some(message) => {
+                self.empty.set_text(message.as_str()).fg(theme.text.muted).visible(true);
+                for slot in &self.rows {
+                    slot.view.visible(false);
+                }
+            }
+            None => {
+                self.empty.visible(false);
+                for (slot, item) in self.rows.iter().zip(&page.rows) {
+                    slot.apply(&theme, item);
+                }
+                for slot in &self.rows[page.rows.len().min(self.rows.len())..] {
+                    slot.view.visible(false);
+                }
+            }
+        }
 
         self.footer.clear();
-        let mut hints: Vec<(String, String)> = hints;
+        let mut hints = page.hints;
         if tabs.len() > 1 {
             hints.push(("tabs".to_owned(), "←/→".to_owned()));
         }
@@ -438,52 +517,72 @@ enum RowState {
     Base,
 }
 
-struct Label {
+struct Row {
+    state: RowState,
     text: String,
     status: Option<String>,
-    truncate: bool,
-    /// Columns between the text and the status.
-    gap: u32,
+    clickable: bool,
 }
 
-fn row(
-    tui: &Tui,
-    theme: &Theme,
-    state: RowState,
-    label: Label,
-    hover: impl Fn() + 'static,
-    click: impl Fn() + 'static,
-) -> View {
-    let app = &tui.app;
-    let (background, foreground) = match state {
-        RowState::Focused => (theme.background.action.primary.focused, theme.text.action.primary.focused),
-        RowState::Selected => (theme.background.action.primary.selected, theme.text.action.primary.selected),
-        RowState::Base => (theme.background.action.primary.base, theme.text.action.primary.base),
-    };
-    let text = Text::new(app, label.text).fg(foreground).wrap(WrapMode::None).truncate(label.truncate);
-    if state == RowState::Focused {
-        text.bold();
+struct Page {
+    empty: Option<String>,
+    rows: Vec<Row>,
+    hints: Vec<(String, String)>,
+}
+
+struct RowSlot {
+    view: View,
+    text: Text,
+    status: Text,
+    clickable: Cell<bool>,
+}
+
+impl RowSlot {
+    fn new(app: &App) -> Self {
+        let text = Text::new(app, "").wrap(WrapMode::None).truncate(true).min_width(0);
+        let status = Text::new(app, "").wrap(WrapMode::None).shrink(0.0).visible(false);
+        let view = View::new(app)
+            .row()
+            .padding_edge(Edge::Left, 1)
+            .padding_edge(Edge::Right, 1)
+            .visible(false)
+            .child(&View::new(app).row().grow(1.0).min_width(0).child(&text))
+            .child(&status);
+        view.mouse_pointer(MousePointer::POINTER);
+        Self { view, text, status, clickable: Cell::new(true) }
     }
-    let view = View::new(app)
-        .row()
-        .gap(label.gap)
-        .padding_edge(Edge::Left, 1)
-        .padding_edge(Edge::Right, 1)
-        .bg(background)
-        .child(&View::new(app).row().grow(1.0).min_width(0).child(&text));
-    if let Some(status) = label.status {
-        view.add(
-            &Text::new(app, status)
-                .fg(if state == RowState::Focused { theme.text.action.primary.focused } else { theme.text.muted })
-                .wrap(WrapMode::None),
-        );
+
+    fn apply(&self, theme: &Theme, item: &Row) {
+        let (background, foreground) = match item.state {
+            RowState::Focused => (theme.background.action.primary.focused, theme.text.action.primary.focused),
+            RowState::Selected => (theme.background.action.primary.selected, theme.text.action.primary.selected),
+            RowState::Base => (theme.background.action.primary.base, theme.text.action.primary.base),
+        };
+        self.view.gap(u32::from(item.status.is_some())).bg(background).visible(true);
+        if self.clickable.replace(item.clickable) != item.clickable {
+            self.view.mouse_pointer(opencode_ui::click_pointer(item.clickable));
+        }
+        self.text.set_text(item.text.as_str()).fg(foreground).attributes(if item.state == RowState::Focused {
+            Attributes::BOLD
+        } else {
+            Attributes::NONE
+        });
+        match &item.status {
+            Some(status) => {
+                self.status
+                    .set_text(status.as_str())
+                    .fg(if item.state == RowState::Focused {
+                        theme.text.action.primary.focused
+                    } else {
+                        theme.text.muted
+                    })
+                    .visible(true);
+            }
+            None => {
+                self.status.visible(false);
+            }
+        }
     }
-    view.mouse_pointer(MousePointer::POINTER).on_mouse(move |_, event| match event.kind {
-        MouseEventKind::Moved => hover(),
-        MouseEventKind::Up(_) => click(),
-        _ => {}
-    });
-    view
 }
 
 /// The tab to make active in an open picker, or `None` to keep it: on opening or a new requested tab, the requested
@@ -509,12 +608,12 @@ pub(crate) fn busy(state: &opencode_store::State, session: &SessionID) -> (usize
     (scripts, subagents, state.session_shells(session).len())
 }
 
-/// The tab the picker opens on when nothing asks for one (TS `busyTab`): the first that has something running, else
-/// Subagents.
+/// The tab the picker opens on when nothing asks for one (TS `busyTab`): Subagents while one runs, even under the
+/// Code Mode script that started it, then Scripts, then Shell, else Subagents.
 pub(crate) fn busy_tab(scripts: usize, subagents: usize, shells: usize) -> &'static str {
     match (scripts, subagents, shells) {
-        (1.., _, _) => "scripts",
         (_, 1.., _) => "subagents",
+        (1.., _, _) => "scripts",
         (_, _, 1..) => "shell",
         _ => "subagents",
     }
@@ -530,10 +629,21 @@ fn clamp_offset(y: isize, len: usize) -> usize {
     y.clamp(0, len.saturating_sub(ROWS) as isize) as usize
 }
 
-fn empty(tui: &Tui, theme: &Theme, text: String) -> Text {
-    Text::new(&tui.app, text).fg(theme.text.muted)
-}
-
 fn split_border() -> [char; 11] {
     [' ', ' ', ' ', ' ', ' ', '┃', ' ', ' ', ' ', ' ', ' ']
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Down opens on running subagents whatever else runs.
+    #[test]
+    fn running_subagents_come_first() {
+        for scripts in 0..3 {
+            for shells in 0..3 {
+                assert_eq!(busy_tab(scripts, 1, shells), "subagents", "{scripts} scripts, {shells} shells");
+            }
+        }
+    }
 }

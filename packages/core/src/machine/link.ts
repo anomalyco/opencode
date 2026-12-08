@@ -1,13 +1,14 @@
 export * as Link from "./link.js"
 
 import { Cause, Effect, Option, Result, Schema } from "effect"
+import type { Scope } from "effect"
 import { Environment } from "../environment/index.js"
 import { Frames } from "./frames.js"
 import { Identity } from "./identity.js"
 import { Machine } from "./index.js"
 import { Machines } from "./machines.js"
 import { Noise } from "./noise.js"
-import { FromWorker, Hello, ToWorker } from "./wire.js"
+import { FromWorker, Hello, ToWorker, WORKER_VERSION } from "./wire.js"
 
 // The handshake that opens a link between the home (the OpenCode server) and a machine that connects to it: a worker
 // today, any client later. The side that opens the connection calls `dial`; the home calls `accept`. Both end holding
@@ -55,6 +56,13 @@ const THIRD = KEY + TAG + (KEY + SIGNATURE + 1 + KEY) + TAG
 const DEADLINE = "10 seconds"
 /** Each direction rekeys after this many transport messages: 2^20 frames of at most 64 KiB is 64 GiB per AES-GCM key. */
 const REKEY_INTERVAL = 2 ** 20
+/** Large file writes yield the outbound lane to control, interactive, and metadata traffic. */
+const BULK_WRITE_THRESHOLD = 16 * 1024
+
+const prioritizeToWorker = (message: ToWorker) =>
+  message.type !== "fs" ||
+  (message.call !== "write" && message.call !== "append") ||
+  message.bytes.byteLength <= BULK_WRITE_THRESHOLD
 
 /** A CipherState as JSON: its key in base64url and its nonce in decimal, so a nonce past 2^53 keeps every digit. */
 const CipherStateSnapshot = Schema.Struct({ key: Schema.Uint8ArrayFromBase64Url, nonce: Schema.BigIntFromString })
@@ -68,6 +76,11 @@ const CipherStateSnapshot = Schema.Struct({ key: Schema.Uint8ArrayFromBase64Url,
 export const Resumable = Schema.Struct({
   machine: Environment.ID,
   hello: Hello,
+  /**
+   * The worker key the handshake proved, base64url. Absent in a state saved before it was carried, whose link is still
+   * the one that key proved when it was opened.
+   */
+  key: Schema.optionalKey(Schema.String),
   transport: Schema.Struct({ send: CipherStateSnapshot, receive: CipherStateSnapshot }),
 })
 export type Resumable = typeof Resumable.Type
@@ -80,6 +93,11 @@ export interface ServeOptions {
    * called during the handshake: a link cut before its hello cannot be resumed.
    */
   readonly persist?: (state: Resumable | undefined) => void
+  /**
+   * Called once `hello-refused` has been handed to the carrier, so an endpoint that drops refused handshakes at once
+   * can close gracefully when an authenticated worker's hello was rejected and let the hint reach it.
+   */
+  readonly helloRefused?: () => void
 }
 
 /** The carrier ended: the connection under it closed. */
@@ -174,7 +192,8 @@ const refuse = (step: string) => (cause: Cause.Cause<unknown>) =>
 export const accept = Effect.fn("Link.accept")(
   function* (carrier: Carrier, fixed: Fixed = {}) {
     const machines = yield* Machines.Service
-    const accepted = yield* handshake(carrier, authenticateMachine(machines), fixed)
+    const identity = yield* Identity.Service
+    const accepted = yield* handshake(carrier, authenticateMachine(machines), fixed, identity)
     return { machine: accepted.machine, send: accepted.ciphers.send, receive: accepted.ciphers.receive }
   },
   Effect.timeout(DEADLINE),
@@ -208,15 +227,35 @@ const serveWith = Effect.fnUntraced(function* (
   refused: (machine: Environment.ID, reason: Machine.Refusal) => Effect.Effect<void>,
   fixed: Fixed,
   options: ServeOptions,
+  identity: Identity.Signer,
 ) {
   const accepted = yield* Effect.gen(function* () {
-    const accepted = yield* handshake(carrier, authenticate, fixed)
+    const accepted = yield* handshake(carrier, authenticate, fixed, identity)
     return { ...accepted, first: yield* Frames.read(carrier, accepted.ciphers.receive) }
   }).pipe(Effect.timeout(DEADLINE), Effect.catchCause(refuse("Link.serve")))
   const parsed = parseHello(accepted.first)
   if (parsed._tag === "Rejected") {
     yield* logRefusal(accepted.machine, parsed.reason)
     yield* refused(accepted.machine, parsed.reason)
+    // Tells a worker on another protocol which protocols this home speaks and, when it is the older one, a version it
+    // would serve, so it can update itself. Best effort: the refusal stands whether or not this reaches it.
+    if (parsed.reason.type === "protocol-mismatch") {
+      const sent = yield* toWorker
+        .encode({
+          type: "hello-refused",
+          reason: "protocol-mismatch",
+          minProtocol: PROTOCOL,
+          maxProtocol: PROTOCOL,
+          ...(parsed.reason.worker < parsed.reason.server ? { recommendedVersion: WORKER_VERSION } : {}),
+        })
+        .pipe(
+          Effect.flatMap((bytes) => Frames.write(carrier, accepted.ciphers.send, bytes)),
+          Effect.as(true),
+          Effect.timeout(DEADLINE),
+          Effect.orElseSucceed(() => false),
+        )
+      if (sent) options.helloRefused?.()
+    }
     return yield* new Refused()
   }
   return yield* open(carrier, { ...accepted, hello: parsed.hello }, options)
@@ -228,21 +267,32 @@ const open = Effect.fnUntraced(function* (
   link: {
     readonly machine: Environment.ID
     readonly hello: Hello
+    readonly key?: string
     readonly transport: Noise.Transport
     readonly ciphers: Frames.Ciphers
   },
   options: ServeOptions,
 ) {
   const persist = options.persist
-  const half = { sending: false, receiving: false }
+  const state = { sending: false, receiving: false, cleared: false }
+  const clear = () => {
+    if (!persist || state.cleared) return
+    state.cleared = true
+    persist(undefined)
+  }
   const save = () => {
+    if (!persist) return
+    if (state.sending || state.receiving) return clear()
     // A failed cipher ends the link: nothing is resumable.
     const transport = link.transport.snapshot()
-    persist?.(
-      Result.isSuccess(transport) && !half.sending && !half.receiving
-        ? { machine: link.machine, hello: link.hello, transport: transport.success }
-        : undefined,
-    )
+    if (Result.isFailure(transport)) return clear()
+    state.cleared = false
+    persist({
+      machine: link.machine,
+      hello: link.hello,
+      ...(link.key === undefined ? {} : { key: link.key }),
+      transport: transport.success,
+    })
   }
   save()
   const ciphers: Frames.Ciphers = persist
@@ -250,7 +300,7 @@ const open = Effect.fnUntraced(function* (
         send: {
           encrypt: (plaintext) => {
             const result = link.ciphers.send.encrypt(plaintext)
-            half.sending = Result.isSuccess(result) && Frames.continues(plaintext)
+            state.sending = Result.isSuccess(result) && Frames.continues(plaintext)
             save()
             return result
           },
@@ -258,17 +308,23 @@ const open = Effect.fnUntraced(function* (
         receive: {
           decrypt: (ciphertext) => {
             const result = link.ciphers.receive.decrypt(ciphertext)
-            half.receiving = Result.isSuccess(result) && Frames.continues(result.success)
+            state.receiving = Result.isSuccess(result) && Frames.continues(result.success)
             save()
             return result
           },
         },
       }
     : link.ciphers
-  const frames = yield* Frames.open(carrier, ciphers, workerCodec)
+  const frames = yield* Frames.open(carrier, ciphers, workerCodec, { prioritize: prioritizeToWorker })
   return {
     machine: link.machine,
-    connection: { hello: link.hello, send: frames.send, messages: frames.messages, describe: carrier.describe },
+    connection: {
+      hello: link.hello,
+      ...(link.key === undefined ? {} : { key: link.key }),
+      send: frames.send,
+      messages: frames.messages,
+      describe: carrier.describe,
+    },
   }
 })
 
@@ -278,7 +334,8 @@ const open = Effect.fnUntraced(function* (
  * Runs `accept`'s handshake, then requires the worker's first message to be a valid hello, all inside the same ten
  * seconds. Returns the machine the handshake proved, which the hello cannot change, and a `Connection` for the driver:
  * the caller serves it with `Machines.connect(machine, connection)` in the scope the link's fibers live in, and closes
- * that scope and the carrier once it returns. Anything else before that is `Refused`, as with `accept`.
+ * that scope and the carrier once it returns. Anything else before that is `Refused`, as with `accept`, except that a
+ * paired worker whose hello fails with a protocol mismatch is sent a best-effort `hello-refused` hint first.
  */
 export const serve = Effect.fn("Link.serve")(function* (
   carrier: Carrier,
@@ -286,7 +343,8 @@ export const serve = Effect.fn("Link.serve")(function* (
   options: ServeOptions = {},
 ) {
   const machines = yield* Machines.Service
-  return yield* serveWith(carrier, authenticateMachine(machines), machines.refuse, fixed, options)
+  const identity = yield* Identity.Service
+  return yield* serveWith(carrier, authenticateMachine(machines), machines.refuse, fixed, options, identity)
 })
 
 /**
@@ -310,17 +368,31 @@ export const resume = Effect.fn("Link.resume")(function* (
     sent: Number(state.transport.send.nonce % BigInt(interval)),
     received: Number(state.transport.receive.nonce % BigInt(interval)),
   })
-  return yield* open(carrier, { machine: state.machine, hello: state.hello, transport, ciphers }, options)
+  return yield* open(
+    carrier,
+    {
+      machine: state.machine,
+      hello: state.hello,
+      ...(state.key === undefined ? {} : { key: state.key }),
+      transport,
+      ciphers,
+    },
+    options,
+  )
 })
 
-/**
- * Serves a direct (pull-mode or relay-bridged) link to a worker whose Ed25519 public key `peerKey` is already
- * pinned by the caller (e.g. a cloud VM or sandbox binding), without consulting `Machines.Service`.
- */
-export const serveDirect = Effect.fn("Link.serveDirect")(function* (
+export interface ServeDirectOptions {
+  readonly machine: Environment.ID
+  readonly peerKey: Uint8Array
+  /** Explicit host-identity signer; when omitted, reads `Identity.Service` from context. */
+  readonly hostIdentity?: Identity.Signer
+}
+
+const serveDirectWithIdentity = Effect.fn("Link.serveDirect")(function* (
   carrier: Carrier,
   options: { readonly machine: Environment.ID; readonly peerKey: Uint8Array },
-  fixed: Fixed = {},
+  fixed: Fixed,
+  identity: Identity.Signer,
 ) {
   const expected = new Uint8Array(options.peerKey)
   if (expected.length !== KEY) return yield* new Refused()
@@ -331,11 +403,41 @@ export const serveDirect = Effect.fn("Link.serveDirect")(function* (
     () => Effect.void,
     fixed,
     {},
+    identity,
   )
 })
 
-const handshake = Effect.fnUntraced(function* (carrier: Carrier, authenticate: Authenticate, fixed: Fixed) {
-  const identity = yield* Identity.Service
+type DirectServed = Effect.Success<ReturnType<typeof serveDirectWithIdentity>>
+
+/**
+ * Serves a direct (pull-mode or relay-bridged) link to a worker whose Ed25519 public key `peerKey` is already
+ * pinned by the caller (e.g. a cloud VM or sandbox binding), without consulting `Machines.Service`.
+ */
+export function serveDirect(
+  carrier: Carrier,
+  options: ServeDirectOptions & { readonly hostIdentity: Identity.Signer },
+  fixed?: Fixed,
+): Effect.Effect<DirectServed, Refused, Scope.Scope>
+export function serveDirect(
+  carrier: Carrier,
+  options: ServeDirectOptions,
+  fixed?: Fixed,
+): Effect.Effect<DirectServed, Refused, Scope.Scope | Identity.Service>
+export function serveDirect(
+  carrier: Carrier,
+  options: ServeDirectOptions,
+  fixed: Fixed = {},
+): Effect.Effect<DirectServed, Refused, Scope.Scope | Identity.Service> {
+  if (options.hostIdentity) return serveDirectWithIdentity(carrier, options, fixed, options.hostIdentity)
+  return Effect.flatMap(Identity.Service, (identity) => serveDirectWithIdentity(carrier, options, fixed, identity))
+}
+
+const handshake = Effect.fnUntraced(function* (
+  carrier: Carrier,
+  authenticate: Authenticate,
+  fixed: Fixed,
+  identity: Identity.Signer,
+) {
   const local = fixed.static ?? Noise.generateKeyPair()
   const noise = yield* Effect.fromResult(
     Noise.handshake({ initiator: false, prologue: PROLOGUE, static: local, ephemeral: fixed.ephemeral }),
@@ -355,7 +457,7 @@ const handshake = Effect.fnUntraced(function* (carrier: Carrier, authenticate: A
   const transport = yield* Effect.fromResult(noise.split())
   const ciphers = Frames.rekeying(transport, fixed.rekeyInterval ?? REKEY_INTERVAL)
   yield* carrier.send(yield* Effect.fromResult(ciphers.send.encrypt(text(toWelcomeName(machine)))))
-  return { machine, transport, ciphers }
+  return { machine, key: Buffer.from(key).toString("base64url"), transport, ciphers }
 })
 
 /**

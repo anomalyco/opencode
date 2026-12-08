@@ -13,6 +13,7 @@ import type { MCPDomain } from "./mcp.js"
 import type { ModelDomain } from "./model.js"
 import type { PermissionDomain } from "./permission.js"
 import type { ProviderDomain } from "./provider.js"
+import type { ExperimentalPushDomain } from "./push.js"
 import type { ReferenceDomain } from "./reference.js"
 import type { RpcDomain } from "./rpc.js"
 import type { SessionDomain } from "./session.js"
@@ -40,6 +41,8 @@ export interface Context {
     readonly artifact: ExperimentalArtifactDomain
     /** Create, list and delete automations. Creation fails while automations are off where they would run. */
     readonly automation: Pick<OpenCodeClient["experimental"]["automation"], "create" | "list" | "delete">
+    /** Send phone notifications, and edit or drop them before they are sent. */
+    readonly push: ExperimentalPushDomain
   }
   readonly integration: IntegrationDomain
   readonly mcp: MCPDomain

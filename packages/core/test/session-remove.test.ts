@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer, Scope } from "effect"
+import { Context, Effect, Layer, Scope } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { Form } from "@opencode/core/form"
 import { Instance } from "@opencode/core/instance/service"
 import { Location } from "@opencode/core/location"
 import { Project } from "@opencode/core/project"
@@ -100,6 +101,30 @@ describe("Session.remove", () => {
       expect(transportScopes.size).toBe(1)
       expect(yield* locations.keys).toEqual([])
       expect((yield* sessions.list()).data).toEqual([])
+    }),
+  )
+
+  it.effect("clears the pending forms a removed session owned", () =>
+    Effect.gen(function* () {
+      const temporary = yield* tmpdirScoped()
+      const location = Location.Ref.make({ directory: AbsolutePath.make(temporary.path) })
+      const session = yield* Session.Service
+      const parent = yield* session.create({ location })
+      const locations = yield* LocationServiceMap.Service
+      const context = yield* Effect.acquireRelease(locations.contextEffect(location), () =>
+        locations.invalidate(location),
+      )
+      const forms = Context.get(context, Form.Service)
+      const form = yield* forms.create({
+        sessionID: parent.id,
+        title: "Answer before deletion",
+        fields: [{ key: "answer", type: "string" }],
+      })
+      expect((yield* forms.list({ sessionID: parent.id })).map((item) => item.id)).toEqual([form.id])
+
+      yield* session.remove(parent.id)
+
+      expect(yield* forms.list({ sessionID: parent.id })).toEqual([])
     }),
   )
 

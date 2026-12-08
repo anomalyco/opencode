@@ -81,7 +81,7 @@ export function SettingsServerUnavailable(props: {
               <Button
                 size="normal"
                 variant="neutral"
-                icon="refresh"
+                icon="outline-rotate-clockwise"
                 disabled={isServerRetrying(retryState())}
                 onClick={() => dispatch({ type: "retry.clicked" })}
               >

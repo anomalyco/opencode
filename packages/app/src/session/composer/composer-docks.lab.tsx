@@ -3,15 +3,15 @@ import {
   activeQuestionRequest,
   CurrentSessionProviders,
   editThenTestDocument,
-} from "@opencode/session-ui/storybook"
+} from "@opencode/session-ui/lab"
 import { SessionTimeline } from "@opencode/session-ui/timeline"
 import { motionTuning } from "@opencode/ui/motion-tuning"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
-import { createEffect, on, onCleanup } from "solid-js"
+import { createEffect, on, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { FormInfo } from "@opencode/client/promise"
 import { Composer } from "@/composer/composer"
-import { createPromptController } from "@/session/story-model"
+import { createPromptController } from "@/session/lab-model"
 import type { WebSearchRequestModel } from "@/session/requests/websearch"
 import type { SessionQueueView } from "./queue"
 import { SessionQueuePanel } from "./queue-panel"
@@ -43,7 +43,7 @@ const websearchRequest: FormInfo = {
   fields: [{ key: "choice", type: "string", required: true, custom: false }],
 }
 
-// The real composer region with its docks, queue and subagent bar, driven by the story's args or by its replay
+// The real composer region with its docks, queue and subagent bar, driven by the page's args or by its replay
 // buttons (the Lab shows them under Knobs → Composer → Docks). Answering, dismissing and Esc close docks the way they do in the app.
 function ComposerDocksPreview(props: DockArgs) {
   const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
@@ -166,7 +166,8 @@ function ComposerDocksPreview(props: DockArgs) {
   } satisfies SessionComposerRegionViewController
 
   const queue: SessionQueueView = {
-    rows: () => state.rows.map((index) => ({ id: `queued_${index}`, text: prompts[index]!, attachments: 0 })),
+    rows: () =>
+      state.rows.map((index) => ({ id: `queued_${index}`, text: prompts[index]!, quotes: 0, attachments: 0 })),
     editing: () => undefined,
     working: () => true,
     busy: () => false,
@@ -263,16 +264,21 @@ export const PermissionResponding = { args: { permission: true, responding: true
 
 export const Subagent = { args: { subagent: true } }
 
-// Opens a question, then answers it and dismisses the next one: the closes a reviewer should watch.
+// Opens a question, then picks an answer and dismisses it with ×: the close a reviewer should watch. The Lab doesn't run
+// `play`, so the steps run from the state itself, a moment after it mounts.
 export const AnsweredAndDismissed = {
   args: { question: true, queue: 2 },
-  play: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
-    const dock = () => canvasElement.querySelector('[data-component="dock-prompt"][data-kind="question"]')
-    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-    await wait(800)
-    dock()?.querySelector<HTMLElement>('[role="radio"]')?.click()
-    ;[...(dock()?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
-      .find((button) => button.getAttribute("aria-keyshortcuts") === "Escape")
-      ?.click()
+  render: (args: DockArgs) => {
+    onMount(() => {
+      const timer = setTimeout(() => {
+        const dock = document.querySelector('[data-component="session-question-dock"]')
+        dock?.querySelector<HTMLElement>('[role="option"], [role="radio"]')?.click()
+        dock?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="Escape"]')?.click()
+      }, 800)
+
+      onCleanup(() => clearTimeout(timer))
+    })
+
+    return <ComposerDocksPreview {...args} />
   },
 }

@@ -967,7 +967,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode ulandi",
   "provider.connect.console.noModels":
     "Hisobingiz ulandi, lekin bu Console ish maydonida mavjud modellar yo‘q. Uning sozlamalarini Console’da tekshiring, so‘ng yangilang.",
-  "provider.connect.console.modelsLoading": "Modellaringiz hali yuklanmoqda. Qayta tekshirish uchun yangilang.",
   "provider.connect.console.refresh": "Modellarni yangilash",
   "provider.connect.console.openingBrowser": "Brauzer ochilmoqda",
   "provider.connect.remote.label": "{{server}} da",
@@ -1390,8 +1389,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Endi {{account}} ishlatilmoqda.",
   "settings.providers.account.removed.title": "{{account}} olib tashlandi",
   "settings.providers.account.removed.description": "{{provider}} endi bu hisobdan foydalanmaydi.",
-  "settings.providers.console.available.one": "{{count}} ta provayder mavjud",
-  "settings.providers.console.available.other": "{{count}} ta provayder mavjud",
   "settings.providers.tag.account": "Hisob",
   "settings.models.enableAll": "Barcha modellarni yoqish",
   "settings.models.disableAll": "Barcha modellarni o‘chirish",

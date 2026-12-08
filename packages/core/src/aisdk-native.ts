@@ -5,6 +5,10 @@ import { isRecord } from "@opencode/util/record"
 import type { Provider } from "./provider.js"
 
 export const AISDK_PREFIX = "aisdk:"
+export const SAP_AI_CORE_PACKAGES: readonly string[] = [
+  "@jerome-benoit/sap-ai-provider-v2",
+  "@jerome-benoit/sap-ai-provider",
+]
 export const isAISDK = (value: string | undefined): value is string => value?.startsWith(AISDK_PREFIX) ?? false
 export const aisdk = (value: string) => (isAISDK(value) ? value : `${AISDK_PREFIX}${value}`)
 export function packageName(value: string): string

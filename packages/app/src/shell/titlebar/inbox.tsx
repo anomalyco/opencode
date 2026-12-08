@@ -1,6 +1,7 @@
-import { Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
 import {
+  createComputed,
   createContext,
   createEffect,
   createMemo,
@@ -33,10 +34,12 @@ import type { LocalProject } from "@/shell/state/layout"
 import { sessionTabTitle } from "./tab-title"
 import { sessionLabel, sessionTitle } from "@/session/title"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { RenameDialog } from "./project-session-row"
 import { createSessionInbox, inboxArchived, inboxWaiting, type InboxEntry, type InboxStatus } from "./inbox-model"
+import { inboxArchivedPassesCutoff, inboxPassesCutoff, reconcileInboxServerCutoffs } from "./inbox-cutoff"
 import { compareWorking, workingSince } from "./inbox-working"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useLayout } from "@/shell/state/layout"
@@ -55,6 +58,12 @@ const InboxState = Persistence.struct({
   recentExpanded: Schema.Boolean,
   archivedExpanded: Schema.Boolean,
   workingPlacement: Schema.Literals(["shelf", "inline"]),
+  serverCutoffs: Persistence.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.mutableKey(Schema.Finite.pipe(Schema.catchDecoding(() => Effect.succeed(Option.none())))),
+    ),
+  ),
 })
 
 const InboxNavigation = createContext<Accessor<string | undefined>>()
@@ -78,6 +87,17 @@ export function SidebarInbox() {
   })
 
   const shelf = () => state.workingPlacement === "shelf"
+
+  // Record per-server cutoffs once storage and servers have hydrated. Existing servers start at 0 (no cutoff);
+  // servers added afterwards start at `Date.now()` so their older history does not flood the inbox.
+  createComputed(() => {
+    if (!ready() || !servers.hydrated()) return
+
+    const scopes = servers.list.map((conn) => servers.scope(ServerConnection.key(conn)))
+    const next = reconcileInboxServerCutoffs(state.serverCutoffs, scopes, Date.now())
+
+    if (next) setState("serverCutoffs", next)
+  })
 
   const [announcement, setAnnouncement] = createStore({ text: "" })
 
@@ -144,9 +164,15 @@ export function SidebarInbox() {
 
     const active = rest.filter((entry) => !inboxArchived(entry))
 
+    const cutoff = (entry: InboxEntry) => state.serverCutoffs?.[entry.ctx.sdk.scope]
+
     // Unread results stay in Recent at their own place, so reading one doesn't move it.
     const settled = active
-      .filter((entry) => entry.status === "done" || entry.status === "failed" || entry.status === "ready")
+      .filter(
+        (entry) =>
+          (entry.status === "done" || entry.status === "failed" || entry.status === "ready") &&
+          inboxPassesCutoff(entry.session, entry.since, cutoff(entry)),
+      )
       .toSorted((a, b) => (b.since ?? 0) - (a.since ?? 0))
 
     const recent = [...top, ...(state.recentExpanded ? settled : settled.slice(0, RECENT_LIMIT))]
@@ -155,12 +181,19 @@ export function SidebarInbox() {
     const working = active.filter((entry) => entry.status === "working").toSorted(compareWorking)
 
     const archived = rest
-      .filter((entry) => inboxArchived(entry) && !inboxWaiting(entry))
+      .filter(
+        (entry) =>
+          inboxArchived(entry) &&
+          !inboxWaiting(entry) &&
+          (inbox.selected(entry) || inboxArchivedPassesCutoff(entry.session, cutoff(entry))),
+      )
       .toSorted((a, b) => (b.session.time.archived ?? 0) - (a.session.time.archived ?? 0))
 
-    const shown = [...needs, ...recent, ...working, ...(state.archivedExpanded ? archived : [])]
-
     const current = list.find((entry) => inbox.selected(entry))
+
+    const visibleArchived = state.archivedExpanded ? archived : archived.filter((entry) => entry.key === current?.key)
+
+    const shown = [...needs, ...recent, ...working, ...visibleArchived]
 
     return {
       needs,
@@ -181,6 +214,16 @@ export function SidebarInbox() {
   const workingRows = () =>
     state.workingExpanded ? sections().working : sections().working.filter((entry) => entry.key === selectedWorking())
 
+  const selectedArchived = createMemo(() => sections().archived.find((entry) => inbox.selected(entry))?.key)
+
+  // Collapsed, Archived still shows the selected session, so an open archived session stays under Archived.
+  const archivedPeek = () => !state.archivedExpanded && selectedArchived() !== undefined
+
+  const archivedRows = () =>
+    state.archivedExpanded
+      ? sections().archived
+      : sections().archived.filter((entry) => entry.key === selectedArchived())
+
   // The vertical tab strip's shortcuts, over the session rows in the order they show: ⌘1-9, ⌥↑/⌥↓ and ⇧⌥↑/⇧⌥↓.
   const rowRefs = new Map<string, HTMLElement>()
 
@@ -194,7 +237,7 @@ export function SidebarInbox() {
       ...visible.needs,
       ...visible.recent,
       ...(shelf() ? [] : working),
-      ...(state.archivedExpanded ? visible.archived : []),
+      ...archivedRows(),
       ...(shelf() ? working : []),
     ].map((entry) => entry.key)
   }
@@ -274,7 +317,7 @@ export function SidebarInbox() {
 
   // The store's own tab objects, so typing in a draft doesn't remount its row.
   const drafts = createMemo(() =>
-    tabs.store
+    tabs.visible
       .filter((tab): tab is DraftTab => {
         if (tab.type !== "draft") return false
 
@@ -461,9 +504,12 @@ export function SidebarInbox() {
       get count() {
         return sections().archived.length
       },
-      rows: () => rows(() => sections().archived),
+      rows: () => rows(archivedRows),
       get expanded() {
         return state.archivedExpanded
+      },
+      get peek() {
+        return archivedPeek()
       },
       onToggle: () => setState("archivedExpanded", !state.archivedExpanded),
     },
@@ -875,9 +921,21 @@ export function InboxSessionMenuItems(props: {
 
   const exporter = createSessionExporter()
 
+  const titleRegenerator = useSessionTitleRegenerator()
+
+  const target = () => ({ server: props.server, sessionID: props.session.id })
+
   return (
     <>
-      <Menu.Item onSelect={props.onRename}>{language.t("common.rename")}</Menu.Item>
+      <Menu.Item disabled={titleRegenerator.regenerating(target())} onSelect={props.onRename}>
+        {language.t("common.rename")}
+      </Menu.Item>
+      <Menu.Item
+        disabled={!!props.session.parentID || titleRegenerator.regenerating(target())}
+        onSelect={() => titleRegenerator.regenerate({ ...target(), previousTitle: props.session.title })}
+      >
+        {language.t("common.regenerateTitle")}
+      </Menu.Item>
       <Menu.Item onSelect={props.onTogglePin}>
         {language.t(props.pinned ? "sidebar.recent.unpin" : "sidebar.recent.pin")}
       </Menu.Item>

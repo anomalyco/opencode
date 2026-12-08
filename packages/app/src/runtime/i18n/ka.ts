@@ -961,7 +961,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode დაკავშირებულია",
   "provider.connect.console.noModels":
     "თქვენი ანგარიში დაკავშირებულია, მაგრამ Console-ის ამ სამუშაო სივრცეში ხელმისაწვდომი მოდელები არ არის. შეამოწმეთ მისი პარამეტრები Console-ში და განაახლეთ.",
-  "provider.connect.console.modelsLoading": "თქვენი მოდელები ჯერ კიდევ იტვირთება. ხელახლა შესამოწმებლად განაახლეთ.",
   "provider.connect.console.refresh": "მოდელების განახლება",
   "provider.connect.console.openingBrowser": "ბრაუზერი იხსნება",
   "provider.connect.remote.label": "{{server}}-ზე",
@@ -1376,8 +1375,6 @@ export const dict = {
   "settings.providers.account.switched.description": "ახლა გამოიყენება {{account}}.",
   "settings.providers.account.removed.title": "{{account}} წაიშალა",
   "settings.providers.account.removed.description": "{{provider}} აღარ გამოიყენებს ამ ანგარიშს.",
-  "settings.providers.console.available.one": "ხელმისაწვდომია {{count}} პროვაიდერი",
-  "settings.providers.console.available.other": "ხელმისაწვდომია {{count}} პროვაიდერი",
   "settings.providers.tag.account": "ანგარიში",
   "settings.models.enableAll": "ყველა მოდელის ჩართვა",
   "settings.models.disableAll": "ყველა მოდელის გამორთვა",

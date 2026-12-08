@@ -89,6 +89,7 @@ const memory = () => {
       ),
     pause: (id) => update(id, "paused"),
     resume: (id) => update(id, "active"),
+    runNow: find,
     remove: (id) => find(id).pipe(Effect.map(() => void rows.delete(id))),
     enabled: () => Effect.sync(() => config.enabled),
     tick: Effect.void,
@@ -327,6 +328,53 @@ describe("AutomationTools", () => {
         `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})"`,
       ])
       expect(list).toStartWith("Now: ")
+    }),
+  )
+
+  it.effect("formats every trigger and action variant in text summaries", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* setup()
+      const cases = [
+        {
+          trigger: { type: "at", at: "2026-10-27T14:00:00Z" },
+          action: { type: "shell", command: "echo once" },
+          triggerText: "at 2026-10-27T14:00:00Z",
+          actionText: `shell: "echo once"`,
+        },
+        {
+          trigger: { type: "every", every: "1 hour" },
+          action: { type: "prompt", prompt: "ping" },
+          triggerText: "every 1 hour",
+          actionText: `prompt ${sessionID}: "ping"`,
+        },
+        {
+          trigger: { type: "cron", cron: "0 9 * * 1-5" },
+          action: { type: "code", code: "await tools.slack.read_thread({})" },
+          triggerText: `cron "0 9 * * 1-5"`,
+          actionText: `code: "await tools.slack.read_thread({})"`,
+        },
+        {
+          trigger: { type: "event", server: "ci", event: "build.changed" },
+          action: { type: "prompt", prompt: "check", to: { subagent: "helper" } },
+          triggerText: "on ci build.changed",
+          actionText: `prompt subagent helper: "check"`,
+        },
+        {
+          trigger: { type: "every", every: "1 hour" },
+          action: { type: "prompt", prompt: "check", to: { subagent: "helper", model: "test/subagent#low" } },
+          triggerText: "every 1 hour",
+          actionText: `prompt subagent helper on test/subagent#low: "check"`,
+        },
+      ] as const
+      for (const item of cases) {
+        const text = yield* direct(registry, "automation_create", {
+          name: "summary",
+          trigger: item.trigger,
+          action: item.action,
+        })
+        expect(text).toContain(`: ${item.triggerText} (`)
+        expect(text).toContain(`, ${item.actionText}`)
+      }
     }),
   )
 

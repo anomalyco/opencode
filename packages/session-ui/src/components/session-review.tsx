@@ -142,7 +142,7 @@ function ReviewCommentMenu(props: {
       <Menu appearance="standard" gutter={4} placement="bottom-end">
         <Menu.Trigger
           as={IconButton}
-          icon={<Icon name="dot-grid" />}
+          icon={<Icon name="outline-dots" />}
           variant="ghost"
           size="small"
           class="size-6 rounded-md"

@@ -261,6 +261,20 @@ pub fn parse(text: &str) -> Option<&str> {
         .map(|mention| mention.id(text))
 }
 
+/// `parseSessionID` (`@opencode/util/session-mention`): direct session ID query (raw `ses_...` or
+/// `@session:ses_...`) for lookup inputs.
+pub fn parse_id(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(id) = parse(trimmed) {
+        return Some(id);
+    }
+    (trimmed.encode_utf16().count() > 20 && trimmed.starts_with("ses_") && !trimmed.chars().any(char::is_whitespace))
+        .then_some(trimmed)
+}
+
 /// A code span's text without its backticks and the space beside them (`/^`+\s?|\s?`+$/g`).
 fn strip_ticks(text: &str) -> &str {
     let text = match text.trim_start_matches('`') {
@@ -309,6 +323,17 @@ mod tests {
         assert!(found(&KNOWN.to_uppercase()).is_empty());
         assert!(found(&format!("{KNOWN}{KNOWN}")).is_empty());
         assert_eq!(found(&format!("{KNOWN}{prefixed}:{KNOWN}")), [KNOWN]);
+        for (input, expected) in [
+            (KNOWN, Some(KNOWN)),
+            (&format!("  {KNOWN}  "), Some(KNOWN)),
+            (&prefixed, Some(KNOWN)),
+            ("ses_12345678901234567", Some("ses_12345678901234567")),
+            ("ses_1234567890123456", None),
+            ("ses_with spaces in id", None),
+            ("hello", None),
+        ] {
+            assert_eq!(parse_id(input), expected, "{input:?}");
+        }
     }
 
     #[test]

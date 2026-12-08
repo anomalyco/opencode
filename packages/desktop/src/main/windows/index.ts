@@ -7,9 +7,13 @@ import { DesktopPaths } from "../paths"
 import { DesktopStorage } from "../storage"
 import { getStore } from "../storage/store"
 import { WINDOW_IDS_KEY } from "../storage/keys"
+import { WindowNavigate } from "../../shared/ipc-rpc/events"
 import { windowDataFile } from "../../shared/ipc-transport"
+import { normalizeSettingsUrl } from "../../shared/window-bootstrap"
+import { emitIpcEvent } from "../ipc-events"
 import { isQuitting, type State } from "../lifecycle/machine"
 import { windowArguments } from "./bootstrap"
+import { focusWindow } from "./focus"
 import {
   getBackgroundColor,
   getPinchZoomEnabled,
@@ -49,7 +53,13 @@ const registry = createWindowRegistry<BrowserWindow>({
   write: (ids) => getStore().set(WINDOW_IDS_KEY, ids),
 })
 
+const SETTINGS_WINDOW_ID = "settings"
+
 const opened = new Set<(win: BrowserWindow, id: string) => void>()
+
+const rendererOpened = new Set<(win: BrowserWindow, id: string) => void>()
+
+let settingsWin: BrowserWindow | undefined
 
 export {
   getBackgroundColor,
@@ -70,10 +80,10 @@ export {
 export function getLastFocusedWindow() {
   const focused = BrowserWindow.getFocusedWindow()
 
-  if (focused) return focused
+  if (focused && focused !== settingsWin) return focused
   const win = registry.lastFocused()
 
-  if (!win || win.isDestroyed()) return null
+  if (!win || win.isDestroyed()) return focused && !focused.isDestroyed() ? focused : null
 
   return win
 }
@@ -97,12 +107,30 @@ export function getMainWindows() {
   return registry.list().filter((win) => !win.isDestroyed())
 }
 
+/** Main windows plus the popped-out Settings window when open. */
+export function getRendererWindows() {
+  const main = getMainWindows()
+
+  if (!settingsWin || settingsWin.isDestroyed()) return main
+
+  return [...main, settingsWin]
+}
+
 /** Runs for each app window as it registers, before its renderer loads. */
 export function onMainWindow(listener: (win: BrowserWindow, id: string) => void) {
   opened.add(listener)
 
   return () => {
     opened.delete(listener)
+  }
+}
+
+/** Runs for each renderer window (main or settings) as it registers, before its renderer loads. */
+export function onRendererWindow(listener: (win: BrowserWindow, id: string) => void) {
+  rendererOpened.add(listener)
+
+  return () => {
+    rendererOpened.delete(listener)
   }
 }
 
@@ -229,7 +257,11 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
     // Windows emits session-end, but not before-quit, during shutdown and logoff.
     win.on("session-end", input.sessionEnding)
     win.on("closed", () => {
-      if (!registry.closed(id, isQuitting(input.appState()))) return
+      const removed = registry.closed(id, isQuitting(input.appState()))
+
+      if (getMainWindows().length === 0 && settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
+
+      if (!removed) return
       runFork(
         Effect.gen(function* () {
           yield* Effect.try(() => storage.state.clear(windowDataFile(id)))
@@ -240,7 +272,85 @@ export const mainWindows = Effect.fn("Window.make")(function* (input: {
       )
     })
     opened.forEach((listener) => listener(win, id))
+    rendererOpened.forEach((listener) => listener(win, id))
   }
 
-  return { create, restore }
+  const openSettings = (url = "/settings") => {
+    const target = normalizeSettingsUrl(url)
+
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      emitIpcEvent(settingsWin.webContents, new WindowNavigate({ url: target }))
+      focusWindow(settingsWin, app)
+
+      return settingsWin
+    }
+
+    const stateFile = path.join(app.getPath("userData"), windowStateFile(SETTINGS_WINDOW_ID))
+    const state = resolveWindowState(readWindowState(stateFile), { width: 980, height: 720 }, displays)
+    const appearance = windowAppearance(path, paths)
+
+    const win = new BrowserWindow({
+      x: state.x,
+      y: state.y,
+      width: state.width,
+      height: state.height,
+      minWidth: 420,
+      minHeight: 360,
+      show: false,
+      autoHideMenuBar: true,
+      ...appearance,
+      webPreferences: {
+        ...appearance.webPreferences,
+        additionalArguments: windowArguments(SETTINGS_WINDOW_ID, { kind: "settings", initialUrl: target }),
+      },
+    })
+
+    allowRendererPermissions(win)
+    wireNavigationPolicy(win, (external) => runFork(openExternalURL(external)))
+    wireRendererHeaders(win)
+    manageWindowState(win, stateFile, state, displays)
+
+    const reveal = createRevealDriver({
+      early: false,
+      show: (reason) => {
+        if (win.isDestroyed()) return
+        win.show()
+        runFork(
+          Effect.logInfo(
+            "settings window visible",
+            reason === "ready" ? { window: SETTINGS_WINDOW_ID } : { window: SETTINGS_WINDOW_ID, reason },
+          ),
+        )
+      },
+    })
+
+    revealDrivers.set(win, reveal)
+    settingsWin = win
+
+    wireWindowRecovery(win, SETTINGS_WINDOW_ID, {
+      relaunch: input.relaunch,
+      reveal: () => reveal.dispatch({ type: "recovery.requested" }),
+    })
+    win.on("session-end", input.sessionEnding)
+    rendererOpened.forEach((listener) => listener(win, SETTINGS_WINDOW_ID))
+    wireFullscreen(win)
+    wireFocus(win)
+    loadWindow(win, "index.html")
+    wireZoom(win)
+
+    const contentReady = () => reveal.dispatch({ type: "content.ready" })
+
+    win.once("ready-to-show", contentReady)
+
+    if (process.platform === "linux") win.webContents.once("did-finish-load", contentReady)
+    win.once("closed", () => {
+      if (settingsWin === win) settingsWin = undefined
+      reveal.dispatch({ type: "window.closed" })
+      revealDrivers.delete(win)
+    })
+
+    return win
+  }
+
+  return { create, restore, openSettings }
 })

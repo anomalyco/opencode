@@ -165,6 +165,8 @@ const raw = (carrier: Wires, options: Link.DialOptions) =>
       Effect.flatMap(Effect.fromResult(dialed.send.encrypt(plaintext)), carrier.worker.send)
     return {
       frame,
+      /** The next message from the home, as its JSON. */
+      read: Effect.map(Frames.read(carrier.worker, dialed.receive), (bytes) => new TextDecoder().decode(bytes)),
       message: (message: Machine.FromWorker) =>
         frame(concat(Uint8Array.of(0), text(JSON.stringify(Schema.encodeSync(Machine.FromWorker)(message))))),
       /** `bytes` as `more` pieces and a final one, whatever its length. */
@@ -305,6 +307,28 @@ it.effect("serves a worker as the machine it paired as, whatever its hello says"
         [box.id, "online"],
         [gpu.id, "offline"],
       ])
+    }),
+  ),
+)
+
+it.effect("refuses a served link whose proved key its machine replaced before the home served it", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* enrol("gpu")
+      const carrier = yield* wires()
+      const serving = yield* Effect.forkChild(Link.serve(carrier.home), { startImmediately: true })
+      const dialing = yield* raw(carrier, { home: gpu.home, identity: gpu.worker })
+      yield* dialing.message(HELLO)
+      const link = yield* Fiber.join(serving)
+      // The handshake is through with the old key, and the machine is paired again before the home serves it.
+      const printed = Option.getOrThrow(Join.decode(yield* gpu.machines.invite(gpu.id, { reach: [], replace: true })))
+      yield* gpu.machines.join({ secret: printed.secret, key: newWorker().publicKey })
+      expect(yield* gpu.machines.connect(link.machine, link.connection).pipe(Effect.flip)).toBeInstanceOf(
+        Machines.UnknownKey,
+      )
+      expect((yield* gpu.machines.list()).find((machine) => machine.id === gpu.id)?.status).toEqual({
+        type: "offline",
+      })
     }),
   ),
 )
@@ -646,10 +670,12 @@ it.effect("keeps a message whole when a rekey falls between its frames, in each 
         data: randomBytes(150_000),
       }
       link.served.connection.send(down)
-      link.served.connection.send(release("next"))
       link.worker.send(up)
       link.worker.send(started("next"))
-      expect(yield* collect(Stream.take(link.worker.messages, 2))).toEqual([down, release("next")])
+      // Wait for `down` before sending `release` so priority scheduling cannot deterministically preempt it.
+      expect(yield* collect(Stream.take(link.worker.messages, 1))).toEqual([down])
+      link.served.connection.send(release("next"))
+      expect(yield* collect(Stream.take(link.worker.messages, 1))).toEqual([release("next")])
       expect(yield* collect(Stream.take(link.served.connection.messages, 2))).toEqual([up, started("next")])
       // Past the handshake and the first message: four frames, then one.
       expect(link.carrier.sent.byHome.slice(2).map((frame) => frame.length === 65_535)).toEqual([
@@ -757,6 +783,13 @@ for (const protocol of [2, 4]) {
         const worker = yield* raw(carrier, { home: paired.home, identity: paired.worker })
         yield* worker.frame(concat(Uint8Array.of(0), text(JSON.stringify({ ...HELLO, protocol }))))
         expect(yield* Fiber.join(serving).pipe(Effect.flip)).toEqual(new Link.Refused())
+        // The older side learns what to run: an older worker the version to update to, a newer one only the protocols.
+        expect(yield* worker.read).toBe(
+          protocol < 3
+            ? '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":3,"recommendedVersion":"0.2.0"}'
+            : '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":3}',
+        )
+        expect(carrier.sent.byHome).toHaveLength(3)
         const update = protocol < 3 ? "update opencode-worker on that machine" : "update OpenCode on this server"
         expect(JSON.stringify(logs)).toContain(
           `Refused machine version-test: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
@@ -764,7 +797,7 @@ for (const protocol of [2, 4]) {
         expect((yield* paired.machines.list()).map((machine) => machine.status)).toEqual([
           { type: "incompatible", reason: { type: "protocol-mismatch", worker: protocol, server: 3 } },
         ])
-        const offline = yield* paired.machines.home(paired.id).pipe(Effect.flip)
+        const offline = yield* paired.machines.ready(paired.id).pipe(Effect.flip)
         expect(offline.message).toBe(
           `version-test is offline, command not sent: worker speaks protocol ${protocol}, this server needs 3; ${update}`,
         )
@@ -784,5 +817,199 @@ it.effect("returns single-piece Frames.read without copying the decrypted frame 
     expect(read).toEqual(new Uint8Array([10, 20, 30, 40]))
     expect(read.buffer).toBe(payload.buffer)
     expect(read.byteOffset).toBe(1)
+  }),
+)
+
+it.effect("sends prioritized messages ahead of queued normal messages while keeping FIFO within each lane", () =>
+  Effect.gen(function* () {
+    const carrier = yield* wires()
+    const startedFirst = yield* Deferred.make<void>()
+    const unblockFirst = yield* Deferred.make<void>()
+    let firstBlocked = true
+    const gated: Link.Carrier = {
+      send: (message) =>
+        Effect.gen(function* () {
+          if (firstBlocked) {
+            firstBlocked = false
+            yield* Deferred.succeed(startedFirst, undefined)
+            yield* Deferred.await(unblockFirst)
+          }
+          yield* carrier.home.send(message)
+        }),
+      receive: carrier.home.receive,
+    }
+    const link = yield* Frames.open(gated, plain, strings, {
+      prioritize: (message) => message.startsWith("high:"),
+    })
+    link.send("normal:1")
+    yield* Deferred.await(startedFirst)
+    link.send("normal:2")
+    link.send("high:1")
+    link.send("normal:3")
+    link.send("high:2")
+    yield* Deferred.succeed(unblockFirst, undefined)
+    const received = yield* Effect.forEach(
+      Array.from({ length: 5 }),
+      () => Effect.map(Frames.read(carrier.worker, plain.receive), (bytes) => new TextDecoder().decode(bytes)),
+    )
+    expect(received).toEqual(["normal:1", "high:1", "high:2", "normal:2", "normal:3"])
+  }),
+)
+
+it.effect("drops queued high and normal messages cleanly when a prioritized Frames.open scope closes", () =>
+  Effect.gen(function* () {
+    const carrier = yield* wires()
+    const started = yield* Deferred.make<void>()
+    const hold = yield* Deferred.make<void>()
+    const gated: Link.Carrier = {
+      send: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(hold))),
+      receive: carrier.home.receive,
+    }
+    const scope = yield* Scope.make()
+    const link = yield* Frames.open(gated, plain, strings, {
+      prioritize: (message) => message.startsWith("high:"),
+    }).pipe(Scope.provide(scope))
+    link.send("normal:1")
+    yield* Deferred.await(started)
+    link.send("normal:2")
+    link.send("high:1")
+    yield* Scope.close(scope, Exit.void)
+    expect(yield* withinASecond(collect(link.messages))).toEqual(Option.some([]))
+    link.send("high:after")
+    link.send("normal:after")
+    yield* Effect.yieldNow
+    expect(carrier.sent.byHome).toEqual([])
+  }),
+)
+
+it.effect("prioritizes control and small fs messages ahead of queued bulk fs writes on Link.serve", () =>
+  home(
+    Effect.gen(function* () {
+      const paired = yield* enrol("gpu")
+      const carrier = yield* wires()
+      const bulk1: Machine.ToWorker = {
+        type: "fs",
+        req: 1,
+        call: "write",
+        path: "/bulk1",
+        bytes: new Uint8Array(20 * 1024).fill(1),
+      }
+      const bulk2: Machine.ToWorker = {
+        type: "fs",
+        req: 2,
+        call: "append",
+        path: "/bulk2",
+        bytes: new Uint8Array(20 * 1024).fill(2),
+      }
+      const smallWrite: Machine.ToWorker = {
+        type: "fs",
+        req: 3,
+        call: "write",
+        path: "/small",
+        bytes: new Uint8Array(1024).fill(3),
+      }
+      const stat: Machine.ToWorker = { type: "fs", req: 4, call: "stat", path: "/probe" }
+      const control = release("ctrl")
+      const link = yield* linked({ home: paired.home, identity: paired.worker }, { wires: carrier })
+      link.served.connection.send(bulk1)
+      link.served.connection.send(bulk2)
+      link.served.connection.send(smallWrite)
+      link.served.connection.send(stat)
+      link.served.connection.send(control)
+      const delivered = yield* collect(Stream.take(link.worker.messages, 5))
+      expect(delivered).toEqual([smallWrite, stat, control, bulk1, bulk2])
+    }),
+  ),
+)
+
+it.effect("reassembles multi-piece frames into an exact plain Uint8Array", () =>
+  Effect.gen(function* () {
+    const carrier = yield* wires()
+    const payload = new Uint8Array(randomBytes(PIECE * 3 + 123))
+    yield* Frames.write(carrier.home, plain.send, payload)
+    expect(carrier.sent.byHome).toHaveLength(4)
+    expect(carrier.sent.byHome.map((frame) => frame[0])).toEqual([1, 1, 1, 0])
+    const decoded = yield* Frames.read(carrier.worker, plain.receive)
+    expect(decoded).toEqual(payload)
+    expect(decoded instanceof Uint8Array).toBe(true)
+    expect(Buffer.isBuffer(decoded)).toBe(false)
+  }),
+)
+
+it.effect("logs warnings on mid-link decrypt, frame, and decode failures but stays silent on Link.Closed", () =>
+  Effect.gen(function* () {
+    const capture = (
+      run: Effect.Effect<void, never, Scope.Scope>,
+    ): Effect.Effect<ReadonlyArray<{ readonly level: string; readonly message: unknown }>> =>
+      Effect.gen(function* () {
+        const entries: Array<{ readonly level: string; readonly message: unknown }> = []
+        yield* Effect.scoped(run).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ logLevel, message }) => {
+                entries.push({ level: logLevel, message })
+              }),
+            ]),
+          ),
+        )
+        return entries
+      })
+
+    // Normal carrier close produces no warning.
+    const closedLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, strings)
+        yield* carrier.hangUp
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(closedLogs).toEqual([])
+
+    // Bad frame tag logs a warning.
+    const badFrameLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, strings)
+        yield* carrier.worker.send(Uint8Array.of(2, 65))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(badFrameLogs).toHaveLength(1)
+    expect(badFrameLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(badFrameLogs[0]?.message)).toContain("BadFrame")
+
+    // Mid-link codec decode failure logs a warning.
+    const decodeLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const link = yield* Frames.open(carrier.home, plain, {
+          ...strings,
+          decode: () => Effect.fail("malformed-payload"),
+        })
+        yield* carrier.worker.send(final("hello"))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(decodeLogs).toHaveLength(1)
+    expect(decodeLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(decodeLogs[0]?.message)).toContain("malformed-payload")
+
+    // Noise decrypt failure logs a warning.
+    const decryptLogs = yield* capture(
+      Effect.gen(function* () {
+        const carrier = yield* wires()
+        const failing: Frames.Ciphers = {
+          send: plain.send,
+          receive: { decrypt: () => Result.fail("BadMessage") },
+        }
+        const link = yield* Frames.open(carrier.home, failing, strings)
+        yield* carrier.worker.send(final("corrupt"))
+        expect(yield* collect(link.messages)).toEqual([])
+      }),
+    )
+    expect(decryptLogs).toHaveLength(1)
+    expect(decryptLogs[0]?.level).toBe("Warn")
+    expect(JSON.stringify(decryptLogs[0]?.message)).toContain("BadMessage")
   }),
 )

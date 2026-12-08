@@ -1,6 +1,6 @@
 export * as CodeModeFetch from "./fetch.js"
 
-import { Extension } from "@opencode/codemode"
+import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
 import { Effect, Option } from "effect"
 import { Location } from "../location.js"
@@ -82,7 +82,7 @@ const fetch = (input: string | URL, given: Init = {}) =>
       })
       const location = response.headers.get("location")
       if (!redirectStatuses.has(response.status) || location === null)
-        return new Extension.StreamingResponse(response, redirects > 0)
+        return streamingResponse(response, redirects > 0)
       yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
       if (redirects >= MAX_REDIRECTS)
         return yield* Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
@@ -140,7 +140,7 @@ const fetchOpencode = (url: string, init: Init) =>
         signal: execution.signal,
       }),
     )
-    return new Extension.StreamingResponse(response, false)
+    return streamingResponse(response, false)
   })
 
 // The request a browser sends after a redirect: 303, and 301/302 after a POST, become a GET without a body, and
@@ -162,11 +162,37 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
   }
 }
 
-export const extension = Extension.make({ name: "fetch", globals: { fetch: Extension.async(fetch) } })
+/**
+ * A fetch response's body is live host state that a snapshot cannot keep: psychoscript refuses to suspend a run whose
+ * saved state would still reach the response, its body, or a reader or iterator taken from it, while the body can still
+ * deliver data. It decides that from what the snapshot reaches, so a response the script dropped never blocks.
+ */
+const streamingResponse = (response: Response, redirected: boolean) =>
+  new Extension.StreamingResponse(response, redirected)
+
+export const extension = Extension.make({
+  name: "fetch",
+  globals: {
+    fetch: Host.fn((args) => fetch(args[0] as string | URL, (args[1] ?? {}) as Init), {
+      type: "async",
+      // Only a GET or HEAD in flight is aborted and sent again when the run resumes; anything else is not retried,
+      // so a run with one in flight cannot be suspended.
+      idempotent: (args) => {
+        const init = args[1]
+        // fetch only accepts a string method, and a request with anything else may be a write it would reject. Never
+        // treat one as a read: the suspend would abort it and a resume would send it again.
+        if (isRecord(init) && init.method !== undefined && typeof init.method !== "string") return false
+        const method = isRecord(init) && typeof init.method === "string" ? init.method.toUpperCase() : "GET"
+        return method === "GET" || method === "HEAD"
+      },
+      takesFunctions: true,
+    }),
+  },
+})
 
 /** What to show for a fetch call: its method and URL. */
 export const display = (args: ReadonlyArray<unknown>) => {
   const [input, init] = args
-  const method = isRecord(init) && typeof init.method === "string" ? init.method.toUpperCase() : "GET"
+  const method = isRecord(init) && init.method !== undefined ? String(init.method).toUpperCase() : "GET"
   return { method, url: String(input) }
 }

@@ -8,14 +8,13 @@ import {
   UnsupportedOperationError,
   AIError,
   AssistantMessage,
+  type LanguageModel,
   type LLMRequest,
-  Message,
   SystemMessage,
-  ToolChoice,
   ToolDefinition,
   ToolMessage,
   type ContentPart,
-  type MediaPart,
+  MediaPart,
   type OpenString,
   type ProviderID,
   type RequestEncoding,
@@ -23,6 +22,7 @@ import {
   type ToolCallPart,
   type ToolEntry,
   type ToolResultPart,
+  Usage,
 } from "../schema/index.js"
 import { Json, decodeJson, encodeJson } from "../utils/json.js"
 import { isRecord } from "../utils/record.js"
@@ -31,6 +31,7 @@ export { Json, decodeJson, encodeJson, isRecord }
 
 const isJson = Schema.is(Schema.Json)
 export const JsonObject = Schema.Record(Schema.String, Schema.Unknown)
+export type JsonObject = typeof JsonObject.Type
 export const optionalArray = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.Array(schema))
 export const optionalNull = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
 /** Optional provider field where an explicit `null` means absent, so decoding never yields `null`. */
@@ -72,12 +73,15 @@ const decodeCopilotBilling = Schema.decodeUnknownOption(CopilotBilling)
  */
 export const reportedBilling = (usage: unknown, ...frames: ReadonlyArray<unknown>) => {
   const reported = Option.getOrUndefined(Schema.decodeUnknownOption(ReportedBilling)(usage))?.cost
-  if (reported !== undefined) return { cost: reported }
+  if (reported !== undefined) return { cost: charged(reported) }
   const nanoAiu = frames
     .map((frame) => Option.getOrUndefined(decodeCopilotBilling(frame))?.copilot_usage.total_nano_aiu)
     .find((value) => value !== undefined)
-  return nanoAiu === undefined ? {} : { cost: nanoAiu / 100_000_000_000 }
+  return nanoAiu === undefined ? {} : { cost: charged(nanoAiu / 100_000_000_000) }
 }
+
+/** USD a host reported it charged, as `Usage.cost`. */
+export const charged = (usd: number) => ({ usd, source: "provider" as const })
 
 /**
  * The filter that blocked a response, from maps keyed by filter name: Azure's `content_filter_results`
@@ -112,17 +116,23 @@ export const knownString = <Known extends string>() =>
 
 export const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64
 
+// Whether the model accepts request affinity in the body; undefined leaves it to the protocol's default.
+export const acceptsAffinity = (model: LLMRequest["model"]) => {
+  const cache = model.capabilities?.cache
+  return cache === false ? undefined : cache?.affinity
+}
+
 // Body-level `prompt_cache_key` is off when caching is disabled or the model
 // explicitly rejects the field. Header-based affinity is unaffected.
 export const sendsPromptCacheKey = (request: LLMRequest) =>
-  request.cache !== "none" && request.model.capabilities?.promptCacheKey !== false
+  request.cache !== "none" && acceptsAffinity(request.model) !== false
 
 // OpenAI limits `prompt_cache_key` to 64 chars; DeepSeek and Zai inherit the same
 // limit via their OpenAI-compatible APIs. Clamp with unicode-aware slicing.
 export const promptCacheKey = (request: LLMRequest): string | undefined => {
-  if (!sendsPromptCacheKey(request) || request.promptCacheKey === undefined) return undefined
-  const chars = Array.from(request.promptCacheKey)
-  if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH) return request.promptCacheKey
+  if (!sendsPromptCacheKey(request) || request.affinity === undefined) return undefined
+  const chars = Array.from(request.affinity)
+  if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH) return request.affinity
   return chars.slice(0, OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH).join("")
 }
 
@@ -168,12 +178,50 @@ export const totalTokens = (
  *
  * If `total` is `undefined`, returns `undefined` (we don't fabricate
  * counts). If `subtrahend` is `undefined`, returns `total` unchanged. The
- * provider-native breakdown stays available on `Usage.providerMetadata` for debugging.
+ * provider-native breakdown stays available on `Usage.native` for debugging.
  */
 export const subtractTokens = (total: number | undefined, subtrahend: number | undefined): number | undefined => {
   if (total === undefined) return undefined
   if (subtrahend === undefined) return total
   return Math.max(0, total - subtrahend)
+}
+
+/**
+ * An image, audio or video flow of token meters from the counts a provider reported. A missing or zero count gets no
+ * meter, so a modality the request didn't use leaves no empty entry.
+ */
+export const tokenFlow = (input: number | undefined, output: number | undefined) => {
+  const meter = (tokens: number | undefined) => (tokens === undefined || tokens <= 0 ? undefined : { tokens })
+  return meter(input) === undefined && meter(output) === undefined
+    ? undefined
+    : { input: meter(input), output: meter(output) }
+}
+
+/** Image, audio and video token flows from per-modality counts, as Gemini and Interactions report them. */
+export const modalityUsage = (
+  input: ReadonlyArray<ModalityTokens> | undefined,
+  output: ReadonlyArray<ModalityTokens> | undefined,
+) => {
+  const count = (counts: ReadonlyArray<ModalityTokens> | undefined, modality: string) =>
+    (counts ?? [])
+      .filter((item) => item.modality.toLowerCase() === modality)
+      .reduce((sum, item) => sum + (item.tokens ?? 0), 0)
+  const flow = (modality: string) => tokenFlow(count(input, modality), count(output, modality))
+  return { image: flow("image"), audio: flow("audio"), video: flow("video") }
+}
+
+interface ModalityTokens {
+  readonly modality: string
+  readonly tokens?: number
+}
+
+/** xAI reports what it charged as `cost_in_usd_ticks`, ten-billionths of a USD. */
+const XAIBilling = Schema.Struct({ cost_in_usd_ticks: billedAmount })
+
+/** The USD an xAI media endpoint reported in its raw `usage`, as a `Usage`; undefined when it reported none. */
+export const xaiUsage = (usage: unknown) => {
+  const ticks = Option.getOrUndefined(Schema.decodeUnknownOption(XAIBilling)(usage))?.cost_in_usd_ticks
+  return ticks === undefined ? undefined : new Usage({ cost: charged(ticks / 10_000_000_000) })
 }
 
 /**
@@ -307,7 +355,7 @@ export const toolFileMedia = (item: Tool.FileContent): MediaPart => {
     : item.uri.includes("://")
       ? Media.url(item.uri, { mediaType: item.mime })
       : Media.base64(item.uri, item.mime)
-  return Message.media(asset, { filename: item.name })
+  return MediaPart.make(asset, { filename: item.name })
 }
 
 export const toolResultText = (part: ToolResultPart) => {
@@ -414,24 +462,15 @@ export const flattenRequest = (request: LLMRequest): LLMRequest => {
   }
 }
 
-/**
- * @deprecated Routes without native namespaces already receive flattened requests; use `flattenRequest`. Removed in
- * the next minor.
- */
-export const flattenToolRequest = (request: LLMRequest) => {
-  const flat = flattenRequest(request)
-  return { tools: flattenTools(flat.tools), request: flat }
-}
-
 // A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened definition.
 const flattenToolChoice = (
   choice: LLMRequest["toolChoice"],
   tools: ReadonlyArray<ToolEntry>,
   declared: ReadonlySet<string>,
 ) => {
-  if (choice?.type !== "tool" || choice.name === undefined || declared.has(choice.name)) return choice
+  if (choice?.type !== "tool" || declared.has(choice.name)) return choice
   const name = new Map(namespacedPaths(tools)).get(choice.name)
-  return name === undefined ? choice : new ToolChoice({ ...choice, name })
+  return name === undefined ? choice : { ...choice, name }
 }
 
 // Each namespaced tool's path and the name flattenTools gives it.
@@ -460,7 +499,6 @@ const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<Con
   next.every((part, index) => part === previous[index])
 
 export const matchToolChoice = <Auto, None, Required, Tool>(
-  route: string,
   toolChoice: NonNullable<LLMRequest["toolChoice"]>,
   cases: {
     readonly auto: () => Auto
@@ -468,14 +506,12 @@ export const matchToolChoice = <Auto, None, Required, Tool>(
     readonly required: () => Required
     readonly tool: (name: string) => Tool
   },
-) =>
-  Effect.gen(function* () {
-    if (toolChoice.type === "auto") return cases.auto()
-    if (toolChoice.type === "none") return cases.none()
-    if (toolChoice.type === "required") return cases.required()
-    if (!toolChoice.name) return yield* invalidRequest(`${route} tool choice requires a tool name`)
-    return cases.tool(toolChoice.name)
-  })
+) => {
+  if (toolChoice.type === "auto") return cases.auto()
+  if (toolChoice.type === "none") return cases.none()
+  if (toolChoice.type === "required") return cases.required()
+  return cases.tool(toolChoice.name)
+}
 
 type ContentType = ContentPart["type"]
 
@@ -589,6 +625,12 @@ function compressBodyAsync(
       resume(Effect.succeed(undefined))
     }
   })
+}
+
+/** The model's base URL once it is read; protocols see requests whose model URL is resolved. */
+export const baseURL = (model: LanguageModel) => {
+  const url = model.api.baseURL
+  return typeof url === "string" ? url : undefined
 }
 
 export * as ProviderShared from "./shared.js"

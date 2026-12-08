@@ -57,6 +57,26 @@ OpenCode มีแคตตาล็อกผู้ให้บริการ�
 }
 ```
 
+## Claude Agent
+
+ใช้แพ็กเกจ Claude ของคุณหรือใช้บัญชีอื่นที่ลงชื่อเข้าใช้ Claude Code ไว้ Claude Agent รัน Claude Code บนเครื่องของคุณ จึงต้องติดตั้ง Claude Code
+2.1.248 ขึ้นไปและลงชื่อเข้าใช้ก่อน
+
+```bash
+claude auth login
+```
+
+จากนั้นเชื่อมต่อ **Claude Agent** แล้วเลือกโมเดลจากรายการที่ได้จาก Claude Code แต่ละระดับการให้เหตุผลเป็นตัวเลือกย่อยของโมเดล เช่น
+`claude-agent/opus#high`
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+ดู [Claude Agent](/claude-agent) สำหรับรายละเอียด
+
 ## กำหนดเอง
 
 เพิ่มผู้ให้บริการเมื่อ API ยังไม่อยู่ในแคตตาล็อก ตัวอย่างที่เข้ากันได้กับ OpenAI นี้กำหนดข้อมูลรับรอง
@@ -645,6 +665,9 @@ OpenRouter ใช้รันไทม์และแคตตาล็อกเ
 | Bedrock ไม่ปรากฏ | ระบุ profile หรือแหล่งข้อมูลรับรองอื่นที่ห่วงโซ่ข้อมูลรับรองของ AWS รองรับ การตั้ง `AWS_REGION` เพียงอย่างเดียวเป็นเพียงการเลือกรีเจียน |
 | Ollama ไม่มีโมเดล | ยืนยันว่าเซิร์ฟเวอร์เปิด `/api/tags` และ `/api/show` ที่พาธที่อนุมานจาก `baseURL` และ `/api/show` รายงานความสามารถ `completion` |
 | Copilot ไม่มีโมเดล | ยืนยันว่าบัญชี OAuth ที่ใช้งานมีสิทธิ์ Copilot Chat การซิงค์โมเดลที่ล้มเหลวจะถูกบันทึกเป็น `failed to sync GitHub Copilot models` |
+| `Claude Code is not installed` | ติดตั้ง Claude Code หรือตั้ง `OPENCODE_CLAUDE_PATH` เป็นพาธของมัน |
+| `Claude Code is not logged in` | รัน `claude auth login` แล้วเชื่อมต่อ Claude Agent อีกครั้ง เมื่อใช้ `configDir` ให้รันคำสั่งที่ข้อผิดพลาดแสดงสำหรับโฟลเดอร์นั้น |
+| `Claude Code ... is too old` | รัน `claude update` |
 
 V2 ไม่รับ ID ผู้ให้บริการที่เลิกใช้ และจะแจ้ง ID ที่ใช้แทนได้โดยตรง ใช้ `azure/<model>` แทน
 `azure-cognitive-services/<model>` และ `google-vertex/<model>` แทน `google-vertex-anthropic/<model>`

@@ -1,5 +1,5 @@
 import type { UiI18n } from "@opencode/ui/context/i18n"
-import { factsOf, summarize, type FactPart, type Summary } from "../timeline/facts"
+import { factsOf, summarize, withoutFallbacks, type FactPart, type Summary } from "../timeline/facts"
 import type { ContextGroupPart } from "./tool-renderer"
 
 const webSearchProviderNames = new Map([
@@ -57,7 +57,7 @@ function toolTitle(tool: Summary["toolNames"][number], i18n: UiI18n) {
  * files count where they are placed, so only those in the group.
  */
 export function contextGroupFacts(parts: readonly ContextGroupPart[], scriptSteps = false) {
-  return parts.flatMap((part) => {
+  const facts = parts.flatMap((part) => {
     if (part.type === "file") return [part.file]
 
     const own: FactPart[] =
@@ -69,6 +69,8 @@ export function contextGroupFacts(parts: readonly ContextGroupPart[], scriptStep
 
     return factsOf(own, true, scriptSteps).filter((fact) => fact.kind !== "file" || fact.via !== "script")
   })
+
+  return withoutFallbacks(facts)
 }
 
 /** The closed label of a group of calls and thoughts: "Used 3 Read, Grep". */
