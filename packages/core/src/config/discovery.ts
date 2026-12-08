@@ -43,7 +43,7 @@ export function preferencePaths(user: string) {
   const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
   // Anything but one path segment could point the per-user plist outside Managed Preferences.
   if (!user || user === "." || user === ".." || /[/\0]/.test(user)) return [machine]
-  return [AbsolutePath.make(path.join("/Library/Managed Preferences", user, "ai.opencode.managed.plist")), machine]
+  return [AbsolutePath.make(path.posix.join("/Library/Managed Preferences", user, "ai.opencode.managed.plist")), machine]
 }
 
 // Keys macOS and MDM profiles inject into managed preferences that are not OpenCode config.
