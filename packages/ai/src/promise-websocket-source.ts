@@ -7,7 +7,7 @@ import { AIError, TransportError } from "./schema/index.js"
 /** One open socket. `receive` ends or throws when the socket closes. */
 export interface Channel {
   readonly send: (frame: string) => void | Promise<void>
-  readonly receive: AsyncIterable<string>
+  readonly receive: AsyncIterable<string | Uint8Array>
   readonly close: () => void | Promise<void>
 }
 

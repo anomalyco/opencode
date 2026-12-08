@@ -1704,7 +1704,7 @@ When a socket fails to open, or doesn't open within `connectTimeout` (15 seconds
 
 A call names its session and optionally its `idleTimeout`; the pool's settings configure everything else. Each hook gets the `session` and the `request` it serves, with its model's options merged. `onHandshake` returns the URL and headers to connect with, and its result selects the socket. `onSend` and `onReceive` return the frame to send or decode. `onEvent` reports `connect`, `connect_failure`, `reuse`, `rotation`, `reconnect`, `send`, `terminal`, `rejection`, `cancellation`, `ambiguous_delivery`, `protocol_failure`, `fallback` and `close`.
 
-A channel is `{ send(frame), receive, close() }`: `receive` is an `AsyncIterable<string>` of text frames that ends or throws when the socket closes. Throw an `AIError` with a `TransportError` to choose how a failure is classified, such as a `1009` close code.
+A channel is `{ send(frame), receive, close() }`: `receive` is an `AsyncIterable` of frames that ends or throws when the socket closes; a binary frame fails the call. Throw an `AIError` with a `TransportError` to choose how a failure is classified, such as a `1009` close code.
 
 In Effect, a pool is a scoped resource that calls read from context as `WebSocket.Service`. Hooks return Effects.
 

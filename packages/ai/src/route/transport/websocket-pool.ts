@@ -19,10 +19,10 @@ export interface Handshake {
   readonly headers: Readonly<Record<string, string>>
 }
 
-/** One open socket. `receive` fails when the socket errors or closes. */
+/** One open socket. `receive` fails when the socket errors or closes; the pool rejects binary frames. */
 export interface Channel {
   readonly send: (frame: string) => Effect.Effect<void, AIError>
-  readonly receive: Stream.Stream<string, AIError>
+  readonly receive: Stream.Stream<string | Uint8Array, AIError>
   readonly close: Effect.Effect<void>
   readonly http?: HttpContext
 }
@@ -140,41 +140,35 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
   const emit = (owner: State, type: EventType, attributes: Record<string, string> = {}) =>
     settings.onEvent ? settings.onEvent({ type, session: owner.session, attributes }) : Effect.void
 
-  const closeSocket = Effect.fn("WebSocketPool.closeSocket")(function* (owner: State, socket: Connection) {
+  // Takes the socket out of service: fails its exchange with `error` (a poisoned socket) or a close error, stops its
+  // reader unless called from it, and closes it.
+  const retire = Effect.fn("WebSocketPool.retire")(function* (owner: State, socket: Connection, error?: AIError) {
     if (owner.socket === socket) owner.socket = undefined
     if (socket.closing) return
     socket.closing = true
-    if (socket.reader) yield* Fiber.interrupt(socket.reader)
-    yield* socket.channel.close
-    if (socket.active)
+    const active = socket.active
+    if (error)
+      yield* Effect.logDebug("session websocket poisoned", {
+        sessionTransport: "websocket",
+        code: error.reason._tag === "Transport" ? error.reason.code : error.reason._tag,
+        active: active !== undefined,
+      })
+    if (active)
       Queue.failCauseUnsafe(
-        socket.active.queue,
+        active.queue,
         Cause.fail(
-          transportError("Session WebSocket closed", {
-            operation: "read",
-            code: "close",
-            phase: "close",
-            delivery: socket.active.delivery === "send-attempted" ? "ambiguous" : "accepted",
-          }),
+          error ??
+            transportError("Session WebSocket closed", {
+              operation: "read",
+              code: "close",
+              phase: "close",
+              delivery: active.delivery === "send-attempted" ? "ambiguous" : "accepted",
+            }),
         ),
       )
-    yield* emit(owner, "close")
-  })
-
-  const poison = Effect.fn("WebSocketPool.poison")(function* (owner: State, socket: Connection, error: AIError) {
-    if (owner.socket === socket) owner.socket = undefined
-    if (socket.closing) return
-    socket.closing = true
-    yield* Effect.logDebug("session websocket poisoned", {
-      sessionTransport: "websocket",
-      code: error.reason._tag === "Transport" ? error.reason.code : error.reason._tag,
-      active: socket.active !== undefined,
-    })
-    if (socket.active) {
-      Queue.failCauseUnsafe(socket.active.queue, Cause.fail(error))
-      yield* streamFailure(owner)
-    }
-    yield* emit(owner, "protocol_failure")
+    if (error && active) yield* streamFailure(owner)
+    yield* emit(owner, error ? "protocol_failure" : "close")
+    if (socket.reader && socket.reader.id !== (yield* Effect.fiberId)) yield* Fiber.interrupt(socket.reader)
     yield* socket.channel.close
   })
 
@@ -221,20 +215,17 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             const active = socket.active
             if (!active)
               return Effect.fail(
-                transportError("WebSocket data arrived without an active exchange", {
-                  url: handshake.url,
-                  operation: "read",
-                  code: "idle-data",
-                  phase: "receive",
-                }),
+                readError("WebSocket data arrived without an active exchange", "idle-data", handshake.url),
               )
             active.delivery = "provider-observed"
+            if (typeof message !== "string")
+              return Effect.fail(readError("Unsupported binary WebSocket frame", "message", handshake.url))
             return Effect.sync(() => Queue.offerUnsafe(active.queue, message))
           }),
           Effect.catch((error) => {
             if (socket.closing) return Effect.void
             const transport = error.reason._tag === "Transport" ? error.reason : undefined
-            return poison(
+            return retire(
               owner,
               socket,
               annotate(error, {
@@ -298,7 +289,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       })
       yield* emit(owner, "rotation", { reason: rotation })
       yield* emit(owner, "reconnect")
-      yield* closeSocket(owner, current)
+      yield* retire(owner, current)
     }
     if (owner.socket) {
       yield* Effect.logDebug("session websocket reused", { sessionTransport: "websocket", phase: "connect" })
@@ -329,14 +320,14 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
 
     if (socket.pending) socket.pending = socket.checkpoint = undefined
     const create = yield* exchange.driver.create(socket.checkpoint).pipe(
-      Effect.tapError(() => closeSocket(owner, socket)),
-      Effect.onInterrupt(() => closeSocket(owner, socket)),
+      Effect.tapError(() => retire(owner, socket)),
+      Effect.onInterrupt(() => retire(owner, socket)),
     )
     if (create.mode === "full") socket.checkpoint = undefined
     const message = settings.onSend
       ? yield* settings
           .onSend({ session: owner.session, request: exchange.request, frame: create.message })
-          .pipe(Effect.onInterrupt(() => closeSocket(owner, socket)))
+          .pipe(Effect.onInterrupt(() => retire(owner, socket)))
       : create.message
     yield* Effect.logDebug("session websocket sending", {
       sessionTransport: "websocket",
@@ -345,9 +336,51 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     })
     const active: Active = { queue: yield* Queue.unbounded<string, AIError>(), delivery: "send-attempted" }
     socket.active = active
+    let terminal: ChannelObservation | undefined
+    let settled = false
+    const token = {}
+    // Runs when the frames end, or when the call stops before reading them, so the socket is never left half-used.
+    const settle = Effect.suspend(() => {
+      if (settled) return Effect.void
+      settled = true
+      return Effect.gen(function* () {
+        if (socket.active === active) socket.active = undefined
+        const pending = yield* Queue.size(active.queue)
+        yield* Queue.shutdown(active.queue)
+        if (terminal && pending === 0) {
+          owner.streamFailures = 0
+          yield* emit(owner, "terminal", { type: terminal.type })
+          if (terminal.type === "rejected") yield* emit(owner, "rejection", { recovery: terminal.recovery })
+          // The Codex backend stops serving a connection after any error frame: the next request is never answered
+          // and the socket dies with 1006. Drop the socket after every error so retries never race that.
+          if (terminal.type !== "completed" && terminal.type !== "incomplete") yield* retire(owner, socket)
+          return
+        }
+        yield* emit(owner, "cancellation")
+        socket.checkpoint = socket.pending = undefined
+        yield* retire(
+          owner,
+          socket,
+          terminal
+            ? readError(
+                "WebSocket data arrived after the terminal event",
+                "idle-data",
+                exchange.connect.url,
+                "accepted",
+              )
+            : readError(
+                "Session WebSocket exchange did not reach a terminal event",
+                "incomplete",
+                exchange.connect.url,
+                active.delivery === "provider-observed" ? "accepted" : "ambiguous",
+              ),
+        )
+      })
+    })
+    yield* Effect.addFinalizer(() => settle)
     const sent = yield* socket.channel.send(message).pipe(
       Effect.withSpan("WebSocketPool.send"),
-      Effect.onInterrupt(() => closeSocket(owner, socket)),
+      Effect.onInterrupt(() => retire(owner, socket)),
       Effect.result,
     )
     if (sent._tag === "Failure") {
@@ -360,7 +393,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         }),
       })
       const notSent = failure.reason._tag === "Transport" && failure.reason.delivery === "not-sent"
-      yield* closeSocket(owner, socket)
+      yield* retire(owner, socket)
       if (notSent && fallbackMode === "never") return yield* failure
       if (notSent) {
         yield* emit(owner, "fallback")
@@ -372,8 +405,6 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     }
     yield* emit(owner, "send")
 
-    let terminal: ChannelObservation | undefined
-    const token = {}
     // The request's chunk timeout; reasoning models can stream nothing for several minutes while still working.
     const idleTimeout = options.idleTimeout ?? timeoutConfig(exchange.request?.http?.timeout).chunk ?? 30 * 60 * 1000
     const frames = Stream.fromQueue(active.queue).pipe(
@@ -381,13 +412,12 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         duration: idleTimeout === false ? Duration.infinity : idleTimeout,
         orElse: () =>
           Stream.fail(
-            transportError("Timed out waiting for WebSocket data", {
-              url: exchange.connect.url,
-              operation: "read",
-              code: "idle-timeout",
-              phase: "receive",
-              delivery: active.delivery === "provider-observed" ? "accepted" : "ambiguous",
-            }),
+            readError(
+              "Timed out waiting for WebSocket data",
+              "idle-timeout",
+              exchange.connect.url,
+              active.delivery === "provider-observed" ? "accepted" : "ambiguous",
+            ),
           ),
       }),
       Stream.mapEffect(
@@ -409,43 +439,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       Stream.mapEffect((observation) =>
         "frame" in observation ? Effect.succeed(observation.frame) : Effect.fail(observation.error),
       ),
-      Stream.ensuring(
-        Effect.gen(function* () {
-          if (socket.active === active) socket.active = undefined
-          const pending = yield* Queue.size(active.queue)
-          yield* Queue.shutdown(active.queue)
-          if (terminal && pending === 0) {
-            owner.streamFailures = 0
-            yield* emit(owner, "terminal", { type: terminal.type })
-            if (terminal.type === "rejected") yield* emit(owner, "rejection", { recovery: terminal.recovery })
-            // The Codex backend stops serving a connection after any error frame: the next request is never answered
-            // and the socket dies with 1006. Drop the socket after every error so retries never race that.
-            if (terminal.type !== "completed" && terminal.type !== "incomplete") yield* closeSocket(owner, socket)
-            return
-          }
-          yield* emit(owner, "cancellation")
-          socket.checkpoint = socket.pending = undefined
-          yield* poison(
-            owner,
-            socket,
-            terminal
-              ? transportError("WebSocket data arrived after the terminal event", {
-                  url: exchange.connect.url,
-                  operation: "read",
-                  code: "idle-data",
-                  phase: "receive",
-                  delivery: "accepted",
-                })
-              : transportError("Session WebSocket exchange did not reach a terminal event", {
-                  url: exchange.connect.url,
-                  operation: "read",
-                  code: "incomplete",
-                  phase: "receive",
-                  delivery: active.delivery === "provider-observed" ? "accepted" : "ambiguous",
-                }),
-          )
-        }),
-      ),
+      Stream.ensuring(settle),
       Stream.catch((error) => {
         if (
           fallbackMode === "never" ||
@@ -510,7 +504,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       (owner) => {
         states.delete(owner.session)
         owner.closed = true
-        return owner.socket ? closeSocket(owner, owner.socket) : Effect.void
+        return owner.socket ? retire(owner, owner.socket) : Effect.void
       },
       { discard: true },
     )
@@ -539,20 +533,7 @@ const fromConstructor = (constructor: Option.Option<Socket.WebSocketConstructor[
       ),
       Effect.map((connection) => ({
         send: connection.sendText,
-        receive: connection.messages.pipe(
-          Stream.mapEffect((message) =>
-            typeof message === "string"
-              ? Effect.succeed(message)
-              : Effect.fail(
-                  transportError("Unsupported binary WebSocket frame", {
-                    url: handshake.url,
-                    operation: "read",
-                    code: "message",
-                    phase: "receive",
-                  }),
-                ),
-          ),
-        ),
+        receive: connection.messages,
         close: connection.close,
       })),
     ),
@@ -562,6 +543,9 @@ const transportError = (
   message: string,
   input: Pick<TransportError, "operation" | "url" | "code" | "phase" | "delivery">,
 ) => new AIError({ reason: new TransportError({ message, transport: "websocket", ...input }) })
+
+const readError = (message: string, code: string, url: string, delivery?: TransportError["delivery"]) =>
+  transportError(message, { url, operation: "read", code, phase: "receive", delivery })
 
 const ownerClosed = (message: string, phase: "connect" | "queue") =>
   transportError(message, { operation: "request", code: "owner-closed", phase, delivery: "not-sent" })
