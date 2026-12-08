@@ -904,7 +904,7 @@ function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>)
 export const codeModeAvailable = (policy: PermissionPolicy.Policy) =>
   !PermissionPolicy.isActionDenied(policy, "execute")
 
-const CATALOG_CACHE_LIMIT = 5
+const CATALOG_CACHE_LIMIT = 32
 
 const formatSchemaIssue = SchemaIssue.makeFormatterDefault()
 

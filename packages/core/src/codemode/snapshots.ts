@@ -9,6 +9,8 @@ export const Header = Schema.Struct({
   sessionID: Schema.String,
   /** Opaque run state: step rows, the call.key -> row map and diff baselines. */
   state: Schema.Json,
+  /** Whether `bytes` holds a suspended REPL session snapshot. */
+  repl: Schema.optionalKey(Schema.Boolean),
 })
 
 export type Header = typeof Header.Type

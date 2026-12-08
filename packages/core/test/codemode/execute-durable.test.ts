@@ -199,6 +199,7 @@ describe("execute as a durable tool", () => {
       runID: data.runID,
       sessionID: context.sessionID,
       state: { toolCalls: [{ tool: "slow", status: "running", input: { value: 1 } }] },
+      repl: false,
     })
 
     const resumed = executeTool(tool, first.runner)
