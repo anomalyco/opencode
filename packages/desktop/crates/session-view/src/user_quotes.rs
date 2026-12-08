@@ -33,9 +33,30 @@ type QuoteBracketKey = (u64, usize, bool, [u32; 3], u8, u64);
 type QuoteBracket = (u8, Option<f32>, Option<f32>);
 type QuoteBracketCache = crate::timeline::lru::SessionLru<QuoteBracketKey, QuoteBracket, QUOTE_BRACKET_KEPT>;
 
+const LINES_CAP: usize = 512;
+type QuoteLinesCache = crate::timeline::lru::SessionLru<(u64, u32), usize, LINES_CAP>;
+
 thread_local! {
     static QUOTE_BRACKETS: std::cell::RefCell<QuoteBracketCache> =
         std::cell::RefCell::new(crate::timeline::lru::SessionLru::new());
+    /// How many lines a quote lays out to, by its text and the width it wraps at.
+    static LINES: std::cell::RefCell<QuoteLinesCache> =
+        std::cell::RefCell::new(crate::timeline::lru::SessionLru::new());
+    static REST_REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn rest_quote_caches() {
+    QUOTE_BRACKETS.with_borrow_mut(|cache| *cache = crate::timeline::lru::SessionLru::new());
+    LINES.with_borrow_mut(|cache| *cache = crate::timeline::lru::SessionLru::new());
+}
+
+fn ensure_rest_hook() {
+    REST_REGISTERED.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(rest_quote_caches);
+        }
+    });
 }
 
 fn quote_w(viewport: f32) -> f32 {
@@ -75,6 +96,7 @@ fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool) -
         crate::style::bubble_max().to_bits(),
     ];
     let key = (h.finish(), quoted.len(), icon, geom, opencode_ui::readability::stamp(), rune::text::font_epoch());
+    ensure_rest_hook();
     let (t_def, clamp_hi, single_hi) = QUOTE_BRACKETS.with_borrow_mut(|cache| {
         *cache
             .get_or_insert_with(key, || {
@@ -206,11 +228,6 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
     Some(behind_bar(p, pending, button, false))
 }
 
-thread_local! {
-    /// How many lines a quote lays out to, by its text and the width it wraps at.
-    static LINES: std::cell::RefCell<std::collections::HashMap<(u64, u32), usize>> = std::cell::RefCell::default();
-}
-
 /// How many lines the quote `text` lays out to at `width`. Laid out, not `fold::lines`: that
 /// answers its hard line breaks alone for a text too short to pass the prompt's twelve-line
 /// fold, and a quote of four wrapped lines is one such. The answer is kept by text and width,
@@ -233,7 +250,7 @@ fn laid_out_lines(text: &str, width: f32, icon: bool) -> usize {
     text.hash(&mut hasher);
     icon.hash(&mut hasher);
     let key = (hasher.finish(), width.to_bits());
-    if let Some(lines) = LINES.with_borrow(|kept| kept.get(&key).copied()) {
+    if let Some(lines) = LINES.with_borrow_mut(|kept| kept.get_mut(&key).copied()) {
         return lines;
     }
     let led;
@@ -246,12 +263,9 @@ fn laid_out_lines(text: &str, width: f32, icon: bool) -> usize {
     };
     let (_, height) = crate::fold::measure(text, width);
     let lines = hard.max((height / BUBBLE.line_px()).round() as usize);
+    ensure_rest_hook();
     LINES.with_borrow_mut(|kept| {
-        // A window being resized asks at each width: start over rather than grow without end.
-        if kept.len() >= 1024 {
-            kept.clear();
-        }
-        kept.insert(key, lines);
+        kept.insert_or_evict(key, lines);
     });
     lines
 }

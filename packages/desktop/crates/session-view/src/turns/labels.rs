@@ -15,7 +15,7 @@
 //!   neighbour's left edge — zero gap, zero doubling, zero renames.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 
 use opencode_ui::inline::InlineSwap;
 use opencode_ui::roll::SLIDE;
@@ -124,10 +124,21 @@ fn track_overflows<S: TimelineHost>(s: &S, session: &str, a: &activity::Activity
     exact > 0.5 && crate::tools::column_below(s, session, exact - 0.5 + TRIGGER_CHEVRON_W)
 }
 
+const SEEN_GROUPS_CAP: usize = 512;
+type SeenGroupsCache = crate::timeline::lru::SessionLru<(u64, usize), (), SEEN_GROUPS_CAP>;
+
 thread_local! {
     /// Group keys already painted once, so initial mount lands at rest while subsequent train cars
-    /// and clauses reveal smoothly on live updates.
-    static SEEN_GROUPS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// and clauses reveal smoothly on live updates. Stored as hashed `(hash, len)` pairs in a
+    /// bounded 512-entry LRU (~24 KiB max, zero heap strings). Kept across thread rest so live
+    /// activity groups pausing past 10 s do not lose their leading-edge wipe reveal.
+    static SEEN_GROUPS: RefCell<SeenGroupsCache> = RefCell::new(crate::timeline::lru::SessionLru::new());
+}
+
+fn seen_group_key(key: &str) -> (u64, usize) {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    (hasher.finish(), key.len())
 }
 
 fn render_clause(p: &Pal, group_key: &str, c: &Clause, comma: bool, animate_tail: bool, animate: bool) -> El {
@@ -241,17 +252,7 @@ fn render_car(p: &Pal, group_key: &str, car: &Car, trailing_dot: bool, seen_befo
 /// static `PaintKeep`-reusable text once the turn has settled.
 pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, a: &activity::Activity, live: bool) -> El {
     let animate = live && s.smooth_timeline();
-    let seen_before = animate && SEEN_GROUPS.with(|g| {
-        let mut set = g.borrow_mut();
-        if set.contains(key) {
-            return true;
-        }
-        if set.len() > 1024 {
-            set.clear();
-        }
-        set.insert(key.to_owned());
-        false
-    });
+    let seen_before = animate && SEEN_GROUPS.with_borrow_mut(|cache| cache.get_or_insert_with(seen_group_key(key), || ()).1);
 
     let mut track = row().key("track").gap(0.0).center_y();
     if animate {

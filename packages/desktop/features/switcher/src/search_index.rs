@@ -30,16 +30,28 @@ const SETTLE: f64 = 1.0;
 /// An index no window has asked anything for this long goes when a window rests (s): a
 /// window's rest comes after 10 s with nothing to do.
 const IDLE: Duration = Duration::from_secs(10);
+/// Evict a closed switcher's index after this long without queries even while a window stays
+/// active (for example during long streaming turns where `App::rest` does not fire).
+///
+/// Multi-window / multi-server note: `SessionSearch` is shared per server across sibling windows
+/// (`windows::peer`), and `poll` runs on the active server's swapped-in instance. An active
+/// sibling window with a search surface open refreshes `used` on its polls; if a sibling window
+/// sits completely idle for `IDLE_POLL` while this window keeps polling closed, the index retires
+/// and the sibling rebuilds on its next poll or query (matching `Event::Rest`'s `IDLE` contract).
+const IDLE_POLL: Duration = Duration::from_secs(30);
 
 /// The sessions' and projects' cells and versions, and SessionSearch::invalidate's count.
 type Version = (u32, u64, u32, u64, u64);
 
-/// Frees `x` off the UI thread on native builds so freeing a large index does not stall a key frame.
-fn retire<T: Send + 'static>(x: T) {
+/// Frees a retired [`Built`] index off the UI thread on native builds via Rune's shared task pool
+/// when large (`>= EAGER` rows), avoiding UI-thread stalls and dedicated OS thread spawns.
+fn retire_built(built: Box<Built>) {
     #[cfg(not(target_arch = "wasm32"))]
-    drop(std::thread::Builder::new().name("search-free".into()).spawn(move || drop(x)));
-    #[cfg(target_arch = "wasm32")]
-    drop(x);
+    if built.is_large() {
+        drop(rune::task::spawn("search-free", move || drop(built)));
+        return;
+    }
+    drop(built);
 }
 
 /// What a surface searches in.
@@ -66,30 +78,34 @@ struct Row {
     project: u32,
 }
 
-/// The sessions as the UI thread copied them: each root's `title\0project`, end to end, and its id.
+/// The sessions as the UI thread copied them: each root's `title\0project` end to end, and its
+/// id packed into one contiguous buffer (`id_data` + `id_ends`) to avoid per-session heap
+/// allocations on the UI thread and inside `Built`.
 /// An id is never matched: official matches a palette query against titles (`shell/commands/palette.ts:439-440`,
 /// and the server's `title LIKE`, `core/src/session/store.ts:162`) and Home's against title and project
 /// (`home/sessions/search.ts:80`); only Home looks a whole typed id up (`lookup`).
 struct Snapshot {
     version: Version,
     text: String,
-    ids: Vec<Box<str>>,
+    id_data: String,
+    id_ends: Vec<u32>,
     ends: Vec<u32>,
     rows: Vec<Row>,
-    projects: Vec<String>,
+    projects: Vec<Box<str>>,
 }
 
-type FirstLetterIndex = Box<[Vec<(i32, i64, u32)>; 26]>;
+type FirstLetterIndex = Box<[Box<[(i32, i64, u32)]>; 26]>;
 type CachedAnswer = (Scope, String, Vec<(i32, i64, Box<str>)>);
 
 pub(crate) struct Built {
     version: Version,
-    ids: Vec<Box<str>>,
-    rows: Vec<Row>,
-    projects: Vec<String>,
+    id_data: Box<str>,
+    id_ends: Box<[u32]>,
+    rows: Box<[Row]>,
+    projects: Box<[Box<str>]>,
     arena: SearchArena,
     /// Newest first, automations left out: `[unarchived, archived]`.
-    recent: [Vec<u32>; 2],
+    recent: [Box<[u32]>; 2],
     /// The palette's best rows for each first letter typed (unarchived), made on the worker so a
     /// one-letter query doesn't rank every row on the key.
     first: Option<FirstLetterIndex>,
@@ -103,20 +119,51 @@ impl Built {
             arena.push(&s.text[start..end as usize]);
             start = end as usize;
         }
-        let ids = s.ids;
         arena.compact();
         let mut order: Vec<u32> = (0..s.rows.len() as u32).filter(|&i| !s.rows[i as usize].automation).collect();
         order.sort_unstable_by_key(|&i| std::cmp::Reverse(s.rows[i as usize].active_ms));
-        let recent = [false, true].map(|archived| order.iter().copied().filter(|&i| s.rows[i as usize].archived == archived).take(RECENT).collect());
-        let mut built = Built { version: s.version, ids, rows: s.rows, projects: s.projects, arena, recent, first: None };
+        let recent = [false, true].map(|archived| {
+            order
+                .iter()
+                .copied()
+                .filter(|&i| s.rows[i as usize].archived == archived)
+                .take(RECENT)
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+        let mut built = Built {
+            version: s.version,
+            id_data: s.id_data.into_boxed_str(),
+            id_ends: s.id_ends.into_boxed_slice(),
+            rows: s.rows.into_boxed_slice(),
+            projects: s.projects.into_boxed_slice(),
+            arena,
+            recent,
+            first: None,
+        };
         if prepare {
             let scope = Scope::Palette { archived: false };
             built.first = Some(Box::new(std::array::from_fn(|i| {
                 let letter = char::from(b'a' + i as u8).to_string();
-                built.rank(&scope, &letter, FIRST).into_iter().map(|(score, updated, row)| (score, updated, row as u32)).collect()
+                built
+                    .rank(&scope, &letter, FIRST)
+                    .into_iter()
+                    .map(|(score, updated, row)| (score, updated, row as u32))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
             })));
         }
         built
+    }
+
+    fn id(&self, i: usize) -> &str {
+        let start = i.checked_sub(1).map_or(0, |p| self.id_ends[p] as usize);
+        &self.id_data[start..self.id_ends[i] as usize]
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_large(&self) -> bool {
+        self.rows.len() >= EAGER
     }
 
     /// Up to `limit` session ids for `q` in `scope`, best first (newest first for an empty query).
@@ -128,7 +175,7 @@ impl Built {
                 Scope::Palette { archived } => *archived,
                 Scope::Home { .. } => return Vec::new(),
             };
-            return self.recent[usize::from(archived)].iter().take(limit).map(|&i| (0, self.rows[i as usize].active_ms, self.ids[i as usize].clone())).collect();
+            return self.recent[usize::from(archived)].iter().take(limit).map(|&i| (0, self.rows[i as usize].active_ms, self.id(i as usize).into())).collect();
         }
         // One letter of a session search: the prepared rows, and the archived ones ranked here
         // (a row that isn't archived is passed over before it is scored), best first.
@@ -148,15 +195,15 @@ impl Built {
             return first[usize::from(b.to_ascii_lowercase() - b'a')]
                 .iter()
                 .take(limit)
-                .map(|&(score, updated, row)| (score, updated, self.ids[row as usize].clone()))
+                .map(|&(score, updated, row)| (score, updated, self.id(row as usize).into()))
                 .collect();
         }
-        self.rank(scope, q, limit).into_iter().map(|(score, updated, i)| (score, updated, self.ids[i].clone())).collect()
+        self.rank(scope, q, limit).into_iter().map(|(score, updated, i)| (score, updated, self.id(i).into())).collect()
     }
 
     fn rank(&self, scope: &Scope, q: &str, limit: usize) -> Vec<(i32, i64, usize)> {
         let project = match scope {
-            Scope::Home { project: Some(p) } => Some(self.projects.iter().position(|x| x == p).map_or(u32::MAX - 1, |i| i as u32)),
+            Scope::Home { project: Some(p) } => Some(self.projects.iter().position(|x| &**x == p).map_or(u32::MAX - 1, |i| i as u32)),
             _ => None,
         };
         let within = |r: &Row| match scope {
@@ -188,24 +235,36 @@ enum State {
     Settling { built: Built, due: f64, used: Instant },
 }
 
+/// How strongly the polling window needs the shared session index.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Demand {
+    /// No search surface is open in this window.
+    Closed,
+    /// A search surface is open, below `EAGER` roots (keep warm; do not schedule a worker build).
+    Open,
+    /// A search surface is open after frame 1 with at least `EAGER` roots (build/refresh eagerly).
+    Eager,
+}
+
 enum Event {
-    /// A poll: the sessions' version now, and whether a surface of this window searches them
-    /// (so a large list keeps the index up).
-    Poll { version: Version, now: f64, wall: Instant, wanted: bool },
+    /// A poll: the sessions' version now and this window's [`Demand`].
+    Poll { version: Version, now: f64, wall: Instant, demand: Demand },
     Landed { built: Built, now: f64 },
     /// A small list's query built it in place.
     BuiltHere { built: Built, now: f64, wall: Instant },
     /// A surface asked it something.
     Asked { wall: Instant },
-    /// The window rests; `wanted` as for [`Event::Poll`].
-    Rest { wall: Instant, wanted: bool },
+    /// The window rests; `open` is whether a search surface is currently open in this window.
+    Rest { wall: Instant, open: bool },
 }
 
 enum Effect {
     Build,
     WakeAt(f64),
-    /// The index went: the build out, if any, isn't wanted.
-    Cancel,
+    /// The index went: cancel any in-flight build, clear cached answers, and drop the old index.
+    Cancel(Option<Box<Built>>),
+    /// Drop a replaced index outside the state transition.
+    Retire(Box<Built>),
 }
 
 impl State {
@@ -217,31 +276,49 @@ impl State {
         }
     }
 
+    fn into_built(self) -> Option<Box<Built>> {
+        match self {
+            State::Empty => None,
+            State::Building { shown, .. } => shown.map(Box::new),
+            State::Ready { built, .. } | State::Settling { built, .. } => Some(Box::new(built)),
+        }
+    }
+
     fn step(&mut self, event: Event) -> Option<Effect> {
         match (std::mem::take(self), event) {
-            (State::Empty, Event::Poll { wanted: true, wall, .. }) => {
+            (State::Empty, Event::Poll { demand: Demand::Eager, wall, .. }) => {
                 *self = State::Building { shown: None, used: wall };
                 Some(Effect::Build)
             }
-            (State::Ready { built, at, used }, Event::Poll { version, now, wanted: true, .. }) if built.version != version => {
+            (State::Ready { built, at, .. }, Event::Poll { version, now, wall, demand: Demand::Eager }) if built.version != version => {
                 if now >= at + SETTLE {
-                    *self = State::Building { shown: Some(built), used };
+                    *self = State::Building { shown: Some(built), used: wall };
                     Some(Effect::Build)
                 } else {
                     let due = at + SETTLE;
-                    *self = State::Settling { built, due, used };
+                    *self = State::Settling { built, due, used: wall };
                     Some(Effect::WakeAt(due))
                 }
             }
-            (State::Settling { built, due, used }, Event::Poll { now, wanted: true, .. }) if now >= due => {
-                *self = State::Building { shown: Some(built), used };
+            (State::Settling { built, due, .. }, Event::Poll { now, wall, demand: Demand::Eager, .. }) if now >= due => {
+                *self = State::Building { shown: Some(built), used: wall };
                 Some(Effect::Build)
+            }
+            (mut state, Event::Poll { wall, demand: Demand::Open | Demand::Eager, .. }) => {
+                if let State::Building { used, .. } | State::Ready { used, .. } | State::Settling { used, .. } = &mut state {
+                    *used = wall;
+                }
+                *self = state;
+                None
+            }
+            (old @ (State::Building { used, .. } | State::Ready { used, .. } | State::Settling { used, .. }), Event::Poll { wall, demand: Demand::Closed, .. })
+                if wall.duration_since(used) >= IDLE_POLL =>
+            {
+                Some(Effect::Cancel(old.into_built()))
             }
             (State::Building { shown, used }, Event::Landed { built, now }) => {
                 *self = State::Ready { built, at: now, used };
-                // The index it replaces is freed off the UI thread: 100,000 rows take ~10 ms.
-                retire(shown);
-                None
+                shown.map(|b| Effect::Retire(Box::new(b)))
             }
             (old, Event::BuiltHere { built, now, wall }) => {
                 let used = match &old {
@@ -249,8 +326,7 @@ impl State {
                     State::Building { used, .. } | State::Ready { used, .. } | State::Settling { used, .. } => *used,
                 };
                 *self = State::Ready { built, at: now, used };
-                retire(old);
-                None
+                old.into_built().map(Effect::Retire)
             }
             (mut state, Event::Asked { wall }) => {
                 if let State::Building { used, .. } | State::Ready { used, .. } | State::Settling { used, .. } = &mut state {
@@ -259,11 +335,10 @@ impl State {
                 *self = state;
                 None
             }
-            (old @ (State::Building { used, .. } | State::Ready { used, .. } | State::Settling { used, .. }), Event::Rest { wall, wanted: false })
+            (old @ (State::Building { used, .. } | State::Ready { used, .. } | State::Settling { used, .. }), Event::Rest { wall, open: false })
                 if wall.duration_since(used) >= IDLE =>
             {
-                retire(old);
-                Some(Effect::Cancel)
+                Some(Effect::Cancel(old.into_built()))
             }
             (state, _) => {
                 *self = state;
@@ -320,14 +395,31 @@ pub fn is_building(host: &dyn SwitcherHost) -> bool {
     host.sessions().len() >= EAGER && host.session_search().state.borrow().built().is_none()
 }
 
+fn clear_cached_answers(last: &mut Vec<CachedAnswer>) {
+    last.clear();
+    last.shrink_to_fit();
+}
+
+/// Keeps at most one cached answer per surface so switching `Scope::Home { project }` filters
+/// does not accumulate stale entries across every project clicked.
+fn same_surface(a: &Scope, b: &Scope) -> bool {
+    match (a, b) {
+        (Scope::Home { .. }, Scope::Home { .. }) => true,
+        _ => a == b,
+    }
+}
+
 /// `App::rest`: the index goes when nothing here searches and no window asked it anything
 /// for `IDLE`; the next surface that searches builds it again.
 pub fn rest(host: &mut dyn SwitcherHost) {
-    let event = Event::Rest { wall: Instant::now(), wanted: is_wanted(host) };
+    let event = Event::Rest { wall: Instant::now(), open: is_wanted(host) };
     let ss = host.session_search_mut();
-    if let Some(Effect::Cancel) = ss.state.get_mut().step(event) {
+    if let Some(Effect::Cancel(retired)) = ss.state.get_mut().step(event) {
         ss.worker.cancel();
-        ss.last.get_mut().clear();
+        clear_cached_answers(ss.last.get_mut());
+        if let Some(old) = retired {
+            retire_built(old);
+        }
     }
 }
 
@@ -351,29 +443,46 @@ fn recent_sessions(host: &dyn SwitcherHost, archived: bool, limit: usize) -> Vec
 /// The roots as the worker needs them. About 2-3 ms at 100,000 roots, once per build.
 fn session_snapshot(host: &dyn SwitcherHost) -> Snapshot {
     let mut labels: HashMap<(&str, &str), (String, u32)> = HashMap::new();
-    let mut projects: Vec<String> = Vec::new();
-    let roots = host.sessions().iter().filter(|s| s.parent.is_none());
-    let (mut text, mut ends, mut rows, mut ids) = (String::new(), Vec::new(), Vec::new(), Vec::new());
-    for s in roots {
+    let mut projects: Vec<Box<str>> = Vec::new();
+    let root_count = host.sessions().iter().filter(|s| s.parent.is_none()).count();
+    let mut text = String::with_capacity(root_count.saturating_mul(64));
+    let mut id_data = String::with_capacity(root_count.saturating_mul(32));
+    let mut id_ends = Vec::with_capacity(root_count);
+    let mut ends = Vec::with_capacity(root_count);
+    let mut rows = Vec::with_capacity(root_count);
+    for s in host.sessions().iter().filter(|s| s.parent.is_none()) {
         let (label, project) = labels.entry((&s.project, &s.directory)).or_insert_with(|| {
-            let project = host.project_for_session(s).map_or(u32::MAX, |p| match projects.iter().position(|x| *x == p.id) {
+            let project = host.project_for_session(s).map_or(u32::MAX, |p| match projects.iter().position(|x| x.as_ref() == p.id) {
                 Some(i) => i as u32,
                 None => {
-                    projects.push(p.id.clone());
+                    projects.push(p.id.as_str().into());
                     projects.len() as u32 - 1
                 }
             });
             (crate::project_label(host, s), project)
         });
         let title = opencode_ui::style::single_line_title(&s.title, opencode_i18n::t!("rune.session.untitled"));
+        let Some(id_end) = id_data.len().checked_add(s.id.len()).and_then(|n| u32::try_from(n).ok()) else {
+            break;
+        };
+        let Some(text_end) = text
+            .len()
+            .checked_add(title.len())
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| n.checked_add(label.len()))
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            break;
+        };
         text.push_str(&title);
         text.push('\0');
         text.push_str(label);
-        ids.push(s.id.as_str().into());
-        ends.push(text.len() as u32);
+        id_data.push_str(&s.id);
+        id_ends.push(id_end);
+        ends.push(text_end);
         rows.push(Row { active_ms: host.session_active_ms(s), archived: s.archived.is_some(), automation: crate::is_automation(&s.title), project: *project });
     }
-    Snapshot { version: session_version(host), text, ids, ends, rows, projects }
+    Snapshot { version: session_version(host), text, id_data, id_ends, ends, rows, projects }
 }
 
 /// Keeps a large list's index up: lands a build, and starts the next when the sessions changed.
@@ -382,14 +491,23 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     let changed = landed.is_some();
     if let Some(built) = landed {
         let ss = host.session_search_mut();
-        ss.state.get_mut().step(Event::Landed { built, now });
+        let retired = ss.state.get_mut().step(Event::Landed { built, now });
         ss.last.get_mut().clear();
         ss.landed.set(ss.landed.get().wrapping_add(1));
+        if let Some(Effect::Retire(old)) = retired {
+            retire_built(old);
+        }
     }
     // After the first frame, only for lists large enough to need it, while a surface searches.
-    let wanted = host.view_runs() > 1 && host.sessions().len() >= EAGER && is_wanted(host);
+    let demand = if !is_wanted(host) {
+        Demand::Closed
+    } else if host.view_runs() > 1 && host.sessions().len() >= EAGER {
+        Demand::Eager
+    } else {
+        Demand::Open
+    };
     let version = session_version(host);
-    let effect = host.session_search_mut().state.get_mut().step(Event::Poll { version, now, wall: Instant::now(), wanted });
+    let effect = host.session_search_mut().state.get_mut().step(Event::Poll { version, now, wall: Instant::now(), demand });
     match effect {
         Some(Effect::Build) => {
             let snapshot = session_snapshot(host);
@@ -402,7 +520,16 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
             ss.worker.request(snapshot, |s| Built::from(s, true));
         }
         Some(Effect::WakeAt(due)) => tx.wake_at(due),
-        Some(Effect::Cancel) | None => {}
+        Some(Effect::Cancel(retired)) => {
+            let ss = host.session_search_mut();
+            ss.worker.cancel();
+            clear_cached_answers(ss.last.get_mut());
+            if let Some(old) = retired {
+                retire_built(old);
+            }
+        }
+        Some(Effect::Retire(old)) => retire_built(old),
+        None => {}
     }
     changed
 }
@@ -415,8 +542,11 @@ pub fn find_sessions(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usiz
     let stale = ss.state.borrow().built().is_none_or(|b| b.version != version);
     if stale && host.sessions().len() < EAGER {
         let built = Built::from(session_snapshot(host), false);
-        ss.state.borrow_mut().step(Event::BuiltHere { built, now: host.clock(), wall: Instant::now() });
+        let retired = ss.state.borrow_mut().step(Event::BuiltHere { built, now: host.clock(), wall: Instant::now() });
         ss.last.borrow_mut().clear();
+        if let Some(Effect::Retire(old)) = retired {
+            retire_built(old);
+        }
     }
     ss.state.borrow_mut().step(Event::Asked { wall: Instant::now() });
     if let Some((_, _, hits)) = ss.last.borrow().iter().find(|(s, query, _)| *s == scope && query == q) {
@@ -429,7 +559,7 @@ pub fn find_sessions(host: &dyn SwitcherHost, scope: Scope, q: &str, limit: usiz
         (None, _) => Vec::new(),
     };
     let mut last = ss.last.borrow_mut();
-    last.retain(|(s, _, _)| *s != scope);
+    last.retain(|(s, _, _)| !same_surface(s, &scope));
     last.push((scope, q.to_owned(), hits.clone()));
     hits
 }
