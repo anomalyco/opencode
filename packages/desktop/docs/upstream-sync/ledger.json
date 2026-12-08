@@ -2,26 +2,26 @@
   "generated_at": "2026-12-08",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "9ce0e737716c0895f51e1ea495629fc457800b1c",
+  "upstream_head": "a93d0e6289bb25ddb5e32c73fba261a2c27dc9cc",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "47c205cc31",
-  "post_1114_commit_count": 1528,
-  "post_1114_in_ledger": 495,
-  "post_1114_skipped": 1033,
+  "rune_desktop_head": "99d297f38e",
+  "post_1114_commit_count": 1536,
+  "post_1114_in_ledger": 496,
+  "post_1114_skipped": 1040,
   "post_1114_skipped_breakdown": {
-    "test-only": 73,
+    "test-only": 74,
     "ci-bench-deps": 50,
     "docs-site-data": 148,
     "tui-only": 52,
-    "cli-acp-only": 86,
-    "server-core-ai-codemode-internal": 624
+    "cli-acp-only": 88,
+    "server-core-ai-codemode-internal": 628
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 516,
+  "total_ledger_rows": 517,
   "status_counts": {
     "have it": 374,
-    "not applicable": 140,
+    "not applicable": 141,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -13666,6 +13666,32 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "[verified-hunks] Protocol/server endpoint error declaration only (packages/protocol/src/groups/artifact.ts:83 + openapi.json + server test); Rune desktop has zero callers of PATCH /api/experimental/artifacts/:id or artifacts.update and zero references to ProviderNotFoundError (only routes read-only /api/experimental/artifacts/<id>/view/... preview URLs). Independently verified against dev 621daa6071.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-496",
+      "window": "post-1120",
+      "pr": 69038,
+      "sha": "a93d0e6289",
+      "title": "chore(release): v2.4.6",
+      "merged": "2026-12-08",
+      "packages": [
+        "monorepo"
+      ],
+      "main_files": [
+        "CHANGELOG.md",
+        "bun.lock",
+        "package.json",
+        "packages/app/package.json",
+        "packages/desktop/package.json"
+      ],
+      "summary": "Bumps official monorepo package.json versions, bun.lock, and CHANGELOG.md for release v2.4.6.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Official monorepo release version bump (CHANGELOG.md, bun.lock, package.json files only); no runtime or UI changes.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
