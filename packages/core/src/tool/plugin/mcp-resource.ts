@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Mcp } from "../../mcp/index.js"
 import { Permission } from "../../permission.js"
+import { Mime } from "../../mime.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 
 export const Plugin = {
@@ -17,7 +18,7 @@ export const Plugin = {
       .transform((editor) => {
         editor.add({
           name: "list_mcp_resources",
-          options: { namespace: "opencode", codemode: true },
+          options: { namespace: "opencode", codemode: { idempotent: true } },
           description:
             "List documents, records, and other data exposed by MCP servers. Use this when the user refers to something that is not a local file, such as a URI with a custom scheme, then load a match with read_mcp_resource. Each entry names the server to read it from. Templates are resources addressed by a parameter such as a record ID; fill in the uriTemplate placeholders before reading.",
           input: Schema.Struct({
@@ -47,7 +48,7 @@ export const Plugin = {
         })
         editor.add({
           name: "read_mcp_resource",
-          options: { namespace: "opencode", codemode: true },
+          options: { namespace: "opencode", codemode: { idempotent: true } },
           description:
             "Read one MCP resource by server and URI. Not for local files. Always return the full contents rather than slicing or filtering them; oversized output is truncated automatically and the full content is saved to a file you can read. Images and PDFs are shown to you directly.",
           input: Schema.Struct({
@@ -75,13 +76,13 @@ export const Plugin = {
                 })
               return {
                 output: resource,
-                content: resource.contents.flatMap((part) =>
-                  part.type === "blob" &&
-                  part.mimeType !== undefined &&
-                  ReadToolFileSystem.MEDIA_MIMES.has(part.mimeType)
-                    ? [{ type: "file" as const, uri: `data:${part.mimeType};base64,${part.blob}`, mime: part.mimeType }]
-                    : [],
-                ),
+                content: resource.contents.flatMap((part) => {
+                  if (part.type !== "blob" || part.mimeType === undefined) return []
+                  const mime = Mime.essence(part.mimeType)
+                  return ReadToolFileSystem.MEDIA_MIMES.has(mime)
+                    ? [{ type: "file" as const, uri: `data:${mime};base64,${part.blob}`, mime }]
+                    : []
+                }),
               }
             }).pipe(
               Effect.mapError((error) =>

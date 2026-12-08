@@ -1,4 +1,9 @@
+import { Agent } from "@opencode/schema/agent"
+import { VideoID } from "@opencode/schema/generate"
+import { Tool } from "@opencode/schema/tool"
 import { Schema } from "effect"
+import { Environment } from "../environment/index.js"
+import { SessionMessage } from "../session/message.js"
 import { SessionSchema } from "../session/schema.js"
 
 const Shell = Schema.Struct({
@@ -13,6 +18,11 @@ const Image = Schema.Struct({
   path: Schema.String,
   model: Schema.String,
 })
+const Video = Schema.Struct({
+  kind: Schema.Literal("video"),
+  sessionID: SessionSchema.ID,
+  path: Schema.String,
+})
 const subagent = {
   kind: Schema.Literal("subagent"),
   childSessionID: SessionSchema.ID,
@@ -20,12 +30,34 @@ const subagent = {
   description: Schema.String,
 }
 
-const OutstandingItem = Schema.Union([Shell, Image, Schema.Struct({ ...subagent, sessionID: SessionSchema.ID })])
+const CodeMode = Schema.Struct({ kind: Schema.Literal("codemode"), sessionID: SessionSchema.ID, jobID: Schema.String })
+export const OutstandingItem = Schema.Union([
+  Shell,
+  Image,
+  Video,
+  CodeMode,
+  Schema.Struct({ ...subagent, sessionID: SessionSchema.ID }),
+])
 export type OutstandingItem = typeof OutstandingItem.Type
 
 export const RecoverySchema = Schema.Union([
+  CodeMode,
   Shell,
   Image,
+  Schema.Struct({
+    ...Video.fields,
+    videoID: VideoID,
+    target: Schema.optionalKey(
+      Schema.Struct({
+        base: Environment.Place,
+        cwd: Schema.optionalKey(Environment.Place),
+        agent: Schema.optionalKey(Agent.ID),
+        messageID: SessionMessage.ID,
+        callID: Tool.CallID,
+        authorizedExternal: Schema.Array(Schema.String),
+      }),
+    ),
+  }),
   Schema.Struct({
     ...subagent,
     parentSessionID: SessionSchema.ID,

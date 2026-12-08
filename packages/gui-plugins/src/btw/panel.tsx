@@ -42,8 +42,6 @@ export default function SessionBtwPanel(props: { btw: BtwModel; session: Mounted
   const failureDetail = (value: BtwFailure) => {
     if (value.reason === "empty") return ctx.t("error.empty")
 
-    if (value.reason === "timeout") return ctx.t("error.timeout")
-
     if (value.reason === "error") return value.message
 
     return undefined
@@ -216,7 +214,7 @@ function CopyButton(props: { text?: string; label: string; copiedLabel: string }
             <IconButton
               size="normal"
               variant="ghost-muted"
-              icon={<Icon name={copy.copied() ? "check" : "outline-copy"} size="small" />}
+              icon={<Icon name={copy.copied() ? "check" : "copy"} />}
               aria-label={label()}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => copy.copy(text)}

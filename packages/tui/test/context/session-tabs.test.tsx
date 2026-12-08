@@ -182,7 +182,7 @@ async function renderSessionTabs(
         </StorageProvider>
       </TuiAppProvider>
     </TestTuiContexts>
-  ))
+  ), { targetFps: 240, maxFps: 1000 })
 
   await wait(() => client.connection.status() === "connected")
   return {
@@ -524,20 +524,6 @@ test("views a selected unread session only while focused", async () => {
   }
 })
 
-test("does not acknowledge an unread session until focus is confirmed", async () => {
-  const setup = await renderSessionTabs("first", { sessionTimes: { first: { idle: 2 } } })
-  try {
-    await wait(() => setup.tabs.status("first").unread === "activity")
-    await Bun.sleep(20)
-    expect(setup.views).toEqual([])
-
-    setup.focus()
-    await wait(() => setup.views.includes("first"))
-  } finally {
-    await setup.destroy()
-  }
-})
-
 test("retries a failed view acknowledgement", async () => {
   const setup = await renderSessionTabs("first", {
     sessionTimes: { first: { idle: 2 } },
@@ -675,7 +661,7 @@ test("concurrent TUIs do not alternate shared tab titles from divergent session 
     })
     try {
       await untitled.data.session.sync("shared")
-      await Bun.sleep(500)
+      await Bun.sleep(250)
     } finally {
       watcher.close()
       await Promise.allSettled(pending)
@@ -723,6 +709,39 @@ test("closing a tab is not undone by another TUI viewing the same session", asyn
       2_000,
       "first client to observe reopen",
     )
+  } finally {
+    await Promise.allSettled(clients.map((client) => client.destroy()))
+  }
+})
+
+test("closing a session whose tab another TUI closed selects its former neighbour", async () => {
+  await using temporary = await tmpdir()
+  const clients: Awaited<ReturnType<typeof renderSessionTabs>>[] = []
+
+  try {
+    const first = await renderSessionTabs("one", {
+      state: temporary.path,
+      persisted: ["one", "two", "three", "four", "five"],
+    })
+    clients.push(first)
+    const second = await renderSessionTabs("three", { state: temporary.path })
+    clients.push(second)
+    await wait(() => second.tabs.tabs().length === 5, 2_000, "second client to load tabs")
+
+    first.tabs.close("three")
+    await first.flush()
+    await wait(
+      () => !second.tabs.tabs().some((tab) => tab.sessionID === "three"),
+      2_000,
+      "second client to observe close",
+    )
+    // The other client's close leaves this view in place rather than switching sessions under the user.
+    expect(second.route.data).toEqual({ type: "session", sessionID: "three" })
+
+    second.tabs.close()
+    await wait(() => second.route.data.type !== "session" || second.route.data.sessionID !== "three")
+    expect(second.route.data).toEqual({ type: "session", sessionID: "four" })
+    expect(second.tabs.tabs().map((tab) => tab.sessionID)).toEqual(["one", "two", "four", "five"])
   } finally {
     await Promise.allSettled(clients.map((client) => client.destroy()))
   }

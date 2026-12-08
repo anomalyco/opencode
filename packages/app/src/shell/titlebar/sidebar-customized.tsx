@@ -1,11 +1,12 @@
 import { Schema } from "effect"
-import { createMemo, For, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, For, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useQueries } from "@tanstack/solid-query"
 import type { SessionInfo } from "@opencode/client/promise"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
+import { Menu } from "@opencode/ui/menu"
 import { displayName } from "@opencode/ui/project-avatar"
 import { homeSessionsQuery } from "@/home/sessions/queries"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -15,14 +16,14 @@ import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import type { Project } from "@/runtime/server/types"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { useSettingsSurface } from "@/settings/surface"
 import { sessionStatus } from "@/shell/layout/project-avatar-state"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
-import { tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
+import { tabKey, useTabs, type SessionTab, type Tab } from "@/shell/tabs/tabs"
 import { ProjectSessionRow } from "./project-session-row"
-import { createSidebarActivityListener } from "./sidebar-organized"
-import { mergeSidebarSessions } from "./sidebar-sessions"
-import type { TabStripSection } from "./tab-strip"
+import { isSidebarSessionActivity, mergeSidebarSessions } from "./sidebar-sessions"
+import type { TabStripLeading, TabStripSection } from "./tab-strip"
 import { SidebarViewMenu } from "./sidebar-view-menu"
 import {
   SIDEBAR_GROUPINGS,
@@ -47,6 +48,20 @@ const ViewState = Persistence.struct({
   }),
   collapsed: Persistence.record(Schema.Boolean),
 })
+
+const DEFAULT_VIEW: typeof ViewState.Type = {
+  grouping: "project",
+  ordering: "manual",
+  show: { recent: true, subagents: false, serverLabels: true },
+  collapsed: {},
+}
+
+/** Customize's saved Show subagents choice, for New navigation's first-enable seeding. */
+export function createCustomizedSubagents() {
+  const [view] = persisted(Persist.global("sidebar.view"), ViewState, DEFAULT_VIEW)
+
+  return () => view.show.subagents
+}
 
 const RECENT_STEP = 5
 
@@ -95,8 +110,11 @@ function samePlans(a: SectionPlan[], b: SectionPlan[]) {
 
 export type SidebarStripGrouping = {
   sections: TabStripSection[]
-  tabFooter: (tab: Tab) => JSX.Element | undefined
-  tabLabel: (tab: Tab) => string | undefined
+  tabFooter?: (tab: Tab) => JSX.Element | undefined
+  tabLabel?: (tab: Tab) => string | undefined
+  tabMenu?: (tab: SessionTab) => JSX.Element
+  tabMuted?: (tab: SessionTab) => boolean
+  leading?: TabStripLeading
 }
 
 /** The "Customize" vertical sidebar: open tabs and recent sessions from every server, grouped, sorted and filtered. */
@@ -117,14 +135,11 @@ export function SidebarCustomized(props: {
 
   const actions = createProjectSessionActions()
 
+  const settingsSurface = useSettingsSurface()
+
   createSidebarActivityListener()
 
-  const [view, setView] = persisted(Persist.global("sidebar.view"), ViewState, {
-    grouping: "project",
-    ordering: "manual",
-    show: { recent: true, subagents: false, serverLabels: true },
-    collapsed: {},
-  })
+  const [view, setView] = persisted(Persist.global("sidebar.view"), ViewState, DEFAULT_VIEW)
 
   // Filters narrow the list for this window only; they reset on reload.
   const [local, setLocal] = createStore<{ filters: SidebarFilters; limits: Record<string, number> }>({
@@ -133,7 +148,7 @@ export function SidebarCustomized(props: {
   })
 
   const connected = createMemo(() =>
-    global.servers.list().filter((conn) => {
+    servers.visible.filter((conn) => {
       const ctx = global.serverCtx(ServerConnection.key(conn))
 
       return ctx?.sdk.connection.status() === "connected"
@@ -154,7 +169,7 @@ export function SidebarCustomized(props: {
 
   // Server groupings only separate anything once a second server is added; the saved choice returns with it.
   const grouping = () =>
-    global.servers.list().length > 1 || (view.grouping !== "server" && view.grouping !== "server-project")
+    servers.visible.length > 1 || (view.grouping !== "server" && view.grouping !== "server-project")
       ? view.grouping
       : "project"
 
@@ -187,7 +202,7 @@ export function SidebarCustomized(props: {
     const isActive = (server: string, sessionID: string) =>
       current?.type === "session" && current.server === server && current.sessionId === sessionID
 
-    const openRows = tabs.store.map((tab, order): Row => {
+    const openRows = tabs.visible.map((tab, order): Row => {
       const ctx = ctxOf(tab.server)
 
       if (tab.type === "draft") {
@@ -247,8 +262,13 @@ export function SidebarCustomized(props: {
       if (!ctx) return []
       const recent = recentQueries[index]?.data?.() ?? []
 
-      // `apply` drops sessions being deleted or already deleted, which the fetched lists still hold until they refetch.
-      const indexed = ctx.data.session.apply(mergeSidebarSessions(recent, ctx.data.session.known()))
+      // A closed project's recent sessions stay out of the list until it is used again.
+      const closed = new Set(ctx.projects.closed())
+
+      // `apply` drops sessions being deleted or already deleted and projects live archive events onto cached indexes.
+      const indexed = ctx.data.session
+        .apply(mergeSidebarSessions(recent, ctx.data.session.known()))
+        .filter((session) => session.time.archived === undefined)
 
       const children = view.show.subagents
         ? ctx.data.session.list().filter((session) => !!session.parentID && session.time.archived === undefined)
@@ -259,6 +279,8 @@ export function SidebarCustomized(props: {
 
         if (openKeys.has(key)) return []
         const project = ctx.projects.forSession(session)
+
+        if (project && closed.has(project.id) && !isActive(server, session.id)) return []
 
         return [
           {
@@ -294,7 +316,7 @@ export function SidebarCustomized(props: {
   const projectLabels = createMemo(() => {
     const byID = new Map<string, Project>()
 
-    global.servers.list().forEach((conn) => {
+    servers.visible.forEach((conn) => {
       ctxOf(ServerConnection.key(conn))
         ?.projects.list()
         .forEach((project) => {
@@ -306,7 +328,7 @@ export function SidebarCustomized(props: {
   })
 
   const serverOptions = () =>
-    global.servers.list().map((conn) => ({ key: ServerConnection.key(conn), label: servers.label(conn) }))
+    servers.visible.map((conn) => ({ key: ServerConnection.key(conn), label: servers.label(conn) }))
 
   const projectOptions = () =>
     [...projectLabels().values()].map((project) => ({ id: project.id, label: displayName(project) }))
@@ -500,7 +522,6 @@ export function SidebarCustomized(props: {
 
       result().groups.forEach((parent) => {
         if (parent.collapsed) return
-
         ;(parent.children ?? [parent]).forEach((group) => {
           if (group.collapsed) return
 
@@ -539,9 +560,7 @@ export function SidebarCustomized(props: {
   }
 
   function GroupHeader(headerProps: { groupKey: string }) {
-    return (
-      <Show when={groupByKey().get(headerProps.groupKey)}>{(group) => <GroupHeaderView group={group()} />}</Show>
-    )
+    return <Show when={groupByKey().get(headerProps.groupKey)}>{(group) => <GroupHeaderView group={group()} />}</Show>
   }
 
   function GroupHeaderView(headerProps: { group: SidebarGroup<Row> }) {
@@ -563,31 +582,56 @@ export function SidebarCustomized(props: {
       return value ? displayName(value) : language.t("sidebar.view.other")
     }
 
-    // A new session starts in the project on this group's server, or on the current server when it spans several.
+    const copy = (conn: ServerConnection.Any) =>
+      ctxOf(ServerConnection.key(conn))
+        ?.projects.list()
+        .find((item) => item.id === group().id)
+
+    const owners = () => connected().filter((conn) => copy(conn))
+
+    // Actions use the project on this group's server, or on the current server when it spans several.
+    const owner = () => {
+      const server = group().server
+
+      return (server ? connOf(server) : undefined) ?? owners().find(servers.current) ?? owners()[0]
+    }
+
     const newSession = () => {
       const value = project()
 
-      if (!value) return
+      const conn = owner()
 
-      const copy = (conn: ServerConnection.Any) =>
-        ctxOf(ServerConnection.key(conn))
-          ?.projects.list()
-          .find((item) => item.id === value.id)
+      if (value && conn) actions.openProjectNewSession(conn, copy(conn)?.worktree ?? value.worktree)
+    }
 
-      const owners = connected().filter((conn) => copy(conn))
+    const editProject = () => {
+      const value = project()
 
+      const conn = owner()
+
+      if (value && conn)
+        settingsSurface.openProject({ server: ServerConnection.key(conn), project: copy(conn)?.worktree ?? value.worktree })
+    }
+
+    // Closing takes the project off this group's server, or off every server it spans.
+    const closeProject = () => {
       const server = group().server
 
-      const conn = (server ? connOf(server) : undefined) ?? owners.find(servers.current) ?? owners[0]
+      owners()
+        .filter((conn) => !server || ServerConnection.key(conn) === server)
+        .forEach((conn) => {
+          const value = copy(conn)
 
-      if (conn) actions.openProjectNewSession(conn, copy(conn)?.worktree ?? value.worktree)
+          if (value) actions.closeProject(ServerConnection.key(conn), value)
+        })
     }
 
     return (
       <div
+        data-slot="sidebar-project-row"
         class="group/sidebar-group relative flex min-w-0 shrink-0 items-center rounded-[6px] pe-1"
         classList={{
-          "h-7 hover:bg-v2-overlay-simple-overlay-hover has-[:focus-visible]:bg-v2-overlay-simple-overlay-hover":
+          "h-7 hover:bg-v2-overlay-simple-overlay-hover has-[:focus-visible]:bg-v2-overlay-simple-overlay-hover has-[[data-expanded]]:bg-v2-overlay-simple-overlay-hover":
             !section(),
           "h-6 mt-2 first:mt-0": section(),
         }}
@@ -609,11 +653,7 @@ export function SidebarCustomized(props: {
             <Show
               when={project()}
               fallback={
-                <Icon
-                  name={group().kind === "server" ? "server" : "outline-dots"}
-                  size="small"
-                  class="text-v2-icon-icon-muted"
-                />
+                <Icon name={group().kind === "server" ? "server" : "outline-dots"} class="text-v2-icon-icon-muted" />
               }
             >
               {(value) => <ProjectIcon project={value()} />}
@@ -623,19 +663,39 @@ export function SidebarCustomized(props: {
             {label()}
           </span>
         </button>
+        <Show when={project()}>
+          <Menu gutter={4} modal={false} placement="bottom-end">
+            <Menu.Trigger
+              as={IconButton}
+              variant="ghost-muted"
+              size="small"
+              icon={<Icon name="outline-dots" />}
+              aria-label={language.t("common.moreOptions")}
+              class="hover-reveal shrink-0 group-hover/sidebar-group:opacity-100 focus-visible:opacity-100 data-[expanded]:opacity-100"
+            />
+            <Menu.Portal>
+              <Menu.Content>
+                <Menu.Item onSelect={editProject}>{language.t("dialog.project.edit.title")}</Menu.Item>
+                <Menu.Separator />
+                <Menu.Item onSelect={closeProject}>{language.t("common.close")}</Menu.Item>
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu>
+        </Show>
         <span class="relative flex size-5 shrink-0 items-center justify-center">
           <Show when={group().collapsed && group().open > 0}>
             <span
               class="text-[11px] leading-[var(--line-height-compact)] text-v2-text-text-faint"
               classList={{
-                "group-hover/sidebar-group:invisible group-has-[:focus-visible]/sidebar-group:invisible": !!project(),
+                "group-hover/sidebar-group:invisible group-has-[:focus-visible]/sidebar-group:invisible group-has-[[data-expanded]]/sidebar-group:invisible":
+                  !!project(),
               }}
             >
               {group().open}
             </span>
           </Show>
           <Show when={project()}>
-            <span class="hover-reveal absolute inset-0 flex items-center justify-center group-hover/sidebar-group:opacity-100 focus-within:opacity-100">
+            <span class="hover-reveal absolute inset-0 flex items-center justify-center group-hover/sidebar-group:opacity-100 group-has-[[data-expanded]]/sidebar-group:opacity-100 focus-within:opacity-100">
               <IconButton
                 icon={<Icon name="edit" />}
                 variant="ghost-muted"
@@ -711,4 +771,35 @@ export function SidebarCustomized(props: {
       </div>
     </div>
   )
+}
+
+/** Tracks session activity on every server, and keeps a preview tab once its session does something. */
+function createSidebarActivityListener() {
+  const tabs = useTabs()
+
+  const global = useGlobal()
+
+  // Keep a preview tab once its session shows activity. Ordering comes from the shared data layer, so this listener
+  // only decides when a preview has become worth keeping.
+  createEffect(() => {
+    global.servers.list().forEach((conn) => {
+      const server = ServerConnection.key(conn)
+      const ctx = global.serverCtx(server)
+
+      if (!ctx) return
+      onCleanup(
+        ctx.data.listen(({ details }) => {
+          if (!isSidebarSessionActivity(details)) return
+          const sessionID = details.data.sessionID
+          const preview = tabs.preview()
+
+          if (
+            preview?.server === server &&
+            (preview.sessionId === sessionID || preview.sessionId === ctx.data.session.root(sessionID))
+          )
+            tabs.keepPreview()
+        }),
+      )
+    })
+  })
 }

@@ -11,7 +11,7 @@ import {
   Exit,
   Fiber,
   Layer,
-  Schedule,
+  Queue,
   Schema,
   Scope,
   Stream,
@@ -79,6 +79,8 @@ export interface OAuthImplementation {
   readonly method: OAuthMethod
   readonly authorize: (answer: Form.Answer) => Effect.Effect<OAuthAuthorization, unknown, Scope.Scope>
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
+  /** Signs the credential out remotely before it is removed; a failure is logged and removal continues. */
+  readonly revoke?: (credential: Credential.OAuth) => Effect.Effect<void, unknown>
   readonly label?: (credential: Credential.OAuth) => string | undefined
 }
 
@@ -208,11 +210,6 @@ export interface Interface extends State.Transformable<Editor> {
     }) => Effect.Effect<void, AuthorizationError>
     /** Selects a stored credential as the active integration connection. */
     readonly activate: (credentialID: Credential.ID) => Effect.Effect<void>
-    /** Updates a stored credential exposed as a connection. */
-    readonly update: (
-      credentialID: Credential.ID,
-      updates: Partial<Pick<Credential.Info, "label">>,
-    ) => Effect.Effect<void>
     /** Removes a stored credential connection. */
     readonly remove: (credentialID: Credential.ID) => Effect.Effect<void>
     /** Reports or clears a runtime problem with a connection; `get` and `list` project it onto the connection. */
@@ -549,17 +546,34 @@ const layer = Layer.effect(
       yield* Scope.close(attempt.scope, Exit.void)
     })
 
-    yield* scrub(attempts, (attemptID, attempt) =>
+    // Arm each scrubber timer only while its map has entries so idle Locations keep no timers pending.
+    const startScrubber = Effect.fnUntraced(function* <Pending extends PendingAttempt | PendingCommandAttempt>(
+      ref: AttemptRef<Pending>,
+      expire: (attemptID: AttemptID, attempt: Pending) => Effect.Effect<void>,
+    ) {
+      const wake = yield* Queue.sliding<void>(1)
+      yield* Effect.gen(function* () {
+        while (true) {
+          yield* Queue.clear(wake)
+          if ((yield* SynchronizedRef.get(ref)).size === 0) {
+            yield* Queue.take(wake)
+            continue
+          }
+          yield* Effect.sleep(scrubInterval)
+          yield* scrub(ref, expire)
+        }
+      }).pipe(Effect.forkIn(scope, { startImmediately: true }))
+      return () => Queue.offerUnsafe(wake, undefined)
+    })
+
+    const wakeOAuth = yield* startScrubber(attempts, (attemptID, attempt) =>
       Effect.logInfo("integration oauth attempt closed", {
         integrationID: attempt.integrationID,
         attemptID,
         reason: "expired",
       }).pipe(Effect.andThen(close(attempt.scope))),
-    ).pipe(Effect.repeat(Schedule.spaced(scrubInterval)), Effect.forkIn(scope))
-    yield* scrub(commandAttempts, (_, attempt) => close(attempt.scope)).pipe(
-      Effect.repeat(Schedule.spaced(scrubInterval)),
-      Effect.forkIn(scope),
     )
+    const wakeCommand = yield* startScrubber(commandAttempts, (_, attempt) => close(attempt.scope))
 
     const connectOAuth = Effect.fn("Integration.oauth.connect")(function* (input: {
       readonly integrationID: ID
@@ -595,6 +609,7 @@ const layer = Layer.effect(
           time,
         }),
       )
+      wakeOAuth()
       if (authorization.mode === "auto") {
         yield* authorization.callback.pipe(
           Effect.exit,
@@ -639,6 +654,7 @@ const layer = Layer.effect(
           time,
         }),
       )
+      wakeCommand()
 
       yield* Effect.gen(function* () {
         const handle = yield* processes.spawn(
@@ -752,10 +768,24 @@ const layer = Layer.effect(
           })
         }),
         activate: Effect.fn("Integration.connection.activate")((credentialID) => credentials.activate(credentialID)),
-        update: Effect.fn("Integration.connection.update")((credentialID, updates) =>
-          credentials.update(credentialID, updates),
-        ),
-        remove: Effect.fn("Integration.connection.remove")((credentialID) => credentials.remove(credentialID)),
+        remove: Effect.fn("Integration.connection.remove")(function* (credentialID) {
+          const credential = yield* credentials.get(credentialID)
+          const value = credential?.value
+          const revoke =
+            credential && value?.type === "oauth"
+              ? state.get().integrations.get(credential.integrationID)?.implementations.get(value.methodID)?.revoke
+              : undefined
+          if (credential && value?.type === "oauth" && revoke)
+            yield* revoke(value).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("remote sign-out was not confirmed; removing the local credential", {
+                  integrationID: credential.integrationID,
+                  cause,
+                }),
+              ),
+            )
+          yield* credentials.remove(credentialID)
+        }),
         status: Effect.fn("Integration.connection.status")(function* (input) {
           const key = statusKey(input.integrationID, input.connection)
           if (Equal.equals(statuses.get(key), input.status)) return

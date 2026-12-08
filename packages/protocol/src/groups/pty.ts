@@ -3,7 +3,7 @@ import { PtyTicket } from "@opencode/schema/pty-ticket"
 import { Location } from "@opencode/schema/location"
 import { Context, Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
-import { ForbiddenError, LocationNotFoundError, PtyNotFoundError } from "../errors.js"
+import { ForbiddenError, LocationNotFoundError, PtyNotFoundError, ServiceUnavailableError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
 export const PTY_CONNECT_TICKET_QUERY = "ticket"
@@ -40,6 +40,7 @@ export const makePtyGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
         query: LocationQuery,
         payload: Pty.CreateInput,
         success: Location.response(Pty.Info),
+        error: ServiceUnavailableError,
       })
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(
@@ -103,7 +104,11 @@ export const makePtyGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
       HttpApiEndpoint.post("pty.connectToken", "/api/pty/:ptyID/connect-token", {
         params: { ptyID: Pty.ID },
         query: LocationQuery,
-        headers: Schema.Struct({ [PTY_CONNECT_TOKEN_HEADER]: Schema.optional(Schema.String) }),
+        headers: Schema.Struct({
+          [PTY_CONNECT_TOKEN_HEADER]: Schema.optional(Schema.String).annotateKey({
+            description: `Must be ${PTY_CONNECT_TOKEN_HEADER_VALUE}; requests without it are refused.`,
+          }),
+        }),
         success: Location.response(PtyTicket.ConnectToken),
         error: [ForbiddenError, PtyNotFoundError],
       })
@@ -133,11 +138,14 @@ export const makePtyGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
             "x-websocket": true,
             parameters: [
               ...(operation.parameters ?? []),
-              ...["location[directory]", "cursor", PTY_CONNECT_TICKET_QUERY].map((name) => ({
-                in: "query",
-                name,
-                schema: { type: "string" },
-              })),
+              ...Object.entries({
+                "location[directory]":
+                  "Absolute path of the location directory. Omit to use the server's default location.",
+                cursor:
+                  "Output offset to replay from. Use -1 to start at the current end; omit to replay all retained output.",
+                [PTY_CONNECT_TICKET_QUERY]:
+                  "Single-use ticket from pty.connect.token, which authorizes the connection without the usual credentials.",
+              }).map(([name, description]) => ({ in: "query", name, description, schema: { type: "string" } })),
             ],
           }),
         }),

@@ -33,6 +33,18 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/KV") {}
 
+/** Every entry under `prefix`, following `scan`'s pages in key order. */
+export const scanAll = Effect.fn("KV.scanAll")(function* (kv: Interface, prefix: string, limit?: number) {
+  const entries: Entry[] = []
+  let after: string | undefined
+  while (true) {
+    const page = yield* kv.scan({ prefix, after, limit })
+    entries.push(...page.entries)
+    if (page.next === undefined) return entries
+    after = page.next
+  }
+})
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -82,7 +94,7 @@ const layer = Layer.effect(
   }),
 )
 
-function prefixEnd(prefix: string) {
+export function prefixEnd(prefix: string) {
   const points = Array.from(prefix)
   const index = points.findLastIndex((value) => value.codePointAt(0)! < 0x10ffff)
   if (index < 0) return undefined

@@ -54,6 +54,7 @@ function setup(input: ReturnType<typeof server>, idleTimeout: number) {
     connection: createClientConnection(input.api, {
       idleTimeout,
       flushInterval: 0,
+      reconnectDelay: 5,
       onEvent: (event) => events.push(event),
     }),
   }))

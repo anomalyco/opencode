@@ -5,7 +5,7 @@ import { ConvertClaudeStream } from "@opencode/core/plugin/provider/claude-agent
 import { Recorder } from "../lib/recorder"
 
 function assistant() {
-  const line = Recorder.load("billing-error").find(
+  const line = Recorder.load("api-error").find(
     (line) => line.from === "claude" && line.message.type === "assistant" && line.message.error,
   )!
   if (line.from !== "claude") throw new Error("Expected a recorded assistant error")
@@ -26,12 +26,12 @@ describe("terminal errors", () => {
     expect(parts.some((part) => part.type === "finish")).toBe(false)
   })
 
-  test("a recorded billing failure is an error, not answer text", () => {
+  test("a recorded API error is an error, not answer text", () => {
     const convert = ConvertClaudeStream.make([])
     expect(convert(assistant())).toEqual([])
-    const parts = convert(Recorder.result("billing-error"))
+    const parts = convert(Recorder.result("api-error"))
     expect(parts).toEqual([{ type: "error", error: expect.any(Error) }])
-    if (parts[0]?.type === "error") expect(String(parts[0].error)).toContain("extra usage")
+    if (parts[0]?.type === "error") expect(String(parts[0].error)).toContain("claude-does-not-exist")
   })
 
   test("a rejected weekly window gives its reset date, while allowed windows do not fail", () => {
@@ -52,7 +52,7 @@ describe("terminal errors", () => {
     } as const
     const parts = convert(failed)
     if (parts[0]?.type !== "error") throw new Error("Expected a limit error")
-    expect(String(parts[0].error)).toContain(new Date(info.rate_limit_info.resetsAt * 1000).toISOString())
+    expect(String(parts[0].error)).toContain(new Date(info.rate_limit_info.resetsAt * 1000).toLocaleTimeString())
     for (const status of ["allowed", "allowed_warning", "rejected"] as const) {
       const successful = ConvertClaudeStream.make([])
       successful({ ...info, rate_limit_info: { ...info.rate_limit_info, status, overageStatus: "allowed" } } as const)

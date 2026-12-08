@@ -6,6 +6,7 @@ import { Config } from "@opencode/core/config"
 import { Generate } from "@opencode/core/generate"
 import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
@@ -20,10 +21,12 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import type { ImageRequest, ImageResult } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
-import { Effect, Layer, Schedule, Stream } from "effect"
+import { Deferred, Effect, Layer, Schedule, Stream } from "effect"
+import { makeWorker } from "./fixture/machine-worker"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
-import { executeTool, toolDefinitions, toolIdentity } from "./lib/tool"
+import { executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer } from "./plugin/fixture"
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
@@ -39,12 +42,20 @@ const fixture = {
   gate: Effect.void as Effect.Effect<void>,
   failure: undefined as Generate.Error | undefined,
   deny: undefined as string | undefined,
+  denyResource: undefined as RegExp | undefined,
 }
 
 const it = testEffect(
   makePluginTestLayer(
     permissionLayer({
-      assertNotDenied: (input) => Effect.sync(() => void fixture.checked.push(input)),
+      assertNotDenied: (input) => {
+        fixture.checked.push(input)
+        return fixture.denyResource && input.resources.some((r) => fixture.denyResource?.test(r))
+          ? Effect.fail(
+              new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }),
+            )
+          : Effect.void
+      },
       assert: (input) =>
         Effect.sync(() => void fixture.assertions.push(input)).pipe(
           Effect.andThen(
@@ -68,6 +79,12 @@ const it = testEffect(
             ),
           ),
         decisions: () => Effect.die("unused"),
+        video: {
+          start: () => Effect.die("unused"),
+          status: () => Effect.die("unused"),
+          result: () => Effect.die("unused"),
+          cancel: () => Effect.die("unused"),
+        },
       }),
     ),
   ),
@@ -93,6 +110,7 @@ const setup = (providerID = "test") =>
     fixture.gate = Effect.void
     fixture.failure = undefined
     fixture.deny = undefined
+    fixture.denyResource = undefined
     const plugins = yield* Plugin.Service
     const sessions = yield* Session.Service
     const location = yield* Location.Service
@@ -131,13 +149,13 @@ const setup = (providerID = "test") =>
     return { session, run, notice, directory: location.directory }
   })
 
-const configure = (image_generate: ConfigExperimental.Info["image_generate"]) =>
+const configure = (image_generate: ConfigExperimental.Info["image_generate"], machines?: boolean) =>
   Effect.gen(function* () {
     const config = yield* Config.Test
     yield* config.setEntries([
       new Document({
         type: "document",
-        info: new Info({ experimental: new ConfigExperimental.Info({ image_generate }) }),
+        info: new Info({ experimental: new ConfigExperimental.Info({ image_generate, machines }) }),
       }),
     ])
     const bus = yield* Bus.Service
@@ -149,8 +167,8 @@ const configuredModel = (providerID: string, model: string) => ({
   model: Model.ID.make(model),
 })
 
-const registered = Tool.Service.use((registry) => toolDefinitions(registry)).pipe(
-  Effect.map((tools) => tools.some((tool) => tool.name === ImageGenerateTool.name)),
+const registered = Tool.Service.use((registry) => registry.list()).pipe(
+  Effect.map((tools) => tools.some((tool) => tool.name === ImageGenerateTool.name && tool.options?.codemode === true)),
 )
 // Catalog and config changes reach the tool through events, so wait for them instead of a fixed delay.
 const until = (expected: boolean) =>
@@ -163,7 +181,7 @@ const text = (result: { readonly content?: ReadonlyArray<Tool.Content> }) =>
   result.content?.[0]?.type === "text" ? result.content[0].text : undefined
 const failure = (result: { readonly error?: { readonly message: string } }) => result.error?.message
 
-describe("experimental_image_generate", () => {
+describe("generate_image", () => {
   it.live("is registered only while an image model is available", () =>
     Effect.gen(function* () {
       yield* setup()
@@ -207,19 +225,19 @@ describe("experimental_image_generate", () => {
 
       // The configured model beats the session's provider, and an explicit model beats both.
       const configured = yield* run({ prompt: "x" })
-      expect(configured.output).toMatchObject({ model: "other/text-only" })
-      expect(text(configured)).not.toContain("used")
-      expect((yield* run({ prompt: "x", model: "test/painter" })).output).toMatchObject({ model: "test/painter" })
+      expect(configured.metadata).toMatchObject({ model: "other/text-only" })
+      expect(configured.output).not.toContain("used")
+      expect((yield* run({ prompt: "x", model: "test/painter" })).metadata).toMatchObject({ model: "test/painter" })
 
       // A configured model that can't serve the call is skipped, and the result says why.
       const edit = yield* run({ prompt: "x", images: ["in.png"] })
-      expect(edit.output).toMatchObject({ model: "test/painter" })
-      expect(text(edit)).toContain("other/text-only doesn't accept input images; used test/painter.")
+      expect(edit.metadata).toMatchObject({ model: "test/painter" })
+      expect(edit.output).toContain("other/text-only doesn't accept input images; used test/painter.")
 
       yield* configure({ model: configuredModel("gone", "model") })
       const missing = yield* run({ prompt: "x" })
-      expect(missing.output).toMatchObject({ model: "test/painter" })
-      expect(text(missing)).toContain("gone/model isn't available; used test/painter.")
+      expect(missing.metadata).toMatchObject({ model: "test/painter" })
+      expect(missing.output).toContain("gone/model isn't available; used test/painter.")
     }),
   )
 
@@ -234,23 +252,20 @@ describe("experimental_image_generate", () => {
       const result = yield* run({ prompt: "make it blue", images: ["in.png"], path: "out.png" })
       const file = path.join(directory, "out.png")
       const stem = path.join(directory, "out")
-      const id = result.output.id
+      const id = String(result.metadata?.jobID)
       expect(id).toStartWith("image_")
-      expect(result.output).toEqual({ id, path: stem, model: "test/painter" })
-      expect(result.content).toEqual([
-        {
-          type: "text",
-          text: [
-            `Image job ${id} started in the background with test/painter. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.`,
-            "You will be notified automatically when it finishes or fails.",
-            "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
-            "Work on other tasks, or briefly tell the user what you started and end your response.",
-          ].join("\n"),
-        },
-      ])
+      expect(result.metadata).toEqual({ jobID: id, path: stem, model: "test/painter" })
+      expect(result.output).toBe(
+        [
+          `Image job ${id} started in the background with test/painter. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.`,
+          "You will be notified automatically when it finishes or fails.",
+          "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
+          "Work on other tasks, or briefly tell the user what you started and end your response.",
+        ].join("\n"),
+      )
       // The notice carries the job ID from the start result, like shell notices.
       expect(yield* notice(result)).toBe(
-        `<image id="${id}" state="completed">\nImage request finished. Saved image: ${file} (test/painter).\nUse the read tool on this path to view the image.\n</image>`,
+        `<background-result kind="image" id="${id}" state="completed">\nImage request finished. Saved image: ${file} (test/painter).\nUse the read tool on this path to view the image.\n</background-result>`,
       )
       expect((yield* Effect.promise(() => fs.readFile(file))).toString("base64")).toBe(PNG)
       expect(fixture.requests).toEqual([
@@ -262,10 +277,11 @@ describe("experimental_image_generate", () => {
         },
       ])
       expect(fixture.assertions.map((item) => [item.action, item.resources])).toEqual([
-        ["experimental_image_generate", ["test/painter"]],
+        ["generate_image", ["test/painter"]],
         ["edit", ["out.png"]],
         ["read", ["in.png"]],
       ])
+      expect(fixture.checked.map((item) => [item.action, item.resources])).toEqual([["edit", ["out.png"]]])
       expect(fixture.assertions[0]?.sessionID).toBe(session.id)
 
       // Running again with the same path replaces the file, like the write tool.
@@ -285,8 +301,9 @@ describe("experimental_image_generate", () => {
 
       // The default path lives in the session temp folder and takes the real extension.
       const result = yield* run({ prompt: "a cat" })
-      expect(path.dirname(result.output.path)).toBe(path.join(global.tmp, "images", session.id))
-      const saved = `${result.output.path}.jpg`
+      const stem = String(result.metadata?.path)
+      expect(path.dirname(stem)).toBe(path.join(global.tmp, "images", session.id))
+      const saved = `${stem}.jpg`
       expect(yield* notice(result)).toContain(
         `Image request finished. Saved image: ${saved} (test/painter).\nUse the read tool on this path to view the image.`,
       )
@@ -315,6 +332,54 @@ describe("experimental_image_generate", () => {
     }),
   )
 
+  it.live("preserves Windows dotted directories on MIME extension changes and authorizes the changed remote path", () =>
+    Effect.gen(function* () {
+      yield* configure(undefined, true)
+      yield* imageModel("test", "painter", (model) => {
+        model.capabilities.input = ["text", "image"]
+      })
+      const machines = yield* Machines.Service
+      const id = yield* machines.add("win")
+      const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, {
+        os: "win32",
+        home: "C:\\Users\\worker",
+        shell: "pwsh",
+      })
+      yield* worker.restore
+      const machine = yield* machines.get(id)
+      yield* machine.files.mkdir("C:\\Users\\worker\\Project.v2")
+      yield* machine.files.write("C:\\Users\\worker\\Project.v2\\in.png", Buffer.from(PNG, "base64"))
+
+      const { run, notice, directory } = yield* setup()
+      fixture.result = { images: [{ type: "image", data: JPEG, mime: "image/jpeg" }] }
+
+      const result = yield* run({
+        prompt: "a cat",
+        images: ["win:C:\\Users\\worker\\Project.v2\\in.png"],
+        path: "win:C:\\Users\\worker\\Project.v2\\out",
+      })
+      expect(yield* notice(result)).toContain("Saved image: C:\\Users\\worker\\Project.v2\\out.jpg (test/painter).")
+      expect(fixture.requests[0]?.images).toEqual([{ data: PNG, mime: "image/png", name: "in.png" }])
+      expect(
+        Buffer.from((yield* machine.files.read("C:\\Users\\worker\\Project.v2\\out.jpg")).bytes).toString("base64"),
+      ).toBe(JPEG)
+      expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual([])
+      expect(fixture.checked.map((item) => [item.action, item.resources])).toEqual([
+        ["external_directory", ["win:C:/Users/worker/Project.v2/*"]],
+        ["edit", ["win:C:/Users/worker/Project.v2/out.jpg"]],
+      ])
+
+      // Replacing an existing remote file under the detected extension prompts edit on out.jpg without re-prompting external_directory.
+      fixture.assertions.length = 0
+      yield* notice(yield* run({ prompt: "a cat", path: "win:C:\\Users\\worker\\Project.v2\\out" }))
+      expect(fixture.assertions.filter((item) => item.action === "edit").map((item) => item.resources)).toEqual([
+        ["win:C:/Users/worker/Project.v2/out"],
+        ["win:C:/Users/worker/Project.v2/out.jpg"],
+      ])
+      expect(fixture.assertions.filter((item) => item.action === "external_directory")).toHaveLength(1)
+    }),
+  )
+
   it.live("reports a failed generation in the completion notice", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter")
@@ -326,7 +391,7 @@ describe("experimental_image_generate", () => {
       })
       const result = yield* run({ prompt: "x", path: "out.png" })
       expect(yield* notice(result)).toBe(
-        `<image id="${result.output.id}" state="error">\nImage request failed for ${path.join(directory, "out")}: The prompt was rejected\n</image>`,
+        `<background-result kind="image" id="${result.metadata?.jobID}" state="error">\nImage request failed for ${path.join(directory, "out")}: The prompt was rejected\n</background-result>`,
       )
       expect(yield* Effect.promise(() => Bun.file(path.join(directory, "out.png")).exists())).toBe(false)
     }),
@@ -343,7 +408,7 @@ describe("experimental_image_generate", () => {
       expect((yield* jobs.get(id))?.status).toBe("running")
       yield* jobs.cancel(id)
       expect(yield* notice(result)).toBe(
-        `<image id="${id}" state="cancelled">\nImage request for ${path.join(directory, "out")} was cancelled.\n</image>`,
+        `<background-result kind="image" id="${id}" state="cancelled">\nImage request for ${path.join(directory, "out")} was cancelled.\n</background-result>`,
       )
       expect(yield* Effect.promise(() => Bun.file(path.join(directory, "out.png")).exists())).toBe(false)
     }),
@@ -352,12 +417,49 @@ describe("experimental_image_generate", () => {
   it.live("starts no job when a permission is denied", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter")
-      const { run } = yield* setup()
+      const { run, notice, directory } = yield* setup()
       fixture.deny = "edit"
       const result = yield* run({ prompt: "x", path: "out.png" })
       expect(result.status).toBe("error")
-      expect(fixture.assertions.map((item) => item.action)).toEqual(["experimental_image_generate", "edit"])
+      expect(fixture.assertions.map((item) => item.action)).toEqual(["generate_image", "edit"])
       expect(fixture.requests).toEqual([])
+
+      // Workspace-root path ("." -> directory + ".png") catches the parent external directory in the foreground before any paid call.
+      fixture.assertions.length = 0
+      fixture.deny = "external_directory"
+      const escaped = yield* run({ prompt: "x", path: "." })
+      expect(escaped.status).toBe("error")
+      expect(fixture.assertions.map((item) => [item.action, item.resources])).toEqual([
+        ["generate_image", ["test/painter"]],
+        ["external_directory", [path.join(path.dirname(directory), "*").replaceAll("\\", "/")]],
+      ])
+      expect(fixture.requests).toEqual([])
+
+      // A single foreground "once" approval for an external output directory completes without a second background prompt.
+      fixture.assertions.length = 0
+      fixture.checked.length = 0
+      fixture.deny = undefined
+      const outsideDir = (yield* tmpdirScoped()).path
+      fixture.result = { images: [{ type: "image", data: JPEG, mime: "image/jpeg" }] }
+      const release = yield* Deferred.make<void>()
+      fixture.gate = Deferred.await(release)
+      const externalOut = path.join(outsideDir, "out")
+      const onceResult = yield* run({ prompt: "x", path: externalOut })
+      fixture.deny = "external_directory"
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* notice(onceResult)).toContain(`Saved image: ${externalOut}.jpg (test/painter).`)
+      expect(fixture.assertions.filter((item) => item.action === "external_directory")).toHaveLength(1)
+
+      // A deny rule added while the background call is running blocks writing before disk access.
+      fixture.deny = undefined
+      fixture.result = { images: [{ type: "image", data: PNG, mime: "image/png" }] }
+      const releaseDenied = yield* Deferred.make<void>()
+      fixture.gate = Deferred.await(releaseDenied)
+      const deniedExact = yield* run({ prompt: "x", path: "exact-denied.png" })
+      fixture.denyResource = /^exact-denied\.png$/
+      yield* Deferred.succeed(releaseDenied, undefined)
+      expect(yield* notice(deniedExact)).toContain("Permission denied: edit")
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "exact-denied.png")).exists())).toBe(false)
     }),
   )
 
@@ -380,9 +482,9 @@ describe("experimental_image_generate", () => {
       )
       // Without an explicit model, input images steer the default to a model that accepts them.
       const steered = yield* run({ prompt: "x", images: ["in.png"] })
-      expect(steered.output).toMatchObject({ model: "other/editor" })
+      expect(steered.metadata).toMatchObject({ model: "other/editor" })
       const explicit = yield* run({ prompt: "x", model: "test/text-only" })
-      expect(explicit.output).toMatchObject({ model: "test/text-only" })
+      expect(explicit.metadata).toMatchObject({ model: "test/text-only" })
       yield* notice(steered)
       yield* notice(explicit)
       expect(fixture.requests).toHaveLength(2)
@@ -398,7 +500,7 @@ describe("experimental_image_generate", () => {
       const { run, notice } = yield* setup()
 
       const explicit = yield* run({ prompt: "x", model: "test/painter#hd" })
-      expect(explicit.output).toMatchObject({ model: "test/painter#hd" })
+      expect(explicit.metadata).toMatchObject({ model: "test/painter#hd" })
       yield* notice(explicit)
       expect(fixture.requests.at(-1)?.model).toEqual(
         Model.Ref.make({
@@ -422,7 +524,7 @@ describe("experimental_image_generate", () => {
         },
       })
       const configured = yield* run({ prompt: "x" })
-      expect(configured.output).toMatchObject({ model: "test/painter#hd" })
+      expect(configured.metadata).toMatchObject({ model: "test/painter#hd" })
       yield* notice(configured)
       expect(fixture.requests.at(-1)?.model.variant).toBe(Model.VariantID.make("hd"))
 
@@ -450,7 +552,7 @@ describe("experimental_image_generate", () => {
       const result = yield* run({ prompt: "x", images: ["https://example.invalid/cat.png"] })
       expect(result.status).toBe("error")
       expect(fixture.assertions.map((item) => [item.action, item.resources])).toEqual([
-        ["experimental_image_generate", ["test/painter"]],
+        ["generate_image", ["test/painter"]],
         ["webfetch", ["https://example.invalid/cat.png"]],
       ])
       expect(fixture.requests).toEqual([])

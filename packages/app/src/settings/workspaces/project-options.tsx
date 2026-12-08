@@ -73,6 +73,8 @@ export const ProjectOptions: Component<{
             <Menu.Item disabled={!hasUnread()} onSelect={clearNotifications}>
               {language.t("sidebar.project.clearNotifications")}
             </Menu.Item>
+            <Menu.Separator />
+            <Menu.Item onSelect={() => context.projects.hide(props.project)}>{language.t("common.close")}</Menu.Item>
           </Show>
         </Menu.Content>
       </Menu.Portal>

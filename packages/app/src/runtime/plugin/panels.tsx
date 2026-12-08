@@ -34,6 +34,7 @@ import { legacyKeys, panelKey } from "./panel-keys"
 import { closedEntry, createSideFocus, type ClosedTabs } from "./closed-tabs"
 import {
   createNewTabsState,
+  selectNewTabFocus,
   selectPaneNewTabs,
   selectShownNewTab,
   transitionNewTabs,
@@ -78,6 +79,7 @@ const SidebarState = Persistence.struct({
     Schema.isBetween({ minimum: SESSION_REVIEW_V2_SIDEBAR_WIDTH_MIN, maximum: SESSION_REVIEW_V2_SIDEBAR_WIDTH_MAX }),
   ),
   expandMode: Schema.Literals(["expand", "collapse"]),
+  sidebarSide: Schema.Literals(["start", "end"]),
 })
 
 /**
@@ -89,6 +91,7 @@ export function createPanelSidebar(): PanelSidebar {
     sidebarOpened: true,
     sidebarWidth: SESSION_REVIEW_V2_SIDEBAR_WIDTH_DEFAULT,
     expandMode: "collapse",
+    sidebarSide: "start",
   })
 
   const sidebar: PanelSidebar = {
@@ -101,6 +104,8 @@ export function createPanelSidebar(): PanelSidebar {
         Math.min(SESSION_REVIEW_V2_SIDEBAR_WIDTH_MAX, Math.max(SESSION_REVIEW_V2_SIDEBAR_WIDTH_MIN, width)),
       ),
     toggle: () => setStore("sidebarOpened", (opened) => !opened),
+    side: () => store.sidebarSide,
+    move: (side) => setStore("sidebarSide", side),
   }
 
   onCleanup(usePluginAttachment().sidebar(sidebar))
@@ -334,7 +339,13 @@ export function createRegion(input: {
 
   // Focus leaves before the close starts, back to where it was; otherwise the panel hands it to its toggle.
   const giveBackFocus = () => {
-    const inside = !!document.getElementById("review-panel")?.contains(document.activeElement)
+    const focused = document.activeElement
+
+    // The review toggle in the panel's strip belongs to the session, so the panel hands its focus to the header's copy.
+    const inside =
+      !!document.getElementById("review-panel")?.contains(focused) &&
+      !focused?.closest('[data-slot="session-review-panel-toggle"]')
+
     const back = returnFocus
     returnFocus = undefined
 
@@ -350,6 +361,8 @@ export function createRegion(input: {
   // The host's New tab views (`new-tab-machine.ts`). The side region reports whether it is open on screen.
   const [newTabsState, setNewTabsState] = createSignal(createNewTabsState())
   const [sideOpen, setSideOpen] = createSignal(false)
+  const [addMenuRequest, setAddMenuRequest] = createSignal<{ readonly pane: SessionPane; readonly seq: number }>()
+  let addMenuSeq = 0
 
   const dispatchNewTabs = (event: NewTabsEvent) => {
     const next = transitionNewTabs(untrack(newTabsState), event)
@@ -413,6 +426,15 @@ export function createRegion(input: {
         input.tabs().setActive(key)
       })
     },
+    /**
+     * A tab is about to open. When its pane already selects it, the open changes no selection, so the New tab the pane
+     * shows over it is replaced here; any other open replaces it by becoming the selection.
+     */
+    opening(key: string) {
+      const pane = paneOfKey(key)
+
+      if (untrack(panes[pane].active) === key) dispatchNewTabs({ type: "open.selected", pane })
+    },
     /** The new tab views of a pane, by id in strip order. */
     newTabs,
     /** The id of the new tab view a pane shows: the chosen one, else the newest while the pane selects no tab. */
@@ -421,11 +443,24 @@ export function createRegion(input: {
     selectNewTab(pane: SessionPane, id: string) {
       dispatchNewTabs({ type: "select.new", pane, id })
     },
+    /** Latest request to open a pane's "+" menu (or run its sole/primary item) from the keyboard. */
+    addMenuRequest,
+    /** Opens a pane's "+" launcher menu, defaulting to the pane holding the selected tab. */
+    openAddMenu(pane: SessionPane = activePane()) {
+      addMenuSeq += 1
+      setAddMenuRequest({ pane, seq: addMenuSeq })
+    },
     /** Adds a new tab view in a pane, by default the one holding the selected tab, and shows it. */
     openNewTab(pane: SessionPane = activePane()) {
       dispatchNewTabs({ type: "open", pane })
     },
     dismissNewTab,
+    /** The pane's New tab view should give the keyboard to its first field: the person just asked for it. */
+    newTabFocus: (pane: SessionPane) => selectNewTabFocus(newTabsState(), pane),
+    /** The New tab view gave the keyboard to its field. */
+    newTabFocused: () => dispatchNewTabs({ type: "focus.taken" }),
+    /** Runs once the side region stops moving, at once while it is still; hidden contents cannot take focus. */
+    settled,
     /** Closes the shown new tab view in the given or active pane; returns whether one was showing. */
     closeNewTab(pane: SessionPane = activePane()) {
       const id = shownNewTab(pane)
@@ -453,6 +488,8 @@ export function createRegion(input: {
         focused instanceof HTMLElement && (focused.isContentEditable || /^(INPUT|TEXTAREA)$/.test(focused.tagName))
           ? focused
           : undefined
+      // A New tab the region opens on takes the keyboard in its field.
+      dispatchNewTabs({ type: "focus.requested", pane: "side" })
       side.toggle()
       const key = active()
       const entry = key ? byKey().get(key) : undefined

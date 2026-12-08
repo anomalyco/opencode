@@ -1,6 +1,7 @@
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 import { currentToolInput, currentToolMetadata } from "../message/current-tool-state"
+import { repeatCountOf } from "./codemode"
 import { toolRule } from "./rules"
 
 export type TimelineEventKind = "subagent" | "shell"
@@ -16,6 +17,7 @@ export type TimelineEvent = {
   agent?: string
   sessionID?: string
   shellID?: string
+  count?: number
 }
 
 /** Status labels shared by task rows and shell summaries. */
@@ -50,12 +52,15 @@ export function toolEvent(tool: SessionMessageAssistantTool): TimelineEvent | un
   const metadata = currentToolMetadata(tool)
   const followUp = kind === "subagent" ? Option.getOrUndefined(decodeText(input.sessionID)) : undefined
 
+  const count = repeatCountOf(metadata)
+
   const item = {
     kind,
     title: Option.getOrUndefined(decodeText(kind === "shell" ? input.command : input.description)),
     agent: kind === "subagent" ? Option.getOrUndefined(decodeText(input.agent ?? input.subagent_type)) : undefined,
     sessionID: kind === "subagent" ? (Option.getOrUndefined(decodeText(metadata.sessionID)) ?? followUp) : undefined,
     shellID: kind === "shell" ? Option.getOrUndefined(decodeText(metadata.shellID)) : undefined,
+    count,
   } as const
 
   if (state.status === "running") return { ...item, verb: followUp ? "updated" : "started", failed: false }
@@ -100,18 +105,4 @@ export function workKey(event: TimelineEvent) {
   const id = event.kind === "shell" ? event.shellID : event.sessionID
 
   return id ? `${event.kind}:${id}` : undefined
-}
-
-/** Count background shells by verb in the order they happened. Subagents have individual task rows. */
-export function summarizeShells(events: readonly TimelineEvent[]) {
-  const counts = new Map<TimelineEventVerb, number>()
-  const shells = events.filter((event) => event.kind === "shell")
-  shells.forEach(({ verb }) => {
-    if (verb !== "updated") counts.set(verb, (counts.get(verb) ?? 0) + 1)
-  })
-
-  return {
-    verbs: Array.from(counts, ([verb, count]) => ({ verb, count })),
-    failed: shells.filter((event) => event.failed).length,
-  }
 }
