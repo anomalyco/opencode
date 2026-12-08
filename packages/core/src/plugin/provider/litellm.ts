@@ -166,15 +166,76 @@ export const LiteLLMPlugin = define({
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
     const http = HttpClient.filterStatusOk(client)
-    const readSettings = Effect.fnUntraced(function* () {
-      return foldSettings(Option.isSome(config) ? yield* config.value.entries() : [], providerID, undefined)
+    const readConfigured = Effect.fnUntraced(function* () {
+      const entries = Option.isSome(config) ? yield* config.value.entries() : []
+      const items = entries.flatMap((entry) =>
+        entry.type === "document" && entry.info.providers?.[providerID] ? [entry.info.providers[providerID]] : [],
+      )
+      return {
+        settings: foldSettings(entries, providerID, undefined),
+        headers: items.reduce<Record<string, string> | undefined>(
+          (headers, item) => Provider.mergeHeaders(headers, item.headers),
+          undefined,
+        ),
+        env: items.flatMap((item) => item.env ?? []),
+      }
     })
-    const configured = { settings: yield* readSettings() }
-    // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection, as
-    // config and other plugins leave them, so discovery reads the same.
+    const configured = yield* readConfigured()
+    // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
+    // Config's own plugin puts them there only after this one starts, so until then they come from config directly.
     const requestAuth = Effect.fnUntraced(function* () {
       const provider = yield* providers.get(providerID)
-      return { headers: provider?.headers ?? {}, apiKey: configuredAPIKey(provider?.settings) }
+      return {
+        headers: provider?.headers ?? configured.headers ?? {},
+        apiKey:
+          configured.env.map((name) => process.env[name]).find(Boolean) ??
+          configuredAPIKey(provider?.settings) ??
+          configuredAPIKey(configured.settings),
+      }
+    })
+
+    // Registered before the first discovery, so it already sees a key from LiteLLM's env variables.
+    yield* ctx.integration.transform((editor) => {
+      const preset =
+        resolveRoot(configured.settings?.baseURL) ??
+        resolveRoot(baseURLEnv.map((name) => process.env[name]).find(Boolean))
+      editor.update(integrationID, (integration) => {
+        integration.name = "LiteLLM"
+      })
+      editor.method.update({
+        integrationID,
+        method: {
+          id: methodID,
+          type: "oauth",
+          label: "Sign in with LiteLLM",
+          form: preset ? undefined : Form.Fields.make([baseURLField]),
+        },
+        authorize: (answer) =>
+          signIn(
+            client,
+            ctx.app,
+            resolveRoot(configured.settings?.baseURL) ??
+              resolveRoot(answer.baseURL) ??
+              resolveRoot(baseURLEnv.map((name) => process.env[name]).find(Boolean)),
+          ),
+        refresh: (value) => renew(client, ctx.app, value),
+        revoke: (value) => revoke(client, ctx.app, value),
+        // Reads like `maria@acme.dev · Platform`: who signed in and the team the consent page attributed it to.
+        label: (value) => {
+          const sign = Option.getOrUndefined(decodeSignIn(value.metadata))
+          return [sign?.userID, sign?.teamName ?? sign?.teamID].filter(Boolean).join(" · ") || undefined
+        },
+      } satisfies IntegrationOAuthMethodRegistration)
+      editor.method.update({
+        integrationID,
+        method: {
+          type: "key",
+          label: "LiteLLM API key",
+          // A URL from config or the environment is used instead, so the form would only collect an ignored value.
+          form: preset ? undefined : Form.Fields.make([baseURLField]),
+        },
+      })
+      editor.method.update({ integrationID, method: { type: "env", names: keyEnv } })
     })
 
     const discovered = yield* ProviderRefresh.start({
@@ -248,7 +309,7 @@ export const LiteLLMPlugin = define({
     yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          configured.settings = yield* readSettings()
+          Object.assign(configured, yield* readConfigured())
           const next = yield* inputs()
           if (next === watched.inputs) return
           watched.inputs = next
@@ -258,49 +319,6 @@ export const LiteLLMPlugin = define({
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
-
-    yield* ctx.integration.transform((editor) => {
-      const preset =
-        resolveRoot(configured.settings?.baseURL) ??
-        resolveRoot(baseURLEnv.map((name) => process.env[name]).find(Boolean))
-      editor.update(integrationID, (integration) => {
-        integration.name = "LiteLLM"
-      })
-      editor.method.update({
-        integrationID,
-        method: {
-          id: methodID,
-          type: "oauth",
-          label: "Sign in with LiteLLM",
-          form: preset ? undefined : Form.Fields.make([baseURLField]),
-        },
-        authorize: (answer) =>
-          signIn(
-            client,
-            ctx.app,
-            resolveRoot(configured.settings?.baseURL) ??
-              resolveRoot(answer.baseURL) ??
-              resolveRoot(baseURLEnv.map((name) => process.env[name]).find(Boolean)),
-          ),
-        refresh: (value) => renew(client, ctx.app, value),
-        revoke: (value) => revoke(client, ctx.app, value),
-        // Reads like `maria@acme.dev · Platform`: who signed in and the team the consent page attributed it to.
-        label: (value) => {
-          const sign = Option.getOrUndefined(decodeSignIn(value.metadata))
-          return [sign?.userID, sign?.teamName ?? sign?.teamID].filter(Boolean).join(" · ") || undefined
-        },
-      } satisfies IntegrationOAuthMethodRegistration)
-      editor.method.update({
-        integrationID,
-        method: {
-          type: "key",
-          label: "LiteLLM API key",
-          // A URL from config or the environment is used instead, so the form would only collect an ignored value.
-          form: preset ? undefined : Form.Fields.make([baseURLField]),
-        },
-      })
-      editor.method.update({ integrationID, method: { type: "env", names: keyEnv } })
-    })
 
     yield* ctx.provider.transform((providers) => {
       const state = discovered.current
@@ -353,29 +371,33 @@ function fetchModels(
         ),
       )
       .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(List)), Effect.timeout("15 seconds"))
+  const listed = get("/v1/models").pipe(
+    Effect.map((response) =>
+      response.data.flatMap((raw) =>
+        Option.toArray(decodeListed(raw)).map(
+          (item): Deployment => ({
+            model_name: item.id,
+            model_info: {
+              mode: item.mode,
+              max_input_tokens: item.max_input_tokens,
+              max_output_tokens: item.max_output_tokens,
+            },
+          }),
+        ),
+      ),
+    ),
+  )
   return get("/v1/model/info").pipe(
-    Effect.map((response) => response.data.flatMap((raw) => Option.toArray(decodeDeployment(raw)))),
+    Effect.flatMap((response) => {
+      const deployments = response.data.flatMap((raw) => Option.toArray(decodeDeployment(raw)))
+      // A gateway in front of the proxy may answer every path with a plain model list.
+      return deployments.length === 0 && response.data.length > 0 ? listed : Effect.succeed(deployments)
+    }),
     // A key limited to inference routes can't read model info, but its model list still names what it can call. An
     // unreachable proxy fails both, so it is left to the shared cache's retries.
     Effect.catchIf(
       (error) => !SharedCache.transient(error),
-      () =>
-        get("/v1/models").pipe(
-          Effect.map((response) =>
-            response.data.flatMap((raw) =>
-              Option.toArray(decodeListed(raw)).map(
-                (item): Deployment => ({
-                  model_name: item.id,
-                  model_info: {
-                    mode: item.mode,
-                    max_input_tokens: item.max_input_tokens,
-                    max_output_tokens: item.max_output_tokens,
-                  },
-                }),
-              ),
-            ),
-          ),
-        ),
+      () => listed,
     ),
     Effect.map(group),
   )
