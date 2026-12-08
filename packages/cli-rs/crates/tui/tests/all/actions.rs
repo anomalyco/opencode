@@ -260,38 +260,43 @@ fn fork_forks_the_whole_session_or_before_a_prompt_and_opens_it() {
     assert!(found, "{:?}\n{}", kit.prompt_text(), kit.app.text());
 }
 
+/// Whichever way the server answered (bytes, or a `media:` ref whose bytes the fork reads first).
 #[test]
 fn fork_before_a_prompt_keeps_its_attachments_and_opens_the_returned_session() {
-    let mut messages = turns();
-    messages[2] = json!({
-        "id": "msg_03", "type": "user", "text": "Review @note.ts [Image 1]", "time": { "created": 1_772_539_260_000_u64 },
-        "files": [
-            {
-                "data": "", "mime": "text/plain", "name": "note.ts",
-                "source": { "type": "uri", "uri": "file:///project/note.ts" },
-                "mention": { "start": 7, "end": 15, "text": "@note.ts" },
-            },
-            {
-                "data": "iVBORw0KGgo=", "mime": "image/png", "source": { "type": "inline" },
-                "mention": { "start": 16, "end": 25, "text": "[Image 1]" },
-            },
-        ],
-    });
-    let kit = Kit::new(session("ses_a", json!({})), messages, vec![]);
-    kit.ready();
-    kit.tui.keymap.dispatch("session.fork", None);
-    kit.wait_for("Full session");
-    kit.app.press("down");
-    kit.app.press("return");
-    let fork = SessionID("ses_fork".into());
-    let opened = kit.app.wait_until(WAIT, || *kit.tui.route() == Route::Session { id: fork.clone() });
-    assert!(opened, "{:?}", kit.tui.route());
-    let known = kit.tui.data.read(|state| state.session(&fork).and_then(|info| info.title.clone()));
-    assert_eq!(known.as_deref(), Some("Forked"));
-    let restored = kit.app.wait_until(WAIT, || kit.prompt_text() == "Review @note.ts [Image 1]");
-    assert!(restored, "{:?}", kit.prompt_text());
-    let marks = kit.tui.textarea.borrow().as_ref().map(|textarea| textarea.extmarks().len());
-    assert_eq!(marks, Some(2));
+    for image in [json!({ "data": "iVBORw0KGgo=" }), json!({ "uri": format!("media:{}", "a".repeat(64)), "bytes": 2 })]
+    {
+        let mut messages = turns();
+        let file = json!({
+            "mime": "image/png", "source": { "type": "inline" },
+            "mention": { "start": 16, "end": 25, "text": "[Image 1]" },
+        });
+        messages[2] = json!({
+            "id": "msg_03", "type": "user", "text": "Review @note.ts [Image 1]", "time": { "created": 1_772_539_260_000_u64 },
+            "files": [
+                {
+                    "data": "", "mime": "text/plain", "name": "note.ts",
+                    "source": { "type": "uri", "uri": "file:///project/note.ts" },
+                    "mention": { "start": 7, "end": 15, "text": "@note.ts" },
+                },
+                support::merge(file, image.clone()),
+            ],
+        });
+        let kit = Kit::new(session("ses_a", json!({})), messages, vec![]);
+        kit.ready();
+        kit.tui.keymap.dispatch("session.fork", None);
+        kit.wait_for("Full session");
+        kit.app.press("down");
+        kit.app.press("return");
+        let fork = SessionID("ses_fork".into());
+        let opened = kit.app.wait_until(WAIT, || *kit.tui.route() == Route::Session { id: fork.clone() });
+        assert!(opened, "{image}: {:?}", kit.tui.route());
+        let known = kit.tui.data.read(|state| state.session(&fork).and_then(|info| info.title.clone()));
+        assert_eq!(known.as_deref(), Some("Forked"));
+        let restored = kit.app.wait_until(WAIT, || kit.prompt_text() == "Review @note.ts [Image 1]");
+        assert!(restored, "{image}: {:?}", kit.prompt_text());
+        let marks = kit.tui.textarea.borrow().as_ref().map(|textarea| textarea.extmarks().len());
+        assert_eq!(marks, Some(2), "{image}");
+    }
 }
 
 #[test]

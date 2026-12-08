@@ -6,7 +6,6 @@ use opencode_ui::motion::Spinner;
 
 use crate::dialogs::timeline::{time, with_prompts};
 use crate::prelude::*;
-use crate::prompt::draft::Draft;
 
 pub type OnMove = Rc<dyn Fn(&Tui, Option<String>)>;
 
@@ -76,15 +75,13 @@ fn fork(tui: &Tui, session: SessionID, message: Option<String>) {
                     return;
                 }
             };
-            if let Some(prompt) = prompt {
-                let id = info.id.clone();
-                crate::routes::session::actions::read_back(&tui, prompt, move |tui, prompt| {
-                    tui.prompt.drafts.save(Some(&id), Draft { prompt, cursor: u32::MAX });
-                });
-            }
             let id = info.id.clone();
             tui.data.remember(info);
-            tui.navigate(Route::Session { id });
+            tui.navigate(Route::Session { id: id.clone() });
+            // After the composer mounts: a prompt with `media:` refs reaches it only once their bytes are read back.
+            if let Some(prompt) = prompt {
+                crate::routes::session::actions::append_prompt(&tui, &id, prompt, false);
+            }
             tui.toasts
                 .show(ToastOptions::new(Variant::Success, "Forked session").duration(Duration::from_millis(4000)));
         }),
