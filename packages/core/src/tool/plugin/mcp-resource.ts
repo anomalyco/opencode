@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Mcp } from "../../mcp/index.js"
 import { Permission } from "../../permission.js"
+import { Mime } from "../../mime.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 
 export const Plugin = {
@@ -76,13 +77,13 @@ export const Plugin = {
               return {
                 // A part's `_meta` is for MCP App hosts, such as a view's CSP, not for the model.
                 output: { ...resource, contents: resource.contents.map(({ _meta: _, ...part }) => part) },
-                content: resource.contents.flatMap((part) =>
-                  part.type === "blob" &&
-                  part.mimeType !== undefined &&
-                  ReadToolFileSystem.MEDIA_MIMES.has(part.mimeType)
-                    ? [{ type: "file" as const, uri: `data:${part.mimeType};base64,${part.blob}`, mime: part.mimeType }]
-                    : [],
-                ),
+                content: resource.contents.flatMap((part) => {
+                  if (part.type !== "blob" || part.mimeType === undefined) return []
+                  const mime = Mime.essence(part.mimeType)
+                  return ReadToolFileSystem.MEDIA_MIMES.has(mime)
+                    ? [{ type: "file" as const, uri: `data:${mime};base64,${part.blob}`, mime }]
+                    : []
+                }),
               }
             }).pipe(
               Effect.mapError((error) =>

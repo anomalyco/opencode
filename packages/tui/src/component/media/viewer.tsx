@@ -34,8 +34,7 @@ const KEYS = [
     title: "Playback",
     keys: [
       ["space", "Play or pause"],
-      ["← →", "Seek 5 seconds"],
-      ["⇧← ⇧→", "Seek 1 second"],
+      ["⇧← ⇧→", "Seek 5 seconds"],
       [", .", "Step one frame"],
       ["0–9", "Jump to 0–90%"],
       ["↑ ↓", "Volume"],
@@ -46,8 +45,7 @@ const KEYS = [
   {
     title: "Navigate",
     keys: [
-      ["[ ]", "Previous or next"],
-      ["← →", "Previous or next image"],
+      ["← →", "Previous or next"],
       ["p", "Picture-in-picture"],
       ["esc", "Close"],
     ],
@@ -58,6 +56,7 @@ const KEYS = [
       ["+ -", "Zoom"],
       ["f", "Fit, fill, actual size"],
       ["r", "Reset zoom"],
+      ["⇧← ⇧→", "Pan a zoomed picture"],
       ["drag", "Pan a zoomed picture"],
       ["i", "Details"],
       ["c", "Copy path"],
@@ -195,7 +194,7 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
 
   function arrow(dx: number, dy: number) {
     if (keys() && dy !== 0) return scrollKeys(dy)
-    if (current().kind === "image" && !zoomed()) return dx === 0 ? undefined : go(index() + dx)
+    if (current().kind === "image" && !zoomed()) return
     const area = stage()
     if (current().kind === "image")
       return setView(
@@ -255,12 +254,14 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
       }),
       command("[,pageup", "Previous item", () => go(index() - 1)),
       command("],pagedown", "Next item", () => go(index() + 1)),
-      command("left", "Previous image, pan or seek back", () => arrow(-1, 0)),
-      command("right", "Next image, pan or seek forward", () => arrow(1, 0)),
+      command("left", "Previous item", () => go(index() - 1)),
+      command("right", "Next item", () => go(index() + 1)),
       command("up", "Pan up or volume up", () => arrow(0, -1)),
       command("down", "Pan down or volume down", () => arrow(0, 1)),
-      command("shift+left", "Seek back 1s", () => seek(transport().position() - 1, "−1s")),
-      command("shift+right", "Seek forward 1s", () => seek(transport().position() + 1, "+1s")),
+      command("shift+left", "Pan left or seek back", () => arrow(-1, 0)),
+      command("shift+right", "Pan right or seek forward", () => arrow(1, 0)),
+      command("shift+up", "Pan up", () => arrow(0, -1)),
+      command("shift+down", "Pan down", () => arrow(0, 1)),
       command("space", "Play or pause", () => video() && transport().toggle()),
       command(".", "Next frame", () => step(1)),
       ...Array.from({ length: 10 }, (_, digit) =>

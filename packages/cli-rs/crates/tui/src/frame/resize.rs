@@ -199,7 +199,7 @@ pub struct Handle {
 
 pub fn handle(app: &App, tui: Weak<Tui>, resize: Rc<PaneResize>, right: bool) -> Custom<Handle> {
     let hovered = Rc::new(Cell::new(false));
-    let handle = Custom::new(app, Handle { tui, resize, right, hovered: hovered.clone() })
+    let handle = Custom::new(app, Handle { tui: tui.clone(), resize, right, hovered: hovered.clone() })
         .absolute()
         .position(Edge::Top, 0)
         .width(2)
@@ -209,6 +209,9 @@ pub fn handle(app: &App, tui: Weak<Tui>, resize: Rc<PaneResize>, right: bool) ->
     // The handler must not hold the widget: a widget that owns a handler holding itself is never freed.
     handle.on_hover(move |cx, over| {
         hovered.set(over);
+        if let Some(tui) = tui.upgrade() {
+            super::pointer::on_bar(&tui, over);
+        }
         cx.app().request_redraw();
     })
 }
@@ -229,7 +232,11 @@ impl Component for Handle {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => resize.down(&tui, now),
             MouseEventKind::Drag(MouseButton::Left) => resize.drag(&tui, event.x),
-            MouseEventKind::Up(MouseButton::Left) => resize.finish(&tui, event.x, now),
+            MouseEventKind::Up(MouseButton::Left) => {
+                resize.finish(&tui, event.x, now);
+                // Nobody else sees this release, which may be outside the window.
+                super::pointer::seen(&tui, event);
+            }
             _ => return false,
         }
         cx.defer(bind!(self.tui, |tui, _| super::refresh(&tui)));

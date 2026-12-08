@@ -7,6 +7,7 @@ import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -65,6 +66,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
     deps: [
       Agent.node,
       CodeModeAgents.node,
+      CodeModeRepl.node,
       Config.node,
       Environment.node,
       FileAccess.node,
@@ -327,6 +329,23 @@ describe("agent()", () => {
         },
       )
       expect(JSON.parse(result)).toEqual({ bugs: ["off by one"] })
+    }),
+  )
+
+  e2e.live("fails with the reminder turn's error and the child session", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const message = yield* h.run(
+        `return await agent("Find bugs", { agent: "reviewer", schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } }).then(() => "no error", (error) => error.message)`,
+        {
+          reviewer: [
+            TestLLM.text("I forgot", "miss-1"),
+            TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+          ],
+        },
+      )
+      const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(message).toBe(`provider exploded (session ${child!.id})`)
     }),
   )
 

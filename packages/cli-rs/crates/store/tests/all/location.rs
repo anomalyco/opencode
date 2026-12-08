@@ -403,6 +403,32 @@ async fn ignores_catalog_updates_for_unloaded_locations_while_refreshing_loaded_
 }
 
 #[tokio::test(flavor = "local")]
+async fn directories_that_list_the_same_models_share_one_list() {
+    let data = data(
+        handler(move |req: Req| {
+            let directory = req.param("location[directory]").unwrap_or("/project").to_owned();
+            // The third directory's config adds a model.
+            let names: &[&str] = if directory == "/c" { &["Chat", "Extra"] } else { &["Chat"] };
+            let models: Vec<Value> = names.iter().map(|name| model(name)).collect();
+            async move { ok(json!({ "location": public(&directory), "data": models })) }
+        }),
+        Options::default(),
+    );
+    for directory in ["/a", "/b", "/c"] {
+        data.catalog_sync(Catalog::Model, Some(&at(directory))).await.unwrap();
+    }
+    let models = |directory| data.read(|state| state.location(Some(&at(directory))).unwrap().model.clone().unwrap());
+    assert!(Arc::ptr_eq(&models("/a"), &models("/b")));
+    assert!(!Arc::ptr_eq(&models("/a"), &models("/c")));
+    assert_eq!(models("/c").len(), 2);
+    // A reload that lists the same models keeps the list.
+    let before = models("/c");
+    data.catalog_invalidate(Catalog::Model, Some(&at("/c")));
+    data.catalog_sync(Catalog::Model, Some(&at("/c"))).await.unwrap();
+    assert!(Arc::ptr_eq(&before, &models("/c")));
+}
+
+#[tokio::test(flavor = "local")]
 async fn revalidates_model_discovery_when_an_update_overtakes_an_in_flight_model_list() {
     let started = Slot::<()>::default();
     let release = Slot::<()>::default();
@@ -669,12 +695,11 @@ async fn keeps_global_forms_per_location_and_settles_them_with_the_location_head
     emit(&data, form("frm_global", "/other dir"));
     emit(&data, form("frm_global", "/other dir"));
     emit(&data, form("frm_project", "/other dir"));
-    let count =
-        |directory: &str| data.read(|state| state.forms("global", Some(&at(directory))).map(|forms| forms.len()));
-    assert_eq!(count("/project"), Some(1));
-    assert_eq!(count("/other dir"), Some(1));
-    assert!(data.read(|state| state.forms("global", None).is_none()));
-    assert!(data.read(|state| state.form_sessions().is_empty()));
+    let count = |directory: &str| data.read(|state| state.forms("global", Some(&at(directory))).len());
+    assert_eq!(count("/project"), 1);
+    assert_eq!(count("/other dir"), 1);
+    assert!(data.read(|state| state.forms("global", None).is_empty()));
+    assert_eq!(data.read(|state| state.form_sessions().count()), 0);
 
     data.form_cancel(
         SessionFormCancelInput { session_id: "global".into(), form_id: FormID("frm_global".into()), message: None },
@@ -682,8 +707,8 @@ async fn keeps_global_forms_per_location_and_settles_them_with_the_location_head
     )
     .await
     .unwrap();
-    assert_eq!(count("/other dir"), Some(0));
-    assert_eq!(count("/project"), Some(1));
+    assert_eq!(count("/other dir"), 0);
+    assert_eq!(count("/project"), 1);
     wait(|| requests.len() == 2).await;
     assert_eq!(
         requests.get(),

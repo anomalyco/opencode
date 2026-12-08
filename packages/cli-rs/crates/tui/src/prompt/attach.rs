@@ -203,7 +203,7 @@ pub fn draft_media(prompt: &Value, local: bool) -> Vec<crate::media::model::Medi
             }
             let id =
                 format!("draft:{}", file["mention"]["text"].as_str().map_or_else(|| index.to_string(), str::to_owned));
-            Some(MediaItem { id, kind, mime, uri, name, path, source: None, location: None })
+            Some(MediaItem { id, kind, mime, uri: uri.into(), name, path, source: None, location: None })
         })
         .collect()
 }

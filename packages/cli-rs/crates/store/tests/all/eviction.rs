@@ -107,7 +107,7 @@ async fn evicts_a_whole_family_while_preserving_metadata_and_attention() {
         }
         assert_eq!(state.family(&id("ses_parent")), [id("ses_parent"), id("ses_child"), id("ses_grandchild")]);
         assert_eq!(state.status(&id("ses_child")), SessionStatus::Running);
-        assert_eq!(state.permissions(&id("ses_child")).unwrap()[0].id.0, "per_test");
+        assert_eq!(state.permissions(&id("ses_child"))[0].id.0, "per_test");
     });
     assert_eq!(messages(&data, "ses_other").len(), 2);
 

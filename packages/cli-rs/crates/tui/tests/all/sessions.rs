@@ -365,7 +365,7 @@ fn a_session_waiting_on_a_form_is_marked_with_a_question() {
     }));
     let id = SessionID("ses_r1".into());
     let attention = || harness.tui.data.read(|state| opencode_tui::dialogs::session_list::attention(state, &id));
-    harness.wait("the form never arrived", || harness.tui.data.read(|state| !state.form_sessions().is_empty()));
+    harness.wait("the form never arrived", || harness.tui.data.read(|state| state.form_sessions().next().is_some()));
     assert_eq!(attention(), Some('?'));
 }
 

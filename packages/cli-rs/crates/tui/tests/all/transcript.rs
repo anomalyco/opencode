@@ -281,7 +281,7 @@ fn long_session() -> View {
         .collect();
     // Use single-row wheel steps so every viewport movement is observable.
     let info = Info { scroll: Some(Scroll { speed: Some(Bounded(1.0)), ..Scroll::default() }), ..Info::default() };
-    open(80, 20, "ses_w", messages, info)
+    open(80, 19, "ses_w", messages, info)
 }
 
 /// Scrolls up one wheel step at a time until `turn`'s question shows. Every step keeps the
