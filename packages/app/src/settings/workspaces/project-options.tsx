@@ -9,6 +9,7 @@ import { ServerConnection } from "@/runtime/server/registry"
 import type { LocalProject } from "@/shell/state/layout"
 import { fileManagerApp } from "@/home/projects/file-manager"
 import { useRevealProject } from "@/home/projects/reveal"
+import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import { pathKey } from "@/workspaces/path-key"
 
 export const ProjectOptions: Component<{
@@ -26,6 +27,7 @@ export const ProjectOptions: Component<{
   const platform = usePlatform()
   const revealProject = useRevealProject()
   const context = useServer().ctx
+  const sessions = createProjectSessionActions()
 
   const directories = () => [props.project.worktree, ...(props.project.sandboxes ?? [])]
 
@@ -74,7 +76,9 @@ export const ProjectOptions: Component<{
               {language.t("sidebar.project.clearNotifications")}
             </Menu.Item>
             <Menu.Separator />
-            <Menu.Item onSelect={() => context.projects.hide(props.project)}>{language.t("common.close")}</Menu.Item>
+            <Menu.Item onSelect={() => sessions.closeProject(ServerConnection.key(props.server), props.project)}>
+              {language.t("common.close")}
+            </Menu.Item>
           </Show>
         </Menu.Content>
       </Menu.Portal>
