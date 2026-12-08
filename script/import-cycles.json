@@ -1,0 +1,32 @@
+[
+  [
+    "packages/ai/src/ai.ts",
+    "packages/ai/src/embedding-client.ts",
+    "packages/ai/src/embedding.ts",
+    "packages/ai/src/image.ts",
+    "packages/ai/src/speech.ts",
+    "packages/ai/src/transcription.ts"
+  ],
+  ["packages/ai/src/protocols/shared.ts", "packages/ai/src/tool-updates.ts"],
+  ["packages/ai/src/schema/messages.ts", "packages/ai/src/tool.ts"],
+  [
+    "packages/app/src/runtime/server/client.tsx",
+    "packages/app/src/runtime/server/current.tsx",
+    "packages/app/src/runtime/server/runtime.tsx",
+    "packages/app/src/shell/notifications/notification.tsx"
+  ],
+  [
+    "packages/codemode/src/codemode/codemode.ts",
+    "packages/codemode/src/codemode/diagnostic.ts",
+    "packages/codemode/src/codemode/scan.ts"
+  ],
+  ["packages/core/src/codemode/job.ts", "packages/core/src/codemode/tool.ts"],
+  [
+    "packages/tui/src/component/media/pip.tsx",
+    "packages/tui/src/component/media/seek-bar.tsx",
+    "packages/tui/src/component/media/source.ts",
+    "packages/tui/src/component/media/tile.tsx",
+    "packages/tui/src/component/media/viewer.tsx",
+    "packages/tui/src/context/media.tsx"
+  ]
+]
