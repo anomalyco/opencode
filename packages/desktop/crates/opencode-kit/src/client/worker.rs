@@ -94,8 +94,9 @@ pub(super) enum StreamEffect {
     DeliverFrame,
     /// First event was not `server.connected`; close this response and feed `StreamEvent::Failed`.
     RejectHandshake(WireError),
-    /// Report `Incoming::StreamDown(error)` to `inbox`, waking the window iff `wake`.
-    ReportDown { error: WireError, wake: bool },
+    /// Report `Incoming::StreamDown(error)` to `inbox`, waking the window iff `wake` (native always
+    /// wakes so `EventHub` drains `inbox` on every retry).
+    ReportDown { error: WireError, #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] wake: bool },
     /// Wait `delay_ms`, interruptible by `wake_reconnects()`, then feed `StreamEvent::WaitElapsed`.
     Wait { delay_ms: u64 },
 }
@@ -237,15 +238,15 @@ pub(super) fn run_stream(stream: &super::streams::Stream, epoch: u64, resumed: b
         };
         for effect in stream_step(&mut state, StreamEvent::Failed { error: e, now: rune::time::Instant::now() }) {
             match effect {
-                StreamEffect::ReportDown { error, wake: news } => {
-                    // Sent either way: a closed inbox is how this thread learns its window went.
+                StreamEffect::ReportDown { error, wake: _ } => {
+                    // Sent and woken on every retry: `EventHub` drains `inbox` inside `wake`, so
+                    // skipping `wake` on identical retries would buffer `StreamDown` while offline
+                    // and delay the second `StreamDown` transitioning `Online -> Reopening -> Offline`.
                     if inbox_tx.send(Incoming::StreamDown(error)).is_err() {
                         stream_step(&mut state, StreamEvent::Closed);
                         return;
                     }
-                    if news {
-                        wake();
-                    }
+                    wake();
                 }
                 StreamEffect::Wait { delay_ms } => {
                     let wait = Duration::from_millis(delay_ms);

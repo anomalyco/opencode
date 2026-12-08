@@ -74,7 +74,7 @@ struct Sourced {
 /// A plugin's last complete list, as saved (`Inventories`): `{ order, servers: [{ id, name,
 /// label?, listed? }] }`, each server's source too, which Desktop's one source per plugin
 /// doesn't need.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Inventory {
     pub order: i64,
     pub servers: Vec<ServerRec>,
@@ -144,10 +144,12 @@ impl Registry {
         self.sources.iter().filter(|s| !s.state.complete()).map(|s| (s.plugin.clone(), s.id.clone())).collect()
     }
 
-    /// A hash of every source's list and display order, for `Servers.Changed` and Home sync.
+    /// A hash of every source's list, display order, and remembered inventory, for
+    /// `Servers.Changed`, Home sync, and server-list stamp caches.
     pub fn version(&self) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
         self.sources.iter().for_each(|s| (&s.plugin, &s.id, s.order, &s.state).hash(&mut h));
+        self.known.hash(&mut h);
         h.finish()
     }
 
