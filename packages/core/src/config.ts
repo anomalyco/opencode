@@ -19,6 +19,7 @@ import { AbsolutePath } from "./schema.js"
 import { ConfigVariable } from "./config/variable.js"
 import { ConfigNormalize } from "./config/normalize.js"
 import { ConfigDiscovery } from "./config/discovery.js"
+import { ConfigHost } from "#config-host"
 import { ConfigWatch } from "./config/watch.js"
 import { ConfigIntegration } from "./config/integration.js"
 import { ManagedPolicy } from "./managed-policy.js"
@@ -140,7 +141,7 @@ export const testLayer = (
     }),
   )
 
-export const layer = (options?: Options) =>
+export const layer = (options?: Options, managedTrust = ConfigHost.managedTrust) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
@@ -309,6 +310,39 @@ export const layer = (options?: Options) =>
         ]
       })
 
+      // On Windows any user can add files under ProgramData, so the managed folder loads only config files an
+      // administrator owns and users can't change, and its plugins, agents, commands, skills and instructions only when
+      // users can't write anywhere in it. See ConfigHost.managedTrust.
+      const loadSystem = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
+        const folder = managedTrust(directory)
+        if (folder === "untrusted") {
+          yield* Effect.logWarning("ignoring managed config folder not owned by an administrator", {
+            source: directory,
+          })
+          return []
+        }
+        const documents = yield* Effect.forEach(ConfigDiscovery.names, (name) => {
+          const file = path.join(directory, name)
+          if (managedTrust(file) === "locked") return loadFile(file, references)
+          return fs.isFile(file).pipe(
+            Effect.flatMap((present) =>
+              present
+                ? Effect.logWarning("ignoring managed config file users can change", { source: file })
+                : Effect.void,
+            ),
+            Effect.as(undefined),
+          )
+        })
+        if (folder === "owned")
+          yield* Effect.logWarning("loading only opencode.json(c) from a managed config folder users can write to", {
+            source: directory,
+          })
+        return [
+          ...documents.filter((config): config is Document => config !== undefined),
+          ...(folder === "locked" ? [new Directory({ type: "directory", path: directory })] : []),
+        ]
+      })
+
       const load = Effect.fn("Config.load")(function* (sources: ConfigDiscovery.Sources) {
         const references = new Set<string>()
         const direct = yield* Effect.forEach(sources.direct, (filepath) => loadFile(filepath, references)).pipe(
@@ -342,7 +376,7 @@ export const layer = (options?: Options) =>
         // in reverse load order, so managed policies split off and load first
         // to keep final file-based authority.
         const managed = [
-          ...(sources.system?.present ? yield* loadDirectory(sources.system.path, references).pipe(Effect.orDie) : []),
+          ...(sources.system?.present ? yield* loadSystem(sources.system.path, references).pipe(Effect.orDie) : []),
           ...(sources.preferences ? yield* loadPreferences(sources.preferences, references).pipe(Effect.orDie) : []),
         ]
         const managedPolicies = managed
@@ -593,10 +627,10 @@ export const layer = (options?: Options) =>
     }),
   )
 
-export function configured(options?: Options) {
+export function configured(options?: Options, managedTrust?: typeof ConfigHost.managedTrust) {
   return makeLocationNode({
     service: Service,
-    layer: layer(options),
+    layer: layer(options, managedTrust),
     deps: [
       Watcher.node,
       Bus.node,
