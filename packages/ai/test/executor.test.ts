@@ -408,7 +408,7 @@ describe("RequestExecutor", () => {
     }).pipe(Effect.provide(fixedResponse("request too large", { status: 413 }))),
   )
 
-  it.effect("classifies Anthropic request_too_large as context overflow", () =>
+  it.effect("classifies Anthropic request_too_large as payload too large", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
       const error = yield* executor.execute(request).pipe(Effect.flip)
@@ -416,7 +416,7 @@ describe("RequestExecutor", () => {
       expectAIError(error)
       expect(error.reason).toMatchObject({
         _tag: "InvalidRequest",
-        classification: "context-overflow",
+        classification: "payload-too-large",
       })
       expect(error.reason.http?.status).toBe(413)
     }).pipe(

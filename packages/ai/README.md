@@ -234,6 +234,7 @@ try {
 | `quota-exceeded`    | Out of credits or plan limits; waiting rarely helps                                    | `status`, `code`, `retryAfterMs` |
 | `context-overflow`  | The request is longer than the model's context window                                  | `status`, `code`                 |
 | `payload-too-large` | The request body is over the provider's size limit                                     | `status`, `code`                 |
+| `media-limit`       | The request carries more images, PDFs, audio or video than the provider allows         | `status`, `code`                 |
 | `invalid-reasoning` | The provider rejected reasoning state sent back to it, such as a thinking signature    | `status`, `code`                 |
 | `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
 | `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |

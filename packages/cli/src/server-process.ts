@@ -210,15 +210,18 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           bound === "0.0.0.0" || bound === "::"
             ? `127.0.0.1:${server.address.port}`
             : NetAddress.formatInet(server.address)
-        yield* Effect.forkScoped(
-          RemoteTunnel.run({
-            route: config.remote.route,
-            target,
-            onURL: (url) => {
-              remote.urls = url === undefined ? [] : [url]
-            },
-          }),
-        )
+        const denied = yield* server.remoteAccessDenied
+        yield* denied !== undefined
+          ? Effect.logError(`${denied}; not starting the remote access tunnel`)
+          : Effect.forkScoped(
+              RemoteTunnel.run({
+                route: config.remote.route,
+                target,
+                onURL: (url) => {
+                  remote.urls = url === undefined ? [] : [url]
+                },
+              }),
+            )
       }
       const url = HttpServer.formatAddress(server.address)
       console.log(options.mode === "stdio" ? JSON.stringify({ url }) : `server listening on ${url}`)

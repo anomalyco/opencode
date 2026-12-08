@@ -786,6 +786,12 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     h.app.click(x, y);
     let screen = h.wait_for("2 of 3");
     assert!(screen.contains("clip.mp4"), "{screen}");
+    // The next item builds the filmstrip again, which frees the cards it replaces.
+    let marker = std::rc::Rc::new(());
+    support::mark_at(&h.app, "▶", 2, &marker);
+    h.app.press("]");
+    h.wait_for("3 of 3");
+    h.wait("the old cards stayed", || std::rc::Rc::strong_count(&marker) == 1);
 }
 
 /// A finished reply's text shows the server videos it names, once a listing finds them, and `<leader>i` opens the

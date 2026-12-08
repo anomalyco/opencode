@@ -221,8 +221,12 @@ function triggerSummary(trigger: Automation.Trigger) {
 
 function actionSummary(action: Automation.Action) {
   switch (action.type) {
-    case "prompt":
-      return `prompt ${action.to.session ?? `subagent ${action.to.subagent}`}: ${JSON.stringify(clip(action.prompt))}`
+    case "prompt": {
+      const target =
+        action.to.session ??
+        `subagent ${action.to.subagent}${action.to.model === undefined ? "" : ` on ${action.to.model}`}`
+      return `prompt ${target}: ${JSON.stringify(clip(action.prompt))}`
+    }
     case "shell":
       return `shell: ${JSON.stringify(clip(action.command))}`
     case "code":

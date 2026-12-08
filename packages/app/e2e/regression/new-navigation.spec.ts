@@ -64,7 +64,7 @@ test("enabling New navigation seeds the sessions list from Customize, and disabl
   // Customize groups by project, so the list opens grouped by project.
   await expect(list).toBeVisible()
   await expect(list.locator('[data-section^="project:"]').getByText(b.title, { exact: true })).toBeVisible()
-  await expect(list.getByRole("button", { name: "Filter sessions", exact: true })).toBeVisible()
+  await expect(list.getByRole("button", { name: "List options", exact: true })).toBeVisible()
   await expect(viewOptions).toHaveCount(0)
 
   // While on, the experiments it replaces are hidden; their stored values stay.
