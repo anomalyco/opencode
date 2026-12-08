@@ -8,7 +8,7 @@ import { Provider } from "@opencode/schema/provider"
 import type { SessionContextUsage as SCU } from "@opencode/schema/session-context-usage"
 import { Global } from "@opencode/util/global"
 import { isRecord } from "@opencode/util/record"
-import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { CodeModeCatalog } from "../codemode/catalog.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
@@ -112,8 +112,8 @@ const toModelRef = (v: { id: string; providerID: string; variant?: string }): Mo
 })
 const stubFile = (file: Attachment): FileAttachment => {
   if (!("uri" in file)) return file
-  const { uri: _u, bytes: _b, width: _w, height: _h, ...rest } = file
-  return { ...rest, data: "" }
+  const { uri, bytes: _b, width: _w, height: _h, ...rest } = file
+  return { ...rest, data: isMediaMime(file.mime) ? uri : "" }
 }
 const stubMsg = (msg: SessionMessage.MediaInfo): SessionMessage.Info => {
   if (msg.type !== "user") return msg
@@ -357,17 +357,20 @@ function projectMessages(
   for (const { seq, message: m } of entries) {
     if (m.type === "assistant" && m.tokens) {
       const t = m.tokens
-      items.push({
-        kind: "step",
-        seq,
-        messageID: m.id,
-        prompt: nonNeg(SessionCompaction.promptTokens(t)),
-        input: nonNeg(t.input),
-        output: nonNeg(t.output),
-        reasoning: nonNeg(t.reasoning),
-        cacheRead: nonNeg(t.cache.read),
-        cacheWrite: nonNeg(t.cache.write),
-      })
+      const prompt = nonNeg(SessionCompaction.promptTokens(t))
+      if (prompt > 0) {
+        items.push({
+          kind: "step",
+          seq,
+          messageID: m.id,
+          prompt,
+          input: nonNeg(t.input),
+          output: nonNeg(t.output),
+          reasoning: nonNeg(t.reasoning),
+          cacheRead: nonNeg(t.cache.read),
+          cacheWrite: nonNeg(t.cache.write),
+        })
+      }
     }
     const wired = toLLMMessages([stubMsg(m)], targetModel)
     if (wired.length === 0) continue
@@ -375,14 +378,25 @@ function projectMessages(
     if (m.type === "user") {
       const wm = wired[0]!
       const skills = (m.skills ?? []).map((s, index) => ({ s, index })).filter((x) => x.s.text !== undefined)
-      const files = m.files ?? []
+      const seen = new Map<string, Set<string>>()
+      const files = (m.files ?? []).flatMap((file, index) => {
+        if (isMediaMime(file.mime) && file.source.type === "inline" && file.mention?.text) {
+          const meta = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
+          const payload = "uri" in file ? file.uri : file.data
+          const set = seen.get(meta) ?? new Set<string>()
+          if (set.has(payload)) return []
+          set.add(payload)
+          seen.set(meta, set)
+        }
+        return [{ file, index }]
+      })
       let fi = 0
       const pick = (pred: (f: Attachment) => boolean, adv: boolean) => {
         let k = fi
-        while (k < files.length && !pred(files[k]!)) k += 1
-        const file = files[k]
-        if (adv) fi = file ? k + 1 : k
-        return file ? { file, index: k } : undefined
+        while (k < files.length && !pred(files[k]!.file)) k += 1
+        const entry = files[k]
+        if (adv) fi = entry ? k + 1 : k
+        return entry
       }
       wm.content.forEach((p, pi) => {
         const put = makePut(items, wm.content.length > 1 ? `messages[${mi}].content[${pi}]` : `messages[${mi}]`, "user")
@@ -856,9 +870,12 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
     undefined,
   ]
 
+  const watermark = maxRow?.maxSeq
+  const hi = watermark !== null && watermark !== undefined ? lte(SessionMessageTable.seq, watermark) : undefined
   let active: Array<{ seq: number; message: SessionMessage.MediaInfo }> = []
   for (const bound of bounds) {
-    const where = bound === undefined ? byS : and(byS, gte(SessionMessageTable.seq, bound))
+    if (watermark === null || watermark === undefined) break
+    const where = bound === undefined ? and(byS, hi) : and(byS, gte(SessionMessageTable.seq, bound), hi)
     const rows = yield* db
       .select()
       .from(SessionMessageTable)

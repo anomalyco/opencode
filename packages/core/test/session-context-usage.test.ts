@@ -442,4 +442,93 @@ describe("SessionContextUsage", () => {
       expect(err._tag).toBe("Session.NotFoundError")
     }),
   )
+
+  itDb.effect(
+    "ignores zero-usage assistant steps and preserves original indices across deduplicated inline media",
+    () =>
+      Effect.gen(function* () {
+        const { db } = yield* Database.Service
+        const sessionID = sid("slim_zero_dedupe")
+        yield* seedSession(db, sessionID)
+        const dupPng = "iVBORw0KGgo="
+        const pdfData = "JVBERi0xLjQK"
+        const u1a = yield* seedBlob(db, sessionID, mid("u1"), 1, "image/png", 2048, { width: 100, height: 100 })
+        const u1b = yield* seedBlob(db, sessionID, mid("u1"), 1, "image/png", 4096, { width: 200, height: 200 })
+        yield* insertMsg(db, sessionID, 1, mid("u1"), "user", {
+          text: "compare @img.png @pasted.png",
+          files: [
+            {
+              mime: "image/png",
+              name: "img.png",
+              data: dupPng,
+              source: { type: "inline" },
+              mention: { text: "@img.png", start: 8, end: 16 },
+            },
+            {
+              mime: "image/png",
+              name: "img.png",
+              data: dupPng,
+              source: { type: "inline" },
+              mention: { text: "@img.png", start: 8, end: 16 },
+            },
+            { mime: "application/pdf", name: "spec.pdf", data: pdfData, source: { type: "inline" } },
+            {
+              mime: "image/png",
+              name: "pasted.png",
+              uri: u1a,
+              source: { type: "inline" },
+              mention: { text: "@pasted.png", start: 17, end: 28 },
+            },
+            {
+              mime: "image/png",
+              name: "pasted.png",
+              uri: u1b,
+              source: { type: "inline" },
+              mention: { text: "@pasted.png", start: 17, end: 28 },
+            },
+          ],
+          time: { created: t0 },
+        })
+        yield* insertMsg(db, sessionID, 2, mid("a1"), "assistant", {
+          agent: Agent.ID.make("build"),
+          model: claudeRef,
+          finish: "tool-calls",
+          tokens: { input: 5000, output: 100, reasoning: 400, cache: { read: 0, write: 0 } },
+          content: [
+            { type: "reasoning", text: "" },
+            { type: "text", text: "working" },
+          ],
+          time: { created: t0 + 1, completed: t0 + 2 },
+        })
+        // Zero-usage step (provider omitted usage): must NOT erase window.measured or emit a false negative delta.
+        yield* insertMsg(db, sessionID, 3, mid("a2"), "assistant", {
+          agent: Agent.ID.make("build"),
+          model: claudeRef,
+          finish: "stop",
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          content: [{ type: "text", text: "done" }],
+          time: { created: t0 + 3, completed: t0 + 4 },
+        })
+
+        const [usage, raw] = yield* Effect.all([
+          SessionContextUsage.get({ sessionID }),
+          SessionContextUsage.raw({ sessionID }),
+        ])
+        expect(usage.throughSeq).toBe(3)
+        expect(usage.window.measured).toBe(5000)
+        expect(usage.steps).toHaveLength(1)
+        expect(usage.steps[0]!.seq).toBe(2)
+
+        // 5 files attached: index 1 is an exact duplicate of index 0 (dropped); index 2 is spec.pdf;
+        // indices 3 & 4 share @pasted.png mention but have distinct blob hashes (both kept).
+        const mediaParts = raw.parts.filter((p) => p.category === "media")
+        expect(mediaParts.map((p) => [p.ref?.index, p.title, p.meta])).toEqual([
+          [0, "img.png", "image/png"],
+          [2, "spec.pdf", "application/pdf"],
+          [3, "pasted.png", "image/png"],
+          [4, "pasted.png", "image/png"],
+        ])
+        expect(usage.media.count).toBe(4)
+      }),
+  )
 })
