@@ -56,6 +56,10 @@ impl FullTextCache {
         self.entries.get(path).map(|e| &e.src)
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &SourceLines)> {
+        self.entries.iter().map(|(k, e)| (k, &e.src))
+    }
+
     pub(crate) fn values(&self) -> impl Iterator<Item = &SourceLines> {
         self.entries.values().map(|e| &e.src)
     }

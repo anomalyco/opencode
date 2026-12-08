@@ -309,7 +309,7 @@ impl DiffDocState {
                 }
             }
         }
-        for (k, src) in &self.full_texts {
+        for (k, src) in self.full_texts.iter() {
             total = total
                 .saturating_add(k.capacity())
                 .saturating_add(src.text().len())
