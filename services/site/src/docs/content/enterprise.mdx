@@ -166,7 +166,8 @@ user's files couldn't be deleted and nothing was changed. Take ownership of the 
 again.
 
 Copy your file in from the elevated prompt. A file moved in from your own folders keeps your account as its owner, and
-OpenCode ignores it. OpenCode's log says why it ignored a file or folder.
+OpenCode ignores it. OpenCode's log says why it ignored a file or folder. The Node.js build of OpenCode can't check
+owners, so there the lockdown above is what keeps users from changing your configuration.
 
 ### Remote access
 
