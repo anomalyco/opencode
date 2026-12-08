@@ -11,6 +11,7 @@ use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::model::{Message, NoticeKind, Part};
 use opencode_runtime::machines::take_back::{Effect, Event, Prompt};
 use rune::machine::Attempt;
+use serde_json::Value;
 
 use super::{RewindHost, SavedDraft, draft_from_message};
 
@@ -73,6 +74,67 @@ pub fn run_ended(host: &mut dyn RewindHost, session: &str) {
 /// `Incoming::Settled` for a take-back's ticket.
 pub fn settled(host: &mut dyn RewindHost, session: &str, attempt: u32, ok: bool) {
     step(host, session, Event::Settled { attempt: Attempt(attempt), ok });
+}
+
+/// When `session.step.failed` reports a free allowance, Go usage limit, or Go standing refusal
+/// (`provider.free-limit`, `provider.go-limit`, `provider.go-access`; `region.tsx:255-287`,
+/// `opencode#68522`), puts the failed turn's user prompt back in the composer without rewinding
+/// the session, provided the user has not started typing something else.
+pub fn recall_on_limit(host: &mut dyn RewindHost, session: &str, data: &Value) -> bool {
+    let ty = data["error"]["type"].as_str();
+    if !matches!(ty, Some("provider.free-limit" | "provider.go-limit" | "provider.go-access")) {
+        return false;
+    }
+    let Some(assistant_id) = data["assistantMessageID"].as_str().filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    {
+        let recalled = &mut host.rewind_mut().recalled;
+        if recalled.contains(assistant_id) {
+            return false;
+        }
+        if recalled.len() >= 128 {
+            recalled.clear();
+        }
+        recalled.insert(assistant_id.to_owned());
+    }
+    let current = host.capture_draft(session);
+    if !current.entry.text.is_empty()
+        || !current.entry.pills.is_empty()
+        || !current.files.is_empty()
+        || !current.paths.is_empty()
+        || !current.quotes.is_empty()
+    {
+        return false;
+    }
+    let found = host.transcript(session).and_then(|t| {
+        let end = t.messages.iter().position(|m| matches!(m, Message::Assistant(a) if a.id == assistant_id))?;
+        for item in t.messages[..end].iter().rev() {
+            match item {
+                Message::Note { .. } | Message::Compaction(_) => return None,
+                Message::Notice(n)
+                    if matches!(n.kind, NoticeKind::Restart | NoticeKind::Finished(_) | NoticeKind::Job { .. }) =>
+                {
+                    return None;
+                }
+                Message::User { id, text } => {
+                    let pending = host.inbox(session).is_some_and(|i| i.items.iter().any(|x| x.id == *id));
+                    if !pending {
+                        return Some((id.clone(), text.clone()));
+                    }
+                }
+                Message::Assistant(_) | Message::Notice(_) => {}
+            }
+        }
+        None
+    });
+    let Some((id, text)) = found else {
+        return false;
+    };
+    let draft = draft_from_message(host, &id, &text);
+    host.exit_shell();
+    host.apply_draft(session, draft);
+    true
 }
 
 /// A prompt went to `session`, a run started in it, or its stop failed: nothing is taken back.

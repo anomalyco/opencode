@@ -13,7 +13,7 @@
 pub mod machine;
 pub mod take_back;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -67,6 +67,8 @@ pub struct RewindState {
     sessions: HashMap<String, SessionRevert>,
     /// Each session's prompt on its way back after a Stop (`take_back.rs`).
     taking: HashMap<String, take_back::TakeBack>,
+    /// Failed assistant message IDs whose prompt was already recalled on a limit/Go refusal.
+    recalled: HashSet<String>,
 }
 
 impl RewindState {
