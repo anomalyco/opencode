@@ -18,6 +18,7 @@ import {
   DEFAULT_CUSTOM_LAYOUT,
   FORM_ITEMS,
   GROUP_BYS,
+  groupBysFor,
   ITEM_FORMS,
   LANES,
   ROW_ACTIONS,
@@ -691,7 +692,8 @@ function Workbench(props: { args: LabArgs }) {
   )
 
   const panes = createMemo(() => {
-    const groupBys: GroupBy[] = compare() === "groupBy" || compare() === "grid" ? [...GROUP_BYS] : [settings().groupBy]
+    const groupBys: GroupBy[] =
+      compare() === "groupBy" || compare() === "grid" ? groupBysFor(world().servers ? 2 : 1) : [settings().groupBy]
 
     const details: RowDetails[] =
       compare() === "details" || compare() === "grid" ? [...ROW_DETAILS] : [settings().rowDetails]
