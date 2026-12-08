@@ -151,12 +151,31 @@ The background service listens on `127.0.0.1` and requires a password it generat
 off until someone runs `opencode pair --remote` or `opencode service set remote true`. Either command serves OpenCode on
 the internet through an OpenTunnel address under `opentunnel.xyz`.
 
-No policy turns remote access off. Service settings live in each user's configuration directory, so users can change
-them. On managed machines, run these as each user and block the tunnel domains.
+To turn remote access off, add this statement to the system configuration file or MDM managed preferences
+(see [Deploy](#deploy)):
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+OpenCode then refuses pairing links, devices that already paired, and connections from other machines, and doesn't start
+the tunnel. The CLI, desktop app and editors on the same machine keep working.
+
+Managed configuration holds from the moment the service starts, before it connects to the Console, and stops the tunnel
+from starting. A Console workspace policy loads asynchronously after startup: once loaded it blocks pairing, paired
+sessions, and non-loopback connections, but it will not prevent the tunnel from starting on restart — use managed
+configuration for that. After deploying or changing a managed statement, run `opencode service restart` as each user
+so it stops a running tunnel and closes open connections.
+
+Older clients ignore the statement, and service settings live in each user's configuration directory, where users can
+change them. Run these as each user too:
 
 1. Run `opencode service get remote`. If it prints `true`, run `opencode service set remote false`.
 2. Run `opencode service get hostname`. If it prints an address other than `127.0.0.1`, run
-   `opencode service unset hostname`.
+   `opencode service unset hostname`. Under the policy, a service bound to a network address refuses even its own
+   local clients.
 3. Block `opentunnel.xyz` and `*.opentunnel.xyz` in your network or endpoint controls. This holds even if a user turns
    remote access back on.
 
@@ -185,11 +204,12 @@ The Console rule that limits members to approved MCP servers covers only the ser
 
 ## Versions
 
-| Action                                                                         | Requires |
-| ------------------------------------------------------------------------------ | -------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3    |
-| `websearch.use`                                                                | 2.2.6    |
-| `tool.use` for the built-in browser                                            | 2.4.0    |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4    |
+| Action                                                                         | Requires     |
+| ------------------------------------------------------------------------------ | ------------ |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3        |
+| `websearch.use`                                                                | 2.2.6        |
+| `tool.use` for the built-in browser                                            | 2.4.0        |
+| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4        |
+| `experimental.server.pair`                                                     | Next release |
 
 Older clients ignore these statements.

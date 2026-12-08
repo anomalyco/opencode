@@ -35,8 +35,10 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { App } from "./app.js"
 import { Bus } from "./bus.js"
+import type { CodeModeAgents } from "./codemode/agents.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
+import { CodeModeRepl } from "./codemode/repl.js"
 import { CodeModeJob } from "./codemode/job.js"
 import { CodeModeSnapshotFile } from "./codemode/snapshot-file.js"
 import { CodeModeSnapshots } from "./codemode/snapshots.js"
@@ -44,6 +46,7 @@ import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
 import { Image } from "./image.js"
+import { Mime } from "./mime.js"
 import { Permission } from "./permission.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -102,7 +105,7 @@ export interface SnapshotOptions {
   /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
   readonly api?: Context.Context<CodeModeTool.Api>
   /** What runs Code Mode's agent() and llm() with `mode.agents`. */
-  readonly agents?: Context.Context<CodeModeTool.Agents>
+  readonly agents?: CodeModeAgents.Interface
   readonly tools?: Policy
 }
 
@@ -197,22 +200,30 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const snapshots = yield* CodeModeSnapshots.Service
     const handoff = yield* ServerHandoff.Service
+    const repl = yield* CodeModeRepl.Service
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
 
     type NormalizedItem = Tool.Content | "decode" | "size"
     const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
       const normalized = yield* Effect.forEach(content, (item): Effect.Effect<NormalizedItem> => {
-        if (item.type !== "file" || !item.mime.startsWith("image/")) return Effect.succeed(item)
+        if (item.type !== "file") return Effect.succeed(item)
+        const declared = Mime.essence(item.mime)
+        if (!declared.startsWith("image/")) return Effect.succeed(item)
         const base64 = /^data:[^,]*;base64,(.*)$/s.exec(item.uri)?.[1]
         if (base64 === undefined) return Effect.succeed(item)
-        const resource = item.name ?? `${item.mime} tool output`
-        return image.normalize(resource, { uri: resource, content: base64, encoding: "base64", mime: item.mime }).pipe(
+        if (!Mime.isValidBase64(base64)) return Effect.succeed("decode" as const)
+        const detected = Mime.detectMediaFromBase64(base64)
+        if (detected !== undefined && !detected.startsWith("image/")) return Effect.succeed("decode" as const)
+        const mime = detected ?? declared
+        const fallback = mime === item.mime ? item : { ...item, uri: `data:${mime};base64,${base64}`, mime }
+        const resource = item.name ?? `${mime} tool output`
+        return image.normalize(resource, { uri: resource, content: base64, encoding: "base64", mime }).pipe(
           Effect.map((result) => ({
             ...item,
             uri: `data:${result.mime};base64,${result.content}`,
             mime: result.mime,
           })),
-          Effect.catchTag("Image.ResizerUnavailableError", () => Effect.succeed(item)),
+          Effect.catchTag("Image.ResizerUnavailableError", () => Effect.succeed(fallback)),
           Effect.catchTag("Image.DecodeError", () => Effect.succeed("decode" as const)),
           Effect.catchTag("Image.SizeError", () => Effect.succeed("size" as const)),
         )
@@ -671,18 +682,20 @@ const layer = Layer.effect(
                   namespaces: data.namespaces,
                   definitions: data.definitions,
                 }
-                const tool = CodeModeTool.create(
+                const tool = CodeModeTool.create({
                   inventory,
                   mode,
-                  (name, item, input, context) => run(inventory.tools, item, name, input, context, reachable),
+                  executeTool: (name, item, input, context) =>
+                    run(inventory.tools, item, name, input, context, reachable),
                   permission,
-                  options?.services,
-                  options?.api,
-                  options?.agents,
-                  durableRunner(inventory.tools, reachable),
+                  services: options?.services,
+                  api: options?.api,
+                  agents: options?.agents,
+                  durable: durableRunner(inventory.tools, reachable),
                   handoff,
-                  database?.db,
-                )
+                  db: database?.db,
+                  repl,
+                })
                 const entry = cached ?? {
                   inventory,
                   value: CodeModeTool.catalog(inventory),
@@ -860,6 +873,7 @@ const layer = Layer.effect(
           // when full_codemode is off or a policy hides it.
           tools: data.tools,
           durable: durableRunner(data.tools, data.tools),
+          repl,
         })
       }),
     })
@@ -996,5 +1010,6 @@ export const node = makeLocationNode({
     Bus.node,
     CodeModeSnapshotFile.node,
     ServerHandoff.node,
+    CodeModeRepl.node,
   ],
 })

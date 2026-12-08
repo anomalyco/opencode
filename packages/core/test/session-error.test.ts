@@ -135,6 +135,44 @@ describe("toSessionError", () => {
     expect(toSessionError(other)).toMatchObject({ type: "provider.rate-limit", retryAfterMs: 10_000 })
   })
 
+  test("types OpenCode Go's refusals for its subscription's standing apart from bad credentials", () => {
+    const refuse = (body: unknown) =>
+      toSessionError(
+        RequestExecutor.httpFailure({
+          message: "An active OpenCode Go subscription is required to use OpenCode Go models.",
+          url: "https://opencode.ai/zen/go/v1/chat/completions",
+          status: 403,
+          responseBody: JSON.stringify(body),
+        }),
+      )
+    const metadata = {
+      workspace: "wrk_go",
+      reason: "ended",
+      action: { kind: "renew", url: "https://opencode.ai/console/wrk_go/go?comeback=1" },
+    }
+    const message = "An active OpenCode Go subscription is required to use OpenCode Go models."
+    const openai = { error: { type: "permission_error", message }, metadata }
+    expect(refuse(openai)).toEqual({
+      type: "provider.go-access",
+      message,
+      status: 403,
+      response: { body: JSON.stringify(openai) },
+    })
+    expect(refuse({ type: "error", error: { type: "permission_error", message }, metadata }).type).toBe(
+      "provider.go-access",
+    )
+    expect(refuse({ error: { code: 403, status: "UNKNOWN", message }, metadata }).type).toBe("provider.go-access")
+    // A Go Teams caller mismatch carries no standing, and any other 403 stays a credential problem.
+    expect(refuse({ error: { type: "permission_error", message } }).type).toBe("provider.auth")
+    expect(refuse({ error: { type: "permission_error", message }, metadata: { workspace: "wrk_go" } }).type).toBe(
+      "provider.auth",
+    )
+    // A generic third-party 403 with metadata.reason but no Console workspace ID stays an auth error.
+    expect(refuse({ error: { type: "permission_error", message }, metadata: { reason: "ended" } }).type).toBe(
+      "provider.auth",
+    )
+  })
+
   test("tells a budget on the requested model from one pausing all model use", () => {
     const refuse = (body: unknown) =>
       RequestExecutor.httpFailure({

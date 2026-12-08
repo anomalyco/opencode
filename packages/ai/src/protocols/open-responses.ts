@@ -216,6 +216,7 @@ export type InputItem =
       readonly name: string
       readonly namespace?: string
       readonly arguments: string
+      readonly status?: string
     }
   | {
       readonly type: "function_call_output" | "custom_tool_call_output"
@@ -228,6 +229,7 @@ export type InputItem =
       readonly call_id: string
       readonly name: string
       readonly input: string
+      readonly status?: string
     }
   | HostedToolItem
   | HostedToolReplayItem
@@ -498,6 +500,7 @@ const lowerToolCall = (
       call_id: part.id,
       name: part.name,
       input: OpenAIFreeform.toRaw(custom, part.input, part.native?.[metadataKey]?.header),
+      status: "completed",
     }
   return {
     type: "function_call",
@@ -506,6 +509,8 @@ const lowerToolCall = (
     name: part.name,
     namespace: part.namespace,
     arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input),
+    // Responses returns calls as completed; replaying them the same way keeps continuation prefixes matching.
+    status: "completed",
   }
 }
 

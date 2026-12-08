@@ -45,7 +45,7 @@ const context = {
 }
 
 type Runner = {
-  readonly executeTool?: Parameters<typeof CodeModeTool.create>[2]
+  readonly executeTool?: Parameters<typeof CodeModeTool.create>[0]["executeTool"]
   readonly durable?: CodeModeTool.Durable
 }
 
@@ -57,17 +57,15 @@ const executeTool = (
   handoff?: ServerHandoff.Interface,
 ) => {
   const tools = Array.isArray(tool) ? tool : [tool]
-  const created = CodeModeTool.create(
-    { tools: new Map(tools.map((item) => [item.name, item])) },
-    full ? { full: true, agents: false } : CodeModeTool.plain,
-    (name, _tool, input, call) => runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
-    allowAll,
-    undefined,
-    undefined,
-    undefined,
-    runner.durable,
+  const created = CodeModeTool.create({
+    inventory: { tools: new Map(tools.map((item) => [item.name, item])) },
+    mode: full ? { full: true, agents: false } : CodeModeTool.plain,
+    executeTool: (name, _tool, input, call) =>
+      runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
+    permission: allowAll,
+    durable: runner.durable,
     handoff,
-  )
+  })
   const phases = durablePhases(created.execute)
   if (phases === undefined) throw new Error("execute is not durable")
   return { created, phases }
@@ -75,12 +73,12 @@ const executeTool = (
 
 // A run with no tools of its own, for programs that only use the fetch global.
 const fetchPhases = () => {
-  const created = CodeModeTool.create(
-    { tools: new Map() },
-    CodeModeTool.plain,
-    () => Effect.die("The runtime runs tool calls through Run."),
-    allowAll,
-  )
+  const created = CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: CodeModeTool.plain,
+    executeTool: () => Effect.die("The runtime runs tool calls through Run."),
+    permission: allowAll,
+  })
   const phases = durablePhases(created.execute)
   if (phases === undefined) throw new Error("execute is not durable")
   return phases
@@ -965,8 +963,6 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
-      // A held response stays rooted by the script through a collection, unlike one it dropped.
-      Bun.gc(true)
       const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
       expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
         "body is still live",
@@ -1050,7 +1046,7 @@ describe("execute as a durable tool", () => {
     }
   })
 
-  test("a body reader the script still holds blocks a suspend after a collection", async () => {
+  test("a body reader the script still holds blocks a suspend", async () => {
     const store = CodeModeSnapshots.memory()
     const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
     const first = slow()
@@ -1068,14 +1064,43 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
-      // The script holds only the reader, so its proxy chain is the only thing that can keep the response tracked.
-      Bun.gc(true)
+      // The script holds only the reader, which still reaches the response's live body.
       const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
       expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
         "body is still live",
       )
       expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
       await run(phases.cancel(data, context), store)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a body reader the script read to the end does not block a suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const reader = (await fetch(${JSON.stringify(server.url.href)})).body.getReader(); let n = 0; for (let step = await reader.read(); !step.done; step = await reader.read()) n += step.value.byteLength; await tools.slow({ value: 1 }); return n`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // The reader came back done, so the body it still holds has nothing left to deliver.
+      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe("6")
     } finally {
       server.stop(true)
     }
@@ -1130,7 +1155,6 @@ describe("execute as a durable tool", () => {
         ),
       )
       await first.called
-      Bun.gc(true)
       const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
       expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
         "body is still live",

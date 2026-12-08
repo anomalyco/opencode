@@ -17,7 +17,6 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Keybind } from "@opencode/ui/keybind"
 import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
-import { ProjectAvatar } from "@opencode/ui/project-avatar"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useGlobal } from "@/runtime/server/runtime"
@@ -50,6 +49,7 @@ import {
   type NavigationRowContext,
 } from "./row"
 import { shownLayout } from "./row-layout"
+import "@/shell/titlebar/tab-groups.css"
 import "@/shell/titlebar/titlebar.css"
 import "./navigation.css"
 
@@ -67,9 +67,8 @@ export type NavigationListProps = NavigationRowActions & {
   onToggleSection: (id: string) => void
   onShowMore: (id: string) => void
   onNewSession: () => void
-  onClearFilters: () => void
   /** The Filter button, at the end of the last action row (Settings). */
-  filter?: JSX.Element
+  options?: JSX.Element
   /** The shell's own sidebar buttons (All sessions, Automations, Settings), after New session. */
   actions?: JSX.Element
   /** Under the actions, such as an inline search field. */
@@ -304,8 +303,8 @@ export function NavigationList(props: NavigationListProps) {
           />
         </div>
         {props.actions}
-        <Show when={props.filter}>
-          <div class="absolute end-0 bottom-0 flex h-7 items-center pe-0.5">{props.filter}</div>
+        <Show when={props.options}>
+          <div class="absolute end-0 bottom-0 flex h-7 items-center pe-0.5">{props.options}</div>
         </Show>
       </div>
       <Show when={props.search} fallback={<div class="h-2 w-full shrink-0" aria-hidden="true" />}>
@@ -332,16 +331,6 @@ export function NavigationList(props: NavigationListProps) {
               <div data-slot="navigation-empty" class="flex flex-col gap-1 px-2 py-2 text-[13px] leading-4">
                 <span class="font-medium text-v2-text-text-muted">{language.t("navigation.empty.title")}</span>
                 <span class="text-v2-text-text-faint">{language.t("navigation.empty.description")}</span>
-              </div>
-            </Match>
-            <Match when={props.view.filteredOut}>
-              <div data-slot="navigation-filtered-out" class="flex flex-col items-start gap-2 px-1.5 py-2">
-                <span class="text-[13px] leading-4 text-v2-text-text-faint">
-                  {language.t("navigation.empty.noMatch")}
-                </span>
-                <Button variant="ghost" size="small" onClick={() => props.onClearFilters()}>
-                  {language.t("navigation.filter.clear")}
-                </Button>
               </div>
             </Match>
           </Switch>
@@ -437,7 +426,12 @@ function SectionView(props: {
   const leading = () => {
     const heading = props.section.heading
 
-    if (heading?.type === "group") return <ProjectAvatar fallback={heading.group.name} variant={heading.group.color} />
+    if (heading?.type === "group")
+      return (
+        <span data-slot="navigation-group-mark" data-group-color={heading.group.color} aria-hidden="true">
+          <GroupSquare color={heading.group.color} />
+        </span>
+      )
 
     if (heading?.type === "project") return projectLeading(heading)
 
@@ -449,6 +443,7 @@ function SectionView(props: {
       role="group"
       data-section={props.section.id}
       data-kind={props.section.kind}
+      data-collapsed={props.section.collapsed && props.section.rows.length === 0 ? "" : undefined}
       aria-label={label() === undefined ? language.t("sidebar.sessions") : undefined}
       aria-labelledby={label() === undefined ? undefined : headerId}
       class="flex shrink-0 flex-col"
@@ -492,7 +487,14 @@ function SectionView(props: {
         )}
       </Show>
       <Show when={props.section.rows.length > 0}>
-        <div data-titlebar-tab-list data-orientation="vertical" class="flex w-full min-w-0 flex-col">
+        <div
+          data-titlebar-tab-list
+          data-orientation="vertical"
+          data-group-rail={
+            props.section.heading?.type === "group" ? (props.ctx.layout ? "detailed" : "compact") : undefined
+          }
+          class="flex w-full min-w-0 flex-col"
+        >
           <For each={props.section.rows.map((row) => row.key)}>
             {(key) => (
               <Switch>

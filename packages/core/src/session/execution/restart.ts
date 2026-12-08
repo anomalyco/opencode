@@ -19,6 +19,7 @@ import { Permission } from "../../permission.js"
 import { Plugin } from "../../plugin.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeJob } from "../../codemode/job.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
 import { CodeModeSnapshotFile } from "../../codemode/snapshot-file.js"
 import { CodeModeSnapshots } from "../../codemode/snapshots.js"
 import { Session } from "../../session.js"
@@ -119,6 +120,7 @@ export const layer = (options?: Options) =>
       const sessions = yield* Session.Service
       const instances = yield* Instance.Service
       const snapshots = yield* CodeModeSnapshots.Service
+      const repl = yield* CodeModeRepl.Service
       const db = (yield* Database.Service).db
       const scope = yield* Effect.scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
@@ -1347,6 +1349,7 @@ export const layer = (options?: Options) =>
                 closed: script.closed,
                 execute: script.execute,
                 started: script.started,
+                repl,
               }),
             { discard: true },
           )
@@ -1418,6 +1421,7 @@ export const node = makeGlobalNode({
     SessionStore.node,
     SessionExecution.node,
     Bus.node,
+    CodeModeRepl.node,
     Job.node,
     Session.node,
     Instance.node,
