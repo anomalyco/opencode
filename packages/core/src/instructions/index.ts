@@ -179,27 +179,24 @@ export function join(rendered: ReadonlyArray<Rendered>) {
   return render(rendered.map((part) => part.text))
 }
 
+/** Each changed source's update text; a source with nothing to say is left out. */
 export function renderUpdate(
   value: List,
   previous: Readonly<Record<string, Schema.Json>>,
   delta: Readonly<Record<string, Option.Option<Schema.Json>>>,
-) {
-  return render(
-    value.flatMap((source) => {
-      if (!Object.hasOwn(delta, source.key)) return []
-      const current = delta[source.key]
-      if (Option.isNone(current)) {
-        if (!Object.hasOwn(previous, source.key)) return []
-        const text = source.removed(previous[source.key])
-        return text === undefined ? [] : [text]
-      }
-      const next = current.value
-      const text = Object.hasOwn(previous, source.key)
-        ? source.changed(previous[source.key], next)
-        : source.initial(next)
-      return text === undefined ? [] : [text]
-    }),
-  )
+): ReadonlyArray<Rendered> {
+  return value.flatMap((source) => {
+    if (!Object.hasOwn(delta, source.key)) return []
+    const current = delta[source.key]
+    const text = Option.isNone(current)
+      ? Object.hasOwn(previous, source.key)
+        ? source.removed(previous[source.key])
+        : undefined
+      : Object.hasOwn(previous, source.key)
+        ? source.changed(previous[source.key], current.value)
+        : source.initial(current.value)
+    return text === undefined ? [] : [{ key: source.key, text }]
+  })
 }
 
 export function hash(value: Schema.Json) {

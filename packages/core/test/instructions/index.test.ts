@@ -82,7 +82,7 @@ describe("Instructions", () => {
           { "core/date": "2026-07-09" },
           { "core/date": Option.some("2026-07-10") },
         ),
-      ).toBe("The date changed from 2026-07-09 to 2026-07-10")
+      ).toEqual([{ key: key("core/date"), text: "The date changed from 2026-07-09 to 2026-07-10" }])
     }),
   )
 
@@ -100,7 +100,7 @@ describe("Instructions", () => {
       expect(admitted).toEqual({ delta: { "core/remote": "removed" }, blobs: {} })
       expect(
         Instructions.renderUpdate(instructions, { "core/remote": "instructions" }, { "core/remote": Option.none() }),
-      ).toBe("Stop applying instructions")
+      ).toEqual([{ key: key("core/remote"), text: "Stop applying instructions" }])
     }),
   )
 
@@ -126,7 +126,7 @@ describe("Instructions", () => {
       })
       expect(
         Instructions.renderUpdate(instructions, { "api/value": "previous" }, { "api/value": Option.some(null) }),
-      ).toBe("null")
+      ).toEqual([{ key: key("api/value"), text: "null" }])
     }),
   )
 
@@ -173,9 +173,9 @@ describe("Instructions", () => {
         initial: (skill) => `Available skill: ${skill}`,
       })
 
-      expect(Instructions.renderUpdate(instructions, {}, { "core/skills": Option.some("effect") })).toBe(
-        "Available skill: effect",
-      )
+      expect(Instructions.renderUpdate(instructions, {}, { "core/skills": Option.some("effect") })).toEqual([
+        { key: key("core/skills"), text: "Available skill: effect" },
+      ])
     }),
   )
 
@@ -214,7 +214,7 @@ describe("Instructions", () => {
     ).toThrow("Instruction source core/empty rendered an empty changed")
     expect(
       Instructions.renderUpdate(silent, { "core/silent": "before" }, { "core/silent": Option.some("after") }),
-    ).toBe("")
+    ).toEqual([])
   })
 
   test("diffs list values by key", () => {

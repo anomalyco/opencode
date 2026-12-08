@@ -2305,14 +2305,15 @@ describe("SessionRunnerLLM", () => {
       expect(prompt(s.requests[0])).toContain("Plan rules")
       expect(prompt(s.requests[0])).not.toContain("You are the Plan agent")
 
-      // Editing only the unselected text sends nothing while the agent is still selected.
+      // Editing only the unselected text sends nothing while the agent is still selected, so leaving it sends the
+      // unselected text the model was given with the selected one.
       yield* define("You have left Plan mode")
       yield* s.runPrompt("Second")
       expect(systemTexts(s.requests[1]!)).toEqual([])
 
       yield* select(s, build)
       yield* s.runPrompt("Third")
-      expect(systemTexts(s.requests[2]!)).toEqual(["You have left Plan mode"])
+      expect(systemTexts(s.requests[2]!)).toEqual(["Left Plan mode"])
 
       // After compaction on build, neither text is shown: unselected is only for the switch itself.
       yield* s.llm.push(TestLLM.text("## Objective\n- summary", "custom-summary"))

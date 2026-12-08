@@ -34,14 +34,17 @@ export const readUpdate = (instructions: Instructions.List, previous: State) =>
         hash === "removed" ? Option.none() : Option.some(admission.blobs[hash]),
       ]),
     ) as Readonly<Record<string, Option.Option<Schema.Json>>>
+    const rendered = Instructions.renderUpdate(instructions, previous.values, delta)
+    // Like InstructionState.commit, only sources that said something advance.
     const values: Record<string, Schema.Json> = { ...previous.values }
-    for (const [key, value] of Object.entries(delta)) {
-      if (Option.isNone(value)) delete values[key]
-      else values[key] = value.value
+    for (const part of rendered) {
+      const value = delta[part.key]!
+      if (Option.isNone(value)) delete values[part.key]
+      else values[part.key] = value.value
     }
     return {
       values,
-      text: Instructions.renderUpdate(instructions, previous.values, delta),
+      text: Instructions.join(rendered),
       changed: Object.keys(admission.delta).length > 0,
     }
   })

@@ -41,16 +41,23 @@ export const commit = Effect.fn("InstructionState.commit")(function* (
   instructions: Instructions.List,
   observation: Observation,
 ) {
-  if (!observation.initial && Object.keys(observation.delta).length === 0) return
   // The rendered text is frozen into the durable event because re-rendering it
   // later would require the original Location-scoped instruction sources.
-  const text = observation.initial ? "" : yield* renderUpdateText(db, instructions, observation)
+  const rendered = observation.initial ? [] : yield* renderUpdateText(db, instructions, observation)
+  // Only what the model is told advances the state; a source with nothing to say is observed again next step, so every
+  // later delta has a notice.
+  if (!observation.initial && rendered.length === 0) return
+  const told = new Set<string>(rendered.map((part) => part.key))
   yield* bus.publish(
     SessionEvent.InstructionsUpdated,
     {
       sessionID: observation.sessionID,
-      delta: observation.delta,
-      ...(text.length > 0 ? { text } : {}),
+      ...(observation.initial
+        ? { delta: observation.delta }
+        : {
+            delta: Object.fromEntries(Object.entries(observation.delta).filter(([key]) => told.has(key))),
+            text: Instructions.join(rendered),
+          }),
     },
     {
       // Initial sync establishes the baseline; unlike later deltas it is not chronological history.
@@ -254,10 +261,12 @@ export const preview = Effect.fn("InstructionState.preview")(function* (
   const stored = yield* loadBlobs(db, [...Object.values(state.initial_values), ...Object.values(state.current_values)])
   return {
     initial: Instructions.renderInitial(instructions, dereference(state.initial_values, stored)),
-    update: Instructions.renderUpdate(
-      instructions,
-      dereference(state.current_values, stored),
-      dereferenceDelta(result.delta, observedBlobs),
+    update: Instructions.join(
+      Instructions.renderUpdate(
+        instructions,
+        dereference(state.current_values, stored),
+        dereferenceDelta(result.delta, observedBlobs),
+      ),
     ),
   }
 })

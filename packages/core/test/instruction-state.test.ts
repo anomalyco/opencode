@@ -229,7 +229,7 @@ describe("InstructionState", () => {
     }),
   )
 
-  it.effect("records reordered instructions without emitting update text", () =>
+  it.effect("commits nothing for a change with no text, so every later update has a notice", () =>
     Effect.gen(function* () {
       const sessionID = SessionSchema.ID.make("ses_instruction_reorder")
       const { db, events } = yield* setup(sessionID)
@@ -247,7 +247,7 @@ describe("InstructionState", () => {
       yield* arrange([second, first])
       yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
 
-      expect((yield* instructionEvents(db, sessionID)).map((event) => event.data.text)).toEqual([undefined, undefined])
+      expect((yield* instructionEvents(db, sessionID)).map((event) => event.data.metadata)).toHaveLength(1)
       expect(yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)).toEqual([])
     }),
   )
