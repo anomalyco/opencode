@@ -1602,6 +1602,8 @@ pub fn external_with(tui: &Rc<Tui>, external: External, scripts: Option<JsHost>)
             loader.reconcile(&host(&tui), &tui.plugins);
             watch(&tui, &loader, &watches);
             tell_skipped(&tui);
+            // A script plugin build or reload frees what it compiled.
+            crate::features::release::freed(&tui.app);
         })
     });
     let plugins = RefCell::new(tui.config().info.plugins.clone());

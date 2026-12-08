@@ -633,6 +633,8 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         this: this.clone(),
     });
 
+    // First, so that it sees every key: a key handler that stops a key stops the capture handlers after it.
+    crate::features::release::install(&tui.app);
     install_keys(&tui);
     install_theme(&tui);
     crate::plugins::host::count_local(&tui);

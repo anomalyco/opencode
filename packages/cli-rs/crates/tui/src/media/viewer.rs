@@ -166,6 +166,7 @@ pub fn close(tui: &Tui) {
     super::pip::covered(tui, false);
     super::invalidate(tui);
     tui.app.request_redraw();
+    crate::features::release::freed(&tui.app);
 }
 
 /// Another mode, such as a question form mounting behind the viewer, takes the keys: a playing video moves to the PiP,

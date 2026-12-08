@@ -505,6 +505,9 @@ fn retain(tui: &Tui) {
     });
     retention.previous = viewed;
     drop(retention);
+    if !evict.is_empty() {
+        crate::features::release::freed(&tui.app);
+    }
     for root in evict {
         tui.data.evict(&SessionID(root));
     }
