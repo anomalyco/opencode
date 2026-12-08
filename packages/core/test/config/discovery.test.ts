@@ -24,6 +24,8 @@ function discoverWith(
   directory: string,
   projectDirectory = directory,
   wrapFs?: (base: FSUtil.Interface) => Partial<FSUtil.Interface>,
+  system: string | false = false,
+  managedTrust?: ConfigDiscovery.TrustCheck,
 ) {
   const globalDir = path.join(root, "global")
   const fsLayer = wrapFs
@@ -33,7 +35,7 @@ function discoverWith(
       ).pipe(Layer.provide(AppNodeBuilder.build(FSUtil.node)))
     : AppNodeBuilder.build(FSUtil.node)
 
-  return ConfigDiscovery.discover({ system: false }).pipe(
+  return ConfigDiscovery.discover({ system }, managedTrust).pipe(
     Effect.provide(
       Layer.mergeAll(
         fsLayer,
@@ -53,6 +55,33 @@ function discoverWith(
 }
 
 describe("ConfigDiscovery.discover", () => {
+  it.live("treats a managed folder that fails the trust check as absent, even when it links to project config", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = yield* Effect.promise(() => fs.realpath(tmp.path))
+          const project = path.join(root, "project")
+          const system = path.join(root, "system")
+          // Like a junction a user creates at C:\ProgramData\opencode.
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(project, ".opencode"), { recursive: true })
+            await fs.symlink(path.join(project, ".opencode"), system, "junction")
+          })
+          const sources = yield* discoverWith(root, project, project, undefined, system, () => ({
+            level: "untrusted",
+            reason: "a link (reparse point)",
+          }))
+          // Not loaded or recursively watched; its parent still watches for the folder being replaced.
+          expect(sources.system).toEqual({ path: AbsolutePath.make(system), present: false })
+          expect(sources.project).toContainEqual({
+            path: AbsolutePath.make(path.join(project, ".opencode")),
+            present: true,
+          })
+        }),
+      ),
+    ),
+  )
+
   it.live("skips resolve and stat calls for absent ancestor candidates while keeping watch paths", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>

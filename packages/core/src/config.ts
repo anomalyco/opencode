@@ -141,7 +141,11 @@ export const testLayer = (
     }),
   )
 
-export const layer = (options?: Options, managedTrust = ConfigHost.managedTrust) =>
+/** `managedTrust` checks the Windows managed config folder; null, the default elsewhere, loads it like the global one. */
+export const layer = (
+  options?: Options,
+  managedTrust: ConfigDiscovery.TrustCheck | null = process.platform === "win32" ? ConfigHost.managedTrust : null,
+) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
@@ -310,37 +314,30 @@ export const layer = (options?: Options, managedTrust = ConfigHost.managedTrust)
         ]
       })
 
-      // On Windows any user can add files under ProgramData, so the managed folder loads only config files an
-      // administrator owns and users can't change, and its plugins, agents, commands, skills and instructions only when
-      // users can't write anywhere in it. See ConfigHost.managedTrust.
+      // The Windows managed folder supplies only its opencode.json(c), each only if an administrator owns it and no one else
+      // can change it. Its plugins, agents, commands, skills and instructions don't load: users can create subfolders
+      // before an administrator locks it down, and plugin imports resolve from C:\ProgramData\node_modules, which any user
+      // can create. Discovery already dropped a folder that fails the check.
       const loadSystem = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
-        const folder = managedTrust(directory)
-        if (folder === "untrusted") {
-          yield* Effect.logWarning("ignoring managed config folder not owned by an administrator", {
-            source: directory,
-          })
-          return []
-        }
+        if (!managedTrust) return yield* loadDirectory(directory, references)
         const documents = yield* Effect.forEach(ConfigDiscovery.names, (name) => {
           const file = path.join(directory, name)
-          if (managedTrust(file) === "locked") return loadFile(file, references)
+          const trust = managedTrust(file)
+          if (trust.level === "locked") return loadFile(file, references)
           return fs.isFile(file).pipe(
             Effect.flatMap((present) =>
               present
-                ? Effect.logWarning("ignoring managed config file users can change", { source: file })
+                ? Effect.logWarning("ignoring managed config file", {
+                    source: file,
+                    reason: trust.reason,
+                    owner: trust.owner,
+                  })
                 : Effect.void,
             ),
             Effect.as(undefined),
           )
         })
-        if (folder === "owned")
-          yield* Effect.logWarning("loading only opencode.json(c) from a managed config folder users can write to", {
-            source: directory,
-          })
-        return [
-          ...documents.filter((config): config is Document => config !== undefined),
-          ...(folder === "locked" ? [new Directory({ type: "directory", path: directory })] : []),
-        ]
+        return documents.filter((config): config is Document => config !== undefined)
       })
 
       const load = Effect.fn("Config.load")(function* (sources: ConfigDiscovery.Sources) {
@@ -460,7 +457,7 @@ export const layer = (options?: Options, managedTrust = ConfigHost.managedTrust)
         }
       })
 
-      const initial = yield* ConfigDiscovery.discover(options)
+      const initial = yield* ConfigDiscovery.discover(options, managedTrust)
       let { configs, isInput, sources, integrationResults } = yield* load(initial)
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
@@ -496,7 +493,7 @@ export const layer = (options?: Options, managedTrust = ConfigHost.managedTrust)
       })
 
       const reloadUnlocked = Effect.fn("Config.reload")(function* () {
-        const next = yield* load(yield* ConfigDiscovery.discover(options))
+        const next = yield* load(yield* ConfigDiscovery.discover(options, managedTrust))
         isInput = next.isInput
         integrationResults = next.integrationResults
         yield* reconcile(next.sources)
@@ -627,7 +624,7 @@ export const layer = (options?: Options, managedTrust = ConfigHost.managedTrust)
     }),
   )
 
-export function configured(options?: Options, managedTrust?: typeof ConfigHost.managedTrust) {
+export function configured(options?: Options, managedTrust?: ConfigDiscovery.TrustCheck | null) {
   return makeLocationNode({
     service: Service,
     layer: layer(options, managedTrust),

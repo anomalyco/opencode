@@ -5,7 +5,6 @@ import { Duration, Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Strea
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
-import { ConfigHost } from "#config-host"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigModel } from "@opencode/schema/config/model"
@@ -64,8 +63,8 @@ function testLayer(
   credentialNode = emptyCredentialNode,
   wellknownNode = emptyWellknownNode,
   options?: Config.Options,
-  // Windows CI runners would otherwise check temp system folders against their real owner.
-  managedTrust: typeof ConfigHost.managedTrust = () => "locked",
+  // Null loads the system folder as on macOS and Linux, also on Windows CI.
+  managedTrust: ConfigDiscovery.TrustCheck | null = null,
 ) {
   const locationLayer = Layer.succeed(
     Location.Service,
@@ -397,62 +396,68 @@ describe("Config", () => {
     ),
   )
 
-  it.live("loads only what an administrator owns and users can't change from the managed folder", () =>
-    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
-      Effect.flatMap((tmp) => {
-        const system = path.join(tmp.path, "system")
-        const global = path.join(tmp.path, "global")
-        const project = path.join(tmp.path, "project")
-        const loaded = (folder: ReturnType<typeof ConfigHost.managedTrust>) =>
-          Effect.gen(function* () {
-            const config = yield* Config.Service
-            const entries = yield* config.entries()
-            return {
-              shells: entries.flatMap((entry) =>
-                entry.type === "document" && entry.info.shell ? [entry.info.shell] : [],
+  it.live(
+    "loads only opencode.json(c) an administrator owns and others can't change from the Windows managed folder",
+    () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) => {
+          const system = path.join(tmp.path, "system")
+          const global = path.join(tmp.path, "global")
+          const project = path.join(tmp.path, "project")
+          const loaded = (folder: ConfigDiscovery.Trust["level"]) =>
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const entries = yield* config.entries()
+              return {
+                shells: entries.flatMap((entry) =>
+                  entry.type === "document" && entry.info.shell ? [entry.info.shell] : [],
+                ),
+                // Plugins, agents, commands, skills and instructions are only scanned in directory entries.
+                scanned: entries.some(
+                  (entry) => entry.type === "directory" && entry.path === AbsolutePath.make(system),
+                ),
+              }
+            }).pipe(
+              Effect.provide(
+                testLayer(
+                  project,
+                  global,
+                  project,
+                  undefined,
+                  undefined,
+                  emptyCredentialNode,
+                  emptyWellknownNode,
+                  { system },
+                  // Under the default Windows ACL an administrator's file gives others read only; a user's file is theirs.
+                  (target) => ({
+                    level:
+                      target === system ? folder : path.basename(target) === "opencode.json" ? "locked" : "untrusted",
+                  }),
+                ),
               ),
-              // Plugins, agents, commands, skills and instructions are only scanned in directory entries.
-              scanned: entries.some((entry) => entry.type === "directory" && entry.path === AbsolutePath.make(system)),
-            }
+            )
+          return Effect.promise(async () => {
+            await fs.mkdir(path.join(system, "plugins"), { recursive: true })
+            await fs.mkdir(global, { recursive: true })
+            await fs.mkdir(project, { recursive: true })
+            await fs.writeFile(path.join(system, "opencode.json"), JSON.stringify({ shell: "admin" }))
+            // jsonc outranks json, so a user who can add it would override the administrator's policy.
+            await fs.writeFile(path.join(system, "opencode.jsonc"), JSON.stringify({ shell: "user" }))
+            await fs.writeFile(path.join(system, "plugins", "planted.ts"), "export default {}")
           }).pipe(
-            Effect.provide(
-              testLayer(
-                project,
-                global,
-                project,
-                undefined,
-                undefined,
-                emptyCredentialNode,
-                emptyWellknownNode,
-                { system },
-                // Under the default Windows ACL an administrator's file gives Users read only; a user's file is theirs.
-                (target) =>
-                  target === system ? folder : path.basename(target) === "opencode.json" ? "locked" : "untrusted",
-              ),
+            Effect.andThen(
+              Effect.gen(function* () {
+                // Even a folder only administrators can write to supplies no plugins or other files.
+                expect(yield* loaded("locked")).toEqual({ shells: ["admin"], scanned: false })
+                // The default ProgramData ACL lets others add files, which are theirs and stay out.
+                expect(yield* loaded("owned")).toEqual({ shells: ["admin"], scanned: false })
+                // A folder a user created, or a junction: nothing in it loads.
+                expect(yield* loaded("untrusted")).toEqual({ shells: [], scanned: false })
+              }),
             ),
           )
-        return Effect.promise(async () => {
-          await fs.mkdir(path.join(system, "plugins"), { recursive: true })
-          await fs.mkdir(global, { recursive: true })
-          await fs.mkdir(project, { recursive: true })
-          await fs.writeFile(path.join(system, "opencode.json"), JSON.stringify({ shell: "admin" }))
-          // jsonc outranks json, so a user who can add it would override the administrator's policy.
-          await fs.writeFile(path.join(system, "opencode.jsonc"), JSON.stringify({ shell: "user" }))
-          await fs.writeFile(path.join(system, "plugins", "planted.ts"), "export default {}")
-        }).pipe(
-          Effect.andThen(
-            Effect.gen(function* () {
-              // An administrator's folder users can't write to: its plugins load, the user's jsonc doesn't.
-              expect(yield* loaded("locked")).toEqual({ shells: ["admin"], scanned: true })
-              // The default ProgramData ACL lets users add files and folders, so plugins and the rest stay out.
-              expect(yield* loaded("owned")).toEqual({ shells: ["admin"], scanned: false })
-              // A folder a user created, or a junction: nothing in it loads.
-              expect(yield* loaded("untrusted")).toEqual({ shells: [], scanned: false })
-            }),
-          ),
-        )
-      }),
-    ),
+        }),
+      ),
   )
 
   test("resolves the system configuration directory per platform", () => {

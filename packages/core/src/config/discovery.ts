@@ -25,6 +25,15 @@ export interface Sources {
   readonly agents: readonly AbsolutePath[]
 }
 
+/** Whether a path in the Windows managed config folder is an administrator's. See ConfigHost.managedTrust. */
+export interface Trust {
+  readonly level: "untrusted" | "owned" | "locked"
+  readonly reason?: string
+  readonly owner?: string
+}
+
+export type TrustCheck = (target: string) => Trust
+
 /** Platform system configuration directory (`/Library/Application Support/opencode`, `/etc/opencode`, `C:\ProgramData\opencode`). */
 export function systemDirectory(
   platform: NodeJS.Platform = process.platform,
@@ -73,7 +82,10 @@ export const overlay = Effect.fn("ConfigDiscovery.overlay")(function* (options?:
   return { path: directory, present: yield* fs.isDir(directory) }
 })
 
-export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options?: Options) {
+export const discover = Effect.fn("ConfigDiscovery.discover")(function* (
+  options?: Options,
+  managedTrust?: TrustCheck | null,
+) {
   const fs = yield* FSUtil.Service
   const global = yield* Global.Service
   const location = yield* Location.Service
@@ -82,10 +94,21 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     if (typeof options?.system === "string") return AbsolutePath.make(path.resolve(options.system))
     return systemDirectory()
   })()
+  const systemPresent = system ? yield* fs.isDir(system) : false
+  // A system folder that fails the trust check is treated as absent: not loaded, resolved or recursively watched, so a
+  // link to another folder can neither stand in for global config there nor hide that folder's project config.
+  const rejected = system && systemPresent && managedTrust ? managedTrust(system) : undefined
+  if (rejected?.level === "untrusted")
+    yield* Effect.logWarning("ignoring managed config folder", {
+      source: system,
+      reason: rejected.reason,
+      owner: rejected.owner,
+    })
+  const followed = rejected?.level !== "untrusted"
   const globalDirectory = AbsolutePath.make(global.config)
   const globalAgentsDirectory = AbsolutePath.make(path.join(global.home, ".agents"))
   const globalClaudeDirectory = AbsolutePath.make(path.join(global.home, ".claude"))
-  const configDirectories = [...(system ? [system] : []), globalDirectory]
+  const configDirectories = [...(system && followed ? [system] : []), globalDirectory]
   const globalRoots = yield* Effect.forEach(
     [...configDirectories, globalClaudeDirectory, globalAgentsDirectory],
     (item) => fs.resolve(item),
@@ -154,7 +177,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
       : undefined
 
   return {
-    system: globalEnabled && system ? { path: system, present: yield* fs.isDir(system) } : undefined,
+    system: globalEnabled && system ? { path: system, present: systemPresent && followed } : undefined,
     preferences,
     global: globalEnabled ? globalDirectory : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
