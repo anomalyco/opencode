@@ -240,7 +240,7 @@ Permission: `subagent` with the selected agent ID as its resource.
 
 Send the full list on every call. Each item has `content` and a `status` of `pending`, `in_progress`, `completed`, or `cancelled`; the list replaces the previous one. Send an empty list to clear it, and only call the tool when the list changes.
 
-Subagents do not get `todowrite` by default; it must be granted explicitly on the subagent definition, e.g. `"permission": { "todowrite": "allow" }`.
+Subagents get `todowrite` by default once `experimental.todo` is enabled; the built-in `explore` subagent cannot use it, since it denies `*` and allows only a short list. In v2, grant it with a `permissions` list, e.g. `{ "action": "todowrite", "resource": "*", "effect": "allow" }`.
 
 Permission: `todowrite` with `*` as its resource.
 
