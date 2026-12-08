@@ -71,10 +71,9 @@ export async function isInstallablePackage(pkg: string) {
 /**
  * What `pkg` installs, spelled one way per source so it compares with anything else normalized here: a registry
  * package's name (for an alias, the real package's), a local source's absolute path, a hosted Git repository's
- * lowercase shortcut (`github:acme/plugin`), or another Git or URL source without a password, `..` or host case
- * (`git+https://example.com/plugin.git`). A Git subdirectory stays in the source (`github:acme/mono#path:/pkg`), while
- * a Git ref (`v1.2.0`, `semver:^1`) or a registry version comes apart as `ref`. Undefined when npm can't parse it or
- * it climbs out with a `..`.
+ * lowercase shortcut (`github:acme/plugin`), or another Git or URL source without credentials, `..` or host case
+ * (`git+https://example.com/plugin.git`). A Git ref (`v1.2.0`, `semver:^1`) comes apart as `ref`. Undefined when npm
+ * can't parse it.
  */
 export async function installs(pkg: string) {
   const { default: npa } = await import("npm-package-arg")
@@ -82,45 +81,25 @@ export async function installs(pkg: string) {
     const result = npa(pkg)
     // npm only aliases registry packages, as `name@npm:<spec>`.
     const spec = result.type === "alias" ? npa(result.rawSpec.slice("npm:".length)) : result
-    if (spec.registry)
-      return spec.name
-        ? { kind: "registry" as const, source: spec.name, ref: spec.raw === spec.name ? undefined : spec.rawSpec }
-        : undefined
+    if (spec.registry) return spec.name ? { source: spec.name } : undefined
     // Arborist resolves a local spec against the working directory too, so this is the path it installs.
     if (spec.type === "file" || spec.type === "directory")
-      return spec.fetchSpec ? { kind: "local" as const, source: spec.fetchSpec } : undefined
-    const source = spec.hosted ? hosted(spec.hosted) : spec.fetchSpec ? remote(spec.fetchSpec) : undefined
-    // @types/npm-package-arg predates `gitSubdir`, the `path:` part of a Git spec.
-    const gitSubdir = (spec as { gitSubdir?: string }).gitSubdir
-    if (source === undefined || gitSubdir?.split("/").includes("..")) return
-    const subdir = gitSubdir ? `#path:${path.posix.join("/", gitSubdir)}` : ""
-    if (spec.type !== "git") return { kind: "remote" as const, source }
-    return {
-      kind: "git" as const,
-      source: `${spec.hosted ? "" : "git+"}${source}${subdir}`,
-      ref: spec.gitCommittish || (spec.gitRange ? `semver:${spec.gitRange}` : undefined),
-    }
+      return spec.fetchSpec ? { source: spec.fetchSpec } : undefined
+    if (!spec.saveSpec) return
+    const hash = spec.saveSpec.indexOf("#")
+    const ref = spec.type === "git" && hash >= 0 ? spec.saveSpec.slice(hash + 1) : undefined
+    if (spec.hosted)
+      return spec.hosted.user && spec.hosted.project
+        ? { source: `${spec.hosted.type}:${spec.hosted.user}/${spec.hosted.project}`.toLowerCase(), ref }
+        : undefined
+    if (!spec.fetchSpec) return
+    // An scp-style `git@host:path` becomes `ssh://host/path`.
+    const url = new URL(spec.fetchSpec.replace(/^(?:[^@/]+@)?([^:/]+):(?!\/)/, "ssh://$1/"))
+    const source = `${url.protocol}//${url.host.toLowerCase()}${url.pathname}${url.search}`
+    return { source: spec.type === "git" ? `git+${source}` : source, ref }
   } catch {
     return
   }
-}
-
-function hosted(info: { type: string; user: string; project: string }) {
-  // hosted-git-info decodes `%2e%2e` and `%2f` in either part.
-  if ([info.user, info.project].some((part) => !part || part === "." || part === ".." || part.includes("/"))) return
-  return `${info.type}:${info.user}/${info.project}`.toLowerCase()
-}
-
-function remote(url: string) {
-  // An scp-style `user@host:path` is relative to the user's home, unlike `ssh://host/path`, so it keeps both.
-  const scp = url.match(/^(?:([^@/]+)@)?([^:/]+):(?!\/)(.*)$/)
-  if (scp)
-    return scp[3].split("/").some((part) => part === "." || part === "..")
-      ? undefined
-      : `ssh://${scp[1] ? `${scp[1]}@` : ""}${scp[2].toLowerCase()}:${scp[3]}`
-  // Parsing resolves `..` and `%2e%2e`.
-  const parsed = new URL(url)
-  return `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname}${parsed.search}`
 }
 
 export async function cacheKey(pkg: string) {

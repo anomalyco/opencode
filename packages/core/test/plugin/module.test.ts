@@ -546,8 +546,6 @@ const github = [
   { action: "plugin.use" as const, resource: "https://github.com/tools/*", effect: "allow" as const },
   { action: "plugin.use" as const, resource: "github:acme/pinned#v1.2.0", effect: "allow" as const },
   { action: "plugin.use" as const, resource: "@acme*", effect: "allow" as const },
-  { action: "plugin.use" as const, resource: "https://*.acme.com/plugin", effect: "allow" as const },
-  { action: "plugin.use" as const, resource: "opencode-pinned@1.2.3", effect: "allow" as const },
 ]
 
 for (const [policies, target, result] of [
@@ -562,10 +560,6 @@ for (const [policies, target, result] of [
   [github, "https://github.com/tools-evil/lint", { blocked: true }],
   [github, "git+https://evil.example/github.com/tools/lint.git", { blocked: true }],
   [github, "@acme/plugin", { blocked: true }],
-  [github, "https://evil.example/x.acme.com/plugin", { blocked: true }],
-  [github, "github:tools/%2e%2e", { blocked: true }],
-  [github, "github:acme/plugin#path:/other", { blocked: true }],
-  [github, "opencode-pinned@2.0.0", { blocked: true }],
   [
     [{ action: "plugin.use", resource: "https://github.com/acme/plugin", effect: "deny" }],
     "git+https://github.com/acme/plugin.git#v1",
