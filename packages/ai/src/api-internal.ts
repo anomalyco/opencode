@@ -16,10 +16,7 @@ type Shown = { readonly [API_INTERNAL]: Api.Any }
  */
 export const view = <View extends Api.AnyApi>(api: Api.Any, modelID: string): View & Api.Host => {
   const built = typeof api.baseURL === "function" ? api.baseURL(modelID) : api.baseURL
-  // The default provider keeps the environment it first read; a fresh one reads it as it is now.
-  const baseURL = Effect.isEffect(built)
-    ? Effect.runSync(built.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv())))
-    : built
+  const baseURL = Effect.isEffect(built) ? readNow(built) : built
   const record: Api.Any & { readonly with: (patch: never) => Api.Any } =
     baseURL === api.baseURL ? api : { ...api, baseURL }
   const shown = {
@@ -33,6 +30,13 @@ export const view = <View extends Api.AnyApi>(api: Api.Any, modelID: string): Vi
   // A view shows what its record's type shows, and `with` takes the patch the record's own `with` takes.
   return shown as unknown as View & Api.Host
 }
+
+/**
+ * Runs a settings effect now against the environment as it is: the default provider keeps the environment it first
+ * read, so a fresh one is used. Throws the effect's error.
+ */
+export const readNow = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.runSync(effect.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv())))
 
 /** The record behind a model's API, or the record itself for an API used as built. */
 export function internal(
