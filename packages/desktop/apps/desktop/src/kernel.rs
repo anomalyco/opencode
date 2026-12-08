@@ -300,7 +300,8 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::plugin_host::aux_windows::AUX_HOST)
         .register_slot(&crate::popup::FALLBACK_SEQ)
         .register_slot(&crate::tick::NOW_MINUTE)
-        .register_slot(&crate::tick::NOW_SECOND);
+        .register_slot(&crate::tick::NOW_SECOND)
+        .register_slot(&crate::knobs::SAVED_KNOBS);
     #[cfg(feature = "stories")]
     b.register_slot(&crate::stories::prototypes::status_activity::LAB);
     let kernel = b.build();
@@ -639,6 +640,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         if s.kernel.slots.untracked(&crate::prompt_history::PROMPTS).needs_hydrate() {
             s.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).hydrate((*s.waker).clone());
         }
+        crate::knobs::persist(s);
         s.poll_window();
         s.poll_taskbar();
         crate::jump_list::poll(s);

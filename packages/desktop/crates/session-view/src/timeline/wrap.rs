@@ -85,11 +85,15 @@ impl RowSpec {
     }
 
     pub(super) fn wrap<S: TimelineHost>(&self, s: &S, el: El) -> El {
-        self.wrap_row(s, None, el, None)
+        self.wrap_row(s, None, el, None, crate::style::content_w(), 0.0)
+    }
+
+    pub(super) fn wrap_at<S: TimelineHost>(&self, s: &S, max_w: f32, pl: f32, el: El) -> El {
+        self.wrap_row(s, None, el, None, max_w, pl)
     }
 
     pub(super) fn wrap_tail<S: TimelineHost>(&self, s: &S, el: El, fold: super::tail::TailFold) -> El {
-        self.wrap_row(s, None, el, Some(fold))
+        self.wrap_row(s, None, el, Some(fold), crate::style::content_w(), 0.0)
     }
 
     /// A prompt's row: [`Self::wrap`] with its turn heading first, so a reader reaches the
@@ -108,12 +112,14 @@ impl RowSpec {
             .role("heading")
             .level(2)
             .label(turn_words(turn, more, text));
-        self.wrap_row(s, Some(heading), bubble, None)
+        self.wrap_row(s, Some(heading), bubble, None, crate::style::content_w(), 0.0)
     }
 
-    fn wrap_row<S: TimelineHost>(&self, s: &S, heading: Option<El>, el: El, tail_fold: Option<super::tail::TailFold>) -> El {
+    fn wrap_row<S: TimelineHost>(&self, s: &S, heading: Option<El>, el: El, tail_fold: Option<super::tail::TailFold>, max_w: f32, pl: f32) -> El {
         // The room between two rows is the upper row's, under what it shows (`rhythm`).
-        let row = col().w_full().max_w(crate::style::content_w()).pb(self.room_under(s)).children(heading).child(el);
+        let row = col().w_full().max_w(max_w).pb(self.room_under(s));
+        let row = if pl > 0.0 { row.pl(pl) } else { row };
+        let row = row.children(heading).child(el);
         let row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && s.smooth_timeline() {
             row.joined_row_face("bubble")
         } else { row };

@@ -110,6 +110,9 @@ fn col_bucket(r: [f32; 4]) -> u32 {
     if !r[2].is_finite() || !max_w.is_finite() || !sides.is_finite() || max_w <= 0.0 { return 0; }
     let raw = r[2] - sides;
     if raw <= 0.0 { return 0; }
+    if opencode_ui::readability::table_width() != opencode_ui::readability::TableWidth::Column {
+        return (raw / 4.0).round().max(1.0) as u32;
+    }
     let w = raw.min(max_w);
     if w >= max_w { u32::MAX } else { (w / 4.0).round() as u32 }
 }

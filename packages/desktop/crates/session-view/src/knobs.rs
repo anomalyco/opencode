@@ -51,6 +51,82 @@ pub const TIMELINE: &[Knob] = &[
 
 pub const TIMELINE_GROUP: Group = Group::new("Timeline", "timeline", TIMELINE);
 
+/// Markdown table card surface in assistant replies (`opencode_ui::style::markdown_style`).
+/// Defaults to `Console Tray v2` (`1`), matching current `dev` (`#2695`).
+pub const TABLE_SURFACE: Knob = Knob::choice(
+    "Surface",
+    &["Flat card", "Console Tray v2", "Tonal tray", "Hairline"],
+    1,
+)
+.about("Card chrome around reply Markdown tables")
+.hints(&[
+    "Single bordered card with tinted header",
+    "Tinted bezel with one inner wall",
+    "Pure tonal bezel with zero strokes",
+    "Floating horizontal rules with no card",
+]);
+
+/// Horizontal breakout width for top-level reply Markdown tables.
+pub const TABLE_WIDTH: Knob = Knob::choice(
+    "Width",
+    &["In column", "Bleed right", "Bleed symmetric"],
+    0,
+)
+.about("How wide reply tables expand horizontally")
+.hints(&[
+    "Stay inside the reply prose column",
+    "Extend from column into right gutter",
+    "Break out evenly on both sides",
+]);
+
+/// Whether narrow Markdown tables hug their content width instead of stretching across the column.
+pub const TABLE_HUG: Knob = Knob::choice("Hug short tables", &["Off", "On"], 1)
+    .about("Shrink narrow tables to fit content")
+    .hints(&[
+        "Stretch every table across the column",
+        "Size narrow tables to their columns",
+    ]);
+
+/// Horizontal scroll edge-fade width on overflowing Markdown tables.
+pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "36 pt", "56 pt"], 2)
+    .about("Soft fade width on scrolling edges")
+    .hints(&[
+        "Tight 16 pt horizontal scroll fade",
+        "Medium 36 pt horizontal scroll fade",
+        "Wide 56 pt horizontal scroll fade",
+    ]);
+
+pub const TABLES: Group = Group::new(
+    "Tables",
+    "timeline",
+    &[TABLE_SURFACE, TABLE_WIDTH, TABLE_HUG, TABLE_FADE],
+)
+.under("Timeline");
+
+/// Pushes the 4 `Tables` knobs into [`opencode_ui::readability`] for this frame's Markdown builds
+/// and row memo stamps.
+pub fn sync_tables(k: &Knobs) {
+    use opencode_ui::readability::{TableFade, TableLook, TableWidth, sync_table_knobs};
+    let look = match k.get(&TABLE_SURFACE).round() as usize {
+        0 => TableLook::Flat,
+        2 => TableLook::TonalTray,
+        3 => TableLook::Hairline,
+        _ => TableLook::ConsoleV2,
+    };
+    let width = match k.get(&TABLE_WIDTH).round() as usize {
+        1 => TableWidth::BleedRight,
+        2 => TableWidth::BleedSymmetric,
+        _ => TableWidth::Column,
+    };
+    let hug = k.get(&TABLE_HUG) > 0.5;
+    let fade = match k.get(&TABLE_FADE).round() as usize {
+        0 => TableFade::Pt16,
+        1 => TableFade::Pt36,
+        _ => TableFade::Pt56,
+    };
+    sync_table_knobs(look, width, hug, fade);
+}
+
 /// The Working row's sweep (`working.rs`): a wide soft band at a steady speed.
 /// Seconds per pass in "Fixed period".
 pub const WORKING_PERIOD: Knob = Knob::new("Period", 0.4, 4.0, 0.9).step(0.05).about("Seconds per sweep in fixed-period mode");

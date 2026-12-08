@@ -318,6 +318,9 @@ impl App {
     pub(crate) fn new_window(window: windows::Window) -> App {
         rune::marks::mark("state.load");
         let mut app = telemetry::startup("launch.load", || Self::load(window));
+        if app.persists() {
+            knobs::restore(&mut app);
+        }
         appearance::apply_args(&mut app);
         if let Some(layout) = arg("--tab-layout") {
             app.settings.tab_layout = layout_state::TabLayout::parse(Some(&layout));
@@ -333,6 +336,7 @@ impl App {
         for pair in all.iter().zip(all.iter().skip(1)).filter(|(k, _)| *k == "--knob").map(|(_, v)| v) {
             knobs::apply_arg(&mut app, pair);
         }
+        knobs::mark_synced(&app);
         session_view::scroller::set_device_scale(windows::view_scale(&app));
         rune::marks::mark("state.restored");
         app

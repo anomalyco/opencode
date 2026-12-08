@@ -19,15 +19,71 @@ pub enum TableLook {
     LegacyTray = 1,
     /// Single flat `bg_base` card with 3 % header tint (PR #2567).
     Flat = 2,
+    /// Concentric `6 -> 3 pt` tonal tray and body card with zero outer or inner strokes.
+    TonalTray = 3,
+    /// Floating horizontal rules with no outer card box and no header tint.
+    Hairline = 4,
 }
 
 impl TableLook {
-    /// Parses a `--table-look` flag value (`v2` / `legacy` / `flat`).
+    /// Parses a `--table-look` flag value (`v2` / `legacy` / `flat` / `tonal` / `hairline`).
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "legacy" | "old" | "tray" => Self::LegacyTray,
             "flat" | "2567" => Self::Flat,
+            "tonal" => Self::TonalTray,
+            "hairline" => Self::Hairline,
             _ => Self::ConsoleV2,
+        }
+    }
+
+    /// Whether [`session_view::table_fmt`] enhances GFM tables (NBSP units/short headers and
+    /// numeric right-alignment) for this surface.
+    pub fn enhances_markdown(self) -> bool {
+        matches!(self, Self::ConsoleV2 | Self::TonalTray | Self::Hairline)
+    }
+}
+
+/// Horizontal width mode for top-level Markdown tables in replies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum TableWidth {
+    #[default]
+    Column = 0,
+    BleedRight = 1,
+    BleedSymmetric = 2,
+}
+
+/// Horizontal scroll edge-fade width for wide Markdown tables.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum TableFade {
+    Pt16 = 0,
+    Pt36 = 1,
+    #[default]
+    Pt56 = 2,
+}
+
+impl TableFade {
+    pub fn points(self) -> f32 {
+        match self {
+            Self::Pt16 => 16.0,
+            Self::Pt36 => 36.0,
+            Self::Pt56 => 56.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookSource {
+    Knobs(TableLook),
+    Pinned(TableLook),
+}
+
+impl LookSource {
+    fn look(self) -> TableLook {
+        match self {
+            Self::Knobs(look) | Self::Pinned(look) => look,
         }
     }
 }
@@ -36,8 +92,11 @@ thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     /// Whether the active text renderer dilates light stems (e.g. `FontSmoothing::On` / `Windfoil`).
     static DILATED: Cell<bool> = const { Cell::new(false) };
-    static DEFAULT_TABLE_LOOK: Cell<TableLook> = const { Cell::new(TableLook::ConsoleV2) };
-    static TABLE_LOOK: Cell<TableLook> = const { Cell::new(TableLook::ConsoleV2) };
+    static DEFAULT_LOOK: Cell<LookSource> = const { Cell::new(LookSource::Knobs(TableLook::ConsoleV2)) };
+    static LOOK: Cell<LookSource> = const { Cell::new(LookSource::Knobs(TableLook::ConsoleV2)) };
+    static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::Column) };
+    static TABLE_HUG: Cell<bool> = const { Cell::new(true) };
+    static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt56) };
 }
 
 /// Pushes this frame's readability state before `pal()` and view building.
@@ -46,25 +105,50 @@ pub fn set_frame(active: bool, dilated: bool) {
     DILATED.set(dilated);
 }
 
-/// Sets the launch baseline Markdown table look (from `--table-look`) and makes it active.
+/// Pushes this frame's live ⌘⇧K `Tables` knob values before view and row building.
+pub fn sync_table_knobs(look: TableLook, width: TableWidth, hug: bool, fade: TableFade) {
+    if matches!(LOOK.get(), LookSource::Knobs(_)) {
+        LOOK.set(LookSource::Knobs(look));
+    }
+    TABLE_WIDTH.set(width);
+    TABLE_HUG.set(hug);
+    TABLE_FADE.set(fade);
+}
+
+/// Sets the launch baseline Markdown table look (from `--table-look`) and pins it active.
 pub fn set_default_table_look(look: TableLook) {
-    DEFAULT_TABLE_LOOK.set(look);
-    TABLE_LOOK.set(look);
+    DEFAULT_LOOK.set(LookSource::Pinned(look));
+    LOOK.set(LookSource::Pinned(look));
 }
 
 /// Temporarily overrides the active Markdown table look (for `Prototypes/Tables`).
 pub fn set_table_look(look: TableLook) {
-    TABLE_LOOK.set(look);
+    LOOK.set(LookSource::Pinned(look));
 }
 
 /// Restores the launch baseline Markdown table look when switching scenes or stories.
 pub fn reset_table_look() {
-    TABLE_LOOK.set(DEFAULT_TABLE_LOOK.get());
+    LOOK.set(DEFAULT_LOOK.get());
 }
 
 /// The active Markdown table look.
 pub fn table_look() -> TableLook {
-    TABLE_LOOK.get()
+    LOOK.get().look()
+}
+
+/// The active horizontal width mode for top-level Markdown tables.
+pub fn table_width() -> TableWidth {
+    TABLE_WIDTH.get()
+}
+
+/// Whether narrow Markdown tables hug their columns instead of stretching full width.
+pub fn table_hug() -> bool {
+    TABLE_HUG.get()
+}
+
+/// The active horizontal scroll edge-fade width for wide Markdown tables.
+pub fn table_fade() -> TableFade {
+    TABLE_FADE.get()
 }
 
 /// Whether the High-readability timeline mode is active on this frame.
@@ -78,6 +162,11 @@ pub fn dilated() -> bool {
 }
 
 /// Compact stamp for memoization tuples (`timeline/mod.rs`, `session.rs`, `composer.rs`).
-pub fn stamp() -> u8 {
-    u8::from(ACTIVE.get()) | (u8::from(DILATED.get()) << 1) | ((TABLE_LOOK.get() as u8) << 2)
+pub fn stamp() -> u16 {
+    u16::from(ACTIVE.get())
+        | (u16::from(DILATED.get()) << 1)
+        | ((table_look() as u16) << 2)
+        | ((TABLE_WIDTH.get() as u16) << 5)
+        | (u16::from(TABLE_HUG.get()) << 7)
+        | ((TABLE_FADE.get() as u16) << 8)
 }

@@ -492,6 +492,8 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
 /// (`56 pt`), and leaving row hover off for read-only text.
 fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownStyle {
     let body_font = TextStyle { weight: 440.0, tracking: -0.04, ..k.ty.ui_compact }.lh(18.0);
+    let hug = crate::readability::table_hug();
+    let fade = crate::readability::table_fade().points();
     match crate::readability::table_look() {
         crate::readability::TableLook::ConsoleV2 => {
             // Under forced-colors (`p.forced`), `layer_01` and `bg_base` share the same window
@@ -520,12 +522,58 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
                 .table_font(body_font)
                 .table_tabular_figures(true)
                 .table_shrink(rune_kit::TableShrink::WidestFirst)
-                .table_full_width(false)
+                .table_full_width(!hug)
                 .table_column_align(true)
                 .table_margin(16.0, 16.0)
-                .table_fade(56.0)
+                .table_fade(fade)
                 .table_row_hover(None)
         }
+        crate::readability::TableLook::TonalTray => {
+            let (tray, card) = if p.dark {
+                (crate::palette::over(p.bg_base, p.text, 0.06), crate::palette::over(p.bg_base, Color::BLACK, 0.22))
+            } else {
+                (crate::palette::over(p.bg_base, p.text, 0.05), p.bg_base)
+            };
+            let forced_ring = [Pal::ring_out(p.border)];
+            let (outer_ring, shadows): (Color, &[rune::Shadow]) = if p.forced {
+                (p.border, &forced_ring)
+            } else {
+                (Color::TRANSPARENT, &[])
+            };
+            md.table_frame(tray, outer_ring, 3.0)
+                .table_body(card, 3.0, shadows)
+                .table_rules(p.border_muted)
+                .table_header_text(p.muted)
+                .table_header_weight(520.0)
+                .table_header_pad(12.0, 7.0)
+                .table_cell_padding(12.0, 9.0)
+                .table_font(body_font)
+                .table_tabular_figures(true)
+                .table_shrink(rune_kit::TableShrink::WidestFirst)
+                .table_full_width(!hug)
+                .table_column_align(true)
+                .table_margin(16.0, 16.0)
+                .table_fade(fade)
+                .table_row_hover(None)
+        }
+        crate::readability::TableLook::Hairline => md
+            .table_outline(None)
+            .table_header_fill(Color::TRANSPARENT)
+            .table_header_rule(p.border)
+            .table_rules(p.border_muted)
+            .table_flush_left(true)
+            .table_header_text(p.muted)
+            .table_header_weight(520.0)
+            .table_header_pad(12.0, 8.0)
+            .table_cell_padding(12.0, 9.0)
+            .table_font(body_font)
+            .table_tabular_figures(true)
+            .table_shrink(rune_kit::TableShrink::WidestFirst)
+            .table_full_width(!hug)
+            .table_column_align(true)
+            .table_margin(16.0, 16.0)
+            .table_fade(fade)
+            .table_row_hover(None),
         crate::readability::TableLook::LegacyTray => md
             .table_card(k)
             .table_header_text(p.muted)
@@ -540,11 +588,13 @@ fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownSt
             .table_cell_padding(12.0, 9.0)
             .table_font(body_font)
             .table_tabular_figures(true)
+            // Keep `Flat` full-width until upstream `anomalyco/rune#4488` shrinks ringed outline frames.
             .table_full_width(true)
             .table_margin(16.0, 16.0)
             .table_header_text(p.muted)
             .table_header_weight(530.0)
-            .table_column_align(false),
+            .table_column_align(false)
+            .table_fade(fade),
     }
 }
 

@@ -43,9 +43,11 @@ const KEYS: &[Trigger] = &[
         label: "Cycle table look",
         run: |_, _| {
             let next = match readability::table_look() {
-                TableLook::ConsoleV2 => TableLook::LegacyTray,
-                TableLook::LegacyTray => TableLook::Flat,
-                TableLook::Flat => TableLook::ConsoleV2,
+                TableLook::ConsoleV2 => TableLook::TonalTray,
+                TableLook::TonalTray => TableLook::Hairline,
+                TableLook::Hairline => TableLook::Flat,
+                TableLook::Flat => TableLook::LegacyTray,
+                TableLook::LegacyTray => TableLook::ConsoleV2,
             };
             readability::set_table_look(next);
         },

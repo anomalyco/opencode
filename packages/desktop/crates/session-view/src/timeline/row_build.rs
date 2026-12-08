@@ -76,9 +76,9 @@ impl RowSpec {
         let body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
         let reveal = if live || paced.is_some() { fade } else { 0.0 };
         let trim_bottom = rhythm::prose_bottom_trim(body);
-        let md_el = super::markdown_view_find(s, p, &self.key, body, reveal, live, Some(message), prompt);
+        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, live, Some(message), prompt);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
-        let row = self.wrap(s, col().w_full().pt(pt).child(md_el));
+        let row = self.wrap_at(s, max_w, pl, col().w_full().pt(pt).child(md_el));
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,

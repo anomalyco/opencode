@@ -586,6 +586,39 @@ pub fn markdown_view<S: TimelineHost>(p: &Pal, src: &str, fade: f32, streaming: 
     markdown_tinted::<S>(p, src, fade, streaming, p.text, crate::style::content_w())
 }
 
+/// Resolved top-level row container geometry and `MarkdownStyle` for a reply segment.
+fn table_bleed_style<S: TimelineHost>(s: &S, p: &Pal, body: &str, allow_bleed: bool) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
+    use opencode_ui::readability::{TableWidth, table_width};
+    let col_w = crate::style::content_w().max(0.0);
+    let tw = table_width();
+    if allow_bleed && tw != TableWidth::Column && super::group_hash::may_have_table(body) {
+        let avail_w = crate::genui::pane_width(s);
+        if avail_w > col_w {
+            let measure = if p.readable { col_w.min(560.0) } else { col_w };
+            return match tw {
+                TableWidth::BleedRight => {
+                    let gutter = (avail_w - col_w) * 0.5;
+                    let bleed_w = col_w + gutter;
+                    let style = markdown_style(p, p.text, bleed_w)
+                        .prose_width(measure)
+                        .diagram_max_width(col_w);
+                    (style, false, avail_w, gutter)
+                }
+                TableWidth::BleedSymmetric => {
+                    let style = markdown_style(p, p.text, avail_w)
+                        .prose_width(measure)
+                        .prose_center(true)
+                        .diagram_max_width(col_w);
+                    (style, false, avail_w, 0.0)
+                }
+                TableWidth::Column => unreachable!(),
+            };
+        }
+    }
+    let (width, bool_code_ov) = super::group_hash::markdown_width(s, body);
+    (markdown_style(p, p.text, width), bool_code_ov, col_w, 0.0)
+}
+
 /// A reply's markdown, `message` being the reply it is: a right-click on it (or on one of its
 /// images) opens the reply's menu.
 /// `prompt` is the direction of the prompt the reply answers, which it reads in until its own
@@ -593,36 +626,49 @@ pub fn markdown_view<S: TimelineHost>(p: &Pal, src: &str, fade: f32, streaming: 
 // Public markdown row helper kept stable for callers across apps and features.
 #[allow(clippy::too_many_arguments)]
 pub fn markdown_view_find<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>) -> El {
+    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, false).0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn markdown_view_top<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>) -> (El, f32, f32) {
+    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, allow_bleed: bool) -> (El, f32, f32) {
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
     let chips = if hits.is_none() { crate::session_chips::chips(s, src) } else { None };
     let tips = if chips.is_some() { crate::session_chips::tips(s, src) } else { Vec::new() };
     let src = chips.as_deref().unwrap_or(src);
     let links = s.code_links(src, streaming);
+    let col_w = crate::style::content_w().max(0.0);
     // A reply with a ```ui outline in it draws it as parts (`genui`); any other takes this path.
     let media = crate::images::markdown::MdMedia { message: message.map(std::rc::Rc::from), scope: Some(std::rc::Rc::from(row_key)), ..crate::images::md_media(s) };
-    let render = |body: &str, section_hits, highlights| {
-        crate::genui::reply(s, p, row_key, body, fade, streaming, section_hits, &tips, links.clone()).unwrap_or_else(|| {
-            let (width, bool_code_ov) = super::group_hash::markdown_width(s, body);
-            let wrap = crate::style::CodeWrap::of(s, row_key)
-                .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
-            crate::style::markdown_styled_wrap::<S, _>(
-                p,
-                body,
-                fade,
-                streaming,
-                markdown_style(p, p.text, width),
-                highlights,
-                crate::copied::current(s),
-                Some(media.clone()),
-                &tips,
-                prompt,
-                links.clone(),
-                wrap,
-            )
-        })
+    let render = |body: &str, section_hits, highlights| -> (El, f32, f32) {
+        if let Some(view) = crate::genui::reply(s, p, row_key, body, fade, streaming, section_hits, &tips, links.clone()) {
+            return (view, col_w, 0.0);
+        }
+        let (style, bool_code_ov, row_max_w, row_pl) = table_bleed_style(s, p, body, allow_bleed);
+        let wrap = crate::style::CodeWrap::of(s, row_key)
+            .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
+        let el = crate::style::markdown_styled_wrap::<S, _>(
+            p,
+            body,
+            fade,
+            streaming,
+            style,
+            highlights,
+            crate::copied::current(s),
+            Some(media.clone()),
+            &tips,
+            prompt,
+            links.clone(),
+            wrap,
+        );
+        (el, row_max_w, row_pl)
     };
-    let el = crate::video::reply(s, p, row_key, src, streaming, |range, suffix| {
+    let (el, row_max_w, row_pl) = crate::video::reply(s, p, row_key, src, streaming, |range, suffix| {
         let marks = crate::genui::hits_in(hits, &range);
         let active = marks.iter().position(|(_, _, on)| *on);
         let ranges: Vec<_> = marks.iter().map(|(_, m, _)| m.clone()).collect();
@@ -656,11 +702,12 @@ pub fn markdown_view_find<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &
             links.clone(),
             wrap,
         )
-    }).unwrap_or_else(|| render(src, hits, s.find_markdown_highlights(p, row_key)));
-    match message {
+    }).map_or_else(|| render(src, hits, s.find_markdown_highlights(p, row_key)), |v| (v, col_w, 0.0));
+    let el = match message {
         Some(id) => crate::images::menu::on_message::<S>(el, "", id),
         None => el,
-    }
+    };
+    (el, row_max_w, row_pl)
 }
 
 /// Convenience wrapper with explicit body colour and diagram max width.

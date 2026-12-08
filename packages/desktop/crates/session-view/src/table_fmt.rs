@@ -17,7 +17,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use opencode_ui::readability::{TableLook, table_look};
+use opencode_ui::readability::table_look;
 
 const UNITS: &[&str] = &[
     "KiB", "MiB", "GiB", "TiB", "KB", "MB", "GB", "TB", "ms", "µs", "us", "ns", "sec", "min",
@@ -105,7 +105,7 @@ fn step_fence(state: FenceState, content: &str) -> (FenceState, bool) {
 
 /// Enhances GFM tables in `src` when [`TableLook::ConsoleV2`] is active.
 pub(crate) fn enhance_tables(src: &str, streaming: bool) -> Enhanced<'_> {
-    if table_look() != TableLook::ConsoleV2 || !src.contains('|') || !src.contains("--") {
+    if !table_look().enhances_markdown() || !src.contains('|') || !src.contains("--") {
         return Enhanced { text: Cow::Borrowed(src), edits: Vec::new() };
     }
 
