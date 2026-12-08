@@ -139,8 +139,8 @@ impl Frame {
         self.session().is_some_and(|state| state.sidebar_place.get() == (true, false))
     }
 
-    /// Takes the terminal to show frames whole, so the floating sidebar slides where `drawer-slide` is on; for tests and
-    /// captures, whose terminal reports no synchronized output.
+    /// Takes the terminal to show frames whole, so the floating sidebar slides; for tests and captures, whose terminal
+    /// reports no synchronized output.
     #[doc(hidden)]
     pub fn assume_atomic_frames(&self) {
         self.atomic_frames.set(true);
@@ -190,7 +190,7 @@ fn sidebar_rules() -> Rules {
         }),
         from_mouse: Box::new(|tui, x| i64::from(tui.app.size().0) - i64::from(x)),
         commit: Box::new(|tui, width| save_width(&tui.frame.sidebar_resize, tui, "sidebarWidth", width)),
-        // Quiet, a drag past half the narrowest sidebar hides it, and one out from the hidden edge shows it.
+        // A drag past half the narrowest sidebar hides it, and one out from the hidden edge shows it.
         collapse: Some(resize::Collapse {
             below: layout::SESSION_SIDEBAR_MIN_WIDTH / 2,
             hidden: Box::new(|tui| sidebar_state(tui).map(|(shown, _)| !shown)),
@@ -199,12 +199,8 @@ fn sidebar_rules() -> Rules {
     }
 }
 
-/// The sidebar's width: quiet, as stored, or as a drag under way has it, clamped to the room; otherwise TypeScript's
-/// fixed width.
+/// The sidebar's width: as stored, or as a drag under way has it, clamped to the room.
 pub(crate) fn sidebar_width(tui: &Tui) -> u16 {
-    if !tui.settings.experiment("quiet-chrome") {
-        return layout::SESSION_SIDEBAR_WIDTH;
-    }
     tui.frame.sidebar_resize.size(tui)
 }
 
@@ -348,19 +344,17 @@ fn vertical(tui: &Tui) -> bool {
     tui.config().tabs.layout == TabsLayout::Vertical
 }
 
-/// Shows or hides the vertical tabs (`quiet-chrome`).
+/// Shows or hides the vertical tabs.
 pub(crate) const TOGGLE_TABS: &str = "session.tabs.toggle";
 /// The `layout` key that hides the vertical tabs.
 const TABS_HIDDEN: &str = "tabsHidden";
 /// The `layout` key set once a hide has said how to bring the tabs back.
 const TABS_HINTED: &str = "tabsHiddenHinted";
 
-/// Whether the vertical tabs are hidden: `quiet-chrome` is on and the layout says so, or a drag of their handle
-/// under way has them hidden. The tabs stay on and open.
+/// Whether the vertical tabs are hidden: the layout says so, or a drag of their handle under way has them hidden. The
+/// tabs stay on and open.
 pub(crate) fn rail_hidden(tui: &Tui) -> bool {
-    vertical(tui)
-        && tui.settings.experiment("quiet-chrome")
-        && tui.frame.tabs_resize.collapsed().unwrap_or_else(|| stored_hidden(tui))
+    vertical(tui) && tui.frame.tabs_resize.collapsed().unwrap_or_else(|| stored_hidden(tui))
 }
 
 fn stored_hidden(tui: &Tui) -> bool {
@@ -391,14 +385,14 @@ fn set_rail_hidden(tui: &Tui, hide: bool) {
     refresh(tui);
 }
 
-/// Whether the quiet footer shows the session's cost beside the tokens: the setting `session.footer_cost`.
+/// Whether the prompt footer shows the session's cost beside the tokens: the setting `session.footer_cost`.
 pub(crate) fn session_cost(tui: &Tui) -> bool {
     tui.config().info.session.as_ref().and_then(|session| session.footer_cost).unwrap_or(false)
 }
 
-/// Whether [`TOGGLE_TABS`] runs: `quiet-chrome` is on and the vertical tabs have a tab to show.
+/// Whether [`TOGGLE_TABS`] runs: the vertical tabs have a tab to show.
 pub(crate) fn tabs_toggle_available(tui: &Tui) -> bool {
-    tui.settings.experiment("quiet-chrome") && vertical(tui) && available(tui)
+    vertical(tui) && available(tui)
 }
 
 /// The sidebar of `session` was laid out: shown or not, and docked or not.
@@ -409,7 +403,7 @@ pub(crate) fn sidebar_placed(tui: &Tui, session: &SessionID, shown: bool, docked
     sync_sidebar_edge(tui);
 }
 
-/// The `layout` key that holds `session.sidebar`'s value under `quiet-chrome`.
+/// The `layout` key that holds `session.sidebar`'s value as the toggle last set it.
 pub(crate) const SIDEBAR_LAYOUT: &str = "sidebar";
 
 /// `session.sidebar` as the config holds it.
@@ -417,7 +411,7 @@ pub(crate) fn configured_sidebar(tui: &Tui) -> Option<Sidebar> {
     tui.config().info.session.as_ref().and_then(|session| session.sidebar)
 }
 
-/// A change of `session.sidebar` is the user's latest word on the sidebar: the shown state a quiet toggle kept in
+/// A change of `session.sidebar` is the user's latest word on the sidebar: the shown state a toggle kept in
 /// `layout` stops overriding it, until the next toggle.
 fn follow_sidebar_setting(tui: &Tui) {
     let configured = configured_sidebar(tui);
@@ -446,14 +440,13 @@ fn relay_sidebar(tui: &Tui, shown: Option<bool>) {
     }
 }
 
-/// Where the sidebar's handle applies: in a session under `quiet-chrome`, while no panel or terminal takes the right
-/// side and the session is not a subagent's; then whether the sidebar shows, and whether it is docked.
+/// Where the sidebar's handle applies: in a session, while no panel or terminal takes the right side and the session
+/// is not a subagent's; then whether the sidebar shows, and whether it is docked.
 fn sidebar_state(tui: &Tui) -> Option<(bool, bool)> {
     let route = tui.route();
     let Route::Session { id } = &*route else { return None };
     let state = tui.frame.session().filter(|state| state.session == *id)?;
-    let free = tui.settings.experiment("quiet-chrome")
-        && state.host.borrow().is_none()
+    let free = state.host.borrow().is_none()
         && state.terminal.borrow().is_none()
         && !tui.data.read(|data| data.session(id).is_some_and(|info| info.parent_id.is_some()));
     free.then(|| state.sidebar_place.get())
