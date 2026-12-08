@@ -26,6 +26,7 @@ export const ai = {
 } as const
 
 export { AI } from "./ai.js"
+export { WebSocket } from "./websocket.js"
 export { Api } from "./effect-api.js"
 export { Provider } from "./provider.js"
 export type { AIService } from "./ai.js"
@@ -35,5 +36,5 @@ export type { ToolExecute } from "./tool.js"
 export { ToolRuntime } from "./tool-runtime.js"
 export type { ToolSettlement } from "./tool-runtime.js"
 export type { HttpHandler, HttpMiddleware } from "./route/executor-service.js"
-export type { StreamOptions } from "./route/client.js"
+export type { CallOptions, StreamOptions } from "./route/client.js"
 export * from "./public.js"
