@@ -1329,6 +1329,7 @@ dependencies = [
  "opentui",
  "rand",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",
