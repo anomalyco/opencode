@@ -47,9 +47,9 @@ export const make = Effect.fn("PluginModule.make")(function* () {
       options?: { readonly install?: boolean },
     ) =>
       Effect.gen(function* () {
-        const version = operation.target.lastIndexOf("@")
-        const target =
-          path.isAbsolute(operation.target) || version <= 0 ? operation.target : operation.target.slice(0, version)
+        const target = path.isAbsolute(operation.target)
+          ? operation.target
+          : yield* Effect.promise(() => Npm.installs(operation.target))
         if (ManagedPolicy.decision(ManagedPolicy.statements(yield* config.entries()), "plugin.use", target) === "deny")
           return { blocked: true as const }
         return yield* load(operation, sources, watch, options)

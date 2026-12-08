@@ -68,6 +68,22 @@ export async function isInstallablePackage(pkg: string) {
   return (await parse(pkg)) !== undefined
 }
 
+/**
+ * What `pkg` installs: a registry package's name (for an alias, the real package's), or for a Git, URL or local
+ * source, the spec without the name it installs under, which a package name can't match.
+ */
+export async function installs(pkg: string) {
+  const { default: npa } = await import("npm-package-arg")
+  try {
+    const result = npa(pkg)
+    // npm only aliases registry packages, as `name@npm:<spec>`.
+    const spec = result.type === "alias" ? npa(result.rawSpec.slice("npm:".length)) : result
+    return spec.registry && spec.name ? spec.name : spec.rawSpec
+  } catch {
+    return pkg
+  }
+}
+
 export async function cacheKey(pkg: string) {
   return key(pkg, await parse(pkg))
 }
