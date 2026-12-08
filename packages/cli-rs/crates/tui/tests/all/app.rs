@@ -27,9 +27,6 @@ const UNTIL: Duration = Duration::from_secs(2);
 /// How long a checkpoint waits for the client to go idle and the frame to settle on the recorded cells. Only a frame
 /// that never matches waits this long.
 const SETTLE: Duration = Duration::from_secs(10);
-/// The matching frames a session's checkpoint waits for before it also tries the other height, which would cut short a
-/// jump still to come.
-const STILL: u32 = 12;
 
 #[test]
 fn scenarios() {
@@ -55,8 +52,7 @@ fn scenarios() {
             eprintln!("skip {} (built without the ts feature)", recording.scenario);
             continue;
         }
-        let (passed, report) =
-            Some(run(recording, 1)).filter(|(passed, _)| *passed).unwrap_or_else(|| run(recording, 0));
+        let (passed, report) = run(recording);
         eprintln!("{} {}\n{report}", if passed { "ok  " } else { "FAIL" }, recording.scenario);
         if !passed {
             failed.push(recording.scenario.clone());
@@ -65,10 +61,11 @@ fn scenarios() {
     assert!(failed.is_empty(), "P-APP scenarios failed: {failed:?} (reports above)");
 }
 
-/// Runs one recording, its sessions `less` rows shorter ([`fit`]); returns whether it passed and its report.
-fn run(recording: &Recording, less: u16) -> (bool, String) {
+/// Runs one recording; returns whether it passed and its report.
+fn run(recording: &Recording) -> (bool, String) {
     let memory = Memory::new(routes(recording));
-    let app = TestApp::new(recording.width, recording.height);
+    let short = starts_in_session(recording);
+    let app = TestApp::new(recording.width, recording.height - u16::from(short));
     #[cfg(feature = "ts")]
     let npm = recording.env.get("OPENCODE_PARITY_PLUGIN").is_some_and(|plugin| plugin == "npm");
     #[cfg(feature = "ts")]
@@ -183,7 +180,6 @@ fn run(recording: &Recording, less: u16) -> (bool, String) {
     let mut report = String::new();
     for (index, step) in recording.steps.iter().enumerate() {
         sockets.step.store(index, Ordering::SeqCst);
-        fit(&app, &tui, recording, less);
         match step {
             Step::Keys { keys } => keys.iter().for_each(|key| app.press(key)),
             Step::Type { text } => app.type_text(text),
@@ -214,23 +210,13 @@ fn run(recording: &Recording, less: u16) -> (bool, String) {
             }
             Step::Pty { .. } => {}
             Step::Checkpoint(checkpoint) => {
-                let still = std::cell::Cell::new(0);
-                let judge = |capture: Fixture| {
-                    still.set(still.get() + 1);
-                    let session = fit(&app, &tui, recording, less);
-                    let capture = if session {
-                        quiet(&app, recording, &checkpoint.fixture, capture, still.get() > STILL)
-                    } else {
-                        capture
-                    };
-                    app::compare_checkpoint(checkpoint, capture)
-                };
+                let checkpoint = &footer_masked(checkpoint, short);
                 let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
-                    judge(capture.clone()).is_ok_and(|result| {
+                    app::compare_checkpoint(checkpoint, padded(capture.clone(), short)).is_ok_and(|result| {
                         result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
                     })
                 });
-                let result = match judge(capture) {
+                let result = match app::compare_checkpoint(checkpoint, padded(capture, short)) {
                     Ok(result) => result,
                     Err(error) => {
                         passed = false;
@@ -301,10 +287,7 @@ fn run(recording: &Recording, less: u16) -> (bool, String) {
     }
     if !recording.sockets.is_empty() {
         let opened = sockets.opened.lock().unwrap().clone();
-        // The comparison resizes a session ([`quiet`]), so only the first size a terminal sends counts.
-        let first = |(index, frame): &(usize, Vec<u8>)| *index == 0 || frame.first() != Some(&0);
-        let sent = sockets.sent.iter().map(|frames| frames.lock().unwrap().clone().into_iter().enumerate());
-        let sent: Vec<Vec<Vec<u8>>> = sent.map(|sent| sent.filter(first).map(|(_, frame)| frame).collect()).collect();
+        let sent: Vec<Vec<Vec<u8>>> = sockets.sent.iter().map(|frames| frames.lock().unwrap().clone()).collect();
         match app::compare_sockets(recording, &opened, &sent) {
             Ok(()) => {
                 let _ = writeln!(report, "  sockets: equal");
@@ -325,48 +308,41 @@ fn run(recording: &Recording, less: u16) -> (bool, String) {
     (passed, report)
 }
 
-/// A session has no blank row under its footer, as TypeScript's has (Q01-quiet-chrome). One row shorter than the
-/// recording, its transcript, prompt and clicks are where TypeScript's are. What lays out on the whole screen needs the
-/// recorded height, some of it from before it opens, so a recording may run at either. Returns whether a session shows.
-fn fit(app: &TestApp, tui: &opencode_tui::Tui, recording: &Recording, less: u16) -> bool {
-    let session = matches!(*tui.route(), Route::Session { .. });
-    let whole = !session || tui.dialogs.is_open() || tui.media.viewer_open();
-    resize(app, recording, if whole { 0 } else { less });
-    session
+/// A session has no blank row under its footer, as TypeScript's has (Q01-quiet-chrome). A recording that starts in one
+/// runs a row shorter, so the transcript and the prompt are where TypeScript's are; the footer's two rows and the blank
+/// one below differ by design and are not compared.
+fn starts_in_session(recording: &Recording) -> bool {
+    let routed = recording.env.get("OPENCODE_ROUTE").is_some_and(|route| route.starts_with("session"));
+    routed || recording.args.session_id.is_some() && !recording.args.fork
 }
 
-fn resize(app: &TestApp, recording: &Recording, less: u16) {
-    if app.size().1 != recording.height - less {
-        app.resize(recording.width, recording.height - less);
+fn footer_masked(checkpoint: &app::Checkpoint, short: bool) -> app::Checkpoint {
+    let mut checkpoint = checkpoint.clone();
+    if short {
+        let reason = "the footer differs by design (Q01-quiet-chrome)".to_owned();
+        let height = Fixture::load(opencode_parity::fixtures_dir().join(format!("{}.json", checkpoint.fixture)))
+            .map_or(0, |recorded| recorded.height);
+        checkpoint.masks.push(app::Mask::Rect {
+            x: 0,
+            y: height.saturating_sub(3),
+            width: u32::MAX,
+            height: 3,
+            reason,
+        });
     }
+    checkpoint
 }
 
-/// `capture` with each cell that is right as Q01-quiet-chrome has it replaced by the recorded one: one that matches at
-/// either height of [`fit`], the other tried once `still`, and the footer's rows at the bottom, which differ by design.
-fn quiet(app: &TestApp, recording: &Recording, fixture: &str, capture: Fixture, still: bool) -> Fixture {
-    let recorded = Fixture::load(opencode_parity::fixtures_dir().join(format!("{fixture}.json"))).unwrap();
-    let footer = recorded.cells.len() - 3 * recorded.width as usize;
-    let merge = |mut frame: Fixture, other: &Fixture| {
-        frame.height = recorded.height;
-        frame.cells.resize(recorded.cells.len(), recorded.cells[0].clone());
-        for (index, cell) in recorded.cells.iter().enumerate() {
-            if index >= footer || other.cells.get(index) == Some(cell) {
-                frame.cells[index] = cell.clone();
-            }
-        }
-        frame
-    };
-    let first = merge(capture.clone(), &capture);
-    if first == recorded || !still {
-        return first;
+/// A short capture with the row it leaves out, which the mask covers.
+fn padded(mut capture: Fixture, short: bool) -> Fixture {
+    if short && !capture.cells.is_empty() {
+        let blank = capture.cells[0].clone();
+        capture.cells.extend(std::iter::repeat_n(blank, capture.width as usize));
+        capture.height += 1;
     }
-    let less = recording.height - app.size().1;
-    resize(app, recording, 1 - less);
-    let other = Fixture::from_capture(&app.render());
-    resize(app, recording, less);
-    app.render();
-    merge(first, &other)
+    capture
 }
+
 /// Deduplicate IDE messages and omit request IDs: reconnects can repeat the handshake.
 fn handshake(messages: &[serde_json::Value]) -> Vec<serde_json::Value> {
     let mut unique: Vec<serde_json::Value> = Vec::new();
