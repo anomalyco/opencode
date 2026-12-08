@@ -372,9 +372,10 @@ export function installNavMenus(options: NavMenusOptions = {}) {
   const copy = (item: HTMLElement) => {
     const file = logoFiles[Number(item.dataset.copy)]
     if (item.dataset.state === "failed") return download(file)
-    void writeClipboard(file.svg).then(
-      () => feedback(item, "copied", "Copied", `Copied ${file.name.toLowerCase()} SVG`),
-      () => feedback(item, "failed", "Couldn't copy", `Couldn't copy ${file.name.toLowerCase()} SVG`, "Download"),
+    const what = `${file.name.toLowerCase()} SVG, ${file.tone}`
+    void writeClipboard(file.svg, item.closest<HTMLElement>("[data-nav-menu]") ?? undefined).then(
+      () => feedback(item, "copied", "Copied", `Copied ${what}`),
+      () => feedback(item, "failed", "Couldn't copy", `Couldn't copy ${what}. Press again to download it.`, "Download"),
     )
   }
   const feedback = (item: HTMLElement, state: string, label: string, said: string, meta?: string) => {
@@ -430,8 +431,11 @@ export function installNavMenus(options: NavMenusOptions = {}) {
   return installed
 }
 
-/** Puts SVG markup on the clipboard: as text and an SVG image, as text alone, or through a hidden text field. */
-export function writeClipboard(svg: string) {
+/**
+ * Puts SVG markup on the clipboard: as text and an SVG image, as text alone, or through a hidden text field in `host`
+ * (inside an open menu, so taking focus doesn't close it).
+ */
+export function writeClipboard(svg: string, host: HTMLElement = document.body) {
   const clipboard = navigator.clipboard as Clipboard | undefined
   const legacy = () => {
     const field = document.createElement("textarea")
@@ -439,7 +443,7 @@ export function writeClipboard(svg: string) {
     field.setAttribute("readonly", "")
     field.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none"
     const focused = document.activeElement
-    document.body.append(field)
+    host.append(field)
     field.select()
     const copied = document.execCommand("copy")
     field.remove()

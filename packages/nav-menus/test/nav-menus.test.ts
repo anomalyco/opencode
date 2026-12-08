@@ -66,7 +66,7 @@ describe("logo menu", () => {
     await Bun.sleep(0)
     expect(copied).toEqual([logoFiles[1]!.svg])
     expect(item.querySelector('[data-slot="label"]')!.textContent).toBe("Copied")
-    expect(menu.querySelector("[aria-live]")!.textContent).toBe("Copied wordmark SVG")
+    expect(menu.querySelector("[aria-live]")!.textContent).toBe("Copied wordmark SVG, light")
     expect(menus()).toHaveLength(1)
     if (original) Object.defineProperty(navigator, "clipboard", original)
   })
