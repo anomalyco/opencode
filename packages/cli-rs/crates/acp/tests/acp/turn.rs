@@ -218,7 +218,7 @@ async fn run_child_work(acp: &Wire) {
 }
 
 // #67598: a client advertising the standard `subagents` capability sees each child session as `subagent_update`
-// notifications on its immediate parent, while the child's tool calls keep projecting onto the parent stream.
+// notifications on its immediate parent, while the child's own content goes to the child session, not the parent.
 #[tokio::test]
 async fn sends_child_sessions_as_standard_subagent_updates() {
     let acp = start_session(child_work(), json!({ "subagents": {} })).await;
