@@ -274,7 +274,7 @@ async fn ensure_missing(
 // The version of the resolved binary when the service is older than it, and so is restarted on it. The client's own
 // version says nothing here: a release ships a published server under that server's version. A service of the same
 // version is the user's own install, and a newer one may have moved the database past what this binary knows, so both
-// are used as they are.
+// are used as they are, as is any service when either version is unknown.
 async fn newer_binary(env: &Env, found: &discover::Found) -> Option<String> {
     let ts = env.ts();
     let running = found.service.version.as_deref()?;
