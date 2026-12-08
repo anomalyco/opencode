@@ -14,7 +14,7 @@ Put the policies in the system configuration file:
 | -------- | ----------------------------------------------------- |
 | macOS    | `/Library/Application Support/opencode/opencode.json` |
 | Linux    | `/etc/opencode/opencode.json`                         |
-| Windows  | `%ProgramData%\opencode\opencode.json`                |
+| Windows  | `C:\ProgramData\opencode\opencode.json`               |
 
 On macOS, you can also deploy them with MDM as managed preferences for the `ai.opencode.managed` domain. See
 [config locations](/config#locations).
@@ -150,17 +150,19 @@ To also require a person's approval for every shell command, add these statement
 
 On Windows, any user can add files to folders under `C:\ProgramData` by default. An `opencode.jsonc` or `plugins` folder a
 user adds next to your file would load as managed configuration. Before you copy your configuration in, run these
-commands in an elevated Command Prompt. They remove the folder if a user replaced it with a link, then give SYSTEM and
-Administrators full control and other users read access. The well-known SIDs work in any Windows language.
+commands in an elevated Command Prompt. They delete the folder and anything a user put in it (a link is removed, not
+followed), create it again, then give SYSTEM and Administrators full control and other users read access. The
+well-known SIDs work in any Windows language.
 
 ```cmd
-fsutil reparsepoint query "C:\ProgramData\opencode" >nul 2>&1 && rmdir "C:\ProgramData\opencode"
-if not exist "C:\ProgramData\opencode" mkdir "C:\ProgramData\opencode"
-takeown /F "C:\ProgramData\opencode" /A /R >nul
-icacls "C:\ProgramData\opencode" /reset /T /L /Q
-icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /T /L /Q
-icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /L /Q
+rmdir /S /Q "C:\ProgramData\opencode"
+mkdir "C:\ProgramData\opencode"
+icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q
+icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
 ```
+
+If `mkdir` says the folder already exists, a user's files couldn't be deleted. Take ownership of the folder, delete it
+and run the commands again.
 
 Run them even if you manage policies only through a Console workspace, so users can't create the folder themselves.
 
