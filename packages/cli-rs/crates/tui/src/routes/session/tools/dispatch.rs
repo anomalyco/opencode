@@ -5,8 +5,10 @@ use opencode_api::generated::{
 };
 use opencode_plugin::claim;
 use opencode_ui::motion::Spinner;
-use opencode_ui::tool_info::{ToolInput, ToolKind, tool_display_content, tool_display_metadata};
-use serde_json::Map;
+use std::borrow::Cow;
+
+use indexmap::IndexMap;
+use opencode_ui::tool_info::{ToolInput, ToolKind, tool_display_content, tool_metadata};
 use unicode_width::UnicodeWidthStr;
 
 use super::{edit, execute, generic, inline, patch, question, read, shell, subagent, todo, write};
@@ -139,7 +141,7 @@ impl Tool {
             self.body.add(body.root());
             *view = Some((display, body));
         }
-        view.as_ref().expect("tool view").1.update(cx, &Props::new(cx, part));
+        view.as_ref().expect("tool view").1.update(cx, &Props::new(cx, message, part));
         drop(view);
         self.update_images(cx, message, part);
     }
@@ -196,36 +198,33 @@ impl Tool {
     }
 }
 
-/// `ToolProps`: what every view reads from the call.
+/// `ToolProps`: what every view reads from the call, borrowed from the store: a message's every change updates each
+/// of its rows, and most of them show none of the output.
 pub struct Props<'a> {
+    /// The ID of the call's message.
+    pub message: &'a str,
     pub part: &'a SessionMessageAssistantTool,
     /// The input, or empty while it streams as text.
     pub input: ToolInput<'a>,
-    pub metadata: Map<String, Value>,
+    pub metadata: Cow<'a, IndexMap<String, Value>>,
     /// The text of the content items, `None` while the input streams.
-    pub output: Option<String>,
+    pub output: Option<Cow<'a, str>>,
     /// The session's first permission request waits on this call (`useToolPermission`).
     pub permission: bool,
 }
 
 impl<'a> Props<'a> {
-    fn new(cx: &Context<'_>, part: &'a SessionMessageAssistantTool) -> Self {
+    fn new(cx: &Context<'_>, message: &'a SessionMessageAssistant, part: &'a SessionMessageAssistantTool) -> Self {
         let streaming = matches!(part.state, SessionMessageAssistantToolState::Streaming(_));
-        let output = (!streaming).then(|| {
-            tool_display_content(&part.state)
-                .iter()
-                .filter_map(|content| match content {
-                    ToolContent::Text(text) => Some(text.text.clone()),
-                    ToolContent::File(file) => Some(file.name.clone().flatten().unwrap_or_else(|| file.uri.clone())),
-                    ToolContent::Unknown(_) => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
+        let output = (!streaming).then(|| match tool_display_content(&part.state) {
+            Cow::Borrowed(content) => output(content),
+            Cow::Owned(content) => output(&content).into_owned().into(),
         });
         Self {
+            message: message.id.as_str(),
             part,
             input: ToolInput::of(&part.state),
-            metadata: tool_display_metadata(&part.state),
+            metadata: tool_metadata(&part.state),
             output,
             permission: permission::tool_pending(cx.tui, cx.state, cx.session, &part.id),
         }
@@ -247,6 +246,22 @@ impl<'a> Props<'a> {
             SessionMessageAssistantToolState::Error(state) => Some(state.error.message.as_str()),
             _ => None,
         }
+    }
+}
+
+/// The text of the content items, one per line: a file by its name, else its URI. A single item is borrowed.
+fn output(content: &[ToolContent]) -> Cow<'_, str> {
+    let texts: Vec<&str> = content
+        .iter()
+        .filter_map(|content| match content {
+            ToolContent::Text(text) => Some(text.text.as_str()),
+            ToolContent::File(file) => Some(file.name.as_ref().and_then(Option::as_deref).unwrap_or(&file.uri)),
+            ToolContent::Unknown(_) => None,
+        })
+        .collect();
+    match texts.as_slice() {
+        [text] => Cow::Borrowed(text),
+        texts => Cow::Owned(texts.join("\n")),
     }
 }
 

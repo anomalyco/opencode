@@ -52,24 +52,18 @@ const CHARACTERS_PER_TOKEN = 4
 // Unpinned tools are found with `search` unless a caller passes a budget for inline listings.
 const INLINE_BUDGET = 0
 
+const compareText = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
+
 // Keep every namespace visible, then select full listings one per namespace per round, in path order, skipping
 // candidates that exceed the remaining inline budget until the budget is exhausted or no candidates remain.
 export function summarize(inventory: Inventory, options: Options = {}): Summary {
   const budget = options.budget ?? INLINE_BUDGET
   const flattened = flatten(inventory.tools)
   const namespaces = [...Map.groupBy(flattened.tools, (tool) => tool.path.split(".", 1)[0] ?? tool.path)]
-    .sort(([left], [right]) => {
-      if (left < right) return -1
-      if (left > right) return 1
-      return 0
-    })
+    .sort(([left], [right]) => compareText(left, right))
     .map(([name, namespaceEntries]) => {
       const description = flattened.namespaces.get(name)?.description
-      const sorted = namespaceEntries.toSorted((left, right) => {
-        if (left.path < right.path) return -1
-        if (left.path > right.path) return 1
-        return 0
-      })
+      const sorted = namespaceEntries.toSorted((left, right) => compareText(left.path, right.path))
       return {
         name,
         ...(description === undefined ? {} : { description }),
@@ -84,19 +78,7 @@ export function summarize(inventory: Inventory, options: Options = {}): Summary 
   // TODO: Bound namespace discovery once large namespace inventories and descriptions can no longer stay inline.
   let remaining =
     budget -
-    namespaces.reduce(
-      (total, namespace) =>
-        total +
-        cost(
-          namespaceLine({
-            name: namespace.name,
-            ...(namespace.description === undefined ? {} : { description: namespace.description }),
-            tools: namespace.tools,
-            entries: [],
-          }),
-        ),
-      0,
-    ) -
+    namespaces.reduce((total, namespace) => total + cost(namespaceLine(namespace)), 0) -
     namespaces
       .flatMap((namespace) => namespace.selectedListings)
       .reduce((total, listing) => total + cost(listing.line), 0)
@@ -173,7 +155,12 @@ function flatten(entries: ReadonlyArray<Tool | Namespace>, path: ReadonlyArray<s
   return { tools, namespaces }
 }
 
-export function namespaceLine(namespace: NamespaceSummary, shown = namespace.entries.length) {
+export function namespaceLine(
+  namespace: Pick<NamespaceSummary, "name" | "description" | "tools"> & {
+    readonly entries?: NamespaceSummary["entries"]
+  },
+) {
+  const shown = namespace.entries?.length ?? 0
   const count = namespace.tools.length === 1 ? "1 tool" : `${namespace.tools.length} tools`
   const label =
     shown === namespace.tools.length ? count : shown === 0 ? `${count}, none shown` : `${count}, ${shown} shown`

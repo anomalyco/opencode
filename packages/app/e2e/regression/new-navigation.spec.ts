@@ -18,7 +18,9 @@ const dated = [
 ]
 
 // The fixtures' sessions are older than the default Last 7 days, so these show every session.
-const sessionsMode = (navigation: { rowActions?: string[]; archived?: boolean; rowDetails?: string } = {}) => ({
+const sessionsMode = (
+  navigation: { rowActions?: string[]; archived?: boolean; rowDetails?: string; groupBy?: string } = {},
+) => ({
   settings: {
     appearance: { tabLayout: "vertical" },
     navigation: { enabled: true, seeded: true, mode: "sessions", show: "all", ...navigation },
@@ -126,6 +128,48 @@ test("Group by Status lists a session waiting on you under Needs you first", asy
   await expect(attention.getByText(b.title, { exact: true })).toBeVisible()
   await expect(sections.first()).toHaveAttribute("data-section", "status:attention")
   await expect(list.locator('[data-section="status:recent"]').getByText(a.title, { exact: true })).toBeVisible()
+})
+
+test("Detailed rows show the branch of a folder whose sessions were never opened", async ({ page }) => {
+  const other = { id: "ses_nav_other", title: "Nav other folder", directory: "C:/OpenCode/NavOther" }
+
+  await mockWorkspace(page, {
+    name: "NavBranches",
+    sessions: [
+      { ...a, created: Date.UTC(2026, 0, 2) },
+      { ...other, created: Date.UTC(2026, 0, 1) },
+    ],
+    vcs: (directory) =>
+      directory.endsWith("NavOther")
+        ? { current: "other-branch", default: "main" }
+        : { current: "main", default: "main" },
+    seed: sessionsMode({ rowDetails: "detailed" }),
+  })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  const row = page.locator('[data-component="navigation-list"] [data-slot="navigation-row"]', { hasText: other.title })
+  await expect(row.getByText("other-branch", { exact: true })).toBeVisible()
+})
+
+test("Group by Server with one server shows a flat list and drops Server from Group by", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "NavOneServer",
+    sessions: dated,
+    seed: sessionsMode({ groupBy: "server" }),
+  })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  const list = page.locator('[data-component="navigation-list"]')
+  await expect(list.locator('[data-slot="navigation-row"]')).toHaveCount(3)
+  await expect(list.locator('[data-section^="server:"]')).toHaveCount(0)
+  await expect(list.locator('[data-slot="navigation-section-header"]')).toHaveCount(0)
+
+  await list.locator('[data-action="navigation-view"]').click()
+  const groupBy = page.locator('[data-action="navigation-view-groupBy"]')
+  await expect(groupBy).toContainText("Don't group")
+  await groupBy.click()
+  await expect(page.getByRole("menuitemradio", { name: "Project", exact: true })).toBeVisible()
+  await expect(page.getByRole("menuitemradio", { name: "Server", exact: true })).toHaveCount(0)
 })
 
 test("archiving from the row action selects the next row and lists the session under Archived", async ({ page }) => {

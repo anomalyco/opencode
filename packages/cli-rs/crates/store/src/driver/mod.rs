@@ -35,6 +35,9 @@ pub const DELTAS: usize = 4096;
 /// The most messages a store's mailbox holds for its owner. A sender waits for room past that, so a connection whose
 /// owner stops draining stops reading batches, and its own queue fills.
 pub const MAILBOX: usize = 4096;
+/// The header and capability that opt a read into `media:` refs (`withMediaRefs` in TypeScript).
+const CAPABILITIES: &str = "x-opencode-capabilities";
+const MEDIA_REFS: &str = "experimental-media-uri";
 
 /// A spawned request any number of callers can await.
 pub type Task<T> = Shared<BoxFuture<'static, Result<T, Error>>>;
@@ -95,6 +98,7 @@ impl Data {
     ) -> Self {
         let state = State::new(&options);
         let remote = Remote(Arc::new(Mailbox {
+            media: client.with_header(CAPABILITIES, MEDIA_REFS),
             client,
             runtime,
             head: options.initial_message_limit.unwrap_or(MESSAGE_PAGE),
@@ -476,7 +480,7 @@ impl Data {
         });
         self.inner.joined.set(text);
         let mut told = false;
-        for Payload(kind) in batch.drain(..) {
+        for Payload(kind, _) in batch.drain(..) {
             let Kind::Event(event) = kind else { continue };
             if Delta::of(&event).is_some() {
                 // A delta of a session whose messages are not loaded changes nothing, and is kept all the same.
@@ -567,6 +571,8 @@ pub struct Remote(Arc<Mailbox>);
 
 struct Mailbox {
     client: Client,
+    /// [`Mailbox::client`] opted into `media:` refs, for the transcript's reads.
+    media: Client,
     runtime: Handle,
     /// The size of a session's first transcript read.
     head: i64,
@@ -601,11 +607,26 @@ impl Mail {
             _ => 0,
         }
     }
+
+    /// The bytes of JSON its events were read from.
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Mail::Batch(events, _) => events.iter().map(|payload| payload.1).sum(),
+            _ => 0,
+        }
+    }
 }
 
 impl Remote {
     pub fn client(&self) -> &Client {
         &self.0.client
+    }
+
+    /// The client for the transcript's reads. A server whose `experimental.media_blob` is on answers it with stored
+    /// files as `media:<hash>` refs instead of their bytes (a plain read inlines them again); one without, with the
+    /// bytes, as before.
+    pub(crate) fn media(&self) -> &Client {
+        &self.0.media
     }
 
     pub(crate) fn head(&self) -> i64 {

@@ -223,18 +223,6 @@ mod builds {
     const READS: u32 = 20;
     const IDLE: Duration = Duration::from_millis(100);
 
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    #[allow(unsafe_code)]
-    fn trim() {
-        // SAFETY: glibc's `malloc_trim` locks each arena and releases only pages of free chunks.
-        unsafe {
-            libc::malloc_trim(0);
-        }
-    }
-
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    fn trim() {}
-
     /// Compiles script plugins off the UI thread on one on-demand worker; newer saves supersede pending builds.
     pub(crate) struct Builds {
         state: Arc<Mutex<HashMap<String, Entry>>>,
@@ -328,7 +316,6 @@ mod builds {
                         wake();
                         running.fetch_sub(1, Ordering::SeqCst);
                     }
-                    trim();
                 });
             if spawned.is_err() {
                 return false;

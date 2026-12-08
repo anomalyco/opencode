@@ -8,7 +8,7 @@ import {
   LanguageModel,
   type LLMRequestInput,
   type LLMRequest,
-  type Media,
+  Media,
   type MediaPart,
   Message,
   SystemPart,
@@ -29,7 +29,7 @@ import type {
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
-import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
+import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
@@ -42,6 +42,7 @@ import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionHookMessage } from "./hook-message.js"
+import { MediaLimit } from "./media-limit.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -154,18 +155,40 @@ const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 // (e.g. a Gemini model behind an OpenAI Chat-compatible route).
 const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
 
+type MediaUpdate = string | { readonly mime: string } | undefined
+
 const unsupportedMedia = (
-  input: string,
-  name: string | undefined,
-  data: () => Uint8Array | undefined,
+  media: {
+    readonly mime: string
+    readonly name: string | undefined
+    readonly inline:
+      | { readonly kind: "base64"; readonly data: string }
+      | { readonly kind: "bytes"; readonly data: Uint8Array }
+      | undefined
+    readonly data: () => Uint8Array | undefined
+  },
   capabilities: Model.Capabilities,
   provider: string | undefined,
   api: string | undefined,
-) => {
+): MediaUpdate => {
   // Stored media can carry any case or parameters (MCP servers report them as-is), so classify the bare type.
-  const mime = Mime.essence(input)
-  const modality = mimeToModality(mime)
+  const declared = Mime.essence(media.mime)
+  const modality = mimeToModality(declared)
   if (!modality) return
+  const label = media.name ? `"${media.name}"` : modality
+  let mime = declared
+  if (modality === "image" && media.inline !== undefined) {
+    const valid =
+      media.inline.kind === "base64" ? Mime.isValidBase64(media.inline.data) : media.inline.data.byteLength > 0
+    if (!valid) return `ERROR: Cannot read ${label} (the image data is empty or not valid base64). Inform the user.`
+    const detected =
+      media.inline.kind === "base64"
+        ? Mime.detectMediaFromBase64(media.inline.data)
+        : Mime.detectMedia(media.inline.data.subarray(0, 64))
+    if (detected !== undefined && !detected.startsWith("image/"))
+      return `ERROR: Cannot read ${label} (unsupported image format: ${detected}). Inform the user.`
+    if (detected !== undefined) mime = detected
+  }
   const unsupported =
     !capabilities.input.some((item) => item.startsWith(modality)) ||
     ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS.has(api))
@@ -174,11 +197,12 @@ const unsupportedMedia = (
         ? mime
         : undefined
   if (unsupported)
-    return `ERROR: Cannot read ${name ? `"${name}"` : modality} (this model does not support ${unsupported} input). Inform the user.`
+    return `ERROR: Cannot read ${label} (this model does not support ${unsupported} input). Inform the user.`
   // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
-  const bytes = modality === "pdf" ? data() : undefined
+  const bytes = modality === "pdf" ? media.data() : undefined
   if (bytes && Pdf.needsPassword(bytes))
-    return `ERROR: Cannot read ${name ? `"${name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`
+    return `ERROR: Cannot read ${media.name ? `"${media.name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`
+  if (mime !== declared) return { mime }
 }
 
 // The inline budget counts base64 characters, which are ASCII, so a string's length is its size without scanning it.
@@ -205,22 +229,33 @@ const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyAr
   return out ?? items
 }
 
-/** Replaces media with the returned text; messages without replacements are returned unchanged. */
+/** Replaces media with text or a repaired MIME type; messages without changes are returned unchanged. */
 const replaceMedia = (
   messages: LLMRequest["messages"],
   replace: (media: {
     mime: string
     name: string | undefined
     bytes: () => number
+    inline:
+      | { readonly kind: "base64"; readonly data: string }
+      | { readonly kind: "bytes"; readonly data: Uint8Array }
+      | undefined
     data: () => Uint8Array | undefined
-  }) => string | undefined,
+  }) => MediaUpdate,
 ) => {
   const media = (part: MediaPart) => {
     const source = part.media.source
-    const text = replace({
+    const inline =
+      source.type === "bytes"
+        ? ({ kind: "bytes", data: source.data } as const)
+        : source.type === "base64"
+          ? ({ kind: "base64", data: source.data } as const)
+          : undefined
+    const update = replace({
       mime: part.media.mediaType,
       name: part.filename,
       bytes: () => mediaBytes(part.media),
+      inline,
       data: () =>
         source.type === "bytes"
           ? source.data
@@ -228,23 +263,28 @@ const replaceMedia = (
             ? Buffer.from(source.data, "base64")
             : undefined,
     })
-    return text === undefined ? part : TextPart.make(text)
+    if (update === undefined) return part
+    if (typeof update === "string") return TextPart.make(update)
+    if (source.type !== "base64" && source.type !== "bytes") return part
+    return { ...part, media: Media.from({ ...source, mediaType: update.mime }, part.media) }
   }
   const toolResult = (part: ToolResultPart) => {
     if (part.result.type !== "content") return part
     const result = part.result
     const value = mapChanged(result.value, (item): Content => {
       if (item.type !== "file") return item
-      const text = replace({
+      const base64 = /^data:[^,]*;base64,/i.test(item.uri) ? item.uri.slice(item.uri.indexOf(",") + 1) : undefined
+      const update = replace({
         mime: item.mime,
         name: item.name,
         bytes: () => item.uri.length,
-        data: () =>
-          /^data:[^,]*;base64,/i.test(item.uri)
-            ? Buffer.from(item.uri.slice(item.uri.indexOf(",") + 1), "base64")
-            : undefined,
+        inline: base64 === undefined ? undefined : { kind: "base64", data: base64 },
+        data: () => (base64 === undefined ? undefined : Buffer.from(base64, "base64")),
       })
-      return text === undefined ? item : { type: "text", text }
+      if (update === undefined) return item
+      if (typeof update === "string") return { type: "text", text: update }
+      if (base64 === undefined) return { ...item, mime: update.mime }
+      return { ...item, mime: update.mime, uri: `data:${update.mime};base64,${base64}` }
     })
     return value === result.value ? part : { ...part, result: { ...result, value } }
   }
@@ -276,63 +316,93 @@ export const unsupportedParts = (
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
-) =>
-  replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, media.data, capabilities, provider, api))
+) => replaceMedia(messages, (media) => unsupportedMedia(media, capabilities, provider, api))
 
-/** Keeps the newest images, audio and video within their budgets and replaces older ones with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"]) => {
-  const imageSizes: Array<number> = []
-  const avSizes: Array<number> = []
-  const push = (mime: string, size: number) => {
-    if (isImage(mime)) {
-      imageSizes.push(size)
-      return
-    }
-    if (isAudioVideo(mime)) avSizes.push(size)
-  }
+const mediaKind = (mime: string): MediaLimit.MediaKind | undefined => mimeToModality(Mime.essence(mime))
+
+const removedNote = (media: { mime: string; name: string | undefined }) => {
+  const kind = mediaKind(media.mime)
+  if (kind === "image") return IMAGE_REMOVED
+  const label = kind === "pdf" ? "PDF" : (kind ?? "attachment")
+  return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
+}
+
+const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, size: number) => void) => {
   for (const message of messages) {
     for (const part of message.content) {
       if (part.type === "media") {
-        push(part.media.mediaType, mediaBytes(part.media))
+        visit(part.media.mediaType, mediaBytes(part.media))
         continue
       }
       if (part.type !== "tool-result" || part.result.type !== "content") continue
       for (const item of part.result.value) {
-        if (item.type === "file") push(item.mime, item.uri.length)
+        if (item.type === "file") visit(item.mime, item.uri.startsWith("data:") ? item.uri.length : 0)
       }
     }
   }
-  return bound(
-    bound(
-      messages,
-      imageSizes,
-      isImage,
-      { bytes: IMAGE_BYTES_TRIGGER },
-      { bytes: IMAGE_BYTES_TARGET },
-      () => IMAGE_REMOVED,
-    ),
-    avSizes,
-    isAudioVideo,
-    AUDIO_VIDEO_TRIGGER,
-    AUDIO_VIDEO_TARGET,
-    (media) =>
-      `[This ${media.mime.startsWith("audio/") ? "audio" : "video"} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`,
-  )
 }
 
-const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
-const isAudioVideo = (mime: string) => /^(audio|video)\//i.test(mime)
+/** Counts sendable media parts per kind and sums their inline byte size in `boundMedia` units. */
+export const measureMedia = (messages: LLMRequest["messages"]) => {
+  const counts = { image: 0, pdf: 0, video: 0, audio: 0 }
+  let bytes = 0
+  forEachMedia(messages, (mime, size) => {
+    const kind = mediaKind(mime)
+    if (kind === undefined) return
+    counts[kind]++
+    bytes += size
+  })
+  return { counts, bytes }
+}
+
+/** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
+export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLimit.Bounds) => {
+  const base = bound(
+    bound(
+      messages,
+      (mime) => mediaKind(mime) === "image",
+      { bytes: IMAGE_BYTES_TRIGGER },
+      { bytes: IMAGE_BYTES_TARGET },
+    ),
+    (mime) => {
+      const kind = mediaKind(mime)
+      return kind === "audio" || kind === "video"
+    },
+    AUDIO_VIDEO_TRIGGER,
+    AUDIO_VIDEO_TARGET,
+  )
+  if (overrides === undefined) return base
+  const counted = MediaLimit.KINDS.reduce((current, kind) => {
+    const cap = overrides.counts?.[kind]
+    if (cap === undefined) return current
+    return bound(
+      current,
+      (mime) => mediaKind(mime) === kind,
+      { bytes: Infinity, count: cap.trigger },
+      { bytes: Infinity, count: cap.target },
+    )
+  }, base)
+  if (overrides.totalBytes === undefined) return counted
+  return bound(
+    counted,
+    (mime) => mediaKind(mime) !== undefined,
+    { bytes: overrides.totalBytes.trigger },
+    { bytes: overrides.totalBytes.target },
+  )
+}
 
 type Budget = { readonly bytes: number; readonly count?: number }
 
 const bound = (
   messages: LLMRequest["messages"],
-  sizes: ReadonlyArray<number>,
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
-  removed: (media: { mime: string; name: string | undefined }) => string,
 ) => {
+  const sizes: Array<number> = []
+  forEachMedia(messages, (mime, size) => {
+    if (matches(mime)) sizes.push(size)
+  })
   if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
@@ -349,7 +419,7 @@ const bound = (
   let index = 0
   return replaceMedia(messages, (media) => {
     if (!matches(media.mime)) return
-    return index++ < cut ? removed(media) : undefined
+    return index++ < cut ? removedNote(media) : undefined
   })
 }
 
@@ -371,6 +441,7 @@ export const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -454,6 +525,7 @@ export const layer = Layer.effect(
             model.model.provider,
             model.model.api.name,
           ),
+          mediaLimits?.bounds(session.id, model),
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
@@ -580,5 +652,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node],
+  deps: [PluginHooks.node, SessionModelTransport.node, App.node, MediaLimit.node],
 })

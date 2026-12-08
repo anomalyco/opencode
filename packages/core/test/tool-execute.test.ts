@@ -788,13 +788,20 @@ describe("fetch permissions", () => {
     })
     const result = await Effect.runPromise(
       createCodeMode(new Map(), denied).execute(
-        { code: `try { await fetch("${server.url.origin}/redirect") } catch (e) { return e.message }` },
+        {
+          code: `const manual = await fetch("${server.url.origin}/redirect", { redirect: "manual" })
+          const error = await fetch("${server.url.origin}/redirect", { redirect: "error" }).catch((e) => e.name)
+          const denied = await fetch("${server.url.origin}/redirect").catch((e) => e.message)
+          return [manual.status, manual.redirected, manual.headers.get("location"), error, denied]`,
+        },
         context,
       ),
     )
 
-    expect(result.output.output).toContain("Permission denied")
-    expect(hits).toEqual(["GET /redirect"])
+    const [status, redirected, location, error, followed] = JSON.parse(result.output.output)
+    expect([status, redirected, location, error]).toEqual([302, false, `${server.url.origin}/blocked`, "TypeError"])
+    expect(followed).toContain("Permission denied")
+    expect(hits).toEqual(["GET /redirect", "GET /redirect", "GET /redirect"])
   })
 
   test("fetch matches rules without the fragment and rejects credentials in the URL", async () => {

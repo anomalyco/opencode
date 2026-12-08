@@ -88,14 +88,14 @@ fn item(rng: &mut Rng, id: usize) -> (MediaItem, Value) {
         id: format!("i{id}"),
         kind: kind(rng),
         mime: (*rng.pick(MIMES)).to_owned(),
-        uri: (*rng.pick(URIS)).to_owned(),
+        uri: (*rng.pick(URIS)).into(),
         name: pick(rng, NAMES),
         path: (rng.below(4) == 0).then(|| (*rng.pick(&["/home/me/v.mp4", "C:\\v\\w.MOV", "/tmp/x.png"])).to_owned()),
         source: (rng.below(3) == 0).then(|| (*rng.pick(URIS)).to_owned()),
         location: None,
     };
     let value = json!({
-        "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": item.uri,
+        "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": &*item.uri,
         "name": item.name, "path": item.path, "source": item.source,
     });
     let value = Value::Object(value.as_object().unwrap().clone().into_iter().filter(|(_, v)| !v.is_null()).collect());
@@ -223,7 +223,7 @@ fn collected_media_matches_typescript() {
         let actual: Vec<Value> = media::message_media(&info, Some(&location), index % 2 == 0)
             .iter()
             .map(|item| {
-                json!({ "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": item.uri, "name": item.name, "source": item.source })
+                json!({ "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": &*item.uri, "name": item.name, "source": item.source })
             })
             .collect();
         assert_eq!(Value::Array(actual), expected, "{message}");
@@ -352,7 +352,7 @@ fn reply_media_matches_typescript() {
         };
         let actual: Vec<Value> = media::reply_media(&message, &location, &mentioned)
             .iter()
-            .map(|item| json!({ "id": item.id, "mime": item.mime, "uri": item.uri, "name": item.name }))
+            .map(|item| json!({ "id": item.id, "mime": item.mime, "uri": &*item.uri, "name": item.name }))
             .collect();
         assert_eq!(Value::Array(actual), expected, "{}", case["messages"][0]);
     }
@@ -575,7 +575,7 @@ fn posters_follow_a_tile_moved_without_a_scroll_or_resize() {
         id: "v".into(),
         kind: MediaKind::Video,
         mime: "video/mp4".into(),
-        uri: format!("data:video/mp4;base64,{}", fixture("video-only.mp4")),
+        uri: format!("data:video/mp4;base64,{}", fixture("video-only.mp4")).into(),
         name: Some("v.mp4".into()),
         path: None,
         source: None,
@@ -680,6 +680,8 @@ enum Step {
     Resize(u16),
     Viewer(bool),
     Wait(u64),
+    /// Rests the pointer on a tile on screen, which plays it.
+    Hover,
 }
 
 struct Posters;
@@ -693,18 +695,23 @@ impl Model for Posters {
                 0 => Step::Resize(20 + rng.below(40) as u16),
                 1 => Step::Viewer(rng.below(2) == 0),
                 2 => Step::Wait(rng.below(3000) as u64),
+                3 => Step::Hover,
                 _ => Step::Scroll(rng.below(2) == 0),
             })
             .collect()
     }
 
     fn run(&self, steps: &[Step]) -> Option<Failure> {
-        let video = fixture("video-only.mp4");
-        let tools = (0..8)
-            .map(|index| tool(&format!("call_{index}"), vec![file(&format!("v{index}.mp4"), "video/mp4", &video)]));
+        let video = base64::engine::general_purpose::STANDARD.decode(fixture("video-only.mp4")).unwrap();
+        // Bytes after the end make each its own file, with a still of its own.
+        let clip =
+            |index: usize| base64::engine::general_purpose::STANDARD.encode([&video[..], &vec![0; index]].concat());
+        let tools = (0..8).map(|index| {
+            tool(&format!("call_{index}"), vec![file(&format!("v{index}.mp4"), "video/mp4", &clip(index))])
+        });
         let (h, _home) = open(100, 30, user("msg_1", 1000, "Record"), tools.collect(), rich());
         h.wait_for("screenshot");
-        let fail = |site, step, detail: String| Some(Failure { property: "posters", site, step, detail });
+        let fail = |site, step, detail: String| Some(Failure { property: "stills", site, step, detail });
         for (index, step) in steps.iter().enumerate() {
             match step {
                 Step::Scroll(down) => h.app.scroll(50, 10, *down),
@@ -714,31 +721,39 @@ impl Model for Posters {
                 }
                 Step::Viewer(false) => opencode_tui::media::viewer::close(&h.tui),
                 Step::Wait(ms) => h.app.advance(Duration::from_millis(*ms)),
+                Step::Hover => {
+                    let (x, y) = support::at(&h.app.text(), "▶").unwrap_or((99, 29));
+                    h.app.hover(x + 3, y.saturating_sub(1));
+                    h.app.advance(Duration::from_millis(400));
+                    // A tile that became active plays once its file is found.
+                    let media = &h.tui.media;
+                    h.wait("the tile did not play", || media.active().is_none() || media.tile_decoders() > 0);
+                }
             }
             h.app.render();
-            // Four rank, and up to four more that dropped out keep theirs for the grace period.
-            let open = h.tui.media.poster_players();
-            if open > 8 {
-                return fail("cap", index, format!("{open} players"));
+            // One reads a still, and one more may play.
+            let open = h.tui.media.tile_decoders();
+            if open > 2 {
+                return fail("cap", index, format!("{open} decoders"));
             }
         }
-        h.app.advance(Duration::from_secs(3));
-        h.app.render();
-        let open = h.tui.media.poster_players();
-        if open > 4 {
-            return fail("settled", steps.len(), format!("{open} players once the grace passed"));
-        }
-        // Under the viewer, tiles keep their players only for the grace period.
-        opencode_tui::media::viewer::open(&h.tui, vec![media_item()], 0, Default::default());
-        h.app.render();
-        h.app.advance(Duration::from_secs(3));
-        h.app.render();
-        let open = h.tui.media.poster_players();
-        (open > 0).then(|| Failure {
-            property: "posters",
-            site: "viewer",
+        // Once nothing plays, every tile near the screen gets its still, one at a time, and then no decoder is left.
+        opencode_tui::media::viewer::close(&h.tui);
+        h.app.hover(99, 29);
+        let media = &h.tui.media;
+        let settled = || (media.tile_decoders(), media.stills_shown(), media.posters_shown());
+        let done = h.app.wait_until(support::WAIT, || {
+            h.app.advance(Duration::from_millis(50));
+            h.app.render();
+            let (open, shown, near) = settled();
+            open == 0 && shown == near
+        });
+        let (open, shown, near) = settled();
+        (!done).then(|| Failure {
+            property: "stills",
+            site: "settled",
             step: steps.len(),
-            detail: format!("{open} players"),
+            detail: format!("{open} decoders, {shown} stills for {near} tiles"),
         })
     }
 }
@@ -748,7 +763,7 @@ fn media_item() -> MediaItem {
         id: "x".into(),
         kind: MediaKind::Image,
         mime: "image/png".into(),
-        uri: format!("data:image/png;base64,{}", fixture("image.png")),
+        uri: format!("data:image/png;base64,{}", fixture("image.png")).into(),
         name: Some("x.png".into()),
         path: None,
         source: None,
@@ -756,10 +771,10 @@ fn media_item() -> MediaItem {
     }
 }
 
-/// At most four tiles rank for a poster player and four more keep theirs for the grace period, whatever the scrolling,
-/// resizing and viewer; once it passes four at most are left, and under the viewer none.
+/// Whatever the scrolling, resizing and viewer, the inline tiles open at most two decoders at once, and once nothing
+/// plays and nothing new is near the screen, none; every tile near the screen then shows its still.
 #[test]
-fn at_most_four_posters_whatever_the_scroll_and_the_viewer() {
+fn tile_decoders_stay_bounded_whatever_the_scroll_and_the_viewer() {
     model::check(&Posters, 4, 12);
 }
 
@@ -786,6 +801,20 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     h.app.click(x, y);
     let screen = h.wait_for("2 of 3");
     assert!(screen.contains("clip.mp4"), "{screen}");
+    // Keys that would leave the session do nothing behind the viewer, and shift and an arrow seek the video.
+    h.leader("n");
+    h.app.press("shift+right");
+    h.app.render();
+    assert!(matches!(&*h.tui.route(), Route::Session { .. }) && h.app.text().contains("2 of 3"), "{}", h.app.text());
+    // An arrow moves off the video and keeps the cards; a narrower terminal replaces them with narrower ones, and
+    // frees them.
+    let marker = std::rc::Rc::new(());
+    support::mark_at(&h.app, "▶", 2, &marker);
+    h.app.press("right");
+    h.wait_for("3 of 3");
+    assert!(std::rc::Rc::strong_count(&marker) > 1, "the card was built again");
+    h.app.resize(40, 40);
+    h.wait("the old cards stayed", || std::rc::Rc::strong_count(&marker) == 1);
 }
 
 /// A finished reply's text shows the server videos it names, once a listing finds them, and `<leader>i` opens the

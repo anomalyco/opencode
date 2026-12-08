@@ -14,7 +14,7 @@ Put the policies in the system configuration file:
 | -------- | ----------------------------------------------------- |
 | macOS    | `/Library/Application Support/opencode/opencode.json` |
 | Linux    | `/etc/opencode/opencode.json`                         |
-| Windows  | `%ProgramData%\opencode\opencode.json`                |
+| Windows  | `C:\ProgramData\opencode\opencode.json`               |
 
 On macOS, you can also deploy them with MDM as managed preferences for the `ai.opencode.managed` domain. See
 [config locations](/config#locations).
@@ -131,6 +131,9 @@ Put this template in the system configuration file (see [Deploy](#deploy)).
 - `mcp.use` allows only the MCP servers you name. Replace `github` with your approved server names.
 - `plugin.use` blocks plugins from npm packages and local paths. Add an `allow` after it for each plugin you approve.
 
+Don't use `{env:…}` or `{file:~/…}` [variables](/config#variables) in managed configuration files. Users set their own
+environment and home directory, so they control what those resolve to.
+
 To also require a person's approval for every shell command, add these statements.
 
 ```jsonc
@@ -144,6 +147,24 @@ To also require a person's approval for every shell command, add these statement
 
 - `experimental.permission.save` turns off **Allow always** and ignores saved approvals.
 - `experimental.tool.auto` makes every shell command ask, even where an agent's rules allow it.
+
+On Windows, any user can add files to folders under `C:\ProgramData` by default. An `opencode.jsonc` or `plugins` folder a
+user adds next to your file would load as managed configuration. Before you copy your configuration in, run these
+commands in an elevated Command Prompt. They delete the folder and anything a user put in it (a link is removed, not
+followed), create it again, then give SYSTEM and Administrators full control and other users read access. The
+well-known SIDs work in any Windows language.
+
+```cmd
+rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
+  && icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q ^
+  && icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
+```
+
+The permissions are only set on a folder these commands just created. If `mkdir` says the folder already exists, a
+user's files couldn't be deleted and nothing was changed. Take ownership of the folder, delete it and run the commands
+again.
+
+Run them even if you manage policies only through a Console workspace, so users can't create the folder themselves.
 
 ### Remote access
 

@@ -2638,7 +2638,10 @@ pub trait Read {
         Vec::new()
     }
     /// Calls `visit` with the loaded messages of session `id`, oldest first; empty when none are loaded. In process
-    /// the host lends its own list.
+    /// the host lends its own list. They hold no provider replay state: no `native` (a completed compaction's is
+    /// `{ "messages": true }` when the provider kept a window), `snapshot`, `rawFinish` or running tool `data`. A
+    /// user file the server keeps as a blob (`experimental.media_blob`) holds its `media:<hash>` ref in `data`;
+    /// `experimental_media_get` reads its bytes.
     fn messages(&self, _id: &str, visit: &mut dyn FnMut(&[SessionMessageInfo])) {
         visit(&[]);
     }
@@ -2802,7 +2805,6 @@ pub trait Read {
     }
     /// The user's setting `name`, one of the host's named settings ([`SETTINGS`]), as the TUI config (`tui.json`)
     /// holds it; `None` when it holds none, and for a name the host does not name. The host also answers
-    /// `experimental.<id>` with whether its experiment `id` is on, for each experiment it lists, and
     /// `session.footer_cost` with whether the user's setting shows the session's cost in the prompt footer. For the
     /// built-in footer it answers `session.context_ring` with how this terminal can draw the context ring, and
     /// `session.context_ring.image.<percent>.<#rrggbbaa>` with the id of the ring image it has sent to the terminal

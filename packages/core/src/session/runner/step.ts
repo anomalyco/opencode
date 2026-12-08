@@ -37,6 +37,7 @@ export type Outcome = Data.TaggedEnum<{
   }
   RecoverFull: {}
   Compacted: {}
+  TrimMedia: {}
   RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
 }>
@@ -67,6 +68,8 @@ interface Input {
   readonly endsTurnTool?: string
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
+  /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
+  readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
 }
@@ -240,12 +243,29 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          streamFailure.details.kind === "context-overflow" &&
+          (streamFailure.details.kind === "media-limit" || streamFailure.details.kind === "payload-too-large") &&
+          input.recoverMedia !== undefined &&
+          (yield* restore(input.recoverMedia(streamFailure, input.prepared.request)))
+        ) {
+          yield* Effect.logWarning("provider rejected request media; trimming older media and retrying", {
+            sessionID: input.sessionID,
+            model: input.model.ref,
+            kind: streamFailure.details.kind,
+            message: streamFailure.message,
+          })
+          return Outcome.TrimMedia()
+        }
+
+        if (
+          !recorded.outputStarted &&
+          streamFailure instanceof AIError &&
+          (streamFailure.details.kind === "context-overflow" || streamFailure.details.kind === "payload-too-large") &&
           (yield* restore(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
             sessionID: input.sessionID,
             model: input.model.ref,
+            kind: streamFailure.details.kind,
             message: streamFailure?.message,
           })
           return Outcome.Compacted()
@@ -309,7 +329,11 @@ export const make = Effect.gen(function* () {
         )
           return Outcome.RecoverFull()
         const retry =
-          llmFailure && llmError && llmFailure.details.kind !== "context-overflow"
+          llmFailure &&
+          llmError &&
+          llmFailure.details.kind !== "context-overflow" &&
+          llmFailure.details.kind !== "payload-too-large" &&
+          llmFailure.details.kind !== "media-limit"
             ? yield* restore(
                 input.retry(
                   llmFailure,

@@ -332,6 +332,23 @@ describe("agent()", () => {
     }),
   )
 
+  e2e.live("fails with the reminder turn's error and the child session", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const message = yield* h.run(
+        `return await agent("Find bugs", { agent: "reviewer", schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } }).then(() => "no error", (error) => error.message)`,
+        {
+          reviewer: [
+            TestLLM.text("I forgot", "miss-1"),
+            TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+          ],
+        },
+      )
+      const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(message).toBe(`provider exploded (session ${child!.id})`)
+    }),
+  )
+
   e2e.live("does not repeat the schema reminder when wait re-enters after it already ran", () =>
     Effect.gen(function* () {
       const h = yield* harness()

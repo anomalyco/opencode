@@ -1099,4 +1099,127 @@ describe("CodeModeRepl", () => {
       }
     }).pipe(Effect.scoped),
   )
+
+  it.effect("skips rewriting persisted snapshot on compile-time ParseError without dropping prior state", () =>
+    Effect.gen(function* () {
+      const setup = yield* setupDb
+      const sid = Session.ID.make("ses_repl_parse_skip")
+      const freshSid = Session.ID.make("ses_repl_parse_fresh")
+      const mid1 = SessionMessage.ID.make("msg_parse_1")
+      const mid2 = SessionMessage.ID.make("msg_parse_2")
+      yield* Effect.all([
+        setup.insertSession(sid),
+        setup.insertSession(freshSid),
+        setup.insertMessage(sid, mid1, 1),
+        setup.insertMessage(sid, mid2, 2),
+      ])
+      const rt = CodeMode.make({})
+      const run = (sessionID: Session.ID, runID: string, code: string, messageID?: SessionMessage.ID) =>
+        setup.repl
+          .program({
+            db: setup.db,
+            sessionID,
+            messageID,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+
+      try {
+        expect(yield* run(freshSid, "f1", "const broken = (")).toMatchObject({
+          ok: false,
+          error: { kind: "ParseError" },
+        })
+        const freshRow = yield* setup.db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, freshSid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(freshRow).toBeUndefined()
+
+        expect(yield* run(sid, "r1", "let x = 1; x", mid1)).toMatchObject({ ok: true, value: 1 })
+        const before = yield* setup.db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(before?.visible_seq).toBe(1)
+
+        yield* TestClock.adjust("5 seconds")
+        expect(yield* run(sid, "r2", "x = 99; const broken = (", mid2)).toMatchObject({
+          ok: false,
+          error: { kind: "ParseError" },
+        })
+        const after = yield* setup.db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(after?.visible_seq).toBe(1)
+        expect(after?.time_updated).toBe(before?.time_updated)
+        expect(Buffer.compare(after!.root_blob, before!.root_blob)).toBe(0)
+
+        setup.repl.forget(sid)
+        expect(yield* run(sid, "r3", "x", mid1)).toMatchObject({ ok: true, value: 1 })
+      } finally {
+        setup.repl.forget(sid)
+        setup.repl.forget(freshSid)
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("still persists mutations made before a runtime SyntaxError", () =>
+    Effect.gen(function* () {
+      const setup = yield* setupDb
+      const sid = Session.ID.make("ses_repl_runtime_syntax")
+      const mid1 = SessionMessage.ID.make("msg_rt_syntax_1")
+      const mid2 = SessionMessage.ID.make("msg_rt_syntax_2")
+      yield* Effect.all([
+        setup.insertSession(sid),
+        setup.insertMessage(sid, mid1, 1),
+        setup.insertMessage(sid, mid2, 2),
+      ])
+      const rt = CodeMode.make({})
+      const run = (runID: string, code: string, messageID: SessionMessage.ID) =>
+        setup.repl
+          .program({
+            db: setup.db,
+            sessionID: sid,
+            messageID,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+
+      try {
+        expect(yield* run("r1", "let x = 1; x", mid1)).toMatchObject({ ok: true, value: 1 })
+        const failed = yield* run("r2", 'x = 2; JSON.parse("{")', mid2)
+        expect(failed).toMatchObject({ ok: false, error: { kind: "ExecutionFailure" } })
+
+        const row = yield* setup.db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(row?.visible_seq).toBe(2)
+
+        setup.repl.forget(sid)
+        expect(yield* run("r3", "x", mid2)).toMatchObject({ ok: true, value: 2 })
+      } finally {
+        setup.repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
 })
