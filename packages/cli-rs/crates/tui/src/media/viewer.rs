@@ -692,6 +692,8 @@ impl Viewer {
             }
         };
         tui.media.note_duration(self.current(), info.duration);
+        // The playing card's duration label shows now, not at the next move.
+        self.build_filmstrip(&tui);
         self.stage.add(&video);
         *self.video.borrow_mut() = Some(video.clone());
         let transport = self.transport.borrow().clone();
