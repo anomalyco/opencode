@@ -22,7 +22,8 @@ export function createActiveComposerAdapter(input: {
   prompt.current()
   const state = prompt.capture()
   const data = useData()
-  const handoff = useServer().ctx.handoff.forSession(id)
+  const connection = useServer()
+  const handoff = connection.ctx.handoff.forSession(id)
   const server = useServerSDK()
   const location = useWorkspaceLocation()
 
@@ -63,10 +64,18 @@ export function createActiveComposerAdapter(input: {
         state.context.items().length === 0 &&
         data.session.pending.list(id).length === 0
 
-      const result = await server.api.session.interrupt({ sessionID: id, resume: true }).catch(() => undefined)
+      connection.ctx.notification.announcement.stop(id, "requested")
+
+      const result = await server.api.session.interrupt({ sessionID: id, resume: true }).catch(() => {
+        connection.ctx.notification.announcement.stop(id, "failed")
+
+        return undefined
+      })
 
       // A repeated Stop finds the execution already stopping and reports nothing interrupted.
-      if (takeBack && result?.interrupted) await input.takeBack().catch(() => undefined)
+      if (!result?.interrupted) return
+
+      if (takeBack) await input.takeBack().catch(() => undefined)
     },
   }
 

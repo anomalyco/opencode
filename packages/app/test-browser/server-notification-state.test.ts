@@ -1,7 +1,9 @@
-import { beforeAll, beforeEach, expect, mock, setSystemTime, test, vi } from "bun:test"
-import { createEffect, createRoot } from "solid-js"
+import { afterEach, beforeAll, beforeEach, expect, mock, setSystemTime, test, vi } from "bun:test"
+import { createEffect, createRoot, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
-import type { OpenCodeEvent } from "@opencode/client/promise"
+import { Schema } from "effect"
+import type { JsonValue, OpenCodeEvent } from "@opencode/client/promise"
+import { SessionEvent } from "@opencode/schema/session-event"
 import type { ServerConnection } from "@/runtime/server/registry"
 import { ServerScope } from "@/runtime/server/scope"
 import type { Tab } from "@/shell/tabs/tabs"
@@ -13,15 +15,21 @@ type NotificationDelivery = Parameters<ReturnType<typeof createNotificationCoord
 // SAFETY: this is the key format `ServerConnection.key` produces for a local server.
 const server = "local\nhttp://localhost:4096" as ServerConnection.Key
 
-const session = { id: "session-1", title: "Test session", location: { directory: "/project" } }
+const session = { id: "ses_1", title: "Test session", location: { directory: "/project" } }
 
 const alerts: string[] = []
+
+const dismissed: string[] = []
 
 const sounds: string[] = []
 
 const clicks: Array<() => void> = []
 
 const selected: string[] = []
+
+const announcements: Array<{ id: string; text: string; priority: string; group?: string }> = []
+
+const discardedGroups: Array<{ group: string; priority: string }> = []
 
 const desktopStorage = new Map<string, AsyncStorage>()
 
@@ -46,12 +54,74 @@ const preferences = {
   questions: true,
   permissionsSound: true,
   questionsSound: true,
+  agentSound: false,
+  errorsSound: false,
+}
+
+let eventSequence = 0
+
+const decodeSessionEvent = (type: string, data: Record<string, JsonValue>, durable = true): OpenCodeEvent => {
+  eventSequence += 1
+  const id = `evt_${eventSequence}`
+
+  const event = { id, created: 0, location: session.location, type, data }
+
+  return Schema.decodeUnknownSync(SessionEvent.All)(
+    durable ? { ...event, durable: { aggregateID: session.id, seq: eventSequence, version: 1 } } : event,
+  )
+}
+
+const executionStarted = (sessionID: string) => decodeSessionEvent("session.execution.started", { sessionID })
+
+const stepStarted = (sessionID: string, started = 0, assistantMessageID = "msg_assistant") =>
+  decodeSessionEvent("session.step.started", {
+    sessionID,
+    assistantMessageID,
+    agent: "build",
+    model: { id: "test-model", providerID: "test-provider" },
+    started,
+  })
+
+const userInboxEnqueued = (sessionID: string, inboxID: string) =>
+  decodeSessionEvent("session.inbox.enqueued", {
+    sessionID,
+    inboxID,
+    item: { type: "user", payload: { text: "private prompt text" }, delivery: "steer" },
+  })
+
+const shell = (id: string, status: "running" | "exited", exit?: number) => {
+  const fields = {
+    id,
+    status,
+    command: "private command text",
+    cwd: "/project",
+    shell: "/bin/sh",
+    file: "/tmp/private-output",
+    metadata: {},
+    time: status === "exited" ? { started: 0, completed: 1 } : { started: 0 },
+  }
+
+  return exit === undefined ? fields : { ...fields, exit }
 }
 
 // Each test fakes only the parts of the SDK, data store and coordinator that the notification state reads.
-const createState = (input: { sdk: object; data: object; coordinator: object; muted?: (id: string) => boolean }) =>
+const createState = (input: {
+  sdk: object
+  data: object
+  coordinator: object
+  muted?: (id: string) => boolean
+  activeSession?: () => string | undefined
+  announcementEnabled?: (id: string) => boolean
+  preferencesLoaded?: Promise<unknown>
+}) =>
   // SAFETY: the fakes cover every member the notification state reaches in that test.
-  createServerNotificationState({ key: server, muted: () => false, ...input } as never)
+  createServerNotificationState({
+    key: server,
+    muted: () => false,
+    activeSession: () => undefined,
+    announcementEnabled: () => false,
+    ...input,
+  } as never)
 
 beforeAll(async () => {
   // Fakes replace only the hooks this test controls. Spreading the real module keeps every other export, such as
@@ -74,18 +144,28 @@ beforeAll(async () => {
 
         if (onClick) clicks.push(onClick)
       },
+      dismissNotification: (tag: string) => {
+        dismissed.push(tag)
+      },
     }),
   }))
+  // Announcements are asserted by translation key, with the session title they name. The keys are type-checked
+  // against the English dictionary where they are used.
   mock.module("@/runtime/i18n/language", () => ({
     ...real.language,
-    useLanguage: () => ({ t: (key: string) => key }),
+    useLanguage: () => ({
+      t: (key: string, params?: Record<string, string | number | boolean>) =>
+        params?.title === undefined ? key : `${key}|${params.title}`,
+    }),
   }))
   mock.module("@/settings/model", () => ({
     ...real.settings,
     useSettings: () => ({
       sounds: {
-        agentEnabled: () => false,
-        errorsEnabled: () => false,
+        agentEnabled: () => preferences.agentSound,
+        errorsEnabled: () => preferences.errorsSound,
+        agent: () => "alert-04",
+        errors: () => "alert-03",
         permissionsEnabled: () => preferences.permissionsSound,
         permissions: () => "alert-01",
         questionsEnabled: () => preferences.questionsSound,
@@ -111,9 +191,13 @@ beforeAll(async () => {
 
 beforeEach(() => {
   alerts.length = 0
+  dismissed.length = 0
   sounds.length = 0
   clicks.length = 0
   selected.length = 0
+  announcements.length = 0
+  discardedGroups.length = 0
+  tabs.store = []
   desktopStorage.clear()
   Object.assign(preferences, {
     autoApprove: false,
@@ -122,6 +206,8 @@ beforeEach(() => {
     questions: true,
     permissionsSound: true,
     questionsSound: true,
+    agentSound: false,
+    errorsSound: false,
   })
 })
 
@@ -255,25 +341,29 @@ test.each(
   }
 })
 
-test.each([
-  ["session.execution.succeeded", "notification.session.responseReady.title"],
-  ["session.execution.failed", "notification.session.error.title"],
-] as const)("system alert for %s requires an open session tab", async (type, title) => {
-  alerts.length = 0
-  tabs.store = [{ type: "session", server, sessionId: "another-session" }]
-  const listeners = new Array<(event: OpenCodeEvent) => void>()
+const cleanups = new Array<() => void>()
 
-  const emit = (id: string) =>
-    listeners.forEach((listener) =>
-      // SAFETY: the notification state reads only the type, id and session of execution events.
-      listener({ type, id, data: { sessionID: session.id, error: { type: "api", message: "failed" } } } as never),
-    )
+afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()))
+
+// Starts a notification state that announces into `announcements`, faking only the session data and coordinator
+// members a test exercises. It is disposed after the test.
+const startAnnouncing = (
+  options: Omit<Parameters<typeof createState>[0], "sdk" | "data" | "coordinator"> & {
+    sessionData?: object
+    coordinator?: object
+    connection?: () => "connected" | "disconnected"
+  },
+) => {
+  const { sessionData, coordinator, connection, ...state } = options
+  const listeners = new Array<(event: OpenCodeEvent) => void>()
 
   const dispose = createRoot((dispose) => {
     createState({
+      announcementEnabled: () => true,
+      ...state,
       sdk: {
         scope: ServerScope.local,
-        connection: { status: () => "connected" },
+        connection: { status: connection ?? (() => "connected") },
         event: {
           listen: (listener: (event: OpenCodeEvent) => void) => {
             listeners.push(listener)
@@ -282,22 +372,737 @@ test.each([
           },
         },
       },
-      data: { session: { get: () => session, family: () => [session.id], status: () => "idle" } },
-      coordinator: { system: async (_id: string, fn: () => Promise<void>) => fn() },
+      data: { session: sessionData ?? {} },
+      coordinator: {
+        announce: (announcement: (typeof announcements)[number]) => announcements.push(announcement),
+        discardGroupAnnouncements: () => {},
+        ...coordinator,
+      },
     })
 
     return dispose
   })
 
-  emit("event-1")
+  cleanups.push(dispose)
+
+  return { dispose, emit: (event: OpenCodeEvent) => listeners.forEach((listener) => listener(event)) }
+}
+
+// A shown session that is idle with nothing else faked.
+const idleSession = (current: { id: string }) => ({
+  get: (id: string) => (id === current.id ? current : undefined),
+  root: (id: string) => id,
+  family: (id: string) => [id],
+  status: () => "idle",
+})
+
+test("announces response phases and completion without announcing streamed text", async () => {
+  const current = { ...session, time: { idle: 1 } }
+
+  const { emit } = startAnnouncing({
+    activeSession: () => current.id,
+    sessionData: idleSession(current),
+    coordinator: {
+      discardGroupAnnouncements: (group: string, priority: string) => discardedGroups.push({ group, priority }),
+    },
+  })
+
+  emit(userInboxEnqueued(current.id, "msg_pending"))
+  emit(executionStarted(current.id))
+  emit(decodeSessionEvent("session.inbox.delivered", { sessionID: current.id, inboxID: "msg_pending" }))
+  emit(stepStarted(current.id))
+  emit(
+    decodeSessionEvent("session.reasoning.started", {
+      sessionID: current.id,
+      assistantMessageID: "msg_assistant",
+      ordinal: 0,
+    }),
+  )
+  emit(
+    decodeSessionEvent(
+      "session.text.delta",
+      {
+        sessionID: current.id,
+        assistantMessageID: "msg_assistant",
+        ordinal: 0,
+        delta: "private response text",
+      },
+      false,
+    ),
+  )
+  emit(decodeSessionEvent("session.execution.succeeded", { sessionID: current.id }))
+  await Promise.resolve()
+  emit(executionStarted(current.id))
+  emit(stepStarted(current.id, 1, "msg_next"))
+
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.responding",
+    "session.announcement.thinking",
+    "session.announcement.complete",
+    "session.announcement.responding",
+  ])
+  expect(discardedGroups).not.toContainEqual({ group: `${server}\0ses_1`, priority: "outcome" })
+  expect(announcements.some(({ text }) => text.includes("private response text"))).toBe(false)
+})
+
+test("announces shell status without command contents and ignores control-only completion", async () => {
+  const current = { ...session, time: { idle: 1 } }
+  const { emit } = startAnnouncing({ activeSession: () => current.id, sessionData: idleSession(current) })
+
+  emit(
+    decodeSessionEvent("session.inbox.enqueued", {
+      sessionID: current.id,
+      inboxID: "msg_compaction",
+      item: { type: "compaction", payload: {}, delivery: "steer" },
+    }),
+  )
+  emit(executionStarted(current.id))
+  emit(decodeSessionEvent("session.inbox.delivered", { sessionID: current.id, inboxID: "msg_compaction" }))
+  emit(decodeSessionEvent("session.execution.succeeded", { sessionID: current.id }))
+  await Promise.resolve()
+  expect(announcements).toHaveLength(0)
+
+  emit(userInboxEnqueued(current.id, "msg_user"))
+  emit(executionStarted(current.id))
+  emit(decodeSessionEvent("session.inbox.delivered", { sessionID: current.id, inboxID: "msg_user" }))
+  emit(stepStarted(current.id, 1))
+  emit(
+    decodeSessionEvent("session.shell.started", {
+      sessionID: current.id,
+      shell: shell("sh_old", "running"),
+    }),
+  )
+  emit(
+    decodeSessionEvent("session.shell.started", {
+      sessionID: current.id,
+      shell: shell("sh_current", "running"),
+    }),
+  )
+  emit(
+    decodeSessionEvent("session.shell.ended", {
+      sessionID: current.id,
+      shell: shell("sh_old", "exited", 0),
+      output: { output: "private shell output", cursor: 0, size: 19, truncated: false },
+    }),
+  )
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.responding",
+    "session.announcement.shell",
+    "session.announcement.shell",
+  ])
+
+  emit(
+    decodeSessionEvent("session.shell.ended", {
+      sessionID: current.id,
+      shell: shell("sh_current", "exited", 0),
+      output: { output: "private shell output", cursor: 0, size: 19, truncated: false },
+    }),
+  )
+  emit(decodeSessionEvent("session.execution.succeeded", { sessionID: current.id }))
+  await Promise.resolve()
+
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.responding",
+    "session.announcement.shell",
+    "session.announcement.shell",
+    "session.announcement.shellComplete",
+    "session.announcement.complete",
+  ])
+  expect(announcements.some(({ text }) => text.includes("private"))).toBe(false)
+})
+
+test("announces failure after input delivery before the first model step", async () => {
+  const current = { ...session, time: { idle: 1 } }
+  const { emit } = startAnnouncing({ activeSession: () => current.id, sessionData: idleSession(current) })
+
+  emit(userInboxEnqueued(current.id, "msg_user"))
+  emit(executionStarted(current.id))
+  emit(decodeSessionEvent("session.inbox.delivered", { sessionID: current.id, inboxID: "msg_user" }))
+  emit(
+    decodeSessionEvent("session.execution.failed", {
+      sessionID: current.id,
+      error: { type: "test", message: "private error details" },
+    }),
+  )
+  await Promise.resolve()
+
+  expect(announcements.map(({ text }) => text)).toEqual(["session.announcement.failed"])
+  expect(announcements.some(({ text }) => text.includes("private"))).toBe(false)
+})
+
+test("announces a failure of a run it saw start even when the enqueue was missed", async () => {
+  const current = { ...session, time: { idle: 1 } }
+  const run = startAnnouncing({ activeSession: () => current.id, sessionData: idleSession(current) })
+
+  run.emit(executionStarted(current.id))
+  run.emit(
+    decodeSessionEvent("session.execution.failed", {
+      sessionID: current.id,
+      error: { type: "test", message: "private error details" },
+    }),
+  )
+  await Promise.resolve()
+
+  expect(announcements.map(({ text }) => text)).toEqual(["session.announcement.failed"])
+})
+
+test("stays silent about the end of a run it joined after the start", async () => {
+  const current = { ...session, time: { idle: 1 } }
+  const run = startAnnouncing({ activeSession: () => current.id, sessionData: idleSession(current) })
+
+  run.emit(
+    decodeSessionEvent("session.execution.failed", {
+      sessionID: current.id,
+      error: { type: "test", message: "private error details" },
+    }),
+  )
+  await Promise.resolve()
+
+  expect(announcements).toEqual([])
+})
+
+test("announces a stop the user asked for but not a shutdown", async () => {
+  const current = { ...session, time: { idle: 1 } }
+  const run = startAnnouncing({ activeSession: () => current.id, sessionData: idleSession(current) })
+
+  const respond = () => {
+    run.emit(executionStarted(current.id))
+    run.emit(stepStarted(current.id))
+  }
+
+  respond()
+  run.emit(decodeSessionEvent("session.execution.interrupted", { sessionID: current.id, reason: "shutdown" }))
+  respond()
+  run.emit(decodeSessionEvent("session.execution.interrupted", { sessionID: current.id, reason: "user" }))
+  await Promise.resolve()
+
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.responding",
+    "session.announcement.responding",
+    "session.announcement.stopped",
+  ])
+})
+
+test("announces a stop of a run it saw start even before any model step", async () => {
+  const current = { ...session, time: { idle: 1 } }
+  const run = startAnnouncing({ activeSession: () => current.id, sessionData: idleSession(current) })
+
+  run.emit(executionStarted(current.id))
+  run.emit(decodeSessionEvent("session.execution.interrupted", { sessionID: current.id, reason: "user" }))
+  await Promise.resolve()
+
+  expect(announcements.map(({ text }) => text)).toEqual(["session.announcement.stopped"])
+})
+
+test("does not announce responding again when a subagent's report wakes the parent for the same work", () => {
+  const parent = { ...session, id: "ses_parent", time: { idle: 1 } }
+  const child = { ...session, id: "ses_child", title: "Subagent", parentID: parent.id }
+
+  const run = startAnnouncing({
+    activeSession: () => parent.id,
+    sessionData: {
+      get: (id: string) => (id === parent.id ? parent : id === child.id ? child : undefined),
+      root: (id: string) => (id === child.id ? parent.id : id),
+      family: (id: string) => (id === parent.id ? [parent.id, child.id] : [id]),
+      status: (id: string) => (id === child.id ? "running" : "idle"),
+    },
+  })
+
+  const text = () => announcements.map((announcement) => announcement.text)
+
+  run.emit(executionStarted(parent.id))
+  run.emit(
+    decodeSessionEvent("session.tool.called", {
+      sessionID: parent.id,
+      assistantMessageID: "msg_a",
+      id: "call_1",
+      input: {},
+      executed: false,
+    }),
+  )
+  expect(text()).toEqual(["session.announcement.tool"])
+
+  run.emit(decodeSessionEvent("session.execution.succeeded", { sessionID: parent.id }))
+  run.emit(executionStarted(parent.id))
+  run.emit(stepStarted(parent.id, 1, "msg_b"))
+
+  expect(text()).toEqual(["session.announcement.tool"])
+})
+
+test("announces a shell result so later status does not replace it", () => {
+  const current = { ...session, time: { idle: 1 } }
+  const run = startAnnouncing({ activeSession: () => current.id, sessionData: idleSession(current) })
+
+  run.emit(decodeSessionEvent("session.shell.started", { sessionID: current.id, shell: shell("sh_1", "running") }))
+  run.emit(
+    decodeSessionEvent("session.shell.ended", {
+      sessionID: current.id,
+      shell: shell("sh_1", "exited", 1),
+      output: { output: "private shell output", cursor: 0, size: 19, truncated: false },
+    }),
+  )
+
+  expect(announcements.map(({ text, priority }) => [text, priority])).toEqual([
+    ["session.announcement.shell", "activity"],
+    ["session.announcement.shellFailed", "result"],
+  ])
+})
+
+test("keeps direction controls and line breaks in a session title out of the spoken name", async () => {
+  const root = { ...session, id: "ses_titled_root", title: "Fix \u202Elogin\u2069\nbug", time: { idle: 1 } }
+  const child = { ...session, id: "ses_titled_child", parentID: root.id, title: "Child" }
+  tabs.store = [{ type: "session", server, sessionId: root.id }]
+
+  const { emit } = startAnnouncing({
+    activeSession: () => "another-session",
+    sessionData: {
+      get: (id: string) => (id === root.id ? root : id === child.id ? child : undefined),
+      root: (id: string) => (id === child.id ? root.id : id),
+      family: (id: string) => [id],
+      status: () => "running",
+    },
+  })
+
+  emit(
+    decodeSessionEvent("session.reasoning.started", {
+      sessionID: child.id,
+      assistantMessageID: "msg_assistant",
+      ordinal: 0,
+    }),
+  )
+
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.background.thinking|\u2068Fix login bug\u2069",
+  ])
+})
+
+test.each(["session.execution.succeeded", "session.execution.failed"] as const)(
+  "ignores a delayed %s lookup after the session restarts",
+  async (type) => {
+    const current = { ...session, time: { idle: 1 } }
+    let resolvePreferences!: () => void
+    const preferencesLoaded = new Promise<void>((resolve) => (resolvePreferences = resolve))
+
+    const { emit } = startAnnouncing({
+      activeSession: () => current.id,
+      preferencesLoaded,
+      sessionData: idleSession(current),
+    })
+
+    emit(executionStarted(current.id))
+    emit(stepStarted(current.id, 0, "msg_old"))
+    emit(
+      decodeSessionEvent(
+        type,
+        type === "session.execution.failed"
+          ? { sessionID: current.id, error: { type: "test", message: "Failed" } }
+          : { sessionID: current.id },
+      ),
+    )
+    emit(executionStarted(current.id))
+    emit(stepStarted(current.id, 1, "msg_new"))
+
+    resolvePreferences()
+    await preferencesLoaded
+    await Promise.resolve()
+
+    expect(announcements.map(({ text }) => text)).toEqual([
+      "session.announcement.responding",
+      "session.announcement.responding",
+    ])
+  },
+)
+
+test("names a background session by its root session title", async () => {
+  const root = { ...session, id: "background-root", time: { idle: 1 } }
+  const child = { ...session, id: "background-child", title: "Subagent task", parentID: root.id }
+  tabs.store = [{ type: "session", server, sessionId: root.id }]
+
+  const { emit } = startAnnouncing({
+    activeSession: () => "another-session",
+    sessionData: {
+      get: (id: string) => (id === root.id ? root : id === child.id ? child : undefined),
+      root: (id: string) => (id === child.id ? root.id : id),
+      family: (id: string) => [id],
+      status: () => "running",
+    },
+    coordinator: {
+      cancelGroupAnnouncements: () => {},
+      cancelPrefixAnnouncements: () => {},
+    },
+  })
+
+  const base = { created: 0, location: session.location }
+
+  emit({
+    ...base,
+    id: "background-child-start",
+    type: "session.execution.started",
+    data: { sessionID: child.id },
+  })
+  await Promise.resolve()
+  emit({
+    ...base,
+    id: "background-child-thinking",
+    type: "session.reasoning.started",
+    data: { sessionID: child.id, assistantMessageID: "message", ordinal: 0 },
+  })
+
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.background.thinking|\u2068Test session\u2069",
+  ])
+})
+
+test("ignores a delayed background start announcement after the session advances phase", async () => {
+  const root = { ...session, id: "delayed-root", time: { idle: 1 } }
+  const child = { ...session, id: "delayed-child", title: "Subagent task", parentID: root.id }
+  let resolvePreferences!: () => void
+  const preferencesLoaded = new Promise<void>((resolve) => (resolvePreferences = resolve))
+  tabs.store = [{ type: "session", server, sessionId: root.id }]
+
+  const { emit } = startAnnouncing({
+    activeSession: () => "another-session",
+    preferencesLoaded,
+    sessionData: {
+      get: (id: string) => (id === root.id ? root : id === child.id ? child : undefined),
+      root: (id: string) => (id === child.id ? root.id : id),
+      family: (id: string) => [id],
+      status: () => "running",
+    },
+  })
+
+  const base = { created: 0, location: session.location }
+
+  emit({
+    ...base,
+    id: "delayed-child-start",
+    type: "session.execution.started",
+    data: { sessionID: child.id },
+  })
+  emit({
+    ...base,
+    id: "delayed-child-thinking",
+    type: "session.reasoning.started",
+    data: { sessionID: child.id, assistantMessageID: "message", ordinal: 0 },
+  })
+
+  resolvePreferences()
+  await preferencesLoaded
+  await Promise.resolve()
+
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.background.thinking|\u2068Test session\u2069",
+  ])
+})
+
+test("names a session still on its fallback title as its tab does", () => {
+  const root = { ...session, id: "ses_untitled", title: "New session - 2026-12-07T10:00:00.000Z", time: { idle: 1 } }
+  tabs.store = [{ type: "session", server, sessionId: root.id }]
+
+  const { emit } = startAnnouncing({
+    activeSession: () => "another-session",
+    sessionData: {
+      get: (id: string) => (id === root.id ? root : undefined),
+      root: (id: string) => id,
+      family: (id: string) => [id],
+      status: () => "running",
+    },
+  })
+
+  emit(decodeSessionEvent("session.reasoning.started", { sessionID: root.id, assistantMessageID: "msg_a", ordinal: 0 }))
+
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.background.thinking|\u2068session.tab.session\u2069",
+  ])
+})
+
+test("speaks a subagent in the shown tree only when it needs the user, naming it by its root title with a role word", async () => {
+  const root = { ...session, id: "root", time: { idle: 1 } }
+  const child = { ...session, id: "child-12345678", title: "Subagent task", parentID: root.id, projectID: "project-1" }
+  tabs.store = [{ type: "session", server, sessionId: root.id }]
+
+  const { emit } = startAnnouncing({
+    activeSession: () => root.id,
+    sessionData: {
+      get: (id: string) => (id === root.id ? root : id === child.id ? child : undefined),
+      root: (id: string) => (id === child.id ? root.id : id),
+      family: (id: string) => [id],
+      status: () => "idle",
+      permission: { list: () => [] },
+      form: { list: (id: string) => (id === child.id ? [{ id: "form-1" }] : []) },
+    },
+    coordinator: {
+      sound: async () => {},
+      system: async () => {},
+    },
+  })
+
+  const base = { created: 0, location: session.location }
+
+  emit({
+    ...base,
+    id: "child-thinking",
+    type: "session.reasoning.started",
+    data: { sessionID: child.id, assistantMessageID: "message", ordinal: 0 },
+  })
+  emit({
+    ...base,
+    id: "child-question",
+    type: "form.created",
+    data: {
+      form: {
+        sessionID: child.id,
+        id: "form-1",
+        title: "Private request",
+        fields: [],
+        metadata: { kind: "question" },
+      },
+    },
+  })
   await new Promise((resolve) => setTimeout(resolve, 0))
+
+  // The subagent's own thinking is not spoken, since the parent already says it is working; its question is.
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.context.waitingAnswer|\u2068Test session\u2069",
+  ])
+})
+
+test("names the parent session as a parent, not a subagent, when a subagent is shown", () => {
+  const root = { ...session, id: "ses_parent", time: { idle: 1 } }
+  const child = { ...session, id: "ses_child", title: "Subagent task", parentID: root.id }
+
+  const { emit } = startAnnouncing({
+    activeSession: () => child.id,
+    sessionData: {
+      get: (id: string) => (id === root.id ? root : id === child.id ? child : undefined),
+      root: (id: string) => (id === child.id ? root.id : id),
+      family: (id: string) => [id],
+      status: () => "running",
+    },
+  })
+
+  emit(decodeSessionEvent("session.reasoning.started", { sessionID: root.id, assistantMessageID: "msg_a", ordinal: 0 }))
+  emit(
+    decodeSessionEvent("session.reasoning.started", { sessionID: child.id, assistantMessageID: "msg_b", ordinal: 0 }),
+  )
+
+  expect(announcements.map(({ text }) => text)).toEqual([
+    "session.announcement.parent.thinking|\u2068Test session\u2069",
+    "session.announcement.thinking",
+  ])
+})
+
+test("forgets what it announced and withdraws queued announcements when the server disconnects", () => {
+  const current = { ...session, time: { idle: 1 } }
+  const [status, setStatus] = createSignal<"connected" | "disconnected">("connected")
+  const cancelled: string[] = []
+
+  const { emit } = startAnnouncing({
+    activeSession: () => current.id,
+    connection: status,
+    sessionData: idleSession(current),
+    coordinator: { cancelPrefixAnnouncements: (prefix: string) => cancelled.push(prefix) },
+  })
+
+  const thinking = () =>
+    emit(
+      decodeSessionEvent("session.reasoning.started", {
+        sessionID: current.id,
+        assistantMessageID: "msg_a",
+        ordinal: 0,
+      }),
+    )
+
+  thinking()
+  thinking()
+  expect(announcements).toHaveLength(1)
+
+  setStatus("disconnected")
+  expect(cancelled).toEqual([`${server}\0`])
+
+  setStatus("connected")
+  thinking()
+  expect(announcements).toHaveLength(2)
+})
+
+test("withdraws the queued announcements of the session it leaves when the shown session changes", () => {
+  const first = { ...session, id: "ses_first", time: { idle: 1 } }
+  const second = { ...session, id: "ses_second", time: { idle: 1 } }
+  const [active, setActive] = createSignal(first.id)
+  const cancelled: string[] = []
+  startAnnouncing({
+    activeSession: active,
+    sessionData: {
+      get: (id: string) => (id === first.id ? first : id === second.id ? second : undefined),
+      root: (id: string) => id,
+      family: (id: string) => [id],
+      status: () => "idle",
+    },
+    coordinator: { cancelGroupAnnouncements: (group: string) => cancelled.push(group) },
+  })
+
+  expect(cancelled).toEqual([])
+
+  setActive(second.id)
+  expect(cancelled).toEqual([`${server}\0${first.id}`])
+})
+
+test("cancels queued request announcements when a request resolves", () => {
+  const cancelled: string[] = []
+
+  const { emit } = startAnnouncing({
+    coordinator: {
+      cancelAnnouncement: (id: string) => cancelled.push(id),
+    },
+  })
+
+  const base = { created: 0, location: session.location }
+
+  emit({
+    ...base,
+    id: "permission-replied",
+    type: "permission.replied",
+    data: { sessionID: session.id, requestID: "permission-1", reply: "once" },
+  })
+  emit({
+    ...base,
+    id: "form-cancelled",
+    type: "form.cancelled",
+    data: { sessionID: session.id, id: "form-1" },
+  })
+
+  expect(cancelled).toContain(`${server}\0permission:permission-1`)
+  expect(cancelled).toContain(`${server}\0question:form-1`)
+  expect(cancelled).toContain(`${server}\0mcp-elicitation:form-1`)
+  expect(cancelled).toContain(`${server}\0websearch.provider:form-1`)
+})
+
+test("announces requests in muted sessions while keeping their sounds and notifications silent", async () => {
+  const root = { ...session, id: "muted-root", projectID: "project-1", time: { idle: 1 } }
+  tabs.store = [{ type: "session", server, sessionId: root.id }]
+
+  const { emit } = startAnnouncing({
+    activeSession: () => root.id,
+    muted: () => true,
+    sessionData: {
+      get: (id: string) => (id === root.id ? root : undefined),
+      root: (id: string) => id,
+      family: (id: string) => [id],
+      permission: {
+        list: (id: string) => (id === root.id ? [{ id: "request-1", metadata: { required: true } }] : []),
+      },
+      form: { list: () => [] },
+    },
+    coordinator: {
+      sound: async (_id: string, run: () => Promise<void> | void) => run(),
+      system: async (_id: string, run: () => Promise<void> | void) => run(),
+    },
+  })
+
+  emit({
+    created: 0,
+    location: session.location,
+    id: "muted-permission",
+    type: "permission.asked",
+    data: { sessionID: root.id, id: "request-1", action: "shell", resources: [], metadata: { required: true } },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  expect(announcements.map(({ text }) => text)).toEqual(["session.announcement.waitingApproval"])
+  expect(sounds).toEqual([])
+  expect(alerts).toEqual([])
+})
+
+test("muting a session withdraws its shown request notification and keeps the announcement", async () => {
+  const root = { ...session, id: "mute-later-root", projectID: "project-1", time: { idle: 1 } }
+  const [muted, setMuted] = createSignal(false)
+  tabs.store = [{ type: "session", server, sessionId: root.id }]
+
+  const { emit } = startAnnouncing({
+    activeSession: () => root.id,
+    muted,
+    sessionData: {
+      get: (id: string) => (id === root.id ? root : undefined),
+      root: (id: string) => id,
+      family: (id: string) => [id],
+      permission: {
+        list: (id: string) => (id === root.id ? [{ id: "request-1", metadata: { required: true } }] : []),
+      },
+      form: { list: () => [] },
+    },
+    coordinator: {
+      sound: async (_id: string, run: () => Promise<void> | void) => run(),
+      system: async (_id: string, run: () => Promise<void> | void) => run(),
+    },
+  })
+
+  emit({
+    created: 0,
+    location: session.location,
+    id: "mute-later-permission",
+    type: "permission.asked",
+    data: { sessionID: root.id, id: "request-1", action: "shell", resources: [], metadata: { required: true } },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  expect(alerts).toEqual(["notification.permission.title"])
+  expect(dismissed).toEqual([])
+
+  setMuted(true)
+
+  expect(dismissed).toEqual([`${server}\0request:request-1`])
+  expect(announcements.map(({ text }) => text)).toEqual(["session.announcement.waitingApproval"])
+})
+
+test.each([
+  ["session.execution.succeeded", "notification.session.responseReady.title"],
+  ["session.execution.failed", "notification.session.error.title"],
+] as const)("system alert for %s requires an open session tab", async (type, title) => {
+  alerts.length = 0
+  sounds.length = 0
+  announcements.length = 0
+  preferences.agentSound = type === "session.execution.succeeded"
+  preferences.errorsSound = type === "session.execution.failed"
+  tabs.store = [{ type: "session", server, sessionId: "another-session" }]
+  const notification = Promise.withResolvers<void>()
+
+  const run = startAnnouncing({
+    activeSession: () => session.id,
+    sessionData: {
+      get: () => session,
+      root: (id: string) => id,
+      family: () => [session.id],
+      status: () => "idle",
+    },
+    coordinator: {
+      system: async (_id: string, fn: () => Promise<void>) => {
+        await fn()
+        notification.resolve()
+      },
+      sound: async (_id: string, fn: () => Promise<void>) => fn(),
+    },
+  })
+
+  const emit = () =>
+    run.emit(
+      decodeSessionEvent(
+        type,
+        type === "session.execution.failed"
+          ? { sessionID: session.id, error: { type: "api", message: "failed" } }
+          : { sessionID: session.id },
+      ),
+    )
+
+  emit()
+  await Promise.resolve()
   expect(alerts).toEqual([])
 
   tabs.store = [{ type: "session", server, sessionId: session.id }]
-  emit("event-2")
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  emit()
+  await notification.promise
   expect(alerts).toEqual([title])
-  dispose()
+  expect(sounds).toEqual([type === "session.execution.succeeded" ? "alert-04" : "alert-03"])
+  expect(announcements).toHaveLength(0)
 })
 
 test("manual unread edits wait for desktop storage to load", async () => {
@@ -324,7 +1129,7 @@ test("manual unread edits wait for desktop storage to load", async () => {
           get: () => ({ id: "desktop-marked", time: { idle: 1, viewed: 1 } }),
         },
       },
-      coordinator: {},
+      coordinator: { discardGroupAnnouncements: () => {} },
     })
 
     createEffect(() => {
@@ -388,7 +1193,7 @@ test("manual unread marks survive remounts and clear on read, reopen or deletion
             list: () => Object.values(sessions),
           },
         },
-        coordinator: {},
+        coordinator: { discardGroupAnnouncements: () => {} },
       }),
     }))
 

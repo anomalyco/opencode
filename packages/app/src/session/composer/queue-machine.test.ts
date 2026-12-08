@@ -288,6 +288,60 @@ describe("replaced inbox IDs", () => {
 })
 
 describe("optimistic rows", () => {
+  test("announces only a queue mutation accepted by its active attempt", () => {
+    const requested = transitionQueue(createQueueState([one, two]), { type: "steer.requested", id: one.id })
+    const attempt = runs(requested.effects)[0].attempt
+    const confirmed = transitionQueue(requested.state, { type: "mutation.succeeded", attempt })
+    const stale = transitionQueue(confirmed.state, { type: "mutation.succeeded", attempt })
+
+    expect(confirmed.effects).toContainEqual({ type: "announcement", status: "steered" })
+    expect(stale.effects).toEqual([])
+  })
+
+  test.each([
+    ["remove", { type: "remove.requested", id: one.id } as const, "queueRemoved" as const],
+    [
+      "reorder",
+      { type: "reorder.requested", inboxIDs: [two.id, one.id], reverted: false } as const,
+      "queueUpdated" as const,
+    ],
+  ])("announces an accepted %s as its own status", (_name, event, status) => {
+    const requested = transitionQueue(createQueueState([one, two]), event)
+    const attempt = runs(requested.effects)[0].attempt
+    const confirmed = transitionQueue(requested.state, { type: "mutation.succeeded", attempt })
+
+    expect(confirmed.effects).toContainEqual({ type: "announcement", status })
+  })
+
+  test("announces an accepted undo as the prompt returning to the composer", () => {
+    const undoing = transitionQueue(createQueueState([one]), { type: "undo.requested", id: one.id, mode: "normal" })
+    const attempt = runs(undoing.effects)[0].attempt
+
+    const undone = transitionQueue(undoing.state, {
+      type: "mutation.undone",
+      attempt,
+      prompt: prompt("inb_1 text"),
+      context: [],
+    })
+
+    expect(undone.effects).toContainEqual({ type: "announcement", status: "queueRestored" })
+  })
+
+  test.each([
+    ["steer" as const, "steered" as const],
+    ["queue" as const, "queueUpdated" as const],
+  ])("announces an accepted edit delivered as %s", (delivery, status) => {
+    const edited = replay(createQueueState([one, two]), [
+      { type: "edit.start", id: one.id, reverted: false, draft: draft("") },
+      { type: "edit.confirm", delivery, reverted: false, prompt: prompt("inb_1 edited"), ids },
+    ])
+
+    const attempt = runs(edited.effects)[0].attempt
+    const confirmed = transitionQueue(edited.state, { type: "mutation.succeeded", attempt })
+
+    expect(confirmed.effects).toContainEqual({ type: "announcement", status })
+  })
+
   test("a steer hides its row until the server confirms or refuses it", () => {
     const requested = transitionQueue(createQueueState([one, two]), { type: "steer.requested", id: "inb_1" })
     const attempt = runs(requested.effects)[0].attempt

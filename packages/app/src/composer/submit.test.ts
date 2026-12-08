@@ -82,6 +82,8 @@ function submitInput(
   notify: Parameters<typeof createComposerSubmit>[0]["notify"] = {
     missingSelection() {},
     unqueueable() {},
+    queued() {},
+    steered() {},
     failed() {},
   },
   mode: "normal" | "shell" = "normal",
@@ -268,7 +270,7 @@ describe("Composer submission", () => {
 
     const submission = submitInput(
       adapter,
-      { missingSelection() {}, unqueueable() {}, failed: (kind) => failures.push(kind) },
+      { missingSelection() {}, unqueueable() {}, queued() {}, steered() {}, failed: (kind) => failures.push(kind) },
       input.mode ?? "normal",
       () => [{ name: "review" }],
       history,
@@ -482,7 +484,13 @@ describe("Composer submission", () => {
         })
       : active(draft, target)
 
-    const notify = { missingSelection() {}, unqueueable() {}, failed: (kind: string) => void failures.push(kind) }
+    const notify = {
+      missingSelection() {},
+      unqueueable() {},
+      queued() {},
+      steered() {},
+      failed: (kind: string) => void failures.push(kind),
+    }
 
     const compose = (adapter: ActiveComposerAdapter | NewSessionComposerAdapter) =>
       submitInput(adapter, notify, undefined, undefined, undefined, undefined, undefined, () => gate.promise)
@@ -712,9 +720,17 @@ describe("Composer submission", () => {
 
     const alternates: boolean[] = []
 
+    const notices: string[] = []
+
     const submission = submitInput(
       active(state, session({ calls: [], prompt: async (value) => void requests.push(value) })),
-      undefined,
+      {
+        missingSelection() {},
+        unqueueable() {},
+        queued: () => void notices.push("queued"),
+        steered: () => void notices.push("steered"),
+        failed() {},
+      },
       undefined,
       undefined,
       undefined,
@@ -731,10 +747,33 @@ describe("Composer submission", () => {
     expect(await submission.submitComment(key, "Rename this", { alternate: false })).toBe(true)
     expect(alternates).toEqual([false])
     expect(requests[0]?.delivery).toBe("queue")
+    expect(notices).toEqual(["queued"])
     expect(requests[0]?.metadata).toMatchObject({ comments: [{ path: "src/api.ts", comment: "Rename this" }] })
     expect(removed).toEqual(["src/api.ts#c1"])
     expect(state.current()).toEqual([{ type: "text", content: "Keep this draft", start: 0, end: 15 }])
     expect(state.context.items().map((item) => item.key)).toEqual(["quote:c=other"])
+  })
+
+  test("a quote sent into a running response announces that it will be sent next", async () => {
+    const state = createMemoryComposerState({ prompt: "Keep this draft" }).capture()
+
+    state.context.add({ type: "quote", text: "Selected passage", commentID: "c1" })
+    const key = state.context.items()[0]?.key ?? ""
+    const notices: string[] = []
+
+    const submission = submitInput(
+      { ...active(state, session({ calls: [], prompt: async () => undefined })), working: () => true },
+      {
+        missingSelection() {},
+        unqueueable() {},
+        queued: () => void notices.push("queued"),
+        steered: () => void notices.push("steered"),
+        failed() {},
+      },
+    )
+
+    expect(await submission.submitComment(key, "Compare this", { alternate: false })).toBe(true)
+    expect(notices).toEqual(["steered"])
   })
 
   test("a failed quote send retains its latest comment and prevents duplicate submissions while pending", async () => {
@@ -760,7 +799,13 @@ describe("Composer submission", () => {
           },
         }),
       ),
-      { missingSelection() {}, unqueueable() {}, failed: (_kind, error) => void errors.push(String(error)) },
+      {
+        missingSelection() {},
+        unqueueable() {},
+        queued() {},
+        steered() {},
+        failed: (_kind, error) => void errors.push(String(error)),
+      },
     )
 
     const pending = submission.submitComment("quote:c=selected", "Latest comment")
@@ -786,6 +831,8 @@ describe("Composer submission", () => {
     const submission = submitInput(active(state, session({ calls: [], prompt: () => release.promise })), {
       missingSelection() {},
       unqueueable() {},
+      queued() {},
+      steered() {},
       failed: () => failed.resolve(),
     })
 
@@ -826,6 +873,8 @@ describe("Composer submission", () => {
       {
         missingSelection() {},
         unqueueable() {},
+        queued() {},
+        steered() {},
         failed: () => {
           failed.count++
           failed.settled.resolve()
@@ -879,7 +928,7 @@ describe("Composer submission", () => {
           },
         }),
       ),
-      { missingSelection() {}, unqueueable() {}, failed: () => run.settled.resolve() },
+      { missingSelection() {}, unqueueable() {}, queued() {}, steered() {}, failed: () => run.settled.resolve() },
       "normal",
       undefined,
       undefined,
@@ -933,7 +982,7 @@ describe("Composer submission", () => {
           },
         }),
       ),
-      { missingSelection() {}, unqueueable() {}, failed: () => failed.settled.resolve() },
+      { missingSelection() {}, unqueueable() {}, queued() {}, steered() {}, failed: () => failed.settled.resolve() },
     )
 
     const send = async () => {
@@ -965,7 +1014,7 @@ describe("Composer submission", () => {
           },
         }),
       ),
-      { missingSelection() {}, unqueueable() {}, failed: () => failed.resolve() },
+      { missingSelection() {}, unqueueable() {}, queued() {}, steered() {}, failed: () => failed.resolve() },
       "normal",
       () => [{ name: "review" }],
     ).submit(new Event("submit"))
@@ -1244,7 +1293,13 @@ describe("Composer submission", () => {
     }
     await submitInput(
       active(state, target, () => selected),
-      { missingSelection() {}, unqueueable() {}, failed: (_kind, error) => failed.resolve(error) },
+      {
+        missingSelection() {},
+        unqueueable() {},
+        queued() {},
+        steered() {},
+        failed: (_kind, error) => failed.resolve(error),
+      },
       "normal",
       () => [{ name: "review" }],
     ).submit(new Event("submit"))
@@ -1303,6 +1358,8 @@ describe("Composer submission", () => {
     const notify = {
       missingSelection() {},
       unqueueable() {},
+      queued() {},
+      steered() {},
       failed: () => (attempts.length === 2 ? first.resolve() : second.resolve()),
     }
 
@@ -1357,7 +1414,7 @@ describe("Composer submission", () => {
 
     await submitInput(
       adapter,
-      { missingSelection() {}, unqueueable() {}, failed: () => failed.resolve() },
+      { missingSelection() {}, unqueueable() {}, queued() {}, steered() {}, failed: () => failed.resolve() },
       "shell",
     ).submit(new Event("submit"))
     await failed.promise
@@ -1396,7 +1453,7 @@ describe("Composer submission", () => {
 
         return { session: target, cleanupReady: Promise.resolve() }
       }),
-      { missingSelection() {}, unqueueable() {}, failed: () => failed.resolve() },
+      { missingSelection() {}, unqueueable() {}, queued() {}, steered() {}, failed: () => failed.resolve() },
     ).submit(new Event("submit"))
 
     expect(moved).toEqual([source])
@@ -1430,7 +1487,7 @@ describe("Composer submission", () => {
 
     await submitInput(
       active(state, target),
-      { missingSelection() {}, unqueueable() {}, failed: () => failed.resolve() },
+      { missingSelection() {}, unqueueable() {}, queued() {}, steered() {}, failed: () => failed.resolve() },
       "normal",
       () => [],
       history,
@@ -1511,7 +1568,14 @@ describe("Composer submission", () => {
 
       const target = session({ calls, prompt: input.prompt, background: () => claim("session-1") })
       const adapter = { ...active(state, target), working: () => true }
-      const notify = { missingSelection() {}, unqueueable() {}, failed: () => void failures.push("failed") }
+
+      const notify = {
+        missingSelection() {},
+        unqueueable() {},
+        queued() {},
+        steered() {},
+        failed: () => void failures.push("failed"),
+      }
 
       const submit = async (delivery: ComposerDelivery = "steer", working = true) => {
         state.set([{ type: "text", content: "use Beta instead", start: 0, end: 16 }])

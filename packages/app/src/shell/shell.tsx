@@ -8,6 +8,7 @@ import { prefersReducedMotion } from "@opencode/ui/motion"
 import { Titlebar } from "@/shell/titlebar/titlebar"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ToastRegion } from "@/shell/notifications/toast"
+import { ChatAnnouncementRegion } from "@/shell/notifications/chat-announcement"
 import { createTipToasts } from "@/tips/model"
 import { useDeepLinks } from "@/shell/deep-links/deep-links"
 import { UploadToastHost } from "@/composer/attachments/uploads"
@@ -410,6 +411,7 @@ function MainShell(props: ParentProps) {
           Last in order, so it stays below a bottom titlebar (also order-last, but earlier in the DOM). */}
       <div data-slot="composer-touch-bar-mount" class="order-last shrink-0" />
       <PluginSlot at="window.bottom" input={{}} />
+      <ChatAnnouncementRegion />
       <ToastRegion />
       <UploadToastHost />
     </div>

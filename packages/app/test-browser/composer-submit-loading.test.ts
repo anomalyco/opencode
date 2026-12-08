@@ -186,7 +186,13 @@ test.each<{
       removeFromHistory: (prompt) => void history.push(`remove:${promptText(prompt)}`),
       resetHistory() {},
       closePopover() {},
-      notify: { missingSelection: () => void toasts.push("missing"), unqueueable() {}, failed() {} },
+      notify: {
+        missingSelection: () => void toasts.push("missing"),
+        unqueueable() {},
+        queued() {},
+        steered() {},
+        failed() {},
+      },
       comments: { capture: () => [], clear() {}, restore() {} },
     })
 

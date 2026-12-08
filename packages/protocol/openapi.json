@@ -20477,6 +20477,9 @@
               "opencode_api": {
                 "type": "boolean"
               },
+              "chat_status_announcements": {
+                "type": "boolean"
+              },
               "mcp_skills": {
                 "type": "boolean"
               },

@@ -1,6 +1,12 @@
-import { onCleanup, untrack } from "solid-js"
+import { createSignal, onCleanup, untrack } from "solid-js"
 import { Predicate } from "effect"
 import { INITIAL_FOCUS_LOCK_STATE, transitionFocusLock, type FocusLockEvent } from "./focus-lock-machine"
+import {
+  INITIAL_ANNOUNCEMENT_STATE,
+  transitionAnnouncement,
+  type Announcement,
+  type AnnouncementEvent,
+} from "./announcement-machine"
 
 const FOCUS_LOCK = "opencode:notification-focus"
 
@@ -12,6 +18,103 @@ export function createNotificationCoordinator() {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks
 
   const claimed = new Set<string>()
+  const [announcement, setAnnouncement] = createSignal("")
+  let announcementState = INITIAL_ANNOUNCEMENT_STATE
+  let announcementTimer: ReturnType<typeof setTimeout> | undefined
+  const announcementFrames = new Map<number, number>()
+
+  const dispatchAnnouncement = (event: AnnouncementEvent) => {
+    const result = transitionAnnouncement(announcementState, event)
+    announcementState = result.state
+
+    result.effects.forEach((effect) => {
+      if (effect.type === "timer.clear") {
+        clearTimeout(announcementTimer)
+        announcementTimer = undefined
+
+        return
+      }
+
+      if (effect.type === "timer.start") {
+        clearTimeout(announcementTimer)
+        announcementTimer = setTimeout(() => {
+          announcementTimer = undefined
+          dispatchAnnouncement({ type: "cooldown.elapsed", attempt: effect.attempt, now: Date.now() })
+        }, effect.delay)
+
+        return
+      }
+
+      if (effect.type === "publish.cancel") {
+        const frame = announcementFrames.get(effect.attempt)
+
+        if (frame !== undefined) cancelAnimationFrame(frame)
+        announcementFrames.delete(effect.attempt)
+        setAnnouncement("")
+
+        return
+      }
+
+      if (effect.type === "publish.commit") {
+        setAnnouncement(effect.announcement.text)
+
+        return
+      }
+
+      if (effect.type !== "publish") return effect satisfies never
+
+      announcementFrames.forEach((frame) => cancelAnimationFrame(frame))
+      announcementFrames.clear()
+      setAnnouncement("")
+
+      if (typeof requestAnimationFrame === "undefined") {
+        queueMicrotask(() => dispatchAnnouncement({ type: "publish.elapsed", attempt: effect.attempt }))
+
+        return
+      }
+
+      announcementFrames.set(
+        effect.attempt,
+        requestAnimationFrame(() => {
+          announcementFrames.delete(effect.attempt)
+          announcementFrames.set(
+            effect.attempt,
+            requestAnimationFrame(() => {
+              announcementFrames.delete(effect.attempt)
+              dispatchAnnouncement({ type: "publish.elapsed", attempt: effect.attempt })
+            }),
+          )
+        }),
+      )
+    })
+
+    return result.accepted ?? true
+  }
+
+  onCleanup(() => {
+    dispatchAnnouncement({ type: "dispose" })
+  })
+
+  // Only the focused window speaks. Status missed while away is dropped rather than replayed on return.
+  const announce = (input: Announcement) => {
+    if (typeof document === "undefined" || document.hidden || !document.hasFocus()) return false
+
+    return dispatchAnnouncement({ type: "announce", announcement: input, now: Date.now() })
+  }
+
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    const discardUnfocusedAnnouncements = () => {
+      if (!document.hidden && document.hasFocus()) return
+      dispatchAnnouncement({ type: "cancelAll" })
+    }
+
+    window.addEventListener("blur", discardUnfocusedAnnouncements)
+    document.addEventListener("visibilitychange", discardUnfocusedAnnouncements)
+    onCleanup(() => {
+      window.removeEventListener("blur", discardUnfocusedAnnouncements)
+      document.removeEventListener("visibilitychange", discardUnfocusedAnnouncements)
+    })
+  }
 
   if (typeof window !== "undefined" && locks) {
     let focusState = INITIAL_FOCUS_LOCK_STATE
@@ -75,6 +178,20 @@ export function createNotificationCoordinator() {
   }
 
   return {
+    announcement,
+    announce,
+    cancelAnnouncement(id: string) {
+      dispatchAnnouncement({ type: "cancel", id })
+    },
+    discardGroupAnnouncements(group: string, priority: Announcement["priority"]) {
+      dispatchAnnouncement({ type: "discardGroup", group, priority })
+    },
+    cancelGroupAnnouncements(group: string) {
+      dispatchAnnouncement({ type: "cancelGroup", group })
+    },
+    cancelPrefixAnnouncements(prefix: string) {
+      dispatchAnnouncement({ type: "cancelPrefix", prefix })
+    },
     tip(show: () => () => void) {
       const lifetime = new AbortController()
 

@@ -27,6 +27,7 @@ export function SessionWorkingIndicator(props: { sessionID?: string }) {
       <span
         ref={(element) => setElements("indicator", element)}
         role="status"
+        aria-live={server.ctx.notification.announcement.enabled(props.sessionID) ? "off" : undefined}
         aria-label={language.t("session.timeline.working")}
         data-visible={presence.show()}
         // Cancel the header's 2px gap at the end of the collapse so unmounting doesn't nudge the title.
