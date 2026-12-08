@@ -117,8 +117,6 @@ export type TextFileProps<T = {}> = FileOptions<T, undefined> &
     file: FileContents
     annotations?: LineAnnotation<T>[]
     preloadedDiff?: PreloadMultiFileDiffResult<T, undefined>
-    /** A dedicated scroll pane uses Pierre's CodeView for file navigation. */
-    scroll?: FileScrollControl
   }
 
 type DiffPreload<T> = PreloadMultiFileDiffResult<T, undefined> | PreloadFileDiffResult<T, undefined>
@@ -145,7 +143,12 @@ type DiffPatchProps<T> = DiffBaseProps<T> & {
 
 export type DiffFileProps<T = {}> = DiffPairProps<T> | DiffPatchProps<T>
 
-export type FileProps<T = {}> = TextFileProps<T> | DiffFileProps<T>
+export type FileProps<T = {}> =
+  | (TextFileProps<T> & {
+      /** Owns a bounded scroll viewport and supports explicit jumps to a line. */
+      scroll?: FileScrollControl
+    })
+  | DiffFileProps<T>
 
 const sharedKeys = [
   "mode",
@@ -164,7 +167,7 @@ const sharedKeys = [
   "preloadedDiff",
 ] as const
 
-const textKeys = ["file", "scroll", ...sharedKeys] as const
+const textKeys = ["file", ...sharedKeys] as const
 
 const diffKeys = ["fileDiff", "before", "after", "virtualize", ...sharedKeys] as const
 
@@ -964,7 +967,7 @@ function ViewerShell(props: {
 // TextViewer
 // ---------------------------------------------------------------------------
 
-function SourceCodeView<T>(props: TextFileProps<T>, scroll: FileScrollControl) {
+function ScrollableTextViewer<T>(props: TextFileProps<T>, scroll: FileScrollControl) {
   const [local, others] = splitProps(props, textKeys)
   const id = "source"
   const code = new CodeView<T, undefined>(undefined, getWorkerPool())
@@ -1412,8 +1415,13 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
 
 export function File<T>(props: FileProps<T>) {
   if (props.mode === "text") {
+    const [viewport, text] = splitProps(props, ["scroll"])
+
     return (
-      <FileMedia media={props.media} fallback={() => (props.scroll ? SourceCodeView(props, props.scroll) : TextViewer(props))} />
+      <FileMedia
+        media={text.media}
+        fallback={() => (viewport.scroll ? ScrollableTextViewer(text, viewport.scroll) : TextViewer(text))}
+      />
     )
   }
 

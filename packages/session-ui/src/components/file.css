@@ -1,4 +1,4 @@
-/* CodeView needs the scroll height to be current on its first render. */
+/* A scrollable viewer needs current layout when it opens at a requested line. */
 [data-component="file"]:not([data-scrollable]) {
   content-visibility: auto;
 }
