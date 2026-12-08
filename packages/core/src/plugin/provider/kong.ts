@@ -164,7 +164,7 @@ export const KongPlugin = define({
             key,
             baseURL,
             listed: splitList(metadata?.models),
-            // Most gateways answer 404 or 401 here because nothing routes the list; their models come from config.
+            // Most routes answer 400 or 404 here because nothing serves the list; their models come from /connect or config.
             discovered: Result.isSuccess(models) ? models.success : (previous?.discovered ?? []),
           },
           poll: true,
