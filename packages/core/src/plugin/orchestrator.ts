@@ -2,7 +2,6 @@ export * as OrchestratorPlugin from "./orchestrator.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
-import { Flag } from "../flag.js"
 import { AgentPlugin } from "./agent.js"
 import { AuditorAgent } from "./orchestrator/auditor.js"
 import { EnvBuilderAgent } from "./orchestrator/env-builder.js"
@@ -17,9 +16,6 @@ const helpers = ["general", "explore"]
 export const Plugin = define({
   id: "opencode.orchestrator",
   effect: Effect.fn(function* (ctx) {
-    const flags = yield* Flag.Service
-    if (!(yield* flags.enabled("orchestrator"))) return
-
     yield* ctx.agent.transform((editor) => {
       editor.update(OrchestratorAgent.id, (item) => {
         AgentPlugin.configureBuild(item)

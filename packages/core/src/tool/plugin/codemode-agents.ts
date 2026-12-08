@@ -163,7 +163,7 @@ export const Plugin = {
     ) =>
       Effect.gen(function* () {
         const parent = yield* sessions.get(execution.sessionID)
-        const depth = yield* SubagentDepth.reached(parent, sessions, config, flags)
+        const depth = yield* SubagentDepth.reached(parent, sessions, config)
         if (depth !== undefined)
           return yield* fail(
             `agent() cannot start agents this deep (limit ${depth}). Increase "experimental.subagent_depth" to allow nested agents.`,

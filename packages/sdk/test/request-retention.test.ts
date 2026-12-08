@@ -131,3 +131,24 @@ it.live("cancels an open response body on host shutdown before disposing the han
     expect(disposed).toBe(true)
   }),
 )
+
+it.live("rejects and allows close() to resolve cleanly when handler throws synchronously", () =>
+  Effect.promise(async () => {
+    let disposed = false
+    const transport = OwnedFetch.make(
+      () => {
+        throw new Error("sync boom")
+      },
+      async () => {
+        disposed = true
+      },
+    )
+
+    const failure = await transport.fetch("http://opencode.local/sync").catch((cause: unknown) => cause)
+    expect(failure).toBeInstanceOf(Error)
+    expect(failure).toMatchObject({ message: "sync boom" })
+
+    await transport.close()
+    expect(disposed).toBe(true)
+  }),
+)

@@ -2679,7 +2679,9 @@ export type ExperimentalMachineAddOutput = {
   readonly name: string
   readonly join: string
   readonly expires: number
-  readonly reach: ReadonlyArray<{ readonly type: "url"; readonly url: string } | { readonly type: "iroh" }>
+  readonly reach: ReadonlyArray<
+    { readonly type: "url"; readonly url: string } | { readonly type: "iroh"; readonly relays?: ReadonlyArray<string> }
+  >
 }
 export type ExperimentalMachineAddOperation<E = never> = (
   input: ExperimentalMachineAddInput,

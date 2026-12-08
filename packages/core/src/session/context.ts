@@ -8,6 +8,7 @@ import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
@@ -47,6 +48,7 @@ export interface Selection {
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
   readonly tools: Tool.Snapshot
+  readonly replModeKey?: string
 }
 
 export interface Loaded {
@@ -170,22 +172,25 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi, agentsFlag, agentsImplementation] = yield* Effect.all(
-        [
-          models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
-          websearch.available(),
-          flags.enabled("full_codemode"),
-          flags.enabled("opencode_api"),
-          flags.enabled("codemode_agents"),
-          agentRunner.current,
-        ],
-        { concurrency: "unbounded" },
-      )
+      const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
+        yield* Effect.all(
+          [
+            models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
+            websearch.available(),
+            flags.enabled("full_codemode"),
+            flags.enabled("codemode_repl"),
+            flags.enabled("opencode_api"),
+            flags.enabled("codemode_agents"),
+            agentRunner.current,
+          ],
+          { concurrency: "unbounded" },
+        )
       // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const mode = { full: fullCodeMode && Tool.codeModeAvailable(policy), agents: codeModeAgents }
+      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const mode = { full, agents: codeModeAgents, ...(full && replFlag ? { repl: true } : {}) }
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -236,6 +241,7 @@ const layer = Layer.effect(
           AgentInstructions.make(agent.info),
         ]),
         tools,
+        ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
       }
     })
 

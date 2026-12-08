@@ -37,9 +37,10 @@ export function render(catalog: CodeModeCatalog.Summary) {
 ${tools.join("\n")}`
 }
 
-// An update names what changed for the model: namespaces and tools that came or went, and signatures it was shown
-// that changed, even if they are no longer shown. Shown tools shifting because other namespaces came or went is left
-// out. Signatures for tools added to existing namespaces share a fixed budget while the catalog is partial, and the rest are counted.
+// An update names what changed for the model: namespaces and tools that came or went, signatures it was shown
+// that changed, even if they are no longer shown, and existing tools shown now but not before, such as newly pinned
+// ones. Shown tools dropping out because other namespaces came is left out.
+// Signatures for tools added to existing namespaces share a fixed budget while the catalog is partial, and the rest are counted.
 export function update(
   previous: CodeModeCatalog.Summary,
   current: CodeModeCatalog.Summary,
@@ -68,13 +69,19 @@ ${render(current)}`
   const after = new Set(current.namespaces.flatMap((namespace) => namespace.tools))
   const added = [...after].filter((path) => kept(path) && !before.has(path))
   const removed = [...before].filter((path) => kept(path) && !after.has(path))
-  const changed = previous.namespaces
-    .flatMap((namespace) => namespace.entries)
-    .filter((entry) => kept(entry.path) && after.has(entry.path))
-    .flatMap((entry) => {
-      const listing = lookup(entry.path)
-      return listing === undefined || listing.line === entry.line ? [] : [listing]
-    })
+  const shownBefore = new Set(previous.namespaces.flatMap((namespace) => namespace.entries.map((entry) => entry.path)))
+  const changed = [
+    ...previous.namespaces
+      .flatMap((namespace) => namespace.entries)
+      .filter((entry) => kept(entry.path) && after.has(entry.path))
+      .flatMap((entry) => {
+        const listing = lookup(entry.path)
+        return listing === undefined || listing.line === entry.line ? [] : [listing]
+      }),
+    ...current.namespaces
+      .flatMap((namespace) => namespace.entries)
+      .filter((entry) => kept(entry.path) && before.has(entry.path) && !shownBefore.has(entry.path)),
+  ]
   const parts = ["The Code Mode tool catalog has changed."]
   if (restated.length > 0) {
     parts.push(

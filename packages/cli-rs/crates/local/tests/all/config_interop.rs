@@ -381,6 +381,105 @@ fn jsonl_parsers_match_typescript() {
     assert_eq!(text(&Value::Array(jsonl::parse_frecency(frecency))), text(&expected[2]));
 }
 
+/// The TUI resolves every feature flag as TypeScript's `flagState` does, its value and what decided it, for every
+/// combination of channel, `OPENCODE_FLAGS` entry and `experimental` setting.
+#[test]
+fn flag_resolution_matches_typescript() {
+    if !available() {
+        return;
+    }
+    let settings = [None, Some(true), Some(false)];
+    let mut cases = Vec::new();
+    for key in opencode_local::generated::flags::FLAGS {
+        let lists = [
+            None,
+            Some("all".to_owned()),
+            Some("-all".to_owned()),
+            Some(key.to_string()),
+            Some(format!("-{key}")),
+            Some(format!(" all , -{key} ")),
+            Some(format!("-{key},{key}")),
+            Some("todo,,rich_media".to_owned()),
+        ];
+        for channel in ["local", "dev", "latest", "beta", "oc-branch"] {
+            for overrides in &lists {
+                for own in settings {
+                    for all in settings {
+                        let mut experimental = serde_json::Map::new();
+                        if let Some(own) = own {
+                            experimental.insert(key.to_string(), Value::Bool(own));
+                        }
+                        if let Some(all) = all {
+                            experimental.insert("all_flags".into(), Value::Bool(all));
+                        }
+                        cases.push(json!({ "key": key, "experimental": experimental, "channel": channel, "overrides": overrides }));
+                    }
+                }
+            }
+        }
+    }
+    let expected = oracle(&["flag"], None, &Value::Array(cases.clone()));
+    assert_eq!(expected.len(), cases.len());
+    for (case, expected) in cases.iter().zip(&expected) {
+        let experimental: indexmap::IndexMap<String, bool> =
+            serde_json::from_value(case["experimental"].clone()).unwrap();
+        let (enabled, source) = opencode_local::flag::state(
+            case["key"].as_str().unwrap(),
+            Some(&experimental),
+            case["channel"].as_str().unwrap(),
+            case["overrides"].as_str(),
+        );
+        assert_eq!(json!({ "enabled": enabled, "source": source.as_str() }), *expected, "{case}");
+    }
+}
+
+/// History reads each prompt's files as TypeScript does, whatever their shape: a malformed file drops its line, and a
+/// server's file without an origin gets an unknown one.
+#[test]
+fn history_files_read_as_typescript_reads_them() {
+    if !available() {
+        return;
+    }
+    let uris = [json!("file:///a.mp4"), json!("FILE:///b"), json!("data:video/mp4;base64,AA"), json!(5), Value::Null];
+    let paths = [Value::Null, json!(""), json!("/p"), json!(0), json!(1), json!(false), json!([])];
+    let mentions =
+        [Value::Null, json!({}), json!({ "text": "@a" }), json!({ "text": "a" }), json!("@"), json!({ "text": 3 })];
+    let servers = [Value::Null, json!(""), json!("http://127.0.0.1:4096")];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..6 {
+        let lines: String = (0..40)
+            .map(|line| {
+                let files: Vec<Value> = (0..next(3))
+                    .map(|_| {
+                        let mut file = serde_json::Map::new();
+                        for (key, pool) in [
+                            ("uri", &uris[..]),
+                            ("path", &paths[..]),
+                            ("mention", &mentions[..]),
+                            ("server", &servers[..]),
+                        ] {
+                            if next(3) > 0 {
+                                file.insert(key.into(), pool[next(pool.len())].clone());
+                            }
+                        }
+                        Value::Object(file)
+                    })
+                    .collect();
+                let files = if next(8) == 0 { Value::Null } else { Value::Array(files) };
+                format!("{}\n", json!({ "text": format!("p{line}"), "pasted": [], "files": files }))
+            })
+            .collect();
+        let expected = oracle(&["jsonl"], None, &json!({ "history": lines, "stash": "", "frecency": "" }));
+        assert_eq!(text(&Value::Array(jsonl::parse_history(&lines))), text(&expected[0]), "{lines}");
+    }
+}
+
 /// One `cli.json` scenario: files to seed, an overlay, and ops.
 struct Scenario {
     name: &'static str,
@@ -583,9 +682,6 @@ fn model_and_storage_files_match_typescript() {
         {"variant": {"providerID": "a", "modelID": "b"}, "value": "high"},
         {"variant": {"providerID": "c", "modelID": "d"}, "value": null},
         {"favorite": {"providerID": "c", "modelID": "d"}, "enabled": false},
-        {"speed": {"providerID": "a", "modelID": "b"}, "value": "fast"},
-        {"speed": {"providerID": "a", "modelID": "b"}, "value": null},
-        {"speed": {"providerID": "c", "modelID": "d"}, "value": "flex"},
         {},
     ]);
     let seed = "{\"x\":1,\"recent\":[{\"providerID\":\"z\",\"modelID\":\"y\",\"extra\":1},5],\"variant\":{\"\":\"a\"}}";
@@ -607,12 +703,9 @@ fn model_and_storage_files_match_typescript() {
         if let Some(m) = op.get("recent") {
             prefs.add_recent(&model(m)).unwrap();
         } else if let Some(m) = op.get("favorite") {
-            let key = model(m).key();
-            prefs.set_favorite(&model(m), op["enabled"].as_bool().unwrap(), |item| item.key() == key).unwrap();
+            prefs.set_favorite(&model(m), op["enabled"].as_bool().unwrap()).unwrap();
         } else if let Some(m) = op.get("variant") {
             prefs.save_variant(&model(m), op["value"].as_str()).unwrap();
-        } else if let Some(m) = op.get("speed") {
-            prefs.save_speed(&model(m), op["value"].as_str()).unwrap();
         }
     }
     assert_eq!(fs::read_to_string(&mixed_file).unwrap(), fs::read_to_string(&ts_file).unwrap());
@@ -626,7 +719,6 @@ fn model_and_storage_files_match_typescript() {
         Value::Object(loaded.variant.into_iter().map(|(k, v)| (k, Value::String(v))).collect()),
         last["variant"]
     );
-    assert_eq!(Value::Object(loaded.speed.into_iter().map(|(k, v)| (k, Value::String(v))).collect()), last["speed"]);
 
     // Storage: the same updates by TypeScript alone and alternating with Rust.
     let initial = json!({"pinned": [], "sort": "updated"});

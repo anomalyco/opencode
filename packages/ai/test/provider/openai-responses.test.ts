@@ -909,6 +909,92 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("continues with a changed max_output_tokens", () =>
+    Effect.gen(function* () {
+      const firstInput = [{ type: "message", role: "user", content: [{ type: "input_text", text: "First" }] }]
+      const request = {
+        type: "response.create",
+        model: "gpt-5.2",
+        store: false,
+        max_output_tokens: 256000,
+        input: firstInput,
+      }
+      const first = continuationDriver(request)
+      const create = yield* first.create(undefined)
+      const saved = checkpoint(
+        yield* first.observe(
+          create,
+          ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+        ),
+      )
+      const nextInput = { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] }
+      const continued = yield* continuationDriver({
+        ...request,
+        max_output_tokens: 255999,
+        input: [...firstInput, nextInput],
+      }).create(saved)
+
+      expect(continued.mode).toBe("incremental")
+      expect(ProviderShared.decodeJson(continued.message)).toMatchObject({
+        previous_response_id: "resp_1",
+        max_output_tokens: 255999,
+        input: [nextInput],
+      })
+    }),
+  )
+
+  it.effect("uses a full request when max_output_tokens presence changes", () =>
+    Effect.gen(function* () {
+      const firstInput = [{ type: "message", role: "user", content: [{ type: "input_text", text: "First" }] }]
+      const nextInput = { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] }
+      const appended = [...firstInput, nextInput]
+      const withLimit = {
+        type: "response.create",
+        model: "gpt-5.2",
+        store: false,
+        max_output_tokens: 256000,
+        input: firstInput,
+      }
+      const withoutLimit = {
+        type: "response.create",
+        model: "gpt-5.2",
+        store: false,
+        input: firstInput,
+      }
+      const save = (request: Readonly<Record<string, unknown>>) =>
+        Effect.gen(function* () {
+          const driver = continuationDriver(request)
+          return checkpoint(
+            yield* driver.observe(
+              yield* driver.create(undefined),
+              ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+            ),
+          )
+        })
+      const savedWith = yield* save(withLimit)
+      const savedWithout = yield* save(withoutLimit)
+
+      const removed = yield* continuationDriver({ ...withoutLimit, input: appended }).create(savedWith)
+      expect(removed.mode).toBe("full")
+      const removedBody = ProviderShared.decodeJson(removed.message)
+      expect(removedBody).toMatchObject({ input: appended })
+      expect(removedBody).not.toHaveProperty("previous_response_id")
+      expect(removedBody).not.toHaveProperty("max_output_tokens")
+
+      const added = yield* continuationDriver({ ...withLimit, input: appended }).create(savedWithout)
+      expect(added.mode).toBe("full")
+      const addedBody = ProviderShared.decodeJson(added.message)
+      expect(addedBody).toMatchObject({ max_output_tokens: 256000, input: appended })
+      expect(addedBody).not.toHaveProperty("previous_response_id")
+
+      const absent = yield* continuationDriver({ ...withoutLimit, input: appended }).create(savedWithout)
+      expect(absent.mode).toBe("incremental")
+      const absentBody = ProviderShared.decodeJson(absent.message)
+      expect(absentBody).toMatchObject({ previous_response_id: "resp_1", input: [nextInput] })
+      expect(absentBody).not.toHaveProperty("max_output_tokens")
+    }),
+  )
+
   it.effect("stages no checkpoint for incomplete or ID-less completion", () =>
     Effect.gen(function* () {
       const driver = continuationDriver({ type: "response.create", model: "gpt-5.2", input: [] })

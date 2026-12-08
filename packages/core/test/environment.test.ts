@@ -48,6 +48,61 @@ describe("typeFollowing", () => {
   )
 })
 
+describe("makeMemoryDriver", () => {
+  it.effect("rejects negative and non-integer read ranges with Failed", () =>
+    Effect.gen(function* () {
+      const files = makeFiles(makeMemoryDriver())
+      yield* files.write("/sample.txt", new TextEncoder().encode("hello"))
+
+      for (const range of [
+        { offset: -1, length: 4 },
+        { offset: 0, length: -1 },
+        { offset: Number.NaN, length: 4 },
+        { offset: 0, length: Number.POSITIVE_INFINITY },
+      ]) {
+        const err = yield* files.read("/sample.txt", range).pipe(Effect.flip)
+        expect(err).toBeInstanceOf(Failed)
+      }
+    }),
+  )
+
+  it.effect("preserves root on remove('/') while deleting children and refuses move('/')", () =>
+    Effect.gen(function* () {
+      const files = makeFiles(makeMemoryDriver())
+      yield* files.write("/dir/nested.txt", new TextEncoder().encode("hi"))
+      yield* files.write("/top.txt", new TextEncoder().encode("yo"))
+
+      yield* files.remove("/")
+      expect((yield* files.stat("/")).type).toBe("directory")
+      expect(yield* files.list("/")).toEqual([])
+      expect(yield* files.stat("/top.txt").pipe(Effect.flip)).toBeInstanceOf(NotFound)
+      expect(yield* files.stat("/dir/nested.txt").pipe(Effect.flip)).toBeInstanceOf(NotFound)
+
+      expect(yield* files.move("/", "/elsewhere").pipe(Effect.flip)).toBeInstanceOf(Failed)
+    }),
+  )
+})
+
+describe("Environment.make path defaults", () => {
+  it.effect("defaults non-local drivers to path.posix", () =>
+    Effect.sync(() => {
+      const remote = Environment.make(Environment.ID.make("remote"), makeMemoryDriver())
+      expect(remote.local).toBe(false)
+      expect(remote.path).toBe(path.posix)
+
+      const winRemote = Environment.make(Environment.ID.make("win-remote"), {
+        spawner: makeMemoryDriver().spawner,
+        options: { path: path.win32 },
+      })
+      expect(winRemote.path).toBe(path.win32)
+
+      const local = Environment.make(Environment.ID.make("local-test"), makeMemoryDriver(), { local: true })
+      expect(local.local).toBe(true)
+      expect(local.path).toBe(path)
+    }),
+  )
+})
+
 describe("readAhead", () => {
   // A file of `size` bytes whose byte at offset i is i % 251, read with a delay so reads overlap.
   const file = (size: number) => {
@@ -163,7 +218,8 @@ describe("no execution plane", () => {
 
   it.effect("always resolves path in Environment.make and omits rg and home on Environment.unavailable", () =>
     Effect.sync(() => {
-      expect(Environment.make(Environment.ID.make("default"), makeMemoryDriver()).path).toBe(path)
+      expect(Environment.make(Environment.ID.make("default"), makeMemoryDriver()).path).toBe(path.posix)
+      expect(Environment.make(Environment.ID.make("local"), makeMemoryDriver(), { local: true }).path).toBe(path)
       expect(Environment.make(Environment.ID.make("posix"), makeMemoryDriver(), { path: path.posix }).path).toBe(
         path.posix,
       )

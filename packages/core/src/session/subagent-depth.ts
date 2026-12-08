@@ -2,7 +2,6 @@ export * as SubagentDepth from "./subagent-depth.js"
 
 import { Effect } from "effect"
 import { Config } from "../config.js"
-import type { Flag } from "../flag.js"
 import { OrchestratorPlugin } from "../plugin/orchestrator.js"
 import type { Session } from "../session.js"
 import type { SessionSchema } from "./schema.js"
@@ -12,7 +11,6 @@ export const reached = Effect.fnUntraced(function* (
   parent: SessionSchema.Info,
   sessions: Session.Interface,
   config: Config.Interface,
-  flags: Flag.Interface,
 ) {
   const configured = Config.latest(yield* config.entries(), "experimental")?.subagent_depth
   const limit = configured ?? 1
@@ -27,8 +25,7 @@ export const reached = Effect.fnUntraced(function* (
     OrchestratorPlugin.workerIDs.has(parent.agent) &&
     !current.parentID &&
     current.agent === OrchestratorPlugin.id
-  ) {
-    if (yield* flags.enabled("orchestrator")) return undefined
-  }
+  )
+    return undefined
   return limit
 })
