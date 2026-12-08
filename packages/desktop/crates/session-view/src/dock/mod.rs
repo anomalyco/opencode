@@ -105,7 +105,9 @@ pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     } else {
         // The dock replaces the composer (`session-composer-region.tsx` unmounts the composer while
         // `blocked()`), so the hidden editor must not retain focus and intercept Escape/Stop.
+        let from_composer = s.composer_edit().focused;
         s.composer_edit_mut().focused = false;
+        question::focus_on_morph(s, from_composer, tx);
     }
 }
 
