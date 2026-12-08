@@ -73,9 +73,10 @@ export interface Settings {
 /** A hook's session, and the request with its model's options merged (set by every built-in API). */
 export type Served = { readonly session: string; readonly request?: LLMRequest }
 
-/** A call's WebSocket option: the session whose socket carries it. */
 export interface Options {
   readonly session: string
+  /** Milliseconds, `false` for none; defaults to the request's chunk timeout, else 30 minutes. */
+  readonly idleTimeout?: number | false
 }
 
 export interface Pool {
@@ -260,7 +261,11 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
 
   const fallback = (exchange: WebSocketChannelExchange) => ({ frames: exchange.fallback(), complete: Effect.void })
 
-  const start = Effect.fn("WebSocketPool.start")(function* (owner: State, input: WebSocketChannelExchange) {
+  const start = Effect.fn("WebSocketPool.start")(function* (
+    owner: State,
+    input: WebSocketChannelExchange,
+    options: Options,
+  ) {
     if (owner.closed) return yield* ownerClosed("Session WebSocket owner is closed", "queue")
     if (owner.httpFallback) return fallback(input)
     const selected = settings.onHandshake
@@ -322,10 +327,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       ))
     if (!socket) return fallback(exchange)
 
-    if (socket.pending) {
-      socket.pending = undefined
-      socket.checkpoint = undefined
-    }
+    if (socket.pending) socket.pending = socket.checkpoint = undefined
     const create = yield* exchange.driver.create(socket.checkpoint).pipe(
       Effect.tapError(() => closeSocket(owner, socket)),
       Effect.onInterrupt(() => closeSocket(owner, socket)),
@@ -373,7 +375,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     let terminal: ChannelObservation | undefined
     const token = {}
     // The request's chunk timeout; reasoning models can stream nothing for several minutes while still working.
-    const idleTimeout = timeoutConfig(exchange.request?.http?.timeout).chunk ?? 30 * 60 * 1000
+    const idleTimeout = options.idleTimeout ?? timeoutConfig(exchange.request?.http?.timeout).chunk ?? 30 * 60 * 1000
     const frames = Stream.fromQueue(active.queue).pipe(
       Stream.timeoutOrElse({
         duration: idleTimeout === false ? Duration.infinity : idleTimeout,
@@ -422,8 +424,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             return
           }
           yield* emit(owner, "cancellation")
-          socket.checkpoint = undefined
-          socket.pending = undefined
+          socket.checkpoint = socket.pending = undefined
           yield* poison(
             owner,
             socket,
@@ -493,7 +494,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         },
         frames: Stream.unwrap(
           Effect.acquireRelease(owner.lock.take(1), () => owner.lock.release(1), { interruptible: true }).pipe(
-            Effect.andThen(start(owner, exchange)),
+            Effect.andThen(start(owner, exchange, options)),
             Effect.tap((started) => Effect.sync(() => (execution = started))),
             Effect.map((started) => started.frames),
           ),

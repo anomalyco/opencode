@@ -48,9 +48,9 @@ const exchange = (
   },
 })
 
-const run = (pool: WebSocket.Pool, session: string, item: WebSocketChannelExchange) =>
+const run = (pool: WebSocket.Pool, session: string, item: WebSocketChannelExchange, idleTimeout?: number) =>
   Effect.gen(function* () {
-    const execution = yield* WebSocketPool.executor(pool, { session }).execute(item)
+    const execution = yield* WebSocketPool.executor(pool, { session, idleTimeout }).execute(item)
     return Array.from(yield* Stream.runCollect(execution.frames.pipe(Stream.onEnd(execution.complete))))
   }).pipe(Effect.scoped)
 
@@ -159,7 +159,7 @@ describe("WebSocket pool", () => {
     }),
   )
 
-  it.effect("times out a call after the request's chunk timeout", () =>
+  it.effect("times out a call after its idle timeout", () =>
     Effect.gen(function* () {
       const pool = yield* WebSocket.pool({
         connector: {
@@ -174,6 +174,13 @@ describe("WebSocket pool", () => {
       yield* TestClock.adjust(100)
       const error = yield* Fiber.join(fiber)
       expect(error.reason._tag === "Transport" && error.reason.code).toBe("idle-timeout")
+      // A call's own idleTimeout wins over the request's.
+      const override = yield* run(pool, "b", { ...exchange("second"), request }, 50).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust(50)
+      expect((yield* Fiber.join(override)).reason._tag).toBe("Transport")
     }),
   )
 
