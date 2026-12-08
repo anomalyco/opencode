@@ -40,18 +40,8 @@ describe("row layout", () => {
   })
 
   test("drops before another item, or at a lane's end", () => {
-    expect(moveBefore(base(), "worktree", "line2", "branch").line2).toEqual([
-      "projectName",
-      "worktree",
-      "branch",
-      "server",
-    ])
-    expect(moveBefore(base(), "projectName", "line2", undefined).line2).toEqual([
-      "worktree",
-      "branch",
-      "server",
-      "projectName",
-    ])
+    expect(moveBefore(base(), "worktree", "line2", "branch").line2).toEqual(["projectName", "worktree", "branch"])
+    expect(moveBefore(base(), "projectName", "line2", undefined).line2).toEqual(["worktree", "branch", "projectName"])
     expect(moveBefore(base(), "time", "line1", "title").line1).toEqual(["time", "title"])
   })
 
@@ -72,11 +62,13 @@ describe("row layout", () => {
   })
 
   test("a layout saved before Line 3 reads with an empty one", () => {
-    const { line3: _, ...saved } = structuredClone(DEFAULT_ROW_LAYOUT)
+    const { line3: _, ...rest } = structuredClone(DEFAULT_ROW_LAYOUT)
 
-    expect(normalizeLayout(saved)).toEqual(DEFAULT_ROW_LAYOUT)
-    expect(moveItem(DEFAULT_ROW_LAYOUT, "server", "line3").line3).toEqual(["server"])
-    expect(layoutLines(moveItem(DEFAULT_ROW_LAYOUT, "server", "line3"))).toHaveLength(3)
+    const saved = { ...rest, line2: [...rest.line2, "server" as const] }
+
+    expect(normalizeLayout(saved)).toEqual({ ...DEFAULT_ROW_LAYOUT, line2: saved.line2, line3: [] })
+    expect(moveItem(DEFAULT_ROW_LAYOUT, "server", "line2").line3).toEqual([])
+    expect(layoutLines(moveItem(DEFAULT_ROW_LAYOUT, "server", "line2"))).toHaveLength(2)
   })
 
   test("empty lines collapse, so everything on line 1 is a one-line row", () => {
@@ -85,9 +77,9 @@ describe("row layout", () => {
       base(),
     )
 
-    expect(layoutLines(base())).toHaveLength(2)
+    expect(layoutLines(base())).toHaveLength(3)
     expect(layoutLines(one)).toEqual([["title", "time", "projectName", "worktree", "branch", "server"]])
-    expect(layoutLines({ ...base(), line1: [], line2: ["title"] })).toEqual([["title"]])
+    expect(layoutLines({ ...base(), line1: [], line2: ["title"], line3: [] })).toEqual([["title"]])
   })
 
   test("nudges an item left and right within its lane, stopping at the ends", () => {
@@ -170,7 +162,7 @@ describe("row layout", () => {
     )
 
     expect(laneOf(edited.rowLayout, "server")).toBe("hidden")
-    expect(laneOf(stored.layout, "server")).toBe("line2")
+    expect(laneOf(stored.layout, "server")).toBe("line3")
   })
 
   test("compares layouts by lanes and forms", () => {

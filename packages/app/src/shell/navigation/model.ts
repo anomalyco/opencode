@@ -70,17 +70,17 @@ export type ItemForm = (typeof ITEM_FORMS)[number]
 export type RowLayout = {
   line1: RowItem[]
   line2: RowItem[]
-  /** Empty by default; only a Custom layout puts items here. */
+  /** The server's line by default. */
   line3: RowItem[]
   hidden: RowItem[]
   forms: Record<FormItem, ItemForm>
 }
 
-/** Detailed rows: the Inbox card's two lines. */
+/** Detailed rows: title and time, then project, worktree and branch, then the server on a line of its own. */
 export const DEFAULT_ROW_LAYOUT: RowLayout = {
   line1: ["title", "time"],
-  line2: ["projectName", "worktree", "branch", "server"],
-  line3: [],
+  line2: ["projectName", "worktree", "branch"],
+  line3: ["server"],
   hidden: ["subagents"],
   forms: { branch: "name", worktree: "icon", server: "name", projectName: "name" },
 }

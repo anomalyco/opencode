@@ -539,14 +539,9 @@ function RowLines(props: {
   const namedProject = () => props.flush && !props.underProject && props.layout.forms.projectName !== "text"
 
   const lines = () => {
-    const shown = layoutLines(props.layout).map((line) => line.filter(shows))
-
-    // The server takes a line of its own rather than squeezing the project and branch names beside it.
-    const split = shown.some((line) => line.includes("server") && line.length > 1)
-
-    const all = split ? [...shown.map((line) => line.filter((item) => item !== "server")), ["server" as const]] : shown
-
-    return all.filter((line) => line.length > 0)
+    return layoutLines(props.layout)
+      .map((line) => line.filter(shows))
+      .filter((line) => line.length > 0)
   }
 
   const inSlot = () => SLOT_STATUSES.includes(status()) && lines().some((line) => line.includes("time"))
