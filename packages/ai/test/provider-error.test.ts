@@ -127,7 +127,11 @@ describe("provider error classification", () => {
     const rawBody = JSON.stringify({ error: { message, code: "user_request_timeout" } })
     const failures = [
       classifyProviderFailure({ message, rawBody, status: 408 }),
-      classifyProviderFailure({ message: "Request Timeout", rawBody, status: 408 }),
+      classifyProviderFailure({
+        message: "Request Timeout",
+        rawBody: JSON.stringify({ error: { message: "Request Timeout", code: "user_request_timeout" } }),
+        status: 408,
+      }),
       classifyProviderFailure({ message, status: 408 }),
     ]
     expect(failures).toEqual(
