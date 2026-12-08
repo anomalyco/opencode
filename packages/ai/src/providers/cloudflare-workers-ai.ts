@@ -27,7 +27,9 @@ export const cloudflareWorkersAI = ({
     baseURL: CloudflareShared.baseURL(location, ID, "CloudflareWorkersAI"),
     auth,
     apis: {
-      language: OpenAIChat.api.with<OpenAINativeOptionsInput>({}),
+      language: OpenAIChat.api.with<OpenAINativeOptionsInput>({
+        compatibility: CloudflareShared.workersAICompatibility,
+      }),
       image: CloudflareWorkersAIImages.api.with({ baseURL: run }),
       decision: CloudflareRunDecisions.api.with({ baseURL: run }),
     },
