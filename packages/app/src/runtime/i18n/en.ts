@@ -258,6 +258,7 @@ export const dict = {
   "dialog.provider.accounts.add": "Add account",
   "dialog.provider.accounts.connected": "Connected accounts",
   "dialog.provider.accounts.removeConfirm": "Remove {{account}}?",
+  "dialog.provider.accounts.signOutIdentity": "Sign out of {{identity}} everywhere?",
   "dialog.provider.accounts.remove": "Remove",
   "dialog.provider.accounts.options": "{{account}} options",
   "provider.connect.copyFailed": "Couldn't copy to the clipboard",
