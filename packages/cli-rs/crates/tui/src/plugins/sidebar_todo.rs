@@ -30,8 +30,9 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         let changed = &cx.input.changed;
         let mut last = last.borrow_mut();
         let fresh = changed.all || changed.local || last.as_ref().is_none_or(|last| last.session != session);
+        // A fresh read keeps the list it read at the tail, while the transcript is away from it.
         let last = match &mut *last {
-            Some(last) if !fresh => last,
+            Some(last) if last.session == session => last,
             last => last.insert(Last { session: session.to_owned(), boundary: None, input: None, source: None }),
         };
         if !last.update(cx.read, changed, fresh) && !fresh {
@@ -76,7 +77,8 @@ impl Last {
                 read.message(&self.session, id, &mut |message| messages |= message.is_some_and(writes_todos));
             }
         }
-        if !messages {
+        // Away from the tail, the loaded messages are older history: the list read at the tail stands.
+        if !messages || !read.at_tail(&self.session) {
             return false;
         }
         let mut same = true;

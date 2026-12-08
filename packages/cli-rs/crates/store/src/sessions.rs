@@ -8,7 +8,7 @@ use crate::changes::Touched;
 use crate::core::{Effect, Info, Ticket};
 use crate::inbox::{PendingUpdate, now};
 use crate::location::Location;
-use crate::messages::{HeadRead, Transcript, from_event};
+use crate::messages::{Cut, HeadRead, Transcript, from_event};
 use crate::reads::{Read, ReadKey, ReadState, SessionRead, SessionReads};
 use crate::state::{Compacting, Error, Overlay, SessionStatus, State};
 
@@ -70,6 +70,13 @@ pub(crate) struct Session {
     pub(crate) transcript: Option<Transcript>,
     /// The cursor of the next older page, while older pages remain.
     pub(crate) cursor: Option<String>,
+    /// The cursor's pages list oldest first: a cut of a page `Home` or a newer page read left it.
+    pub(crate) cursor_asc: bool,
+    /// The cursor of the next newer page, and whether its pages list oldest first, while the transcript stops short of
+    /// the newest message: live events then add no rows, and no head read runs.
+    pub(crate) newer: Option<(String, bool)>,
+    /// Where the transcript may be cut: the edges of the pages it holds.
+    pub(crate) cuts: Vec<Cut>,
     /// How much of `transcript` is anchored to `cursor`.
     pub(crate) anchored: Anchor,
     /// An older-page load runs.
@@ -204,6 +211,9 @@ impl Session {
             family,
             transcript,
             cursor,
+            cursor_asc: _,
+            newer,
+            cuts,
             anchored,
             loading,
             pending,
@@ -225,6 +235,8 @@ impl Session {
             && family.is_empty()
             && transcript.is_none()
             && cursor.is_none()
+            && newer.is_none()
+            && cuts.is_empty()
             && *anchored == Anchor::None
             && !loading
             && pending.is_empty()
@@ -430,10 +442,12 @@ impl State {
         session.family.iter().map(|member| self.session(member).map_or(0.0, |info| info.cost)).sum()
     }
 
-    /// The cursor of the page before the loaded messages of `session`, while older ones remain: a
-    /// `session.message.list` from it, of any type, lists what the loaded messages leave out.
+    /// The cursor of the page before the loaded messages of `session`, while older ones remain and the loaded ones
+    /// reach the newest: a `session.message.list` from it, of any type, lists what the loaded messages leave out, newest
+    /// first.
     pub fn older_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> Option<&str> {
-        self.sessions.get(session.as_ref())?.cursor.as_deref()
+        let session = self.sessions.get(session.as_ref())?;
+        session.cursor.as_deref().filter(|_| !session.cursor_asc && session.newer.is_none())
     }
 
     pub fn status(&self, id: &(impl AsRef<str> + ?Sized)) -> SessionStatus {
@@ -510,7 +524,8 @@ impl State {
         session.status = None;
         session.head_read = None;
         session.transcript = None;
-        session.cursor = None;
+        (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
+        session.cuts = Vec::new();
         session.anchored = Anchor::None;
         session.loading = false;
         session.pending = Vec::new();
@@ -553,6 +568,7 @@ impl State {
             || session.head_read.is_some()
             || session.message_load.is_some()
             || session.cursor.is_some()
+            || session.newer.is_some()
             || matches!(session.reads[SessionRead::Messages], ReadState::Done);
         if session.life.unacknowledged() || !held {
             return;
@@ -563,7 +579,8 @@ impl State {
         session.reads[SessionRead::Messages].invalidate();
         session.message_load = None;
         session.head_read = None;
-        session.cursor = None;
+        (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
+        session.cuts = Vec::new();
         session.anchored = Anchor::None;
         session.loading = false;
         if let Some(transcript) = &mut session.transcript {

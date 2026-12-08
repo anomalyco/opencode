@@ -6,7 +6,7 @@
 use opencode_api::generated::*;
 
 use crate::location::{Catalog, Loaded, Location};
-use crate::messages::{HeadPages, Page, StreamPart};
+use crate::messages::{HeadPages, Older, Page, StreamPart, WindowRead};
 use crate::reads::{LocationKey, ReadKey};
 use crate::sessions::{Outcome, SessionKey};
 use crate::state::{Error, State};
@@ -51,13 +51,14 @@ pub(crate) enum Completion {
         message: SessionMessageID,
         result: Result<SessionMessageInfo, Error>,
     },
-    /// Older messages, oldest last, read from `page`, and the cursor after them.
+    /// Older messages read from `page`.
     Older {
         session: SessionID,
         page: Page,
-        fetched: Vec<SessionMessageInfo>,
-        next: Option<String>,
+        older: Older,
     },
+    /// A page that moves a window away from the tail.
+    Window(WindowRead, SessionMessagesResponse),
     /// The older-page load `token` ended.
     OlderEnded {
         session: SessionID,
@@ -316,6 +317,7 @@ impl Completion {
             Self::Renamed { .. }
             | Self::Missing(_)
             | Self::Older { .. }
+            | Self::Window(..)
             | Self::OlderEnded { .. }
             | Self::Prompted { .. }
             | Self::PermissionReplied { .. }
@@ -340,7 +342,8 @@ impl State {
                 self.complete_message(&session, incarnation, item)
             }
             Completion::Restored { session, message, result: Ok(item) } => self.restore_files(&session, &message, item),
-            Completion::Older { session, page, fetched, next } => self.complete_older(&session, &page, fetched, next),
+            Completion::Older { session, page, older } => self.complete_older(&session, &page, older),
+            Completion::Window(read, page) => self.complete_window(read, page, effects),
             Completion::OlderEnded { session, token } => self.end_older(&session, token),
             Completion::Pending(read, result) => self.complete_pending(read, result, effects),
             Completion::Prompted { session, token, id, fresh, failed } => {

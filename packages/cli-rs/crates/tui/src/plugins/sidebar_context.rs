@@ -24,8 +24,9 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         let changed = &cx.input.changed;
         let mut last = last.borrow_mut();
         let fresh = changed.all || last.as_ref().is_none_or(|last| last.session != session);
+        // A fresh read keeps the usage it read at the tail, while the transcript is away from it.
         let last = match &mut *last {
-            Some(last) if !fresh => last,
+            Some(last) if last.session == session => last,
             last => last.insert(Last::new(session)),
         };
         let model = last.update(cx.read, changed, fresh);
@@ -127,7 +128,8 @@ impl Last {
                 read.message(&self.session, id, &mut |message| stale = message.map(mark) != Some(*was));
             }
         }
-        if stale {
+        // Away from the tail, the loaded messages are older history: the usage read at the tail stands.
+        if stale && read.at_tail(&self.session) {
             (self.usage, self.from) = match self.location {
                 Some(_) => {
                     let mut found = (None, 0);

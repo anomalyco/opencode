@@ -52,10 +52,17 @@ impl<T> Latest<T> {
     }
 }
 
-/// [`Latest`] over the loaded messages: their answer, or what it still needs and the cursor to the older ones.
+/// [`Latest`] over the loaded messages: their answer, or what it still needs and the cursor to the older ones (none
+/// to list the session from its newest message).
 pub enum Scan<T> {
     Found(Option<T>),
-    Older(Latest<T>, String),
+    Older(Latest<T>, Option<String>),
+}
+
+/// Whether the loaded messages of `session` run from the newest one back to where [`State::older_messages`] lists on.
+/// When they do not (the reader paged away from the tail), a reader of the whole session lists it from the server.
+pub fn reaches_tail(state: &State, session: &SessionID) -> bool {
+    !state.has_newer_messages(session) && state.has_more_messages(session) == state.older_messages(session).is_some()
 }
 
 impl<T> Scan<T> {
@@ -68,7 +75,7 @@ impl<T> Scan<T> {
     ) -> Self {
         let mut latest = Latest::new(boundary);
         match (latest.feed(messages.iter().rev(), pick), cursor) {
-            (None, Some(cursor)) => Self::Older(latest, cursor.to_owned()),
+            (None, Some(cursor)) => Self::Older(latest, Some(cursor.to_owned())),
             (None, None) => Self::Found(latest.end()),
             (found, _) => Self::Found(found),
         }
@@ -78,6 +85,9 @@ impl<T> Scan<T> {
     pub fn of(state: &State, session: &SessionID, pick: fn(&SessionMessageInfo) -> Option<T>) -> Self {
         let revert = state.session(session).and_then(|info| info.revert.as_ref());
         let boundary = revert.map(|revert| revert.message_id.as_str());
+        if !reaches_tail(state, session) {
+            return Self::Older(Latest::new(boundary), None);
+        }
         Self::new(state.messages(session), boundary, state.older_messages(session), pick)
     }
 
@@ -139,30 +149,31 @@ impl Pages for Client {
 }
 
 /// Feeds `feed` the messages of `session` older than its loaded ones, a page at a time and newest first, from the
-/// store's `cursor` (`State::older_messages`) until it breaks or none are left. `kind` keeps one type of message.
+/// store's `cursor` (`State::older_messages`), or from the newest without one, until it breaks or none are left.
+/// `kind` keeps one type of message.
 pub async fn older<T>(
     pages: &impl Pages,
     session: &SessionID,
-    cursor: String,
+    mut cursor: Option<String>,
     kind: Option<MessageListInputType>,
     mut feed: impl FnMut(Vec<SessionMessageInfo>) -> ControlFlow<T>,
 ) -> Result<Option<T>, Error> {
-    let mut cursor = Some(cursor);
-    while let Some(next) = cursor {
+    loop {
         let input = MessageListInput {
             session_id: session.clone(),
             limit: Some(200),
-            cursor: Some(next),
+            cursor,
             r#type: kind.clone(),
             order: None,
         };
         let page = pages.page(input).await?;
-        cursor = page.cursor.next.flatten();
+        let next = page.cursor.next.flatten().filter(|_| !page.data.is_empty());
         if let ControlFlow::Break(found) = feed(page.data) {
             return Ok(Some(found));
         }
+        let Some(next) = next else { return Ok(None) };
+        cursor = Some(next);
     }
-    Ok(None)
 }
 
 #[cfg(test)]
@@ -232,7 +243,7 @@ mod tests {
         let copy =
             Scan::new(&history[loaded..], boundary, cursor.as_deref(), reply).finish(&server, &session, None, reply);
         let timeline = match &cursor {
-            Some(cursor) => older_prompts(&server, &session, cursor.clone(), prompts(&history[loaded..]))
+            Some(cursor) => older_prompts(&server, &session, Some(cursor.clone()), prompts(&history[loaded..]))
                 .now_or_never()
                 .unwrap()
                 .unwrap(),
