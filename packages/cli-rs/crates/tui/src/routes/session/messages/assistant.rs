@@ -16,8 +16,7 @@ pub struct TextPart {
     root: View,
     markdown: Markdown,
     _links: Rc<Links>,
-    /// Whether the inline hook is on: once the text first may hold inline math or a session ID.
-    hooked: Cell<bool>,
+    /// Hook-free until the text first may hold inline math or a session ID.
     find: FindMarkdown,
     streaming: Cell<bool>,
     /// The videos the text names, under it, while the transcript shows media.
@@ -48,8 +47,7 @@ impl TextPart {
             root,
             markdown,
             _links: links,
-            hooked: Cell::new(false),
-            find: FindMarkdown::default(),
+            find: FindMarkdown::hook_free(),
             streaming: Cell::new(true),
             images,
             asked: RefCell::default(),
@@ -106,9 +104,11 @@ impl TextPart {
     ) {
         let text = part.text.trim();
         self.root.visible(!text.is_empty());
-        if !self.hooked.get() && (opencode_ui::markdown::may_hold_math(text, cx.renderers) || text.contains("ses_")) {
+        if self.find.is_hook_free()
+            && (opencode_ui::markdown::may_hold_math(text, cx.renderers) || text.contains("ses_"))
+        {
             self._links.hook(cx.tui, cx.renderers);
-            self.hooked.set(true);
+            self.find.hooked();
         }
         self.markdown.conceal(cx.conceal);
         let streaming = message.time.completed.is_none();

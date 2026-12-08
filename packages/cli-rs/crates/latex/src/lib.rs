@@ -37,11 +37,15 @@ fn register(setup: &mut Setup, shown: Shown) {
     let render = Rc::new(renderer(shown));
     for language in ["latex", "math"] {
         let render = render.clone();
-        // Parsing alone: a formula that parses but is too large to lay out, or draws nothing, counts as drawn.
-        setup.code_block_draws(language, |code, _| check_source(code).is_ok() && parse::parse(code).is_ok());
+        setup.code_block_draws(language, |code, _| draws(code));
         setup.code_block(language, move |_, fence| render(fence));
     }
     setup.inline_math(|_, tex| inline_line(tex));
+}
+
+/// Whether a completed fence draws a formula rather than its source: laid out, as one that draws nothing shows the code.
+fn draws(code: &str) -> bool {
+    render(code).is_ok()
 }
 
 /// Renders a single row, inheriting the surrounding color except for `\textcolor`. Returns `None` on invalid TeX.
