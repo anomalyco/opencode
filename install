@@ -3,7 +3,6 @@ set -euo pipefail
 APP=opencode
 SOURCE_APP=opencode
 DEFAULT_NPM_REGISTRY="https://registry.npmjs.org"
-FALLBACK_NPM_REGISTRY="https://registry.npmmirror.com"
 
 MUTED='\033[0;2m'
 RED='\033[0;31m'
@@ -212,33 +211,13 @@ else
         esac
     }
 
-    check_package_version() {
-        local registry="$1"
-        local scope="$package_scope"
-        local status
-        status=$(curl -sL --connect-timeout 10 -o /dev/null -w "%{http_code}" "$registry/$scope%2fcli-$target/$specific_version" || true)
-        # Older clients install the minimum release before they can migrate package names.
-        if [ "$status" = "404" ] && [ -n "$requested_version" ]; then
-            scope="@opencode-ai"
-            status=$(curl -sL --connect-timeout 10 -o /dev/null -w "%{http_code}" "$registry/@opencode-ai%2fcli-$target/$specific_version" || true)
-        fi
-        checked_package_name="$scope/cli-$target"
-        checked_http_status="$status"
-    }
-
     npm_registry=$(resolve_npm_registry)
-    check_package_version "$npm_registry"
-    package_name="$checked_package_name"
-    http_status="$checked_http_status"
-
-    # Only fall back to npmmirror when using the default public npm registry.
-    if [ "$http_status" != "200" ] && [ "$npm_registry" = "$DEFAULT_NPM_REGISTRY" ]; then
-        check_package_version "$FALLBACK_NPM_REGISTRY"
-        if [ "$checked_http_status" = "200" ]; then
-            npm_registry="$FALLBACK_NPM_REGISTRY"
-            package_name="$checked_package_name"
-            http_status="$checked_http_status"
-        fi
+    package_name="$package_scope/cli-$target"
+    http_status=$(curl -sL --connect-timeout 10 -o /dev/null -w "%{http_code}" "$npm_registry/$package_scope%2fcli-$target/$specific_version" || true)
+    # Older clients install the minimum release before they can migrate package names.
+    if [ "$http_status" = "404" ] && [ -n "$requested_version" ]; then
+        package_name="@opencode-ai/cli-$target"
+        http_status=$(curl -sL --connect-timeout 10 -o /dev/null -w "%{http_code}" "$npm_registry/@opencode-ai%2fcli-$target/$specific_version" || true)
     fi
 
     if [ "$http_status" = "404" ]; then
@@ -371,21 +350,6 @@ download_with_progress() {
     return $ret
 }
 
-download_file() {
-    local download_url="$1"
-    local output="$2"
-
-    if [[ "$os" != "windows" ]] && [ -t 2 ] && download_with_progress "$download_url" "$output"; then
-        return 0
-    fi
-
-    # Fallback to standard curl on Windows, non-TTY environments, or if custom progress fails
-    local ret=0
-    # Redirect in bash instead of passing -o to curl so confined builds (e.g. snap) don't need host /tmp access.
-    curl -f -# -L --connect-timeout 10 "$download_url" > "$output" || ret=$?
-    return "$ret"
-}
-
 download_and_install() {
     print_message info "\n${MUTED}Installing ${NC}$APP ${MUTED}version: ${NC}$specific_version"
     local tmp_dir="${TMPDIR:-/tmp}/opencode_install_$$"
@@ -395,22 +359,18 @@ download_and_install() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
-    local ret=0
-    download_file "$url" "$tmp_dir/$filename" || ret=$?
-    # Only fall back to npmmirror when using the default public npm registry.
-    if [ "$ret" -ne 0 ] && [ "$ret" -ne 23 ] && [ "$npm_registry" = "$DEFAULT_NPM_REGISTRY" ]; then
-        npm_registry="$FALLBACK_NPM_REGISTRY"
-        url="$npm_registry/$package_name/-/$filename"
-        print_message warning "${ORANGE}Download from $DEFAULT_NPM_REGISTRY failed, retrying with $FALLBACK_NPM_REGISTRY...${NC}" >&2
-        ret=0
-        download_file "$url" "$tmp_dir/$filename" || ret=$?
-    fi
-    # curl exits 23 when it cannot write the file, usually because the temporary directory is full.
-    if [ "$ret" -eq 23 ]; then
-        print_message error "Could not write the download to $tmp_dir. Make sure it has enough free space, or set TMPDIR to another directory, then try again." >&2
-    fi
-    if [ "$ret" -ne 0 ]; then
-        exit "$ret"
+    if [[ "$os" == "windows" ]] || ! [ -t 2 ] || ! download_with_progress "$url" "$tmp_dir/$filename"; then
+        # Fallback to standard curl on Windows, non-TTY environments, or if custom progress fails
+        local ret=0
+        # Redirect in bash instead of passing -o to curl so confined builds (e.g. snap) don't need host /tmp access.
+        curl -f -# -L --connect-timeout 10 "$url" > "$tmp_dir/$filename" || ret=$?
+        # curl exits 23 when it cannot write the file, usually because the temporary directory is full.
+        if [ "$ret" -eq 23 ]; then
+            print_message error "Could not write the download to $tmp_dir. Make sure it has enough free space, or set TMPDIR to another directory, then try again." >&2
+        fi
+        if [ "$ret" -ne 0 ]; then
+            exit "$ret"
+        fi
     fi
 
     tar -xzf "$tmp_dir/$filename" -C "$tmp_dir"
