@@ -2639,7 +2639,9 @@ pub trait Read {
     }
     /// Calls `visit` with the loaded messages of session `id`, oldest first; empty when none are loaded. In process
     /// the host lends its own list. They hold no provider replay state: no `native` (a completed compaction's is
-    /// `{ "messages": true }` when the provider kept a window), `snapshot`, `rawFinish` or running tool `data`.
+    /// `{ "messages": true }` when the provider kept a window), `snapshot`, `rawFinish` or running tool `data`. A
+    /// user file the server keeps as a blob (`experimental.media_blob`) holds its `media:<hash>` ref in `data`;
+    /// `experimental_media_get` reads its bytes.
     fn messages(&self, _id: &str, visit: &mut dyn FnMut(&[SessionMessageInfo])) {
         visit(&[]);
     }

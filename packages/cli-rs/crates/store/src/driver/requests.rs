@@ -101,7 +101,7 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
         order: Some(MessageListInputOrder::Desc),
         ..Default::default()
     };
-    let newest = remote.client().message_list(&input).await.map_err(Error::new)?;
+    let newest = remote.media().message_list(&input).await.map_err(Error::new)?;
     let mut data = newest.data;
     let mut next = newest.cursor.next.flatten();
     // More than one page arrived while its events were missed, so messages lie between the newest page and the
@@ -122,7 +122,7 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
             cursor: Some(cursor),
             ..Default::default()
         };
-        let page = remote.client().message_list(&input).await.map_err(Error::new)?;
+        let page = remote.media().message_list(&input).await.map_err(Error::new)?;
         data.extend(page.data);
         next = page.cursor.next.flatten();
     }
@@ -135,7 +135,7 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
         None => Vec::new(),
     };
     let refreshed: HashMap<String, SessionMessageInfo> = try_join_all(unsettled.into_iter().map(|message_id| {
-        let client = remote.client().clone();
+        let client = remote.media().clone();
         let session_id = head.session.clone();
         async move {
             let input = SessionMessageGetInput { session_id, message_id };
@@ -159,7 +159,7 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
 impl Fetch for MessageRead {
     async fn fetch(self, remote: &Remote) -> Completion {
         let input = SessionMessageGetInput { session_id: self.session.clone(), message_id: self.message };
-        let result = remote.client().session_message_get(&input).await.map_err(Error::new);
+        let result = remote.media().session_message_get(&input).await.map_err(Error::new);
         Completion::Message { session: self.session, incarnation: self.incarnation, result }
     }
 }
@@ -507,7 +507,7 @@ async fn load_pages(
                 cursor: Some(cursor),
                 ..Default::default()
             };
-            let request = remote.client().message_list(&input);
+            let request = remote.media().message_list(&input);
             let response = match cancel {
                 None => request.await,
                 Some(token) => tokio::select! {

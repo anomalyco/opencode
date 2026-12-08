@@ -473,7 +473,7 @@ fn sync_sidebar_edge(tui: &Tui) {
 /// Registers [`TOGGLE_TABS`] titled with what it will do, in place of the last.
 fn install_rail_command(tui: &Tui) {
     let weak = tui.weak();
-    let enabled = Condition::when(bind!(weak, |tui| tabs_toggle_available(&tui)));
+    let enabled = Condition::when(bind!(weak, |tui| tabs_toggle_available(&tui) && !tui.media.viewer_open()));
     let command = TuiCommand::new(
         TOGGLE_TABS,
         bind!(weak, |tui, _: Option<&str>, _: Option<&opentui::input::KeyEvent>| { toggle_rail(&tui) }),
@@ -852,6 +852,7 @@ fn install_commands(tui: &Rc<Tui>) {
     };
     let right_pane = Condition::when(bind!(weak, |tui| {
         !tui.dialogs.is_open()
+            && !tui.media.viewer_open()
             && tui
                 .frame
                 .session()

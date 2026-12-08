@@ -208,6 +208,8 @@ fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration:
     ];
     let (view, handle) = select::select(cx, props);
     select.replace(Some(handle.clone()));
+    // `on_select` holds `select`; closing takes the select out, which ends the cycle.
+    cx.on_close(opentui::keymap::Disposer::new(move || drop(select.take())));
     if !filter.is_empty() && !cx.rebuilt() {
         handle.set_filter(filter);
     }
