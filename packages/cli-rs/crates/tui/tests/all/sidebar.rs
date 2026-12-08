@@ -3,6 +3,7 @@
 use crate::support::{self, DIRECTORY, Fake, deref_harness, list};
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use opencode_plugin::{Host, SlotInput, slot};
 use opencode_tui::{Deps, Route};
@@ -271,11 +272,11 @@ fn hides_onboarding_for_a_connected_integration_or_configured_provider() {
     assert!(keyless.contains("Getting started"), "{keyless}");
 }
 
-// Quiet, the toggle keeps the sidebar's shown state in `layout`; a later change of `session.sidebar` must still win.
+// The toggle keeps the sidebar's shown state in `layout`; a later change of `session.sidebar` must still win.
 #[test]
-fn quiet_the_last_toggle_or_sidebar_setting_wins() {
+fn the_last_toggle_or_sidebar_setting_wins() {
     use opencode_tui::dialogs::settings;
-    let config = json!({ "animations": false, "experimental": { "quiet-chrome": true } });
+    let config = json!({ "animations": false });
     let deps = Deps {
         config: support::config(support::decode(&config.to_string())),
         ..support::deps(Arc::new(Fake::new(|seen| support::base(seen, DIRECTORY))))
@@ -301,5 +302,51 @@ fn quiet_the_last_toggle_or_sidebar_setting_wins() {
         h.app.render();
         let shown = h.app.text().contains("Getting started");
         assert_eq!(shown, expected, "step {step}, after {action}:\n{}", h.app.text());
+    }
+}
+
+// For any moves, wheel steps, focus changes and pauses, the hidden sidebar's bar shows exactly while the terminal has
+// the focus and the pointer was last seen on it, less than a second ago.
+#[test]
+fn an_edge_bar_shows_only_under_a_pointer_that_is_still_there() {
+    let config = json!({ "animations": false });
+    let deps = Deps {
+        config: support::config(support::decode(&config.to_string())),
+        ..support::deps(Arc::new(Fake::new(|seen| support::base(seen, DIRECTORY))))
+    };
+    let h = support::mount(100, 30, deps);
+    h.wait_for("ctrl+p commands");
+    let (mut focused, mut rested, mut seed) = (true, None::<u64>, 0x2545_f491_u32);
+    for step in 0..400 {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let (action, pick) = (seed >> 16 & 3, seed >> 20);
+        match action {
+            0 | 1 => {
+                let x = [99, 98, 60][pick as usize % 3];
+                let y = 5 + (pick % 10) as u16;
+                if action == 0 {
+                    h.app.hover(x, y)
+                } else {
+                    h.app.scroll(x, y, true)
+                }
+                // A wheel step moves the hover once its frame is out.
+                h.app.render();
+                rested = (focused && x >= 98).then_some(0);
+            }
+            2 => {
+                let pause = u64::from(pick % 12) * 100;
+                h.app.advance(Duration::from_millis(pause));
+                rested = rested.map(|rested| rested + pause);
+            }
+            _ => {
+                focused = pick % 2 == 0;
+                h.app.dispatch(opentui::input::Event::Focus(focused));
+                rested = None;
+            }
+        }
+        let frame = h.app.render();
+        let bg = |x| frame.cell(x, 4).map(|cell| cell.bg);
+        let shown = bg(99) != bg(98);
+        assert_eq!(shown, rested.is_some_and(|rested| rested < 1000), "step {step}, action {action}");
     }
 }

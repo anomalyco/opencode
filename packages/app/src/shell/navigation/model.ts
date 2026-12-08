@@ -14,6 +14,14 @@ export const GROUP_BYS = ["none", "status", "project", "server"] as const
 
 export type GroupBy = (typeof GROUP_BYS)[number]
 
+/** Group by choices to offer: Server only once there are two servers to group by. */
+export const groupBysFor = (servers: number) =>
+  servers > 1 ? [...GROUP_BYS] : GROUP_BYS.filter((value) => value !== "server")
+
+/** The grouping the list uses. Server with one server reads as None, and the saved choice returns with a second server. */
+export const effectiveGroupBy = (groupBy: GroupBy, servers: number): GroupBy =>
+  groupBy === "server" && servers < 2 ? "none" : groupBy
+
 /** Compact is the one-line `TabNavItem`; Detailed renders `DEFAULT_ROW_LAYOUT`; Custom renders `rowLayout`. */
 export const ROW_DETAILS = ["compact", "detailed", "custom"] as const
 
@@ -54,7 +62,7 @@ export const LANES = ["line1", "line2", "line3", "hidden"] as const
 export type Lane = (typeof LANES)[number]
 
 /** Items that can show as an icon alone or as an icon and a name. Below 200 px they always show as icons. */
-export const FORM_ITEMS = ["branch", "server"] as const
+export const FORM_ITEMS = ["branch", "worktree", "server"] as const
 
 export type FormItem = (typeof FORM_ITEMS)[number]
 
@@ -77,7 +85,7 @@ export const DEFAULT_ROW_LAYOUT: RowLayout = {
   line2: ["projectName", "worktree", "branch", "server"],
   line3: [],
   hidden: ["subagents"],
-  forms: { branch: "name", server: "name" },
+  forms: { branch: "name", worktree: "icon", server: "name" },
 }
 
 /** A Custom layout before you change it: Detailed's lines, with the branch as an icon whose name is its tooltip. */
@@ -206,14 +214,8 @@ export type NavigationGroups = {
 
 export const EMPTY_NAVIGATION_GROUPS: NavigationGroups = { groups: [], membership: {}, order: [] }
 
-/** Temporary, from the Customize menu only; never saved. Project ids are `navigationKey(server, projectID)` or "none". */
-export type NavigationFilters = { query: string; status: Status[]; project: string[]; server: ServerConnection.Key[] }
-
-export const EMPTY_FILTERS: NavigationFilters = { query: "", status: [], project: [], server: [] }
-
 /** Window-local view state the list owns (not persisted settings). */
 export type NavigationViewState = {
-  filters: NavigationFilters
   /** Collapsed section ids. */
   collapsed: Record<string, boolean>
   /** Extra rows revealed per section id by Show more. */
@@ -313,10 +315,8 @@ export type ListView = {
   sections: Section[]
   /** Every rendered row key in display order: keyboard navigation and ⌘1–9 follow it. */
   order: RowKey[]
-  /** No session at all (before filters). */
+  /** No session at all. */
   empty: boolean
-  /** Sessions exist but filters hide them all. */
-  filteredOut: boolean
 }
 
 /** The current layout, read once on first enable. Values as the settings accessors return them. */

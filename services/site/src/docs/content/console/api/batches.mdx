@@ -46,12 +46,12 @@ Authorization: Bearer <token>
 
 A batch is one model, one endpoint format, and a list of requests.
 
-| Field               | Required | Value                                                                         |
-| ------------------- | -------- | ----------------------------------------------------------------------------- |
-| `endpoint`          | Yes      | `/v1/messages`, `/v1/chat/completions`, `/v1/responses`, or `/v1/embeddings`. |
-| `model`             | Yes      | The model every request runs on, such as `claude-haiku-5-5`.                  |
-| `requests`          | Yes      | 1 to 50,000 `{ custom_id, body }` objects.                                    |
-| `completion_window` | No       | `24h`, the only window.                                                       |
+| Field               | Required | Value                                                                                                                                |
+| ------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `endpoint`          | Yes      | `/v1/messages`, `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings`, or `/v1/images/generations` ([images](#generate-images)). |
+| `model`             | Yes      | The model every request runs on, such as `claude-haiku-5-5`.                                                                         |
+| `requests`          | Yes      | 1 to 50,000 `{ custom_id, body }` objects.                                                                                           |
+| `completion_window` | No       | `24h`, the only window.                                                                                                              |
 
 Each `body` is an ordinary request in the endpoint's format, as you'd send it to the
 [Inference API](/console/api/inference#endpoints). Leave out its `model`, or set it to the batch's. `stream` is ignored.
@@ -92,6 +92,48 @@ The batch is accepted with `202` and returned with `status` `validating` or `in_
 
 Each request follows the workspace's model rules, as it would if sent on its own. A batch with one request that can't be
 sent is refused whole, with `400` naming that request.
+
+### Generate images
+
+Set `endpoint` to `/v1/images/generations` to generate images from prompts on an image model, such as
+`gemini-nano-banana-2.1` or `gpt-image-2.5-sunburst`. Each `body` is an OpenAI Images API generation request.
+
+```bash
+curl -X POST "https://opencode.ai/inference/v1/batches" \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "endpoint": "/v1/images/generations",
+    "model": "gemini-nano-banana-2.1",
+    "requests": [
+      { "custom_id": "lighthouse", "body": { "prompt": "A watercolor lighthouse at dawn.", "size": "1024x1024" } }
+    ]
+  }'
+```
+
+Every result comes back in OpenAI's Images format, whichever provider ran it, with each image in base64 in
+`data[].b64_json`. OpenCode doesn't store images, so there are no image links.
+
+```json
+{
+  "custom_id": "lighthouse",
+  "response": {
+    "created": 1796721826,
+    "output_format": "jpeg",
+    "data": [{ "b64_json": "/9j/4AAQ..." }],
+    "usage": { "input_tokens": 10, "output_tokens": 2118, "total_tokens": 2128 }
+  }
+}
+```
+
+- Image batches generate from a prompt only. Image edits (`image`, `images`, `mask`), `partial_images`, and
+  `response_format: "url"` return `400`. Use the [Inference API](/console/api/inference#endpoints) for those.
+- Gemini models make one image per request: send `n: 1`, or leave it out, and add a request for each image. `size` sets
+  the aspect ratio and resolution (`1024x1024` is 1:1 at 1K, `1536x1024` is 3:2 at 2K), and OpenAI-only fields such as
+  `quality` and `background` return `400`.
+- A request that returns no image, such as one Gemini blocks for safety, has an `error` row and isn't charged.
+- Images as input work in text batches: send them in `/v1/messages`, `/v1/chat/completions`, or `/v1/responses`
+  requests as you would on their own.
 
 ## Check a batch
 
@@ -259,6 +301,7 @@ Batches run on OpenCode's paid [models](/console/models#pricing) that have a bat
 | GPT          | 50% of the model's price.                                                                   |
 | Gemini       | 50% of the model's price. Some keep cached input at full price, per their models.dev entry. |
 | Grok 4.5–4.7 | 80% of the model's price.                                                                   |
+| Image models | 50% of the model's price, on Nano Banana 2.1 and GPT Image 2.5 Sunburst.                    |
 
 - Reasoning tokens count as output.
 - A model without a batch price returns `400` saying it has no batch price.
@@ -267,7 +310,8 @@ Batches run on OpenCode's paid [models](/console/models#pricing) that have a bat
 ## Billing
 
 When you submit a batch, its estimated cost is held from your [balance](/console/billing). Each request is estimated at
-its input, with each image counted as 4,784 tokens, plus its output limit.
+its input, with each image counted as 4,784 tokens, plus its output limit. An image generation request is held at
+16,384 image tokens for each image it asks for, plus the model's per-image price if it has one.
 
 A request without an output limit gets one of 8,192 tokens (`max_completion_tokens` for Chat Completions,
 `max_output_tokens` for Responses). Set your own limit for longer answers; the hold grows with it. Grok models'

@@ -4130,6 +4130,141 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const countImages = (request: LLMRequest) =>
+      request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
+    s.currentModel = testModel("cf-capped-images", { context: 200_000, output: 8_000 })
+    yield* s.llm.push(
+      TestLLM.text("Answer 1", "a1"),
+      TestLLM.text("Answer 2", "a2"),
+      TestLLM.text("Answer 3", "a3"),
+      Stream.fail(
+        new AIError({
+          reason: classifyProviderFailure({
+            message: "Invalid data for image - reason too many images in request (max 4)",
+            status: 400,
+          }),
+        }),
+      ),
+      TestLLM.text("Answer 4 recovered", "a4"),
+      TestLLM.text("Answer 5 cached", "a5"),
+    )
+    for (const idx of [1, 2, 3, 4]) {
+      yield* s.session.prompt({
+        sessionID,
+        text: `Turn ${idx}`,
+        files: [
+          { uri: `data:image/png;base64,${image}` },
+          ...(idx === 4 ? [{ uri: `data:image/png;base64,${image}` }] : []),
+        ],
+        resume: false,
+      })
+      yield* s.resume
+    }
+    // One more image lands at 4 kept (<= learned trigger 4) without hitting another 400.
+    yield* s.session.prompt({
+      sessionID,
+      text: "Turn 5",
+      files: [{ uri: `data:image/png;base64,${image}` }],
+      resume: false,
+    })
+    yield* s.resume
+
+    // Attempt 4 sent 5 images -> rejected (max 4) -> trimmed to target 3 -> Turn 5 sends 4.
+    expect(s.requests.map(countImages)).toEqual([1, 2, 3, 5, 3, 4])
+    // Saved history keeps all 6 original user images intact.
+    const storedFiles = (yield* s.messages)
+      .filter((message) => message.type === "user")
+      .reduce((sum, message) => sum + (message.files?.length ?? 0), 0)
+    expect(storedFiles).toBe(6)
+  })
+
+  scenario("does not retry media-limit when the request contains no matching media", function* (s) {
+    s.currentModel = testModel("cf-text-only", { context: 200_000, output: 8_000 })
+    yield* s.llm.push(
+      Stream.fail(
+        new AIError({
+          reason: classifyProviderFailure({
+            message: "Invalid data for image - reason too many images in request (max 32)",
+            status: 400,
+          }),
+        }),
+      ),
+    )
+    const exit = yield* Effect.exit(s.runPrompt("Plain text mentioning images"))
+    expect(Exit.isFailure(exit)).toBeTrue()
+    expect(s.requests).toHaveLength(1)
+  })
+
+  scenario("trims older media on payload-too-large and falls back to compaction when no media remains", function* (s) {
+    const img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const countImages = (request: LLMRequest) =>
+      request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
+    s.currentModel = testModel("byte-capped", { context: 200_000, output: 8_000 })
+    yield* s.llm.push(
+      TestLLM.text("Answer 1", "a1"),
+      TestLLM.text("Answer 2", "a2"),
+      TestLLM.text("Answer 3", "a3"),
+      Stream.fail(payloadTooLarge()),
+      TestLLM.text("Answer 4 after trim", "a4"),
+    )
+    for (const idx of [1, 2, 3, 4]) {
+      yield* s.session.prompt({
+        sessionID,
+        text: `Turn ${idx}`,
+        files: [{ uri: `data:image/png;base64,${img}` }],
+        resume: false,
+      })
+      yield* s.resume
+    }
+    expect(s.requests.map(countImages)).toEqual([1, 2, 3, 4, 1])
+
+    // Text-only payload-too-large after no media remains falls back to overflow compaction.
+    yield* s.llm.push(
+      Stream.fail(payloadTooLarge()),
+      Stream.fail(payloadTooLarge()),
+      TestLLM.text("## Objective\n- Compacted", "summary"),
+      TestLLM.text("After compact", "a5"),
+    )
+    yield* s.runPrompt("Turn 5 " + "x".repeat(4_000))
+    expect((yield* s.context).some((message) => message.type === "compaction")).toBeTrue()
+  })
+
+  scenario("strips media reactively when compaction fails with media-limit", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    s.currentModel = testModel("compact-media-limit", { context: 1_000_000, output: 32_000 })
+    yield* s.llm.push(TestLLM.text("Answer 0", "a0"))
+    yield* s.session.prompt({
+      sessionID,
+      text: "Request with image",
+      files: [{ uri: `data:image/png;base64,${image}` }],
+      resume: false,
+    })
+    yield* s.resume
+    s.requests.length = 0
+
+    yield* s.llm.push(
+      Stream.fail(
+        new AIError({
+          reason: classifyProviderFailure({
+            message: "Too many images in request: 35 > 30",
+            status: 400,
+          }),
+        }),
+      ),
+      TestLLM.text("## Objective\n- Compacted text-only", "summary"),
+    )
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    // First attempt keeps media to preserve prompt cache; second attempt omits media only after media-limit.
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[0]?.messages.some((message) => message.content.some((part) => part.type === "media"))).toBeTrue()
+    expect(userTexts(s.requests[1])[0]).toContain("[image/png omitted]")
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "completed" })
+  })
+
   scenario("refreshes preparation after overflow compaction without promoting new input", function* (s) {
     yield* setupOverflowRecovery(s)
 

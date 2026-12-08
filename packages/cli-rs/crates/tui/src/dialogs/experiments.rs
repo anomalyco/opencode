@@ -42,31 +42,6 @@ pub const EXPERIMENTS: &[Experiment] = &[
         description: "Recall only the open session's prompts with Up and Down",
         flag: None,
     },
-    Experiment {
-        id: "model-picker",
-        title: "Model picker",
-        description: "Try the model picker changes in progress, such as search by model ID and provider/model",
-        flag: None,
-    },
-    Experiment {
-        id: "model-picker-collapse",
-        title: "Model picker: older versions",
-        description: "Collapse older model versions in the model picker; needs Model picker on too",
-        flag: None,
-    },
-    Experiment {
-        id: "automations",
-        title: "Automations",
-        description: "List the server's automations with /automations",
-        flag: None,
-    },
-    Experiment { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt", flag: None },
-    Experiment {
-        id: "drawer-slide",
-        title: "Sliding drawers",
-        description: "Slide floating side panels in from their edge (with Quiet chrome)",
-        flag: None,
-    },
 ];
 
 fn enabled(tui: &Tui, experiment: &Experiment) -> bool {

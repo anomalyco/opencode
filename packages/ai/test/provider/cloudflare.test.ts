@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Message } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolCallPart, ToolResultPart } from "../../src/effect.js"
 import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -249,6 +249,32 @@ describe("Cloudflare", () => {
         messages: [{ role: "user", content: "Say hello." }],
         stream: true,
       })
+    }),
+  )
+
+  it.effect("replays tool-call-only assistant messages with empty content", () =>
+    Effect.gen(function* () {
+      const workers = CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "test-token" })
+      const gateway = CloudflareAIGateway.cloudflareAIGateway({
+        accountId: "test-account",
+        gatewayId: "test-gateway",
+        apiKey: "test-token",
+      })
+      const content = (model: ReturnType<typeof workers.model>) =>
+        compileRequest(
+          ai.request({
+            model,
+            messages: [
+              Message.user("Weather?"),
+              Message.assistant([ToolCallPart.make({ id: "call_1", name: "weather", input: {} })]),
+              Message.tool(ToolResultPart.make({ id: "call_1", name: "weather", result: "sunny" })),
+            ],
+          }),
+        ).pipe(Effect.map((prepared) => (prepared.body.messages as Array<{ content: unknown }>)[1]?.content))
+
+      expect(yield* content(workers.model("@cf/qwen/qwen3.8-27b"))).toBe("")
+      expect(yield* content(gateway.model("workers-ai/@cf/openai/gpt-oss-120b"))).toBe("")
+      expect(yield* content(gateway.model("xai/grok-4.6"))).toBeNull()
     }),
   )
 

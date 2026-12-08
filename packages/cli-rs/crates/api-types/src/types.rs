@@ -1009,6 +1009,7 @@ string_type!(PromptBase64, "`Prompt.Base64`");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PromptFileAttachment {
+    #[serde(alias = "uri")]
     pub data: PromptBase64,
     pub mime: String,
     pub source: PromptFileSource,
@@ -3125,6 +3126,267 @@ pub struct ExperimentalSessionSkillInput {
 pub struct ExperimentalSessionWaitInput {
     pub session_id: SessionID,
 }
+
+/// Input of `Client::experimental_session_context_usage`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionContextUsageInput {
+    pub session_id: SessionID,
+    pub top_items: Option<i64>,
+    pub include_text: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionContextUsageWindow {
+    pub measured: i64,
+    pub limit: i64,
+    #[serde(rename = "compactionTrigger", default, skip_serializing_if = "Option::is_none")]
+    pub compaction_trigger: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve: Option<i64>,
+    #[serde(rename = "lastOutput")]
+    pub last_output: i64,
+    #[serde(rename = "lastReasoning")]
+    pub last_reasoning: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionContextUsageCacheTokens {
+    pub input: i64,
+    #[serde(rename = "cacheRead")]
+    pub cache_read: i64,
+    #[serde(rename = "cacheWrite")]
+    pub cache_write: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionContextUsageCache {
+    pub last: SessionContextUsageCacheTokens,
+    pub session: SessionContextUsageCacheTokens,
+    pub misses: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionContextUsageMediaDim {
+    pub width: i64,
+    pub height: i64,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionContextUsageMedia {
+    pub count: i64,
+    pub bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dims: Option<Vec<SessionContextUsageMediaDim>>,
+}
+
+literal_enum! {
+/// `SessionContextUsage.PromptSource`
+SessionContextUsagePromptSource {
+    Live => "live",
+    Estimated => "estimated",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionContextUsagePromptPart {
+    pub label: String,
+    pub source: String,
+    pub chars: i64,
+    pub tokens: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionContextUsagePrompt {
+    pub source: SessionContextUsagePromptSource,
+    pub system: Vec<SessionContextUsagePromptPart>,
+    pub tools: Vec<SessionContextUsagePromptPart>,
+}
+
+literal_enum! {
+/// `SessionContextUsage.BucketID`
+SessionContextUsageBucketID {
+    Codemode => "codemode",
+    Files => "files",
+    Shell => "shell",
+    Agents => "agents",
+    Media => "media",
+    Compaction => "compaction",
+    Notices => "notices",
+    Skills => "skills",
+    AgentsGlobal => "agents_global",
+    AgentsLocal => "agents_local",
+    Mcp => "mcp",
+    CmCatalog => "cm_catalog",
+    Baseline => "baseline",
+    Reasoning => "reasoning",
+    Chat => "chat",
+}
+}
+
+literal_enum! {
+/// `SessionContextUsage.ItemRefKind`
+SessionContextUsageItemRefKind {
+    System => "system",
+    Tools => "tools",
+    Instruction => "instruction",
+    Message => "message",
+    Part => "part",
+    Compaction => "compaction",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionContextUsageItemRef {
+    pub kind: SessionContextUsageItemRefKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(rename = "messageID", default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<SessionMessageID>,
+    #[serde(rename = "partID", default, skip_serializing_if = "Option::is_none")]
+    pub part_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(rename = "toolName", default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionContextUsageBucketItem {
+    pub id: String,
+    pub label: String,
+    pub tokens: i64,
+    pub chars: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#ref: Option<SessionContextUsageItemRef>,
+    #[serde(rename = "inTok", default, skip_serializing_if = "Option::is_none")]
+    pub in_tok: Option<i64>,
+    #[serde(rename = "outTok", default, skip_serializing_if = "Option::is_none")]
+    pub out_tok: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionContextUsageBucket {
+    pub id: SessionContextUsageBucketID,
+    pub tokens: i64,
+    pub count: i64,
+    pub items: Vec<SessionContextUsageBucketItem>,
+    #[serde(rename = "inTok", default, skip_serializing_if = "Option::is_none")]
+    pub in_tok: Option<i64>,
+    #[serde(rename = "outTok", default, skip_serializing_if = "Option::is_none")]
+    pub out_tok: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionContextUsageStep {
+    pub seq: i64,
+    #[serde(rename = "messageID")]
+    pub message_id: SessionMessageID,
+    pub prompt: i64,
+    pub input: i64,
+    pub output: i64,
+    pub reasoning: i64,
+    #[serde(rename = "cacheRead")]
+    pub cache_read: i64,
+    #[serde(rename = "cacheWrite")]
+    pub cache_write: i64,
+    pub delta: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<SessionContextUsageBucketID>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionContextUsageInfo {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "throughSeq")]
+    pub through_seq: i64,
+    pub compacted: bool,
+    #[serde(rename = "compactionCount")]
+    pub compaction_count: i64,
+    #[serde(rename = "estimatedTotal")]
+    pub estimated_total: i64,
+    pub window: SessionContextUsageWindow,
+    pub cache: SessionContextUsageCache,
+    pub media: SessionContextUsageMedia,
+    pub prompt: SessionContextUsagePrompt,
+    pub buckets: Vec<SessionContextUsageBucket>,
+    pub steps: Vec<SessionContextUsageStep>,
+}
+
+/// Output of `Client::experimental_session_context_usage`.
+pub type ExperimentalSessionContextUsageOutput = SessionContextUsageInfo;
+
+/// Input of `Client::experimental_session_context_raw`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionContextRawInput {
+    pub session_id: SessionID,
+    pub include_prompt: Option<bool>,
+}
+
+literal_enum! {
+/// `SessionContextUsage.RawSlot`
+SessionContextUsageRawSlot {
+    System => "system",
+    Tools => "tools",
+    Messages => "messages",
+}
+}
+
+literal_enum! {
+/// `SessionContextUsage.RawRole`
+SessionContextUsageRawRole {
+    System => "system",
+    Tools => "tools",
+    User => "user",
+    Assistant => "assistant",
+    Tool => "tool",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionContextUsageRawPart {
+    pub index: i64,
+    pub slot: SessionContextUsageRawSlot,
+    pub wire: String,
+    pub role: SessionContextUsageRawRole,
+    pub category: SessionContextUsageBucketID,
+    pub title: String,
+    pub chars: i64,
+    pub tokens: i64,
+    #[serde(rename = "offsetTokens")]
+    pub offset_tokens: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#ref: Option<SessionContextUsageItemRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionContextUsageRawInfo {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "throughSeq")]
+    pub through_seq: i64,
+    pub source: SessionContextUsagePromptSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    #[serde(rename = "measuredPrompt")]
+    pub measured_prompt: i64,
+    pub parts: Vec<SessionContextUsageRawPart>,
+}
+
+/// Output of `Client::experimental_session_context_raw`.
+pub type ExperimentalSessionContextRawOutput = SessionContextUsageRawInfo;
 
 /// Input of `Client::experimental_session_instructions_entry_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -11239,6 +11501,8 @@ pub struct AutomationTargetObject {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AutomationTargetObject2 {
     pub subagent: AgentID,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// `Automation.Target`
@@ -11533,17 +11797,33 @@ literal_enum! {
 /// `Artifact.Capability`
 ArtifactCapability {
     Static => "static",
+    Spa => "spa",
     ServerCode => "server-code",
     Sqlite => "sqlite",
+    Kv => "kv",
+    Blob => "blob",
+    Cron => "cron",
     DurableObjects => "durable-objects",
 }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+literal_enum! {
+/// `Artifact.Visibility`
+ArtifactVisibility {
+    Local => "local",
+    Private => "private",
+    Public => "public",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactProvider {
     pub id: String,
     pub name: String,
     pub capabilities: Vec<ArtifactCapability>,
+    pub audiences: Vec<ArtifactVisibility>,
+    #[serde(rename = "defaultAudience")]
+    pub default_audience: ArtifactVisibility,
     pub default: bool,
 }
 
@@ -11582,6 +11862,8 @@ pub struct ArtifactInfo {
     pub title: String,
     pub entry: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<ArtifactVisibility>,
     pub time: ArtifactTime,
 }
 
@@ -11599,6 +11881,7 @@ pub struct ExperimentalArtifactsCreateInput {
     pub files: IndexMap<String, String>,
     pub entry: Option<String>,
     pub provider: Option<String>,
+    pub visibility: Option<ArtifactVisibility>,
     pub session_id: Option<SessionID>,
 }
 
@@ -11615,13 +11898,22 @@ pub struct ExperimentalArtifactsGetInput {
     pub location: Option<LocationQueryInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+literal_enum! {
+ArtifactContentSource {
+    Live => "live",
+    Snapshot => "snapshot",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArtifactContent {
     pub info: ArtifactInfo,
     pub files: IndexMap<String, String>,
+    pub omitted: IndexMap<String, f64>,
+    pub source: ArtifactContentSource,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExperimentalArtifactsGetOutput {
     pub location: LocationPublicRef,
     pub data: ArtifactContent,
@@ -13048,6 +13340,7 @@ ConfigEntryDocumentInfoPoliciesItemAction {
     ToolUse => "tool.use",
     ExperimentalToolAuto => "experimental.tool.auto",
     ExperimentalPermissionSave => "experimental.permission.save",
+    ExperimentalServerPair => "experimental.server.pair",
     IntegrationConnect => "integration.connect",
     IntegrationUse => "integration.use",
     McpUse => "mcp.use",
@@ -14005,6 +14298,17 @@ impl crate::TaggedError for UnauthorizedError {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ForbiddenError {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    pub message: String,
+}
+
+impl crate::TaggedError for ForbiddenError {
+    const TAG: &'static str = "ForbiddenError";
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LocationNotFoundError {
     #[serde(rename = "_tag")]
     pub tag: String,
@@ -14371,17 +14675,6 @@ pub struct McpServerNotFoundError {
 
 impl crate::TaggedError for McpServerNotFoundError {
     const TAG: &'static str = "McpServerNotFoundError";
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ForbiddenError {
-    #[serde(rename = "_tag")]
-    pub tag: String,
-    pub message: String,
-}
-
-impl crate::TaggedError for ForbiddenError {
-    const TAG: &'static str = "ForbiddenError";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

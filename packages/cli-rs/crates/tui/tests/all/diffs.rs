@@ -39,7 +39,6 @@ fn routes(diff: Value) -> Vec<MemoryRoute> {
         MemoryRoute::json("GET", "/api/vcs/diff", 200, &list(diff)),
         MemoryRoute::json("GET", "/api/session/:id/message", 200, &json!({ "data": [], "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/:id/inbox", 200, &json!({ "data": [] })),
-        MemoryRoute::json("GET", "/api/session/:id/permission", 200, &json!({ "data": [] })),
     ]
 }
 

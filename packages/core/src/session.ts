@@ -298,6 +298,7 @@ const layer = Layer.effect(
     const instances = yield* Instance.Service
     const moves = yield* SessionMove.Service
     const jobs = yield* Job.Service
+    const repl = yield* CodeModeRepl.Service
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
     const sessions = yield* Session.make()
@@ -576,9 +577,12 @@ const layer = Layer.effect(
       interrupt: sessions.operations.interrupt,
       revert: {
         stage: (input) =>
-          Effect.gen(function* () {
-            for (const runID of CodeModeRepl.backgroundRuns(input.sessionID)) yield* jobs.cancel(runID)
-            return yield* sessions.operations.revert.stage(input.sessionID, input)
+          sessions.operations.revert.stage(input.sessionID, {
+            messageID: input.messageID,
+            files: input.files,
+            beforeRestore: Effect.forEach(repl.backgroundRuns(input.sessionID), (runID) => jobs.cancel(runID), {
+              discard: true,
+            }),
           }),
         clear: sessions.operations.revert.clear,
         commit: sessions.operations.revert.commit,
@@ -593,6 +597,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
   service: Service,
   layer,
   deps: [
+    CodeModeRepl.node,
     Job.node,
     SessionEnvironment.node,
     Database.node,
