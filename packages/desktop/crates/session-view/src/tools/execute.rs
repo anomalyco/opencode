@@ -414,7 +414,7 @@ pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
         s.knobs(),
         col().key("output").w_full().pl(if flat { 0.0 } else { 20.0 }).mt(4.0).child(console(s, p, session, id, None, out)),
     );
-    c.child(if shutting { crate::disclosure::closing_holder(body) } else { body })
+    c.child(crate::disclosure::body_slot(body, shutting))
 }
 
 /// View code: a 20 pt ghost icon button (`timeline-next.css:557`, `script.tsx:66-76`) revealed

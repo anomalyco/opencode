@@ -155,8 +155,8 @@ pub fn group<S: TimelineHost>(
         let edge = rune::StreamEdge { word_fade: 0.0, ..rune::edge::FEATHER };
         let all_items = plan(steps);
         let tail_skip = s.expanded().opening_tail_skip(key);
-        let rising_tail = tail_skip.is_some();
         let skip = tail_skip.map_or(0, |n| n.min(all_items.len().saturating_sub(1)));
+        let rising_tail = skip > 0;
         let items = std::rc::Rc::new(if skip > 0 { all_items[skip..].to_vec() } else { all_items });
         let script_diffs = s.full_codemode(session);
         let flat = script_diffs && !s.flatten_code_mode();
@@ -240,14 +240,11 @@ pub fn group<S: TimelineHost>(
             })
             .virtual_rows_version(version)
             .virtual_overscan(0.5, 0.25);
-        // The rail only collapses open groups: while shutting it stays a plain line, so a click
-        // mid-fold never re-opens the group (`nested-rail.ts`, #460).
-        let rail = if open {
-            crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()))
-        } else {
-            let line = p.border.alpha(p.border.a * 0.5);
-            el().key("rail").pin(Some(2.0), Some(rail_top), None, Some(rail_bottom)).w(1.0).fill(line)
-        };
+        // The rail only collapses open groups: while shutting it goes inert without changing its
+        // `rail` -> `rail-line` node tree, so closing never morphs the 14 pt hover strip into a
+        // 1 pt filled bar (`nested-rail.ts`, #460).
+        let rail = crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()));
+        let rail = if open { rail } else { rail.inert() };
         let list = col().key("steps").w_full().pt(top_gap).pb(pb).pl(14.0).transition(rune::Transition::none()).child(rail).child(list);
         // While rising open at the pinned end, anchor the step list to the row's moving bottom so
         // items stay stationary in place while the rising header and clip uncover them from the

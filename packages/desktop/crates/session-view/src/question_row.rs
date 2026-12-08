@@ -116,7 +116,7 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, payload: &ToolPayload) -
         let answers = crate::disclosure::reveal(s.knobs(), col().key("answers").w_full().pl(12.0).pt(8.0).pb(4.0).gap(12.0).children(items));
         // Shutting, the answers' height drops now so the row springs at once, while they stay
         // painted under its clip until the fold lands.
-        c = c.child(if shutting { crate::disclosure::closing_holder(answers) } else { answers });
+        c = c.child(crate::disclosure::body_slot(answers, shutting));
     }
     c
 }

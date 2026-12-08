@@ -312,14 +312,28 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         let id = c.id.clone();
         divider = divider.role("button").expanded(open).radius(4.0).focus_default(p).hover_group_focus().cursor(Cursor::Pointer).on_press_tx(move |s: &mut S, tx: &mut Tx| press(s, tx, &id));
     }
+    let summary_gap = if open || shutting {
+        (crate::timeline::rhythm::M - under - crate::timeline::rhythm::prose_top_inset(body)).max(0.0).round()
+    } else {
+        0.0
+    };
     let mut bar = col().key("bar").w_full().child(divider);
     let mut out = col().w_full();
     if open || shutting {
         // While open it sticks to the timeline's top until the summary scrolls past, so it shuts
         // from anywhere in it; the summary softens into its fill as a tool group's steps do.
-        // Shutting from there, the summary slides away under it, never over it.
+        // Shutting from there, the summary slides away under it, never over it. Absorb solid bottom
+        // room out of `summary_gap` with a matching negative bottom margin so scrolling lines never
+        // press against `Compacted` while unstuck and closing flow heights stay unchanged.
+        const STICKY_UNDER: f32 = 12.0;
+        let pad_under = STICKY_UNDER.min(summary_gap);
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
-        bar = bar.fill(p.bg_base).sticky_top(crate::style::sticky_top()).stuck_shadow(soft);
+        bar = bar
+            .pb(pad_under)
+            .mb(-pad_under)
+            .fill(p.bg_base)
+            .sticky_top(crate::style::sticky_top())
+            .stuck_shadow(soft);
         // Stuck below the session header, the bar reaches up `rhythm::S` (16 pt, or the tighter
         // stacked-divider gap) into the `L` (32 pt) room held by the row above so scrolling
         // summary text stays covered above the words without changing unstuck row height.
@@ -339,7 +353,7 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
             .key("summary")
             .w_full()
             // Match official QuietCompaction (`compaction.tsx:176`, `gap-[var(--timeline-gap-m)]`).
-            .pt((crate::timeline::rhythm::M - under - crate::timeline::rhythm::prose_top_inset(body)).max(0.0).round())
+            .pt(summary_gap)
             .pb(if run.below == Beside::Divider { 8.0 } else { 0.0 })
             .transition(Transition::none())
             .child({

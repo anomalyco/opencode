@@ -435,7 +435,7 @@ fn pinned_tail_skip<S: TimelineHost>(s: &S, rows: usize) -> Option<usize> {
     let id = s.active_session_id().filter(|id| s.ends().at_end(id))?;
     let vh = s.ends().recall.marks(id).viewport_height()?;
     let keep = ((vh + STICK_BUFFER) / ROW_MIN_H).ceil().max(1.0) as usize;
-    Some(rows.saturating_sub(keep))
+    rows.checked_sub(keep).filter(|&skip| skip > 0)
 }
 
 /// A press handler that opens or shuts `key` on the fold's spring (`Timeline disclosures`),
@@ -514,17 +514,8 @@ pub fn row_key(key: &str) -> Option<String> {
         .or_else(|| fit("ev-", "n-"))
 }
 
-/// A closing body in a box whose layout height is zero: the row's height drops on the press
-/// frame, so its fold spring starts at once, while the body stays painted under the row's clip
-/// until `shut_secs` drops it.
-pub fn closing_holder(body: El) -> El {
-    el().key("closing-hold").w_full().h(0.0).child(body)
-}
-
 /// A disclosure's body in a wrapper that is always there: open, it lays the body out as it is,
-/// and `closing` it takes no height while the body stays painted under the row's clip. Unlike
-/// [`closing_holder`], the wrapper never takes the body's place, so the body's tree path stays
-/// the same across a shut and a re-open: it never remounts, and its fade never replays.
+/// and `closing` it takes no height while the body stays painted under the row's clip.
 pub fn body_slot(body: El, closing: bool) -> El {
     let wrap = el().key("body-wrap").w_full();
     let wrap = if closing { wrap.h(0.0) } else { wrap };
@@ -657,8 +648,7 @@ pub fn toggle_group_rows<S: TimelineHost>(key: String, hint: f32, rows: usize) -
     move |s: &mut S, tx: &mut Tx| {
         let open = s.expanded().contains(&key);
         if springing(s) && !open && let Some(skip) = pinned_tail_skip(s, rows) {
-            let secs = if skip > 0 { open_tail_secs(s.knobs()) } else { shut_secs(s.knobs()) };
-            let until = s.clock() + secs;
+            let until = s.clock() + open_tail_secs(s.knobs());
             let _ = s.expanded_mut().step(&key, Event::OpenTail { until, skip });
             // Land the sticky header's opaque `bg_base` fill immediately so steps rising under it
             // never bleed through if it sticks on the first frame.
