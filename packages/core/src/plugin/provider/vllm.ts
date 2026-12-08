@@ -2,6 +2,8 @@ import { Effect, Schema } from "effect"
 import { createLocalProviderPlugin } from "./local.js"
 
 const providerID = "vllm"
+// vLLM's Python frontend reports "vllm"; its Rust frontend (vllm-frontend-rs) reports "vllm-frontend-rs".
+const owners = new Set([providerID, "vllm-frontend-rs"])
 
 const RemoteModel = Schema.Struct({
   id: Schema.String,
@@ -21,7 +23,7 @@ export const make = createLocalProviderPlugin({
       yield* client.get("/health")
       const response = yield* client.getJson("/v1/models", Response)
       return response.data
-        .filter((model) => model.owned_by === providerID && model.id.length > 0)
+        .filter((model) => owners.has(model.owned_by) && model.id.length > 0)
         .toSorted((a, b) => a.id.localeCompare(b.id))
     }),
   // Tool calling depends on vLLM server flags and parsers that model discovery does not report.
