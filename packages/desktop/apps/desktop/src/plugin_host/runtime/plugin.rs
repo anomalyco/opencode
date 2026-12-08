@@ -191,10 +191,7 @@ impl Half {
                 self.in_flight_async.borrow_mut().retain(|v, _| *v == vm);
                 self.hot_save.borrow_mut().take_if(|f| f.vm_id() != vm);
                 self.hot_load.borrow_mut().take_if(|f| f.vm_id() != vm);
-                self.resources.borrow_mut().retain(|_, r| {
-                    r.value = None;
-                    !r.ticket.body().is_some_and(|b| b.has_items && b.items.is_none())
-                });
+                self.resources.borrow_mut().retain(|_, r| r.reset_for_adopt());
                 self.reads.borrow_mut().clear();
                 crate::plugin_host::services::timeline::invalidate_reader_cache();
                 self.failed.borrow_mut().clear();

@@ -12,9 +12,55 @@ const MAX_TEXT = 120000;
 const MAX_IMG_BYTES = 4 * 1024 * 1024;
 const ENCRYPTED_THINKING = "(Encrypted provider thinking \u2014 no readable text.)";
 
+// Bounded caches: active + recent sessions stay warm for instant tab switches without unbounded growth.
+const MAX_CACHED_SESSIONS = 6;
+const MAX_KNOWN_SEQ = 32;
 // 1-entry cache for `usage?includeText=true` keyed by `${sessionID}:${throughSeq}`.
 let usageTextCache = null;
+let activeSid = "";
 const knownSeq = Object.create(null);
+const knownSeqOrder = [];
+const dbOrder = [];
+
+function moveToBack(order, key) {
+    const idx = order.indexOf(key);
+    if (idx !== -1) order.splice(idx, 1);
+    order.push(key);
+}
+
+function isRetainedSession(sid) {
+    return !activeSid || sid === activeSid || dbOrder.includes(sid);
+}
+
+function recordSeq(sid, seq) {
+    const prev = knownSeq[sid];
+    if (typeof prev === "number" && typeof seq === "number" && seq < prev) return;
+    knownSeq[sid] = seq;
+    moveToBack(knownSeqOrder, sid);
+    while (knownSeqOrder.length > MAX_KNOWN_SEQ) {
+        const old = knownSeqOrder.shift();
+        if (old !== sid) delete knownSeq[old];
+    }
+}
+
+function touchDbSession(dbStates, sid) {
+    if (!sid) return;
+    activeSid = sid;
+    moveToBack(dbOrder, sid);
+    for (let i = 0; i < dbOrder.length && dbOrder.length > MAX_CACHED_SESSIONS; ) {
+        const old = dbOrder[i];
+        const entry = dbStates[old];
+        if (old === sid || (entry && entry.kind === "loading")) {
+            i += 1;
+            continue;
+        }
+        dbOrder.splice(i, 1);
+        delete dbStates[old];
+        if (usageTextCache && usageTextCache.key.startsWith(`${old}:`)) {
+            usageTextCache = null;
+        }
+    }
+}
 
 const num = (v, fb) => (typeof v === "number" && Number.isFinite(v) ? v : fb);
 const estSecTok = (s) => (s && s.length > 0 ? Math.max(1, Math.round(s.length / 3.1)) : 0);
@@ -222,7 +268,16 @@ async function getUsageWithText(env, sid, seqHint) {
     const srv = await tryServerGet(env, `/api/experimental/session/${sid}/context/usage?includeText=true`, 4);
     if (srv) {
         const respSeq = srv.throughSeq != null ? srv.throughSeq : seq;
-        if (respSeq != null) { knownSeq[sid] = respSeq; usageTextCache = { key: `${sid}:${respSeq}`, data: srv }; }
+        if (respSeq != null && isRetainedSession(sid)) {
+            const prevSeq = knownSeq[sid];
+            const fresh = !(typeof prevSeq === "number" && typeof respSeq === "number" && respSeq < prevSeq);
+            if (fresh) {
+                recordSeq(sid, respSeq);
+                if (!activeSid || sid === activeSid) {
+                    usageTextCache = { key: `${sid}:${respSeq}`, data: srv };
+                }
+            }
+        }
     }
     return srv;
 }
@@ -234,7 +289,9 @@ function startUsageFetch(env, dbStates, sid, key, prev) {
         try {
             const srv = await tryServerGet(env, `/api/experimental/session/${sid}/context/usage`, 8);
             if (srv && Array.isArray(srv.buckets)) {
-                if (srv.throughSeq != null) knownSeq[sid] = srv.throughSeq;
+                const cur = dbStates[sid];
+                if (!cur || cur.key !== key) return;
+                if (srv.throughSeq != null) recordSeq(sid, srv.throughSeq);
                 return commit({ kind: "ready", key, srv });
             }
             commit({ kind: "error", key, reason: UPGRADE_SERVER_ERR, prev });
@@ -245,6 +302,7 @@ function startUsageFetch(env, dbStates, sid, key, prev) {
 }
 
 function load(env, dbStates, sid, session) {
+    touchDbSession(dbStates, sid);
     const key = `${sid}:${session ? session.messagesVersion : 0}`;
     const cur = dbStates[sid];
     if (sid && (!cur || cur.key !== key)) {
@@ -262,7 +320,7 @@ function load(env, dbStates, sid, session) {
 async function fetchRawIndex(env, sid) {
     const srvRaw = await tryServerGet(env, `/api/experimental/session/${sid}/context/raw?includePrompt=true`, 8);
     if (srvRaw && Array.isArray(srvRaw.parts)) {
-        if (srvRaw.throughSeq != null) knownSeq[sid] = srvRaw.throughSeq;
+        if (srvRaw.throughSeq != null && isRetainedSession(sid)) recordSeq(sid, srvRaw.throughSeq);
         let totalChars = 0, totalEstTok = 0, msgParts = 0;
         const msgIds = new Set();
         const items = srvRaw.parts.map((p, i) => {

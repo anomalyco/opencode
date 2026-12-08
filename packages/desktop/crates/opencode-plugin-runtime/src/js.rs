@@ -12,8 +12,6 @@ pub use rune_psychoscript::bridge::{DirectArgs, FnHandle, HostCtx, Key, Session,
 pub use rune_psychoscript::{Completer, Data, Host, JsError, JsFn, JsObj, JsResult, JsVal, Record};
 use serde::de::DeserializeOwned;
 
-use crate::machines::{Item, Items, Ticket};
-
 // ---- Argument access abstraction --------------------------------------------------------------
 
 /// Uniform read-only argument list shared by direct (`DirectArgs`) and slice (`&[Val]`) callbacks.
@@ -496,151 +494,12 @@ pub fn map(fields: impl IntoIterator<Item = (&'static str, Data)>) -> Data {
     Data::Map(fields.into_iter().filter(|(_, v)| *v != Data::Nil).map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-/// A cached server read (`Server.Resource`): its ticket, and the answer's text and JSON as pinned
-/// JS values, built once per answer generation.
-#[derive(Default)]
-pub struct Resource {
-    pub ticket: Ticket,
-    pub value: Option<(i64, Option<JsVal>, JsVal)>,
-}
-
-/// Converts a [`Resource`]'s current state into a JS `ServerResource` object, caching the decoded
-/// text and JSON/items in the VM once per payload generation. When `adopted` is `true` and the
-/// materialized `items` array pins cleanly in the VM, drops the duplicate Rust `Body::items`
-/// payload immediately; un-adopted VMs (such as tentative hot-reload setup) never clobber the
-/// adopted VM's pin or consume `Body::items`.
-pub fn resource_value(ctx: &mut HostCtx<'_>, r: &mut Resource, adopted: bool) -> JsResult<Val> {
-    let (status, error) = match &r.ticket {
-        Ticket::Empty | Ticket::Loading { .. } => ("loading", None),
-        Ticket::Ready { .. } => ("ready", None),
-        Ticket::Failed { error, .. } => ("error", Some(error.as_str())),
-    };
-    let Some((generation, payload_generation, has_items, items_dropped)) =
-        r.ticket.body().map(|b| (b.generation, b.payload_generation, b.has_items, b.has_items && b.items.is_none()))
-    else {
-        let out = record(ctx, 5, |o| {
-            o.str("status", status);
-            o.opt_str("error", error);
-            o.int("generation", 0);
-        });
-        let k = ctx.key("text");
-        let empty = ctx.new_str("");
-        ctx.obj_set(out, k, empty);
-        return Ok(out);
-    };
-    let vm_id = ctx.vm_id();
-    let hit = matches!(
-        &r.value,
-        Some((pg, text, decoded))
-            if *pg == payload_generation
-                && decoded.vm_id() == vm_id
-                && text.as_ref().is_none_or(|t| t.vm_id() == vm_id)
-    );
-    // Another VM already pinned and dropped `body.items` (e.g. tentative hot-reload VM calling
-    // `Server.Resource` during setup): report loading without allocating `out` or clobbering `r.value`.
-    if !hit && items_dropped {
-        return Ok(record(ctx, 3, |o| {
-            o.str("status", "loading");
-            o.int("generation", 0);
-            o.str("text", "");
-        }));
-    }
-    let out = record(ctx, 5, |o| {
-        o.str("status", status);
-        o.opt_str("error", error);
-        o.int("generation", generation);
-    });
-    let (text_val, decoded_val) = match &r.value {
-        Some((_, text, decoded)) if hit => {
-            (text.as_ref().map_or(Val::UNDEFINED, |t| t.val(ctx)), decoded.val(ctx))
-        }
-        _ => {
-            let Some(body) = r.ticket.body() else {
-                return Ok(out);
-            };
-            let (tv, text_pin) = if body.has_items {
-                (Val::UNDEFINED, None)
-            } else {
-                let s = ctx.new_str(&body.text);
-                (s, adopted.then(|| JsVal::pin(ctx, s)).flatten())
-            };
-            let dv = match &body.items {
-                Some(items) => {
-                    let list_val = items_value(ctx, &items.list);
-                    let rest_val = json_to_val(ctx, &items.rest);
-                    ctx.new_array_from(&[list_val, rest_val])
-                }
-                None => match serde_json::from_str::<serde_json::Value>(&body.text) {
-                    Ok(v) => json_to_val(ctx, &v),
-                    Err(_) => Val::NULL,
-                },
-            };
-            if adopted && let Some(pin) = JsVal::pin(ctx, dv) {
-                r.value = Some((payload_generation, text_pin, pin));
-                if has_items && let Some(body_mut) = r.ticket.body_mut() {
-                    body_mut.items = None;
-                }
-            }
-            (tv, dv)
-        }
-    };
-    if !text_val.is_nullish() {
-        let k = ctx.key("text");
-        ctx.obj_set(out, k, text_val);
-    }
-    if has_items && ctx.array_len(decoded_val) == Some(2) {
-        let items = ctx.array_get(decoded_val, 0).unwrap_or(Val::NULL);
-        let json = ctx.array_get(decoded_val, 1).unwrap_or(Val::NULL);
-        let (k_items, k_json) = (ctx.key("items"), ctx.key("json"));
-        ctx.obj_set(out, k_items, items);
-        ctx.obj_set(out, k_json, json);
-    } else {
-        let k_json = ctx.key("json");
-        ctx.obj_set(out, k_json, decoded_val);
-    }
-    Ok(out)
-}
-
-/// An answer's listed items (`{ "data": [...] }` or `[...]`), each with its `id`, `type`,
-/// `time.created` and JSON, and the rest of the answer; `None` for an answer that lists none.
-pub fn split_items(text: &str) -> Option<Items> {
-    let mut v: serde_json::Value = serde_json::from_str(text).ok()?;
-    let list = match &mut v {
-        serde_json::Value::Array(list) => std::mem::take(list),
-        serde_json::Value::Object(o) => match o.shift_remove("data") {
-            Some(serde_json::Value::Array(list)) => list,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let list = list
-        .iter()
-        .map(|m| Item {
-            id: m["id"].as_str().unwrap_or("").to_owned(),
-            kind: m["type"].as_str().unwrap_or("").to_owned(),
-            created: m["time"]["created"].as_f64(),
-            text: m.to_string(),
-        })
-        .collect();
-    Some(Items { list, rest: v })
-}
-
-fn items_value(ctx: &mut HostCtx<'_>, items: &[Item]) -> Val {
-    let entries: Vec<Val> = items
-        .iter()
-        .map(|item| {
-            record(ctx, 4, |e| {
-                e.str("id", &item.id);
-                e.str("kind", &item.kind);
-                if let Some(at) = item.created {
-                    e.num("created", at);
-                }
-                e.str("text", &item.text);
-            })
-        })
-        .collect();
-    ctx.new_array_from(&entries)
-}
+#[path = "js_resource.rs"]
+mod js_resource;
+pub use js_resource::{
+    BodyPresence, CachedPayload, CachedResource, Resource, approx_fetched_bytes,
+    evict_resources_lru, next_resource_tick, resource_value, split_items,
+};
 
 /// A memo version hash off a JS value.
 pub fn version_hash(ctx: &HostCtx<'_>, v: Val) -> u64 {

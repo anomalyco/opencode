@@ -25,9 +25,77 @@ lists.all = function () {
 const PATHS = { mcp: "/api/mcp", plugins: "/api/plugin", skills: "/api/skill" };
 const ICONS = { mcp: "mcp", plugins: "cube", skills: "graduation-cap" };
 
-// Each directory's query, and each list's path for it, made once.
+// Bounded LRU caches for directory query strings and parsed Extensions lists across workspaces.
+const MAX_CACHED_DIRS = 8;
+const MAX_LOCATION_CACHE = 32;
 const LOCATIONS = {};
+const LOCATION_ORDER = [];
 const READ_PATHS = { mcp: {}, plugins: {}, skills: {} };
+
+function moveToBack(order, key) {
+    const idx = order.indexOf(key);
+    if (idx !== -1) {
+        order.splice(idx, 1);
+    }
+    order.push(key);
+}
+
+function touchLocation(directory) {
+    moveToBack(LOCATION_ORDER, directory);
+    while (LOCATION_ORDER.length > MAX_LOCATION_CACHE) {
+        const evicted = LOCATION_ORDER.shift();
+        if (evicted === directory) {
+            LOCATION_ORDER.push(evicted);
+            break;
+        }
+        delete LOCATIONS[evicted];
+        for (const s of ALL) {
+            delete READ_PATHS[s][evicted];
+        }
+    }
+}
+
+function currentServer(env) {
+    return env.Servers && typeof env.Servers.Current === "function" ? env.Servers.Current() || "" : "";
+}
+
+function parsedKey(server, path) {
+    return `${server}\n${path}`;
+}
+
+function dirKey(server, directory) {
+    return `${server}\n${directory}`;
+}
+
+function touchParsedDir(env, server, directory) {
+    const order = env.state.dirOrder || (env.state.dirOrder = []);
+    const activeKey = dirKey(server, directory);
+    moveToBack(order, activeKey);
+    while (order.length > MAX_CACHED_DIRS) {
+        const evicted = order.shift();
+        if (evicted === activeKey) {
+            order.push(evicted);
+            break;
+        }
+        const nl = evicted.indexOf("\n");
+        const evServer = nl !== -1 ? evicted.slice(0, nl) : "";
+        const evDir = nl !== -1 ? evicted.slice(nl + 1) : evicted;
+        const loc = evDir === "" ? "" : (LOCATIONS[evDir] ?? `?location%5Bdirectory%5D=${env.Server.EncodeUri(evDir)}`);
+        // Drop only JS parsed state here; `Server.Invalidate` matches by prefix (so `""` would
+        // wipe every directory mid-render), and host LRU manages `half.resources`.
+        for (const s of ALL) {
+            delete env.state.parsed[parsedKey(evServer, PATHS[s] + loc)];
+        }
+        const stillUsed = order.some((k) => {
+            const sep = k.indexOf("\n");
+            return (sep !== -1 ? k.slice(sep + 1) : k) === evDir;
+        });
+        const ms = !stillUsed && env.mcp && env.mcp.states ? env.mcp.states[evDir] : null;
+        if (ms && ms.issued === 0 && ms.dialog.status === "closed" && Object.keys(ms.toggles).length === 0) {
+            delete env.mcp.states[evDir];
+        }
+    }
+}
 
 // `?location[directory]=…`, or nothing for the server's default location.
 lists.location = function (env, directory) {
@@ -39,6 +107,7 @@ lists.location = function (env, directory) {
         found = `?location%5Bdirectory%5D=${env.Server.EncodeUri(directory)}`;
         LOCATIONS[directory] = found;
     }
+    touchLocation(directory);
     return found;
 };
 
@@ -127,7 +196,7 @@ function synced(env, directory, items) {
 // Drops cached reads for `service` at `directory` (or every directory when `directory` is null/empty)
 // so open popovers, drawers, and dialogs refresh on live SSE updates
 // (`packages/gui-plugins/src/details/server-panel.tsx:787-795`, `packages/client/src/solid/data.ts:1539, 1602-1606`).
-// Their parsed items stay on show, marked refreshing, until the new answer lands.
+// Their parsed items stay on show until the new answer lands.
 function isOpen(env) {
     return (
         env.Popover.IsOpen("main") ||
@@ -146,10 +215,12 @@ lists.invalidate = function (env, service, directory) {
     const target = directory != null && directory !== "" ? prefix + lists.location(env, directory) : prefix;
     env.Server.Invalidate(target);
     let touched = false;
-    for (const [key, cached] of Object.entries(env.state.parsed)) {
-        if (target === prefix ? key.startsWith(prefix) : key === target) {
-            cached.refreshing = true;
+    for (const key of Object.keys(env.state.parsed)) {
+        const nl = key.indexOf("\n");
+        const path = nl !== -1 ? key.slice(nl + 1) : key;
+        if (target === prefix ? path.startsWith(prefix) : path === target) {
             touched = true;
+            break;
         }
     }
     if (touched && isOpen(env)) {
@@ -164,26 +235,33 @@ lists.read = function (env, service, directory) {
     if (path == null) {
         path = PATHS[service] + lists.location(env, directory);
         paths[directory] = path;
+    } else if (directory !== "") {
+        touchLocation(directory);
     }
+    const server = currentServer(env);
+    const key = parsedKey(server, path);
     const res = env.Server.Resource(path, env.state.opens);
-    const cached = env.state.parsed[path];
+    const cached = env.state.parsed[key];
     if (res.status === "error") {
-        delete env.state.parsed[path];
+        delete env.state.parsed[key];
         return [{ kind: "failed" }, res.generation];
     }
     if (res.status === "loading" && res.generation === 0) {
-        // `Server.Invalidate` dropped the read, so it loads again from nothing: the rows it showed
-        // stay until the new answer lands rather than blinking to "Loading".
-        if (cached && cached.refreshing) {
+        // `Server.Invalidate` or host LRU eviction dropped the read: keep showing cached rows
+        // for this server until the fresh answer lands rather than blinking to "Loading".
+        if (cached) {
+            touchParsedDir(env, server, directory);
             return [{ kind: "ready", items: cached.items }, cached.generation];
         }
         return [{ kind: "loading" }, 0];
     }
     if (cached && cached.generation === res.generation) {
+        touchParsedDir(env, server, directory);
         return [{ kind: "ready", items: cached.items }, res.generation];
     }
     const items = parse(service, res.json);
-    env.state.parsed[path] = { generation: res.generation, items };
+    env.state.parsed[key] = { generation: res.generation, items };
+    touchParsedDir(env, server, directory);
     if (service === "mcp") {
         synced(env, directory, items);
     }

@@ -5,7 +5,10 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 pub use opencode_plugin_runtime::js::encode_uri;
-use opencode_plugin_runtime::js::{resource_value, split_items, version_hash};
+use opencode_plugin_runtime::js::{
+    Resource, approx_fetched_bytes, evict_resources_lru, next_resource_tick, resource_value,
+    split_items, version_hash,
+};
 use opencode_plugin_spec as spec;
 use rune::Tx;
 
@@ -514,8 +517,12 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             let key = resource_key(&target, &path);
             cx::read(Dep::Resource(plugin.clone(), key.clone()));
             let version = version_hash(ctx, version_val);
+            let adopted = half.adopted_vm.get() == Some(ctx.vm_id());
             let mut map = half.resources.borrow_mut();
             let r = map.entry(key.clone()).or_default();
+            if adopted {
+                r.prepare_adopted_read(ctx.vm_id());
+            }
             let attempt = half.resource_attempt.get().wrapping_add(1);
             let (ticket, effects) =
                 std::mem::take(&mut r.ticket).step(TicketEvent::Ask { version, attempt });
@@ -564,7 +571,13 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                     });
                 }
             }
-            resource_value(ctx, r, half.adopted_vm.get() == Some(ctx.vm_id()))
+            let out = resource_value(ctx, r, adopted)?;
+            if adopted {
+                let now = rune::time::Instant::now();
+                r.touch(next_resource_tick(), now);
+                evict_half_resources(app, &half, &mut map, &key, now);
+            }
+            Ok(out)
         })
     });
     let half = vmx.half.clone();
@@ -676,6 +689,28 @@ fn resource_key(server: &opencode_kit::servers::ServerKey, path: &str) -> String
     format!("{server}\n{path}")
 }
 
+fn evict_half_resources(
+    app: &App,
+    half: &crate::plugin_host::plugin::Half,
+    map: &mut std::collections::HashMap<String, Resource>,
+    protect_key: &str,
+    now: rune::time::Instant,
+) {
+    // Fail closed if `reads` is currently borrowed mutably so we never misclassify live entries.
+    let Ok(reads) = half.reads.try_borrow() else { return };
+    let is_referenced = |key: &str| {
+        reads.values().any(|deps| deps.iter().any(|d| matches!(d, Dep::Resource(_, k) if k == key)))
+    };
+    evict_resources_lru(
+        map,
+        protect_key,
+        app.active_session_id(),
+        app.panel_session_id(),
+        is_referenced,
+        now,
+    );
+}
+
 fn land(
     app: &mut App,
     plugin: &str,
@@ -687,12 +722,18 @@ fn land(
     let Some(half) = app.plugins.half(plugin) else { return };
     let mut map = half.resources.borrow_mut();
     let Some(r) = map.get_mut(key) else { return };
+    let landed_bytes = answer.as_ref().ok().map(approx_fetched_bytes);
+    let prev_payload_gen = r.ticket.body().map(|b| b.payload_generation);
     let generation = half.resource_generation.get().saturating_add(1);
     let before = r.ticket.generation();
     let (ticket, _) =
         std::mem::take(&mut r.ticket).step(TicketEvent::Land { attempt, generation, answer });
     r.ticket = ticket;
     if r.ticket.generation() != before {
+        r.on_land(prev_payload_gen, landed_bytes);
+        let now = rune::time::Instant::now();
+        r.touch(next_resource_tick(), now);
+        evict_half_resources(app, &half, &mut map, key, now);
         half.resource_generation.set(generation);
         tx.instant();
     }

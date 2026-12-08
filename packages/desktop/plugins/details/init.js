@@ -52,7 +52,7 @@ module.exports = plugin.defineWindow((ctx) => {
     lists.init(Theme);
     const changed = ctx.CreateSignal();
     const editor = ctx.CreateEditor();
-    const state = { opens: 0, parsed: {}, actions: {} };
+    const state = { opens: 0, parsed: {}, dirOrder: [], actions: {} };
     function redraw() {
         changed.Fire();
     }
