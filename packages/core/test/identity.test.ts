@@ -19,10 +19,8 @@ import { makePluginTestLayer } from "./plugin/fixture"
 const it = testEffect(
   makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
 )
-// `all` turns on every flag that isn't opt-in only; identities is.
-const off = testEffect(
-  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "all" }))]),
-)
+// Tests run on a channel that leaves flags off by default.
+const off = testEffect(makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([]))]))
 
 const decode = Schema.decodeUnknownSync(Info)
 const document = (info: unknown) => new Document({ type: "document", info: decode(info) })
@@ -485,7 +483,7 @@ describe("Identity", () => {
     }),
   )
 
-  off.effect("does nothing while the identities flag is off, which OPENCODE_FLAGS=all doesn't turn on", () =>
+  off.effect("does nothing while the identities flag is off", () =>
     Effect.gen(function* () {
       yield* configure(oidc("https://sso.acme.test"), {
         providers: { "acme-ai": { package: "@opencode/ai/providers/openai-compatible", identity: "acme" } },

@@ -163,12 +163,12 @@ A plugin reads the token through the provider's identity, so it works the same w
 
 ## Rollout
 
-- Behind the opt-in `identities` flag: off in every build, including local and dev, until `experimental.identities: true` or `OPENCODE_FLAGS=identities`. `OPENCODE_FLAGS=all` and `experimental.all_flags` don't turn it on.
+- Behind the `identities` flag: on in local and dev builds, off in releases unless `experimental.identities: true` or `OPENCODE_FLAGS=identities` (or `all`).
 - First target: Kong with Okta. Then LiteLLM with JWT auth, then Portkey.
 
 ## Implementation Status
 
-Implemented behind the opt-in `identities` flag:
+Implemented behind the `identities` flag:
 
 - The `identities` config with `oidc` and `command` entries, `identity` on providers and remote MCP servers, and `{identity:<id>}` in provider and model `headers`.
 - Each `oidc` identity as an integration (`identity:<id>`) with one OAuth method: discovery from `issuer`, PKCE, the loopback callback and the pasted redirect URL, refresh, and the credential in the global store, bound to the issuer and client.
