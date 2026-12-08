@@ -802,6 +802,13 @@ export type ExperimentalSessionLogOutput =
             readonly parentID: Session.ID
             readonly boundary: Session.ForkBoundary
             readonly instructions?: { readonly [x: Instruction.Key]: Instruction.Hash } | undefined
+            readonly instructionEpoch?:
+              | {
+                  readonly start: number
+                  readonly through: number
+                  readonly initial: { readonly [x: Instruction.Key]: Instruction.Hash }
+                }
+              | undefined
             readonly instructionEntries?: InstructionEntry.Snapshot | undefined
           }
         }

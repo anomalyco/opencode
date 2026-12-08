@@ -338,8 +338,16 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   }
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
   yield* repl.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
-  if (event.data.instructions)
-    yield* InstructionState.initialize(db, event.data.sessionID, event.durable.seq, event.data.instructions)
+  if (event.data.instructions) {
+    // Without the parent's epoch, the newest values supersede every copied notice.
+    const after = Math.max(event.durable.seq, (copiedSeq ?? -1) + 1)
+    yield* InstructionState.initialize(db, event.data.sessionID, {
+      epochStart: event.data.instructionEpoch?.start ?? after,
+      throughSeq: event.data.instructionEpoch?.through ?? after,
+      initial: event.data.instructionEpoch?.initial ?? event.data.instructions,
+      current: event.data.instructions,
+    })
+  }
 })
 
 /**

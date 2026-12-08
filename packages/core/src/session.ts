@@ -365,7 +365,7 @@ const layer = Layer.effect(
       fork: Effect.fn("Session.fork")(function* (input) {
         const parent = yield* result.get(input.sessionID)
         const boundary = yield* db
-          .select({ id: SessionMessageTable.id })
+          .select({ id: SessionMessageTable.id, seq: SessionMessageTable.seq })
           .from(SessionMessageTable)
           .where(
             and(
@@ -386,15 +386,21 @@ const layer = Layer.effect(
         const sessionID = SessionSchema.ID.create()
         const inherited = yield* db
           .transaction(() =>
-            Effect.all({
-              instructions: InstructionState.current(db, parent.id),
-              instructionEntries: InstructionEntry.snapshot(db, parent.id),
+            Effect.gen(function* () {
+              // The state the parent's model had through the boundary keeps the fork's prompt identical to the parent's,
+              // so it reuses the parent's prompt cache. Before the parent's last compaction that state is gone, and the
+              // fork takes the newest values instead.
+              const epoch = yield* InstructionState.at(db, parent.id, input.before ? boundary.seq - 1 : boundary.seq)
+              return {
+                instructions: epoch?.current ?? (yield* InstructionState.current(db, parent.id)),
+                ...(epoch && {
+                  instructionEpoch: { start: epoch.epochStart, through: epoch.throughSeq, initial: epoch.initial },
+                }),
+                instructionEntries: yield* InstructionEntry.snapshot(db, parent.id),
+              }
             }),
           )
           .pipe(Effect.orDie)
-        // The fork adopts the parent's newest instruction values rather than the
-        // values in effect at the boundary; copied history may contain frozen
-        // instruction-update text the initial baseline already reflects.
         // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
         const media = yield* mediaBlob(parent)
         yield* bus

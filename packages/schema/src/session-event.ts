@@ -199,7 +199,14 @@ export const Forked = Event.durable({
     ...Base,
     parentID: SessionID,
     boundary: SessionFork.Boundary,
+    /** The instruction values in effect at the boundary. */
     instructions: Instruction.Values.pipe(optional),
+    /** The parent's epoch at the boundary, so the fork's prompt matches the parent's; absent, the epoch starts after the copied history. */
+    instructionEpoch: Schema.Struct({
+      start: NonNegativeInt,
+      through: NonNegativeInt,
+      initial: Instruction.Values,
+    }).pipe(optional),
     instructionEntries: InstructionEntry.Snapshot.pipe(optional),
   },
 })

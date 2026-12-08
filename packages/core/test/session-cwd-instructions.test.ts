@@ -275,7 +275,12 @@ describe("SessionCwdInstructions", () => {
       expect(initialized.text).toContain("Instructions from: gpu:/work/app/AGENTS.md\nApp rules")
       // Persist the initialized state so subsequent transient failures preserve it via InstructionState.
       const observed = yield* InstructionState.observe(db, first, sessionID)
-      yield* InstructionState.initialize(db, sessionID, 1, observed.current)
+      yield* InstructionState.initialize(db, sessionID, {
+        epochStart: 1,
+        throughSeq: 1,
+        initial: observed.current,
+        current: observed.current,
+      })
 
       gpu.state.offline = true
       const unchanged = yield* readUpdate(yield* load(at(gpu.environment, "/work/app"), sessionID), initialized)
@@ -471,7 +476,12 @@ describe("SessionCwdInstructions", () => {
         const recovered = yield* readInitial(list)
         expect(recovered.text).toContain("Instructions from: /workspace/AGENTS.md\nRecovered workspace rules")
         const observed = yield* InstructionState.observe(db, list, sessionID)
-        yield* InstructionState.initialize(db, sessionID, 1, observed.current)
+        yield* InstructionState.initialize(db, sessionID, {
+          epochStart: 1,
+          throughSeq: 1,
+          initial: observed.current,
+          current: observed.current,
+        })
 
         // Step 3: transient failure after load preserves the previously loaded instructions.
         state.failing = true
