@@ -20,6 +20,7 @@ import {
   GROUP_BYS,
   groupBysFor,
   ITEM_FORMS,
+  PROJECT_FORMS,
   LANES,
   ROW_ACTIONS,
   ROW_DETAILS,
@@ -473,7 +474,6 @@ const SHOW_LABELS = { "5": "5", "10": "10", "30": "30", week: "Last 7 days", all
 const ACTION_LABELS = { markRead: "Mark read", hideUntilReply: "Hide until reply", pin: "Pin", archive: "Archive" }
 
 const ITEM_LABELS = {
-  projectIcon: "Project icon",
   title: "Title",
   time: "Time",
   projectName: "Project name",
@@ -510,8 +510,8 @@ const layoutArgs = () => {
       choiceArg(
         "Custom row layout",
         `${ITEM_LABELS[item]} shows`,
-        ITEM_FORMS,
-        { icon: "Icon", name: "Icon and name" },
+        item === "projectName" ? PROJECT_FORMS : ITEM_FORMS.filter((form) => form !== "text"),
+        { icon: "Icon", name: "Icon and name", text: "Name only" },
         DEFAULT_CUSTOM_LAYOUT.forms[item],
       ),
     ]),

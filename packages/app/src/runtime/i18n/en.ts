@@ -1191,7 +1191,7 @@ export const dict = {
   "navigation.layout.lane.hidden": "Hidden",
   "navigation.layout.form.icon": "Icon only",
   "navigation.layout.form.name": "Icon and name",
-  "navigation.layout.item.projectIcon": "Project icon",
+  "navigation.layout.form.text": "Name only",
   "navigation.layout.item.title": "Title",
   "navigation.layout.item.time": "Time",
   "navigation.layout.item.projectName": "Project name",

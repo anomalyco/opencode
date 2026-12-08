@@ -218,6 +218,7 @@ const navigationSchema = Persistence.struct({
         branch: Schema.Literals(ITEM_FORMS),
         worktree: Persistence.optional(Schema.Literals(ITEM_FORMS)),
         server: Schema.Literals(ITEM_FORMS),
+        projectName: Persistence.optional(Schema.Literals(ITEM_FORMS)),
       }),
     }),
   ),

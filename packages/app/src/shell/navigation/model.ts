@@ -44,16 +44,7 @@ export const AUTO_ARCHIVES = ["never", "7", "30"] as const
 export type AutoArchive = (typeof AUTO_ARCHIVES)[number]
 
 /** What a Detailed or Custom row can show. Title is required; status is always a mark in the time slot, not an item. */
-export const ROW_ITEMS = [
-  "projectIcon",
-  "title",
-  "time",
-  "projectName",
-  "branch",
-  "worktree",
-  "server",
-  "subagents",
-] as const
+export const ROW_ITEMS = ["title", "time", "projectName", "branch", "worktree", "server", "subagents"] as const
 
 export type RowItem = (typeof ROW_ITEMS)[number]
 
@@ -61,12 +52,18 @@ export const LANES = ["line1", "line2", "line3", "hidden"] as const
 
 export type Lane = (typeof LANES)[number]
 
-/** Items that can show as an icon alone or as an icon and a name. Below 200 px they always show as icons. */
-export const FORM_ITEMS = ["branch", "worktree", "server"] as const
+/**
+ * Items with a choice of form. Branch, worktree and server show as an icon alone or as an icon and a name, and below
+ * 200 px always as icons. The project name shows as its avatar, the avatar and name, or the name only.
+ */
+export const FORM_ITEMS = ["branch", "worktree", "server", "projectName"] as const
 
 export type FormItem = (typeof FORM_ITEMS)[number]
 
-export const ITEM_FORMS = ["icon", "name"] as const
+export const ITEM_FORMS = ["icon", "name", "text"] as const
+
+/** The forms the project name offers: its avatar alone, with the name ("name"), or the name alone ("text"). */
+export const PROJECT_FORMS = ["icon", "name", "text"] as const
 
 export type ItemForm = (typeof ITEM_FORMS)[number]
 
@@ -81,11 +78,11 @@ export type RowLayout = {
 
 /** Detailed rows: the Inbox card's two lines. */
 export const DEFAULT_ROW_LAYOUT: RowLayout = {
-  line1: ["projectIcon", "title", "time"],
+  line1: ["title", "time"],
   line2: ["projectName", "worktree", "branch", "server"],
   line3: [],
   hidden: ["subagents"],
-  forms: { branch: "name", worktree: "icon", server: "name" },
+  forms: { branch: "name", worktree: "icon", server: "name", projectName: "name" },
 }
 
 /** A Custom layout before you change it: Detailed's lines, with the branch as an icon whose name is its tooltip. */

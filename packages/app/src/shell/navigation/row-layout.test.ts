@@ -22,9 +22,9 @@ const items = (layout: RowLayout) => [...layout.line1, ...layout.line2, ...layou
 
 describe("row layout", () => {
   test("moves an item between lanes, keeping it in exactly one", () => {
-    const next = moveItem(base(), "server", "line1", 2)
+    const next = moveItem(base(), "server", "line1", 1)
 
-    expect(next.line1).toEqual(["projectIcon", "title", "server", "time"])
+    expect(next.line1).toEqual(["title", "server", "time"])
     expect(next.line2).toEqual(["projectName", "worktree", "branch"])
     expect(items(next).filter((item) => item === "server")).toHaveLength(1)
     expect(laneOf(next, "server")).toBe("line1")
@@ -33,10 +33,10 @@ describe("row layout", () => {
   test("clamps the index and returns the same layout when nothing moves", () => {
     const layout = base()
 
-    expect(moveItem(layout, "worktree", "line1", 99).line1).toEqual(["projectIcon", "title", "time", "worktree"])
+    expect(moveItem(layout, "worktree", "line1", 99).line1).toEqual(["title", "time", "worktree"])
     expect(moveItem(layout, "worktree", "line1", -5).line1[0]).toBe("worktree")
     expect(moveItem(layout, "time", "line1")).toBe(layout)
-    expect(moveItem(layout, "title", "line1", 1)).toBe(layout)
+    expect(moveItem(layout, "title", "line1", 0)).toBe(layout)
   })
 
   test("drops before another item, or at a lane's end", () => {
@@ -52,13 +52,13 @@ describe("row layout", () => {
       "server",
       "projectName",
     ])
-    expect(moveBefore(base(), "time", "line1", "projectIcon").line1).toEqual(["time", "projectIcon", "title"])
+    expect(moveBefore(base(), "time", "line1", "title").line1).toEqual(["time", "title"])
   })
 
   test("hides an item", () => {
     const next = hideItem(base(), "time")
 
-    expect(next.line1).toEqual(["projectIcon", "title"])
+    expect(next.line1).toEqual(["title"])
     expect(next.hidden).toEqual(["subagents", "time"])
   })
 
@@ -86,23 +86,28 @@ describe("row layout", () => {
     )
 
     expect(layoutLines(base())).toHaveLength(2)
-    expect(layoutLines(one)).toEqual([["projectIcon", "title", "time", "projectName", "worktree", "branch", "server"]])
+    expect(layoutLines(one)).toEqual([["title", "time", "projectName", "worktree", "branch", "server"]])
     expect(layoutLines({ ...base(), line1: [], line2: ["title"] })).toEqual([["title"]])
   })
 
   test("nudges an item left and right within its lane, stopping at the ends", () => {
     const layout = base()
 
-    expect(nudgeItem(layout, "time", -1).line1).toEqual(["projectIcon", "time", "title"])
-    expect(nudgeItem(layout, "projectIcon", 1).line1).toEqual(["title", "projectIcon", "time"])
+    expect(nudgeItem(layout, "time", -1).line1).toEqual(["time", "title"])
+    expect(nudgeItem(layout, "title", 1).line1).toEqual(["time", "title"])
     expect(nudgeItem(layout, "time", 1)).toBe(layout)
-    expect(nudgeItem(layout, "projectIcon", -1)).toBe(layout)
+    expect(nudgeItem(layout, "title", -1)).toBe(layout)
   })
 
   test("sets a form, returning the same layout when it is already set", () => {
     const layout = base()
 
-    expect(setForm(layout, "branch", "icon").forms).toEqual({ branch: "icon", worktree: "icon", server: "name" })
+    expect(setForm(layout, "branch", "icon").forms).toEqual({
+      branch: "icon",
+      worktree: "icon",
+      server: "name",
+      projectName: "name",
+    })
     expect(setForm(layout, "branch", "name")).toBe(layout)
     expect(layout.forms.branch).toBe("name")
   })
@@ -124,8 +129,8 @@ describe("row layout", () => {
 
     expect(next.line1).toEqual(["time", "title"])
     expect(next.line2).toEqual(["branch"])
-    expect(next.hidden).toEqual(["projectIcon", "projectName", "worktree", "server", "subagents"])
-    expect(next.forms).toEqual({ branch: "icon", worktree: "icon", server: "name" })
+    expect(next.hidden).toEqual(["projectName", "worktree", "server", "subagents"])
+    expect(next.forms).toEqual({ branch: "icon", worktree: "icon", server: "name", projectName: "name" })
     expect([...items(next)].sort()).toEqual([...ROW_ITEMS].sort())
   })
 

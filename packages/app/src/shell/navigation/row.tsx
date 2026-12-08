@@ -19,6 +19,7 @@ import type {
   DraftKey,
   DraftRow,
   FormItem,
+  ItemForm,
   NavigationGroup,
   NavigationKey,
   NavServer,
@@ -328,12 +329,12 @@ function nestingOf(ctx: NavigationRowContext, section: Section): Nesting {
   // Rows here show no project icon: Detailed rows always, Compact rows under a project.
   if (!!layout || underProject) {
     // Detailed rows under a heading other than a project show the project's avatar beside its name on line 2.
-    return !!layout && !underProject && layout.line2.includes("projectName") ? "named" : "iconless"
+    return !!layout && !underProject && layout.line2.includes("projectName") && layout.forms.projectName !== "text"
+      ? "named"
+      : "iconless"
   }
 
-  if (!layout) return "compact"
-
-  return layoutLines(layout)[0]?.[0] === "projectIcon" ? "layout" : "iconless"
+  return "compact"
 }
 
 function indentAt(nesting: Nesting, depth: number) {
@@ -518,13 +519,9 @@ function RowLines(props: {
 
   const servers = () => props.ctx.servers.length > 1 && !props.underServer
 
-  const iconLeads = () => layoutLines(props.layout)[0]?.[0] === "projectIcon"
-
   const running = () => props.row.runningChildren ?? 0
 
   const shows = (item: RowItem) => {
-    if (item === "projectIcon") return !props.hideIcon || iconLeads()
-
     if (item === "projectName") return !props.underProject
 
     if (item === "branch") return !!branch()
@@ -538,8 +535,8 @@ function RowLines(props: {
     return true
   }
 
-  // The project's avatar moves beside its name on line 2.
-  const namedProject = () => props.flush && !props.underProject
+  // The project's avatar sits beside its name, unless the layout shows the name only.
+  const namedProject = () => props.flush && !props.underProject && props.layout.forms.projectName !== "text"
 
   const lines = () => {
     const shown = layoutLines(props.layout).map((line) => line.filter(shows))
@@ -554,13 +551,15 @@ function RowLines(props: {
 
   const inSlot = () => SLOT_STATUSES.includes(status()) && lines().some((line) => line.includes("time"))
 
-  const form = (item: FormItem) => (props.ctx.narrow ? "icon" : props.layout.forms[item])
+  const form = (item: Exclude<FormItem, "projectName">) => (props.ctx.narrow ? "icon" : props.layout.forms[item])
 
-  // A branch set to show as an icon still names itself when no project name shares its line.
+  // A branch set to show as an icon still names itself when no project name (only its avatar, or nothing) shares its line.
   const branchForm = (line: RowItem[]) => {
     if (form("branch") === "name") return "name"
 
-    return !props.ctx.narrow && !line.includes("projectName") ? "name" : "icon"
+    const named = line.includes("projectName") && props.layout.forms.projectName !== "icon"
+
+    return !props.ctx.narrow && !named ? "name" : "icon"
   }
 
   // Beside a project name, the project name truncates first, down to about 56px (80px with its avatar), and only then the branch name. Only a
@@ -573,6 +572,7 @@ function RowLines(props: {
     return (
       start !== -1 &&
       start < end &&
+      props.layout.forms.projectName !== "icon" &&
       line.slice(start + 1, end).every((item) => item === "worktree") &&
       !line.includes("title") &&
       branchForm(line) === "name"
@@ -603,21 +603,6 @@ function RowLines(props: {
   const serverName = () => props.ctx.servers.find((server) => server.key === session().server)?.name ?? session().server
 
   const entry = (item: RowItem, line: RowItem[]): JSX.Element => {
-    if (item === "projectIcon") {
-      if (props.hideIcon) return props.flush ? undefined : <span class="size-4 shrink-0" />
-
-      return (
-        <span data-slot="navigation-row-icon" class="relative flex size-4 shrink-0 items-center justify-center">
-          <SessionTabAvatarView
-            project={project()}
-            directory={session().directory}
-            unread={false}
-            label={props.ctx.shortcut(props.row.key)?.toString()}
-          />
-        </span>
-      )
-    }
-
     if (item === "title")
       return (
         <>
@@ -652,6 +637,20 @@ function RowLines(props: {
             <StatusMark status={status()} />
           </span>
         </Show>
+      )
+
+    if (item === "projectName" && props.layout.forms.projectName === "icon")
+      return (
+        <Tooltip placement="top" value={projectName()}>
+          <span
+            data-slot="navigation-row-meta"
+            data-form="icon"
+            class="flex size-4 shrink-0 items-center justify-center"
+          >
+            <SessionTabAvatarView project={project()} directory={session().directory} unread={false} />
+            <span class="sr-only">{projectName()}</span>
+          </span>
+        </Tooltip>
       )
 
     if (item === "projectName")
@@ -727,7 +726,6 @@ function RowLines(props: {
             classList={{
               "text-v2-text-text-muted": index() > 0,
               "text-v2-text-text-faint": index() === 0,
-              "ps-6": index() > 0 && iconLeads() && !props.flush,
             }}
           >
             <Show when={branchRun(line)} fallback={<For each={line}>{(item) => entry(item, line)}</For>}>
@@ -762,10 +760,10 @@ function RowLines(props: {
 }
 
 /** An item with an icon, and its name unless it shows as an icon only; then the name is its tooltip. */
-function Meta(props: { icon: string; text: string; form: "icon" | "name"; class?: string }) {
+function Meta(props: { icon: string; text: string; form: ItemForm; class?: string }) {
   return (
     <Show
-      when={props.form === "name"}
+      when={props.form !== "icon"}
       fallback={
         <Tooltip placement="top" value={props.text}>
           <span data-slot="navigation-row-meta" data-form="icon" class="flex shrink-0 items-center">

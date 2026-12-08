@@ -12,6 +12,8 @@ import { ServerConnection } from "@/runtime/server/registry"
 import {
   DEFAULT_ROW_LAYOUT,
   FORM_ITEMS,
+  ITEM_FORMS,
+  PROJECT_FORMS,
   LANES,
   navigationKey,
   ROW_ITEMS,
@@ -464,11 +466,16 @@ function Chip(
                   <Menu.RadioGroup
                     value={props.form}
                     onChange={(value) => {
-                      if (value === "icon" || value === "name") props.onForm(item(), value)
+                      const form = ITEM_FORMS.find((entry) => entry === value)
+
+                      if (form) props.onForm(item(), form)
                     }}
                   >
-                    <Menu.RadioItem value="icon">{language.t("navigation.layout.form.icon")}</Menu.RadioItem>
-                    <Menu.RadioItem value="name">{language.t("navigation.layout.form.name")}</Menu.RadioItem>
+                    <For each={item() === "projectName" ? PROJECT_FORMS : (["icon", "name"] as const)}>
+                      {(form) => (
+                        <Menu.RadioItem value={form}>{language.t(`navigation.layout.form.${form}`)}</Menu.RadioItem>
+                      )}
+                    </For>
                   </Menu.RadioGroup>
                 </>
               )}
