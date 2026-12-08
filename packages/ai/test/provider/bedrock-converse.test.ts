@@ -1,7 +1,7 @@
 import { EventStreamCodec } from "@smithy/eventstream-codec"
 import { fromUtf8, toUtf8 } from "@smithy/util-utf8"
 import { describe, expect } from "bun:test"
-import { Effect, Ref, Schema, Stream } from "effect"
+import { ConfigProvider, Effect, Ref, Schema, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClientRequest } from "effect/http"
 import {
@@ -1882,6 +1882,26 @@ describe("Bedrock Converse route", () => {
       )
       expect(new URL(fromDefault.url).origin).toBe("https://bedrock-runtime.us-gov-west-1.amazonaws.com")
     }).pipe(withProcessEnv({ ...noAmbientAWS, AWS_REGION: "eu-central-1", AWS_DEFAULT_REGION: "us-gov-west-1" })),
+  )
+
+  it.effect("signs for the region its URL was built for, whatever the request's ConfigProvider says", () =>
+    Effect.gen(function* () {
+      const target = AmazonBedrock.amazonBedrock().model("anthropic.claude-3-5-sonnet-20240620-v1:0")
+      const request = yield* captureRequest(target).pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env, AWS_REGION: "us-west-2" } })),
+        ),
+      )
+      expect(new URL(request.url).origin).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com")
+      expect(request.headers.get("authorization")).toContain("/eu-central-1/bedrock/aws4_request")
+    }).pipe(
+      withProcessEnv({
+        ...noAmbientAWS,
+        AWS_REGION: "eu-central-1",
+        AWS_ACCESS_KEY_ID: "AKIACHAINEXAMPLE",
+        AWS_SECRET_ACCESS_KEY: "chain-secret",
+      }),
+    ),
   )
 
   it.effect("emits cachePoint markers after system, user-text, and assistant-text with cache hints", () =>
