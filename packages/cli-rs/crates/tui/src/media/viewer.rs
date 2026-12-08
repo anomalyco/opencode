@@ -115,7 +115,7 @@ pub struct Viewer {
     transport_row: View,
     toggles: RefCell<Option<Toggles>>,
     filmstrip: View,
-    cards: RefCell<Vec<Card>>,
+    cards: RefCell<Vec<Rc<Card>>>,
     osd: RefCell<Option<(View, Text, TimerId)>>,
     info: RefCell<Option<(View, Vec<Text>)>>,
     keys: RefCell<Option<(View, View, usize)>>,
@@ -1159,10 +1159,11 @@ impl Viewer {
 /// with the name under it. The current item has a heavy border in the accent.
 struct Card {
     root: View,
+    frame: View,
 }
 
 impl Card {
-    fn new(tui: &Tui, viewer: &Viewer, item: &MediaItem, index: usize, width: u16, current: bool) -> Self {
+    fn new(tui: &Tui, viewer: &Viewer, item: &MediaItem, index: usize, width: u16, current: bool) -> Rc<Self> {
         let theme = tui.page();
         let formfield = theme.text.formfield;
         let border = if current { formfield.selected } else { theme.border.base };
@@ -1199,14 +1200,6 @@ impl Card {
                 }
             }
         }
-        let hovered = formfield.hovered;
-        let base = border;
-        let target = frame.clone();
-        frame.on_hover(move |_, over| {
-            if !current {
-                target.border_color(if over { hovered } else { base });
-            }
-        });
         let weak = viewer.this.clone();
         on_click(tui, &frame, move |tui| {
             if let Some(viewer) = weak.upgrade() {
@@ -1220,7 +1213,15 @@ impl Card {
             .selectable(false)
             .align_self(Align::Center);
         let root = View::new(&tui.app).width(width).shrink(0.0).column().child(&frame).child(&name);
-        Self { root }
+        let card = Rc::new(Self { root, frame });
+        // Weak: the frame owns its handler, so a handle to the frame would keep the card and its picture alive.
+        let weak = Rc::downgrade(&card);
+        card.frame.on_hover(move |_, over| {
+            if let Some(card) = weak.upgrade().filter(|_| !current) {
+                card.frame.border_color(if over { formfield.hovered } else { border });
+            }
+        });
+        card
     }
 }
 
