@@ -19,6 +19,7 @@ socket2 = "0.6"
 tempfile = "3"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 ureq.workspace = true
+zstd = { version = "0.13", default-features = false }
 
 # Windows: how long a connect keeps sending its SYN (`TCP_MAXRTMS`, `client::reach`).
 [target.'cfg(windows)'.dependencies]
@@ -27,6 +28,7 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 # In a browser the connection is the page's own: XMLHttpRequest for requests (ureq-web), a
 # streamed fetch for the event stream.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+flate2 = "1"
 getrandom = { version = "0.3", features = ["wasm_js"] }
 js-sys = "0.3"
 ureq-web = { path = "../ureq-web" }

@@ -161,99 +161,65 @@ fn read(bytes: &[u8], extras: Extras) -> Option<Vec<Message>> {
 pub(super) struct W(Vec<u8>);
 
 impl W {
-    fn n(&mut self, mut v: usize) {
+    pub(super) fn with_capacity(cap: usize) -> Self { Self(Vec::with_capacity(cap)) }
+    pub(super) fn into_inner(self) -> Vec<u8> { self.0 }
+    pub(super) fn len(&self) -> usize { self.0.len() }
+    pub(super) fn truncate(&mut self, len: usize) { self.0.truncate(len); }
+    pub(super) fn push(&mut self, b: u8) { self.0.push(b); }
+
+    pub(super) fn u64(&mut self, mut v: u64) {
         loop {
             let byte = (v & 0x7f) as u8;
             v >>= 7;
-            if v == 0 {
-                self.0.push(byte);
-                return;
-            }
+            if v == 0 { self.0.push(byte); return; }
             self.0.push(byte | 0x80);
         }
     }
-    fn i(&mut self, v: i64) {
-        self.n(((v << 1) ^ (v >> 63)) as usize);
-    }
-    fn b(&mut self, v: bool) {
-        self.0.push(u8::from(v));
-    }
-    fn f(&mut self, v: f64) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    pub(super) fn s(&mut self, v: &str) {
-        self.bytes(v.as_bytes());
-    }
-    fn bytes(&mut self, v: &[u8]) {
-        self.n(v.len());
-        self.0.extend_from_slice(v);
-    }
-    pub(super) fn os(&mut self, v: Option<&str>) {
-        self.b(v.is_some());
-        if let Some(v) = v {
-            self.s(v);
-        }
-    }
-    pub(super) fn oi(&mut self, v: Option<i64>) {
-        self.b(v.is_some());
-        if let Some(v) = v {
-            self.i(v);
-        }
-    }
+    pub(super) fn n(&mut self, v: usize) { self.u64(v as u64); }
+    pub(super) fn i(&mut self, v: i64) { self.u64(((v << 1) ^ (v >> 63)) as u64); }
+    pub(super) fn b(&mut self, v: bool) { self.0.push(u8::from(v)); }
+    pub(super) fn f(&mut self, v: f64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    pub(super) fn s(&mut self, v: &str) { self.bytes(v.as_bytes()); }
+    pub(super) fn bytes(&mut self, v: &[u8]) { self.n(v.len()); self.0.extend_from_slice(v); }
+    pub(super) fn os(&mut self, v: Option<&str>) { self.b(v.is_some()); if let Some(v) = v { self.s(v); } }
+    pub(super) fn oi(&mut self, v: Option<i64>) { self.b(v.is_some()); if let Some(v) = v { self.i(v); } }
 }
 
-struct R<'a> {
-    b: &'a [u8],
-    at: usize,
-}
+pub(super) struct R<'a> { b: &'a [u8], at: usize }
 
 impl<'a> R<'a> {
-    fn u8(&mut self) -> Option<u8> {
-        let v = *self.b.get(self.at)?;
-        self.at += 1;
-        Some(v)
-    }
-    fn n(&mut self) -> Option<usize> {
-        let mut v = 0usize;
+    pub(super) fn new(b: &'a [u8]) -> Self { Self { b, at: 0 } }
+    pub(super) fn is_eof(&self) -> bool { self.at == self.b.len() }
+    pub(super) fn u8(&mut self) -> Option<u8> { let v = *self.b.get(self.at)?; self.at += 1; Some(v) }
+    pub(super) fn u64(&mut self) -> Option<u64> {
+        let mut v = 0u64;
         for shift in (0..64).step_by(7) {
             let byte = self.u8()?;
-            v |= usize::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Some(v);
-            }
+            if shift == 63 && byte > 1 { return None; }
+            v |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 { return Some(v); }
         }
         None
     }
-    fn i(&mut self) -> Option<i64> {
-        let v = self.n()? as u64;
-        Some(((v >> 1) as i64) ^ -((v & 1) as i64))
-    }
-    fn b(&mut self) -> Option<bool> {
-        Some(self.u8()? != 0)
-    }
-    fn f(&mut self) -> Option<f64> {
-        let v = self.b.get(self.at..self.at + 8)?;
-        self.at += 8;
+    pub(super) fn n(&mut self) -> Option<usize> { usize::try_from(self.u64()?).ok() }
+    pub(super) fn i(&mut self) -> Option<i64> { let v = self.u64()?; Some(((v >> 1) as i64) ^ -((v & 1) as i64)) }
+    pub(super) fn b(&mut self) -> Option<bool> { Some(self.u8()? != 0) }
+    pub(super) fn f(&mut self) -> Option<f64> {
+        let end = self.at.checked_add(8)?;
+        let v = self.b.get(self.at..end)?;
+        self.at = end;
         Some(f64::from_le_bytes(v.try_into().ok()?))
     }
-    fn raw(&mut self) -> Option<&'a [u8]> {
+    pub(super) fn raw(&mut self) -> Option<&'a [u8]> {
         let n = self.n()?;
         let v = self.b.get(self.at..self.at.checked_add(n)?)?;
         self.at += n;
         Some(v)
     }
-    fn str_slice(&mut self) -> Option<&'a str> {
-        std::str::from_utf8(self.raw()?).ok()
-    }
-    fn s(&mut self) -> Option<String> {
-        self.str_slice().map(str::to_owned)
-    }
-    fn os(&mut self) -> Option<Option<String>> {
-        if self.b()? { self.s().map(Some) } else { Some(None) }
-    }
-    fn oi(&mut self) -> Option<Option<i64>> {
-        if self.b()? { self.i().map(Some) } else { Some(None) }
-    }
+    pub(super) fn str_slice(&mut self) -> Option<&'a str> { std::str::from_utf8(self.raw()?).ok() }
+    pub(super) fn s(&mut self) -> Option<String> { self.str_slice().map(str::to_owned) }
+    pub(super) fn os(&mut self) -> Option<Option<String>> { if self.b()? { self.s().map(Some) } else { Some(None) } }
+    pub(super) fn oi(&mut self) -> Option<Option<i64>> { if self.b()? { self.i().map(Some) } else { Some(None) } }
 }
 
 fn message(w: &mut W, m: &Message) {

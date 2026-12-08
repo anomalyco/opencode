@@ -314,7 +314,7 @@ fn send(s: &mut App, sent: Sent, _: &mut Tx) {
             return close(s, &session);
         }
     }
-    let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript { session: session.clone(), messages: vec![] });
+    let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript::new(session.clone(), vec![]));
     t.messages.push(Message::User { id: local, text: display });
     close(s, &session);
 }

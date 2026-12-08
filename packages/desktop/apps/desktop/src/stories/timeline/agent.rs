@@ -205,7 +205,7 @@ pub fn finish_oldest(s: &mut App, tx: &mut Tx) {
             parts: vec![Part::Text { text: ANSWERS[k % ANSWERS.len()].into() }].into(),
             ..Default::default()
         };
-        s.transcripts.entry(id.clone()).or_insert_with(|| Transcript { session: id.clone(), messages: Vec::new() }).messages.push(Message::Assistant(answer));
+        s.transcripts.entry(id.clone()).or_insert_with(|| Transcript::new(id.clone(), Vec::new())).messages.push(Message::Assistant(answer));
         emit(s, "session.execution.succeeded", json!({ "sessionID": id }), tx);
         report(s, k, Outcome::Completed);
     }

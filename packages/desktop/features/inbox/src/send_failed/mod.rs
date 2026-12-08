@@ -645,7 +645,7 @@ fn apply_receipts(host: &mut dyn SendFailedHost, receipts: Vec<(String, Result<r
         let found = match result {
             Ok(receipt::Receipt::Delivered(message)) => {
                 let session = host.unsent().get(&id).map(|s| s.session.clone()).unwrap_or_default();
-                host.transcripts_mut().entry(session.clone()).or_insert_with(|| Transcript { session: session.clone(), messages: vec![] }).merge(vec![*message]);
+                host.transcripts_mut().entry(session.clone()).or_insert_with(|| Transcript::new(session.clone(), vec![])).merge(vec![*message]);
                 if let Some(inbox) = host.inboxes_mut().get_mut(&session) {
                     inbox.remove(&id);
                 }
@@ -742,7 +742,7 @@ fn fail_send(host: &mut dyn SendFailedHost, id: &str) {
     if let Some(i) = host.inboxes_mut().get_mut(&sent.session) {
         i.remove(id);
     }
-    let t = host.transcripts_mut().entry(sent.session.clone()).or_insert_with(|| Transcript { session: sent.session.clone(), messages: vec![] });
+    let t = host.transcripts_mut().entry(sent.session.clone()).or_insert_with(|| Transcript::new(sent.session.clone(), vec![]));
     if !t.messages.iter().any(|m| m.id() == id) {
         t.messages.push(Message::User { id: id.into(), text: sent.draft.text.clone() });
     }

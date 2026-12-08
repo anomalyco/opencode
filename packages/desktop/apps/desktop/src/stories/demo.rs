@@ -51,7 +51,7 @@ pub fn start(s: &mut App) {
         updated: *s.now_ms,
         ..Default::default()
     });
-    s.transcripts.insert(ids.session.clone(), Transcript { session: ids.session.clone(), messages: Vec::new() });
+    s.transcripts.insert(ids.session.clone(), Transcript::new(ids.session.clone(), Vec::new()));
     s.tabs.push(Tab::session(ids.session.clone(), "", from.directory));
     *s.route = Route::here(ids.session.clone());
     s.composer.clear();
@@ -99,7 +99,7 @@ pub fn apply(s: &mut App, ty: &str, data: &Value, tx: &mut Tx) {
                 updated: *s.now_ms,
                 ..Default::default()
             });
-            s.transcripts.insert(id.clone(), Transcript { session: id, messages: Vec::new() });
+            s.transcripts.insert(id.clone(), Transcript::new(id, Vec::new()));
         }
         "demo.pick" => {
             let key = KeyEvent { key: Key::Text(data["key"].as_str().unwrap_or("1").into()), mods: Mods::default() };

@@ -199,24 +199,14 @@ pub fn can_rewind_session(host: &dyn RewindHost, session: &str) -> bool {
 pub fn visible_user_ids(host: &dyn RewindHost, session: &str) -> Vec<String> {
     let revert = host.session(session).and_then(|i| i.revert.as_deref());
     let Some(t) = host.transcript(session) else { return Vec::new() };
-    let shown = t.visible_len(revert);
-    t.messages[..shown]
-        .iter()
-        .filter_map(|m| match m {
-            Message::User { id, .. } => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
+    t.user_message_ids().into_iter().filter(|id| revert.is_none_or(|b| *id < b)).map(str::to_owned).collect()
 }
 
 /// What `/undo` rewinds to (`revert-machine.ts` `undo.requested`): the newest user message
 /// before the session's boundary, an undelivered one in the inbox included (which Undo withdraws).
 fn undo_target(host: &dyn RewindHost, session: &str) -> Option<String> {
     let boundary = host.session(session).and_then(|i| i.revert.as_deref());
-    let sent = host.transcript(session).into_iter().flat_map(|t| &t.messages).filter_map(|m| match m {
-        Message::User { id, .. } => Some(id.as_str()),
-        _ => None,
-    });
+    let sent = host.transcript(session).into_iter().flat_map(Transcript::user_message_ids);
     let waiting = host.inbox(session).into_iter().flat_map(|i| i.items.iter().map(|i| i.id.as_str()));
     sent.chain(waiting).filter(|id| boundary.is_none_or(|b| *id < b)).max().map(str::to_owned)
 }

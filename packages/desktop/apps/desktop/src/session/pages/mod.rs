@@ -18,6 +18,7 @@ const NEAR_TOP: f32 = 200.0;
 
 mod bridge;
 mod cache_ref;
+mod cold_pack;
 mod early;
 mod machines;
 mod ready;
@@ -51,6 +52,8 @@ pub struct State {
     gaps: std::collections::HashMap<String, String>,
     /// The newest pages read again that do not reach what is loaded yet (`bridge`).
     bridges: HashMap<String, bridge::Held>,
+    /// Incremental 1-chunk-per-poll cooldown driver for cold transcript compression.
+    cold_pack: cold_pack::Driver,
 }
 
 /// How long the server may stay silent before the app says so.
@@ -83,6 +86,7 @@ impl State {
         self.histories.retain(&server, keep);
         self.gaps.retain(|id, _| keep(id));
         self.bridges.retain(|id, _| keep(id));
+        self.cold_pack.retain(keep);
     }
 
     /// Drops one closed session's prefetched page, history, gap, and bridge immediately.
@@ -95,6 +99,7 @@ impl State {
         self.histories.forget(&server, id);
         self.gaps.remove(id);
         self.bridges.remove(id);
+        self.cold_pack.forget(id);
     }
 
     /// The user messages of the pages in the reader's cache, which a tab shows when it opens.
@@ -561,7 +566,7 @@ impl crate::App {
         let stale = self.page_key(id).updated > page.key.updated;
         let mut messages = owned.unwrap_or_else(|| page.messages.clone());
         let raw_len = messages.len();
-        let added = messages.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.messages.iter().any(|old| old.id() == m.id()))).count();
+        let added = messages.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.contains_id(m.id()))).count();
         let cold = self.launch.cold_transcript.as_ref().is_some_and(|c| c.id == *id);
         let first_raw = cold.then(|| messages.first().map(|m| m.id().to_owned())).flatten();
         let echoes = &mut self.composer_ext.attach.echoes;
@@ -570,8 +575,9 @@ impl crate::App {
         let (first, delivered) = self.transcript_edits.edit_or_insert(&mut self.transcripts, id, |t, first| {
             let island = if page.history { gaps.get(id.as_str()).cloned() } else { None };
             let closed = island.as_deref().is_some_and(|isl| page.cursor.is_none() || messages.iter().any(|m| m.id() <= isl));
+            if page.history && t.has_cold() { t.unpack_all(); }
             // Memory and older history must never rewind a live delta or local echo.
-            if page.history || stale { messages.retain(|m| !t.messages.iter().any(|old| old.id() == m.id())); }
+            if page.history || stale { messages.retain(|m| !t.contains_id(m.id())); }
             let before_reconcile = t.messages.len();
             crate::attachments::reconcile(echoes, t, &messages);
             let echo_dropped = t.messages.len() != before_reconcile;
@@ -737,7 +743,7 @@ impl crate::App {
             let expanding = matches!(self.pages.histories.get(&server, &id), Some(History::Expanding { .. }));
             if routed || !expanding { changed |= self.step_history(&id, HistoryEvent::Tick { now: Instant::now() }, tx); }
         }
-        changed | self.load_older(tx)
+        changed | self.load_older(tx) | self.poll_cold_pack(tx)
     }
 
     /// Says once, calmly, that the server has stayed silent, and takes it back when it answers.
@@ -770,28 +776,4 @@ impl crate::App {
         if let Some(pool) = &self.pages.pool { pool.clear_ready(); }
     }
 
-    /// A place coming back whose row is older than what's loaded (`session_view::returning`)
-    /// reads on up to it, a page at a time, as a reader scrolling up would.
-    pub(crate) fn read_toward_place(&mut self, id: &str, tx: &mut rune::Tx) {
-        if self.pages.pool.is_some() {
-            self.step_history(id, HistoryEvent::NearTop { now: Instant::now() }, tx);
-        }
-    }
-
-    /// Reads the page before the open session's oldest message once its timeline nears the
-    /// top. It lands above what's on screen without moving it: the virtual list holds its
-    /// first visible row (Rune `VirtualList::anchor_delta`).
-    /// Reads the page before `id`'s oldest loaded message, as the reader's scroll to the top
-    /// would (Find opened on a message not loaded yet). Nothing while one is on its way.
-    pub(crate) fn read_older(&mut self, id: &str, tx: &mut rune::Tx) -> bool {
-        if self.pages.pool.is_none() { return false; }
-        self.step_history(id, HistoryEvent::NearTop { now: Instant::now() }, tx)
-    }
-
-    fn load_older(&mut self, tx: &mut rune::Tx) -> bool {
-        let crate::Route::Session { id, .. } = &*self.route else { return false };
-        if *self.pages.near_top.borrow() != *id || self.pages.pool.is_none() { return false; }
-        let id = id.clone();
-        self.step_history(&id, HistoryEvent::NearTop { now: Instant::now() }, tx)
-    }
 }

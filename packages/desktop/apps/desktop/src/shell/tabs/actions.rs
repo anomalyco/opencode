@@ -1,4 +1,3 @@
-use opencode_kit::model::Message;
 use rune::Tx;
 use serde_json::Value;
 
@@ -542,7 +541,7 @@ impl App {
     /// `TabInfo.prompted`). One whose messages never loaded counts when the server has it.
     fn prompted(&self, id: &str) -> bool {
         match self.transcripts.get(id) {
-            Some(t) => t.messages.iter().any(|m| matches!(m, Message::User { .. })),
+            Some(t) => t.has_user_message(),
             None => self.session(id).is_some(),
         }
     }

@@ -85,7 +85,7 @@ pub fn transcript(now_ms: i64, streaming: bool) -> Transcript {
             }
         ]
     }));
-    Transcript { session: SESSION_ID.to_owned(), messages }
+    Transcript::new(SESSION_ID.to_owned(), messages)
 }
 
 /// The motion story's start: a prompt and a reply that has just begun streaming after two tool
@@ -99,7 +99,7 @@ pub fn motion(now_ms: i64) -> Transcript {
             {"type": "text", "text": "The motion lives in the shared crate."},
         ]},
     ]}));
-    Transcript { session: SESSION_ID.to_owned(), messages }
+    Transcript::new(SESSION_ID.to_owned(), messages)
 }
 
 /// What the motion story's reply streams, a chunk at a time.

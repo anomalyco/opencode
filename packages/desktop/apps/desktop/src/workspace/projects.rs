@@ -87,7 +87,7 @@ impl ProjectsHost for App {
     fn ensure_transcript(&mut self, session_id: &str) {
         self.transcripts
             .entry(session_id.to_owned())
-            .or_insert_with(|| Transcript { session: session_id.to_owned(), messages: Vec::new() });
+            .or_insert_with(|| Transcript::new(session_id.to_owned(), Vec::new()));
     }
 
     fn default_selection(&self) -> DefaultSelection {

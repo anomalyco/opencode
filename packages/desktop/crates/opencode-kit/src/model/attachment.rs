@@ -205,7 +205,7 @@ pub fn retain_user_files_grace(keep: &dyn Fn(&str) -> bool) -> bool {
     let before = store.len();
     let mut has_graced = false;
     store.retain(|id, entry| {
-        let keep_entry = step_orphan(&mut entry.phase, keep(id));
+        let keep_entry = step_orphan(&mut entry.phase, keep(id) || super::cold_chunks::is_live_user_id(id));
         if keep_entry && entry.phase == OrphanPhase::GraceOnce {
             has_graced = true;
         }

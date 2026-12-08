@@ -26,6 +26,9 @@ impl RewindHost for App {
     }
 
     fn set_session_revert(&mut self, session: &str, revert: Option<String>) {
+        if let Some(boundary) = revert.as_deref() {
+            self.unpack_cold_for_revert(session, boundary);
+        }
         if let Some(info) = self.sessions.iter_mut().find(|i| i.id == session) {
             info.revert = revert;
         }
@@ -255,10 +258,16 @@ impl App {
     }
 
     pub fn undo_last(&mut self, tx: &mut Tx) -> bool {
+        if let Some(id) = self.active_session_id().map(str::to_owned) {
+            self.unpack_all_cold(&id);
+        }
         undo_last(self, tx)
     }
 
     pub fn redo_revert(&mut self, tx: &mut Tx) -> bool {
+        if let Some(id) = self.active_session_id().map(str::to_owned) {
+            self.unpack_all_cold(&id);
+        }
         redo_revert(self, tx)
     }
 
@@ -276,6 +285,9 @@ impl App {
     }
 
     pub(crate) fn commit_staged_revert(&mut self, session: &str) -> bool {
+        if let Some(boundary) = self.session(session).and_then(|i| i.revert.clone()) {
+            self.unpack_cold_for_revert(session, &boundary);
+        }
         commit_staged_revert(self, session)
     }
 

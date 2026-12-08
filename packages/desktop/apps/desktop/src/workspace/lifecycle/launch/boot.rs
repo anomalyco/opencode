@@ -773,7 +773,7 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         && !s.transcripts.contains_key(id)
         && let Ok((page, _)) = server.read_message_page(&format!("/api/session/{id}/message?limit={}&order=desc", session_pages::LATEST), true, false)
     {
-        s.transcripts.insert(id.clone(), Transcript { session: id.clone(), messages: page.messages });
+        s.transcripts.insert(id.clone(), Transcript::new(id.clone(), page.messages));
     }
     // And what waits in its inbox: steers, and shells and subagents that came back.
     if inline

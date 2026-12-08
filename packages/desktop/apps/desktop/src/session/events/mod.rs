@@ -483,8 +483,12 @@ impl App {
             return false;
         };
         let mut changed = false;
+        let boundary = next.clone();
         if let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid) {
             changed |= std::mem::replace(&mut info.revert, next) != info.revert;
+        }
+        if let Some(b) = boundary.as_deref() {
+            self.unpack_cold_for_revert(sid, b);
         }
         if ty == "session.revert.committed"
             && let Some(to) = data["to"].as_str()
@@ -675,7 +679,11 @@ impl App {
             && let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid)
             && info.revert != next
         {
+            let boundary = next.clone();
             info.revert = next;
+            if let Some(b) = boundary.as_deref() {
+                self.unpack_cold_for_revert(sid, b);
+            }
             crate::windows::peer::touch(self);
             changed = true;
         }

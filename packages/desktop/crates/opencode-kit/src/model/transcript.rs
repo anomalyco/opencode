@@ -19,6 +19,8 @@ pub const UNSEEN: &str = "\u{0}unseen";
 pub struct Transcript {
     pub session: String,
     pub messages: Vec<Message>,
+    /// Explicit packing state for older off-viewport messages (`Hot` or `Tiered` cold chunks).
+    pub cold: super::Packing,
 }
 
 impl Transcript {
@@ -74,7 +76,7 @@ impl Transcript {
         let mid = s(&d["assistantMessageID"]);
         // A step heard of only after the drop, mid-text, may have started in the gap: its start
         // is gone, so it's gapped too. One whose start is heard now began after it.
-        if gapped.contains(UNSEEN) && !mid.is_empty() && self.assistant_at(&mid).is_none() && matches!(ty, "session.text.delta" | "session.reasoning.delta") {
+        if gapped.contains(UNSEEN) && !mid.is_empty() && !self.contains_id(&mid) && matches!(ty, "session.text.delta" | "session.reasoning.delta") {
             gapped.insert(mid.clone());
         }
         if !gapped.contains(&mid) {
@@ -99,7 +101,7 @@ impl Transcript {
             let Message::Assistant(new) = m else { continue };
             let open = new.completed.is_none() && new.error.is_none();
             // An open step this page brings that the drop hid: what streams next is its middle.
-            if unseen && open && !self.messages.iter().any(|o| o.id() == new.id) {
+            if unseen && open && !self.contains_id(&new.id) {
                 gapped.insert(new.id.clone());
             }
             if !open {
@@ -118,7 +120,8 @@ impl Transcript {
     /// the prefix, including when a newest-page refresh replaces only recent messages.
     /// `usize::MAX` means every fetched copy was already superseded or the page was empty.
     pub fn merge_from(&mut self, mut fresh: Vec<Message>) -> usize {
-        if self.messages.is_empty() && all_unique_non_empty(&fresh) {
+        let unpacked = self.unpack_for_merge(&fresh) > 0;
+        if !unpacked && !self.has_cold() && self.messages.is_empty() && all_unique_non_empty(&fresh) {
             if fresh.is_empty() { return usize::MAX; }
             for m in &mut fresh {
                 if matches!(m, Message::Assistant(_)) { clear_streaming_message(m.id()); }
@@ -128,7 +131,7 @@ impl Transcript {
             self.messages = fresh;
             return 0;
         }
-        let mut changed = usize::MAX;
+        let mut changed = if unpacked { 0 } else { usize::MAX };
         let mut prev_idx: Option<usize> = None;
         let mut index_map: Option<HashMap<String, usize>> = None;
         for mut m in fresh {
@@ -260,13 +263,17 @@ impl Transcript {
             return None;
         }
         let mid = s(&d["assistantMessageID"]);
+        let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(&mid) > 0;
         let ordinal = d["ordinal"].as_u64().map(|o| o as usize);
+        let hit = self.apply_from_hot(ty, d, now, mid, ordinal);
+        if unpacked { Some(0) } else { hit }
+    }
+
+    fn apply_from_hot(&mut self, ty: &str, d: &Value, now: i64, mid: String, ordinal: Option<usize>) -> Option<usize> {
         match ty {
             "session.prompted" | "session.user.message" => {
                 let id = s(&d["messageID"]);
-                if id.is_empty() || self.messages.iter().any(|m| m.id() == id) {
-                    return None;
-                }
+                if id.is_empty() || self.contains_id(&id) { return None; }
                 super::inbox::forget_inbox_payload(&id);
                 let at = self.messages.len();
                 set_user_created(&id, d["time"]["created"].as_i64().unwrap_or(now));
@@ -285,9 +292,7 @@ impl Transcript {
                     .unwrap_or_else(|| {
                         if shell_id.is_empty() { format!("msg_shell_{now}") } else { format!("msg_shell_{shell_id}") }
                     });
-                if self.messages.iter().any(|m| m.id() == id) {
-                    return None;
-                }
+                if self.contains_id(&id) { return None; }
                 let at = self.messages.len();
                 let command = s(&shell["command"]);
                 let status = shell["status"].as_str().unwrap_or("running");
@@ -311,14 +316,13 @@ impl Transcript {
                 // `packages/client/src/solid/data.ts:1129-1139`: update matching composer shell message.
                 let shell = &d["shell"];
                 let shell_id = shell["id"].as_str().filter(|id| !id.is_empty())?;
-                let (at, failed, step) = self.messages.iter_mut().enumerate().rev().find_map(|(i, m)| match m {
-                    Message::Note { failed, step, .. }
-                        if step.parts.iter().any(|p| matches!(p, Part::Tool { payload, .. } if payload.summary().shell_id.as_deref() == Some(shell_id))) =>
-                    {
-                        Some((i, failed, step))
-                    }
+                let find_shell = |msgs: &[Message]| msgs.iter().enumerate().rev().find_map(|(i, m)| match m {
+                    Message::Note { step, .. } if step.parts.iter().any(|p| matches!(p, Part::Tool { payload, .. } if payload.summary().shell_id.as_deref() == Some(shell_id))) => Some(i),
                     _ => None,
-                })?;
+                });
+                let unpacked = find_shell(&self.messages).is_none() && self.has_cold() && self.unpack_all() > 0;
+                let Some(at) = find_shell(&self.messages) else { return unpacked.then_some(0); };
+                let Message::Note { failed, step, .. } = &mut self.messages[at] else { return unpacked.then_some(0); };
                 let status = shell["status"].as_str().unwrap_or("exited");
                 *failed = status == "timeout" || (status == "exited" && shell["exit"].as_i64().is_some_and(|e| e != 0));
                 step.completed = Some(now);
@@ -338,7 +342,7 @@ impl Transcript {
                         });
                     }
                 });
-                Some(at)
+                Some(if unpacked { 0 } else { at })
             }
             "session.step.started" => {
                 // `packages/client/src/solid/data.ts:1152-1172`: use `started` and clear `completed` on retry.
@@ -628,13 +632,15 @@ impl Transcript {
                 Some(msg_at)
             }
             "session.compaction.started" | "session.compaction.delta" | "session.compaction.ended" | "session.compaction.failed" => {
-                compaction::apply(&mut self.messages, ty, d, now).then_some(0)
+                let (skip, unpacked) = if self.has_cold() { self.prepare_compaction_event(ty, d) } else { (false, false) };
+                if skip { return None; }
+                (compaction::apply(&mut self.messages, ty, d, now) || unpacked).then_some(0)
             }
             "session.revert.committed" => {
-                let at = self.visible_len(d["to"].as_str());
-                if at == self.messages.len() {
-                    return None;
-                }
+                let to = d["to"].as_str();
+                let unpacked = self.has_cold() && to.is_some_and(|b| self.messages.first().is_none_or(|f| b <= f.id())) && self.unpack_all() > 0;
+                let at = self.visible_len(to);
+                if at == self.messages.len() { return unpacked.then_some(0); }
                 clear_streaming_transcript(&self.messages[at..]);
                 self.messages.truncate(at);
                 if self.messages.capacity() > self.messages.len().saturating_add(32) { self.messages.shrink_to_fit(); }

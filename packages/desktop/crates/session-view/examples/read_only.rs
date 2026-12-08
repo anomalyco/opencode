@@ -137,10 +137,10 @@ fn setup_replay(s: &mut Host, wake: rune::Waker) {
             .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
         {
             Ok(page) => {
-                *s.talk.borrow_mut() = Some(opencode_kit::model::Transcript {
-                    session: session_view::fixture::SESSION_ID.into(),
-                    messages: opencode_kit::model::parse_messages(&page),
-                });
+                *s.talk.borrow_mut() = Some(opencode_kit::model::Transcript::new(
+                    session_view::fixture::SESSION_ID.into(),
+                    opencode_kit::model::parse_messages(&page),
+                ));
             }
             Err(e) => eprintln!("session-view read_only: failed to load --messages {path}: {e}"),
         }

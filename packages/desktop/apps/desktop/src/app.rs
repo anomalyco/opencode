@@ -352,7 +352,7 @@ impl App {
         *self.projects = opencode_kit::model::parse_projects(&v["projects"]);
         *self.sessions = opencode_kit::model::parse_sessions(&v["sessions"]);
         for (id, messages) in transcripts {
-            self.transcripts.insert(id.clone(), Transcript { session: id, messages });
+            self.transcripts.insert(id.clone(), Transcript::new(id, messages));
         }
         let ids: Vec<String> = v["tabs"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
         *self.tabs = ids.iter().map(|id| Tab::session(id.clone(), "", "")).collect();

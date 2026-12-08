@@ -3752,6 +3752,7 @@ name = "opencode-kit"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "getrandom 0.3.4",
  "js-sys",
  "net-trust",
@@ -3768,6 +3769,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]

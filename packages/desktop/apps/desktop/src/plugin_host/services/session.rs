@@ -284,7 +284,7 @@ pub(super) fn session_version_with(
     let id = info.id.as_str();
     let last = last_usage_for(app, info, t);
     let cost = app.session_cost(id);
-    let messages = t.map(|t| t.messages.len());
+    let messages = t.map(opencode_kit::model::Transcript::total_message_count);
     let usage = last.map(|(_, k)| (k.input, k.output, k.reasoning, k.cache_read, k.cache_write));
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -472,7 +472,7 @@ fn build_session(ctx: &mut HostCtx<'_>, app: &App, id: &str) -> JsResult<Val> {
         s.num("created", info.created as f64);
         s.num("updated", info.updated as f64);
         if let Some(t) = t {
-            s.num("messages", t.messages.len() as f64);
+            s.num("messages", t.total_message_count() as f64);
         }
         if let Some(status) = last_error_status(t) {
             s.num("lastErrorStatus", f64::from(status));

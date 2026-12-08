@@ -58,7 +58,7 @@ fn start_scene(s: &mut App, worktree: bool) {
     };
     let (id, prompt) = ("ses_zzzzstartscene".to_owned(), "msg_zzzzstartscene".to_owned());
     s.sessions.insert(0, opencode_kit::model::SessionInfo { id: id.clone(), directory: directory.clone(), ..Default::default() });
-    s.transcripts.insert(id.clone(), opencode_kit::model::Transcript { session: id.clone(), messages: vec![Message::User { id: prompt.clone(), text: TEXT.into() }] });
+    s.transcripts.insert(id.clone(), opencode_kit::model::Transcript::new(id.clone(), vec![Message::User { id: prompt.clone(), text: TEXT.into() }]));
     *s.route = Route::here(id.clone());
     let start = if worktree {
         super::Start::Worktree { attempt: rune::machine::Attempt(1), draft: None, project_directory: directory, held: super::Held { id: prompt.clone() }, due: f64::INFINITY }

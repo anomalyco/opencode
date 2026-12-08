@@ -255,7 +255,7 @@ impl TranscriptEdits {
         }
         let t = rows
             .entry(id.to_owned())
-            .or_insert_with(|| Transcript { session: id.to_owned(), messages: Vec::new() });
+            .or_insert_with(|| Transcript::new(id.to_owned(), Vec::new()));
         let (dirty, out) = f(t, first);
         if first {
             self.touched(id, 0);

@@ -527,7 +527,7 @@ fn finish_inbox(host: &mut dyn QueueHost, sid: &str, change: InboxChange) -> boo
             .iter()
             .map(|i| i.id.as_str())
             .chain(inbox.waiting_notices().map(|n| n.id.as_str()))
-            .filter(|id| t.messages.iter().any(|m| m.id() == *id))
+            .filter(|id| t.contains_id(id))
             .map(str::to_owned)
             .collect(),
         _ => Vec::new(),
@@ -544,7 +544,7 @@ fn finish_inbox(host: &mut dyn QueueHost, sid: &str, change: InboxChange) -> boo
     let notices = !delivered.is_empty();
     for model::NoticeEffect::ToTranscript(n) in delivered {
         if let Some(t) = host.transcripts_mut().get_mut(sid)
-            && !t.messages.iter().any(|m| m.id() == n.id)
+            && !t.contains_id(&n.id)
         {
             t.messages.push(Message::Notice(n));
         }
@@ -557,7 +557,7 @@ fn finish_inbox(host: &mut dyn QueueHost, sid: &str, change: InboxChange) -> boo
                 model::set_user_files(&item.id, item.files);
             }
             if let Some(t) = host.transcripts_mut().get_mut(sid)
-                && !t.messages.iter().any(|m| m.id() == item.id)
+                && !t.contains_id(&item.id)
             {
                 t.messages.push(Message::User { id: item.id, text: item.text });
             }

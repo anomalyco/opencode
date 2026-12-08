@@ -64,7 +64,9 @@ impl MessageNavHost for App {
     }
 
     fn all_pages_loaded(&self, session: &str) -> bool {
-        self.pages.first_read_done(session) && !self.pages.more_above(session)
+        self.pages.first_read_done(session)
+            && !self.pages.more_above(session)
+            && !self.transcripts.get(session).is_some_and(Transcript::has_cold)
     }
 
     fn read_toward_place(&mut self, session: &str, tx: &mut Tx) {
@@ -117,10 +119,18 @@ impl MessageNavHost for App {
 
 impl App {
     pub fn navigate_message(&mut self, offset: i32, tx: &mut Tx) {
+        if offset < 0
+            && let Some(id) = self.displayed_session_id().map(str::to_owned)
+        {
+            self.unpack_all_cold(&id);
+        }
         navigate(self, offset, tx);
     }
 
     pub fn open_jump_dialog(&mut self, tx: &mut Tx) -> bool {
+        if let Some(id) = self.displayed_session_id().map(str::to_owned) {
+            self.unpack_all_cold(&id);
+        }
         jump::open(self, tx)
     }
 

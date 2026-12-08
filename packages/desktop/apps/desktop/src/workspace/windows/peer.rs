@@ -239,11 +239,7 @@ impl ServerPeer {
             .data
             .transcripts
             .values()
-            .flat_map(|t| t.messages.iter())
-            .filter_map(|m| match m {
-                opencode_kit::model::Message::User { id, .. } => Some(id.clone()),
-                _ => None,
-            })
+            .flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
             .chain(vault.data.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone())))
             .collect()
     }
@@ -278,11 +274,7 @@ impl Link {
         local
             .transcripts
             .values()
-            .flat_map(|t| t.messages.iter())
-            .filter_map(|m| match m {
-                opencode_kit::model::Message::User { id, .. } => Some(id.clone()),
-                _ => None,
-            })
+            .flat_map(|t| t.user_message_ids().into_iter().map(str::to_owned))
             .chain(local.inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.clone())))
             .collect()
     }

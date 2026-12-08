@@ -275,7 +275,7 @@ impl Transcript {
     /// Applies a notice event; returns whether it added one.
     pub(super) fn apply_notice(&mut self, ty: &str, d: &Value) -> bool {
         let Some(n) = from_event(ty, d) else { return false };
-        if self.messages.iter().any(|m| m.id() == n.id) {
+        if self.contains_id(&n.id) {
             return false;
         }
         self.messages.push(Message::Notice(n));
@@ -285,7 +285,7 @@ impl Transcript {
     /// The run ended (`session.execution.*`): its idle marker, under the id its message takes.
     pub(super) fn apply_idle(&mut self, d: &Value) -> bool {
         let Some(id) = d["eventID"].as_str().map(|e| e.replacen("evt_", "msg_", 1)) else { return false };
-        if self.messages.iter().any(|m| m.id() == id) {
+        if self.contains_id(&id) {
             return false;
         }
         self.messages.push(Message::Notice(Notice { id, kind: NoticeKind::Idle }));

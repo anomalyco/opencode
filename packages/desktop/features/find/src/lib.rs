@@ -44,6 +44,8 @@ pub trait FindHost: opencode_kernel::AppEnv {
 
     /// Loaded transcript for `session`, if any.
     fn transcript(&self, session: &str) -> Option<&Transcript>;
+    /// Unpacks any local cold transcript chunks before scanning `session` (Ctrl/Cmd+F, Edit › Find).
+    fn prepare_full_transcript(&mut self, _session: &str) {}
     /// Monotonic version that changes whenever `session`'s transcript changes.
     fn transcript_version(&self, session: &str) -> u64;
     /// Revert point message ID for `session`, if any (`SessionInfo::revert`).
@@ -227,6 +229,7 @@ fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
 /// Opens Find in the active session (or focuses and selects its query when already open).
 pub fn open(s: &mut dyn FindHost, tx: &mut Tx) {
     let Some(id) = s.active_session_id().map(str::to_owned) else { return };
+    s.prepare_full_transcript(&id);
     s.close_picker();
     sync_index(s);
     apply_event(s, Event::Open { session: &id }, tx);

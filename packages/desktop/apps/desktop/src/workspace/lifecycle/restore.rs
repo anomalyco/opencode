@@ -370,7 +370,7 @@ impl RestoreHost for App {
     }
 
     fn more_above(&self, id: &str) -> bool {
-        self.pages.more_above(id)
+        self.pages.more_above(id) || self.transcripts.get(id).is_some_and(Transcript::has_cold)
     }
 
     fn has_session(&self, id: &str) -> bool {

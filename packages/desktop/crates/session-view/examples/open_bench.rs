@@ -116,7 +116,7 @@ fn run() -> Result<(), String> {
                 opencode_kit::model::Message::Assistant(a) => Some(a.parts.iter().filter(|p| matches!(p, opencode_kit::model::Part::Text { .. })).count()),
                 _ => None,
             }).sum::<usize>();
-            let h = Host { talk: RefCell::new(Some(Transcript { session: SESSION_ID.into(), messages })), ..Host::default() };
+            let h = Host { talk: RefCell::new(Some(Transcript::new(SESSION_ID.into(), messages))), ..Host::default() };
             let rows = {
                 let talk = h.talk.borrow();
                 let transcript = talk.as_ref().ok_or_else(|| format!("{path}: replay host missing transcript"))?;

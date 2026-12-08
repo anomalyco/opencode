@@ -165,6 +165,11 @@ impl App {
                 // What is newer than everything read stays (a live delta, a prompt just sent); the
                 // loaded messages before the pages go when the pages do not reach them.
                 if replace && let (Some(t), Some(last)) = (self.transcripts.get_mut(&id), messages.last()) {
+                    if t.cold_chunks().iter().any(|c| c.max_id() > last.id()) {
+                        t.unpack_all();
+                    } else {
+                        t.clear_cold();
+                    }
                     t.messages.retain(|m| m.id() > last.id());
                 }
                 let first_id = messages.first().map(|m| m.id().to_owned());
@@ -193,8 +198,8 @@ impl App {
 /// first: neither starts inside the other (`data.ts` `apart`). A transcript with nothing older
 /// than the read has nothing to be apart from.
 fn apart(loaded: &Transcript, fetched: &[Message]) -> bool {
-    let (Some(oldest), Some(first)) = (loaded.messages.first(), fetched.first()) else { return false };
-    oldest.id() < first.id() && !loaded.messages.iter().any(|m| m.id() == first.id()) && !fetched.iter().any(|m| m.id() == oldest.id())
+    let (Some(oldest), Some(first)) = (loaded.oldest_id(), fetched.first()) else { return false };
+    oldest < first.id() && !loaded.contains_id(first.id()) && !fetched.iter().any(|m| m.id() == oldest)
 }
 
 /// A message that later events still change (`data.ts` `unsettled`).

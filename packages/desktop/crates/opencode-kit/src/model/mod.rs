@@ -13,6 +13,7 @@ mod attachment;
 mod automation;
 mod background_result;
 mod catalog;
+pub mod cold_chunks;
 mod compaction;
 mod console_extensions;
 mod inbox;
@@ -30,6 +31,7 @@ pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, pars
 pub use automation::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, parse_automation, parse_automations};
 pub use background_result::{BackgroundResult, BackgroundResultKind, parse_background_result};
 pub use catalog::{AttachmentInput, FREE_GROUP_KEY, FreeSplit, Model, ModelGroup, split_free_models};
+pub use cold_chunks::{COLD_CHUNK_TARGET_BYTES, ColdChunk, PackEffect, PackEvent, Packing, cold_user_message_ids};
 pub(crate) use attachment::extras_changed;
 use attachment::parse_attachments;
 pub use compaction::{Compaction, CompactionStatus, background_compaction};
@@ -303,19 +305,20 @@ fn user_created_store() -> &'static Mutex<HashMap<String, i64>> {
 /// path attachments, comments), kept only for the messages `keep` names: an app that lets go of a
 /// transcript calls it, so those go too. A message parsed again fills them again.
 pub fn retain_user_messages(keep: &dyn Fn(&str) -> bool) {
-    let mut dropped = attachment::retain_user_files(keep);
+    let keep_live = |id: &str| keep(id) || cold_chunks::is_live_user_id(id);
+    let mut dropped = attachment::retain_user_files(&keep_live);
     {
         let mut created = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
         let before = created.len();
-        created.retain(|id, _| keep(id));
+        created.retain(|id, _| keep_live(id));
         if created.capacity() > created.len().saturating_mul(2).saturating_add(64) {
             created.shrink_to_fit();
         }
         dropped |= created.len() != before;
     }
-    crate::mention::retain_user_messages(keep);
-    crate::quote::retain_user_comments(keep);
-    dropped |= inbox::retain_inbox_payloads(keep);
+    crate::mention::retain_user_messages(&keep_live);
+    crate::quote::retain_user_comments(&keep_live);
+    dropped |= inbox::retain_inbox_payloads(&keep_live);
     if dropped {
         // What was let go of a projection may have read: it projects again.
         extras_changed();
@@ -387,6 +390,14 @@ impl Parts {
     pub fn from_vec(mut items: Vec<Part>) -> Self {
         items.shrink_to_fit();
         let gens = (0..items.len()).map(|_| next_part_gen()).collect();
+        Self { items, gens }
+    }
+
+    pub(super) fn gens(&self) -> &[u64] { &self.gens }
+
+    pub(super) fn from_raw(mut items: Vec<Part>, mut gens: Vec<u64>) -> Self {
+        items.shrink_to_fit();
+        gens.shrink_to_fit();
         Self { items, gens }
     }
 

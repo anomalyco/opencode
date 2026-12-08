@@ -45,7 +45,7 @@ pub fn setup(s: &mut App, at: usize) {
     s.composer_ext.attach = Default::default();
     s.composer_ext.attach.fixture_media(MEDIA, prefetched.then(|| png.clone()));
     *s.route = Route::here("ses_open_previous".into());
-    s.transcripts.insert("ses_open_previous".into(), Transcript { session:"ses_open_previous".into(), messages:vec![Message::User { id:"story_previous".into(), text:"Keep this session visible while the dashboard review gets ready.".into() }] });
+    s.transcripts.insert("ses_open_previous".into(), Transcript::new("ses_open_previous".into(), vec![Message::User { id:"story_previous".into(), text:"Keep this session visible while the dashboard review gets ready.".into() }]));
     if !s.sessions.iter().any(|i| i.id == TARGET) {
         let mut info = s.sessions.first().cloned().unwrap_or_default();
         info.id = TARGET.into(); info.title = "Dashboard review".into(); info.parent = None;

@@ -227,6 +227,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.recent_page.observe(&info);
             }
             let parent = info.parent.clone();
+            let revert_sid = info.revert.as_ref().map(|b| (info.id.clone(), b.clone()));
             let root = s.root_of(&info.id).to_owned();
             let tab_before = s.tab_status(&root);
             let (changed, visible_meta) = match s.session_index(&info.id) {
@@ -253,6 +254,9 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                     (true, true)
                 }
             };
+            if let Some((sid, boundary)) = revert_sid {
+                s.unpack_cold_for_revert(&sid, &boundary);
+            }
             if changed {
                 s.session_search.invalidate();
             }
@@ -284,7 +288,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.launch.cold_transcript = None;
             }
             let first = !s.transcripts.contains_key(&session);
-            let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript { session: session.clone(), messages: vec![] });
+            let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript::new(session.clone(), vec![]));
             attachments::reconcile(&mut s.composer_ext.attach.echoes, t, &messages);
             let delivered: Vec<String> = messages.iter().map(|m| m.id().to_owned()).collect();
             let has_gap = s.kernel.slots.untracked(&crate::events::STREAM_GAPS).0.contains_key(&session);

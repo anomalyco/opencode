@@ -32,6 +32,10 @@ impl FindHost for App {
         self.transcripts.get(session)
     }
 
+    fn prepare_full_transcript(&mut self, session: &str) {
+        self.unpack_all_cold(session);
+    }
+
     fn transcript_version(&self, session: &str) -> u64 {
         self.own_transcript_version(session)
     }
@@ -86,7 +90,9 @@ impl FindHost for App {
     }
 
     fn has_unloaded_older_messages(&self, session: &str) -> bool {
-        !self.pages.first_read_done(session) || self.pages.more_above(session)
+        !self.pages.first_read_done(session)
+            || self.pages.more_above(session)
+            || self.transcripts.get(session).is_some_and(Transcript::has_cold)
     }
 
     fn read_older_messages(&mut self, session: &str, tx: &mut Tx) {
