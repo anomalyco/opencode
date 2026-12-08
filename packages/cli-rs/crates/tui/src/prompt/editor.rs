@@ -9,7 +9,7 @@ use opencode_api::generated::{
 };
 use opencode_local::cli_config::Permissions;
 use opencode_local::jsonl::empty_prompt;
-use opencode_plugin::slot;
+use opencode_plugin::{abi, slot};
 use opencode_store::SessionStatus;
 use opencode_store::location::Location;
 use opencode_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
@@ -555,11 +555,11 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         let cursor = crate::features::system_commands::cursor(&tui.config());
         inner.textarea.cursor_style(cursor.0, cursor.1);
         inner.staging.set_animations(opencode_ui::motion::enabled(tui.config().info.animations));
-        inner.relayout(tui);
+        inner.relayout(tui, &abi::Changed::everything());
     }));
     inner.layers.borrow_mut().push(settings);
     let resize = tui.app.on_resize(bind!(inner, |inner, _, _, _| if let Some(tui) = inner.tui.upgrade() {
-        inner.relayout(&tui);
+        inner.relayout(&tui, &abi::Changed { size: true, ..abi::Changed::default() });
     }));
     let app = tui.app.clone();
     inner.layers.borrow_mut().push(Disposer::new(move || {
@@ -927,12 +927,11 @@ impl Inner {
         *spinner = Some(mounted);
     }
 
-    /// Repaints after a change outside the store, the terminal size or the settings, which the footer slots read too.
-    fn relayout(&self, tui: &Tui) {
+    /// Repaints after a change outside the store, the terminal size or the settings, which the footer slots read too:
+    /// a resize tells them only the size changed, so they do not read the whole session again at each step of a drag.
+    fn relayout(&self, tui: &Tui, changed: &abi::Changed) {
         self.refresh(tui);
-        crate::plugins::host::changed(tui, &Changes::everything(&tui.data), |changed| {
-            self.footer_slots.borrow().1.iter().for_each(|slot| slot.sync(tui, changed));
-        });
+        self.footer_slots.borrow().1.iter().for_each(|slot| slot.sync(tui, Some(changed)));
     }
 
     fn mount_footer(&self, tui: &Tui) {
