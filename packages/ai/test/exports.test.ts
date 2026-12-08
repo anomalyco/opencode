@@ -25,23 +25,23 @@ import {
   xai,
   zai,
 } from "@opencode/ai/providers"
-import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
+import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
+import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { OpenAIResponses } from "../src/protocols/openai-responses.js"
 import { OpenResponses } from "../src/protocols/open-responses.js"
 import manifest from "../package.json"
 
 describe("public exports", () => {
   test("modality, provider, API and protocol entrypoints load first in a fresh process", async () => {
     const results = await Promise.all(
-      ["image", "video", "speech", "transcription", "providers", "apis", "internal", "internal/protocols"].map(
-        async (entry) => {
-          const child = Bun.spawn(
-            [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
-            { stderr: "pipe" },
-          )
-          return { entry, exitCode: await child.exited, stderr: await new Response(child.stderr).text() }
-        },
-      ),
+      ["image", "video", "speech", "transcription", "providers", "apis", "internal"].map(async (entry) => {
+        const child = Bun.spawn(
+          [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
+          { stderr: "pipe" },
+        )
+        return { entry, exitCode: await child.exited, stderr: await new Response(child.stderr).text() }
+      }),
     )
     expect(results.filter((result) => result.exitCode !== 0)).toEqual([])
   })
@@ -151,12 +151,8 @@ describe("public exports", () => {
 
   test("internal entrypoints expose what other workspace packages use", async () => {
     const internal = await import("@opencode/ai/internal")
-    const protocols = await import("@opencode/ai/internal/protocols")
     expect(internal.RequestExecutor).toBe(RequestExecutor)
     expect(internal.WebSocketTransport).toBe(WebSocketTransport)
-    expect(protocols.OpenAIChat).toBe(OpenAIChat)
-    expect(protocols.OpenAIResponses).toBe(OpenAIResponses)
-    expect(protocols.AnthropicMessages).toBe(AnthropicMessages)
   })
 
   test("providers entry exports Provider and one function per provider", async () => {

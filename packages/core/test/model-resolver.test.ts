@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { AI, ai, LanguageModel, Message } from "@opencode/ai/effect"
 import { Api, RequestExecutor } from "@opencode/ai/internal"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { compileRequest } from "@opencode/ai/testing"
 import { ConfigProvider, Effect, Exit, Layer } from "effect"
 import type { HttpClientRequest } from "effect/http"
@@ -1185,7 +1185,7 @@ describe("ModelResolver", () => {
                   LanguageModel.make({
                     id,
                     provider: "native-provider",
-                    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
                   }),
               })
             },
@@ -1270,7 +1270,7 @@ describe("ModelResolver", () => {
               return LanguageModel.make({
                 id: modelID,
                 provider: "openrouter",
-                api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
               })
             },
           }),
@@ -1304,7 +1304,7 @@ describe("ModelResolver", () => {
               return LanguageModel.make({
                 id: modelID,
                 provider: "mistral",
-                api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
               })
             },
           }),
