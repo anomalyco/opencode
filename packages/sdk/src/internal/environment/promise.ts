@@ -1,4 +1,4 @@
-import type { EnvironmentDriver } from "@opencode/core/environment/driver"
+import { EnvironmentDriver } from "@opencode/core/environment/driver"
 import type { FilesImpl } from "@opencode/core/environment/files"
 import { makeMemoryDriver } from "@opencode/core/environment/memory"
 import { Identity } from "@opencode/core/machine/identity"
@@ -14,7 +14,6 @@ import type {
   Driver,
   DriverOptions,
   EnvironmentFilesImpl,
-  ExecProcess,
   FromStdioInput,
   FromWebSocketInput,
   HostIdentity,
@@ -49,7 +48,11 @@ const toFileError = (path: string, cause: unknown): Environment.FileError => {
   ) {
     return cause
   }
-  return new Environment.Failed({ path, cause })
+  return new Environment.Failed({
+    path,
+    cause,
+    ...(EnvironmentDriver.isTransientLinkFailure(cause) ? { transient: true } : {}),
+  })
 }
 
 const toPlatformError = (method: string, cause: unknown) =>
@@ -130,8 +133,59 @@ const fromReadableStream = (readable: ReadableStream<Uint8Array>, method: string
     onError: (cause) => toPlatformError(method, cause),
   })
 
+const fromAbortablePromise = <A, E>(
+  start: (signal: AbortSignal) => Promise<A>,
+  onError: (cause: unknown) => E,
+  onAbortedResolve: (value: A) => unknown,
+): Effect.Effect<A, E> =>
+  Effect.callback<A, E>((resume, signal) => {
+    let pending: Promise<A>
+    try {
+      pending = Promise.resolve(start(signal))
+    } catch (cause) {
+      if (!signal.aborted) resume(Effect.fail(onError(cause)))
+      return
+    }
+    pending.then(
+      (value) => {
+        if (signal.aborted) {
+          try {
+            void Promise.resolve(onAbortedResolve(value)).catch(() => {})
+          } catch {
+            // Ignore synchronous cleanup errors after abort.
+          }
+          return
+        }
+        resume(Effect.succeed(value))
+      },
+      (cause) => {
+        if (!signal.aborted) resume(Effect.fail(onError(cause)))
+      },
+    )
+  })
+
 const adaptFiles = (files: Partial<EnvironmentFilesImpl> | undefined): Partial<FilesImpl> | undefined => {
   if (!files) return undefined
+  const tryFile = <A>(path: string, run: () => Promise<A>) =>
+    Effect.tryPromise({ try: run, catch: (cause) => toFileError(path, cause) })
+  const tryPath = <A>(path: string, run: () => Promise<A>) =>
+    Effect.tryPromise({
+      try: run,
+      catch: (cause) => {
+        const err = toFileError(path, cause)
+        return err instanceof Environment.NotFound || err instanceof Environment.Failed
+          ? err
+          : new Environment.Failed({ path, cause: err })
+      },
+    })
+  const tryFailed = <A>(path: string, run: () => Promise<A>) =>
+    Effect.tryPromise({
+      try: run,
+      catch: (cause) => {
+        const err = toFileError(path, cause)
+        return err instanceof Environment.Failed ? err : new Environment.Failed({ path, cause: err })
+      },
+    })
   const read = files.read
   const write = files.write
   const stat = files.stat
@@ -141,100 +195,14 @@ const adaptFiles = (files: Partial<EnvironmentFilesImpl> | undefined): Partial<F
   const mkdir = files.mkdir
   const append = files.append
   return {
-    ...(read
-      ? {
-          read: (path, range) =>
-            Effect.tryPromise({
-              try: () => read(path, range),
-              catch: (cause) => toFileError(path, cause),
-            }),
-        }
-      : {}),
-    ...(write
-      ? {
-          write: (path, bytes) =>
-            Effect.tryPromise({
-              try: () => write(path, bytes),
-              catch: (cause) => {
-                const err = toFileError(path, cause)
-                return err instanceof Environment.Failed ? err : new Environment.Failed({ path, cause: err })
-              },
-            }),
-        }
-      : {}),
-    ...(stat
-      ? {
-          stat: (path) =>
-            Effect.tryPromise({
-              try: () => stat(path),
-              catch: (cause) => {
-                const err = toFileError(path, cause)
-                return err instanceof Environment.NotFound || err instanceof Environment.Failed
-                  ? err
-                  : new Environment.Failed({ path, cause: err })
-              },
-            }),
-        }
-      : {}),
-    ...(list
-      ? {
-          list: (path) =>
-            Effect.tryPromise({
-              try: () => list(path),
-              catch: (cause) => toFileError(path, cause),
-            }),
-        }
-      : {}),
-    ...(remove
-      ? {
-          remove: (path) =>
-            Effect.tryPromise({
-              try: () => remove(path),
-              catch: (cause) => {
-                const err = toFileError(path, cause)
-                return err instanceof Environment.Failed ? err : new Environment.Failed({ path, cause: err })
-              },
-            }),
-        }
-      : {}),
-    ...(move
-      ? {
-          move: (from, to) =>
-            Effect.tryPromise({
-              try: () => move(from, to),
-              catch: (cause) => {
-                const err = toFileError(from, cause)
-                return err instanceof Environment.NotFound || err instanceof Environment.Failed
-                  ? err
-                  : new Environment.Failed({ path: from, cause: err })
-              },
-            }),
-        }
-      : {}),
-    ...(mkdir
-      ? {
-          mkdir: (path) =>
-            Effect.tryPromise({
-              try: () => mkdir(path),
-              catch: (cause) => {
-                const err = toFileError(path, cause)
-                return err instanceof Environment.Failed ? err : new Environment.Failed({ path, cause: err })
-              },
-            }),
-        }
-      : {}),
-    ...(append
-      ? {
-          append: (path, bytes) =>
-            Effect.tryPromise({
-              try: () => append(path, bytes),
-              catch: (cause) => {
-                const err = toFileError(path, cause)
-                return err instanceof Environment.Failed ? err : new Environment.Failed({ path, cause: err })
-              },
-            }),
-        }
-      : {}),
+    ...(read ? { read: (path, range) => tryFile(path, () => read(path, range)) } : {}),
+    ...(write ? { write: (path, bytes) => tryFailed(path, () => write(path, bytes)) } : {}),
+    ...(stat ? { stat: (path) => tryPath(path, () => stat(path)) } : {}),
+    ...(list ? { list: (path) => tryFile(path, () => list(path)) } : {}),
+    ...(remove ? { remove: (path) => tryFailed(path, () => remove(path)) } : {}),
+    ...(move ? { move: (from, to) => tryPath(from, () => move(from, to)) } : {}),
+    ...(mkdir ? { mkdir: (path) => tryFailed(path, () => mkdir(path)) } : {}),
+    ...(append ? { append: (path, bytes) => tryFailed(path, () => append(path, bytes)) } : {}),
   }
 }
 
@@ -256,7 +224,7 @@ const registerDriver = <Extra extends object = Record<never, never>>(
     },
     acquire: () => Effect.acquireRelease(Effect.succeed(coreDriver), () => closeSafely(entry.close)),
   }
-  const handle = Object.assign({ close: entry.close }, extra) as Driver & Extra
+  const handle = Object.assign({}, extra, { close: entry.close }) as Driver & Extra
   driverEntries.set(handle, entry)
   return handle
 }
@@ -287,11 +255,10 @@ export const makeDriver = (impl: MakeDriverInput): Driver => {
       )
       const cwd = opts.cwd
 
-      const proc = yield* Effect.callback<ExecProcess, PlatformError.PlatformError>((resume, signal) => {
-        signal.addEventListener("abort", () => controller.abort(), { once: true })
-        let pending: Promise<ExecProcess>
-        try {
-          pending = impl.exec({
+      const proc = yield* fromAbortablePromise(
+        (signal) => {
+          signal.addEventListener("abort", () => controller.abort(), { once: true })
+          return impl.exec({
             command: command.command,
             args: command.args.map(reveal),
             cwd,
@@ -299,25 +266,16 @@ export const makeDriver = (impl: MakeDriverInput): Driver => {
             stdin,
             signal: controller.signal,
           })
-        } catch (cause) {
-          if (!signal.aborted) resume(Effect.fail(toPlatformError("spawn", cause)))
-          return
-        }
-        pending.then(
-          (started) => {
-            if (signal.aborted) {
-              void Promise.resolve()
-                .then(() => started.kill("SIGKILL"))
-                .catch(() => {})
-              return
-            }
-            resume(Effect.succeed(started))
-          },
-          (cause) => {
-            if (!signal.aborted) resume(Effect.fail(toPlatformError("spawn", cause)))
-          },
-        )
-      })
+        },
+        (cause) => toPlatformError("spawn", cause),
+        (started) => {
+          const killed = started.kill("SIGKILL")
+          void started.exitCode.catch(() => {})
+          if (!started.stdout.locked) void started.stdout.cancel().catch(() => {})
+          if (!started.stderr.locked) void started.stderr.cancel().catch(() => {})
+          return killed
+        },
+      )
 
       let settled = false
       const exitPromise = proc.exitCode.then(
@@ -568,35 +526,18 @@ export const toEffectWorkspaceProvider = (provider: PromiseWorkspaceProvider): W
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const handle = yield* restore(
-          Effect.callback<Driver, Workspace.ProviderError>((resume, signal) => {
-            let pending: Promise<Driver>
-            try {
-              pending = provider.connect({
+          fromAbortablePromise(
+            (signal) =>
+              provider.connect({
                 workspaceID,
                 binding,
                 saveBinding: (next) => Effect.runPromise(saveBinding(next)),
                 hostIdentity: toPromiseHostIdentity(hostIdentity),
                 signal,
-              })
-            } catch (cause) {
-              if (!signal.aborted) resume(Effect.fail(toProviderError(cause)))
-              return
-            }
-            pending.then(
-              (driver) => {
-                if (signal.aborted) {
-                  void Promise.resolve()
-                    .then(() => driver.close())
-                    .catch(() => {})
-                  return
-                }
-                resume(Effect.succeed(driver))
-              },
-              (cause) => {
-                if (!signal.aborted) resume(Effect.fail(toProviderError(cause)))
-              },
-            )
-          }),
+              }),
+            toProviderError,
+            (driver) => driver.close(),
+          ),
         )
         return yield* acquireDriver(handle)
       }),

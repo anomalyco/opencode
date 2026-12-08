@@ -6,6 +6,7 @@ import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
@@ -36,11 +37,6 @@ const codexDisallowed = new Set(["gpt-5.6"])
 // The image models the Codex client generates and edits with on the Codex login.
 const codexImageModels = new Set(["gpt-image-2"])
 
-type Pkce = {
-  verifier: string
-  challenge: string
-}
-
 type TokenResponse = {
   id_token: string
   access_token: string
@@ -69,8 +65,8 @@ const browser = (app: App.Info) =>
     },
     authorize: () =>
       Effect.gen(function* () {
-        const pkce = yield* Effect.promise(generatePKCE)
-        const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
+        const pkce = yield* OauthLoopback.pkce()
+        const state = OauthLoopback.random()
         const code = yield* Deferred.make<string, Error>()
         // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
         const { createServer } = yield* Effect.promise(() => import("node:http"))
@@ -360,7 +356,7 @@ function headers(contentType: string, app: App.Info) {
   return { "Content-Type": contentType, "User-Agent": App.useragent(app) }
 }
 
-function exchange(code: string, redirect: string, pkce: Pkce, app: App.Info) {
+function exchange(code: string, redirect: string, pkce: OauthLoopback.Pkce, app: App.Info) {
   return request<TokenResponse>(`${issuer}/oauth/token`, {
     method: "POST",
     headers: headers("application/x-www-form-urlencoded", app),
@@ -414,18 +410,7 @@ function credential(methodID: Integration.MethodID, tokens: TokenResponse) {
   })
 }
 
-async function generatePKCE(): Promise<Pkce> {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-  const verifier = Array.from(crypto.getRandomValues(new Uint8Array(43)), (byte) => chars[byte % chars.length]).join("")
-  const challenge = base64UrlEncode(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
-  return { verifier, challenge }
-}
-
-function base64UrlEncode(buffer: ArrayBuffer) {
-  return Buffer.from(buffer).toString("base64url")
-}
-
-function authorizeURL(redirect: string, pkce: Pkce, state: string) {
+function authorizeURL(redirect: string, pkce: OauthLoopback.Pkce, state: string) {
   return `${issuer}/oauth/authorize?${new URLSearchParams({
     response_type: "code",
     client_id: clientID,

@@ -1,6 +1,7 @@
 //! Layout and focus for the main route and its adjacent panes.
 
 pub mod layout;
+pub(crate) mod pointer;
 pub mod resize;
 pub mod ring;
 pub mod slide;
@@ -29,6 +30,10 @@ pub struct Frame {
     sidebar_resize: Rc<PaneResize>,
     /// Tests and captures take the terminal to show frames whole, which a test terminal does not report.
     atomic_frames: Cell<bool>,
+    /// The pointer is on a pane's bar.
+    on_bar: Cell<bool>,
+    /// Takes a pointer at rest as gone ([`pointer`]).
+    resting: Cell<Option<TimerId>>,
     /// `session.sidebar` as last seen, so a change of it can be told from other config changes.
     sidebar_config: Cell<Option<Sidebar>>,
     pub(crate) strip: Custom<strip::Strip>,
@@ -94,6 +99,8 @@ impl Frame {
             sidebar_edge,
             sidebar_resize,
             atomic_frames: Cell::new(false),
+            on_bar: Cell::default(),
+            resting: Cell::default(),
             sidebar_config: Cell::default(),
             strip,
             main,
@@ -125,6 +132,11 @@ impl Frame {
     /// Whether the viewed session's sidebar shows, as it last laid out.
     pub fn sidebar_shown(&self) -> bool {
         self.session().is_some_and(|state| state.sidebar_place.get().0)
+    }
+
+    /// Whether the viewed session's sidebar shows over the transcript, which it dims.
+    fn sidebar_floats(&self) -> bool {
+        self.session().is_some_and(|state| state.sidebar_place.get() == (true, false))
     }
 
     /// Takes the terminal to show frames whole, so the floating sidebar slides where `drawer-slide` is on; for tests and
@@ -220,6 +232,7 @@ fn pane_rules() -> Rules {
 struct LayoutWritten(u64);
 
 pub fn install(tui: &Rc<Tui>, shell: &View) {
+    tui.dialogs.on_backdrop(bind!(tui, |tui| ring::layered(&tui)));
     shell.insert(0, &tui.frame.body);
     if let Some(storage) = tui.storage() {
         reload(tui, &storage);
@@ -230,6 +243,7 @@ pub fn install(tui: &Rc<Tui>, shell: &View) {
         tui.frame.sidebar_resize.written(written.0);
     }));
     tui.app.on_resize(bind!(tui, |tui, _, _, _| refresh(&tui)));
+    pointer::install(tui);
     install_commands(tui);
     install_rail_command(tui);
     tui.frame.sidebar_config.set(configured_sidebar(tui));
@@ -391,6 +405,7 @@ pub(crate) fn tabs_toggle_available(tui: &Tui) -> bool {
 pub(crate) fn sidebar_placed(tui: &Tui, session: &SessionID, shown: bool, docked: bool) {
     let Some(state) = tui.frame.session().filter(|state| state.session == *session) else { return };
     state.sidebar_place.set((shown, docked));
+    ring::layered(tui);
     sync_sidebar_edge(tui);
 }
 

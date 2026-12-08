@@ -184,7 +184,7 @@ fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration:
     let mut props = SelectProps::dynamic(title, options.clone());
     props.flat = true;
     props.skip_filter = true;
-    props.current = local.standard();
+    props.current = local.current();
     props.search_in_title = true;
     props.title_placeholder = Some("Search models".to_owned());
     props.on_select = Some(Rc::new({
@@ -329,8 +329,6 @@ impl Catalog {
                             .is_some_and(|item| item.0 == id)
                 })
             })
-            // A model's faster and slower speeds are chosen with the speed selector.
-            .filter(|model| index.is_none_or(|index| !index.is_speed(model)))
             .map(|model| {
                 let model_key = (model.provider_id.0.as_str(), model.id.as_str());
                 let name = provider_name(&model.provider_id.0);
@@ -377,7 +375,7 @@ impl Catalog {
             experiment,
             picked: RefCell::default(),
             collapse: experiment && local.experiment("model-picker-collapse"),
-            current: local.standard(),
+            current: local.current(),
             expanded: Rc::default(),
             muted: Color::TRANSPARENT,
             marker,
@@ -741,7 +739,6 @@ pub fn install(tui: &Rc<Tui>) {
         TuiCommand::new(id, bind!(local, |local, _, _| run(&local))).bind(Bind::Off).group("Agent")
     };
     let slash = |name: &str, aliases: &[&str]| Slash::new(name).aliases(aliases.iter().copied());
-    let has_speeds = opentui::keymap::Condition::when(bind!(local, |local| !local.speeds().is_empty()));
     let commands = vec![
         command("model.list", |local| show(local, None))
             .title("Switch model")
@@ -769,13 +766,6 @@ pub fn install(tui: &Rc<Tui>) {
         .title("Switch model variant")
         .palette_when(opentui::keymap::Condition::when(bind!(local, |local| !local.variants().is_empty())))
         .slash(slash("variants", &["thinking", "effort"])),
-        // Only for a model that has other speeds, so nothing about speeds shows for the rest.
-        command("speed.cycle", |local| local.cycle_speed()).title("Speed cycle").palette().enabled(has_speeds.clone()),
-        command("speed.list", crate::dialogs::speed::show)
-            .title("Switch model speed")
-            .palette()
-            .enabled(has_speeds)
-            .slash(slash("speed", &["fast"])),
         command("agent.cycle.reverse", |local| local.move_agent(-1)).title("Agent cycle reverse"),
     ];
     let names: Vec<String> = commands.iter().filter_map(|command| command.id.clone()).collect();

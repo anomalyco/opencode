@@ -6,7 +6,6 @@ pub const FLAGS: &[&str] = &[
     "media_blob",
     "artifacts",
     "console_watches",
-    "model_speeds",
     "full_codemode",
     "codemode_repl",
     "codemode_agents",
@@ -26,7 +25,6 @@ pub const FLAGS: &[&str] = &[
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
-    "codemode_repl",
     "identities",
 ];
 

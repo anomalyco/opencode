@@ -697,12 +697,13 @@ export const layer = (options?: Options) =>
         yield* switchCredential(name, entry)
       })
 
+      const resolveCwd = async (directory: string, cwd: string | undefined) => {
+        if (!cwd) return directory
+        const { McpStdio } = await import("./stdio.js")
+        return McpStdio.resolveCwd(directory, cwd)
+      }
+
       const savedKeys = Effect.fnUntraced(function* (entry: ServerEntry, credentialID?: string) {
-        const cwd = yield* Effect.promise(async () => {
-          if (entry.config.type !== "local") return undefined
-          const { McpStdio } = await import("./stdio.js")
-          return McpStdio.resolveCwd(location.directory, entry.config.cwd)
-        })
         const key = (cwd?: string) =>
           McpResilience.savedKey({
             workspaceID: location.workspaceID,
@@ -710,7 +711,10 @@ export const layer = (options?: Options) =>
             credential: credentialID,
             cwd,
           })
-        return entry.config.type === "local" ? [key(cwd), key()] : [key()]
+        if (entry.config.type !== "local") return [key()]
+        const configuredCwd = entry.config.cwd
+        const cwd = yield* Effect.promise(() => resolveCwd(location.directory, configuredCwd))
+        return [key(cwd), key()]
       })
 
       // A server that uses an identity keeps no listing across restarts: another account (or none) could load it.
@@ -1002,12 +1006,13 @@ export const layer = (options?: Options) =>
                     }
                   }
                   // Resolved exactly as the spawn resolves it, `~` included, so the key matches where the server runs.
-                  const { McpStdio } = yield* Effect.promise(() => import("./stdio.js"))
+                  const configuredCwd = spec.target.config.cwd
+                  const cwd = yield* Effect.promise(() => resolveCwd(spec.directory, configuredCwd))
                   return {
                     key: McpPool.key({
                       ...spec,
                       config: spec.target.config,
-                      cwd: McpStdio.resolveCwd(spec.directory, spec.target.config.cwd),
+                      cwd,
                     }),
                     authProvider: base.authProvider,
                   }
@@ -1368,15 +1373,16 @@ export const layer = (options?: Options) =>
         }),
         // Reads report what is connected now; servers still starting contribute once they publish a change.
         tools: Effect.fn("MCP.tools")(function* () {
+          const compare = (a: Tool, b: Tool) => a.server.localeCompare(b.server) || a.name.localeCompare(b.name)
+          const configured = Array.from(entries).flatMap(([name, entry]) => serverTools(name, entry))
+          if (attached.size === 0) return configured.sort(compare)
           const clients = Array.from(attached.values()).flatMap((stack) => stack.at(-1)?.tools ?? [])
+          if (clients.length === 0) return configured.sort(compare)
           // Match callTool: an attached client's tool shadows a configured server's tool of the same name.
           const shadowed = new Set(clients.map((tool) => `${tool.server}\0${tool.name}`))
-          return [
-            ...Array.from(entries)
-              .flatMap(([name, entry]) => serverTools(name, entry))
-              .filter((tool) => !shadowed.has(`${tool.server}\0${tool.name}`)),
-            ...clients,
-          ].toSorted((a, b) => a.server.localeCompare(b.server) || a.name.localeCompare(b.name))
+          return [...configured.filter((tool) => !shadowed.has(`${tool.server}\0${tool.name}`)), ...clients].sort(
+            compare,
+          )
         }),
         awaitStartup: Effect.fn("MCP.awaitStartup")(function* () {
           const now = yield* Clock.currentTimeMillis

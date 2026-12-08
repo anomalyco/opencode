@@ -444,6 +444,20 @@ it.live("configures Iroh.listen relay modes in the required preset order", () =>
   }),
 )
 
+const relayedChunkBytes = (machines: Machines.Interface, id: Environment.ID) =>
+  Effect.gen(function* () {
+    const fake = yield* makeWorker({
+      connect: (connection) =>
+        machines.connect(id, {
+          ...connection,
+          describe: () => ({ type: "iroh", route: { path: "relayed", rtt: 40 } }),
+        }),
+    })
+    yield* fake.restore
+    yield* until(Effect.match(machines.ready(id), { onFailure: () => false, onSuccess: () => true }))
+    return machines.transferPolicy({ target: id }).chunkBytes()
+  })
+
 it.live("wires experimental.machine_relays into Iroh.listen and appends iroh after URLs in invites", () =>
   Effect.gen(function* () {
     const calls: string[] = []
@@ -457,7 +471,9 @@ it.live("wires experimental.machine_relays into Iroh.listen and appends iroh aft
     const decoded = Option.getOrThrow(Join.decode(added.join))
     expect(added.reach).toEqual([...urlReach, { type: "iroh", relays }])
     expect(decoded.reach).toEqual([...urlReach, { type: "iroh", relays }])
-    expect(server.machines.hasCustomRelays()).toBe(true)
+    expect(yield* relayedChunkBytes(server.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "custom").chunkBytes,
+    )
     expect(calls).toEqual([
       "applyN0",
       "customFromUrls:https://relay.example.com",
@@ -477,7 +493,9 @@ it.live("wires experimental.machine_relays into Iroh.listen and appends iroh aft
       disabled.api.experimental.machine.add({ name: "gpu", reach: urlReach }),
     )
     expect(addedDisabled.reach).toEqual([...urlReach, { type: "iroh" }])
-    expect(disabled.machines.hasCustomRelays()).toBe(false)
+    expect(yield* relayedChunkBytes(disabled.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "public").chunkBytes,
+    )
     expect(disabledCalls).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
   }),
 )
@@ -520,7 +538,9 @@ it.live("catches synchronous RelayMode.customFromUrls throws in Iroh.listen and 
     const urlReach = [{ type: "url" as const, url: "wss://home.example/api/experimental/machine/link" }]
     const added = yield* Effect.promise(() => fallback.api.experimental.machine.add({ name: "gpu", reach: urlReach }))
     expect(added.reach).toEqual(urlReach)
-    expect(fallback.machines.hasCustomRelays()).toBe(false)
+    expect(yield* relayedChunkBytes(fallback.machines, Environment.ID.make("gpu"))).toBe(
+      Machines.relayPolicy(true, "public").chunkBytes,
+    )
   }),
 )
 

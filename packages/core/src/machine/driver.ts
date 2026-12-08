@@ -1,10 +1,10 @@
-import { Refusal, type Transport } from "@opencode/schema/machine"
+import { Machine, Refusal, type Transport } from "@opencode/schema/machine"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { posix, win32 } from "node:path"
-import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream } from "effect"
+import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream, Struct } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Environment } from "../environment/index.js"
-import { Failed, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
+import { Failed, isValidReadRange, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
 import { Frames } from "./frames.js"
 import {
   ListResult,
@@ -12,13 +12,11 @@ import {
   ReadResult,
   Signal,
   StatResult,
-  UpdateState,
   Version,
   WORKER_VERSION,
   type FileCall,
   type FromWorker,
   type Hello,
-  type Instance,
   type PeerCall,
   type PeerLink,
   type ToWorker,
@@ -141,12 +139,7 @@ export class UpdateTimeout extends Schema.TaggedError<UpdateTimeout>()("Machine.
 }
 
 /** What a worker answered an update with: where the update is, and the work in progress it waits for. */
-export const UpdateResult = Schema.Struct({
-  version: Version,
-  state: UpdateState,
-  runningProcesses: Schema.optionalKey(Schema.Int),
-  activeForwards: Schema.optionalKey(Schema.Int),
-})
+export const UpdateResult = Schema.Struct(Struct.omit(Machine.UpdateResult.fields, ["machine"]))
 export type UpdateResult = typeof UpdateResult.Type
 
 export interface UpdateOptions {
@@ -338,8 +331,6 @@ export const make = (id: Environment.ID): Interface => {
     current.busy(busy)
   }
   let next = Deferred.makeUnsafe<Link>()
-  /** The worker behind the newest connection. Every process in `processes` was started on it. */
-  let instance: Instance | undefined
   /** The newest hello, which says what kind of machine this is, kept while it is offline. */
   let reported: Hello | undefined
   let req = 0
@@ -437,7 +428,7 @@ export const make = (id: Environment.ID): Interface => {
     Effect.suspend(() => {
       if (closed) return Effect.void
       const previous = link()
-      const restarted = connection.hello.instance !== instance
+      const restarted = connection.hello.instance !== reported?.instance
       if (restarted) {
         if (previous) lose(previous)
         for (const old of [...draining]) lose(old)
@@ -464,7 +455,6 @@ export const make = (id: Environment.ID): Interface => {
           (connection.hello.links ?? []).filter((stale) => !ended.has(stale)),
         ),
       }
-      instance = connection.hello.instance
       reported = connection.hello
       const listed = new Map(connection.hello.processes.map((entry) => [entry.id, entry]))
       // Nothing here will ever read a process this home does not know, so it is stopped and forgotten. The worker
@@ -798,9 +788,15 @@ export const make = (id: Environment.ID): Interface => {
           ).pipe(Sink.mapEffect(() => (input.endOnDone === false ? Effect.void : write(null))))
         : Sink.fail(unsupported("stdin is"))
       // Stop only when delivery was lost: unsent or unacknowledged input cannot be replayed.
+      // For producer failures before EOF, still close remote stdin unless `endOnDone` is false so the child does not hang.
       if (Stream.isStream(input.stream))
         yield* Effect.forkScoped(
-          Stream.run(input.stream, stdin).pipe(
+          Stream.run(
+            input.endOnDone === false
+              ? input.stream
+              : input.stream.pipe(Stream.tapError(() => write(null).pipe(Effect.ignore))),
+            stdin,
+          ).pipe(
             Effect.tapError((error) =>
               error.reason.cause instanceof NotSent || error.reason.cause instanceof Unknown ? stop() : Effect.void,
             ),
@@ -907,14 +903,7 @@ export const make = (id: Environment.ID): Interface => {
           }),
         )
       }
-      if (
-        request.call === "read" &&
-        request.range !== undefined &&
-        (!Number.isSafeInteger(request.range.offset) ||
-          request.range.offset < 0 ||
-          !Number.isSafeInteger(request.range.length) ||
-          request.range.length < 0)
-      ) {
+      if (request.call === "read" && request.range !== undefined && !isValidReadRange(request.range)) {
         return Effect.fail(new Failed({ path, cause: new Error("Invalid read range") }))
       }
       if (fsBytes(req + 1, request) > Frames.MAX_MESSAGE) {
@@ -1016,6 +1005,8 @@ export const make = (id: Environment.ID): Interface => {
       },
     )
 
+  const caseInsensitive = () => (reported ? rules(reported).caseInsensitive : undefined)
+
   return {
     connect,
     disconnect,
@@ -1027,7 +1018,7 @@ export const make = (id: Environment.ID): Interface => {
     },
     connected,
     links: () => link()?.links ?? new Set(),
-    caseInsensitive: () => (reported ? rules(reported).caseInsensitive : undefined),
+    caseInsensitive,
     status: () => {
       if (state._tag !== "Connected") return state
       const connection = state.link.describe?.()
@@ -1065,7 +1056,7 @@ export const make = (id: Environment.ID): Interface => {
         return rules(reported ?? {}).shell
       },
       get caseInsensitive() {
-        return reported ? rules(reported).caseInsensitive : undefined
+        return caseInsensitive()
       },
     },
   }
