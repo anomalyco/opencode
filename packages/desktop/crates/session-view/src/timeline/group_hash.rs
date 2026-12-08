@@ -528,13 +528,102 @@ pub(super) fn steps_from_locs<'a>(
     locs.iter().map(|loc| loc.step(messages, script_diffs)).collect()
 }
 
-pub(crate) fn has_async_markdown(body: &str) -> bool {
-    body.contains("mermaid") || rune_kit::math::may_have_math(body)
+fn strip_container_prefix(mut line: &str) -> &str {
+    loop {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            line = rest;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(['-', '*', '+']).and_then(|r| r.strip_prefix([' ', '\t'])) {
+            line = rest;
+            continue;
+        }
+        let digits = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+        if digits.len() < trimmed.len()
+            && let Some(rest) = digits.strip_prefix(['.', ')']).and_then(|r| r.strip_prefix([' ', '\t']))
+        {
+            line = rest;
+            continue;
+        }
+        return trimmed;
+    }
 }
 
-pub(super) fn steps_have_async_markdown(steps: &[Step<'_>]) -> bool {
+fn strip_fence_open(rest: &str) -> Option<&str> {
+    let mark = *rest.as_bytes().first()?;
+    if mark != b'`' && mark != b'~' {
+        return None;
+    }
+    let run = rest.bytes().take_while(|&b| b == mark).count();
+    if run < 3 {
+        return None;
+    }
+    let info = &rest[run..];
+    if mark == b'`' && info.as_bytes().contains(&b'`') {
+        return None;
+    }
+    Some(info)
+}
+
+/// Whether `body` contains a fenced `mermaid` block (ignoring plain prose mentioning "mermaid").
+pub(crate) fn has_mermaid_fence(body: &str) -> bool {
+    if !(body.contains("```") || body.contains("~~~"))
+        || !body.as_bytes().windows(7).any(|w| w.eq_ignore_ascii_case(b"mermaid"))
+    {
+        return false;
+    }
+    body.lines().any(|line| {
+        let Some(info) = strip_fence_open(strip_container_prefix(line)) else { return false };
+        let lang = info
+            .trim_start_matches([' ', '\t'])
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .next()
+            .unwrap_or("");
+        lang.eq_ignore_ascii_case("mermaid")
+    })
+}
+
+/// Conservative check for GFM Markdown tables (every GFM delimiter line contains both `|` and `-`).
+pub(crate) fn may_have_table(body: &str) -> bool {
+    body.contains('|') && body.contains('\n') && body.lines().any(|l| l.contains('|') && l.contains('-'))
+}
+
+/// Whether `body` contains any fenced code block not starting at column 0 (indented inside a list
+/// or blockquote, where `CodeFrame::inset` may be non-zero).
+fn has_indented_fence(body: &str) -> bool {
+    body.lines().any(|line| {
+        !(line.starts_with("```") || line.starts_with("~~~"))
+            && {
+                let rest = strip_container_prefix(line);
+                rest.starts_with("```") || rest.starts_with("~~~")
+            }
+    })
+}
+
+/// Resolves the `MarkdownStyle` width for `body` without subscribing plain prose or top-level
+/// code/diff replies to 1 px `layout_with` drag updates. Returns `(style_width, bool_code_overflow)`:
+/// when the second flag is `true`, `code_card` evaluates narrow-pane Wrap button visibility via a
+/// per-block boolean `layout_with` predicate so `MarkdownStyle`'s hash and `rune-kit` block memos
+/// (including syntax highlighting) stay hot across pane resize drags.
+pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) {
+    let has_fence = body.contains("```") || body.contains("~~~");
+    let may_display_math = body.contains("$$")
+        || body.contains("\\[")
+        || (has_fence && rune_kit::math::may_have_math_fence(body))
+        || (body.contains('\n') && body.lines().any(|l| strip_container_prefix(l).trim_end() == "$"));
+    if may_have_table(body) || may_display_math || (has_fence && has_indented_fence(body)) {
+        (crate::genui::width(s), false)
+    } else if has_fence && has_mermaid_fence(body) {
+        (crate::genui::diagram_width(s), false)
+    } else {
+        (crate::style::content_w(), has_fence)
+    }
+}
+
+pub(super) fn steps_have_mermaid_fence(steps: &[Step<'_>]) -> bool {
     steps.iter().any(|st| match st {
-        Step::Thought { body, .. } | Step::Text { body } => has_async_markdown(body),
+        Step::Thought { body, .. } | Step::Text { body } => has_mermaid_fence(body),
         _ => false,
     })
 }

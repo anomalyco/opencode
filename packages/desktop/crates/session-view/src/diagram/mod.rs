@@ -111,6 +111,11 @@ impl Diagrams {
         self.open.is_some()
     }
 
+    /// The id of the diagram currently open full size (reads through `Tracked<Diagrams>`).
+    pub fn open_id(&self) -> Option<u64> {
+        self.open.as_ref().map(|o| o.id)
+    }
+
     /// The open diagram's id, when reply `body` has it: a row memo's version, so its card
     /// hides and comes back.
     pub fn hidden_in(&self, body: &str) -> Option<u64> {

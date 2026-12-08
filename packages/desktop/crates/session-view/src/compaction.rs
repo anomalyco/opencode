@@ -19,7 +19,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{BUBBLE, UI, markdown_tinted, readable};
+use crate::style::{BUBBLE, UI, readable};
 
 /// One pass of the light along the lines and of the glint on the label, in seconds.
 const CYCLE: f32 = 3.2;
@@ -83,9 +83,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, piece: Piece, run: 
 }
 
 /// Allocation-free memo stamp for a settled (`status != Running`) compaction row.
-/// Returns `None` when an expanded/shutting summary contains async Markdown (math or Mermaid)
-/// so pending rasterization and lightbox transitions rebuild cleanly, matching `Group`/`Thought`.
-pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, run: Run) -> Option<u64> {
+pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, run: Run) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let k = s.knobs();
     let state = (piece == Piece::Quiet)
@@ -93,19 +91,18 @@ pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, r
         .flatten();
     let open = state == Some(crate::disclosure::Disclosure::Open);
     let shutting = matches!(state, Some(crate::disclosure::Disclosure::Shutting { .. }));
-    let hidden_diagrams = if open || shutting {
+    let (async_ver, width_bits) = if open || shutting {
         let body = summary(c);
-        if rune_kit::math::may_have_math(body)
-            && let Some(m) = s.math_client()
-        {
+        let has_math = rune_kit::math::may_have_math(body);
+        if has_math && let Some(m) = s.math_client() {
             m.hold();
         }
-        if crate::timeline::group_hash::has_async_markdown(body) {
-            return None;
-        }
-        Some(s.diagrams().hidden_in(body))
+        let math_ver = has_math.then(crate::timeline::math_version_tracked);
+        let hidden = crate::timeline::group_hash::has_mermaid_fence(body).then(|| s.diagrams().open_id());
+        let (w, _) = crate::timeline::group_hash::markdown_width(s, body);
+        (Some((math_ver, hidden)), w.to_bits())
     } else {
-        None
+        (None, 0)
     };
     let tokens = c.tokens.as_ref().map(|t| (t.input, t.output, t.reasoning, t.cache_read, t.cache_write));
     let mut h = DefaultHasher::new();
@@ -120,17 +117,17 @@ pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, r
         tokens,
         piece,
         run,
-        ([open, shutting, s.reduced_motion()], hidden_diagrams),
+        ([open, shutting, s.reduced_motion()], async_ver),
         [
             crate::style::sticky_top().to_bits(),
             crate::disclosure::fold(k).duration.to_bits(),
             k.get(&crate::disclosure::FOLD_FEATHER).to_bits(),
             k.get(&DIVIDER_GAP).to_bits(),
-            if open || shutting { crate::genui::width(s).to_bits() } else { 0 },
+            width_bits,
         ],
     )
         .hash(&mut h);
-    Some(h.finish())
+    h.finish()
 }
 
 /// A compaction the server admitted but hasn't started.
@@ -345,7 +342,15 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
             .pt((crate::timeline::rhythm::M - under - crate::timeline::rhythm::prose_top_inset(body)).max(0.0).round())
             .pb(if run.below == Beside::Divider { 8.0 } else { 0.0 })
             .transition(Transition::none())
-            .child(markdown_tinted::<S>(p, body, 0.0, false, p.muted, crate::genui::width(s)))
+            .child({
+                let (width, bool_code_ov) = crate::timeline::group_hash::markdown_width(s, body);
+                let wrap = crate::style::CodeWrap::default()
+                    .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
+                crate::style::markdown_styled_wrap::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
+                    p, body, 0.0, false, crate::style::markdown_style(p, p.muted, width),
+                    Vec::new(), Vec::new(), None, &[], None, None, wrap,
+                )
+            })
             .children(usage(c).map(|u| text(u).key("usage").font(UI).color(p.faint).mt(8.0)));
         // Shutting, the summary stays laid out below a row that is only the divider, and the
         // row's clip folds it away; the box keeps its path, so a press never remounts it.

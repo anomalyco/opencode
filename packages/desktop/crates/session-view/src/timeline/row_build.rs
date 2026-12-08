@@ -12,8 +12,8 @@ use opencode_kit::model::{self, Message, Part, Transcript};
 use rune::{El, col, text};
 
 use super::group_hash::{
-    self, RowMemoContext, calls_busy, extra_after_for, has_async_markdown, steps_from_locs,
-    steps_have_async_markdown, steps_may_have_math,
+    self, RowMemoContext, calls_busy, extra_after_for, has_mermaid_fence, steps_from_locs,
+    steps_have_mermaid_fence, steps_may_have_math,
 };
 use super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK, FLAG_UI,
@@ -107,7 +107,7 @@ impl RowSpec {
                                 crate::genui::may_have_ui(&body[tail..], true)
                             });
                         let ui_on = may_ui && s.code_block_lang("ui");
-                        let dw = if scan.has(FLAG_MERMAID) || ui_on { crate::genui::width(s).to_bits() } else { 0 };
+                        let dw = if ui_on { crate::genui::width(s).to_bits() } else if scan.has(FLAG_MERMAID) { crate::genui::diagram_width(s).to_bits() } else { 0 };
                         let line = (
                             crate::experiments::version_key(k),
                             s.line_hold().paced(&t.session, &a.id, *part),
@@ -183,16 +183,19 @@ impl RowSpec {
                             let open_aux = if open || shutting {
                                 match group.as_ref().and_then(|at| steps_from_locs(at, &t.messages[*start..range.end], script_diffs)) {
                                     Some(steps) => {
-                                        if steps_may_have_math(&steps)
-                                            && let Some(m) = s.math_client()
-                                        {
+                                        let has_math = steps_may_have_math(&steps);
+                                        if has_math && let Some(m) = s.math_client() {
                                             m.hold();
                                         }
-                                        if steps_have_async_markdown(&steps) || calls_busy(&steps, live) {
+                                        if calls_busy(&steps, live) {
                                             can_memo = false;
                                             None
                                         } else {
-                                            let aux = cx.tools_aux(s, Some(&self.key), &steps);
+                                            let async_ver = (
+                                                has_math.then(super::row_height::math_version_tracked),
+                                                steps_have_mermaid_fence(&steps).then(|| s.diagrams().open_id()),
+                                            );
+                                            let aux = (cx.tools_aux(s, Some(&self.key), &steps), async_ver);
                                             cached_steps = Some(steps);
                                             Some(aux)
                                         }
@@ -319,35 +322,28 @@ impl RowSpec {
                                     _ => (false, false),
                                 };
                                 let mut cached_steps = None;
+                                let mut has_math = false;
+                                let mut has_mermaid = false;
                                 let mut can_memo = first_step.is_some();
                                 if can_memo && (open || shutting) {
                                     match steps_from_locs(at, slice, script_diffs) {
                                         Some(steps) => {
-                                            if steps_may_have_math(&steps) && let Some(m) = s.math_client() {
-                                                m.hold();
-                                            }
-                                            if steps_have_async_markdown(&steps) {
-                                                can_memo = false;
-                                            } else {
-                                                cached_steps = Some(steps);
-                                            }
+                                            has_math = steps_may_have_math(&steps);
+                                            if has_math && let Some(m) = s.math_client() { m.hold(); }
+                                            has_mermaid = steps_have_mermaid_fence(&steps);
+                                            cached_steps = Some(steps);
                                         }
                                         None => can_memo = false,
                                     }
                                 }
                                 if can_memo {
                                     let copied = (open || shutting).then(|| crate::copied::stamp(s));
-                                    let ver = (
-                                        turn_cx,
-                                        group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),
-                                        group,
-                                        [live, *thinking, open, shutting],
-                                        [pt.to_bits(), fade.to_bits()],
-                                        copied,
-                                    );
+                                    let async_ver = (has_math.then(|| super::row_height::math_row_version_tracked(&self.key)), has_mermaid.then(|| s.diagrams().open_id()));
+                                    let ver = (turn_cx, group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm), group, [live, *thinking, open, shutting], [pt.to_bits(), fade.to_bits()], copied, async_ver);
                                     return self.memo_row(p, shell, ver, || {
                                         let Some(steps) = cached_steps.or_else(|| steps_from_locs(at, slice, script_diffs)) else { return self.wrap(s, col()) };
-                                        self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt))
+                                        let build = || self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt));
+                                        if has_math { rune_kit::math::collect(&self.key, build) } else { build() }
                                     });
                                 }
                             }
@@ -402,7 +398,7 @@ impl RowSpec {
                         let fold_user = s.fold_user_messages();
                         let past = fold_user && open && crate::fold::is_past(&t.session, id);
                         let viewport = if fold_user && crate::fold::needs_viewport(text) {
-                            crate::fold::viewport(s, &t.session)
+                            crate::fold::viewport_for(s, &t.session, text)
                         } else {
                             crate::fold::default_viewport()
                         };
@@ -477,7 +473,6 @@ impl RowSpec {
                     let footer_vis = fades_mask.is_some_and(|m| m[2]);
                     let words = crate::working::status(s, session, run_st);
                     let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
-                    let mut live_thought_async = false;
                     let live_thought_ver = (is_thinking
                         && detail.placement(Category::Thinking) == crate::detail::Placement::Grouped)
                         .then(|| {
@@ -486,26 +481,24 @@ impl RowSpec {
                             let default_open = detail.expanded(Category::Thinking);
                             let open = lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open);
                             let closing = lt.has_details && !open && crate::disclosure::is_shutting(s, &lt.key);
-                            if open || closing {
-                                if lt.parts.iter().any(|pt| rune_kit::math::may_have_math(pt.body))
-                                    && let Some(m) = s.math_client()
-                                {
-                                    m.hold();
-                                }
-                                live_thought_async = lt.parts.iter().any(|pt| has_async_markdown(pt.body));
-                            }
+                            let async_ver = (open || closing).then(|| {
+                                let has_math = lt.parts.iter().any(|pt| rune_kit::math::may_have_math(pt.body));
+                                if has_math && let Some(m) = s.math_client() { m.hold(); }
+                                (
+                                    has_math.then(super::row_height::math_version_tracked),
+                                    lt.parts.iter().any(|pt| has_mermaid_fence(pt.body)).then(|| s.diagrams().open_id()),
+                                )
+                            });
                             let body_hash = (open || closing).then(|| {
                                 let mut h = std::hash::DefaultHasher::new();
                                 fade.to_bits().hash(&mut h);
-                                for part in &lt.parts {
-                                    (part.body, part.streaming).hash(&mut h);
-                                }
+                                for part in &lt.parts { (part.body, part.streaming).hash(&mut h); }
                                 h.finish()
                             });
-                            Some((lt.key, lt.heading, lt.has_details, open, closing, body_hash))
+                            Some((lt.key, lt.heading, lt.has_details, open, closing, body_hash, async_ver))
                         })
                         .flatten();
-                    if !live_thought_async {
+                    {
                         let launch_ver = is_active.then(|| {
                             let f = &s.working_state().fades;
                             (self.key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)), f.launches())
@@ -588,8 +581,8 @@ impl RowSpec {
                 RowContent::Compaction { message, piece, run } => {
                     if let Message::Compaction(c) = &t.messages[*message]
                         && c.status != model::CompactionStatus::Running
-                        && let Some(stamp) = crate::compaction::memo_stamp(s, c, *piece, *run)
                     {
+                        let stamp = crate::compaction::memo_stamp(s, c, *piece, *run);
                         return self.memo_row(p, shell, (cx.base, stamp), || self.wrap(s, crate::compaction::view(s, p, c, *piece, *run)));
                     }
                 }

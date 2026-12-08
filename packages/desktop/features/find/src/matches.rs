@@ -95,7 +95,12 @@ pub fn unfold_if_hidden(s: &mut dyn FindHost, sid: &str, row_key: &str, end_byte
     };
     let shown = s.bubble_text(id, &body);
     let quotes = !opencode_kit::model::user_comments(id).is_empty() && !body.trim().is_empty();
-    let wrap_w = session_view::fold::text_width(session_view::fold::viewport_width(), quotes);
+    let vp = s
+        .timeline_view_rect()
+        .map_or_else(session_view::fold::viewport_width, |[_, _, w, _]| {
+            w.clamp(0.0, session_view::fold::default_viewport())
+        });
+    let wrap_w = session_view::fold::text_width(vp, quotes);
     if session_view::fold::lines(&shown, wrap_w) <= session_view::fold::OVER {
         return false;
     }

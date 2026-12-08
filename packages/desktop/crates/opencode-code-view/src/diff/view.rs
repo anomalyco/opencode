@@ -106,8 +106,8 @@ impl<S: 'static> DiffViewer<S> {
         let wrap = st.wraps();
         let root_key = self.key.clone();
         let scroll_path = format!("{root_key}/scroll-scroll-area/scroll");
-        if !wrap && let Some(r) = rune::memo::layout(&scroll_path) {
-            st.set_viewport(r);
+        if !wrap && let Some(w_bits) = rune::memo::layout_with(&scroll_path, |r| r[2].to_bits()) {
+            st.set_viewport([0.0, 0.0, f32::from_bits(w_bits), 0.0]);
         }
         let sticky_on = self.sticky_headers;
         let whole = self.whole && wrap;
@@ -451,7 +451,7 @@ impl<S: 'static> Inner<S> {
                         file.status,
                         &file.old_mode,
                         &file.new_mode,
-                        (view_w(st).map(f32::to_bits), self.sticky_x),
+                        (self.sticky_x.then(|| view_w(st).map(f32::to_bits)), self.sticky_x),
                     ),
                     || super::chrome::note_row(&self.look, st, fu, self.sticky_x),
                 )
@@ -468,7 +468,7 @@ impl<S: 'static> Inner<S> {
                         gu == 0,
                         gu == st.files()[fu].hunks.len(),
                         st.has_full_text(fu) || self.d.on_fetch_text.is_some(),
-                        (view_w(st).map(f32::to_bits), self.sticky_x),
+                        (self.sticky_x.then(|| view_w(st).map(f32::to_bits)), self.sticky_x),
                     ),
                     || self.gap_row(st, fu, gu),
                 )
@@ -498,7 +498,10 @@ impl<S: 'static> Inner<S> {
                 memo(key, (version, cursor), || {
                     let line = self.line_row(st, i, commented, quiet);
                     let row = self.line_stop(st, i, cursor, self.with_annotations(s, st, i, line));
-                    crate::report_height(row, move |s: &mut S, h| get_mut(s).heights.record(&height_key, h))
+                    crate::report_height(row, move |s: &mut S, h| {
+                        let doc = get_mut(s);
+                        doc.heights.record(&height_key, h) && !doc.wraps()
+                    })
                 })
             }
         }

@@ -69,6 +69,71 @@ pub fn viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
     v
 }
 
+const FOLD_THRESHOLD_KEPT: usize = 256;
+type FoldThresholdKey = (u64, usize, [u32; 3], u8, u64);
+
+thread_local! {
+    static FOLD_THRESHOLDS: std::cell::RefCell<crate::timeline::lru::SessionLru<FoldThresholdKey, Option<(f32, f32)>, FOLD_THRESHOLD_KEPT>> =
+        std::cell::RefCell::new(crate::timeline::lru::SessionLru::new());
+}
+
+/// Cached `(fold_vp, fit_vp)` bracket where `text` crosses [`OVER`] lines inside `[48.0, def]`,
+/// or `None` when `text` has the same fold state across the entire range.
+fn fold_bracket(text: &str, def: f32) -> Option<(f32, f32)> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    let geom = [
+        crate::style::content_w().to_bits(),
+        crate::style::sides().to_bits(),
+        crate::style::bubble_max().to_bits(),
+    ];
+    let key = (h.finish(), text.len(), geom, opencode_ui::readability::stamp(), rune::text::font_epoch());
+    FOLD_THRESHOLDS.with_borrow_mut(|cache| {
+        *cache.get_or_insert_with(key, || {
+            if lines(text, text_width(def, false)) > OVER {
+                return None;
+            }
+            let mut lo = 48.0f32.min(def);
+            if lines(text, text_width(lo, false)) <= OVER {
+                return None;
+            }
+            let mut hi = def;
+            for _ in 0..10 {
+                if hi - lo <= 1.0 {
+                    break;
+                }
+                let mid = 0.5 * (lo + hi);
+                if lines(text, text_width(mid, false)) > OVER {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            Some((lo, hi))
+        }).0
+    })
+}
+
+/// Like [`viewport`] for plain user prompts without inline quotes: resolves a representative
+/// viewport via a boolean `layout_with` comparison against the cached fold-crossing width so
+/// long prompts rebuild only on the single pixel where they fold or unfold.
+pub fn viewport_for<S: TimelineHost>(s: &S, session: &str, text: &str) -> f32 {
+    let def = default_viewport();
+    if !s.fold_user_messages() {
+        return def;
+    }
+    let Some((lo, hi)) = fold_bracket(text, def) else {
+        return def;
+    };
+    let pred = move |r: [f32; 4]| r[2].clamp(0.0, def) < hi;
+    let folded = match s.timeline_frame() {
+        Some(frame) => rune::memo::layout_with(frame, pred),
+        None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
+    };
+    if folded == Some(true) { lo } else { def }
+}
+
 /// Whether an opened prompt's top is scrolled above the timeline viewport (`scroll-{session}`).
 /// Evaluated lazily at row build time only for mounted expanded prompts so session projections stay
 /// cacheable regardless of `user-expanded:` disclosures.

@@ -72,10 +72,7 @@ fn track_width_upper(a: &activity::Activity) -> f32 {
     w
 }
 
-fn track_overflows(a: &activity::Activity, avail_w: f32) -> bool {
-    if track_width_upper(a) <= avail_w + 0.5 {
-        return false;
-    }
+fn measure_track_width(a: &activity::Activity) -> f32 {
     let badge_pad = 2.0 * crate::activity::BADGE_PX;
     let tnum = UI.features("'tnum' 1");
     let measure = |s: &str, style| rune::text::measure(s, &[], style, None).0;
@@ -114,11 +111,17 @@ fn track_overflows(a: &activity::Activity, avail_w: f32) -> bool {
         if idx + 1 < len {
             w += dot_w;
         }
-        if w > avail_w + 0.5 {
-            return true;
-        }
     }
-    w > avail_w + 0.5
+    w
+}
+
+fn track_overflows<S: TimelineHost>(s: &S, session: &str, a: &activity::Activity) -> bool {
+    let upper = track_width_upper(a);
+    if upper <= 0.5 || !crate::tools::column_below(s, session, upper - 0.5 + TRIGGER_CHEVRON_W) {
+        return false;
+    }
+    let exact = measure_track_width(a);
+    exact > 0.5 && crate::tools::column_below(s, session, exact - 0.5 + TRIGGER_CHEVRON_W)
 }
 
 thread_local! {
@@ -266,8 +269,7 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
     // `text::measure` only when near/over the edge) instead of per-row `layout_size_in` reads,
     // which started at `None` on every newly mounted row and forced `settle_layout_reads` to
     // discard Pass 1 and run a full second view/commit/text pass on every tab switch and scroll.
-    let avail_w = (crate::tools::column(s, session) - TRIGGER_CHEVRON_W).max(0.0);
-    let overflows = track_overflows(a, avail_w);
+    let overflows = track_overflows(s, session, a);
 
     let words = row()
         .key("words")

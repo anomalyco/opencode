@@ -37,7 +37,7 @@ impl TextScan {
         let mut flags = 0u16;
         if has_fence { flags |= FLAG_FENCE; }
         if has_fence && crate::genui::may_have_ui(body, false) { flags |= FLAG_UI; }
-        if body.contains("mermaid") { flags |= FLAG_MERMAID; }
+        if super::group_hash::has_mermaid_fence(body) { flags |= FLAG_MERMAID; }
         if rune_kit::math::may_have_math(body) { flags |= FLAG_MATH; }
         if body.contains("![") { flags |= FLAG_IMG; }
         if body.contains("://") { flags |= FLAG_LINK; }
@@ -169,6 +169,21 @@ fn math_version() -> u64 {
     MATH_GEN.with(rune::Tracked::version)
 }
 
+/// Reads and subscribes the active memo/region to `MATH_GEN`, bumped whenever `poll_math` lands a
+/// finished background LaTeX rasterization.
+#[inline]
+pub(crate) fn math_version_tracked() -> u64 {
+    record_math_read();
+    math_version()
+}
+
+/// Subscribes the active memo/region to `MATH_GEN` and returns row `key`'s per-row math version.
+#[inline]
+pub(super) fn math_row_version_tracked(key: &str) -> u64 {
+    record_math_read();
+    rune_kit::math::version(key)
+}
+
 /// Version stamp for `El::virtual_row_heights_version`.
 ///
 /// Pauses `Tracked` recording so reading version inputs never subscribes the enclosing
@@ -262,7 +277,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         // `fold::is_past` only selects the click-to-collapse scroll anchor (`fold::toggle`),
         // never rendered height; `row_build` still keys its row memo on it.
         let viewport = if fold_user && crate::fold::needs_viewport(text) {
-            crate::fold::viewport(s, &t.session)
+            crate::fold::viewport_for(s, &t.session, text)
         } else {
             crate::fold::default_viewport()
         };

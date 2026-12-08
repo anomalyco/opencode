@@ -106,9 +106,6 @@ pub fn group<S: TimelineHost>(
         .h(28.0)
         .gap(4.0)
         .center_y()
-        .animate_layout()
-        .animated_changes()
-        .motion(opencode_ui::roll::SLIDE)
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
@@ -118,6 +115,9 @@ pub fn group<S: TimelineHost>(
             let (hint, rows) = group_size_hint(steps);
             crate::disclosure::toggle_group_rows::<S>(key.to_owned(), hint, rows)
         });
+    if live && s.smooth_timeline() {
+        trigger = trigger.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE);
+    }
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
     let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if crate::tools::script::is_card(file)));
@@ -202,9 +202,9 @@ pub fn group<S: TimelineHost>(
         let at: std::rc::Rc<[Loc]> = at.into();
         let flatten = s.flatten_code_mode();
         let has_md_media = steps.iter().any(|st| matches!(st, Step::Text { body } if body.contains("![")));
-        let has_diagram = steps.iter().any(|st| matches!(st, Step::Text { body } | Step::Thought { body, .. } if body.contains("mermaid")));
+        let has_diagram = steps.iter().any(|st| matches!(st, Step::Text { body } | Step::Thought { body, .. } if crate::timeline::group_hash::has_mermaid_fence(body)));
         let media_ver = has_md_media.then(|| (s.media_store().markdown.version(), s.media_store().viewing.as_ref().map(|v| v.id.as_str())));
-        let diagram_ver = has_diagram.then(crate::diagram::shown_id);
+        let diagram_ver = has_diagram.then(|| s.diagrams().open_id());
         let version = (key, &*keys, flat, flatten, media_ver, diagram_ver);
         let (count, session, p, group_key) = (items.len(), session.to_owned(), *p, key.to_owned());
         let (row_keys, span, step_keys) = (keys.clone(), turn, keys.clone());

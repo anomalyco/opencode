@@ -200,7 +200,9 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f3
                 // The plugin that renders `ui` blocks places the outline (`ui.genUi`), or keeps the code.
                 let outline = s.code_block(p, "ui", &format!("outline-{line}"), &src[code], streaming && open, version, outline).unwrap_or_else(|| markdown_styled::<S, _>(p, &src[at.clone()], ui_fade, false, markdown_style(p, p.text, width), Vec::<(Vec<Range<usize>>, rune_kit::Highlight)>::new(), crate::copied::current(s), None, chips, None, links.clone()));
                 // A pane that gains a sibling while it streams springs to its new width.
-                (col().key(format!("ui-{line}")).w_full().animate_layout().child(outline), UI_EDGES)
+                let slot = col().key(format!("ui-{line}")).w_full();
+                let slot = if streaming && open { slot.animate_layout() } else { slot };
+                (slot.child(outline), UI_EDGES)
             }
         };
         root = Some(match root {
@@ -251,9 +253,29 @@ fn md_edges(src: &str) -> (f32, f32) {
     (edge(blocks.first()).0, edge(blocks.last()).1)
 }
 
+/// Floor-bucket step for Mermaid diagram `max_width` when the chat column narrows below
+/// `content_w`. Diagrams sit inside a horizontal scroll box and scale to fit `<= max_width`,
+/// so flooring prevents spurious horizontal scrollbars while cutting full SVG re-layouts 16x.
+const DIAGRAM_STEP: f32 = 16.0;
+
 fn clamped_column_bits(r: [f32; 4]) -> u32 {
     let max_w = crate::style::content_w().max(0.0);
     (r[2] - crate::style::sides()).clamp(0.0, max_w).to_bits()
+}
+
+fn bucketed_diagram_bits(r: [f32; 4]) -> u32 {
+    let max_w = crate::style::content_w().max(0.0);
+    let w = (r[2] - crate::style::sides()).clamp(0.0, max_w);
+    let snapped = if w >= max_w { max_w } else { (w / DIAGRAM_STEP).floor() * DIAGRAM_STEP };
+    snapped.to_bits()
+}
+
+/// Layout key of the timeline column container (`timeline_frame` when exposed, else active `scroll-{id}`).
+pub(crate) fn column_frame_key<S: TimelineHost>(s: &S) -> Option<std::rc::Rc<str>> {
+    match s.timeline_frame() {
+        Some(frame) => Some(std::rc::Rc::from(frame)),
+        None => s.active_session_id().map(|id| std::rc::Rc::from(format!("scroll-{id}"))),
+    }
 }
 
 /// The width an outline lays out in: the timeline's content column, narrower in a narrow window.
@@ -268,6 +290,18 @@ pub fn width<S: TimelineHost>(s: &S) -> f32 {
         Some(frame) => rune::memo::layout_with(frame, clamped_column_bits),
         None => s.active_session_id().and_then(|id| {
             rune::memo::layout_with(&format!("scroll-{id}"), clamped_column_bits)
+        }),
+    };
+    bits.map_or(max_w, f32::from_bits)
+}
+
+/// Like [`width`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid diagram sizing.
+pub fn diagram_width<S: TimelineHost>(s: &S) -> f32 {
+    let max_w = crate::style::content_w();
+    let bits = match s.timeline_frame() {
+        Some(frame) => rune::memo::layout_with(frame, bucketed_diagram_bits),
+        None => s.active_session_id().and_then(|id| {
+            rune::memo::layout_with(&format!("scroll-{id}"), bucketed_diagram_bits)
         }),
     };
     bits.map_or(max_w, f32::from_bits)

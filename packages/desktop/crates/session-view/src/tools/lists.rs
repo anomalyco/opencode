@@ -13,18 +13,31 @@ use crate::style::{HOVER_FADE, INSTANT, UI, arrow, readable};
 /// Web Search lists this many links, then "+N more".
 const LINKS: usize = 10;
 
-fn clamped_column_bits(r: [f32; 4]) -> u32 {
-    (r[2] - crate::style::sides()).clamp(0.0, crate::style::content_w().max(0.0)).to_bits()
+/// Whether session `session`'s clamped timeline column is strictly narrower than `threshold`.
+/// Compares inside `layout_with` so row/tool memos invalidate only on the single pixel where
+/// overflow flips instead of on every 1 px drag step below `content_w + sides`.
+pub fn column_below<S: TimelineHost>(s: &S, session: &str, threshold: f32) -> bool {
+    let max_w = crate::style::content_w().max(0.0);
+    let sides = crate::style::sides();
+    let pred = move |r: [f32; 4]| (r[2] - sides).clamp(0.0, max_w) < threshold;
+    let hit = match s.timeline_frame() {
+        Some(frame) => rune::memo::layout_with(frame, pred),
+        None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
+    };
+    hit.unwrap_or(max_w < threshold)
 }
 
-/// The width of session `session`'s timeline column, preferring the persistent host
-/// `timeline_frame` so cold tab switches never record an uncached `scroll-{session}` read.
-pub fn column<S: TimelineHost>(s: &S, session: &str) -> f32 {
+/// Session `session`'s clamped timeline column capped at `cap` inside `layout_with`, so wide
+/// drags above `cap` produce zero memo invalidations.
+pub fn column_min<S: TimelineHost>(s: &S, session: &str, cap: f32) -> f32 {
+    let max_w = crate::style::content_w().max(0.0);
+    let sides = crate::style::sides();
+    let clamp_bits = move |r: [f32; 4]| (r[2] - sides).clamp(0.0, max_w).min(cap).to_bits();
     let bits = match s.timeline_frame() {
-        Some(frame) => rune::memo::layout_with(frame, clamped_column_bits),
-        None => rune::memo::layout_with(&format!("scroll-{session}"), clamped_column_bits),
+        Some(frame) => rune::memo::layout_with(frame, clamp_bits),
+        None => rune::memo::layout_with(&format!("scroll-{session}"), clamp_bits),
     };
-    bits.map_or_else(crate::style::content_w, f32::from_bits)
+    bits.map_or_else(|| max_w.min(cap), f32::from_bits)
 }
 
 /// A read that doesn't share a line with others (an image, a failed one, or one that loaded
@@ -71,7 +84,8 @@ pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> E
     let pending = calls.iter().any(|c| busy(c.status, cx.live));
     let title_w = rune::text::measure(opencode_i18n::t!("ui.tool.read"), &[], UI, None).0;
     // Wider than the row shows it in one line: Desktop measures the clip, this measures the words.
-    let long = rune::text::measure(&list, &[], UI, None).0 > column(s, cx.session) - 24.0 - 24.0 - title_w - 8.0 - action_w;
+    let needed = rune::text::measure(&list, &[], UI, None).0 + 24.0 + 24.0 + title_w + 8.0 + action_w;
+    let long = column_below(s, cx.session, needed);
     let k = super::key(first.id);
     let open = long && s.expanded().contains(&k);
     let title = if pending { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.read"), UI).key("title") } else { text(opencode_i18n::t!("ui.tool.read")).key("title").font(UI).color(p.muted) };

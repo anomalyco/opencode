@@ -42,7 +42,7 @@ pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files, shut_group};
 pub use execute::script_output_text;
-pub(crate) use lists::column;
+pub(crate) use lists::column_below;
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
 
@@ -210,7 +210,7 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
         }
         name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
             let repeat = crate::turns::codemode::repeat_count_of(c.metadata);
-            let opens = codemode::mcp_expandable_in(c.input, name, repeat, lists::column(s, cx.session));
+            let opens = codemode::mcp_expandable(s, cx.session, c.input, name, repeat);
             Display::of(s, cx, c, opens).open()
         }
         _ => false,
@@ -290,7 +290,7 @@ fn shell_message<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let failed = Call { id: &id, name: c.name, status: &ToolStatus::Error, input: c.input, metadata: &metadata };
     // Desktop's card stays shut until pressed (`ToolErrorCard` without `defaultOpen`); the
     // command and its card are as wide as the wider of them.
-    let wide = error::shut_width(s, cx.session, &failed).min(lists::column(s, cx.session));
+    let wide = lists::column_min(s, cx.session, error::shut_width(s, cx.session, &failed));
     call.min_w(wide).child(error::card_with(s, p, cx.session, &failed, false, 24.0))
 }
 

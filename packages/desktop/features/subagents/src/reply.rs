@@ -186,9 +186,9 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
     // without `overflow-hidden`, which lets non-shrinking metadata collide with `Main session`
     // in narrow panes. Clip `summary` to its flex box (with a trailing fade only on overflow) so
     // the left metadata never touches the 8 pt gap or the back button.
-    let summary_w = rune::memo::layout_size_in("subagent-bar", "summary").map(|[w, _]| w);
-    let fits = summary_w.is_some_and(|w| min_w <= w + 0.5);
-    let overflows = summary_w.is_some_and(|w| min_w > w + 0.5);
+    let overflow = rune::memo::layout_in_with("subagent-bar", "summary", move |r| min_w > r[2] + 0.5);
+    let fits = overflow == Some(false);
+    let overflows = overflow == Some(true);
     let summary = if fits {
         summary
     } else {

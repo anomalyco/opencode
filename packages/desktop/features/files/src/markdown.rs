@@ -254,18 +254,18 @@ pub fn rendered<H: FilesHost + 'static>(
     let active = find.map(|v| v.active);
     let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
     let shown = view.map_or_else(PropertiesShown::default, |v| v.properties);
-    let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
-    let base = std::rc::Rc::new(opencode_kit::path::parent(path).to_owned());
-    // Inline code naming a file there is a link to it, in `text-code-path` (`markdown.css`).
-    let found: std::rc::Rc<std::collections::HashSet<String>> = std::rc::Rc::new(
-        paths
-            .map(|c| c.found().map(str::to_owned).collect())
-            .unwrap_or_default(),
-    );
     let body = memo(
         format!("md-body-{sid}-{path}"),
         (doc.keys_rev, doc.rev, p.theme, p.generation, p.dark, opencode_i18n::locale().id(), find_ver, paths.map(|c| c.rev), shown),
         || {
+            let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
+            let base = std::rc::Rc::new(opencode_kit::path::parent(path).to_owned());
+            // Inline code naming a file there is a link to it, in `text-code-path` (`markdown.css`).
+            let found: std::rc::Rc<std::collections::HashSet<String>> = std::rc::Rc::new(
+                paths
+                    .map(|c| c.found().map(str::to_owned).collect())
+                    .unwrap_or_default(),
+            );
             let split = crate::frontmatter::split(doc.text());
             let src: &str = &split.body;
             let marks: Vec<(&[Range<usize>], rune_kit::Highlight)> = find
@@ -306,12 +306,17 @@ pub fn rendered<H: FilesHost + 'static>(
     let key = scroll_key(sid, path);
     if page {
         let pane = format!("{key}-pane");
-        let [_, _, w, _] = memo::layout(&pane).unwrap_or([0.0, 0.0, 800.0, 0.0]);
-        let narrow = w <= 600.0;
+        let (narrow, pad_x_bits) = memo::layout_with(&pane, |r| {
+            let w = r[2];
+            let narrow = w <= 600.0;
+            let pad_x = if narrow { 24.0 } else { ((w - 40.0) * 0.125).clamp(24.0, 134.0) };
+            (narrow, pad_x.to_bits())
+        })
+        .unwrap_or((false, 95.0f32.to_bits()));
         let (gutter, pad_y, pad_x) = if narrow {
             (12.0, 32.0, 24.0)
         } else {
-            (20.0, 64.0, (w - 40.0) * 0.125)
+            (20.0, 64.0, f32::from_bits(pad_x_bits))
         };
         let foot = if narrow { 12.0 } else { 20.0 };
         // `scrollbar-gutter: stable` (`document-surface.css:23-26`): the bar's 8 pt gutter is there
@@ -322,7 +327,7 @@ pub fn rendered<H: FilesHost + 'static>(
             col()
                 .w_full()
                 .items_center()
-                .px(pad_x.clamp(24.0, 134.0))
+                .px(pad_x)
                 .py(pad_y)
                 .child(body.w_full().max_w(768.0)),
         );

@@ -697,7 +697,8 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
         .iter()
         .map(|(_, _, f, st)| if matches!(st, TileState::Ready(_)) { store.thumbnail_size(f) } else { (160.0, 120.0) })
         .collect();
-    let ((bw, bh), tiles) = bento::tiles(&sizes, crate::genui::width(s) - inset);
+    let bento_w = if sizes.len() > 1 { crate::genui::width(s) - inset } else { 0.0 };
+    let ((bw, bh), tiles) = bento::tiles(&sizes, bento_w);
     let mut block = el().key(key).size(bw, bh);
     // Inset shadows paint beneath `pixels_fit`, so mirror official's `&::after` hairline overlay
     // (`packages/session-ui/src/components/message-part.css:801-815`): 0.5 pt `border-base` at rest,

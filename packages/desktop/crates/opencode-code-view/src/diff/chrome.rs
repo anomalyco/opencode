@@ -12,7 +12,7 @@ use super::state::DiffDocState;
 use super::view::{CellData, Inner, gutter_w, tints, view_w};
 use crate::fold::{FoldEffect, Reveal};
 use crate::notes::hand_off;
-use crate::{BAR_W, CodeLook, GAP_H, HEADER_H, LINE_H, NOTE_H, expand_tabs};
+use crate::{BAR_W, CodeLook, GAP_H, LINE_H, NOTE_H, expand_tabs};
 
 // Pierre's separator glyphs (`diffs-icon-expand`, `diffs-icon-expand-all`). Its "up" button
 // shows the chevron as drawn, pointing down into the lines it opens; its "down" button flips it
@@ -249,11 +249,8 @@ fn gap_row_static(p: &Pal, st: &DiffDocState, sticky_x: bool, fill: Color, count
 }
 
 fn gap_row_finish(st: &DiffDocState, sticky_x: bool, fill: Color, count: String, mut inner: El) -> El {
-    if let Some(w) = view_w(st) {
-        inner = inner.max_w(w);
-        if sticky_x {
-            inner = inner.sticky_left(0.0);
-        }
+    if sticky_x && let Some(w) = view_w(st) {
+        inner = inner.max_w(w).sticky_left(0.0);
     }
     row().w_full().h(GAP_H).fill(fill).role("group").label(count).child(inner)
 }
@@ -277,11 +274,8 @@ pub(super) fn note_row(l: &CodeLook, st: &DiffDocState, f: usize, sticky_x: bool
         .center_y()
         .pl(gutter_w(l, st, f) + l.adv)
         .child(text(msg).font(l.mono_small).color(l.muted));
-    if let Some(w) = view_w(st) {
-        inner = inner.max_w(w);
-        if sticky_x {
-            inner = inner.sticky_left(0.0);
-        }
+    if sticky_x && let Some(w) = view_w(st) {
+        inner = inner.max_w(w).sticky_left(0.0);
     }
     row().w_full().h(NOTE_H).fill(l.bg).role("note").label(msg).child(inner)
 }

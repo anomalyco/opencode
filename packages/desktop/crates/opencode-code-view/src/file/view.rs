@@ -73,10 +73,21 @@ impl<S: 'static> CodeViewer<S> {
         }
 
         let wrap = st.wrap();
-        if !wrap && let Some(r) = rune::memo::layout(&scroll_key) {
-            st.set_viewport(r);
-        }
         st.begin_build();
+        let content_w = if wrap { 0.0 } else { content_width(&look, st) };
+        // Clamp width from below at `content_w` inside `layout_with` so dragging an overflowing
+        // unwrapped file never invalidates `CodeViewer` (`sticky_x` stays true and `min_w` stays `content_w`).
+        if !wrap
+            && let Some(w_bits) = rune::memo::layout_with(&scroll_key, move |r| {
+                if !r[2].is_finite() || r[2] <= 0.0 {
+                    0u32
+                } else {
+                    r[2].max(content_w).to_bits()
+                }
+            })
+        {
+            st.set_viewport([0.0, 0.0, f32::from_bits(w_bits), 0.0]);
+        }
 
         let count = st.line_count();
         let key_get = self.get.clone();
@@ -86,7 +97,6 @@ impl<S: 'static> CodeViewer<S> {
         let bar = crate::scroll_bar(p);
         let rows_key = format!("{scroll_key}/rows");
         let pad_r = crate::scroll_gutter(&bar, &scroll_key, &rows_key);
-        let content_w = if wrap { 0.0 } else { content_width(&look, st) };
         let vw = st.view_width();
         let avail_w = (vw - pad_r).max(0.0);
         // Only attach `sticky_left(0.0)` to every visible gutter when horizontal scrolling can
@@ -376,7 +386,12 @@ impl<S: 'static> Inner<S> {
                 } else {
                     wrap_row.child(crate::notes::annotation_row(&self.pal, self.look.number_w(st.digits()), items))
                 };
-                crate::report_height(wrap_row, move |s: &mut S, h| get_mut(s).heights.record(&height_key, h))
+                // `CodeDocState::heights` is only read by line-number drag gestures (`drag_to_offset`),
+                // never during `view()`, so keep height updates `live_only`.
+                crate::report_height(wrap_row, move |s: &mut S, h| {
+                    let _ = get_mut(s).heights.record(&height_key, h);
+                    false
+                })
             },
         )
     }

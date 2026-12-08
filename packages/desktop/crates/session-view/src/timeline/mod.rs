@@ -14,7 +14,7 @@ pub mod attachments;
 mod delivery;
 mod dividers;
 pub(crate) mod group_hash;
-mod lru;
+pub(crate) mod lru;
 pub mod parts;
 mod projection;
 pub mod rhythm;
@@ -29,7 +29,7 @@ pub use dividers::divider_runs;
 pub use parts::*;
 pub use tail::*;
 pub use projection::{Projection, TurnMeta, poll as projection_poll, rows, wanted as projection_wanted};
-pub(crate) use row_height::note_math_changed;
+pub(crate) use row_height::{math_version_tracked, note_math_changed};
 
 thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
