@@ -64,6 +64,7 @@ describe("GoRefusal.decode", () => {
     )
     expect(action("https://dev.opencode.ai/console/wrk_go/go")).toBe("https://dev.opencode.ai/console/wrk_go/go")
     expect(action("https://opencode.ai.example.com/go")).toBeUndefined()
+    expect(action("https://user:pass@opencode.ai/console/wrk_go/go")).toBeUndefined()
     expect(action("http://opencode.ai/console/wrk_go/go")).toBeUndefined()
     expect(action("javascript:alert(1)")).toBeUndefined()
   })

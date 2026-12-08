@@ -53,8 +53,11 @@ export function toSessionError(cause: unknown): SessionError.Error {
       case "Authentication":
         // OpenCode Console refuses a lapsed, paused or ended Go subscription with 403 and says why in its metadata,
         // so it reads as Go's standing, not as a credential to replace.
-        if (cause.reason.http?.status === 403 && GoRefusal.decode(cause.reason.body)?.reason !== undefined)
-          return providerError("provider.go-access", cause.reason)
+        if (cause.reason.http?.status === 403) {
+          const refusal = GoRefusal.decode(cause.reason.body)
+          if (refusal?.reason !== undefined && refusal.workspace !== undefined)
+            return providerError("provider.go-access", cause.reason)
+        }
         return providerError("provider.auth", cause.reason)
       case "QuotaExceeded":
         if (cause.reason.body?.includes("FreeUsageLimitError"))

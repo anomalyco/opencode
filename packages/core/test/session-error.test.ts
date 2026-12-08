@@ -167,6 +167,10 @@ describe("toSessionError", () => {
     expect(refuse({ error: { type: "permission_error", message }, metadata: { workspace: "wrk_go" } }).type).toBe(
       "provider.auth",
     )
+    // A generic third-party 403 with metadata.reason but no Console workspace ID stays an auth error.
+    expect(refuse({ error: { type: "permission_error", message }, metadata: { reason: "ended" } }).type).toBe(
+      "provider.auth",
+    )
   })
 
   test("tells a budget on the requested model from one pausing all model use", () => {
