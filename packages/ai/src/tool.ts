@@ -299,7 +299,7 @@ const compile = (tool: Tool): CompiledTool => {
  * describe an object. Annotations are kept; any other keyword, such as a
  * check's `minProperties`, leaves the schema as Effect emitted it.
  */
-export const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
+const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
   const { not, ...rest } = Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
   if (!isRecord(not) || not.type !== "null" || Object.keys(not).length !== 1) return undefined
   if (!Object.keys(rest).every((key) => annotationKeywords.has(key))) return undefined
