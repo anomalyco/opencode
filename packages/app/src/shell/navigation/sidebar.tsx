@@ -18,6 +18,7 @@ import type { NavigationGroupsStore } from "./groups"
 import { NavigationList } from "./list"
 import { NavigationViewMenu } from "./view-menu"
 import { NavigationRowActionButtons, toggleRowAction } from "./row-actions"
+import { layoutLines, shownLayout } from "./row-layout"
 import { createNavigationSource } from "./source"
 import { moreStep, navigationView } from "./view"
 
@@ -120,6 +121,23 @@ export function NavigationSessions(props: {
       settings.navigation.get(),
     ),
   )
+
+  // Git info is not stored on the session, so load it for every rendered row while the row layout shows a branch.
+  createEffect(() => {
+    const layout = shownLayout(settings.navigation.get())
+
+    if (!layout || !layoutLines(layout).some((line) => line.includes("branch"))) return
+
+    source.inbox.loadBranches(
+      view().sections.flatMap((section) =>
+        section.rows.flatMap((row) => {
+          const entry = row.kind === "session" ? entryOf(row.session.key) : undefined
+
+          return entry ? [entry] : []
+        }),
+      ),
+    )
+  })
 
   const refOf = (key: NavigationKey) => {
     const item = source.sessions().find((session) => session.key === key)
