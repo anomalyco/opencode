@@ -255,7 +255,7 @@ function navSession(
         ? session.location.directory
         : undefined,
     branch: vcs?.branch.current ?? undefined,
-    detached: vcs?.provider !== undefined && !vcs.branch.current,
+    detached: vcs?.provider === "git" && !vcs.branch.current,
     parentID: session.parentID ?? undefined,
     created: session.time.created,
     activity: Math.max(session.time.idle ?? session.time.updated, run ?? 0, requestSince ?? 0),
