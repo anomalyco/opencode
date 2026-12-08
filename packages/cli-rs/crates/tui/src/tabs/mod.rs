@@ -584,6 +584,10 @@ fn remove(tui: &Tui, session: &str, navigate: bool) {
             None => Route::Home,
         });
     }
+    // A closed tab keeps its drafts while it can be reopened. After the navigation, whose closing prompt saves one.
+    if !tabs.closed.borrow().iter().any(|entry| entry.tab.session_id == target) {
+        family.iter().for_each(|id| tui.prompt.drafts.remove(&SessionID::from(id.as_str())));
+    }
     changed(tui);
 }
 
@@ -639,7 +643,13 @@ pub fn close(tui: &Tui, session: Option<&str>) {
         return;
     };
     if let Some(index) = open.iter().position(|tab| tab.session_id == target) {
-        model::record_closed(&mut tabs.closed.borrow_mut(), open[index].clone(), index);
+        // A tab that can no longer be reopened takes its sessions' drafts with it, unless it was opened again.
+        let forgotten = model::record_closed(&mut tabs.closed.borrow_mut(), open[index].clone(), index);
+        for entry in forgotten.iter().filter(|entry| !open.iter().any(|tab| tab.session_id == entry.tab.session_id)) {
+            let root = SessionID::from(entry.tab.session_id.as_str());
+            let family = tui.data.read(|state| state.family(&root).to_vec());
+            family.iter().chain([&root]).for_each(|id| tui.prompt.drafts.remove(id));
+        }
     }
     remove(tui, &target, true);
 }

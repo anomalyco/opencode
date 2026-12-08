@@ -507,6 +507,33 @@ fn model_picker_large() {
     assert!(h.app.text().contains("Search models"), "the picker is not open:\n{}", h.app.text());
 }
 
+/// The model picker opened and closed ten times over 5,000 models. Each close should free the picker's rows, most of
+/// them OpenTUI's native memory, so what malloc still holds at the end (`malloc_kept`) should not grow with the count.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn model_picker_cycle() {
+    let h = mount(Server::new().providers(100), Route::Home, 120, 40);
+    let local = h.tui.local.clone();
+    let loaded = h.app.wait_until(WAIT, || {
+        local.ready() && local.catalog_ready() && local.connected() && local.models(|models| models.len() >= 5_000)
+    });
+    assert!(loaded, "the catalog never loaded:\n{}", h.app.text());
+    settle(&h.app);
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    for _ in 0..10 {
+        opencode_tui::dialogs::model::show(&local, None);
+        settle(&h.app);
+        malloc.sample();
+        assert!(h.app.text().contains("Search models"), "the picker is not open:\n{}", h.app.text());
+        h.tui.dialogs.clear();
+        settle(&h.app);
+        malloc.sample();
+    }
+    let malloc = malloc.finish();
+    probe.finish_with("model_picker_cycle", 10, malloc);
+}
+
 #[test]
 #[ignore = "performance scenario; run with `bun run perf`"]
 fn store_open() {
