@@ -4,7 +4,7 @@ import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, S
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
 import { AIError, AIErrorReason, TransportError, timeoutConfig } from "../../schema/index.js"
-import type { HttpContext, LLMRequest } from "../../schema/index.js"
+import type { LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
   ChannelObservation,
@@ -12,24 +12,9 @@ import type {
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
 } from "./websocket-channel.js"
-import { WebSocketTransport } from "./websocket.js"
+import { WebSocketTransport, type Channel, type Connector, type Handshake } from "./websocket.js"
 
-export interface Handshake {
-  readonly url: string
-  readonly headers: Readonly<Record<string, string>>
-}
-
-/** One open socket. `receive` fails when the socket errors or closes; the pool rejects binary frames. */
-export interface Channel {
-  readonly send: (frame: string) => Effect.Effect<void, AIError>
-  readonly receive: Stream.Stream<string | Uint8Array, AIError>
-  readonly close: Effect.Effect<void>
-  readonly http?: HttpContext
-}
-
-export interface Connector {
-  readonly connect: (session: string, handshake: Handshake) => Effect.Effect<Channel, AIError>
-}
+export type { Channel, Connector, Handshake } from "./websocket.js"
 
 /** `"sticky"` keeps a failed session on HTTP until it is closed, `"request"` falls back once, `"never"` fails. */
 export type Fallback = "sticky" | "request" | "never"
@@ -124,12 +109,7 @@ interface State {
 export const executor = (source: Source, options: Options): WebSocketChannelExecutor =>
   executorKey in source
     ? source[executorKey](options)
-    : WebSocketTransport.makeDirect({
-        open: (input) =>
-          source
-            .connect(options.session, { url: input.url, headers: { ...input.headers } })
-            .pipe(Effect.map((channel) => ({ ...channel, sendText: channel.send, messages: channel.receive }))),
-      })
+    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake))
 
 /** A pool of one socket per session, closed when the scope closes. */
 export const make = Effect.fn("WebSocketPool.make")(function* (settings: Settings = {}) {
@@ -522,7 +502,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
 // Bun and Node take handshake headers as the second argument; browsers cannot send them.
 const fromConstructor = (constructor: Option.Option<Socket.WebSocketConstructor["Service"]>): Connector => ({
   connect: (_session, handshake) =>
-    WebSocketTransport.open({ url: handshake.url, headers: Headers.fromInput(handshake.headers) }).pipe(
+    WebSocketTransport.open(handshake).pipe(
       Effect.provideService(
         Socket.WebSocketConstructor,
         Option.getOrElse(
@@ -531,11 +511,6 @@ const fromConstructor = (constructor: Option.Option<Socket.WebSocketConstructor[
           () => (url, options) => new globalThis.WebSocket(url, options as never),
         ),
       ),
-      Effect.map((connection) => ({
-        send: connection.sendText,
-        receive: connection.messages,
-        close: connection.close,
-      })),
     ),
 })
 

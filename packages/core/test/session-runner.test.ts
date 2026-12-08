@@ -322,7 +322,7 @@ const layer = Layer.unwrap(
     const modelTransport = Layer.succeed(
       SessionModelTransport.Service,
       SessionModelTransport.Service.of({
-        bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
+        context: () => Context.empty(),
         close: (sessionID) => Effect.sync(() => state.closedTransports.push(sessionID)),
         closeAll: Effect.void,
       }),

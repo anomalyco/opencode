@@ -7,6 +7,7 @@ import { OpenAI } from "../../src/providers/openai.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { session, through } from "../lib/websocket.js"
 
 describe("provider error retention", () => {
   const options = { apiKey: "test", baseURL: "https://provider.test" }
@@ -137,11 +138,12 @@ describe("provider error retention", () => {
       const body = '{"type":"error","error":{"code":"rate_limit_exceeded","message":"Slow down","extra":42}}'
       const error = yield* ai
         .generate(ai.request({ model: OpenAI.openai(options).model("gpt"), prompt: "hello" }), {
-          webSocket: {
-            execute: (exchange) => Effect.succeed({ frames: exchange.fallback(), complete: Effect.void }),
-          },
+          webSocket: session,
         })
         .pipe(
+          Effect.provideContext(
+            through({ execute: (exchange) => Effect.succeed({ frames: exchange.fallback(), complete: Effect.void }) }),
+          ),
           Effect.provide(fixedResponse(sseEvents(body), { headers: { "x-provider-trace": "fallback-1" } })),
           Effect.flip,
         )

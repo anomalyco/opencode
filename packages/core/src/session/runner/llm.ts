@@ -334,6 +334,7 @@ const layer = Layer.effect(
             Effect.map((prepared) => ({
               request: prepared.request,
               options: prepared.options,
+              context: prepared.context,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),
