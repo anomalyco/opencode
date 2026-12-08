@@ -418,7 +418,7 @@ test.describe("touch keyboard", () => {
     // Editing a queued prompt: the primary action puts it back in the queue, the other steers it.
     await view.rows.filter({ hasText: "check the logs" }).locator('[data-action="session-queue-edit"]').tap()
     await expect(view.input).toHaveText(/check the logs/)
-    await view.input.tap()
+    await expect(view.input).toBeFocused()
     await expect(bar.locator('[data-action="composer-alternate-delivery"]')).toHaveText("Steer")
     await expect(bar.locator('[data-action="composer-submit"]')).toHaveText("Queue")
   })

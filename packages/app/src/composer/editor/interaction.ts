@@ -122,6 +122,10 @@ export function createComposerEditor(input: {
   let fileInput: HTMLInputElement | undefined
   let focusFrame: number | undefined
   let focusRequest: { cursor: number; selectionEnd?: number } | undefined
+  // The user is writing: they tapped into the editor, pressed a key in the composer, or an action of theirs returned
+  // focus to it (editing a queued prompt, closing the model picker). A session opening focuses the editor without
+  // a keyboard and does not count.
+  const [composing, setComposing] = createSignal(false)
 
   const cancelFocus = () => {
     if (focusFrame === undefined) return
@@ -139,6 +143,7 @@ export function createComposerEditor(input: {
     if (!editor) return
 
     editor.focus()
+    setComposing(true)
 
     if (request.selectionEnd !== undefined && request.selectionEnd > request.cursor) {
       setSelectionRange(editor, request.cursor, request.selectionEnd)
@@ -635,6 +640,8 @@ export function createComposerEditor(input: {
     state,
     mode,
     view: input.view,
+    composing,
+    setComposing,
     suggestions,
     dispatch,
     onKeyDown,

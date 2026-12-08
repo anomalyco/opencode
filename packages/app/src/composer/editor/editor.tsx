@@ -138,19 +138,17 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const touch = platform.platform === "desktop" ? () => false : createMediaQuery("(hover: none) and (pointer: coarse)")
   // The shell's slot at the bottom of the screen; without one (a page), the touch bar stays under the composer.
   const [dock, setDock] = createSignal<HTMLElement>()
-  // The touch bar shows once the user taps into the editor or types, and hides when focus leaves the composer, so
-  // reading a reply with the keyboard down gets the screen back. Focus alone is not enough: opening a session focuses
-  // the editor without raising a keyboard. Stop stays reachable either way, since the bar is the only place a touch
+  // The touch bar shows while the user is composing and hides when focus leaves the composer, so reading a reply with
+  // the keyboard down gets the screen back. Stop stays reachable either way, since the bar is the only place a touch
   // device can stop a run.
-  const [engaged, setEngaged] = createSignal(false)
-  const touchBar = () => touch() && (engaged() || view.submit.stopping())
+  const touchBar = () => touch() && (props.controller.composing() || view.submit.stopping())
 
   onMount(() => {
     const leave = (event: FocusEvent) => {
       const target = event.relatedTarget
 
       if (target instanceof Node && (root?.contains(target) || dock()?.contains(target))) return
-      setEngaged(false)
+      props.controller.setComposing(false)
     }
 
     document.addEventListener("focusout", leave)
@@ -271,7 +269,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
     <div
       ref={root}
       class={`relative size-full flex flex-col gap-0 ${props.class ?? ""}`}
-      onKeyDown={() => setEngaged(true)}
+      onKeyDown={() => props.controller.setComposing(true)}
     >
       <input
         ref={props.controller.setFileInput}
@@ -496,7 +494,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               }}
               // On click rather than press: the bar raises the composer, and a tap's compatibility mouse events would land
               // on whatever moved under the finger.
-              onClick={() => setEngaged(true)}
+              onClick={() => props.controller.setComposing(true)}
               onPointerDown={() => {
                 pressed = true
                 clearTimeout(pressTimer)
