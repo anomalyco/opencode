@@ -510,6 +510,8 @@ function RowLines(props: {
 
   const status = () => props.row.status
 
+  const branch = () => session().branch ?? (session().detached ? language.t("navigation.detached") : undefined)
+
   const project = createMemo(() => global.serverCtx(session().server)?.projects.forSession(props.info))
 
   const projectName = () => displayName(project() ?? { worktree: session().directory })
@@ -525,7 +527,7 @@ function RowLines(props: {
 
     if (item === "projectName") return !props.underProject
 
-    if (item === "branch") return !!session().branch
+    if (item === "branch") return !!branch()
 
     if (item === "worktree") return session().worktree !== undefined
 
@@ -678,18 +680,18 @@ function RowLines(props: {
     if (item === "branch" && fitsBranch(line))
       return (
         <>
-          <Tooltip placement="top" value={session().branch}>
+          <Tooltip placement="top" value={branch()}>
             <span data-slot="navigation-row-meta" data-form="icon" class="flex shrink-0 items-center">
               <Icon name="branch" size="small" class="shrink-0 text-v2-icon-icon-muted" />
             </span>
           </Tooltip>
           <span data-slot="navigation-row-branch-name" dir="auto" class="-ms-1 shrink-0 whitespace-nowrap">
-            {session().branch}
+            {branch()}
           </span>
         </>
       )
 
-    if (item === "branch") return <Meta icon="branch" text={session().branch ?? ""} form={branchForm(line)} />
+    if (item === "branch") return <Meta icon="branch" text={branch() ?? ""} form={branchForm(line)} />
 
     // In the branch run a long worktree name truncates instead of wrapping out with the branch.
     if (item === "worktree")

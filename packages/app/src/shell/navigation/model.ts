@@ -168,6 +168,8 @@ export type NavSession = {
   /** The worktree directory when it differs from the project's root. */
   worktree: string | undefined
   branch?: string
+  /** A git checkout with no branch, at a commit (detached HEAD). */
+  detached?: boolean
   /** The session that started this one (a subagent), by id on the same server. */
   parentID: string | undefined
   created: number

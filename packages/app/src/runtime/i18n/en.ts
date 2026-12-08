@@ -1160,6 +1160,7 @@ export const dict = {
   "navigation.empty.title": "No sessions yet",
   "navigation.empty.description": "Start a new session to see it here.",
   "navigation.subagents.viewAll": "View all {{count}}",
+  "navigation.detached": "Detached",
   "navigation.running.one": "{{count}} running",
   "navigation.running.other": "{{count}} running",
   "navigation.setting.rowDetails.edit": "Edit layout",
