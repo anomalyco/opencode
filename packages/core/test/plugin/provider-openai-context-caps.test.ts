@@ -105,7 +105,7 @@ describe("ClaudeContextCapsPlugin", () => {
       const limits = yield* Effect.forEach(models, ([providerID, id]) =>
         registry.get(Provider.ID.make(providerID), Model.ID.make(id)).pipe(Effect.map((model) => model?.limit)),
       )
-      const capped = { context: 496_000, input: 432_000, output: 64_000 }
+      const capped = { context: 432_000, output: 64_000 }
       expect(limits).toEqual([
         capped,
         capped,

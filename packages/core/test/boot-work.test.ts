@@ -157,7 +157,7 @@ const expected = {
   // One step resolves the prompt hook model once, shared by the context, compaction and generate hooks.
   "turn: catalog lookups per step": 1,
   // Azure is enabled without a resource name, so its model transform has nothing to rewrite. The Claude context caps
-  // lower the input limit of Azure's 12 1M-window Claude models.
+  // lower the context window of Azure's 12 1M-window Claude models.
   "model rebuild: Azure model edits": 12,
 }
 
