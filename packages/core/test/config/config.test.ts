@@ -409,6 +409,32 @@ describe("Config", () => {
     ),
   )
 
+  test("checks per-user managed preferences only for a name that is one path segment", () => {
+    const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
+    expect(ConfigDiscovery.preferencePaths("alex")).toEqual([
+      AbsolutePath.make("/Library/Managed Preferences/alex/ai.opencode.managed.plist"),
+      machine,
+    ])
+    for (const user of ["", ".", "..", "../../tmp/evil", "a/b", "a\0b"]) {
+      expect(ConfigDiscovery.preferencePaths(user)).toEqual([machine])
+    }
+  })
+
+  // Only macOS reads the account, from its user database. Bun reads $USER at launch, so a child process gets a forged one.
+  ;(process.platform === "darwin" ? test : test.skip)(
+    "reads the managed preferences account from the effective user, never $USER",
+    async () => {
+      const script = `const { ConfigHost } = await import("#config-host"); console.log(ConfigHost.userName())`
+      const forged = { ...process.env, USER: "../../tmp/evil", LOGNAME: "../../tmp/evil" }
+      expect(
+        await Bun.$`${process.execPath} -e ${script}`
+          .cwd(path.join(import.meta.dirname, "../.."))
+          .env(forged)
+          .text(),
+      ).toBe(await Bun.$`/usr/bin/id -un`.text())
+    },
+  )
+
   test("strips MDM payload metadata from managed preferences", () => {
     expect(
       JSON.parse(
