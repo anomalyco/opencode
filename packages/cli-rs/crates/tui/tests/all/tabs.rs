@@ -32,6 +32,7 @@ fn routes() -> Vec<MemoryRoute> {
         .collect();
     routes.push(MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [], "cursor": {} })));
     routes.push(MemoryRoute::json("GET", "/api/config", 200, &json!([])));
+    routes.push(MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })));
     routes
 }
 
@@ -557,6 +558,14 @@ fn a_background_stream_paints_no_frames() {
         .data
         .apply(vec![event(1, "session.step.started", part.clone()), event(2, "session.text.started", part.clone())]);
     frames(&h);
+    // The tab write's watched reload, and the migration poll a second into the connection, land before the count.
+    h.settled(&both_tabs());
+    let polled = h.app.wait_until(WAIT, || {
+        h.app.render();
+        let migration = h.memory.requests().iter().any(|logged| logged.path == "/api/experimental/migration/v1");
+        migration && h.memory.in_flight() == 0 && !h.app.needs_frame()
+    });
+    assert!(polled, "the migration poll did not land");
     let painted = (3..103).filter(|seq| {
         let mut delta = part.clone();
         delta["delta"] = json!("word ");
