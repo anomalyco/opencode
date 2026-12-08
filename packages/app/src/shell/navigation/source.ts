@@ -200,6 +200,15 @@ export function createNavigationSource() {
 
 export type NavigationSource = ReturnType<typeof createNavigationSource>
 
+/** How many servers the list can group by: listed servers with a live context, as `servers` in the source counts them. */
+export function useNavigationServerCount() {
+  const global = useGlobal()
+
+  const servers = useServers()
+
+  return () => servers.visible.filter((conn) => global.serverCtx(ServerConnection.key(conn))).length
+}
+
 function navSession(
   ctx: ServerCtx,
   server: ServerConnection.Key,

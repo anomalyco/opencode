@@ -5,7 +5,6 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useServers } from "@/runtime/server/registry"
 import { useSettings } from "@/settings/model"
 import {
   DEFAULT_CUSTOM_LAYOUT,
@@ -19,6 +18,7 @@ import {
   type ShowCount,
 } from "./model"
 import { NavigationLayoutDialog } from "./layout-editor"
+import { useNavigationServerCount } from "./source"
 
 const TOGGLES = ["subagents", "archived", "runningAtBottom"] as const
 
@@ -34,11 +34,11 @@ export function NavigationViewMenu(): JSX.Element {
 
   const dialog = useDialog()
 
-  const servers = useServers()
+  const servers = useNavigationServerCount()
 
   const navigation = () => settings.navigation.get()
 
-  const groupBy = () => effectiveGroupBy(navigation().groupBy, servers.visible.length)
+  const groupBy = () => effectiveGroupBy(navigation().groupBy, servers())
 
   const groupByLabel = (value: GroupBy) => language.t(`navigation.setting.groupBy.${value}`)
 
@@ -87,7 +87,7 @@ export function NavigationViewMenu(): JSX.Element {
                       if (groupBy) settings.navigation.set({ groupBy })
                     }}
                   >
-                    <For each={groupBysFor(servers.visible.length)}>
+                    <For each={groupBysFor(servers())}>
                       {(value) => (
                         <Menu.RadioItem closeOnSelect={false} value={value}>
                           {groupByLabel(value)}
