@@ -2270,6 +2270,7 @@ export type EventSubscribeInput = {
         | `${"rpc."}${string}`
       >
     | undefined
+  readonly progress?: "full" | "patch" | undefined
 }
 export type EventSubscribeOutput = OpenCodeEvent
 export type EventSubscribeOperation<E = never> = (input?: EventSubscribeInput) => Stream.Stream<EventSubscribeOutput, E>

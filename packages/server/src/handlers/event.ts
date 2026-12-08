@@ -12,7 +12,7 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
       Effect.gen(function* () {
         const output = Stream.unwrap(
           feed
-            .subscribe(ctx.query.types)
+            .subscribe({ types: ctx.query.types, progress: ctx.query.progress })
             .pipe(
               Effect.map((subscription) =>
                 Stream.make(
@@ -21,7 +21,22 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
                     type: "server.connected",
                     data: { stream: subscription.id },
                   }),
-                ).pipe(Stream.concat(subscription.events)),
+                ).pipe(
+                  Stream.concat(
+                    subscription.events.pipe(
+                      Stream.catchTag("EventFeed.SubscriberOverflow", (error) =>
+                        Stream.fromEffect(
+                          Effect.logWarning("Event stream subscriber overflowed; closing for resync", {
+                            stream: subscription.id,
+                            capacity: error.capacity,
+                            bufferedBytes: error.bufferedBytes,
+                            maxBufferedBytes: error.maxBufferedBytes,
+                          }).pipe(Effect.as(EventFeed.overflowFrame(error))),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
         )
