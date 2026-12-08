@@ -147,6 +147,14 @@
   --tab-overlay: var(--v2-overlay-simple-overlay-pressed);
 }
 
+/* Light surfaces raise towards white, so the current tab is white above the strip's gray and edged with a
+   hairline. The pressed overlay would darken it instead, which reads as inactive beside the lighter tabs. */
+[data-color-scheme="light"] [data-titlebar-tab][data-active="true"]:not([data-dragging="true"]) {
+  --tab-base: var(--v2-background-bg-base);
+  --tab-overlay: transparent;
+  box-shadow: inset 0 0 0 1px var(--v2-border-border-base);
+}
+
 [data-titlebar-tab-action]:is(:hover, :focus-visible) {
   --tab-overlay: var(--v2-overlay-simple-overlay-hover);
 }
