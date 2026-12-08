@@ -404,6 +404,20 @@ describe("OpenAI-compatible Chat route", () => {
           compatibility: { requireReasoning: false },
           required: false,
         },
+        {
+          id: "deepseek-chat",
+          provider: "deepseek",
+          baseURL: "https://api.deepseek.com/v1",
+          capabilities: { reasoning: { supported: false } },
+          required: false,
+        },
+        {
+          id: "deepseek-reasoner",
+          provider: "deepseek",
+          baseURL: "https://api.deepseek.com/v1",
+          capabilities: { reasoning: { supported: true } },
+          required: true,
+        },
       ] as const
 
       yield* Effect.forEach(cases, (item) =>
@@ -412,6 +426,7 @@ describe("OpenAI-compatible Chat route", () => {
             id: item.id,
             provider: item.provider,
             api: OpenAICompatibleChat.api.with({ baseURL: item.baseURL }),
+            capabilities: "capabilities" in item ? item.capabilities : undefined,
             compatibility: "compatibility" in item ? item.compatibility : undefined,
           })
           const prepared = yield* compileRequest(

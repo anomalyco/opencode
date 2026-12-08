@@ -944,6 +944,55 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.live("preserves compatibility.require_reasoning from v2 catalogs", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, {
+        acme: {
+          id: "acme",
+          name: "Acme",
+          env: ["ACME_API_KEY"],
+          models: {
+            "acme-think": sourceModel("acme-think", {
+              capabilities: { tools: { supported: true }, reasoning: { supported: true }, temperature: true },
+              api: {
+                "chat-completions": {
+                  base_url: "https://api.acme.test/v1",
+                  sdk: { aisdk: "@ai-sdk/openai-compatible", opencodeai: "@opencode/ai/providers/openai-compatible" },
+                  compatibility: { reasoning_field: "reasoning_content", require_reasoning: true },
+                },
+              },
+            }),
+            "acme-plain": sourceModel("acme-plain", {
+              capabilities: { tools: { supported: true }, reasoning: { supported: false }, temperature: true },
+              api: {
+                "chat-completions": {
+                  base_url: "https://api.acme.test/v1",
+                  sdk: { aisdk: "@ai-sdk/openai-compatible", opencodeai: "@opencode/ai/providers/openai-compatible" },
+                  compatibility: { reasoning_field: "reasoning_content", require_reasoning: false },
+                },
+              },
+            }),
+          },
+        },
+      })
+      const state = yield* Ref.make(initialState)
+      const [acme] = yield* provided(
+        state,
+        cache,
+        ModelsDev.Service.use((service) => service.get()),
+      )
+      expect(acme?.models.find((m) => m.id === "acme-think")?.compatibility).toEqual({
+        reasoningField: "reasoning_content",
+        requireReasoning: true,
+      })
+      expect(acme?.models.find((m) => m.id === "acme-plain")?.compatibility).toEqual({
+        reasoningField: "reasoning_content",
+        requireReasoning: false,
+      })
+    }),
+  )
+
   it.live("get() returns empty catalog when KV is empty, fetch disabled, and the bundled snapshot is disabled", () =>
     Effect.gen(function* () {
       const cache = makeCache()

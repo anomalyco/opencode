@@ -583,6 +583,18 @@ const lowerMessage = Effect.fnUntraced(function* (
   return [options.assistant?.(message, lowered) ?? lowered]
 })
 
+/** Whether OpenAI Chat sends the reasoning field on every assistant message for this model. */
+export const requiresReasoning = (model: LLMRequest["model"]) => {
+  if (model.compatibility?.requireReasoning !== undefined) return model.compatibility.requireReasoning
+  if (model.capabilities?.reasoning?.supported === false) return false
+  return (
+    model.compatibility?.reasoningField !== undefined ||
+    model.provider === "deepseek" ||
+    Boolean(ProviderShared.baseURL(model)?.toLowerCase().includes("deepseek.com")) ||
+    model.id.toLowerCase().includes("deepseek")
+  )
+}
+
 const lowerMessages = Effect.fnUntraced(function* (
   request: LLMRequest,
   options: Omit<MessageLoweringOptions, "metadataKey">,
@@ -604,12 +616,7 @@ const lowerMessages = Effect.fnUntraced(function* (
         : [{ role: "system", content: ProviderShared.joinText(request.system) }]
   const messages = [...system]
   const modelID = request.model.id.toLowerCase()
-  const requireReasoning =
-    request.model.compatibility?.requireReasoning ??
-    (request.model.compatibility?.reasoningField !== undefined ||
-      request.model.provider === "deepseek" ||
-      ProviderShared.baseURL(request.model)?.toLowerCase().includes("deepseek.com") ||
-      modelID.includes("deepseek"))
+  const requireReasoning = requiresReasoning(request.model)
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const lowering = {

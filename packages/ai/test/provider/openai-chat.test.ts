@@ -315,6 +315,52 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("does not inject empty reasoning fields on non-reasoning models unless explicitly required", () =>
+    Effect.gen(function* () {
+      const nonReasoning = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.update(model, {
+            capabilities: { reasoning: { supported: false } },
+            compatibility: { reasoningField: "reasoning_content" },
+          }),
+          messages: [
+            Message.assistant([
+              { type: "reasoning", text: "thinking" },
+              { type: "text", text: "Hello" },
+            ]),
+            Message.assistant("Done"),
+          ],
+        }),
+      )
+
+      expect(nonReasoning.body.messages).toEqual([
+        { role: "assistant", content: "Hello", reasoning_content: "thinking" },
+        { role: "assistant", content: "Done" },
+      ])
+
+      const forced = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.update(model, {
+            capabilities: { reasoning: { supported: false } },
+            compatibility: { reasoningField: "reasoning_content", requireReasoning: true },
+          }),
+          messages: [
+            Message.assistant([
+              { type: "reasoning", text: "thinking" },
+              { type: "text", text: "Hello" },
+            ]),
+            Message.assistant("Done"),
+          ],
+        }),
+      )
+
+      expect(forced.body.messages).toEqual([
+        { role: "assistant", content: "Hello", reasoning_content: "thinking" },
+        { role: "assistant", content: "Done", reasoning_content: "" },
+      ])
+    }),
+  )
+
   it.effect("rejects reasoning fields that conflict with assistant message fields", () =>
     Effect.gen(function* () {
       const error = yield* compileRequest(

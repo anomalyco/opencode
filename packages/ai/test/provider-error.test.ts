@@ -467,6 +467,20 @@ describe("provider error classification", () => {
     ).toEqual(["context-overflow", "context-overflow", "context-overflow"])
   })
 
+  test("classifies missing reasoning_content rejections as invalid-reasoning", () => {
+    const messages = [
+      "[missing_required_parameter] Missing required parameter: 'messages[100].reasoning_content'. This model needs the reasoning of every earlier assistant message.",
+      "Missing `reasoning_content` field in the assistant message at message index 1.",
+      "thinking is enabled but reasoning_content is missing in assistant tool call message at index 2",
+    ]
+    expect(
+      messages.map((message) => {
+        const reason = classifyProviderFailure({ message, status: 400 })
+        return reason._tag === "InvalidRequest" ? reason.classification : reason._tag
+      }),
+    ).toEqual(["invalid-reasoning", "invalid-reasoning", "invalid-reasoning"])
+  })
+
   test("classifies Z.ai sensitive content rejections as content policy", () => {
     const message =
       "System detected potentially unsafe or sensitive content in input or generation. Please avoid using prompts that may generate sensitive content. Thank you for your cooperation."

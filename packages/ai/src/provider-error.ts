@@ -151,7 +151,12 @@ const QUOTA_TEXT =
 const CONTENT_POLICY_TEXT =
   /violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use/i
 // Anthropic: "messages.1.content.0: Invalid `signature` in `thinking` block".
-const THINKING_SIGNATURE_TEXT = /invalid \W?signature\W? in \W?thinking\W? block/i
+// DeepSeek / Kimi / OpenAI-compatible thinking endpoints:
+// "Missing required parameter: 'messages[N].reasoning_content'",
+// "Missing `reasoning_content` field in the assistant message at message index N",
+// "thinking is enabled but reasoning_content is missing in assistant tool call message at index N".
+const INVALID_REASONING_TEXT =
+  /invalid \W?signature\W? in \W?thinking\W? block|missing (?:required parameter: ['"`]?messages\[\d+\]\.)?['"`]?reasoning_content['"`]?|reasoning_content['"`]? is missing/i
 const SERVER_ERROR_TEXT =
   /\b(?:try again|(?:please |you can )?retry (?:the |this |your )?request|try (?:the |this |your )?request again|(?:currently |temporarily )?at capacity|overloaded|temporarily unavailable|service[-_\s]?unavailable|(?:server|internal)[-_\s]?error|server (?:is )?busy|provider returned (?:an )?error|resource[-_\s]?exhausted|upstream (?:connect|connection|request)|request buffer limit while retrying upstream)\b/i
 
@@ -237,7 +242,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     return new InvalidRequestError({ ...details, classification: "context-overflow" })
   if (input.status === 413 || isPayloadTooLarge(text))
     return new InvalidRequestError({ ...details, classification: "payload-too-large" })
-  if (clientScoped && input.status !== 429 && THINKING_SIGNATURE_TEXT.test(input.message))
+  if (clientScoped && input.status !== 429 && INVALID_REASONING_TEXT.test(input.message))
     return new InvalidRequestError({ ...details, classification: "invalid-reasoning" })
   if (codes.some((code) => CONTENT_POLICY_CODES.has(code)) || (clientScoped && CONTENT_POLICY_TEXT.test(input.message)))
     return new ContentPolicyError(details)

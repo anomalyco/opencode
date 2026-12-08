@@ -86,6 +86,7 @@ const SourceApi = Schema.Struct({
   compatibility: Schema.optional(
     Schema.Struct({
       reasoning_field: Schema.optional(Schema.String),
+      require_reasoning: Schema.optional(Schema.Boolean),
       max_tokens_field: Schema.optional(Schema.String),
       media_input: Schema.optional(Schema.String),
     }),
@@ -365,6 +366,9 @@ function route(
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
   const compatibility = {
     ...(api.compatibility?.reasoning_field ? { reasoningField: api.compatibility.reasoning_field } : {}),
+    ...(api.compatibility?.require_reasoning !== undefined
+      ? { requireReasoning: api.compatibility.require_reasoning }
+      : {}),
     ...(maxTokensField ? { maxTokensField } : {}),
     ...(mediaInput ? { mediaInput } : {}),
     // Only a tested yes on this API turns one on. Unset or false keeps the protocol's own model-ID detection, and a

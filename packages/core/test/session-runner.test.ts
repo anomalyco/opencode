@@ -4130,6 +4130,104 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("requires reasoning_content on a chat-completions route that rejected an unreasoned turn", function* (s) {
+    s.currentModel = LanguageModel.make({
+      id: "beam-thinking",
+      provider: "reflection",
+      api: OpenAIChat.api.with({ baseURL: "https://reflection.test/v1", metadataKey: "reflection" }),
+    })
+    yield* s.llm.push(TestLLM.text("Unreasoned answer", "text-1"))
+    yield* s.runPrompt("First")
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.reasoningStart({
+          id: "reasoning-2",
+          native: { reflection: { reasoningField: "reasoning_content" } },
+        }),
+        StreamEvent.reasoningDelta({ id: "reasoning-2", text: "Careful thought" }),
+        StreamEvent.reasoningEnd({
+          id: "reasoning-2",
+          native: { reflection: { reasoningField: "reasoning_content" } },
+        }),
+        StreamEvent.textStart({ id: "text-2" }),
+        StreamEvent.textDelta({ id: "text-2", text: "Reasoned answer" }),
+        StreamEvent.textEnd({ id: "text-2" }),
+      ),
+    )
+    yield* s.runPrompt("Second")
+    yield* s.llm.push(
+      TestLLM.failAfter(
+        new AIError({
+          reason: classifyProviderFailure({
+            message:
+              "[missing_required_parameter] Missing required parameter: 'messages[1].reasoning_content'. This model needs the reasoning of every earlier assistant message.",
+            status: 400,
+          }),
+        }),
+      ),
+      TestLLM.text("Recovered answer", "text-3"),
+      TestLLM.text("Fourth answer", "text-4"),
+    )
+    yield* s.runPrompt("Third")
+    yield* s.runPrompt("Fourth")
+
+    expect(s.requests.map((request) => request.model.compatibility?.requireReasoning)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      true,
+      true,
+    ])
+    const rejected = (yield* compileRequest(s.requests[2]!)).body as { messages: Array<Record<string, unknown>> }
+    const retried = (yield* compileRequest(s.requests[3]!)).body as { messages: Array<Record<string, unknown>> }
+    const rejectedAssistants = rejected.messages.filter((message) => message.role === "assistant")
+    const retriedAssistants = retried.messages.filter((message) => message.role === "assistant")
+    expect(rejectedAssistants[0]).not.toHaveProperty("reasoning_content")
+    expect(rejectedAssistants[1]).toMatchObject({
+      role: "assistant",
+      content: "Reasoned answer",
+      reasoning_content: "Careful thought",
+    })
+    expect(retriedAssistants[0]).toMatchObject({
+      role: "assistant",
+      content: "Unreasoned answer",
+      reasoning_content: "",
+    })
+    // Existing reasoned turn stays byte-identical so prompt-cache prefixes are preserved.
+    expect(retriedAssistants[1]).toEqual(rejectedAssistants[1])
+  })
+
+  scenario(
+    "does not retry when the rejected chat-completions request already sent empty reasoning_content",
+    function* (s) {
+      s.currentModel = LanguageModel.make({
+        id: "beam-thinking-configured",
+        provider: "reflection",
+        api: OpenAIChat.api.with({ baseURL: "https://reflection.test/v1", metadataKey: "reflection" }),
+        compatibility: { reasoningField: "reasoning_content" },
+      })
+      yield* s.llm.push(TestLLM.text("Unreasoned answer", "text-1"))
+      yield* s.runPrompt("First")
+      yield* s.llm.push(
+        TestLLM.failAfter(
+          new AIError({
+            reason: classifyProviderFailure({
+              message:
+                "[missing_required_parameter] Missing required parameter: 'messages[1].reasoning_content'. This model needs the reasoning of every earlier assistant message.",
+              status: 400,
+            }),
+          }),
+        ),
+      )
+      const exit = yield* Effect.exit(s.runPrompt("Second"))
+
+      // The second request already sent reasoning_content: "" via reasoningField, so retrying would be identical.
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(s.requests).toHaveLength(2)
+      expect(s.requests[1]?.model.compatibility?.requireReasoning).toBeUndefined()
+    },
+  )
+
   scenario("refreshes preparation after overflow compaction without promoting new input", function* (s) {
     yield* setupOverflowRecovery(s)
 
