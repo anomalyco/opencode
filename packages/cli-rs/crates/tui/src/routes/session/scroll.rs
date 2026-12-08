@@ -446,7 +446,15 @@ impl Inner {
         self.clear_navigation();
         // A window short of the tail stays so until the newest page lands, and "Jump to latest" with it.
         if let Some(session) = self.transcript.session() {
-            tui.app.spawn(tui.data.message_latest(&session), bind!(self.this, |inner, _, _| inner.update_away()));
+            tui.app.spawn(
+                tui.data.message_latest(&session),
+                bind!(self.this, |inner, _, result: Result<(), opencode_store::Error>| {
+                    if let (Err(error), Some(tui)) = (result, inner.tui.upgrade()) {
+                        tui.toasts.error(error.tui_message());
+                    }
+                    inner.update_away();
+                }),
+            );
         }
         self.transcript.to_tail(tui);
         self.away.set(false);
@@ -494,6 +502,10 @@ impl Inner {
     pub(super) fn clear_navigation(&self) {
         if self.first_jump.replace(false) {
             self.transcript.hint().visible(false);
+            // The first page, if it still comes, moves nothing now.
+            if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
+                tui.data.message_window_cancel(&session);
+            }
         }
         let had = self.navigation.replace(None).is_some() || self.slack_height.get() > 0.0;
         if had {

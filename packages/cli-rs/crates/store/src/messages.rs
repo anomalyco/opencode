@@ -666,7 +666,7 @@ impl State {
             .filter(|item| matches!(item, SessionInboxInfo::User(_) | SessionInboxInfo::Synthetic(_)))
             .map(|item| item.id())
             .collect();
-        let local: Vec<_> = self
+        let mut local: Vec<_> = self
             .messages(session)
             .iter()
             .filter(|item| {
@@ -676,6 +676,10 @@ impl State {
             })
             .cloned()
             .collect();
+        // A window short of the tail dropped the rows of the inbox: they show again with the tail.
+        let unshown =
+            self.pending(session).iter().filter(|item| !in_prefix(item.id()) && kept.insert(item.id().to_owned()));
+        local.extend(unshown.filter_map(crate::inbox::row));
         // The transcript only holds delivered input, so a pending row it contains missed its
         // inbox.delivered event (and maybe its enqueued echo) while the event stream was down.
         let delivered: Vec<String> =

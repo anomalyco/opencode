@@ -1792,15 +1792,16 @@ impl Inner {
     /// The background hint and the revert banner after the rows.
     fn trailing(&self, tui: &Tui, visible: &Visible<'_>, keys: &Keys) {
         self.background.update(visible.lookup.visible, keys.background.as_deref(), errors::now());
-        // Short of the tail, the loaded messages end before what a staged revert takes back: its banner would count none.
+        // Short of the tail, the banner shows only when the loaded messages reach what a staged revert takes back, and
+        // counts those as the least it takes back.
         let detached = self.model.borrow().detached;
         let revert = visible
             .info
-            .filter(|_| !detached)
             .and_then(|info| info.revert.as_ref())
+            .filter(|revert| !detached || visible.all.iter().any(|message| message.id() == revert.message_id.as_str()))
             .map(|revert| (revert.message_id.as_str(), revert.files.as_deref().unwrap_or_default()));
         let width = usize::from(self.model.borrow().content_width(tui));
-        self.revert.update(visible.session, revert, visible.all, keys.redo.as_deref(), width);
+        self.revert.update(visible.session, revert, visible.all, detached, keys.redo.as_deref(), width);
     }
 
     fn context<'a>(

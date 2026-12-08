@@ -465,6 +465,16 @@ fn home_keeps_the_tail_for_the_sidebar_and_undo() {
     assert!(screen.contains("1,234 tokens") && screen.contains("Ship the window"), "{screen}");
     kit.leader("u");
     assert_eq!(kit.wait_writes(1), ["DELETE /api/session/ses_a/inbox/msg_05 null"]);
+    // Back at the tail, the prompt in the inbox has its row again, which undo takes back.
+    kit.clear();
+    kit.app.press("ctrl+g");
+    kit.wait_for("Old 0");
+    kit.app.press("end");
+    let id = SessionID("ses_a".into());
+    let shown = kit.app.wait_until(WAIT, || kit.tui.data.read(|state| state.message(&id, "msg_05").is_some()));
+    assert!(shown, "{}", kit.app.text());
+    kit.leader("u");
+    assert_eq!(kit.wait_writes(1), ["DELETE /api/session/ses_a/inbox/msg_05 null"]);
 }
 
 #[test]
