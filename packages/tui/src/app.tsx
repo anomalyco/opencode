@@ -107,7 +107,7 @@ import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/k
 
 import { DialogVariant } from "./component/dialog-variant"
 import { destroyRenderer, setTerminalTitle } from "./util/renderer"
-import { createProgramResume, withProgramResumeToken, type ProgramResumeInput } from "./context/program-resume"
+import { createProgramResume, type ProgramResumeInput } from "./context/program-resume"
 import { cliErrorMessage, errorFormat } from "./util/error"
 import { AttentionProvider } from "./context/attention"
 import { StorageProvider, useStorage } from "./context/storage"
@@ -289,7 +289,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         }
         return yield* Effect.acquireRelease(
           Effect.tryPromise({
-            try: () => withProgramResumeToken(input.programResume?.token, () => createCliRenderer(options)),
+            try: () => createCliRenderer(options),
             catch: (error) => (error instanceof Error ? error : new Error(String(error))),
           }),
           (renderer) =>
@@ -300,6 +300,9 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         )
       })
       renderer.setMaxListeners(15)
+      // The CLI keeps the token out of the environment, so the renderer gets it here, for the update screen's renderer
+      // too. It must come before the first report: OpenTUI keeps no report made without a token.
+      if (input.programResume) renderer.setProgramResumeToken(input.programResume.token)
       const clipboard = yield* Effect.acquireRelease(
         Effect.sync(() => createTuiClipboard(renderer)),
         (clipboard) =>

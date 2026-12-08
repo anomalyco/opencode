@@ -5,10 +5,10 @@ signs the command that brings it back with that token, and the protocol forbids 
 
 TypeScript: `packages/cli/src/env.ts` takes `OSC7577_TOKEN` out of the environment when `index.ts` loads it, so the
 service, the server's PTYs and shell tool, and the session environment from `Env.session()` never get it. The TUI gets
-the value from the default command and puts it back only while OpenTUI constructs the renderer, which reads it there
-(`packages/tui/src/context/program-resume.ts`). It reports the same commands as Rust under the name the build installs
-as (`opencode`, or `opencode2-node`): `opencode --session <id>`, or the bare name on Home, with `--standalone` when it
-was given and the directory it started in. A plugin's route keeps the last report. `exit()` clears it; a signal or a
+the value from the default command and gives it to the renderer with `setProgramResumeToken`, before the first report.
+It reports the same commands as Rust under the name the build installs as (`opencode`, or `opencode2-node`):
+`opencode --session <id>`, or the bare name on Home, with `--standalone` when it was given and the directory it started
+in. A plugin's route keeps the last report. `exit()` clears it; a signal or a
 closed terminal keeps it. Nothing is reported with `--server`, from `mini` or `run`, or, unlike Rust, from a build run
 from source (`OPENCODE_LOCAL`), whose bare name would resolve to an installed release on another channel.
 
