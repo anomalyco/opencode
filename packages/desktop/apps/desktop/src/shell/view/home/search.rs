@@ -202,7 +202,10 @@ fn result_row(s: &App, p: &Pal, ses: &SessionInfo, selected: bool, show_project:
         .pointer_buttons([rune::PointerButton::Middle])
         .on_press_tx(move |s: &mut App, tx: &mut Tx| {
             if s.session(&id).is_none()
-                && let Some(ses) = s.kernel.slots.get(&crate::home_search::HOME_SEARCH).search.exact().filter(|x| x.id == id).cloned()
+                && let Some(ses) = {
+                    let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
+                    hs.search.exact().filter(|x| x.id == id).or_else(|| hs.remote_search.session(&id)).cloned()
+                }
             {
                 s.sessions.push(ses);
             }

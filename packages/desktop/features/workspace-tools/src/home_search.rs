@@ -67,6 +67,10 @@ pub trait HomeSearchHost: opencode_kernel::AppEnv {
     fn search_inline(&self) -> bool {
         false
     }
+    /// Whether Home search should include archived sessions (`newNavigation && navigation.archived`, `opencode#68892`).
+    fn search_archived(&self) -> bool {
+        false
+    }
     fn live_server(&self) -> Option<Server>;
 
     /// Server currently focused by Home.
@@ -310,6 +314,8 @@ pub struct HomeSearch {
     lookup: Latest<(Attempt, Option<SessionInfo>)>,
     /// Scoped session fetch for the selected Home project (`projectSessionsQuery`).
     pub project_sessions: crate::home_project_sessions::ProjectSessions,
+    /// Debounced server-side title search across all sessions (`homeSessionSearchQuery`, `opencode#68892`).
+    pub remote_search: crate::remote_search::RemoteSearch,
 }
 
 impl Default for HomeSearch {
@@ -323,6 +329,7 @@ impl Default for HomeSearch {
             loaded: Vec::new(),
             lookup: Latest::default(),
             project_sessions: crate::home_project_sessions::ProjectSessions::default(),
+            remote_search: crate::remote_search::RemoteSearch::default(),
         }
     }
 }
@@ -330,7 +337,8 @@ impl Default for HomeSearch {
 impl HomeSearch {
     pub fn set_waker(&mut self, waker: Waker) {
         self.lookup = Latest::new(waker.clone());
-        self.project_sessions.set_waker(waker);
+        self.project_sessions.set_waker(waker.clone());
+        self.remote_search.set_waker(waker);
     }
 
     pub fn activate(&mut self, id: String) {
@@ -406,7 +414,9 @@ fn home_search_step(host: &mut dyn HomeSearchHost, event: Event<'_>, tx: &mut Tx
                 edit.clear();
                 edit.cancel_composition();
                 edit.focused = false;
-                host.home_search_mut().active.clear();
+                let hs = host.home_search_mut();
+                hs.active.clear();
+                hs.remote_search.clear();
             }
             Effect::Unhighlight => host.home_search_mut().active.clear(),
         }
@@ -432,6 +442,10 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
     if q.is_empty() {
         return vec![];
     }
+    let archived = host.search_archived();
+    let (scope, _) = host.home_search_scope();
+    let fold = opencode_search::SearchFold::for_query(q);
+    let needle = fold.fold(q);
     let project_id = selected.map(|p| p.id.as_str());
     // Multiple non-git folders share `id == "global"`: fetch a wider slice before directory filtering.
     let limit = if project_id == Some("global") { 200 } else { 50 };
@@ -440,19 +454,34 @@ pub fn home_search_results<'a>(host: &'a dyn HomeSearchHost, selected: Option<&P
         .into_iter()
         .filter(|(score, _, _)| *score >= opencode_search::SUBSTRING)
         .filter_map(|(_, _, id)| host.search_session(&id))
-        .filter(|s| s.archived.is_none() && selected.is_none_or(|proj| host.session_in_project(s, proj)))
+        .filter(|s| (archived || s.archived.is_none()) && selected.is_none_or(|proj| host.session_in_project(s, proj)))
         .take(50)
         .collect();
+    // Merge server title matches (`homeSessionSearchQuery`, `opencode#68892`) through the live
+    // store so renames/archives/deletes reflect immediately while placeholder data is filtered.
+    for remote in host.home_search().remote_search.results_for(&scope, archived) {
+        if records.len() >= 50 {
+            break;
+        }
+        let s = host.search_session(&remote.id).unwrap_or(remote);
+        let project_name = host.project_for_session(s).map_or("", |p| p.name.as_str());
+        let matches_text = fold.fold(&s.title).contains(&needle)
+            || (!project_name.is_empty() && fold.fold(project_name).contains(&needle));
+        if (archived || s.archived.is_none())
+            && !records.iter().any(|r| r.id == s.id)
+            && selected.is_none_or(|proj| host.session_in_project(s, proj))
+            && matches_text
+        {
+            records.push(s);
+        }
+    }
     // Also match quiet-project sessions loaded by `project_sessions` outside the global index.
     if let Some(proj) = selected {
-        let (scope, _) = host.home_search_scope();
-        let fold = opencode_search::SearchFold::for_query(q);
-        let needle = fold.fold(q);
         for s in host.home_search().project_sessions.sessions_for(&scope) {
             if records.len() >= 50 {
                 break;
             }
-            if s.archived.is_none()
+            if (archived || s.archived.is_none())
                 && !records.iter().any(|r| r.id == s.id)
                 && host.session_in_project(s, proj)
                 && fold.fold(&s.title).contains(&needle)
@@ -508,11 +537,12 @@ pub fn home_search_open(host: &dyn HomeSearchHost) -> bool {
     !host.search_inline() && host.home_search().search.open() && !host.search_input().text.trim().is_empty()
 }
 
-/// Whether a typed id is being looked up, or a large list's index is still building, which
-/// shows the panel's loader (`searchLoading`).
+/// Whether a typed id is being looked up, a remote server title search is pending/in-flight,
+/// or a large list's index is still building, which shows the panel's loader (`searchLoading`).
 pub fn home_search_loading(host: &dyn HomeSearchHost) -> bool {
+    let q = host.search_input().text.trim();
     matches!(host.home_search().search.status, Status::LookingUp { .. })
-        || (!host.search_input().text.trim().is_empty() && host.session_search_building())
+        || (!q.is_empty() && (host.session_search_building() || host.home_search().remote_search.pending(q)))
 }
 
 /// The highlighted result while the panel shows: the one last pointed or stepped to, else
@@ -539,7 +569,13 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
         let first = home_search_results(host, selected.as_ref()).first().map(|s| s.id.clone());
         if let Some(id) = first {
             if host.session(&id).is_none()
-                && let Some(ses) = host.home_search().search.exact().filter(|s| s.id == id).cloned()
+                && let Some(ses) = host
+                    .home_search()
+                    .search
+                    .exact()
+                    .filter(|s| s.id == id)
+                    .or_else(|| host.home_search().remote_search.session(&id))
+                    .cloned()
             {
                 host.push_session(ses);
             }
@@ -565,7 +601,13 @@ pub fn home_search_key(host: &mut dyn HomeSearchHost, ev: &KeyEvent, tx: &mut Tx
             Key::Enter if !m.shift => {
                 if let Some(id) = home_search_active(host, &ids) {
                     if host.session(&id).is_none()
-                        && let Some(ses) = host.home_search().search.exact().filter(|s| s.id == id).cloned()
+                        && let Some(ses) = host
+                            .home_search()
+                            .search
+                            .exact()
+                            .filter(|s| s.id == id)
+                            .or_else(|| host.home_search().remote_search.session(&id))
+                            .cloned()
                     {
                         host.push_session(ses);
                     }
@@ -606,6 +648,9 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
         if host.home_search().project_sessions.needs_leave_home() {
             host.home_search_mut().project_sessions.leave_home();
         }
+        if host.home_search().remote_search.needs_clear() {
+            host.home_search_mut().remote_search.clear();
+        }
         if host.home_search().search.focused || !host.home_search().search.query.is_empty() || !host.search_input().text.is_empty() {
             home_search_step(host, Event::Closed, tx);
             host.home_search_mut().search = Search::default();
@@ -633,14 +678,31 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
     let live_server = host.live_server();
     let fetched = host.home_search().project_sessions.take_ready();
     let can_fetch = connected && live_server.is_some();
+    let dirs_opt = project_target.as_ref().map(|t| t.directories.clone());
     if (fetched.is_some() || host.home_search().project_sessions.needs_sync(project_target.as_ref(), can_fetch))
-        && host.home_search_mut().project_sessions.poll_with(fetched, project_target, connected, live_server)
+        && host.home_search_mut().project_sessions.poll_with(fetched, project_target, connected, live_server.clone())
     {
         tx.instant();
         changed = true;
     }
     let query = host.search_input().text.trim().to_owned();
     let now = host.clock();
+    let remote_target = crate::remote_search::RemoteTarget {
+        server: host.home_server(),
+        scope: scope.clone(),
+        directories: dirs_opt,
+        archived: host.search_archived(),
+    };
+    let remote_fetched = host.home_search().remote_search.take_ready();
+    if (remote_fetched.is_some() || host.home_search().remote_search.needs_sync(&query, &remote_target, can_fetch, now))
+        && host.home_search_mut().remote_search.poll_with(remote_fetched, &query, remote_target, can_fetch, live_server, now)
+    {
+        tx.instant();
+        changed = true;
+    }
+    if let Some(d) = host.home_search().remote_search.due() {
+        tx.wake_at(d);
+    }
     let (needs_sync, due) = {
         let s = &host.home_search().search;
         (query != s.query || scope != s.scope || connected != s.connected, s.due())

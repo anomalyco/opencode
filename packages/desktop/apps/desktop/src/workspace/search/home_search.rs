@@ -44,6 +44,10 @@ impl HomeSearchHost for App {
         self.settings.home_search()
     }
 
+    fn search_archived(&self) -> bool {
+        self.settings.new_navigation_enabled() && self.settings.new_navigation.archived
+    }
+
     fn live_server(&self) -> Option<Server> {
         match &*self.source {
             Source::Live { server, .. } => Some(server.clone()),
@@ -206,11 +210,11 @@ impl App {
         let has_exact = hs.search.exact().is_some_and(|s| ids.iter().any(|id| id == &s.id))
             || hs.loaded.iter().any(|s| ids.iter().any(|id| id == &s.id))
             || matches!(&hs.search.status, Status::LookingUp { id, .. } if ids.iter().any(|g| g == id));
-        if !hs.project_sessions.affects(server) && !has_exact {
+        if !hs.project_sessions.affects(server) && !hs.remote_search.affects(server) && !has_exact {
             return false;
         }
         let hs = self.kernel.slots.get_mut(&HOME_SEARCH);
-        hs.project_sessions.remove(server, ids) | hs.forget_exact(ids)
+        hs.project_sessions.remove(server, ids) | hs.remote_search.remove(server, ids) | hs.forget_exact(ids)
     }
 
     /// Marks Home's selected-project session cache for `server` stale so the next Home poll
@@ -223,10 +227,12 @@ impl App {
 
     /// Updates a renamed session's title inside Home's selected-project cache for `server`.
     pub(crate) fn rename_home_project_session(&mut self, server: &ServerKey, id: &str, title: &str) -> bool {
-        if !self.kernel.slots.untracked(&HOME_SEARCH).project_sessions.affects(server) {
+        let hs = self.kernel.slots.untracked(&HOME_SEARCH);
+        if !hs.project_sessions.affects(server) && !hs.remote_search.affects(server) {
             return false;
         }
-        self.kernel.slots.get_mut(&HOME_SEARCH).project_sessions.rename(server, id, title)
+        let hs = self.kernel.slots.get_mut(&HOME_SEARCH);
+        hs.project_sessions.rename(server, id, title) | hs.remote_search.rename(server, id, title)
     }
 
     /// Keeps Home's selected-project session cache aligned with server SSE session lifecycle
