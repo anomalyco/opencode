@@ -1,11 +1,15 @@
 export * as WebSearchMcp from "./mcp.js"
 
 import { isRecord } from "@opencode/util/record"
-import { Duration, Effect, Option, Schema } from "effect"
-import { HttpClient, HttpClientRequest } from "effect/http"
+import { Duration, Effect, Option, Schema, Scope } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { collectBoundedResponseBody } from "../../tool/http-body.js"
 
 export const MAX_RESPONSE_BYTES = 256 * 1024
+
+export const TextOutput = Schema.Struct({
+  content: Schema.Array(Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })),
+})
 
 const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
@@ -18,34 +22,71 @@ const ToolStatus = Schema.Struct({
   isError: Schema.Boolean.pipe(Schema.optional),
   content: Schema.Array(Schema.Struct({ text: Schema.String.pipe(Schema.optional) })).pipe(Schema.optional),
 })
+const decodeToolStatus = Schema.decodeUnknownEffect(ToolStatus)
 
-export const parseResponse = <F extends Schema.Struct.Fields>(body: string, result: Schema.Struct<F>) => {
-  const decode = Schema.decodeUnknownEffect(Schema.Struct({ result }))
-  // A server may send notifications and requests ahead of the response on the same stream; only a message with an id
-  // and no method answers the call.
+// A server may send notifications and requests ahead of the response on the same stream; only a message with an id
+// and no method answers the call.
+function extractResult(body: string): { readonly result: unknown } | { readonly error: Error } | undefined {
   const parse = (payload: string) => {
     const trimmed = payload.trim()
-    if (!trimmed.startsWith("{")) return Effect.undefined
+    if (!trimmed.startsWith("{")) return undefined
     const message = Option.getOrUndefined(decodeMessage(trimmed))
-    if (!isRecord(message) || !("id" in message) || "method" in message) return Effect.undefined
+    if (!isRecord(message) || !("id" in message) || "method" in message) return undefined
     if (isRecord(message.error))
-      return Effect.fail(
-        new Error(typeof message.error.message === "string" ? message.error.message : "MCP request failed"),
-      )
-    if (!("result" in message)) return Effect.undefined
-    return decode(message).pipe(Effect.map((response) => response.result))
+      return {
+        error: new Error(typeof message.error.message === "string" ? message.error.message : "MCP request failed"),
+      }
+    if (!("result" in message)) return undefined
+    return { result: message.result }
   }
-  return Effect.gen(function* () {
-    const trimmed = body.trim()
-    const direct = trimmed ? yield* parse(trimmed) : undefined
-    if (direct) return direct
-    for (const line of body.split("\n")) {
-      if (!line.startsWith("data: ")) continue
-      const data = yield* parse(line.substring(6))
-      if (data) return data
-    }
-  })
+  const trimmed = body.trim()
+  const direct = trimmed ? parse(trimmed) : undefined
+  if (direct) return direct
+  for (const line of body.split("\n")) {
+    if (!line.startsWith("data: ")) continue
+    const data = parse(line.substring(6))
+    if (data) return data
+  }
+  return undefined
 }
+
+export const parseResponse = <F extends Schema.Struct.Fields>(body: string, result: Schema.Struct<F>) =>
+  Effect.gen(function* () {
+    const extracted = extractResult(body)
+    if (!extracted) return undefined
+    if ("error" in extracted) return yield* Effect.fail(extracted.error)
+    return yield* Schema.decodeUnknownEffect(result)(extracted.result)
+  })
+
+export const postJson = (
+  url: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+  accept = "application/json, text/event-stream",
+) =>
+  HttpClientRequest.post(url).pipe(
+    HttpClientRequest.accept(accept),
+    HttpClientRequest.setHeaders(headers),
+    HttpClientRequest.bodyJsonUnsafe(body),
+  )
+
+export const readBody = (response: HttpClientResponse.HttpClientResponse, label: string) =>
+  collectBoundedResponseBody(
+    response,
+    MAX_RESPONSE_BYTES,
+    () => new Error(`${label} response exceeded ${MAX_RESPONSE_BYTES} bytes`),
+  )
+
+export const withTimeout =
+  (label: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R | Scope.Scope>) =>
+    effect.pipe(
+      Effect.scoped,
+      Effect.timeoutOrElse({
+        duration: Duration.seconds(25),
+        orElse: () => Effect.fail(new Error(`${label} request timed out`)),
+      }),
+    )
 
 export const call = <F extends Schema.Struct.Fields, R extends Schema.Struct.Fields>(
   http: HttpClient.HttpClient,
@@ -56,43 +97,22 @@ export const call = <F extends Schema.Struct.Fields, R extends Schema.Struct.Fie
   headers: Record<string, string> = {},
 ) =>
   Effect.gen(function* () {
-    const request = yield* HttpClientRequest.post(url).pipe(
-      HttpClientRequest.accept("application/json, text/event-stream"),
-      HttpClientRequest.setHeaders(headers),
-      HttpClientRequest.schemaBodyJson(
-        Schema.Struct({
-          jsonrpc: Schema.Literal("2.0"),
-          id: Schema.Literal(1),
-          method: Schema.Literal("tools/call"),
-          params: Schema.Struct({ name: Schema.String, arguments: schema.input }),
-        }),
-      )({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: tool, arguments: value },
-      }),
+    const args = yield* Schema.encodeEffect(schema.input)(value)
+    const request = postJson(
+      url,
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } },
+      headers,
     )
-    return yield* Effect.gen(function* () {
-      const response = yield* HttpClient.withScope(HttpClient.filterStatusOk(http)).execute(request)
-      const body = yield* collectBoundedResponseBody(
-        response,
-        MAX_RESPONSE_BYTES,
-        () => new Error(`${tool} response exceeded ${MAX_RESPONSE_BYTES} bytes`),
-      )
-      const text = body.toString("utf8")
-      const status = yield* parseResponse(text, ToolStatus)
-      if (status?.isError)
-        return yield* new ToolError({
-          message:
-            status.content?.flatMap((item) => (item.text ? [item.text] : [])).join("\n") || `${tool} returned an error`,
-        })
-      return yield* parseResponse(text, schema.output)
-    }).pipe(
-      Effect.scoped,
-      Effect.timeoutOrElse({
-        duration: Duration.seconds(25),
-        orElse: () => Effect.fail(new Error(`${tool} request timed out`)),
-      }),
-    )
-  })
+    const response = yield* HttpClient.withScope(HttpClient.filterStatusOk(http)).execute(request)
+    const body = yield* readBody(response, tool)
+    const extracted = extractResult(body.toString("utf8"))
+    if (!extracted) return undefined
+    if ("error" in extracted) return yield* Effect.fail(extracted.error)
+    const status = yield* decodeToolStatus(extracted.result)
+    if (status.isError)
+      return yield* new ToolError({
+        message:
+          status.content?.flatMap((item) => (item.text ? [item.text] : [])).join("\n") || `${tool} returned an error`,
+      })
+    return yield* Schema.decodeUnknownEffect(schema.output)(extracted.result)
+  }).pipe(withTimeout(tool))

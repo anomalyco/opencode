@@ -9,6 +9,7 @@ import { Location } from "@opencode/core/location"
 import { Ripgrep } from "@opencode/core/ripgrep"
 import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { RelativePath } from "@opencode/core/schema"
+import { GrepTool } from "@opencode/core/tool/plugin/grep"
 import { tmpdirScoped, withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { tempLocationLayer } from "./fixture/location"
@@ -194,7 +195,7 @@ describe("Ripgrep", () => {
         yield* Effect.promise(() =>
           fs.writeFile(
             path.join(tmp.path, "generated.ts"),
-            `Cloudflare${"x".repeat(70 * 1024)}\n${"y".repeat(35 * 1024)}Cloudflare${"y".repeat(35 * 1024)}\n${"z".repeat(35 * 1024)}Cloudflare\n`,
+            `Cloudflare${"x".repeat(70 * 1024)}\n${"y".repeat(35 * 1024)}Cloudflare${"y".repeat(35 * 1024)}Cloudflare\n${"z".repeat(35 * 1024)}Cloudflare\n`,
           ),
         )
 
@@ -213,6 +214,16 @@ describe("Ripgrep", () => {
         expect(matches[0]?.submatches).toEqual([{ text: "Cloudflare", start: 0, end: 10 }])
         expect(matches[1]?.text).toBe(`...${"y".repeat(1_000)}Cloudflare${"y".repeat(990)}...`)
         expect(matches[2]?.text).toBe(`...${"z".repeat(1_989)}Cloudflare\n`)
+        expect(GrepTool.toModelContent(matches)).toContain(
+          `  Line 2 (2 matches, showing the first): ...${"y".repeat(1_000)}Cloudflare`,
+        )
+
+        // Output stops at whole matches once it would pass the tool output byte limit.
+        const capped = GrepTool.toModelContent(Array.from({ length: 100 }, () => matches[1]!))
+        expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(50 * 1024)
+        expect(capped).toEndWith(
+          "(Results are truncated: showing first 24 results. Consider using a more specific path or pattern.)",
+        )
       }),
     ),
   )

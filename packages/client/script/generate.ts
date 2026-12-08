@@ -11,6 +11,7 @@ import {
 import { Agent } from "@opencode/schema/agent"
 import { Artifact } from "@opencode/schema/artifact"
 import { Automation } from "@opencode/schema/automation"
+import { BlobStore } from "@opencode/schema/blob-store"
 import { Command } from "@opencode/schema/command"
 import { Config } from "@opencode/schema/config"
 import { Credential } from "@opencode/schema/credential"
@@ -43,6 +44,7 @@ import { Question } from "@opencode/schema/question"
 import { Reference } from "@opencode/schema/reference"
 import { AbsolutePath, RelativePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
+import { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { Shell } from "@opencode/schema/shell"
@@ -70,6 +72,7 @@ const effectContract = compile(ClientApi, {
 const effectTypeReferences = [
   ...namespaceTypes("Agent", "@opencode/schema/agent", Agent),
   ...namespaceTypes("Artifact", "@opencode/schema/artifact", Artifact),
+  ...namespaceTypes("BlobStore", "@opencode/schema/blob-store", BlobStore),
   ...namespaceTypes("Automation", "@opencode/schema/automation", Automation),
   ...namespaceTypes("Command", "@opencode/schema/command", Command),
   ...namespaceTypes("Config", "@opencode/schema/config", Config),
@@ -102,6 +105,7 @@ const effectTypeReferences = [
   ...namespaceTypes("Question", "@opencode/schema/question", Question),
   ...namespaceTypes("Reference", "@opencode/schema/reference", Reference),
   ...namespaceTypes("Session", "@opencode/schema/session", Session),
+  ...namespaceTypes("SessionContextUsage", "@opencode/schema/session-context-usage", SessionContextUsage),
   ...namespaceTypes("SessionMessage", "@opencode/schema/session-message", SessionMessage),
   ...namespaceTypes("SessionInbox", "@opencode/schema/session-inbox", SessionInbox),
   ...namespaceTypes("Shell", "@opencode/schema/shell", Shell),

@@ -1,11 +1,12 @@
 import { createSignal, onMount } from "solid-js"
-import { PairingHost, pairingRemote } from "../../../stories/mocks/gui-plugins/pairing"
+import { PairingHost, pairingAddress, pairingRemote } from "../../../lab/mocks/gui-plugins/pairing"
 import PairingPage from "./page"
 
-type Preset = Parameters<typeof pairingRemote>[0] & { holdSetup?: boolean }
+type Preset = Parameters<typeof pairingRemote>[0] & { holdSetup?: boolean; address?: string }
 
-function PairingDialogStory(props: { preset: Preset; localServer: boolean }) {
+function PairingDialogLab(props: { preset: Preset; localServer: boolean }) {
   const mock = pairingRemote(props.preset)
+  const address = pairingAddress(props.preset.address)
 
   const client = props.preset.holdSetup
     ? { ...mock.client, setRemote: () => new Promise<never>(() => {}) }
@@ -27,15 +28,16 @@ function PairingDialogStory(props: { preset: Preset; localServer: boolean }) {
         <PairingPage
           server={() => (!opened() || props.localServer ? mock.server : undefined)}
           pairing={() => ({ status: "active", value: client, generation: 1 })}
+          address={address}
         />
       </div>
     </PairingHost>
   )
 }
 
-const story = (preset: Preset, args?: { localServer: boolean }) => ({
+const state = (preset: Preset, args?: { localServer: boolean }) => ({
   args,
-  render: (props: { localServer: boolean }) => <PairingDialogStory preset={preset} localServer={props.localServer} />,
+  render: (props: { localServer: boolean }) => <PairingDialogLab preset={preset} localServer={props.localServer} />,
 })
 
 export default {
@@ -44,26 +46,29 @@ export default {
   args: { localServer: true },
 }
 
-export const Ready = story({ enabled: true })
+export const Ready = state({ enabled: true })
 
-export const SettingUp = story({ enabled: false, holdSetup: true })
+export const SettingUp = state({ enabled: false, holdSetup: true })
 
 /** Turns on remote access and waits for the tunnel to connect before the first code arrives. */
-export const FirstPairing = story({ enabled: false, response: "Tunnel connects slowly" })
+export const FirstPairing = state({ enabled: false, response: "Tunnel connects slowly" })
 
 /** Try again turns remote access on after the first attempt fails. */
-export const Failed = story({ enabled: false, response: "Remote change fails" })
+export const Failed = state({ enabled: false, response: "Remote change fails" })
 
-export const Unavailable = story({ enabled: true }, { localServer: false })
+/** Pairs through an HTTPS address the user saved with Edit, such as Tailscale Serve's; remote access stays off. */
+export const ChosenAddress = state({ enabled: false, address: "https://computer.example.com" })
 
-/** The first request shows the code loader. Refresh code keeps the previous QR visible until its replacement arrives. */
-export const GeneratingCode = story({ enabled: true, response: "Code arrives slowly" })
+export const Unavailable = state({ enabled: true }, { localServer: false })
 
-export const CodeRequestFailed = story({ enabled: true, response: "Code request fails" })
+/** The first request shows the code loader. Refresh keeps the previous QR visible until its replacement arrives. */
+export const GeneratingCode = state({ enabled: true, response: "Code arrives slowly" })
 
-/** Refresh code fails once, then the same action fetches a replacement from the error state. */
-export const RefreshFailsOnce = story({ enabled: true, response: "Code refresh fails" })
+export const CodeRequestFailed = state({ enabled: true, response: "Code request fails" })
 
-export const ExpiringCode = story({ enabled: true, expiresIn: 5 })
+/** Refresh fails once, then the same action fetches a replacement from the error state. */
+export const RefreshFailsOnce = state({ enabled: true, response: "Code refresh fails" })
 
-export const CopyFailsOnce = story({ enabled: true, response: "Copy fails" })
+export const ExpiringCode = state({ enabled: true, expiresIn: 5 })
+
+export const CopyFailsOnce = state({ enabled: true, response: "Copy fails" })

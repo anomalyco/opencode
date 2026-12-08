@@ -6,6 +6,7 @@ import { Noise } from "@opencode/core/machine/noise"
 import { ServerFetch } from "../src/fetch"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
+import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
 import { Join } from "@opencode/core/machine/join"
@@ -119,7 +120,9 @@ const socketPair = Effect.gen(function* () {
 })
 
 const online = Effect.flatMap(Machines.Service, (machines) =>
-  Effect.map(machines.list(), (list) => list.filter((machine) => machine.online).map((machine) => machine.id)),
+  Effect.map(machines.list(), (list) =>
+    list.filter((machine) => machine.status.type === "online").map((machine) => machine.id),
+  ),
 )
 
 const until = Effect.fnUntraced(function* <R>(condition: Effect.Effect<boolean, never, R>) {
@@ -224,6 +227,42 @@ it.live("closes the socket with 1008 when its scope closes mid-handshake", () =>
       yield* pair.carrier.receive
       yield* Fiber.interrupt(served)
       expect(yield* pair.closed).toBe(1008)
+      yield* Deferred.await(released)
+    }),
+  ),
+)
+
+it.live("delivers hello-refused before closing with 1008 when a paired worker speaks an older protocol", () =>
+  withHome(
+    Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const id = yield* machines.add("gpu")
+      const join = Option.getOrThrow(Join.decode(yield* machines.invite(id, { reach: [] })))
+      const pair = yield* socketPair
+      const released = yield* Deferred.make<void>()
+      const served = yield* Effect.forkChild(
+        WorkerdMachineLink.serve(pair.socket, Deferred.succeed(released, undefined)),
+        { startImmediately: true },
+      )
+      const dialed = yield* Link.dial(pair.carrier, {
+        home: join.home,
+        identity: Identity.fromSeed(randomBytes(32)),
+        secret: join.secret,
+      })
+      yield* Frames.write(
+        pair.carrier,
+        dialed.send,
+        new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })),
+      )
+      expect(JSON.parse(new TextDecoder().decode(yield* Frames.read(pair.carrier, dialed.receive)))).toEqual({
+        type: "hello-refused",
+        reason: "protocol-mismatch",
+        minProtocol: 3,
+        maxProtocol: 3,
+        recommendedVersion: "0.2.0",
+      })
+      expect(yield* pair.closed).toBe(1008)
+      yield* Fiber.join(served)
       yield* Deferred.await(released)
     }),
   ),
@@ -470,7 +509,7 @@ const joined = Effect.gen(function* () {
       }).pipe(Effect.scoped),
   })
   yield* worker.restore
-  yield* until(Effect.map(first.machines.list(), (list) => list.some((machine) => machine.online)))
+  yield* until(Effect.map(first.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
   /** The next wake: a fresh home over the same storage and sockets. The last is dropped, never closed, as hibernation does. */
   const wake = Effect.gen(function* () {
     route.current = undefined
@@ -511,7 +550,7 @@ it.live(
         const files = (yield* next.machines.get(home.id)).files
         expect((yield* files.read("/before")).bytes).toEqual(new Uint8Array([1, 2, 3]))
         expect(yield* listed(next.http)).toEqual([
-          expect.objectContaining({ id: "gpu", online: true, paired: true, os: "linux" }),
+          { id: "gpu", status: expect.objectContaining({ type: "online", os: "linux" }) },
         ])
 
         // Many frames both ways with a rekey every third message: one nonce or key out of step fails the link.
@@ -545,7 +584,7 @@ it.live("keeps the object awake while a machine has work in flight, and never re
     // Made before the wake that runs its process, so it closes once that wake is gone, as the process is then.
     const work = yield* detached
     const second = yield* home.wake
-    expect(yield* listed(second.http)).toEqual([expect.objectContaining({ id: "gpu", online: true })])
+    expect(yield* listed(second.http)).toEqual([{ id: "gpu", status: expect.objectContaining({ type: "online" }) }])
     const files = (yield* second.machines.get(home.id)).files
     yield* files.write("/after", new Uint8Array([4]))
     expect((yield* files.read("/after")).bytes).toEqual(new Uint8Array([4]))
@@ -557,7 +596,7 @@ it.live("keeps the object awake while a machine has work in flight, and never re
     expect(second.link.keepingAwake()).toBe(true)
     const third = yield* home.wake
     expect(yield* home.pair.closed).toBe(1008)
-    expect(yield* listed(third.http)).toEqual([expect.objectContaining({ id: "gpu", online: false })])
+    expect(yield* listed(third.http)).toEqual([{ id: "gpu", status: { type: "offline" } }])
     expect(third.link.keepingAwake()).toBe(false)
   }).pipe(Effect.scoped),
 )
@@ -567,7 +606,7 @@ it.live("a second make over the same ctx leaves the links the first holds alone"
     const home = yield* joined
     const sent = home.pair.socket.sent
     const twin = yield* boot(home.storage, home.ctx)
-    expect(yield* listed(twin.http)).toEqual([expect.objectContaining({ id: "gpu", online: false })])
+    expect(yield* listed(twin.http)).toEqual([{ id: "gpu", status: { type: "offline" } }])
     // Nor does it close one when workerd hands it the socket's events.
     twin.link.webSocketMessage(home.pair.socket, new ArrayBuffer(32))
     twin.link.webSocketError(home.pair.socket, new Error("dropped"))
@@ -656,5 +695,123 @@ it.live("answers a peer's close with its code, or 1000 for one no endpoint may s
       }),
     )
     expect(answered).toEqual([1000, 1001, 1000, 1000, 1000, 1011, 1014, 1000, 1000, 3000, 4999, 1000])
+  }).pipe(Effect.scoped),
+)
+
+it.live("survives throwing serializeAttachment and close on dead sockets during wake and cleanup", () =>
+  Effect.gen(function* () {
+    const home = yield* joined
+    // Mutate the live socket so serializeAttachment and close throw during teardown, then force disconnect via bad message.
+    const live = home.pair.socket
+    live.serializeAttachment = () => {
+      throw new Error("socket already closed")
+    }
+    live.close = () => {
+      throw new Error("socket already closed")
+    }
+    home.first.link.webSocketMessage(live, "not-binary")
+    yield* until(
+      Effect.map(home.first.machines.list(), (list) => list.every((machine) => machine.status.type === "offline")),
+    )
+
+    // Waking with dead/closing sockets whose serializeAttachment, deserializeAttachment, and close all throw must not crash.
+    const deadClosing: WorkerdMachineLink.HibernatableSocket = {
+      readyState: 2,
+      send: () => {
+        throw new Error("dead")
+      },
+      close: () => {
+        throw new Error("dead")
+      },
+      serializeAttachment: () => {
+        throw new Error("dead")
+      },
+      deserializeAttachment: () => {
+        throw new Error("dead")
+      },
+    }
+    const deadOpen: WorkerdMachineLink.HibernatableSocket = {
+      readyState: 1,
+      send: () => {
+        throw new Error("dead")
+      },
+      close: () => {
+        throw new Error("dead")
+      },
+      serializeAttachment: () => {
+        throw new Error("dead")
+      },
+      deserializeAttachment: () => {
+        throw new Error("dead")
+      },
+    }
+    const ctx: WorkerdMachineLink.State = {
+      acceptWebSocket: () => {},
+      getWebSockets: () => [deadClosing, deadOpen],
+    }
+    const awake = yield* boot(home.storage, ctx)
+    expect(() => awake.link.webSocketClose(deadClosing, 1006, "", false)).not.toThrow()
+    expect(() => awake.link.webSocketMessage(deadOpen, new ArrayBuffer(32))).not.toThrow()
+  }).pipe(Effect.scoped),
+)
+
+it.live("releases handshake permits when acceptWebSocket throws so upgrades never permanently 503", () =>
+  Effect.gen(function* () {
+    const failing = { active: true }
+    const accepted: WorkerdMachineLink.HibernatableSocket[] = []
+    const ctx: WorkerdMachineLink.State = {
+      acceptWebSocket: (socket) => {
+        if (failing.active) throw new Error("acceptWebSocket rejected")
+        accepted.push(socket)
+      },
+      getWebSockets: () => accepted,
+    }
+    const awake = yield* boot(makeDurableObjectStorage(), ctx)
+    const request = new Request("http://opencode.local/api/experimental/machine/link", {
+      headers: { upgrade: "websocket" },
+    })
+
+    // Exceed MAX_HANDSHAKES (32) throws, with socket.close also throwing inside cleanup.
+    for (let i = 0; i < 40; i++) {
+      const pair = yield* hibernatable({})
+      pair.socket.close = () => {
+        throw new Error("close failed")
+      }
+      const exit = yield* Effect.exit(awake.link(request, pair.Pair)!)
+      expect(Exit.isFailure(exit)).toBe(true)
+    }
+
+    // Once acceptWebSocket succeeds again, the next upgrade must still receive 101 (not 503).
+    failing.active = false
+    const pair = yield* hibernatable({})
+    const response = yield* awake.link(request, pair.Pair)!
+    expect(response.status).toBe(101)
+    expect(accepted).toHaveLength(1)
+  }).pipe(Effect.scoped),
+)
+
+it.live("avoids redundant serializeAttachment(null) churn across multi-frame transfers", () =>
+  Effect.gen(function* () {
+    const home = yield* joined
+    const writes: Array<boolean> = []
+    const original = home.pair.socket.serializeAttachment
+    home.pair.socket.serializeAttachment = (value: unknown) => {
+      writes.push(value !== null)
+      original(value)
+    }
+
+    const files = (yield* home.first.machines.get(home.id)).files
+    const large = new Uint8Array(randomBytes(400_000))
+    yield* files.write("/multi", large)
+    expect((yield* files.read("/multi")).bytes).toEqual(large)
+    yield* until(Effect.sync(() => !home.first.link.keepingAwake()))
+
+    // 400 KiB is ~8+ frames each way (>16 frames total), yet null clears happen only on transitions (never twice in a row).
+    const nullWrites = writes.filter((present) => !present).length
+    expect(nullWrites).toBeLessThanOrEqual(4)
+    for (let i = 1; i < writes.length; i++) {
+      expect(writes[i - 1] === false && writes[i] === false).toBe(false)
+    }
+    expect(home.pair.socket.deserializeAttachment()).toMatchObject({ v: 1, machine: "gpu" })
   }).pipe(Effect.scoped),
 )

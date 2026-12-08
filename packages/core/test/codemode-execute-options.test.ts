@@ -1,39 +1,48 @@
 import { describe, expect } from "bun:test"
 import { CodeMode } from "@opencode/codemode"
 import { Agent } from "@opencode/core/agent"
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeJob } from "@opencode/core/codemode/job"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
+import { Location } from "@opencode/core/location"
 import type { Permission } from "@opencode/core/permission"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema, Scope } from "effect"
+import { Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
-import { noToolCalls } from "./lib/tool"
+import { executeTool, noToolCalls } from "./lib/tool"
+
+const flags = Flag.testLayer([], { overrides: "full_codemode" })
 
 const it = testEffect(
   Layer.mergeAll(
-    AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node])),
-    Flag.testLayer([], { overrides: "full_codemode" }),
+    AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node, Tool.node, ServerHandoff.node]), [
+      Flag.node.replace(flags),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+    ]),
+    flags,
     Layer.mock(ToolOutput.Service, { truncate: (result) => Effect.succeed(result) }),
   ),
 )
 
 const tool = (full: boolean) =>
-  CodeModeTool.create(
-    { tools: new Map(), namespaces: new Map() },
-    () => Effect.die("unused"),
-    {} as Permission.Interface,
-    full ? (Context.empty() as never) : undefined,
-  )
+  CodeModeTool.create({
+    inventory: { tools: new Map(), namespaces: new Map() },
+    mode: { full, agents: false },
+    executeTool: () => Effect.die("unused"),
+    permission: {} as Permission.Interface,
+    services: full ? (Context.empty() as never) : undefined,
+  })
 
 const context = (sessionID: string): Tool.Context => ({
   sessionID: Session.ID.make(sessionID),
@@ -56,7 +65,16 @@ const harness = Effect.gen(function* () {
   const blocking = yield* Deferred.make<void>()
   const run = yield* CodeModeJob.make(
     // Resolves once the call starts its blocking wait, whose timeout is forked in the same step.
-    { ...jobs, block: (input) => Deferred.succeed(blocking, undefined).pipe(Effect.andThen(jobs.block(input))) },
+    {
+      ...jobs,
+      block: (input) =>
+        Effect.gen(function* () {
+          // Starts the block before reporting it, so a test never cancels a job its call has not waited on yet.
+          const waiting = yield* Effect.forkChild(jobs.block(input), { startImmediately: true })
+          yield* Deferred.succeed(blocking, undefined)
+          return yield* Fiber.join(waiting)
+        }),
+    },
     (input) =>
       Effect.sync(() => notices.push(input)).pipe(
         Effect.andThen(Deferred.succeed(notified, undefined)),
@@ -97,7 +115,7 @@ describe("execute timeout and background", () => {
       })
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 0 })).toThrow()
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1.5 })).toThrow()
-      expect(tool(true).description).toContain("do not poll")
+      expect(tool(true).description).toContain("Don't poll, sleep, or run it again.")
     }),
   )
 
@@ -128,16 +146,132 @@ describe("execute timeout and background", () => {
     }),
   )
 
+  it.live("a quiet session cancel interrupts a running foreground script instead of hanging", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const sessionID = Session.ID.make("ses_cancel")
+      const fiber = yield* h.run(context(sessionID), script(60_000)).pipe(Effect.forkDetach)
+      yield* Deferred.await(h.blocking)
+      const cancelled = yield* h.jobs.cancelSession(sessionID, { quiet: true })
+      expect(cancelled.map((job) => job.status)).toEqual(["cancelled"])
+      // A stop closes the job's scope, which interrupts its run before it reports a result. The blocked call must
+      // treat the cancelled job as an interruption, not wait for a result that will never arrive.
+      const exit = Option.getOrThrow(yield* Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds")))
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+    }),
+  )
+
   it.live("a background script with a timeout returns at once and is not stopped", () =>
     Effect.gen(function* () {
       const h = yield* harness
       const result = yield* h.run(context("ses_bg_timeout"), script(300), { background: true, timeout: 50 })
       expect((yield* h.jobs.get(String(result.metadata?.jobID)))?.status).toBe("running")
+      // A quietly cancelled script sends no notice and leaves no outbox row.
+      const cancelled = yield* h.run(context("ses_bg_timeout"), script(60_000), { background: true })
+      yield* h.jobs.cancel(String(cancelled.metadata?.jobID), { quiet: true })
       yield* Deferred.await(h.notified)
+      expect(h.notices).toHaveLength(1)
       expect(h.notices[0]?.metadata).toMatchObject({ jobID: result.metadata?.jobID, state: "completed" })
       expect(h.notices[0]?.text).toContain("done")
+      expect((yield* h.jobs.pendingBackground).map((job) => job.id)).not.toContain(cancelled.metadata?.jobID)
     }),
   )
+
+  it.live("a caller cancel of a background script delivers its cancelled notice and completes its outbox row", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const result = yield* h.run(context("ses_bg_cancel"), script(60_000), { background: true })
+      const jobID = String(result.metadata?.jobID)
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+      yield* h.jobs.cancel(jobID)
+      yield* Deferred.await(h.notified)
+      expect(h.notices).toHaveLength(1)
+      expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "cancelled" })
+      expect(yield* h.jobs.get(jobID)).toBeUndefined()
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  it.live("a teardown session cancel keeps its cancelled background script silent", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const sessionID = Session.ID.make("ses_bg_teardown")
+      const result = yield* h.run(context(sessionID), script(60_000), { background: true })
+      const jobID = String(result.metadata?.jobID)
+      expect((yield* h.jobs.get(jobID))?.status).toBe("running")
+      yield* h.jobs.cancelSession(sessionID)
+      // A teardown cancel stops the job without a notice, so the interrupted session is not woken again.
+      yield* Effect.sleep("50 millis")
+      expect(h.notices).toEqual([])
+      expect(yield* h.jobs.get(jobID)).toBeUndefined()
+    }),
+  )
+
+  it.live("a background script started during a handoff fails on its call and starts no job", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const handoff = yield* ServerHandoff.Service
+      const tools = yield* Tool.Service
+      handoff.begin()
+      const result = yield* executeTool(
+        tools,
+        {
+          sessionID: Session.ID.make("ses_handoff"),
+          agent: Agent.ID.make("build"),
+          messageID: SessionMessage.ID.create(),
+          call: {
+            type: "tool-call",
+            id: "call-execute",
+            name: "execute",
+            input: { code: "return 1", background: true },
+          },
+        },
+        { mode: { full: true, agents: false }, services: Context.empty() as never },
+      ).pipe(Effect.provideService(CodeModeJob.Current, h.run))
+      expect(result).toMatchObject({
+        status: "error",
+        error: {
+          message:
+            "The server is restarting, so this Code Mode script was not started. Run it again after the restart.",
+        },
+      })
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+      expect(h.notices).toEqual([])
+      handoff.clear()
+    }),
+  )
+
+  it.effect("a background call with bad syntax or invalid input fails on this call and starts no job", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const tools = yield* Tool.Service
+      const run = (input: Record<string, unknown>) =>
+        executeTool(
+          tools,
+          {
+            sessionID: Session.ID.make("ses_bg_syntax"),
+            agent: Agent.ID.make("build"),
+            messageID: SessionMessage.ID.create(),
+            call: { type: "tool-call", id: "call-execute", name: "execute", input },
+          },
+          { mode: { full: true, agents: false }, services: Context.empty() as never },
+        )
+      for (const code of ["const x: string = 1", "return (", "   "]) {
+        const foreground = yield* run({ code })
+        const result = yield* run({ code, background: true }).pipe(Effect.provideService(CodeModeJob.Current, h.run))
+        expect(result.metadata?.jobID).toBeUndefined()
+        expect(result).toEqual(foreground)
+      }
+      const invalid = { code: "return 1", timeout: -1, background: true }
+      const foregroundError = yield* run(invalid)
+      const bgError = yield* run(invalid).pipe(Effect.provideService(CodeModeJob.Current, h.run))
+      expect(foregroundError.status).toBe("error")
+      expect(bgError).toEqual(foregroundError)
+      expect(yield* h.jobs.pendingBackground).toEqual([])
+      expect(h.notices).toEqual([])
+    }),
+  )
+
   it.live("a foreground script's output is bounded once, for both its result and its job", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service

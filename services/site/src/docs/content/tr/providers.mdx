@@ -60,6 +60,26 @@ diğer tüm eklentiler etkin kalır.
 }
 ```
 
+## Claude Agent
+
+Claude aboneliğinizi veya başka bir Claude Code hesabını kullanın. Claude Agent, Claude Code'u kendi bilgisayarınızda
+çalıştırır. Önce Claude Code 2.1.248 veya daha yeni bir sürümünü kurup oturum açın.
+
+```bash
+claude auth login
+```
+
+Ardından **Claude Agent** seçeneğiyle bağlanın ve bir model seçin. Model listesi Claude Code'dan gelir.
+Akıl yürütme düzeyleri `claude-agent/opus#high` gibi model varyantlarıyla belirtilir.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Ayrıntılar için [Claude Agent](/claude-agent) sayfasına bakın.
+
 ## Özel
 
 API'si katalogda olmayan bir sağlayıcı ekleyin. Bu OpenAI uyumlu örnek kimlik bilgisini, çalışma zamanı paketini,
@@ -657,6 +677,9 @@ model kimliğini denetleyin.
 | Bedrock görünmüyor | Bir profil veya desteklenen başka bir AWS kimlik bilgisi zinciri girdisi sağlayın. `AWS_REGION` tek başına yalnızca bir bölge seçer. |
 | Ollama'da model yok | Sunucunun `baseURL` üzerinden türetilen yolda `/api/tags` ve `/api/show` sunduğunu ve `/api/show` yanıtının `completion` yeteneğini bildirdiğini doğrulayın. |
 | Copilot'ta model yok | Etkin OAuth hesabının Copilot Chat erişimine sahip olduğunu doğrulayın. Başarısız bir model eşitlemesi `failed to sync GitHub Copilot models` olarak günlüğe yazılır. |
+| `Claude Code is not installed` | Claude Code'u kurun veya `OPENCODE_CLAUDE_PATH` değerini onun yoluna ayarlayın. |
+| `Claude Code is not logged in` | `claude auth login` çalıştırın, ardından Claude Agent'ı yeniden bağlayın. `configDir` kullanıyorsanız hatanın o klasör için gösterdiği komutu çalıştırın. |
+| `Claude Code ... is too old` | `claude update` çalıştırın. |
 
 V2, kullanımdan kaldırılmış sağlayıcı kimliklerini reddeder ve yerine ne kullanacağınızı belirtir. `azure-cognitive-services/<model>`
 yerine `azure/<model>` ve `google-vertex-anthropic/<model>` yerine `google-vertex/<model>` kullanın.

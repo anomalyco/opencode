@@ -32,7 +32,9 @@ export const sharedSecret = (privateKey: Uint8Array, peerPublicKey: Uint8Array):
  * decides whether that is an error.
  */
 export const scalarMult = (k: Uint8Array, u: Uint8Array) => {
-  const scalar = new Uint8Array(k.subarray(0, 32))
+  if (k.length !== 32 || u.length !== 32)
+    throw new RangeError(`X25519 inputs must be 32 bytes, got ${k.length} and ${u.length}`)
+  const scalar = new Uint8Array(k)
   scalar[0] &= 248
   scalar[31] = (scalar[31] & 127) | 64
   const x1 = unpack(u)

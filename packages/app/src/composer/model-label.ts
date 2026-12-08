@@ -1,5 +1,3 @@
-import { consoleProviderGroup, consoleProviderName } from "@/providers/catalog/console"
-
 export type ComposerModelLabel = { provider?: string; model: string }
 
 type Provider = {
@@ -7,15 +5,15 @@ type Provider = {
   name: string
   canonical?: string
   integrationID?: string
-  models: Readonly<Record<string, { id: string; name: string; speed?: { base: string } }>>
+  models: Readonly<Record<string, { id: string; name: string }>>
 }
 
 export function composerModelLabelKey(providerID: string, modelID: string) {
   return JSON.stringify([providerID, modelID])
 }
 
-// Native Console models need no provider. A managed provider drops its workspace, and says it routes through
-// OpenCode only when the same provider is also connected directly.
+// Native Console models need no provider. A managed provider says it routes through OpenCode only when the same
+// provider is also connected directly.
 export function composerProviderName(
   providerID: string,
   catalog: ReadonlyMap<string, Provider>,
@@ -26,16 +24,11 @@ export function composerProviderName(
   if (!provider) return providerID
 
   if (native(provider)) return
-  const all = [...catalog.values()]
-  const group = consoleProviderGroup(all)
 
-  const name =
-    provider.integrationID === "opencode" && group ? consoleProviderName(group, provider.name) : provider.name
-
-  if (provider.integrationID !== "opencode" || !provider.canonical) return name
+  if (provider.integrationID !== "opencode" || !provider.canonical) return provider.name
   const active = connected && new Set(connected)
 
-  const direct = all.some(
+  const direct = [...catalog.values()].some(
     (item) =>
       !native(item) &&
       item.integrationID !== "opencode" &&
@@ -43,7 +36,7 @@ export function composerProviderName(
       (item.integrationID ?? item.id) === provider.canonical,
   )
 
-  return direct ? `OpenCode / ${name}` : name
+  return direct ? `OpenCode / ${provider.name}` : provider.name
 }
 
 export function composerModelLabels(
@@ -51,18 +44,13 @@ export function composerModelLabels(
   connected?: readonly string[],
 ): ReadonlyMap<string, ComposerModelLabel> {
   const active = connected && new Set(connected)
-  const providers = [...catalog.values()].filter((provider) => !active || active.has(provider.id))
 
-  // A model's faster and slower speeds ("gpt-5.5-fast") show under its name: the speed has its own control.
-  const standard = (provider: Provider, model: { speed?: { base: string } }) =>
-    model.speed && provider.models[model.speed.base]
+  const rows = [...catalog.values()]
+    .filter((provider) => !active || active.has(provider.id))
+    .flatMap((provider) => {
+      const name = composerProviderName(provider.id, catalog, connected)
 
-  const rows = providers.flatMap((provider) => {
-    const name = composerProviderName(provider.id, catalog, connected)
-
-    return Object.values(provider.models)
-      .filter((model) => !standard(provider, model))
-      .map((model) => {
+      return Object.values(provider.models).map((model) => {
         const label = model.name.replace("(latest)", "").trim()
 
         return {
@@ -74,12 +62,12 @@ export function composerModelLabels(
           text: name ? `${name} / ${label}` : label,
         }
       })
-  })
+    })
 
   const groups = Map.groupBy(rows, (row) => row.text)
 
-  const labels = new Map(
-    rows.map((row): [string, ComposerModelLabel] => {
+  return new Map(
+    rows.map((row) => {
       const peers = groups.get(row.text) ?? []
       const provider = peers.some((other) => other.providerID !== row.providerID) ? row.providerID : row.provider
       const same = peers.filter((other) => other.providerID === row.providerID).map((other) => other.modelID)
@@ -88,16 +76,6 @@ export function composerModelLabels(
       return [row.key, { provider, model: suffix ? `${row.model} (${suffix})` : row.model }]
     }),
   )
-
-  for (const provider of providers)
-    for (const model of Object.values(provider.models)) {
-      const base = standard(provider, model)
-      const label = base && labels.get(composerModelLabelKey(provider.id, base.id))
-
-      if (label) labels.set(composerModelLabelKey(provider.id, model.id), label)
-    }
-
-  return labels
 }
 
 // The part of the IDs they all share, cut back to a separator so "v1" and "v2" share nothing

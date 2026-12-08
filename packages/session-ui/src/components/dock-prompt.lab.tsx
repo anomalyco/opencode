@@ -9,7 +9,7 @@ export default {
     docs: {
       description: {
         component:
-          "The shared production frame for active questions and permission requests. Complete interactive examples live under Session/Complete workspace.",
+          "The shared production frame for active questions and permission requests. Its question example is the classic dock's layout; the New question UI, the default, fills the same frame from the app (Session/Question switch). Complete interactive examples live under Session/Complete workspace.",
       },
     },
   },

@@ -1279,7 +1279,8 @@ test.describe("background work", () => {
     const inset = glyph!.x - (await capsule.boundingBox())!.x
 
     await capsule.click()
-    await expect(list.locator('[data-slot="menu-v2-group-label"], [data-slot="menu-v2-separator"]')).toHaveCount(0)
+    await expect(list.locator('[data-slot="menu-v2-group-label"]')).toHaveCount(0)
+    await expect(list.locator('[data-slot="menu-v2-separator"]')).toHaveCount(1)
     await expect(list.getByText(summary, { exact: true })).toHaveCount(0)
     await expect(label).toBeVisible()
 
@@ -1296,7 +1297,9 @@ test.describe("background work", () => {
 
             return [
               content?.querySelector(":scope > :first-child")?.getBoundingClientRect().left ?? NaN,
-              content?.querySelector(":scope > span:not([data-slot])")?.getBoundingClientRect().left ?? NaN,
+              content
+                ?.querySelector(':scope > [data-slot="session-activity-headline"], :scope > span:not([data-slot])')
+                ?.getBoundingClientRect().left ?? NaN,
               item.querySelector('[data-slot="session-activity-elapsed"]')?.getBoundingClientRect().right ?? NaN,
             ]
           }),
@@ -1585,6 +1588,28 @@ test.describe("compaction", () => {
     await expect(compaction).toContainText("Automatic details.")
   })
 
+  for (const reason of ["manual", "auto"] as const) {
+    test(`hides Working in the New timeline while a ${reason} compaction runs`, async ({ page }) => {
+      const timeline = await setupTimeline(page, {
+        settings: { newTimeline: true },
+        sessionMessages: [user, completed],
+        sessionStatus: { [sessionID]: { type: "busy" } },
+      })
+
+      const working = page.locator('[data-component="session-working"]')
+      await expect(working).toBeVisible()
+
+      await timeline.send(compactionStarted({ sessionID, reason, recent: "" }))
+      const compaction = page.locator('[data-component="session-compaction-message"]')
+      await expect(compaction).toBeVisible()
+      await expect(working).toHaveCount(0)
+
+      await timeline.send(compactionEnded({ sessionID, reason, text: "## Checkpoint\n\nDetails.", recent: "" }))
+      await expect(compaction.locator('[data-component="text-shimmer"][data-active="true"]')).toHaveCount(0)
+      await expect(working).toBeVisible()
+    })
+  }
+
   const outcomes = {
     failed: {
       reason: "auto",
@@ -1661,7 +1686,7 @@ test.describe("compaction", () => {
       for (const [index, name] of names.entries()) {
         const outcome = outcomes[name]
         const compaction = compactions.nth(index)
-        await expect(compaction.getByText("Session compaction started", { exact: true })).toBeVisible()
+        await expect(compaction.getByText("Session compaction started", { exact: true })).toHaveCount(0)
         await expect(compaction.getByText(outcome.label, { exact: true })).toBeVisible()
 
         for (const other of labels.filter((label) => label !== outcome.label))

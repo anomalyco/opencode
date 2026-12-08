@@ -1,9 +1,7 @@
 //! Terminal picker for the current session.
 
+use super::{Inner, Page, Row, RowState, Tab};
 use opencode_api::generated::PersistentPtyInfo;
-use opentui::prelude::Container;
-
-use super::{Inner, Label, RowState, Tab, row};
 
 use crate::prelude::*;
 
@@ -71,54 +69,56 @@ fn select(inner: &Rc<Inner>, tui: &Tui) {
     }
 }
 
-pub(super) fn draw(inner: &Rc<Inner>, tui: &Tui, theme: &Theme) -> Vec<(String, String)> {
+pub(super) fn hover(inner: &Rc<Inner>, tui: &Tui, slot: usize) {
+    let changed = {
+        let mut state = inner.terminals.borrow_mut();
+        let rows = (state.entries.len() + 1).min(super::ROWS);
+        slot < rows && state.selected.replace(slot) != Some(slot)
+    };
+    if changed {
+        inner.redraw_later(tui);
+    }
+}
+
+pub(super) fn click(inner: &Rc<Inner>, tui: &Tui, slot: usize) {
+    {
+        let mut state = inner.terminals.borrow_mut();
+        let rows = (state.entries.len() + 1).min(super::ROWS);
+        if slot >= rows {
+            return;
+        }
+        state.selected = Some(slot);
+    }
+    tui.app.defer(bind!(inner, |inner, _| {
+        if let Some(tui) = inner.tui.upgrade() {
+            select(&inner, &tui);
+        }
+    }));
+}
+
+pub(super) fn page(inner: &Rc<Inner>, _tui: &Tui) -> Page {
     let (entries, visible, selected) = {
         let state = inner.terminals.borrow();
         (state.entries.clone(), state.visible.clone(), state.selected)
     };
     // The list does not scroll with the selection; it shows the first five rows.
-    let rows = entries.len() + 1;
-    for index in 0..rows.min(super::ROWS) {
-        let terminal = entries.get(index);
-        let current = terminal.is_some_and(|terminal| Some(&terminal.id.0) == visible.as_ref());
-        let state = if Some(index) == selected {
-            RowState::Focused
-        } else if current {
-            RowState::Selected
-        } else {
-            RowState::Base
-        };
-        let label = match terminal {
-            Some(terminal) => terminal.foreground_process.clone().unwrap_or_else(|| terminal.title.clone()),
-            None => "+ New terminal".to_owned(),
-        };
-        let hover = {
-            bind!(inner, |inner| {
-                let Some(tui) = inner.tui.upgrade() else { return };
-                if inner.terminals.borrow_mut().selected.replace(index) != Some(index) {
-                    inner.redraw_later(&tui);
-                }
-            })
-        };
-        let click = {
-            bind!(inner, |inner| {
-                let Some(tui) = inner.tui.upgrade() else { return };
-                inner.terminals.borrow_mut().selected = Some(index);
-                tui.app.defer(bind!(inner, |inner, _| {
-                    if let Some(tui) = inner.tui.upgrade() {
-                        select(&inner, &tui);
-                    }
-                }));
-            })
-        };
-        inner.body.add(&row(
-            tui,
-            theme,
-            state,
-            Label { text: label, status: None, truncate: true, gap: 0 },
-            hover,
-            click,
-        ));
-    }
-    Vec::new()
+    let rows = (0..(entries.len() + 1).min(super::ROWS))
+        .map(|index| {
+            let terminal = entries.get(index);
+            let current = terminal.is_some_and(|terminal| Some(&terminal.id.0) == visible.as_ref());
+            let state = if Some(index) == selected {
+                RowState::Focused
+            } else if current {
+                RowState::Selected
+            } else {
+                RowState::Base
+            };
+            let text = match terminal {
+                Some(terminal) => terminal.foreground_process.clone().unwrap_or_else(|| terminal.title.clone()),
+                None => "+ New terminal".to_owned(),
+            };
+            Row { state, text, status: None, clickable: true }
+        })
+        .collect();
+    Page { empty: None, rows, hints: Vec::new() }
 }

@@ -18,8 +18,8 @@ import { RipgrepBinary } from "./ripgrep/binary.js"
  */
 
 const ERROR_BYTES = 8 * 1024
-const MAX_SUBMATCHES = 100
-const MAX_LINE_CHARS = 2_000
+export const MAX_SUBMATCHES = 100
+export const MAX_LINE_CHARS = 2_000
 
 // rg reports data that is not valid UTF-8 as base64 `bytes` instead of `text`.
 const RawData = Schema.Union([Schema.Struct({ text: Schema.String }), Schema.Struct({ bytes: Schema.String })])

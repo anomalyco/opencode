@@ -3,6 +3,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use opencode_api::client::Client;
+use opencode_api::generated::{
+    ConfigEntry, ConfigEntryDocumentInfoPoliciesItemAction, ConfigEntryDocumentInfoPoliciesItemEffect, ConfigGetInput,
+    LocationQueryInput,
+};
 use opencode_api::transport::{Reqwest, Transport};
 use opencode_local::channel::Channels;
 use opencode_local::paths::Paths;
@@ -13,7 +18,7 @@ use opencode_service::delegate;
 use opencode_service::discover::{self, Found};
 use opencode_service::stop::{self, Poll, Pty};
 use opencode_service::ts_command::TsCommand;
-use opencode_util::error;
+use opencode_util::{bail, error};
 
 use super::Context;
 use super::client::block_on;
@@ -41,6 +46,7 @@ pub fn run(_context: &Context, args: &ServiceArgs) -> error::Result<()> {
         ServiceCommand::Set(set) => {
             let edit = Edit::set(&set.key, &set.value, set.env_value.as_deref())?;
             if edit.needs_tunnel() {
+                block_on(local.assert_remote_allowed(None))??;
                 local.config().read()?;
                 // The TS command creates the tunnel in the foreground, then stops the service and writes
                 // the route; a tunnel that cannot be created leaves remote access off.
@@ -97,6 +103,25 @@ impl Local {
         Ok(connect::reconnect(self.transport.clone(), &self.paths, &self.env).await?)
     }
 
+    /// `ServiceConfig.assertRemoteAllowed`: fails when a policy turns remote access off. `client` is the service's, else
+    /// the running one's; with none running there is no policy to ask. It starts nothing and changes nothing, so it
+    /// runs before the consent, the tunnel and the restart.
+    pub async fn assert_remote_allowed(&self, client: Option<&Client>) -> error::Result<()> {
+        let running = match client {
+            Some(client) => client.clone(),
+            None => match self.discover().await {
+                Some(found) => found.service.endpoint.client(self.transport())?,
+                None => return Ok(()),
+            },
+        };
+        let directory = Some(self.paths.config.to_string_lossy().into_owned());
+        let entries = running.config_get(&ConfigGetInput { location: Some(LocationQueryInput { directory }) }).await?;
+        if remote_denied(&entries) {
+            bail!("Blocked by configuration policy: remote access is turned off");
+        }
+        Ok(())
+    }
+
     /// `Service.stop`. The registration stopped is the discovered service's, else one that is still starting,
     /// else the client channel's. No explicit daemon shutdown: stopping without a handoff drops the daemon's
     /// owner, which stops it with its processes.
@@ -127,5 +152,46 @@ impl Local {
 
     fn file(&self) -> PathBuf {
         registration::Files::new(&self.paths, &self.channel).file
+    }
+}
+
+/// Whether the statement on `experimental.server.pair` that counts denies it: the first config file that has one wins,
+/// and in a file its last. Its resource is any pattern that matches `*`.
+fn remote_denied(entries: &[ConfigEntry]) -> bool {
+    let any = |pattern: &str| {
+        !pattern.is_empty() && pattern.bytes().all(|b| b"*?".contains(&b)) && pattern.matches('?').count() < 2
+    };
+    let mut documents = entries.iter().filter_map(|entry| match entry {
+        ConfigEntry::Document(document) => document.info.policies.as_ref(),
+        _ => None,
+    });
+    let policy = documents.find_map(|policies| {
+        policies.iter().rev().find(|policy| {
+            policy.action == ConfigEntryDocumentInfoPoliciesItemAction::ExperimentalServerPair && any(&policy.resource)
+        })
+    });
+    policy.is_some_and(|policy| policy.effect == ConfigEntryDocumentInfoPoliciesItemEffect::Deny)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_file_with_a_statement_on_pairing_decides_and_in_it_the_last() {
+        let pair = |resource: &str, effect: &str| serde_json::json!({ "action": "experimental.server.pair", "resource": resource, "effect": effect });
+        let (allow, deny) = (pair("*", "allow"), pair("**?", "deny"));
+        for (files, denied) in [
+            (vec![vec![], vec![deny.clone()], vec![allow.clone()]], true),
+            (vec![vec![deny.clone(), allow.clone()], vec![deny.clone()]], false),
+            (vec![vec![pair("phone", "deny"), pair("??", "deny")]], false),
+        ] {
+            let documents: Vec<_> = files
+                .iter()
+                .map(|policies| serde_json::json!({ "type": "document", "info": { "policies": policies } }))
+                .collect();
+            let entries: Vec<ConfigEntry> = serde_json::from_value(documents.into()).unwrap();
+            assert_eq!(remote_denied(&entries), denied, "{files:?}");
+        }
     }
 }

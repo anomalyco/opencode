@@ -15,6 +15,8 @@ import {
 import { createShellFollower } from "../../tools/shell-output"
 import { BasicTool } from "../../components/basic-tool"
 import { ConsoleOutput, ShellSubmessage, toolInput, toolMetadata, type ToolProps } from "../../tools/tool-renderer"
+import { repeatCountOf } from "../codemode"
+import { RepeatBadge } from "./codemode-tools"
 
 /**
  * An agent's shell call is a row of activity, as in the current timeline: Shell, then its command, cut to the row while
@@ -62,6 +64,7 @@ export function ShellTool(props: ToolProps) {
               </Show>
             </Show>
             <Show when={outcome()}>{(value) => <Badge variant={value().tone}>{value().label}</Badge>}</Show>
+            <RepeatBadge count={repeatCountOf(props.metadata)} />
           </div>
         </div>
       )}

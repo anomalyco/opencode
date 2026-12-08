@@ -26,6 +26,7 @@ import {
   type SessionDeleteEvent,
 } from "@/session/delete-machine"
 import { useSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import {
   createSessionHeaderTitleState,
   selectSessionHeaderTitleView,
@@ -77,6 +78,8 @@ export function createTimelineController(input: {
   next: boolean
   /** The server's `full_codemode` flag: without it, a script's changes neither show nor count. */
   scriptDiffs: Accessor<boolean>
+  /** Flatten Code Mode scripts into native rows in the New timeline even when `full_codemode` is on. */
+  flattenCodeMode?: Accessor<boolean>
 }) {
   const navigate = useNavigate()
   const sdk = useWorkspaceLocation()
@@ -88,6 +91,7 @@ export function createTimelineController(input: {
   const dialog = useDialog()
   const language = useLanguage()
   const exporter = useSessionExporter()
+  const titleRegenerator = useSessionTitleRegenerator()
 
   // Pending inputs and the handoff hold with the history while the view is detached, so a hidden view never shows
   // one against history it has not caught up with.
@@ -219,7 +223,10 @@ export function createTimelineController(input: {
   }
 
   const projection = input.next
-    ? createNextTimelineProjection(projectionInput)
+    ? createNextTimelineProjection({
+        ...projectionInput,
+        flattenCodeMode: input.flattenCodeMode,
+      })
     : createTimelineProjection({
         ...projectionInput,
         reasoningMode,
@@ -238,8 +245,6 @@ export function createTimelineController(input: {
   const [titleState, setTitleState] = createSignal(
     createSessionHeaderTitleState(untrack(input.session.identity.sessionKey)),
   )
-
-  const [generatingTitles, setGeneratingTitles] = createSignal<ReadonlySet<string>>(new Set())
 
   let titleInput: HTMLInputElement | undefined
   let titleTimer: ReturnType<typeof setTimeout> | undefined
@@ -459,7 +464,7 @@ export function createTimelineController(input: {
       generating: () => {
         const sessionID = input.session.identity.sessionID()
 
-        return !!sessionID && generatingTitles().has(sessionID)
+        return !!sessionID && titleRegenerator.regenerating({ server: server.key, sessionID })
       },
       set: (title: string) => {
         const sessionID = input.session.identity.sessionID()
@@ -467,37 +472,27 @@ export function createTimelineController(input: {
         if (!sessionID || !editable()) return
         const next = title.trim()
 
-        // Generating takes a model call; a repeat while one is in flight would only start a second one.
-        if (!next && untrack(generatingTitles).has(sessionID)) return
+        if (!next) {
+          titleRegenerator.regenerate({ server: server.key, sessionID })
 
-        if (!next) setGeneratingTitles((current) => new Set(current).add(sessionID))
+          return
+        }
 
-        return Promise.try(() => serverSDK.api.session.update({ sessionID, title: next }))
-          .then(
-            () => {
-              // A generated title arrives with the response's session event; sync in case the response beat it.
-              data.session.invalidate(sessionID)
+        return Promise.try(() => serverSDK.api.session.update({ sessionID, title: next })).then(
+          () => {
+            data.session.invalidate(sessionID)
 
-              return data.session.sync(sessionID)
-            },
-            (cause: unknown) => {
-              showToast({ title: language.t("common.requestFailed"), description: errorMessage(cause) })
-            },
-          )
-          .finally(() => {
-            if (next) return
-
-            setGeneratingTitles((current) => {
-              const remaining = new Set(current)
-
-              remaining.delete(sessionID)
-
-              return remaining
-            })
-          })
+            return data.session.sync(sessionID)
+          },
+          (cause: unknown) => {
+            showToast({ title: language.t("common.requestFailed"), description: errorMessage(cause) })
+          },
+        )
       },
     },
     action: {
+      regenerateTitle: (id: string) => titleRegenerator.regenerate({ server: server.key, sessionID: id }),
+      regeneratingTitle: (id: string) => titleRegenerator.regenerating({ server: server.key, sessionID: id }),
       export: (id: string) => exporter.export({ server: server.key, sessionID: id }),
       exporting: (id: string) => exporter.exporting({ server: server.key, sessionID: id }),
       showDelete: (id: string) => dialog.show(() => <DeleteDialog sessionID={id} />),
