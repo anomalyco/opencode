@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { AssistantMessage, LanguageModel, Message, ReasoningPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
@@ -33,7 +33,7 @@ const model = SessionRunnerModel.resolved(
   LanguageModel.make({
     id: "gpt-5.5",
     provider: "test",
-    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
   }),
   {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -381,7 +381,7 @@ describe("SessionModelRequest HTTP hooks", () => {
           LanguageModel.make({
             id: "gpt-5.5",
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },

@@ -333,6 +333,17 @@ export type McpResourceTemplate = {
   mimeType?: string
 }
 
+export type McpResourceContentPart =
+  | { type: "text"; uri: string; text: string; mimeType?: string; _meta?: { [x: string]: JsonValue } }
+  | { type: "blob"; uri: string; blob: string; mimeType?: string; _meta?: { [x: string]: JsonValue } }
+
+export type McpAppCallResult = {
+  isError: boolean
+  content: Array<{ [x: string]: JsonValue }>
+  structuredContent?: JsonValue
+  _meta?: { [x: string]: JsonValue }
+}
+
 export type PtyTicketConnectToken = { ticket: string; expires_in: number }
 
 export type CredentialKey = { type: "key"; key: string; metadata?: { [x: string]: JsonValue } }
@@ -1011,6 +1022,8 @@ export type McpServer = {
 }
 
 export type McpResourceCatalog = { resources: Array<McpResource>; templates: Array<McpResourceTemplate> }
+
+export type McpResourceContent = { server: string; uri: string; contents: Array<McpResourceContentPart> }
 
 export type Project = {
   id: ProjectID
@@ -3007,9 +3020,9 @@ export type ConfigEntry =
           mcp_skills?: boolean
           compaction_jobs?: boolean
           sqlite_fts?: boolean
-          google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
+          mcp_apps?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -4777,6 +4790,25 @@ export type ExperimentalMcpDisconnectInput = {
 
 export type ExperimentalMcpDisconnectOutput = void
 
+export type ExperimentalMcpAppResourceInput = {
+  readonly server: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+  readonly uri: string
+}
+
+export type ExperimentalMcpAppResourceOutput = { location: LocationPublicRef; data: McpResourceContent }
+
+export type ExperimentalMcpAppCallInput = {
+  readonly server: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+  readonly name: string
+  readonly arguments?: { readonly [x: string]: unknown } | undefined
+}
+
+export type ExperimentalMcpAppCallOutput = { location: LocationPublicRef; data: McpAppCallResult }
+
 export type ExperimentalMcpClientTokenInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly name: string
@@ -5609,6 +5641,7 @@ export type ConfigShellsOutput = Array<ConfigShellOption>
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly title?: { readonly model?: string | null } } | undefined
+  readonly experimental?: { readonly mcp_apps?: boolean | null } | undefined
 }
 
 export type ExperimentalConfigUpdateOutput = void

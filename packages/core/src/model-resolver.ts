@@ -10,7 +10,7 @@ import {
   type ImageModel,
   type VideoModel,
 } from "@opencode/ai/effect"
-import { Api, mergeTransport, ProviderShared, type ProviderPackage } from "@opencode/ai/internal"
+import { Api } from "@opencode/ai/internal"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
@@ -191,7 +191,7 @@ export const withVariant = (
 }
 
 export interface Dependencies {
-  readonly loadPackage?: (specifier: string) => Effect.Effect<ProviderPackage.Definition, Provider.LoadError>
+  readonly loadPackage?: (specifier: string) => Effect.Effect<Provider.Package, Provider.LoadError>
   readonly loadAISDK?: (model: RuntimeInfo) => Effect.Effect<LanguageModel, AISDK.InitError>
 }
 
@@ -268,13 +268,12 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
         // Timeouts and body encoding are transport policy, so they land on the model's options instead of package settings.
         options: {
           ...runtime.options,
-          ...mergeTransport(runtime.options, {
-            http: {
-              timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-              encoding: defaultEncoding(resolved, configured, ProviderShared.baseURL(runtime)),
-              tls: Provider.tls(configured),
-            },
-          }),
+          http: {
+            ...runtime.options?.http,
+            timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
+            encoding: defaultEncoding(resolved, configured, runtime.api.baseURL),
+            tls: Provider.tls(configured),
+          },
         },
       })
     },
@@ -376,12 +375,13 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   if (!is(adapted)) return yield* unsupported(resolved)
   return {
     ...adapted,
-    transport: mergeTransport(adapted.transport, {
+    transport: {
       http: {
+        ...adapted.transport?.http,
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
         tls: Provider.tls(configured),
       },
-    }),
+    },
   }
 })
 

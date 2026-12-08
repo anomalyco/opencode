@@ -1048,35 +1048,26 @@ describe("Tool", () => {
       }),
   )
 
-  it.effect("caches the 5 most recently used Code Mode catalogs and invalidates on registry changes", () =>
+  it.effect("caches the 32 most recently used Code Mode catalogs and invalidates on registry changes", () =>
     Effect.gen(function* () {
+      const limit = 32
       const service = yield* Tool.Service
-      yield* transform(service, {
-        t1: make(),
-        t2: make(),
-        t3: make(),
-        t4: make(),
-        t5: make(),
-        t6: make(),
-      })
+      yield* transform(service, Object.fromEntries(Array.from({ length: limit + 1 }, (_, i) => [`t${i + 1}`, make()])))
       const deny = (action: string) => Permission.Policy.fromRules([{ action, resource: "*", effect: "deny" }])
 
-      const s1 = yield* service.snapshot(deny("t1"))
-      const s2 = yield* service.snapshot(deny("t2"))
-      const s3 = yield* service.snapshot(deny("t3"))
-      const s4 = yield* service.snapshot(deny("t4"))
-      const s5 = yield* service.snapshot(deny("t5"))
+      const snapshots = []
+      for (let i = 1; i <= limit; i++) snapshots.push(yield* service.snapshot(deny(`t${i}`)))
 
-      // Touch s1 so s2 becomes least recently used, then insert a 6th distinct tool set.
-      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(s1.codeModeCatalog)
-      const s6 = yield* service.snapshot(deny("t6"))
+      // Touch t1 so t2 becomes least recently used, then insert one more distinct tool set.
+      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(snapshots[0].codeModeCatalog)
+      const extra = yield* service.snapshot(deny(`t${limit + 1}`))
 
-      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(s1.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t3"))).codeModeCatalog).toBe(s3.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t4"))).codeModeCatalog).toBe(s4.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t5"))).codeModeCatalog).toBe(s5.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t6"))).codeModeCatalog).toBe(s6.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t2"))).codeModeCatalog).not.toBe(s2.codeModeCatalog)
+      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(snapshots[0].codeModeCatalog)
+      for (let i = 3; i <= limit; i++) {
+        expect((yield* service.snapshot(deny(`t${i}`))).codeModeCatalog).toBe(snapshots[i - 1].codeModeCatalog)
+      }
+      expect((yield* service.snapshot(deny(`t${limit + 1}`))).codeModeCatalog).toBe(extra.codeModeCatalog)
+      expect((yield* service.snapshot(deny("t2"))).codeModeCatalog).not.toBe(snapshots[1].codeModeCatalog)
 
       // Invalidates inside State.batch before notify runs, as well as on reload.
       const beforeBatch = yield* service.snapshot(deny("t1"))

@@ -1,6 +1,8 @@
 import { OpenAICompatibleChat } from "../protocols/openai-compatible-chat.js"
 import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
+import { OpenAISpeech } from "../protocols/openai-speech.js"
+import { OpenAITranscription } from "../protocols/openai-transcription.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { Provider } from "../provider.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
@@ -23,6 +25,8 @@ export const openaiCompatible = ({
       language: OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),
       image: OpenAIImages.api,
       embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({}),
+      speech: OpenAISpeech.api,
+      transcription: OpenAITranscription.api,
       // Compatible hosts follow llama.cpp's System One API, which takes inline media in root `images` (alias of `files`).
       decision: SystemOne.api.with({ compatibility: { mediaInput: "root" } }),
     },

@@ -1,6 +1,5 @@
 import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
-import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -38,10 +37,7 @@ const fixture = Effect.gen(function* () {
   const credentials = yield* Credential.Service
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, "test")
-  yield* GoogleAIPlanPlugin.effect(host).pipe(
-    Effect.provideService(HttpClient.HttpClient, http),
-    Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
-  )
+  yield* GoogleAIPlanPlugin.effect(host).pipe(Effect.provideService(HttpClient.HttpClient, http))
   const status = (attemptID: Integration.AttemptID) =>
     integrations.oauth.status({ integrationID, attemptID }).pipe(
       Effect.repeat({
@@ -211,17 +207,6 @@ it.live("rejects a sign-in that didn't grant the plan scope", () =>
   }),
 )
 
-it.effect("stays off unless its flag is on", () =>
-  Effect.gen(function* () {
-    const plugin = yield* Plugin.Service
-    const integrations = yield* Integration.Service
-    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
-      Effect.provide(Flag.testLayer([], { overrides: "-google_ai_plan" })),
-    )
-    expect(yield* integrations.get(integrationID)).toBeUndefined()
-  }),
-)
-
 const context = {
   sessionID: Session.ID.make("ses_google"),
   agent: Agent.ID.make("build"),
@@ -249,7 +234,7 @@ it.effect("sends model calls to the per-user quota endpoint with a bearer token"
   }),
 )
 
-it.effect("rewrites plan errors and daily limits into Google's copy, and keeps per-minute limits retryable", () =>
+it.effect("rewrites plan errors and allowances into Google's copy, and keeps per-minute limits retryable", () =>
   Effect.gen(function* () {
     yield* fixture
     const hooks = yield* PluginHooks.Service
@@ -268,23 +253,69 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
 
     const plan = yield* respond(
       Response.json(
-        { error: { message: "Using your Google AI plan requires an active subscription: https://one.google.com/ai" } },
+        {
+          error: { message: "Using your Google AI plan requires an active subscription: https://one.google.com/ai" },
+        },
         { status: 403 },
       ),
     )
     expect(plan.status).toBe(402)
-    expect(plan.body).toContain("Upgrade to Google AI Ultra at https://one.google.com/ai")
+    expect(plan.body).toContain("Upgrade to Google AI Ultra at https://ai.dev/ultra")
 
-    const daily = yield* respond(
+    // The monthly allowance is shared by every model: no retry, no model switch, no upgrade link.
+    const monthly = yield* respond(
       Response.json(
-        { error: { message: "You've reached today's AI Ultra limit for gemini-4-hydrogen in third-party apps." } },
-        { status: 429, headers: { "Retry-After": "19104" } },
+        {
+          error: {
+            code: "too_many_requests",
+            message:
+              "You've reached your monthly Google AI Ultra allowance in third-party apps. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset.",
+          },
+        },
+        { status: 429, headers: { "Retry-After": "277200" } },
       ),
     )
-    expect(daily.status).toBe(429)
-    expect(daily.body).toContain("usage limit")
-    expect(daily.body).toContain("It resets in 5h 18m.")
-    expect(daily.body).not.toContain("one.google.com")
+    expect(monthly.status).toBe(402)
+    expect(monthly.body).toContain("monthly Google AI Ultra allowance")
+    expect(monthly.body).toContain("It resets in 3d 5h.")
+    expect(monthly.body).toContain("Gemini API key")
+    expect(monthly.body).toContain("https://antigravity.google/")
+    expect(monthly.body).not.toContain("Switch to another Gemini model")
+    expect(monthly.body).not.toContain("ai.dev/ultra")
+    // A short default Retry-After isn't a reset time.
+    const unknownReset = yield* respond(
+      Response.json(
+        { error: { message: "You've reached your monthly Google AI Ultra allowance in third-party apps." } },
+        { status: 429, headers: { "Retry-After": "30" } },
+      ),
+    )
+    expect(unknownReset.status).toBe(402)
+    expect(unknownReset.body).not.toContain("It resets in")
+    // A long Retry-After alone, or a non-minute quota, also means the allowance.
+    const longWait = yield* respond(
+      Response.json({ error: { message: "Resource exhausted." } }, { status: 429, headers: { "Retry-After": "3600" } }),
+    )
+    expect(longWait.status).toBe(402)
+    expect(longWait.body).toContain("It resets in 1h 0m.")
+    const quota = yield* respond(
+      Response.json(
+        {
+          error: {
+            message: "Resource exhausted.",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId: "TokensPer30DaysPerUser", quotaValue: "1000" }],
+              },
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "19104s" },
+            ],
+          },
+        },
+        { status: 429 },
+      ),
+    )
+    expect(quota.status).toBe(402)
+    expect(quota.body).toContain("It resets in 5h 18m.")
 
     // "Quota exceeded" would otherwise read as a quota error, which OpenCode never retries.
     const burst = yield* respond(
@@ -300,34 +331,21 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
     )
     expect(unspecified).toMatchObject({ status: 429, retryAfter: "15" })
 
-    // Google's daily-limit wording also names a tier upgrade, but with a retry time.
+    // A sanitized allowance message names a tier upgrade too, but with a retry time.
     const sanitized = yield* respond(
       Response.json(
         {
           error: {
             message:
-              "Rate limit exceeded for model gemini-4-hydrogen (tokens per day). Please retry in 5h18m24s or upgrade your tier at https://ai.dev/rate-limit.",
-          },
-        },
-        { status: 429, headers: { "Retry-After": "19104" } },
-      ),
-    )
-    expect(sanitized.status).toBe(429)
-    expect(sanitized.body).toContain("usage limit")
-    // Google can put the reset time in the message instead of Retry-After.
-    const inMessage = yield* respond(
-      Response.json(
-        {
-          error: {
-            message:
-              "Rate limit exceeded for model gemini-4-hydrogen (tokens per day). Please retry in 5h18m24s. Please upgrade your tier.",
+              "Rate limit exceeded for model gemini-4-hydrogen (tokens per month). Please retry in 5h18m24s or upgrade your tier at https://ai.dev/rate-limit.",
           },
         },
         { status: 429 },
       ),
     )
-    expect(inMessage.body).toContain("usage limit")
-    expect(inMessage.body).toContain("It resets in 5h 18m.")
+    expect(sanitized.status).toBe(402)
+    expect(sanitized.body).toContain("monthly Google AI Ultra allowance")
+    expect(sanitized.body).toContain("It resets in 5h 18m.")
 
     // A model or feature the plan doesn't include is never retried and never reads as a missing plan.
     const unsupportedModel = yield* respond(
@@ -347,10 +365,32 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
         { status: 400 },
       ),
     )
-    for (const unsupported of [unsupportedModel, unsupportedFeature]) {
+    const zeroQuota = yield* respond(
+      Response.json(
+        {
+          error: {
+            message: "Resource exhausted.",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId: "GenerateRequestsPerMinutePerUser", quotaValue: "0" }],
+              },
+            ],
+          },
+        },
+        { status: 429 },
+      ),
+    )
+    const upgradeOnly = yield* respond(
+      Response.json(
+        { error: { message: "This feature needs more quota. Please upgrade your tier." } },
+        { status: 429 },
+      ),
+    )
+    for (const unsupported of [unsupportedModel, unsupportedFeature, zeroQuota, upgradeOnly]) {
       expect(unsupported.status).toBe(402)
       expect(unsupported.body).toContain("isn't available on the Google AI Ultra plan")
-      expect(unsupported.body).not.toContain("one.google.com")
+      expect(unsupported.body).not.toContain("ai.dev/ultra")
     }
     const region = yield* respond(
       Response.json({ error: { message: "User location is not supported for the API use." } }, { status: 400 }),
@@ -563,9 +603,7 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
       })
     })
     const plugin = yield* Plugin.Service
-    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
-      Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
-    )
+    yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test"))
     const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
     expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([
       "gemini-4-hydrogen",

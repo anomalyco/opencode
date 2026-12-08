@@ -7735,6 +7735,141 @@ pub struct ExperimentalMcpDisconnectInput {
     pub location: Option<LocationQueryInput>,
 }
 
+/// Input of `Client::experimental_mcp_app_resource`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMcpAppResourceInput {
+    pub server: String,
+    pub location: Option<LocationQueryInput>,
+    pub session_id: SessionID,
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpResourceContentPartText {
+    pub r#type: tag::Text,
+    pub uri: String,
+    pub text: String,
+    #[serde(rename = "mimeType", default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<IndexMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpResourceContentPartBlob {
+    pub r#type: tag::Blob,
+    pub uri: String,
+    pub blob: String,
+    #[serde(rename = "mimeType", default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<IndexMap<String, serde_json::Value>>,
+}
+
+/// `Mcp.ResourceContentPart`, tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum McpResourceContentPart {
+    Text(McpResourceContentPartText),
+    Blob(McpResourceContentPartBlob),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for McpResourceContentPart {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl McpResourceContentPart {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("text") => raw.variant().map(Self::Text),
+            Some("blob") => raw.variant().map(Self::Blob),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl McpResourceContentPart {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Text(value) => value.r#type.as_str(),
+            Self::Blob(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `uri` field, also of an unknown member.
+    pub fn uri(&self) -> &str {
+        match self {
+            Self::Text(value) => value.uri.as_str(),
+            Self::Blob(value) => value.uri.as_str(),
+            Self::Unknown(value) => value.get("uri").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `mimeType` field, of the members that have it.
+    pub fn mime_type(&self) -> Option<&str> {
+        match self {
+            Self::Text(value) => value.mime_type.as_deref(),
+            Self::Blob(value) => value.mime_type.as_deref(),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `_meta` field, of the members that have it.
+    pub fn meta(&self) -> Option<&IndexMap<String, serde_json::Value>> {
+        match self {
+            Self::Text(value) => value.meta.as_ref(),
+            Self::Blob(value) => value.meta.as_ref(),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpResourceContent {
+    pub server: String,
+    pub uri: String,
+    pub contents: Vec<McpResourceContentPart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalMcpAppResourceOutput {
+    pub location: LocationPublicRef,
+    pub data: McpResourceContent,
+}
+
+/// Input of `Client::experimental_mcp_app_call`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMcpAppCallInput {
+    pub server: String,
+    pub location: Option<LocationQueryInput>,
+    pub session_id: SessionID,
+    pub name: String,
+    pub arguments: Option<IndexMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpAppCallResult {
+    #[serde(rename = "isError")]
+    pub is_error: bool,
+    pub content: Vec<IndexMap<String, serde_json::Value>>,
+    #[serde(rename = "structuredContent", default, skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<serde_json::Value>,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<IndexMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalMcpAppCallOutput {
+    pub location: LocationPublicRef,
+    pub data: McpAppCallResult,
+}
+
 /// Input of `Client::experimental_mcp_client_token`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalMcpClientTokenInput {
@@ -14101,11 +14236,11 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite_fts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub google_ai_plan: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_media: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_apps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14264,11 +14399,18 @@ pub struct ExperimentalConfigUpdateInputAgents {
     pub title: Option<ExperimentalConfigUpdateInputAgentsTitle>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputExperimental {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub mcp_apps: Option<Option<bool>>,
+}
+
 /// Input of `Client::experimental_config_update`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalConfigUpdateInput {
     pub shell: Option<Option<String>>,
     pub agents: Option<ExperimentalConfigUpdateInputAgents>,
+    pub experimental: Option<ExperimentalConfigUpdateInputExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -15072,19 +15214,20 @@ pub mod tag {
     tags! {
         Active = "active", AgentSwitched = "agent-switched", AgentUpdated = "agent.updated", Answered = "answered",
         ArtifactUpdated = "artifact.updated", Assistant = "assistant", At = "at", Audio = "audio", Before = "before",
-        Boolean = "boolean", Builtin = "builtin", Busy = "busy", Cancelled = "cancelled", Choice = "choice",
-        Code = "code", Codemode = "codemode", Command = "command", CommandUpdated = "command.updated",
-        Compaction = "compaction", Complete = "complete", Completed = "completed", ConfigUpdated = "config.updated",
-        Connected = "connected", Credential = "credential", CredentialSwitched = "credential.switched",
-        CredentialUpdated = "credential.updated", Cron = "cron", Delta = "delta", Detail = "detail",
-        Directory = "directory", Disabled = "disabled", Document = "document", Env = "env", Error = "error",
-        Event = "event", Every = "every", ExperimentalJobUpdated = "experimental.job.updated",
-        ExperimentalMcpEvent = "experimental.mcp.event", ExperimentalPushUpdated = "experimental.push.updated",
-        ExperimentalSpaceDeleted = "experimental.space.deleted", ExperimentalSpaceResync = "experimental.space.resync",
-        ExperimentalSpaceUpdated = "experimental.space.updated", Expired = "expired", External = "external",
-        Failed = "failed", File = "file", FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled",
-        FormCreated = "form.created", FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image",
-        Incompatible = "incompatible", Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
+        Blob = "blob", Boolean = "boolean", Builtin = "builtin", Busy = "busy", Cancelled = "cancelled",
+        Choice = "choice", Code = "code", Codemode = "codemode", Command = "command",
+        CommandUpdated = "command.updated", Compaction = "compaction", Complete = "complete", Completed = "completed",
+        ConfigUpdated = "config.updated", Connected = "connected", Credential = "credential",
+        CredentialSwitched = "credential.switched", CredentialUpdated = "credential.updated", Cron = "cron",
+        Delta = "delta", Detail = "detail", Directory = "directory", Disabled = "disabled", Document = "document",
+        Env = "env", Error = "error", Event = "event", Every = "every",
+        ExperimentalJobUpdated = "experimental.job.updated", ExperimentalMcpEvent = "experimental.mcp.event",
+        ExperimentalPushUpdated = "experimental.push.updated", ExperimentalSpaceDeleted = "experimental.space.deleted",
+        ExperimentalSpaceResync = "experimental.space.resync", ExperimentalSpaceUpdated = "experimental.space.updated",
+        Expired = "expired", External = "external", Failed = "failed", File = "file",
+        FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled", FormCreated = "form.created",
+        FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image", Incompatible = "incompatible",
+        Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
         InstallationUpdated = "installation.updated", Integer = "integer", IntegrationUpdated = "integration.updated",
         Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
         LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",

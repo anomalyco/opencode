@@ -3,13 +3,16 @@ title: "Go"
 description: "Reliable access to open coding models with three plans, for one person or a whole team."
 ---
 
-OpenCode Go gives you reliable access to popular open coding models, with three monthly plans:
+OpenCode Go gives you reliable access to popular open coding models, with three plans:
 
-| Plan         | Price                                  | Included usage                                                             |
-| ------------ | -------------------------------------- | -------------------------------------------------------------------------- |
-| **Go**       | **$10/month**                          | Lower-cost access to the models below                                      |
-| **Go Plus**  | **$40/month**                          | Higher usage limits across the models below                                |
-| **Go Teams** | **$20/member/month**, 2-member minimum | Every member gets their own limits, $5/month higher than Go on every model |
+| Plan         | Price                | Included usage                                                             |
+| ------------ | -------------------- | -------------------------------------------------------------------------- |
+| **Go**       | **$10/month**        | Lower-cost access to the models below                                      |
+| **Go Plus**  | **$40/month**        | Higher usage limits across the models below                                |
+| **Go Teams** | **$20/member/month** | Every member gets their own limits, $5/month higher than Go on every model |
+
+Go and Go Plus also come in 3-, 6-, and 12-month terms, up to 10% cheaper per month. See
+[Billing cycles](#billing-cycles).
 
 Go works like any other provider in OpenCode. It's **completely optional** and you don't need it to use OpenCode.
 
@@ -32,10 +35,10 @@ The service is designed primarily for international users and provides stable gl
 
 <Callout>
   Go and Go Plus cover the member who subscribes and the workspace's API keys. Other members you invite use free models
-  or the workspace balance. Either can upgrade to Go Teams at any time, with the unused part of the month's allowance
-  credited. Go Teams covers every member of the workspace at $20 per member per month, with a 2-member minimum
-  ($40/month). The second seat covers the next member who joins at no extra charge; after that, a member who joins
-  mid-period is charged $20 and gets a full monthly allowance. Service accounts are not covered by Go Teams.
+  or the workspace balance. Either can upgrade to Go Teams at any time. The unused share of the current month and what
+  you paid per month for each unstarted month of the term are credited. Go Teams covers every member of the workspace at
+  $20 per member per month, starting from one member. A member who joins mid-period is charged $20 and gets a full
+  monthly allowance. Service accounts are not covered by Go Teams.
 </Callout>
 
 See the [current list of models](https://opencode.ai/console/go#models). It may change as we test and add new ones.
@@ -67,6 +70,27 @@ the payment method when you subscribe, or later in **Manage subscription**. This
   retry fails, Go ends.
 - Workspaces on [invoiced billing](/console/billing#invoiced-billing) can't pay for Go with credit.
 - A refund of a Go payment made with credit goes back to your credit and ends that Go period.
+
+## Billing cycles
+
+Go Teams is monthly only. Go and Go Plus also come in 3-, 6-, and 12-month terms, which cost 5%, 7.5%, and 10% less
+than paying monthly:
+
+| Plan        | 1 month | 3 months          | 6 months          | 12 months     |
+| ----------- | ------- | ----------------- | ----------------- | ------------- |
+| **Go**      | $10     | $28.50 ($9.50/mo) | $55.50 ($9.25/mo) | $108 ($9/mo)  |
+| **Go Plus** | $40     | $114 ($38/mo)     | $222 ($37/mo)     | $432 ($36/mo) |
+
+- Your usage limits reset every month, so a longer term does not change them.
+- You can switch billing length at any time. The new length starts when your current paid term ends.
+- Cancelling stops the next renewal and keeps access until the paid term ends.
+- Upgrading to Go Plus or Go Teams credits the unused share of the current month and what you paid per month for each
+  unstarted month of the term.
+- In India, a 6- or 12-month Go Plus term costs more than UPI AutoPay's ₹15,000 limit including tax, so you pay once
+  and the term does not renew automatically.
+- In Brazil, Pix renews every month, quarter, half year, or year, matching your term.
+- We email a reminder 3 days before a monthly renewal, 7 days before a 3- or 6-month renewal, and 30 days before a
+  12-month renewal.
 
 ## Where can I use it?
 
@@ -121,7 +145,7 @@ The paid models you use on Go share one allowance. On Go Teams, each member has 
 
 - The **5-hour limit** is 20% of your monthly allowance. The window starts when you first use your allowance and lasts five hours.
 - The **weekly limit** is 50% of your monthly allowance. It resets on Monday at 00:00 UTC.
-- Your **monthly allowance** resets when a new paid period starts.
+- Your **monthly allowance** resets every month of your billing cycle.
 
 Switching models draws from the same allowance. If you reach a limit, you can use a free model or turn on
 [Extra Usage](#usage-beyond-limits) to use your Console credits until you have allowance available again.

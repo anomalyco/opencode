@@ -259,6 +259,14 @@ impl Inner {
     }
 
     fn ask(self: &Rc<Self>, tui: &Tui, request: Option<PermissionRequest>) {
+        // The asking tool call shows the command or task; a reopened tab or a startup read has not loaded it yet.
+        let source =
+            request.as_ref().and_then(|request| Some((&request.session_id, &request.source.as_ref()?.message_id)));
+        if let Some((session, message)) = source
+            && tui.data.read(|state| state.message(session, message).is_none())
+        {
+            super::form::quiet(tui, tui.data.message_sync(session));
+        }
         let next = match request {
             Some(request) => Prompt::Asking {
                 _layer: self.layer(tui, self.question_layer(&request)),

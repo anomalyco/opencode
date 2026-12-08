@@ -830,6 +830,8 @@ impl FindInner {
 pub struct FindMarkdown {
     active: Cell<bool>,
     tagged_plain: Cell<bool>,
+    /// The row has no inline hook of its own, so closing Find leaves it without one.
+    hook_free: Cell<bool>,
     inner: RefCell<Option<Rc<RefCell<FindMarkdownInner>>>>,
 }
 
@@ -889,6 +891,19 @@ fn feed_raw(markdown: &Markdown, text: &str) {
 }
 
 impl FindMarkdown {
+    /// For a row that adds its own inline hook only once its text needs one, then calls [`Self::hooked`].
+    pub fn hook_free() -> Self {
+        Self { hook_free: Cell::new(true), ..Self::default() }
+    }
+
+    pub fn is_hook_free(&self) -> bool {
+        self.hook_free.get()
+    }
+
+    pub fn hooked(&self) {
+        self.hook_free.set(false);
+    }
+
     /// Feeds Markdown content into `markdown`. When Find is closed, keeps the exact streaming fast
     /// path with zero extra work; when Find is open and untagged code blocks are tagged, defers to
     /// `sync` to feed the updated tagged text once.
@@ -1073,6 +1088,11 @@ impl FindMarkdown {
                 Some(container.as_any())
             });
             state.borrow_mut().registered_langs.push(lang);
+        }
+        // Replacing a hook builds every block again, but OpenTUI keeps unchanged code blocks when a first hook arrives:
+        // a row without one gets a pass-through hook, so the counting hook below replaces it and reaches its fences.
+        if !was_active && self.hook_free.get() && !fresh_empty {
+            markdown.inline_hook(|spans, _| spans);
         }
         let (assumed_drawn, in_place, nested_code_with_inline) = {
             let mut inner = state.borrow_mut();
@@ -1314,6 +1334,10 @@ impl FindMarkdown {
         }
         if tagged_plain {
             markdown.set_markdown(source);
+        }
+        if self.hook_free.get() {
+            markdown.remove_inline_hook();
+            return;
         }
         let weak_tui = tui.weak();
         let weak_links = Rc::downgrade(links);

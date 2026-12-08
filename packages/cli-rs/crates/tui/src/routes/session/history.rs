@@ -52,10 +52,22 @@ impl<T> Latest<T> {
     }
 }
 
-/// [`Latest`] over the loaded messages: their answer, or what it still needs and the cursor to the older ones.
+/// [`Latest`] over the loaded messages: their answer, or what it still needs and the cursor to the older ones, with
+/// whether its pages list oldest first (none to list the session from its newest message).
 pub enum Scan<T> {
     Found(Option<T>),
-    Older(Latest<T>, String),
+    Older(Latest<T>, Option<(String, bool)>),
+}
+
+/// Whether the loaded messages of `session` run from the newest one back to where [`State::older_messages`] lists on.
+/// When they do not (the reader paged away from the tail), a reader of the whole session lists it from the server.
+pub fn reaches_tail(state: &State, session: &SessionID) -> bool {
+    !state.has_newer_messages(session)
+}
+
+/// The prompts waiting in the inbox of `session`, as the rows they show as at the tail, oldest first.
+pub fn pending_rows(state: &State, session: &SessionID) -> Vec<SessionMessageInfo> {
+    state.pending(session).iter().filter_map(opencode_store::inbox::row).collect()
 }
 
 impl<T> Scan<T> {
@@ -63,12 +75,12 @@ impl<T> Scan<T> {
     pub fn new(
         messages: &[SessionMessageInfo],
         boundary: Option<&str>,
-        cursor: Option<&str>,
+        cursor: Option<(&str, bool)>,
         pick: fn(&SessionMessageInfo) -> Option<T>,
     ) -> Self {
         let mut latest = Latest::new(boundary);
         match (latest.feed(messages.iter().rev(), pick), cursor) {
-            (None, Some(cursor)) => Self::Older(latest, cursor.to_owned()),
+            (None, Some((cursor, asc))) => Self::Older(latest, Some((cursor.to_owned(), asc))),
             (None, None) => Self::Found(latest.end()),
             (found, _) => Self::Found(found),
         }
@@ -78,6 +90,15 @@ impl<T> Scan<T> {
     pub fn of(state: &State, session: &SessionID, pick: fn(&SessionMessageInfo) -> Option<T>) -> Self {
         let revert = state.session(session).and_then(|info| info.revert.as_ref());
         let boundary = revert.map(|revert| revert.message_id.as_str());
+        if !reaches_tail(state, session) {
+            // The prompts in the inbox are newer than any message, as their rows at the tail are.
+            let mut latest = Latest::new(boundary);
+            let found = boundary.is_none().then(|| latest.feed(pending_rows(state, session).iter().rev(), pick));
+            return match found.flatten() {
+                Some(found) => Self::Found(Some(found)),
+                None => Self::Older(latest, None),
+            };
+        }
         Self::new(state.messages(session), boundary, state.older_messages(session), pick)
     }
 
@@ -116,7 +137,8 @@ pub fn answer<T: Send + 'static>(
         Scan::Found(found) => return then(tui, found),
         scan => scan,
     };
-    let (client, session) = (tui.data.client().clone(), session.clone());
+    // Older prompts keep their files as `media:` refs, which a restore reads back, rather than their bytes.
+    let (client, session) = (tui.data.remote().media().clone(), session.clone());
     tui.app.spawn(
         async move { scan.finish(&client, &session, kind, pick).await },
         bind!(tui, |tui, _, result| match result {
@@ -139,30 +161,37 @@ impl Pages for Client {
 }
 
 /// Feeds `feed` the messages of `session` older than its loaded ones, a page at a time and newest first, from the
-/// store's `cursor` (`State::older_messages`) until it breaks or none are left. `kind` keeps one type of message.
+/// store's `cursor` (`State::older_messages`), or from the newest without one, until it breaks or none are left.
+/// A cursor whose pages list oldest first lists on from `previous`. `kind` keeps one type of message.
 pub async fn older<T>(
     pages: &impl Pages,
     session: &SessionID,
-    cursor: String,
+    mut cursor: Option<(String, bool)>,
     kind: Option<MessageListInputType>,
     mut feed: impl FnMut(Vec<SessionMessageInfo>) -> ControlFlow<T>,
 ) -> Result<Option<T>, Error> {
-    let mut cursor = Some(cursor);
-    while let Some(next) = cursor {
+    let asc = cursor.as_ref().is_some_and(|(_, asc)| *asc);
+    loop {
         let input = MessageListInput {
             session_id: session.clone(),
             limit: Some(200),
-            cursor: Some(next),
+            cursor: cursor.take().map(|(cursor, _)| cursor),
             r#type: kind.clone(),
             order: None,
         };
         let page = pages.page(input).await?;
-        cursor = page.cursor.next.flatten();
-        if let ControlFlow::Break(found) = feed(page.data) {
+        let next = if asc { page.cursor.previous } else { page.cursor.next };
+        let next = next.flatten().filter(|_| !page.data.is_empty());
+        let mut data = page.data;
+        if asc {
+            data.reverse();
+        }
+        if let ControlFlow::Break(found) = feed(data) {
             return Ok(Some(found));
         }
+        let Some(next) = next else { return Ok(None) };
+        cursor = Some((next, asc));
     }
-    Ok(None)
 }
 
 #[cfg(test)]
@@ -227,15 +256,18 @@ mod tests {
     ) -> (Option<String>, Option<String>, Vec<Prompt>) {
         let (server, session) = (Server(history.to_vec()), SessionID("ses".to_owned()));
         let cursor = (loaded > 0).then(|| loaded.to_string());
-        let scan = |pick| Scan::new(&history[loaded..], boundary, cursor.as_deref(), pick);
+        let scan =
+            |pick| Scan::new(&history[loaded..], boundary, cursor.as_deref().map(|cursor| (cursor, false)), pick);
         let undo = scan(prompt).finish(&server, &session, Some(MessageListInputType::User), prompt);
-        let copy =
-            Scan::new(&history[loaded..], boundary, cursor.as_deref(), reply).finish(&server, &session, None, reply);
+        let copy = Scan::new(&history[loaded..], boundary, cursor.as_deref().map(|cursor| (cursor, false)), reply)
+            .finish(&server, &session, None, reply);
         let timeline = match &cursor {
-            Some(cursor) => older_prompts(&server, &session, cursor.clone(), prompts(&history[loaded..]))
-                .now_or_never()
-                .unwrap()
-                .unwrap(),
+            Some(cursor) => {
+                older_prompts(&server, &session, Some((cursor.clone(), false)), prompts(&history[loaded..]))
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap()
+            }
             None => prompts(history),
         };
         let undo = undo.now_or_never().unwrap().unwrap().map(|user| user.id.0);
