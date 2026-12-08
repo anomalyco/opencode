@@ -383,6 +383,15 @@ fn presentation_matches_the_typescript_rules() {
             ("←", "Access external directory /tmp/build", vec!["- /tmp/build/*"]),
         ),
         (
+            show(
+                "artifact_publish",
+                &[],
+                Value::Null,
+                json!({ "title": "Report", "destination": "console:x", "visibility": "private" }),
+            ),
+            ("↑", "Publish \"Report\" to console:x (private)", vec![]),
+        ),
+        (
             show("doom_loop", &[], Value::Null, Value::Null),
             (
                 "⟳",
