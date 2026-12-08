@@ -15,9 +15,9 @@ import { providerAccounts, type ProviderAccount } from "@/settings/providers/acc
 import { showToast } from "@/shell/notifications/toast"
 import { useTabs } from "@/shell/tabs/tabs"
 import {
-  CLAUDE_AGENT_METHOD,
   CONSOLE_INTEGRATION,
   createProviderDialogState,
+  isClaudeMethod,
   selectProviderDialogView,
   transitionProviderDialog,
   type ProviderAccounts,
@@ -70,7 +70,7 @@ export function createProviderDialogController(options: {
     return state.status === "provider" ? state.provider : undefined
   })
 
-  const serverAccounts = (id: string) => providerAccounts(integrations.list().find((item) => item.id === id))
+  const serverAccounts = (id: string | undefined) => providerAccounts(integrations.list().find((item) => item.id === id))
 
   // The server lists the active account first. For Claude Agent its status is the latest check of `claude`.
   const accountsOf = (id: string): ProviderAccounts => {
@@ -84,15 +84,12 @@ export function createProviderDialogController(options: {
     }
   }
 
-  const isClaude = (method: { type: string; id?: string } | undefined) =>
-    method?.type === "external" && method.id === CLAUDE_AGENT_METHOD
-
   // Claude Agent is the only external sign-in of the integration that offers it.
   const offersClaude = (id: string) =>
     !!integrations
       .list()
       .find((item) => item.id === id)
-      ?.methods.some(isClaude)
+      ?.methods.some(isClaudeMethod)
 
   const providerName = createMemo(() => {
     const id = provider()
@@ -593,19 +590,14 @@ export function createProviderDialogController(options: {
     return id && accountsOf(id).claude ? serverAccounts(id)[0]?.status : undefined
   }
 
-  const checkClaude = () => {
-    const id = provider()
-
-    // Only earlier Claude Agent logins are replaced; API keys of the same provider stay.
-    if (!id) return
-
+  const checkClaude = () =>
     dispatch({
       type: "claude.check",
-      replacing: serverAccounts(id)
+      replacing: serverAccounts(provider())
+        // Only earlier Claude Agent logins are replaced; API keys of the same provider stay.
         .filter((account) => account.method === "external")
         .map((account) => account.id),
     })
-  }
 
   const initial = untrack(options.selected)
 
@@ -663,7 +655,7 @@ export function createProviderDialogController(options: {
       dispatch({ type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) }),
     input: (event: ProviderConnectEvent) => {
       // Picking Claude Agent connects right away, like the TUI.
-      if (event.type === "method.selected" && isClaude(view().connect?.methods[event.index])) return checkClaude()
+      if (event.type === "method.selected" && isClaudeMethod(view().connect?.methods[event.index])) return checkClaude()
 
       dispatch({ type: "connect.input", event })
     },

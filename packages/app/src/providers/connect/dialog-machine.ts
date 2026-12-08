@@ -15,7 +15,7 @@ export const CONSOLE_INTEGRATION = "opencode"
 
 // Claude Agent is a sign-in method of Anthropic. Picking it connects right away; its setup shows when the check
 // of `claude` fails.
-export const CLAUDE_AGENT_METHOD = "claude-login"
+const CLAUDE_AGENT_METHOD = "claude-login"
 
 // The server allows 30 seconds for `claude` to start and 30 more to read each model's context size.
 export const CLAUDE_CHECK_TIMEOUT_MS = 65_000
@@ -273,25 +273,10 @@ export function transitionProviderDialog(
 
   if (step.kind === "accounts") return account(state, step, event)
 
-  // Picking Claude Agent from the sign-in methods starts its check without showing the setup.
-  if (step.kind === "connect" && event.type === "claude.check") {
-    const next = {
-      kind: "claude",
-      returnTo: step.returnTo,
-      setup: false,
-      phase: { status: "idle" },
-      connect: step.connect,
-    } as const
+  if (event.type === "claude.check" && (step.kind === "connect" || step.kind === "claude"))
+    return checkClaude(state, step, event)
 
-    return claude({ ...state, step: next }, next, event)
-  }
-
-  if (step.kind === "claude") {
-    // A check started from the setup keeps it on screen.
-    if (event.type === "claude.check") return claude(state, { ...step, setup: true }, event)
-
-    return claude(state, step, event)
-  }
+  if (step.kind === "claude") return claude(state, step, event)
 
   if (step.kind === "models") {
     if (event.type !== "model.confirmed") return unchanged(state)
@@ -328,11 +313,8 @@ export function providerBackTarget(state: ProviderDialogState): ProviderBackTarg
 
   const view = selectProviderConnectView(step.connect)
 
-  if (step.kind === "claude") {
-    if (view.methods.length > 1) return "methods"
-
-    return step.returnTo === "accounts" && state.accounts.count > 0 ? "accounts" : picker
-  }
+  // The methods may still be loading, or the server may not have listed them.
+  if (step.kind === "claude") return view.methods.length > 1 ? "methods" : picker
 
   if (
     step.returnTo === "accounts" &&
@@ -444,17 +426,15 @@ function selectBody(
   if (connect.status === "failed") return { kind: "failed" }
 
   if (step.kind === "claude") {
-    const phase = step.phase.status
-
-    const checking =
-      phase === "checking" || phase === "confirming" || connect.status === "starting" || connect.status === "refreshing"
+    const checking = claudeChecking(step)
 
     return {
       kind: "claude",
       setup: step.setup || !checking,
       checking,
-      canCheck: connect.status !== "loading",
-      timedOut: phase === "timed-out",
+      // The methods may still be loading, or the server may not have listed Claude Agent.
+      canCheck: claudeMethodIndex(step.connect) >= 0,
+      timedOut: step.phase.status === "timed-out",
     }
   }
 
@@ -501,9 +481,22 @@ function claudeBroken(accounts: ProviderAccounts) {
   return accounts.claude && accounts.problem
 }
 
+export function isClaudeMethod(method: { type: string; id?: string } | undefined) {
+  return method?.type === "external" && method.id === CLAUDE_AGENT_METHOD
+}
+
 function claudeMethodIndex(connect: ProviderConnectState) {
-  return selectProviderConnectView(connect).methods.findIndex(
-    (method) => method.type === "external" && method.id === CLAUDE_AGENT_METHOD,
+  return selectProviderConnectView(connect).methods.findIndex(isClaudeMethod)
+}
+
+function claudeChecking(step: Extract<ProviderDialogStep, { kind: "claude" }>) {
+  const phase = step.phase.status
+
+  return (
+    phase === "checking" ||
+    phase === "confirming" ||
+    step.connect.status === "starting" ||
+    step.connect.status === "refreshing"
   )
 }
 
@@ -653,6 +646,35 @@ function account(
   )
 }
 
+// Connecting again is what makes the server check `claude` again. Picking Claude Agent from the sign-in methods
+// starts its check without showing the setup; a check started from the setup keeps it on screen.
+function checkClaude(
+  state: ProviderState,
+  step: Extract<ProviderDialogStep, { kind: "connect" | "claude" }>,
+  event: Extract<ProviderDialogEvent, { type: "claude.check" }>,
+): ProviderDialogTransition {
+  const index = claudeMethodIndex(step.connect)
+
+  if (index < 0 || (step.kind === "claude" && claudeChecking(step))) return unchanged(state)
+  const check = state.attempt + 1
+  const result = transitionProviderConnect(step.connect, { type: "method.selected", index })
+
+  return {
+    state: {
+      ...state,
+      attempt: check,
+      step: {
+        kind: "claude",
+        returnTo: step.returnTo,
+        setup: step.kind === "claude",
+        phase: { status: "starting", check, replacing: event.replacing },
+        connect: result.state,
+      },
+    },
+    effects: [{ type: "claude.timer.stop" }, ...wrap(state.session, state.provider, result)],
+  }
+}
+
 function claude(
   state: ProviderState,
   step: Extract<ProviderDialogStep, { kind: "claude" }>,
@@ -664,30 +686,6 @@ function claude(
     state: { ...state, step: { ...step, phase: next } },
     effects,
   })
-
-  // Connecting again is what makes the server check `claude` again.
-  if (event.type === "claude.check") {
-    const body = selectBody(state, selectProviderConnectView(step.connect))
-
-    if (body.kind !== "claude" || body.checking || !body.canCheck) return unchanged(state)
-    const check = state.attempt + 1
-
-    const result = transitionProviderConnect(step.connect, {
-      type: "method.selected",
-      index: claudeMethodIndex(step.connect),
-    })
-
-    if (result.state === step.connect) return unchanged(state)
-
-    return {
-      state: {
-        ...state,
-        attempt: check,
-        step: { ...step, phase: { status: "starting", check, replacing: event.replacing }, connect: result.state },
-      },
-      effects: [{ type: "claude.timer.stop" }, ...wrap(state.session, state.provider, result)],
-    }
-  }
 
   if (event.type === "claude.status.changed") {
     if (phase.status !== "checking" && phase.status !== "timed-out" && phase.status !== "confirming")
@@ -753,10 +751,11 @@ function connectTransition(
   const notify: ProviderDialogEffect[] = [...effects, { type: "connected.notify", provider: state.provider }]
   const returnTo = step.kind === "accounts" ? "picker" : step.returnTo
 
-  if (step.kind === "claude") {
+  // Only a Claude check connects from its step, and it stays "starting" until it connects.
+  if (step.kind === "claude" && step.phase.status === "starting") {
     // Each connect saves a new account, so drop the ones this check replaces.
-    const replacing = step.phase.status === "starting" ? step.phase.replacing : []
-    const check = step.phase.status === "starting" ? step.phase.check : state.attempt + 1
+    const replacing = step.phase.replacing
+    const check = step.phase.check
 
     const replace: ProviderDialogEffect[] = replacing.length
       ? [{ type: "claude.replace", credentialIDs: replacing }]
@@ -765,7 +764,6 @@ function connectTransition(
     return {
       state: {
         ...notified,
-        attempt: Math.max(state.attempt, check),
         step: { ...step, connect: result.state, phase: { status: "checking", check } },
       },
       effects: [

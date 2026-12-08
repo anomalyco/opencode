@@ -265,7 +265,15 @@ test("Back from a Claude Agent check started from Add account returns to the met
 
 test("a broken Claude Agent login opens its setup, and a broken API key still lists the accounts", () => {
   const claude = replay([selected("anthropic", true, accounts(1, true, true))])
-  expect(selectProviderDialogView(claude.state).body).toMatchObject({ kind: "claude", setup: true })
+  expect(selectProviderDialogView(claude.state).body).toMatchObject({ kind: "claude", setup: true, canCheck: false })
+
+  // A failed methods request lists only the API key, so there is no Claude Agent to check.
+  const keyOnly = replay([loaded(claude.state, [key])], claude.state)
+  expect(selectProviderDialogView(keyOnly.state).body).toMatchObject({ kind: "claude", canCheck: false })
+  expect(replay([{ type: "claude.check", replacing: [] }], keyOnly.state).state).toBe(keyOnly.state)
+
+  const listed = replay([loaded(claude.state, [key, external])], claude.state)
+  expect(selectProviderDialogView(listed.state).body).toMatchObject({ kind: "claude", canCheck: true })
 
   const apiKey = replay([selected("anthropic", true, accounts(1, true))])
   expect(selectProviderDialogView(apiKey.state).frame).toBe("accounts")
