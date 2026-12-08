@@ -51,7 +51,8 @@ A new top-level `identities` map. Each entry has a `type`.
 - `client_id` is a public client registered by IT. `client_secret` is accepted for identity providers that require one, as with MCP's `oauth` block, but is not recommended.
 - `scope` is the default scope, `openid` when unset. `offline_access` (or the provider's equivalent) lets opencode renew tokens without a new sign-in.
 - `token` picks what is sent: `"access"` (default) or `"id"`. Most gateways validate access tokens; some setups validate ID tokens.
-- `callback_port` and `redirect_uri` mean the same as in MCP's `oauth` block.
+- `callback_port` and `redirect_uri` mean the same as in MCP's `oauth` block, except that `redirect_uri` must be an `http://` URL on `127.0.0.1` or `localhost` with the listener's port.
+- Without a token lifetime from the identity provider, a JWT access token's `exp` applies; an opaque token is renewed hourly when there is a refresh token, and otherwise sent until the gateway refuses it. After a refresh that returns no ID token, the previous one is reused only while it hasn't expired.
 
 `command`: run a program that prints a token. For companies that already have a token tool (an internal CLI, `az account get-access-token`, Vault).
 
@@ -107,6 +108,8 @@ When a gateway expects the token somewhere else, `{identity:<id>}` can be used i
 
 - Unlike `{env:...}`, `{identity:...}` is resolved on every request, not when config loads, so renewed tokens are used.
 - An `identity` on an MCP server replaces its own OAuth discovery. A server with neither keeps today's behavior.
+- An MCP server that uses an identity is never shared between Locations (`pool`) and keeps no tool listing across restarts, since the same identity name can stand for another account elsewhere.
+- A provider or MCP server that names an identity no config defines fails with "identity <id> isn't defined"; it never falls back to another credential.
 - A provider with an `identity` signs in through the identity's integration and has no integration of its own; a key configured for it is ignored.
 
 ### One identity provider, several audiences
@@ -138,9 +141,11 @@ The person still signs in once. opencode uses the refresh token from that sign-i
 - An `oidc` identity has one OAuth method. It reuses the MCP OAuth code (`packages/core/src/mcp/oauth.ts`, `packages/core/src/oauth/`): discovery, PKCE, the loopback callback, the pasted redirect URL fallback, refresh and credential storage.
 - When the server is remote and the identity provider supports the device authorization grant, the method uses it instead: the person opens a URL and enters a short code, with nothing to paste back.
 - A `command` identity needs no sign-in. It appears in `/connect` only to show whether the command currently succeeds.
-- Credentials live in the global credential store, keyed by identity ID, so every Location shares one sign-in.
+- Credentials live in the global credential store under `identity:<id>`, apart from provider and MCP integrations, so every Location shares one sign-in and an identity named like a provider (`openai`) never touches that provider's credentials.
+- A credential is bound to the issuer and `client_id` it was issued for. One that doesn't match the identity's current definition is never sent and its refresh token never used; the identity counts as signed out.
 - A provider or MCP server whose identity has no valid token reports "sign in to Acme SSO" and points to `/connect`, instead of failing with a 401.
 - Signing out of an identity signs out every provider and MCP server that uses it.
+- A refresh token the identity provider refuses invalidates that credential version in place. It stays selected, so no other saved account takes over, until the person signs in again.
 
 ## Delivery
 
@@ -158,16 +163,16 @@ A plugin reads the token through the provider's identity, so it works the same w
 
 ## Rollout
 
-- Behind an `identities` flag.
+- Behind the opt-in `identities` flag: off in every build, including local and dev, until `experimental.identities: true` or `OPENCODE_FLAGS=identities`. `OPENCODE_FLAGS=all` and `experimental.all_flags` don't turn it on.
 - First target: Kong with Okta. Then LiteLLM with JWT auth, then Portkey.
 
 ## Implementation Status
 
-Implemented behind the `identities` flag:
+Implemented behind the opt-in `identities` flag:
 
 - The `identities` config with `oidc` and `command` entries, `identity` on providers and remote MCP servers, and `{identity:<id>}` in provider and model `headers`.
-- Each `oidc` identity as an integration with one OAuth method: discovery from `issuer`, PKCE, the loopback callback and the pasted redirect URL, refresh, and the credential in the global store under the identity's ID.
-- Providers and remote MCP servers sending the token as `Authorization: Bearer <token>`, read again on every request, and "Sign in to <name> in /connect." when there is no token. A refresh token the identity provider refuses signs the identity out.
+- Each `oidc` identity as an integration (`identity:<id>`) with one OAuth method: discovery from `issuer`, PKCE, the loopback callback and the pasted redirect URL, refresh, and the credential in the global store, bound to the issuer and client.
+- Providers and remote MCP servers sending the token as `Authorization: Bearer <token>`, read again on every request, and "Sign in to <name> in /connect." when there is no token. AI SDK packages get the token as bearer auth at their transport, not where they put an API key.
 
 Not yet:
 
@@ -177,6 +182,8 @@ Not yet:
 - `{identity:<id>}` in MCP server `headers`.
 - Retrying a provider request once with a renewed token after a 401.
 - Token exchange and trust rules for identities from `/.well-known/opencode` (see below).
+- How `/connect` presents identities: one entry per identity, or "Sign in with <name>" under each provider that uses it. Credentials belong to the identity either way.
+- Tracking where an identity's config came from, so a repository or `.well-known` config can't point it at another destination or add a token command. This is the same trust question as API keys and local MCP commands, and is handled separately.
 
 ## Open Questions
 
