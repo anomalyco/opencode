@@ -159,7 +159,7 @@ pub(crate) static HOVERED_HEADER: opencode_kernel::Slot<Option<String>> = openco
 /// (Drafts -> PinnedArea -> Recent groups), shared between `recent_consolidated()` and `App::nav_order()`.
 fn consolidated_uids_from(s: &App, drafts: &[&crate::tabs::Tab], groups: &[ViewGroup<&SessionInfo>]) -> Vec<String> {
     let here = crate::servers::runtime::active(s);
-    let view = recent_view::current(s);
+    let view = recent_view::effective(s);
     let mut out: Vec<String> = drafts.iter().map(|t| t.uid()).collect();
     for uid in crate::tabs::pins::visible_uids(s) {
         if !out.contains(&uid) {
@@ -167,7 +167,7 @@ fn consolidated_uids_from(s: &App, drafts: &[&crate::tabs::Tab], groups: &[ViewG
         }
     }
     for g in groups {
-        for ses in shown_rows(s, view, g) {
+        for ses in shown_rows(s, &view, g) {
             let uid = crate::tabs::session_uid(here, &ses.id);
             if !out.contains(&uid) {
                 out.push(uid);
@@ -199,7 +199,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
     if crate::servers::registry::is_hidden(s, here) {
         return (Vec::new(), false);
     }
-    let view = recent_view::current(s);
+    let view = recent_view::effective(s);
     let stamp = stamp_key(s);
     let pins_on = s.settings.navigation_prototype() || s.settings.new_navigation_enabled();
     let pins = pins_on.then(|| {
@@ -252,7 +252,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
             }
         })
         .collect();
-    (recent_view::build_groups(rows, view, s.now_minute_ms(), &servers), more)
+    (recent_view::build_groups(rows, &view, s.now_minute_ms(), &servers), more)
 }
 
 fn is_selected_session(s: &App, id: &str) -> bool {
@@ -293,7 +293,7 @@ fn hidden_group_mark(s: &App, view: &recent_view::RecentView, group: &ViewGroup<
 /// `RecentViewMenu`).
 pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
     let drafts = draft_tabs(s);
-    let view = recent_view::current(s);
+    let view = recent_view::effective(s);
     let (groups, more) = consolidated_groups(s);
     let nav_order = consolidated_uids_from(s, &drafts, &groups);
     let pinned_el = super::pinned_area::vertical_with_nav(s, p, false, &nav_order);
@@ -311,11 +311,11 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
         let here = crate::servers::runtime::active(s).clone();
         let mut lines = Vec::new();
         for g in &groups {
-            let rows = shown_rows(s, view, g);
+            let rows = shown_rows(s, &view, g);
             let collapsible = view.group_by != GroupBy::None;
             let collapsed = view.is_collapsed(&g.key);
             let count = (view.metadata && collapsible).then_some(g.rows.len());
-            let mark = hidden_group_mark(s, view, g);
+            let mark = hidden_group_mark(s, &view, g);
             lines.push(RecentLine::Header {
                 key: g.key.clone(),
                 data: GroupHeader { label: g.label.clone(), count, collapsible, collapsed, mark },

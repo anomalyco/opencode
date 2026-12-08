@@ -204,6 +204,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         let hidden = crate::session_menu::preferences::hidden(&here, &info.id);
         let hidden_at = crate::session_menu::preferences::hidden_at(&here, &info.id);
         let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
+        let branch = s.sidebar_inbox.branches.get(&here, &info.directory).map(str::to_owned);
 
         if let Some(c) = cache.by_id.get_mut(info.id.as_str())
             && c.projects_stamp == projects_stamp
@@ -212,6 +213,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         {
             if c.nav.title == info.title
                 && c.nav.parent_id == info.parent
+                && c.nav.branch == branch
                 && c.nav.running_children == running_children
                 && c.nav.status == st
                 && c.nav.request_since == request_since
@@ -232,9 +234,10 @@ pub fn collect_input(s: &App) -> ViewInput {
                 id: c.nav.id.clone(),
                 parent_id: info.parent.clone(),
                 title: info.title.clone(),
+                directory: info.directory.clone(),
                 project_id: c.nav.project_id.clone(),
                 project_name: c.nav.project_name.clone(),
-                branch: None,
+                branch,
                 worktree: c.nav.worktree.clone(),
                 running_children,
                 status: st,
@@ -272,9 +275,10 @@ pub fn collect_input(s: &App) -> ViewInput {
             id: info.id.clone(),
             parent_id: info.parent.clone(),
             title: info.title.clone(),
+            directory: info.directory.clone(),
             project_id,
             project_name,
-            branch: None,
+            branch,
             worktree,
             running_children,
             status: st,
@@ -365,4 +369,32 @@ pub fn collect_input(s: &App) -> ViewInput {
         collapsed: nav_state.collapsed.clone(),
         expanded: nav_state.expanded.clone(),
     }
+}
+
+/// Directories of rendered New navigation session rows that need git branches loaded when the
+/// active row layout displays `RowItem::Branch` (`packages/app/src/shell/navigation/sidebar.tsx`,
+/// `opencode#69105`).
+pub fn branch_dirs(s: &App) -> Vec<String> {
+    use opencode_feature_settings::new_navigation::NavMode;
+    use opencode_feature_settings::row_layout::RowItem;
+    if !s.settings.new_navigation_enabled() || s.settings.new_navigation.mode != NavMode::Sessions {
+        return Vec::new();
+    }
+    let shows_branch = s
+        .settings
+        .new_navigation
+        .shown_layout()
+        .is_some_and(|l| [&l.line1, &l.line2, &l.line3].into_iter().any(|lane| lane.contains(&RowItem::Branch)));
+    if !shows_branch {
+        return Vec::new();
+    }
+    let (_, view) = super::cached_view(s);
+    view.sections
+        .iter()
+        .flat_map(|sec| sec.rows.iter())
+        .filter_map(|r| match r {
+            super::view_model::Row::Session(sr) => Some(sr.session.directory.clone()),
+            super::view_model::Row::Draft(_) => None,
+        })
+        .collect()
 }

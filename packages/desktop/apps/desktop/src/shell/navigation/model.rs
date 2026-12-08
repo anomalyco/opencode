@@ -34,6 +34,7 @@ pub struct NavSession {
     pub id: String,
     pub parent_id: Option<String>,
     pub title: String,
+    pub directory: String,
     pub project_id: Option<String>,
     pub project_name: String,
     pub branch: Option<String>,

@@ -470,11 +470,25 @@ pub fn meta_label(view: &RecentView, status: RecentStatus, created: i64, updated
     Some(format!("{}d", secs / 86_400))
 }
 
+/// Effective Recent arrangement: Server grouping with one server reads as no grouping, while
+/// the saved choice returns once a second server is visible (`recent-sessions.tsx:128-133`, `opencode#69105`).
+pub fn effective(s: &App) -> RecentView {
+    let mut view = current(s).clone();
+    if view.group_by == GroupBy::Server && crate::servers::registry::visible(s).len() < 2 {
+        view.group_by = GroupBy::None;
+    }
+    view
+}
+
 /// Opens `RecentViewMenu` anchored to `trigger_key`.
 pub fn open_menu(s: &mut App, trigger_key: String, tx: &mut Tx) {
-    let view = current(s).clone();
+    let multi_server = crate::servers::registry::visible(s).len() > 1;
+    let view = effective(s);
     let mut group_menu = Menu::new(t!("sidebar.recent.view.groupBy")).min_width(160.0);
     for g in GroupBy::GROUPED {
+        if g == GroupBy::Server && !multi_server {
+            continue;
+        }
         group_menu = group_menu.item(Item::new(format!("group:{}", g.name()), g.label()).checked(view.group_by == g));
     }
     group_menu = group_menu

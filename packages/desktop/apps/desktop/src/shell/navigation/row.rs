@@ -288,8 +288,18 @@ fn item_shows(sr: &SessionRow, ctx: &LayoutCtx<'_>, item: RowItem) -> bool {
     }
 }
 
+/// Beside a project name, the branch name shows in full or not at all: only the project name
+/// truncates, and when the branch name can't fit too it wraps out of the clipped line, leaving
+/// its icon (`fitsBranch`, `packages/app/src/shell/navigation/row.tsx`, `opencode#69104`).
+fn fits_branch(ctx: &LayoutCtx<'_>, line: &[RowItem]) -> bool {
+    line.contains(&RowItem::ProjectName)
+        && line.contains(&RowItem::Branch)
+        && !line.contains(&RowItem::Title)
+        && ctx.layout.form(FormItem::Branch) == ItemForm::Name
+}
+
 #[allow(clippy::too_many_arguments)]
-fn render_layout_item(
+fn push_layout_item(
     s: &App,
     p: &Pal,
     sr: &SessionRow,
@@ -298,11 +308,12 @@ fn render_layout_item(
     item: RowItem,
     title: &str,
     include_spinner: bool,
-) -> Option<El> {
+    out: &mut Vec<El>,
+) {
     let info = &sr.session;
     match item {
-        RowItem::ProjectIcon => None,
-        RowItem::Title => Some(
+        RowItem::ProjectIcon => {}
+        RowItem::Title => out.push(
             text(title.to_owned())
                 .font(if sr.selected { UI_MED } else { UI })
                 .color(if sr.archived { p.faint } else { p.text })
@@ -315,7 +326,7 @@ fn render_layout_item(
         RowItem::Time => {
             // Working/approval/question/failed replace the age; Unread keeps the age and shows its
             // dot at the end of line 1 (`SLOT_STATUSES`, `opencode#68891`).
-            if is_slot_status(sr.status) {
+            let el = if is_slot_status(sr.status) {
                 if !include_spinner && sr.status == Status::Working {
                     (line.len() == 1).then(|| el().size(0.0, 14.0))
                 } else {
@@ -324,24 +335,49 @@ fn render_layout_item(
             } else {
                 let age = crate::switcher::relative_time(s.now_minute_ms(), info.activity);
                 (!age.is_empty()).then(|| text(age).font(SUB_META).color(p.faint))
+            };
+            if let Some(node) = el {
+                out.push(node);
             }
         }
-        RowItem::ProjectName => (!ctx.under_project && !info.project_name.is_empty()).then(|| {
+        RowItem::ProjectName if !ctx.under_project && !info.project_name.is_empty() => {
             let label = text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate();
+            let min_w = if fits_branch(ctx, line) {
+                let natural = rune::text::measure(&info.project_name, &[], SUB_META, None).0
+                    + if ctx.named_project { 20.0 } else { 0.0 };
+                natural.min(56.0)
+            } else {
+                0.0
+            };
             if ctx.named_project {
                 let project = session_project(s, sr);
-                row()
-                    .gap(4.0)
-                    .center_y()
-                    .shrink()
-                    .min_w(0.0)
-                    .child(el().key("project-avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)))
-                    .child(label)
+                out.push(
+                    row()
+                        .gap(4.0)
+                        .center_y()
+                        .shrink()
+                        .min_w(min_w)
+                        .child(el().key("project-avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)))
+                        .child(label),
+                );
             } else {
-                label
+                out.push(label.shrink().min_w(min_w));
             }
-        }),
-        RowItem::Branch => info.branch.as_ref().map(|br| {
+        }
+        RowItem::ProjectName => {}
+        RowItem::Branch => {
+            let Some(br) = info.branch.as_ref() else { return };
+            if fits_branch(ctx, line) {
+                out.push(
+                    el().size(14.0, 16.0)
+                        .center()
+                        .help(br.clone())
+                        .help_above()
+                        .child(icon(&ic::BRANCH, 12.0).color(p.icon_muted)),
+                );
+                out.push(text(br.clone()).font(SUB_META).color(p.faint).single_line().dir(rune::Direction::Auto).ml(-3.0));
+                return;
+            }
             // A branch set to icon form still names itself when no project name shares its line.
             let show_name = ctx.layout.form(FormItem::Branch) == ItemForm::Name || !line.contains(&RowItem::ProjectName);
             let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
@@ -350,18 +386,20 @@ fn render_layout_item(
             } else {
                 r = r.help(br.clone()).help_above();
             }
-            r
-        }),
-        RowItem::Worktree => info.worktree.as_ref().map(|wt| {
-            let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted));
-            if ctx.layout.form(FormItem::Worktree) == ItemForm::Name {
-                r = r.child(text(wt.clone()).font(SUB_META).color(p.faint).truncate());
-            } else {
-                r = r.help(wt.clone()).help_above();
+            out.push(r);
+        }
+        RowItem::Worktree => {
+            if let Some(wt) = info.worktree.as_ref() {
+                let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted));
+                if ctx.layout.form(FormItem::Worktree) == ItemForm::Name {
+                    r = r.child(text(wt.clone()).font(SUB_META).color(p.faint).truncate());
+                } else {
+                    r = r.help(wt.clone()).help_above();
+                }
+                out.push(r);
             }
-            r
-        }),
-        RowItem::Server => (!ctx.under_server && ctx.servers.len() > 1).then(|| {
+        }
+        RowItem::Server if !ctx.under_server && ctx.servers.len() > 1 => {
             let name = server_name(s, ctx.servers, &info.server);
             let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
             if ctx.layout.form(FormItem::Server) == ItemForm::Name {
@@ -369,11 +407,13 @@ fn render_layout_item(
             } else {
                 r = r.help(name).help_above();
             }
-            r
-        }),
-        RowItem::Subagents => (info.running_children > 0).then(|| {
-            text(plural!("navigation.running", info.running_children)).font(SUB_META).color(p.faint).shrink().min_w(0.0).truncate()
-        }),
+            out.push(r);
+        }
+        RowItem::Server => {}
+        RowItem::Subagents if info.running_children > 0 => {
+            out.push(text(plural!("navigation.running", info.running_children)).font(SUB_META).color(p.faint).shrink().min_w(0.0).truncate());
+        }
+        RowItem::Subagents => {}
     }
 }
 
@@ -453,10 +493,10 @@ fn render_session_row(
         let build_stack = |include_spinner: bool| {
             let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
             for (line_idx, line) in lines.iter().enumerate() {
-                let mut cells: Vec<El> = line
-                    .iter()
-                    .filter_map(|&item| render_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner))
-                    .collect();
+                let mut cells: Vec<El> = Vec::with_capacity(line.len() + 2);
+                for &item in line {
+                    push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, &mut cells);
+                }
                 if line_idx == 0 {
                     if !line.contains(&RowItem::Title) {
                         cells.push(el().grow(1.0).shrink().min_w(0.0));
@@ -470,7 +510,11 @@ fn render_session_row(
                     }
                 }
                 if !cells.is_empty() {
-                    stack = stack.child(row().w_full().gap(6.0).center_y().children(cells));
+                    let mut line_row = row().w_full().gap(6.0).center_y();
+                    if fits_branch(&ctx, line) {
+                        line_row = line_row.h(16.0).wrap().clip_soft(0.0);
+                    }
+                    stack = stack.child(line_row.children(cells));
                 }
             }
             if sr.hidden_until_reply {
