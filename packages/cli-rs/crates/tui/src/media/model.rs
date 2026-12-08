@@ -134,7 +134,7 @@ pub fn user_media(user: &SessionMessageUser) -> Vec<MediaItem> {
                 PromptFileSource::Uri(source) if has_file_scheme(&source.uri) => Some(source.uri.clone()),
                 _ => None,
             };
-            let uri = format!("data:{};base64,{}", file.mime, file.data.0);
+            let uri = crate::routes::session::messages::images::attachment_uri(file);
             item(format!("{}:file:{index}", user.id.0), &file.mime, uri, file.name.clone(), source)
         })
         .collect()

@@ -77,7 +77,10 @@ fn fork(tui: &Tui, session: SessionID, message: Option<String>) {
                 }
             };
             if let Some(prompt) = prompt {
-                tui.prompt.drafts.save(Some(&info.id), Draft { prompt, cursor: u32::MAX });
+                let id = info.id.clone();
+                crate::routes::session::actions::read_back(&tui, prompt, move |tui, prompt| {
+                    tui.prompt.drafts.save(Some(&id), Draft { prompt, cursor: u32::MAX });
+                });
             }
             let id = info.id.clone();
             tui.data.remember(info);

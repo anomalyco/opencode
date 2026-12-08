@@ -1009,6 +1009,7 @@ string_type!(PromptBase64, "`Prompt.Base64`");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PromptFileAttachment {
+    #[serde(alias = "uri")]
     pub data: PromptBase64,
     pub mime: String,
     pub source: PromptFileSource,
