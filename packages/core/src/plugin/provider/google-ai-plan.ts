@@ -4,7 +4,6 @@ import { Model } from "@opencode/schema/model"
 import { Clock, Effect, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
 import { OauthDPoP } from "../../oauth/dpop.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
@@ -101,7 +100,6 @@ const decodeMetadata = Schema.decodeUnknownOption(Metadata)
 export const GoogleAIPlanPlugin = define({
   id: "opencode.provider.google-ai-plan",
   effect: Effect.fn(function* (ctx) {
-    if (!(yield* Flag.enabled("google_ai_plan"))) return
     const http = yield* HttpClient.HttpClient
     const integrations = yield* Integration.Service
     const credentials = yield* Credential.Service
