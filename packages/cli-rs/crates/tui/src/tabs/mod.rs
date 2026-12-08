@@ -117,6 +117,11 @@ pub struct Tabs {
 }
 
 impl Tabs {
+    /// Whether the terminal said that it lost the focus.
+    pub fn blurred(&self) -> bool {
+        self.focused.get() == Some(false)
+    }
+
     pub fn enabled(tui: &Tui) -> bool {
         tui.config().tabs.enabled
     }
