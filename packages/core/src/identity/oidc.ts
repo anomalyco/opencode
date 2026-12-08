@@ -11,10 +11,11 @@ import {
   type OAuthTokens,
 } from "@modelcontextprotocol/client"
 import type { ConfigIdentity } from "@opencode/schema/config/identity"
-import { Clock, Data, Deferred, Effect, Exit, Option, Schema } from "effect"
+import { Clock, Data, Deferred, Effect, Exit } from "effect"
 import { FetchHttpClient } from "effect/http"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { Credential } from "../credential.js"
+import { Identity } from "../identity.js"
 import { Integration } from "../integration.js"
 import { McpOAuth } from "../mcp/oauth.js"
 import { OauthLoopback } from "../oauth/loopback.js"
@@ -34,6 +35,7 @@ const rejections = new Set<string>([
 ])
 
 const DEFAULT_SCOPE = "openid"
+const UNKNOWN_LIFETIME = 60 * 60 * 1000
 
 export const authorize = (input: {
   readonly id: string
@@ -45,9 +47,7 @@ export const authorize = (input: {
     const name = identity.name
     const fetchFn = yield* fetchLike
     const metadata = yield* discover(identity, fetchFn)
-    const redirect = identity.redirect_uri ? URL.parse(identity.redirect_uri) : undefined
-    if (redirect === null)
-      return yield* Effect.fail(new Error(`Invalid redirect_uri for ${name}: ${identity.redirect_uri}`))
+    const redirect = yield* loopbackRedirect(identity)
     const path = redirect?.pathname ?? "/callback"
     const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
     const code = yield* Deferred.make<{ code: string; iss: string | undefined; response?: ServerResponse }, Error>()
@@ -61,6 +61,11 @@ export const authorize = (input: {
         return void response
           .writeHead(400, { "Content-Type": "text/html" })
           .end(OauthCallbackPage.error("Missing authorization code", { provider: name }))
+      // A request without this sign-in's state didn't come from its redirect, so it can't end the sign-in either.
+      if (params.get("state") !== state)
+        return void response
+          .writeHead(400, { "Content-Type": "text/html" })
+          .end(OauthCallbackPage.error("This link belongs to a different sign-in", { provider: name }))
       const fail = (reason: string, cancelled = false) => {
         Deferred.doneUnsafe(code, Exit.fail(new Error(reason)))
         response
@@ -71,7 +76,6 @@ export const authorize = (input: {
               : OauthCallbackPage.error(reason, { provider: name }),
           )
       }
-      if (params.get("state") !== state) return fail("OAuth state mismatch")
       const error = params.get("error_description") ?? params.get("error")
       if (error) return fail(error, params.get("error") === "access_denied")
       const value = params.get("code")
@@ -86,6 +90,8 @@ export const authorize = (input: {
       handler,
       inUse: (port) => `Port ${port} for the ${name} sign-in callback is in use`,
     })
+    if (redirect && Number(redirect.port) !== port)
+      return yield* Effect.fail(new Error(`The ${name} sign-in callback listens on ${port}, not ${redirect.port}`))
     const redirectUri = identity.redirect_uri ?? `http://127.0.0.1:${port}${path}`
     const clientInformation = client(identity)
     const started = yield* Effect.tryPromise({
@@ -144,9 +150,26 @@ export const authorize = (input: {
     }
   })
 
+// The identity provider sends the browser, and the code, to the redirect URI: it must reach this sign-in's listener.
+const loopbackRedirect = (identity: ConfigIdentity.Oidc) => {
+  if (!identity.redirect_uri) return Effect.succeed(undefined)
+  const url = URL.parse(identity.redirect_uri)
+  const invalid = (reason: string) =>
+    Effect.fail(new Error(`Invalid redirect_uri for ${identity.name}: ${identity.redirect_uri} ${reason}`))
+  if (!url || url.protocol !== "http:") return invalid("isn't an http:// URL")
+  if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") return invalid("isn't on 127.0.0.1 or localhost")
+  if (!url.port) return invalid("names no port")
+  if (identity.callback_port !== undefined && Number(url.port) !== identity.callback_port)
+    return invalid(`doesn't use callback_port ${identity.callback_port}`)
+  return Effect.succeed(url)
+}
+
 /** Renews a credential with its refresh token. Fails with RefreshRejected when only a new sign-in helps. */
 export const refresh = (identity: ConfigIdentity.Oidc, current: Credential.OAuth) =>
   Effect.gen(function* () {
+    // Never sends a refresh token to an issuer or client other than the one that issued it.
+    if (!Identity.owns(identity, current))
+      return yield* Effect.fail(new Error(`The credential wasn't issued by ${identity.issuer} for this client`))
     if (!current.refresh) return yield* new RefreshRejected({ message: "no refresh token" })
     const fetchFn = yield* fetchLike
     const metadata = yield* discover(identity, fetchFn)
@@ -195,36 +218,31 @@ const toCredential = (input: {
   readonly previous?: Credential.OAuth
 }) =>
   Effect.map(Clock.currentTimeMillis, (now) => {
-    // A refresh may leave the ID token out; the previous one stays until it expires.
+    // A refresh may leave the ID token out; the previous one is kept only while it is still valid.
     const previousID = input.previous?.metadata?.idToken
-    const idToken = input.tokens.id_token ?? (typeof previousID === "string" ? previousID : undefined)
-    const access = input.tokens.expires_in ? now + input.tokens.expires_in * 1000 : 0
-    const id = input.identity.token === "id" && idToken ? (expiry(idToken) ?? 0) : 0
+    const reusable = typeof previousID === "string" && (Identity.expiry(previousID) ?? 0) > now ? previousID : undefined
+    const idToken = input.tokens.id_token ?? reusable
+    const refresh = input.tokens.refresh_token ?? input.previous?.refresh ?? ""
+    // Without a lifetime, a JWT access token's own expiry applies. An opaque token is renewed hourly while there is a
+    // refresh token to renew it with, and otherwise sent until the gateway refuses it.
+    const access = input.tokens.expires_in
+      ? now + input.tokens.expires_in * 1000
+      : (Identity.expiry(input.tokens.access_token) ?? (refresh ? now + UNKNOWN_LIFETIME : 0))
+    const id = input.identity.token === "id" && idToken ? (Identity.expiry(idToken) ?? 0) : 0
     return Credential.OAuth.make({
       type: "oauth",
       methodID: input.methodID,
       access: input.tokens.access_token,
-      refresh: input.tokens.refresh_token ?? input.previous?.refresh ?? "",
-      // The token sent is renewed before it expires; 0 means the identity provider gave no lifetime.
+      refresh,
       expires: access && id ? Math.min(access, id) : access || id,
       metadata: {
+        // Binds the credential to this identity provider and client; see Identity.owns.
         issuer: input.identity.issuer,
+        client_id: input.identity.client_id,
         ...(input.tokens.scope ? { scope: input.tokens.scope } : {}),
         ...(idToken ? { idToken } : {}),
       },
     })
   })
-
-const decodeClaims = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ exp: Schema.optional(Schema.Number) })),
-)
-
-// The `exp` claim of a JWT, in milliseconds. The token is not verified: it came from the token endpoint directly.
-const expiry = (jwt: string) => {
-  const exp = Option.getOrUndefined(
-    decodeClaims(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")),
-  )?.exp
-  return exp === undefined ? undefined : exp * 1000
-}
 
 const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))

@@ -19,11 +19,14 @@ import { makePluginTestLayer } from "./plugin/fixture"
 const it = testEffect(
   makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
 )
-const off = testEffect(makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([]))]))
+// `all` turns on every flag that isn't opt-in only; identities is.
+const off = testEffect(
+  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "all" }))]),
+)
 
 const decode = Schema.decodeUnknownSync(Info)
 const document = (info: unknown) => new Document({ type: "document", info: decode(info) })
-const acme = Integration.ID.make("acme")
+const acme = Identity.integrationID("acme")
 
 /** Loads config documents and starts the identity and provider config plugins on them. */
 const configure = Effect.fn(function* (...infos: unknown[]) {
@@ -44,14 +47,22 @@ const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 const jwt = (claims: Record<string, unknown>) =>
   ["{}", JSON.stringify(claims), "sig"].map((part) => Buffer.from(part).toString("base64url")).join(".")
+const seconds = (offset: number) => Math.floor(Date.now() / 1000) + offset
 
 /** An OpenID Connect provider: discovery, an authorization endpoint that approves at once, and a token endpoint. */
 const identityProvider = () => {
   const state = {
-    challenges: [] as string[],
     tokens: [] as URLSearchParams[],
     refresh: "issue" as "issue" | "reject",
-    expiresIn: 3600,
+    /** The token response's expires_in; undefined leaves it out. */
+    expiresIn: 3600 as number | undefined,
+    /** When the ID token expires, in seconds from now. */
+    idExpiresIn: 3600,
+    /** Whether a refresh returns a new ID token. */
+    idOnRefresh: true,
+    /** Issues a JWT access token that expires after this many seconds instead of an opaque one. */
+    accessJwt: undefined as number | undefined,
+    refreshToken: true,
     issued: 0,
   }
   const server = Bun.serve({
@@ -71,7 +82,6 @@ const identityProvider = () => {
           code_challenge_methods_supported: ["S256"],
         })
       if (url.pathname === "/authorize") {
-        state.challenges.push(url.searchParams.get("code_challenge") ?? "")
         const redirect = new URL(url.searchParams.get("redirect_uri") ?? "")
         redirect.searchParams.set("code", "code-1")
         redirect.searchParams.set("state", url.searchParams.get("state") ?? "")
@@ -80,15 +90,21 @@ const identityProvider = () => {
       if (url.pathname === "/token" && request.method === "POST") {
         const body = new URLSearchParams(await request.text())
         state.tokens.push(body)
-        if (body.get("grant_type") === "refresh_token" && state.refresh === "reject")
+        const refreshing = body.get("grant_type") === "refresh_token"
+        if (refreshing && state.refresh === "reject")
           return Response.json({ error: "invalid_grant", error_description: "Session not active" }, { status: 400 })
         state.issued++
         return Response.json({
-          access_token: `access-${state.issued}`,
-          id_token: jwt({ sub: "user", exp: Math.floor(Date.now() / 1000) + 3600 }),
-          refresh_token: `refresh-${state.issued}`,
+          access_token:
+            state.accessJwt === undefined
+              ? `access-${state.issued}`
+              : jwt({ n: state.issued, exp: seconds(state.accessJwt) }),
+          ...(refreshing && !state.idOnRefresh
+            ? {}
+            : { id_token: jwt({ sub: "user", n: state.issued, exp: seconds(state.idExpiresIn) }) }),
+          ...(state.refreshToken ? { refresh_token: `refresh-${state.issued}` } : {}),
           token_type: "Bearer",
-          expires_in: state.expiresIn,
+          ...(state.expiresIn === undefined ? {} : { expires_in: state.expiresIn }),
         })
       }
       return new Response(null, { status: 404 })
@@ -97,14 +113,19 @@ const identityProvider = () => {
   return { server, state, issuer: server.url.origin }
 }
 
+const waitFor = Effect.fn(function* (integrationID: Integration.ID, attemptID: Integration.AttemptID) {
+  const integrations = yield* Integration.Service
+  return yield* integrations.oauth
+    .status({ integrationID, attemptID })
+    .pipe(Effect.repeat({ until: (value) => value.status !== "pending", schedule: Schedule.spaced("5 millis") }))
+})
+
 /** Signs in to an identity through its integration, as /connect does, with a browser that follows the redirects. */
 const signIn = Effect.fn(function* (integrationID: Integration.ID) {
   const integrations = yield* Integration.Service
   const attempt = yield* integrations.oauth.connect({ integrationID, methodID: Identity.METHOD })
   const page = yield* Effect.promise(() => fetch(attempt.url).then((response) => response.text()))
-  const status = yield* integrations.oauth
-    .status({ integrationID, attemptID: attempt.attemptID })
-    .pipe(Effect.repeat({ until: (value) => value.status !== "pending", schedule: Schedule.spaced("5 millis") }))
+  const status = yield* waitFor(integrationID, attempt.attemptID)
   return { attempt, page, status }
 })
 
@@ -112,6 +133,19 @@ const oidc = (issuer: string, fields: Record<string, unknown> = {}) => ({
   identities: {
     acme: { type: "oidc", name: "Acme SSO", issuer, client_id: "opencode", scope: "openid offline_access", ...fields },
   },
+})
+
+/** The identity's selected credential. */
+const saved = Effect.fn(function* () {
+  const credential = (yield* (yield* Credential.Service).list(acme)).at(-1)
+  if (credential?.value.type !== "oauth") throw new Error("Expected an OAuth credential")
+  return { id: credential.id, value: credential.value }
+})
+
+/** Makes the selected credential due for renewal. */
+const expire = Effect.fn(function* () {
+  const credential = yield* saved()
+  yield* (yield* Credential.Service).update(credential.id, { value: { ...credential.value, expires: 1 } })
 })
 
 describe("Identity", () => {
@@ -135,7 +169,7 @@ describe("Identity", () => {
     }),
   )
 
-  it.live("signs in through the identity's integration and renews the token before it expires", () =>
+  it.live("signs in through the identity's own integration and renews the token before it expires", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
       yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
@@ -146,11 +180,17 @@ describe("Identity", () => {
       const integrations = yield* Integration.Service
       const providers = yield* Provider.Service
 
-      // One integration for the identity, with one OAuth method; the provider has no integration of its own.
-      const integration = yield* integrations.get(acme)
-      expect(integration).toMatchObject({ name: "Acme SSO", methods: [{ type: "oauth", id: "oidc" }] })
+      // One integration for the identity, in its own namespace; the provider names the identity and has no
+      // integration of its own.
+      expect(yield* integrations.get(acme)).toMatchObject({
+        name: "Acme SSO",
+        methods: [{ type: "oauth", id: "oidc" }],
+      })
+      expect(yield* integrations.get(Integration.ID.make("acme"))).toBeUndefined()
       expect(yield* integrations.get(Integration.ID.make("acme-ai"))).toBeUndefined()
-      expect((yield* providers.get(Provider.ID.make("acme-ai")))?.integrationID).toBe(acme)
+      const provider = yield* providers.get(Provider.ID.make("acme-ai"))
+      expect(provider?.experimental?.identity).toBe("acme")
+      expect(provider?.integrationID).toBeUndefined()
 
       expect(yield* failure(identities.token("acme"))).toContain("Sign in to Acme SSO in /connect.")
 
@@ -163,6 +203,7 @@ describe("Identity", () => {
       expect(authorize.searchParams.get("code_challenge_method")).toBe("S256")
       expect(authorize.searchParams.has("resource")).toBe(false)
       expect(idp.state.tokens[0]?.get("code_verifier")).toBeTruthy()
+      expect((yield* saved()).value.metadata).toMatchObject({ issuer: idp.issuer, client_id: "opencode" })
 
       // Ten seconds is inside the renewal window, so the first use already renews it.
       expect(yield* identities.token("acme")).toBe("access-2")
@@ -176,27 +217,189 @@ describe("Identity", () => {
     }),
   )
 
-  it.live("sends the ID token when asked, and signs out when the refresh token is refused", () =>
+  it.live("uses only a credential issued by the identity's issuer for its client", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer))
+      const identities = yield* Identity.Service
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const foreign = (integrationID: Integration.ID, metadata: Record<string, unknown>) =>
+        credentials.create({
+          integrationID,
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Identity.METHOD,
+            access: "foreign-access",
+            refresh: "foreign-refresh",
+            expires: 1,
+            metadata,
+          }),
+        })
+
+      // A provider integration that happens to share the identity's name is never read.
+      yield* foreign(Integration.ID.make("acme"), { issuer: idp.issuer, client_id: "opencode" })
+      expect(yield* failure(identities.token("acme"))).toContain("Sign in to Acme SSO in /connect.")
+
+      // Credentials another definition of "acme" left behind: another issuer, or another client.
+      for (const metadata of [
+        { issuer: "https://elsewhere.test", client_id: "opencode" },
+        { issuer: idp.issuer, client_id: "someone-else" },
+      ]) {
+        const credential = yield* foreign(acme, metadata)
+        expect(yield* failure(identities.token("acme"))).toContain(
+          "The saved sign-in is for a different identity provider. Sign in to Acme SSO in /connect.",
+        )
+        // Neither through the identity nor through the integration's generic refresh is its refresh token sent.
+        const connection = {
+          type: "credential" as const,
+          id: credential.id,
+          label: credential.label,
+          method: "oauth" as const,
+        }
+        expect(yield* failure(integrations.connection.resolve(connection))).toContain("wasn't issued by")
+      }
+      expect(idp.state.tokens).toHaveLength(0)
+
+      yield* signIn(acme)
+      expect(yield* identities.token("acme")).toBe("access-1")
+    }),
+  )
+
+  it.live("sends the ID token only while it is valid", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
       yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
       yield* configure(oidc(idp.issuer, { token: "id" }))
       const identities = yield* Identity.Service
+      const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString())
+
+      yield* signIn(acme)
+      expect(claims(yield* identities.token("acme"))).toMatchObject({ sub: "user", n: 1 })
+
+      // A refresh without an ID token keeps the previous one while it is still valid.
+      idp.state.idOnRefresh = false
+      yield* expire()
+      expect(claims(yield* identities.token("acme"))).toMatchObject({ n: 1 })
+      expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
+    }),
+  )
+
+  it.live("asks to sign in again when a refresh brings no ID token and the old one expired", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer, { token: "id" }))
+      const identities = yield* Identity.Service
+
+      idp.state.idExpiresIn = -10
+      idp.state.idOnRefresh = false
+      yield* signIn(acme)
+      expect(yield* failure(identities.token("acme"))).toContain(
+        "The identity provider returned no ID token. Sign in to Acme SSO in /connect.",
+      )
+      expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
+    }),
+  )
+
+  it.live("invalidates only the refused sign-in and keeps it selected", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer))
+      const identities = yield* Identity.Service
       const credentials = yield* Credential.Service
 
       yield* signIn(acme)
-      const token = yield* identities.token("acme")
-      expect(token.split(".")).toHaveLength(3)
-      expect(JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString())).toMatchObject({ sub: "user" })
+      yield* signIn(acme)
+      const selected = yield* saved()
+      expect(yield* credentials.list(acme)).toHaveLength(2)
 
-      const [saved] = yield* credentials.list(acme)
-      if (saved?.value.type !== "oauth") throw new Error("Expected an OAuth credential")
-      yield* credentials.update(saved.id, { value: { ...saved.value, expires: 1 } })
+      yield* expire()
       idp.state.refresh = "reject"
       expect(yield* failure(identities.token("acme"))).toContain(
         "The sign-in expired. Sign in to Acme SSO in /connect.",
       )
-      expect(yield* credentials.list(acme)).toHaveLength(0)
+      // The other saved account doesn't take over, and the refused one is kept, unusable, until a new sign-in.
+      const after = yield* saved()
+      expect(after.id).toBe(selected.id)
+      expect(after.value).toMatchObject({ access: "", refresh: "", metadata: { rejected: true } })
+      expect(yield* credentials.list(acme)).toHaveLength(2)
+      const refreshes = idp.state.tokens.filter((body) => body.get("grant_type") === "refresh_token")
+      expect(yield* failure(identities.token("acme"))).toContain("The sign-in expired")
+      expect(idp.state.tokens.filter((body) => body.get("grant_type") === "refresh_token")).toEqual(refreshes)
+
+      idp.state.refresh = "issue"
+      yield* signIn(acme)
+      expect(yield* identities.token("acme")).toBe("access-3")
+    }),
+  )
+
+  it.live("renews a token without a lifetime by its JWT expiry, or hourly with a refresh token", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer))
+      const hour = 60 * 60 * 1000
+
+      idp.state.expiresIn = undefined
+      idp.state.accessJwt = 600
+      yield* signIn(acme)
+      expect((yield* saved()).value.expires).toBe(seconds(600) * 1000)
+
+      idp.state.accessJwt = undefined
+      const before = Date.now()
+      yield* signIn(acme)
+      const opaque = (yield* saved()).value.expires
+      expect(opaque).toBeGreaterThanOrEqual(before + hour)
+      expect(opaque).toBeLessThanOrEqual(Date.now() + hour)
+
+      // Without a refresh token, nothing could renew it: it is sent until the gateway refuses it.
+      idp.state.refreshToken = false
+      yield* signIn(acme)
+      expect((yield* saved()).value.expires).toBe(0)
+    }),
+  )
+
+  it.live("ignores a callback with another sign-in's state and completes on the real one", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* configure(oidc(idp.issuer))
+      const integrations = yield* Integration.Service
+      const attempt = yield* integrations.oauth.connect({ integrationID: acme, methodID: Identity.METHOD })
+      const callback = new URL(new URL(attempt.url).searchParams.get("redirect_uri") ?? "")
+      callback.searchParams.set("state", "forged")
+      callback.searchParams.set("code", "forged-code")
+      const forged = yield* Effect.promise(() => fetch(callback))
+      expect(forged.status).toBe(400)
+      expect((yield* integrations.oauth.status({ integrationID: acme, attemptID: attempt.attemptID })).status).toBe(
+        "pending",
+      )
+      expect(idp.state.tokens).toHaveLength(0)
+
+      yield* Effect.promise(() => fetch(attempt.url))
+      expect((yield* waitFor(acme, attempt.attemptID)).status).toBe("complete")
+    }),
+  )
+
+  it.live("refuses a redirect_uri that wouldn't reach the sign-in's listener", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      const integrations = yield* Integration.Service
+      for (const [fields, reason] of [
+        [{ redirect_uri: "https://sso-callback.acme.test/callback" }, "isn't an http:// URL"],
+        [{ redirect_uri: "http://sso-callback.acme.test:8080/callback" }, "isn't on 127.0.0.1 or localhost"],
+        [{ redirect_uri: "http://127.0.0.1/callback" }, "names no port"],
+        [{ redirect_uri: "http://127.0.0.1:19001/callback", callback_port: 19002 }, "doesn't use callback_port 19002"],
+      ] as const) {
+        yield* configure(oidc(idp.issuer, fields))
+        expect(
+          yield* failure(integrations.oauth.connect({ integrationID: acme, methodID: Identity.METHOD })),
+        ).toContain(reason)
+      }
     }),
   )
 
@@ -253,8 +456,10 @@ describe("Identity", () => {
       expect(yield* identities.token("due")).toBe("due-token")
       expect(yield* identities.token("due")).toBe("due-token")
       expect(yield* count()).toBe(4)
-      expect(yield* failure(identities.token("broken"))).toContain("Could not get a token for Broken: no session")
-      expect(yield* failure(identities.token("missing"))).toContain('Identity "missing" is not configured')
+      const broken = yield* failure(identities.token("broken"))
+      expect(broken).toContain("Could not get a token for Broken: the command exited with status 3")
+      expect(broken).not.toContain("no session")
+      expect(yield* failure(identities.token("missing"))).toContain('Identity "missing" isn\'t defined')
     }),
   )
 
@@ -280,7 +485,7 @@ describe("Identity", () => {
     }),
   )
 
-  off.effect("does nothing while the identities flag is off", () =>
+  off.effect("does nothing while the identities flag is off, which OPENCODE_FLAGS=all doesn't turn on", () =>
     Effect.gen(function* () {
       yield* configure(oidc("https://sso.acme.test"), {
         providers: { "acme-ai": { package: "@opencode/ai/providers/openai-compatible", identity: "acme" } },
@@ -294,7 +499,7 @@ describe("Identity", () => {
       expect((yield* integrations.get(Integration.ID.make("acme-ai")))?.methods).toEqual([
         { type: "key", label: "Manually enter API Key" },
       ])
-      expect((yield* providers.get(Provider.ID.make("acme-ai")))?.integrationID).toBeUndefined()
+      expect((yield* providers.get(Provider.ID.make("acme-ai")))?.experimental?.identity).toBeUndefined()
     }),
   )
 })

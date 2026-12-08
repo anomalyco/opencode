@@ -26,17 +26,19 @@ export const Plugin = define({
       if (!flags.current().identities.enabled) return
       for (const [id, identity] of Object.entries(Identity.configured(loaded.entries))) {
         if (identity.type !== "oidc") continue
-        integrations.update(id, (integration) => {
+        const integrationID = Identity.integrationID(id)
+        integrations.update(integrationID, (integration) => {
           integration.name = identity.name
         })
         integrations.method.update({
-          integrationID: id,
+          integrationID,
           method: { id: Identity.METHOD, type: "oauth", label: identity.name },
           authorize: () =>
             Effect.gen(function* () {
               const { IdentityOidc } = yield* Effect.promise(() => import("../../identity/oidc.js"))
               return yield* IdentityOidc.authorize({ id, identity, methodID: Identity.METHOD })
             }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+          // Refuses a credential issued for another issuer or client under this ID.
           refresh: (credential) =>
             Effect.gen(function* () {
               const { IdentityOidc } = yield* Effect.promise(() => import("../../identity/oidc.js"))

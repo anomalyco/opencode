@@ -17,6 +17,12 @@ import { Integration } from "./integration.js"
 /** The OAuth method every `oidc` identity registers on its integration. */
 export const METHOD = Integration.MethodID.make("oidc")
 
+/**
+ * The integration that holds an identity's credentials. It has a namespace of its own, so an identity named like a
+ * provider or MCP integration (`openai`, `litellm`) never reads or replaces that integration's credentials.
+ */
+export const integrationID = (id: string) => Integration.ID.make(`identity:${id}`)
+
 // Renew this close to expiry, like MCP OAuth, so short-lived tokens (Keycloak's default is 5 minutes) are not
 // renewed on every request.
 const REFRESH_AHEAD = Duration.seconds(30)
@@ -29,7 +35,7 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Identity
   identity: Schema.String,
 }) {
   override get message() {
-    return `Identity "${this.identity}" is not configured. Add it to "identities" in your config.`
+    return `Identity "${this.identity}" isn't defined. Add it to "identities" in your config.`
   }
 }
 
@@ -81,12 +87,42 @@ export const bearer = (
   Authorization: `Bearer ${token}`,
 })
 
+/**
+ * Whether a credential is a sign-in for this identity: made by its OAuth method for the same issuer and client. A
+ * credential another definition of the same ID left behind is never sent, nor its refresh token used.
+ */
+export const owns = (identity: ConfigIdentity.Oidc, credential: Credential.OAuth) =>
+  credential.methodID === METHOD &&
+  typeof credential.metadata?.issuer === "string" &&
+  credential.metadata.issuer.replace(/\/+$/, "") === identity.issuer.replace(/\/+$/, "") &&
+  credential.metadata.client_id === identity.client_id
+
+/** The credential a refused refresh leaves: still selected, so no other account takes over, but unusable. */
+export const invalidated = (credential: Credential.OAuth): Credential.OAuth => ({
+  ...credential,
+  access: "",
+  refresh: "",
+  expires: 0,
+  metadata: { ...credential.metadata, rejected: true },
+})
+
+const decodeClaims = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ exp: Schema.optional(Schema.Number) })),
+)
+
+/** The `exp` claim of a JWT in milliseconds, or undefined for a token that isn't a JWT or has none. Not verified. */
+export const expiry = (jwt: string) => {
+  const exp = Option.getOrUndefined(
+    decodeClaims(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")),
+  )?.exp
+  return exp === undefined ? undefined : exp * 1000
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const config = yield* Config.Service
     const flags = yield* Flag.Service
-    const integrations = yield* Integration.Service
     const credentials = yield* Credential.Service
     const processes = yield* AppProcess.Service
     const fetch = yield* FetchHttpClient.Fetch
@@ -104,43 +140,50 @@ const layer = Layer.effect(
       identity: ConfigIdentity.Oidc,
     ): Effect.fn.Return<string, SignInRequiredError | TokenError> {
       const signIn = (reason?: string) => new SignInRequiredError({ identity: id, name: identity.name, reason })
-      const connection = yield* integrations.connection.active(Integration.ID.make(id))
-      const saved = connection?.type === "credential" ? yield* credentials.get(connection.id) : undefined
+      const saved = (yield* credentials.list(integrationID(id))).at(-1)
       if (!saved || saved.value.type !== "oauth") return yield* signIn()
+      if (!owns(identity, saved.value)) return yield* signIn("The saved sign-in is for a different identity provider")
       const due = (current: Credential.OAuth, now: number) => Credential.expiring(current, now, REFRESH_AHEAD)
       const value = due(saved.value, yield* Clock.currentTimeMillis)
         ? yield* Effect.gen(function* () {
             const { IdentityOidc } = yield* Effect.promise(() => import("./identity/oidc.js"))
             return yield* credentials
               .refresh(saved.id, {
-                stale: due,
+                stale: (current, now) =>
+                  owns(identity, current) && current.metadata?.rejected !== true && due(current, now),
+                // Runs under the credential's refresh lock, so only the version the identity provider refused is
+                // invalidated, never one another process renewed meanwhile.
                 refresh: (current) =>
-                  IdentityOidc.refresh(identity, current).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+                  IdentityOidc.refresh(identity, current).pipe(
+                    Effect.catch((error) =>
+                      Predicate.isTagged(error, "IdentityOidc.RefreshRejected")
+                        ? Effect.logWarning("identity sign-in expired", { identity: id }).pipe(
+                            Effect.as(invalidated(current)),
+                          )
+                        : Effect.fail(error),
+                    ),
+                    Effect.provideService(FetchHttpClient.Fetch, fetch),
+                  ),
               })
               .pipe(
-                Effect.catch(
-                  (error): Effect.Effect<never, SignInRequiredError | TokenError> =>
-                    Predicate.isTagged(error, "IdentityOidc.RefreshRejected")
-                      ? Effect.logWarning("identity sign-in expired", { identity: id }).pipe(
-                          Effect.andThen(credentials.remove(saved.id)),
-                          Effect.andThen(Effect.fail(signIn("The sign-in expired"))),
-                        )
-                      : Effect.fail(
-                          new TokenError({
-                            identity: id,
-                            name: identity.name,
-                            detail: `renewing the token failed: ${error instanceof globalThis.Error ? error.message : String(error)}`,
-                          }),
-                        ),
+                Effect.mapError(
+                  (error) =>
+                    new TokenError({
+                      identity: id,
+                      name: identity.name,
+                      detail: `renewing the token failed: ${error instanceof globalThis.Error ? error.message : String(error)}`,
+                    }),
                 ),
               )
           })
         : saved.value
-      if (!value) return yield* signIn()
+      if (!value || !owns(identity, value)) return yield* signIn()
+      if (value.metadata?.rejected === true) return yield* signIn("The sign-in expired")
       if (identity.token !== "id") return value.access
       const idToken = value.metadata?.idToken
-      if (typeof idToken === "string" && idToken) return idToken
-      return yield* signIn("The identity provider returned no ID token")
+      if (typeof idToken !== "string" || !idToken) return yield* signIn("The identity provider returned no ID token")
+      if ((expiry(idToken) ?? 0) <= (yield* Clock.currentTimeMillis)) return yield* signIn("The ID token expired")
+      return idToken
     })
 
     const command = Effect.fnUntraced(function* (
@@ -160,11 +203,9 @@ const layer = Layer.effect(
           timeout: COMMAND_TIMEOUT,
           maxOutputBytes: 1024 * 1024,
         })
-        .pipe(Effect.mapError((error) => fail(error.message)))
-      if (result.exitCode !== 0)
-        return yield* fail(
-          result.stderr.toString("utf8").trim().slice(0, 500) || `the command exited ${result.exitCode}`,
-        )
+        .pipe(Effect.mapError(() => fail("the command failed to start or did not finish within 60 seconds")))
+      // Its output can hold secrets, so only the status is reported.
+      if (result.exitCode !== 0) return yield* fail(`the command exited with status ${result.exitCode}`)
       const output = parseOutput(result.stdout.toString("utf8"))
       if (!output) return yield* fail("the command printed no token")
       const expires = output.expires ?? now + Duration.toMillis(COMMAND_TTL)
@@ -225,5 +266,5 @@ function parseOutput(stdout: string) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Config.node, Flag.node, Integration.node, Credential.node, AppProcess.node, httpFetch],
+  deps: [Config.node, Flag.node, Credential.node, AppProcess.node, httpFetch],
 })
