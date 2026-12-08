@@ -31,7 +31,6 @@ export const goModels: GoModel[] = [
     name: "Gemini 4 Argon",
     requests: 220,
     allowance: 15,
-    featured: true,
   },
   { id: "glm-5.2", name: "GLM-5.2", requests: 880, allowance: 60 },
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", requests: 1050, allowance: 15 },

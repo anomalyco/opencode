@@ -1013,3 +1013,35 @@ it.effect("logs warnings on mid-link decrypt, frame, and decode failures but sta
     expect(JSON.stringify(decryptLogs[0]?.message)).toContain("BadMessage")
   }),
 )
+
+it.effect("round-trips binary wire payloads via native base64 and rejects malformed base64", () =>
+  Effect.sync(() => {
+    const encode = Schema.encodeSync(Machine.ToWorker)
+    const decodeTo = Schema.decodeUnknownSync(Machine.ToWorker)
+    const decodeFrom = Schema.decodeUnknownSync(Machine.FromWorker)
+
+    for (const payload of [new Uint8Array(0), randomBytes(257), randomBytes(256 * 1024 + 3)]) {
+      const message: Machine.ToWorker = {
+        type: "fs",
+        req: 1,
+        call: "write",
+        path: "/tmp/data.bin",
+        bytes: payload,
+      }
+      const encoded = encode(message)
+      expect(typeof (encoded as { bytes: unknown }).bytes).toBe("string")
+      const decoded = decodeTo(encoded)
+      expect(decoded).toEqual(message)
+    }
+
+    expect(() =>
+      decodeFrom({
+        type: "output",
+        id: "proc-1",
+        offset: 0,
+        stream: "stdout",
+        data: "not!valid*base64",
+      }),
+    ).toThrow()
+  }),
+)

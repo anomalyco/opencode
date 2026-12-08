@@ -18,6 +18,7 @@ import { sessionTabTitle } from "@/shell/titlebar/tab-title"
 import type {
   DraftKey,
   DraftRow,
+  FormItem,
   NavigationGroup,
   NavigationKey,
   NavServer,
@@ -551,13 +552,40 @@ function RowLines(props: {
 
   const inSlot = () => SLOT_STATUSES.includes(status()) && lines().some((line) => line.includes("time"))
 
-  const form = (item: "branch" | "server") => (props.ctx.narrow ? "icon" : props.layout.forms[item])
+  const form = (item: FormItem) => (props.ctx.narrow ? "icon" : props.layout.forms[item])
 
   // A branch set to show as an icon still names itself when no project name shares its line.
   const branchForm = (line: RowItem[]) => {
     if (form("branch") === "name") return "name"
 
     return !props.ctx.narrow && !line.includes("projectName") ? "name" : "icon"
+  }
+
+  // Beside a project name, the branch name shows in full or not at all: only the project name truncates, and when the
+  // branch name can't fit too it wraps out of a clipped run from the project name to the branch, leaving its icon and
+  // giving its room back to the project name. Only a worktree may sit between them, so nothing else can wrap out of
+  // the run; items outside it (status, time, subagents) keep their place.
+  const fitsBranch = (line: RowItem[]) => {
+    const start = line.indexOf("projectName")
+
+    const end = line.indexOf("branch")
+
+    return (
+      start !== -1 &&
+      start < end &&
+      line.slice(start + 1, end).every((item) => item === "worktree") &&
+      !line.includes("title") &&
+      branchForm(line) === "name"
+    )
+  }
+
+  const branchRun = (line: RowItem[]) =>
+    fitsBranch(line) ? ([line.indexOf("projectName"), line.indexOf("branch") + 1] as const) : undefined
+
+  const inBranchRun = (line: RowItem[], item: RowItem) => {
+    const run = branchRun(line)
+
+    return run !== undefined && line.indexOf(item) >= run[0] && line.indexOf(item) < run[1]
   }
 
   const age = () => {
@@ -630,7 +658,11 @@ function RowLines(props: {
       return (
         <span
           class="flex min-w-0 items-center gap-1.5"
-          classList={{ "max-w-[45%] shrink-0": !namedProject(), shrink: namedProject() }}
+          classList={{
+            "max-w-[45%] shrink-0": !namedProject() && !fitsBranch(line),
+            shrink: namedProject() && !fitsBranch(line),
+            "max-w-max shrink grow basis-14": fitsBranch(line),
+          }}
         >
           <Show when={namedProject()}>
             <span class="flex size-4 shrink-0 items-center justify-center">
@@ -643,14 +675,41 @@ function RowLines(props: {
         </span>
       )
 
+    if (item === "branch" && fitsBranch(line))
+      return (
+        <>
+          <Tooltip placement="top" value={session().branch}>
+            <span data-slot="navigation-row-meta" data-form="icon" class="flex shrink-0 items-center">
+              <Icon name="branch" size="small" class="shrink-0 text-v2-icon-icon-muted" />
+            </span>
+          </Tooltip>
+          <span data-slot="navigation-row-branch-name" dir="auto" class="-ms-1 shrink-0 whitespace-nowrap">
+            {session().branch}
+          </span>
+        </>
+      )
+
     if (item === "branch") return <Meta icon="branch" text={session().branch ?? ""} form={branchForm(line)} />
 
-    if (item === "worktree") return <Meta icon="outline-worktree" text={session().worktree ?? ""} form="icon" />
+    // In the branch run a long worktree name truncates instead of wrapping out with the branch.
+    if (item === "worktree")
+      return (
+        <Meta
+          icon="outline-worktree"
+          text={session().worktree ?? ""}
+          form={form("worktree")}
+          class={inBranchRun(line, "worktree") ? "max-w-[40%]" : undefined}
+        />
+      )
 
     if (item === "server") return <Meta icon="server" text={serverName()} form={form("server")} />
 
     if (item === "subagents")
-      return <Meta icon="fork" text={language.plural("navigation.running", running())} form="name" keep />
+      return (
+        <span data-slot="navigation-row-meta" data-form="name" class="max-w-[45%] min-w-0 shrink-0 truncate">
+          {language.plural("navigation.running", running())}
+        </span>
+      )
   }
 
   return (
@@ -669,7 +728,20 @@ function RowLines(props: {
               "ps-6": index() > 0 && iconLeads() && !props.flush,
             }}
           >
-            <For each={line}>{(item) => entry(item, line)}</For>
+            <Show when={branchRun(line)} fallback={<For each={line}>{(item) => entry(item, line)}</For>}>
+              {(run) => (
+                <>
+                  <For each={line.slice(0, run()[0])}>{(item) => entry(item, line)}</For>
+                  <span
+                    data-slot="navigation-row-branch-run"
+                    class="flex h-4 min-w-20 shrink-[1000] flex-wrap items-center gap-x-2 overflow-hidden"
+                  >
+                    <For each={line.slice(run()[0], run()[1])}>{(item) => entry(item, line)}</For>
+                  </span>
+                  <For each={line.slice(run()[1])}>{(item) => entry(item, line)}</For>
+                </>
+              )}
+            </Show>
             <Show when={index() === 0}>
               <Show when={!line.includes("title")}>
                 <span class="min-w-0 flex-1" />
@@ -688,7 +760,7 @@ function RowLines(props: {
 }
 
 /** An item with an icon, and its name unless it shows as an icon only; then the name is its tooltip. */
-function Meta(props: { icon: string; text: string; form: "icon" | "name"; keep?: boolean }) {
+function Meta(props: { icon: string; text: string; form: "icon" | "name"; class?: string }) {
   return (
     <Show
       when={props.form === "name"}
@@ -704,8 +776,7 @@ function Meta(props: { icon: string; text: string; form: "icon" | "name"; keep?:
       <span
         data-slot="navigation-row-meta"
         data-form="name"
-        class="flex min-w-0 items-center gap-1"
-        classList={{ shrink: !props.keep, "max-w-[45%] shrink-0": props.keep }}
+        class={`flex min-w-0 shrink items-center gap-1 ${props.class ?? ""}`}
       >
         <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
         <span dir="auto" class="min-w-0 truncate">

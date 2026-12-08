@@ -26,13 +26,14 @@ import {
   TransportError,
   ToolResultValue,
   type ContentPart,
+  type HttpMiddleware,
   type LLMRequest,
   type Media,
   type ToolDefinition,
   type ToolMessage,
   type UsageInput,
 } from "@opencode/ai/effect"
-import { Api, ProviderShared, RequestExecutor, type HttpMiddleware } from "@opencode/ai/internal"
+import { Api, ProviderShared, RequestExecutor } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Cause, Context, Effect, Layer, Option, Schema, Scope, Stream, Struct } from "effect"
 import { makeParser } from "effect/encoding/Sse"
@@ -425,6 +426,8 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       native: projected.settings,
     },
     compatibility: info.compatibility,
+    capabilities:
+      info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },
   })
 }
 

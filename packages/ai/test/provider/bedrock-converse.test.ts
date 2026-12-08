@@ -1856,15 +1856,9 @@ describe("Bedrock Converse route", () => {
         expect(headers.get("authorization")).toContain("Credential=AKIACHAINEXAMPLE/")
         expect(headers.get("authorization")).toContain("/ap-southeast-2/bedrock/aws4_request")
       }
-      const rejected = yield* ai
-        .generate({
-          ...baseRequest,
-          model: AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model(
-            "anthropic.claude-3-5-sonnet-20240620-v1:0",
-          ),
-        })
-        .pipe(Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))), Effect.flip)
-      expect(String(rejected.message)).toContain("Amazon Bedrock SigV4 auth does not accept apiKey")
+      expect(() =>
+        AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0"),
+      ).toThrow("Amazon Bedrock SigV4 auth does not accept apiKey")
     }).pipe(
       withProcessEnv({
         ...noAmbientAWS,
@@ -1878,11 +1872,14 @@ describe("Bedrock Converse route", () => {
 
   it.effect("derives the endpoint region from AWS_REGION then AWS_DEFAULT_REGION", () =>
     Effect.gen(function* () {
-      const target = AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
-      const fromRegion = yield* captureRequest(target)
+      const target = () =>
+        AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
+      const fromRegion = yield* captureRequest(target())
       expect(new URL(fromRegion.url).origin).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com")
 
-      const fromDefault = yield* captureRequest(target).pipe(withProcessEnv({ AWS_REGION: undefined }))
+      const fromDefault = yield* Effect.suspend(() => captureRequest(target())).pipe(
+        withProcessEnv({ AWS_REGION: undefined }),
+      )
       expect(new URL(fromDefault.url).origin).toBe("https://bedrock-runtime.us-gov-west-1.amazonaws.com")
     }).pipe(withProcessEnv({ ...noAmbientAWS, AWS_REGION: "eu-central-1", AWS_DEFAULT_REGION: "us-gov-west-1" })),
   )

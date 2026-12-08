@@ -5,7 +5,6 @@ import { AI, ai, LanguageModel, Media, Message, ProviderID, ToolRuntime } from "
 import { tool } from "@opencode/ai/effect"
 import { Api } from "../src/api.js"
 import { Auth } from "../src/route/auth.js"
-import { RequestExecutor } from "../src/route/executor.js"
 import { Framing } from "../src/route/framing.js"
 import { Protocol } from "../src/route/protocol.js"
 import { openai } from "@opencode/ai/providers"
@@ -211,10 +210,10 @@ const FakeEcho = {
   }),
 }
 
-// 7. Run the fake provider offline. `RequestExecutor.middleware` sees every HTTP
+// 7. Run the fake provider offline. `AI.middleware` sees every HTTP
 // request before it is sent; here it answers with two SSE frames instead of
 // calling the network.
-const fakeExecutor = RequestExecutor.middleware((request) =>
+const fakeClients = AI.middleware((request) =>
   Effect.succeed(
     HttpClientResponse.fromWeb(
       request,
@@ -248,8 +247,8 @@ const generateImage = Effect.gen(function* () {
   yield* Media.write(response.images[0], "tutorial-image.jpg").pipe(Effect.provide(NodeFileSystem.layer))
 })
 
-// Provide every modality client and the HTTP request executor once with
-// `AI.fetchLayer`; `AI.layerWith(executor)` swaps the executor, as the
+// Provide every modality client and its HTTP client once with
+// `AI.fetchLayer`; `AI.middleware` hooks every request, as the
 // fake example does. One example runs at a time so the tutorial does not spend
 // tokens on every path.
 const examples: Record<string, Effect.Effect<void, unknown, AI.Services>> = {
@@ -268,4 +267,4 @@ const name = process.argv[2] ?? "tools"
 if (!Object.hasOwn(examples, name))
   throw new Error(`Unknown example ${name}; pick one of ${Object.keys(examples).join(", ")}`)
 
-Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? AI.layerWith(fakeExecutor) : AI.fetchLayer)))
+Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? fakeClients : AI.fetchLayer)))

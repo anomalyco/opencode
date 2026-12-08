@@ -16,6 +16,7 @@ pub struct TextPart {
     root: View,
     markdown: Markdown,
     _links: Rc<Links>,
+    /// Hook-free until the text first may hold inline math or a session ID.
     find: FindMarkdown,
     streaming: Cell<bool>,
     /// The videos the text names, under it, while the transcript shows media.
@@ -29,8 +30,9 @@ pub struct TextPart {
 
 impl TextPart {
     pub fn new(cx: &Context<'_>) -> Self {
-        let markdown = opencode_ui::markdown::view(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
-        let links = session_links::attach(cx.tui, &markdown, cx.renderers);
+        let markdown =
+            opencode_ui::markdown::view_without_hook(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
+        let links = session_links::clicks(cx.tui, &markdown);
         let body = View::new(cx.app).padding_edge(Edge::Left, 3).shrink(0.0).child(&markdown);
         let images = Images::new(cx, 3);
         let root = View::new(cx.app).column().shrink(0.0).child(&body).child(images.root());
@@ -45,7 +47,7 @@ impl TextPart {
             root,
             markdown,
             _links: links,
-            find: FindMarkdown::default(),
+            find: FindMarkdown::hook_free(),
             streaming: Cell::new(true),
             images,
             asked: RefCell::default(),
@@ -102,6 +104,12 @@ impl TextPart {
     ) {
         let text = part.text.trim();
         self.root.visible(!text.is_empty());
+        if self.find.is_hook_free()
+            && (opencode_ui::markdown::may_hold_math(text, cx.renderers) || text.contains("ses_"))
+        {
+            self._links.hook(cx.tui, cx.renderers);
+            self.find.hooked();
+        }
         self.markdown.conceal(cx.conceal);
         let streaming = message.time.completed.is_none();
         if cx.find.is_some() && !text.is_empty() && self.markdown.with_markdown(str::is_empty) {

@@ -70,6 +70,8 @@ impl Client {
     endpoint!(" `GET /api/experimental/session/:sessionID/export` (`export`)", experimental_session_export, experimental_session_export_call, data, ExperimentalSessionExportOutput, input: ExperimentalSessionExportInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/skill` (`skill`)", experimental_session_skill, experimental_session_skill_call, empty, (), input: ExperimentalSessionSkillInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/wait` (`wait`)", experimental_session_wait, experimental_session_wait_call, empty, (), input: ExperimentalSessionWaitInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/context/usage` (`contextUsage`)", experimental_session_context_usage, experimental_session_context_usage_call, data, ExperimentalSessionContextUsageOutput, input: ExperimentalSessionContextUsageInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/context/raw` (`contextRaw`)", experimental_session_context_raw, experimental_session_context_raw_call, data, ExperimentalSessionContextRawOutput, input: ExperimentalSessionContextRawInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/instructions/entries` (`instructions.entry.list`)", experimental_session_instructions_entry_list, experimental_session_instructions_entry_list_call, data, ExperimentalSessionInstructionsEntryListOutput, input: ExperimentalSessionInstructionsEntryListInput);
     endpoint!(" `PUT /api/experimental/session/:sessionID/instructions/entries/:key` (`instructions.entry.put`)", experimental_session_instructions_entry_put, experimental_session_instructions_entry_put_call, empty, (), input: ExperimentalSessionInstructionsEntryPutInput);
     endpoint!(" `DELETE /api/experimental/session/:sessionID/instructions/entries/:key` (`instructions.entry.remove`)", experimental_session_instructions_entry_remove, experimental_session_instructions_entry_remove_call, empty, (), input: ExperimentalSessionInstructionsEntryRemoveInput);
@@ -110,6 +112,8 @@ impl Client {
     endpoint!(" `DELETE /api/experimental/mcp/:server` (`remove`)", experimental_mcp_remove, experimental_mcp_remove_call, empty, (), input: ExperimentalMcpRemoveInput);
     endpoint!(" `POST /api/experimental/mcp/:server/connect` (`connect`)", experimental_mcp_connect, experimental_mcp_connect_call, empty, (), input: ExperimentalMcpConnectInput);
     endpoint!(" `POST /api/experimental/mcp/:server/disconnect` (`disconnect`)", experimental_mcp_disconnect, experimental_mcp_disconnect_call, empty, (), input: ExperimentalMcpDisconnectInput);
+    endpoint!(" `POST /api/experimental/mcp/:server/app/resource` (`app.resource`)", experimental_mcp_app_resource, experimental_mcp_app_resource_call, json, ExperimentalMcpAppResourceOutput, input: ExperimentalMcpAppResourceInput);
+    endpoint!(" `POST /api/experimental/mcp/:server/app/call` (`app.call`)", experimental_mcp_app_call, experimental_mcp_app_call_call, json, ExperimentalMcpAppCallOutput, input: ExperimentalMcpAppCallInput);
     endpoint!(" `POST /api/experimental/client-mcp/token` (`client.token`)", experimental_mcp_client_token, experimental_mcp_client_token_call, json, ExperimentalMcpClientTokenOutput, input: ExperimentalMcpClientTokenInput);
     endpoint!(" `GET /api/credential` (`list`)", credential_list, credential_list_call, data, CredentialListOutput);
     endpoint!(" `POST /api/credential` (`create`)", credential_create, credential_create_call, data, CredentialCreateOutput, input: CredentialCreateInput);

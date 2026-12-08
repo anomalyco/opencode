@@ -49,6 +49,8 @@
 "experimental.session.export":{"method":"GET","path":"/api/experimental/session/:sessionID/export","fields":[["sessionID","params",false,"string"],["sanitize","query",true,"boolean?"]],"body":null,"reply":"data"},
 "experimental.session.skill":{"method":"POST","path":"/api/experimental/session/:sessionID/skill","fields":[["sessionID","params",false,"string"],["id","payload",false,null],["resume","payload",true,null]],"body":"object","reply":"empty"},
 "experimental.session.wait":{"method":"POST","path":"/api/experimental/session/:sessionID/wait","fields":[["sessionID","params",false,"string"]],"body":null,"reply":"empty"},
+"experimental.session.contextUsage":{"method":"GET","path":"/api/experimental/session/:sessionID/context/usage","fields":[["sessionID","params",false,"string"],["topItems","query",true,"number?"],["includeText","query",true,"boolean?"]],"body":null,"reply":"data"},
+"experimental.session.contextRaw":{"method":"GET","path":"/api/experimental/session/:sessionID/context/raw","fields":[["sessionID","params",false,"string"],["includePrompt","query",true,"boolean?"]],"body":null,"reply":"data"},
 "experimental.session.instructions.entry.list":{"method":"GET","path":"/api/experimental/session/:sessionID/instructions/entries","fields":[["sessionID","params",false,"string"]],"body":null,"reply":"data"},
 "experimental.session.instructions.entry.put":{"method":"PUT","path":"/api/experimental/session/:sessionID/instructions/entries/:key","fields":[["sessionID","params",false,"string"],["key","params",false,"string"],["value","payload",false,null]],"body":"object","reply":"empty"},
 "experimental.session.instructions.entry.remove":{"method":"DELETE","path":"/api/experimental/session/:sessionID/instructions/entries/:key","fields":[["sessionID","params",false,"string"],["key","params",false,"string"]],"body":null,"reply":"empty"},
@@ -83,6 +85,8 @@
 "experimental.mcp.remove":{"method":"DELETE","path":"/api/experimental/mcp/:server","fields":[["server","params",false,"string"],["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"empty"},
 "experimental.mcp.connect":{"method":"POST","path":"/api/experimental/mcp/:server/connect","fields":[["server","params",false,"string"],["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"empty"},
 "experimental.mcp.disconnect":{"method":"POST","path":"/api/experimental/mcp/:server/disconnect","fields":[["server","params",false,"string"],["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"empty"},
+"experimental.mcp.app.resource":{"method":"POST","path":"/api/experimental/mcp/:server/app/resource","fields":[["server","params",false,"string"],["location","query",true,"{ directory: string? }?"],["sessionID","payload",false,null],["uri","payload",false,null]],"body":"object","reply":"json"},
+"experimental.mcp.app.call":{"method":"POST","path":"/api/experimental/mcp/:server/app/call","fields":[["server","params",false,"string"],["location","query",true,"{ directory: string? }?"],["sessionID","payload",false,null],["name","payload",false,null],["arguments","payload",true,null]],"body":"object","reply":"json"},
 "experimental.mcp.client.token":{"method":"POST","path":"/api/experimental/client-mcp/token","fields":[["location","query",true,"{ directory: string? }?"],["name","query",false,"string"],["x-opencode-ticket","headers",true,"string?"]],"body":null,"reply":"json"},
 "credential.list":{"method":"GET","path":"/api/credential","fields":[],"body":null,"reply":"data"},
 "credential.create":{"method":"POST","path":"/api/credential","fields":[["id","payload",true,null],["integrationID","payload",false,null],["label","payload",true,null],["value","payload",false,null],["activate","payload",true,null]],"body":"object","reply":"data"},
@@ -198,5 +202,5 @@
 "experimental.flag.get":{"method":"GET","path":"/api/experimental/flag","fields":[["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"json"},
 "config.get":{"method":"GET","path":"/api/config","fields":[["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"json"},
 "config.shells":{"method":"GET","path":"/api/config/shell","fields":[],"body":null,"reply":"json"},
-"experimental.config.update":{"method":"PATCH","path":"/api/experimental/config","fields":[["shell","payload",true,null],["agents","payload",true,null]],"body":"object","reply":"empty"}
+"experimental.config.update":{"method":"PATCH","path":"/api/experimental/config","fields":[["shell","payload",true,null],["agents","payload",true,null],["experimental","payload",true,null]],"body":"object","reply":"empty"}
 }

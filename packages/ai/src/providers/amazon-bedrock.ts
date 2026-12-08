@@ -33,7 +33,7 @@ const mantleMessages = {
 
 /**
  * Amazon Bedrock: Converse on `bedrock-runtime`, and Responses, Chat Completions and Anthropic Messages on Bedrock
- * Mantle. The region and `AWS_BEARER_TOKEN_BEDROCK` are read when a request is sent.
+ * Mantle. The region is read when a model is made, and `AWS_BEARER_TOKEN_BEDROCK` when a request is sent.
  */
 export const amazonBedrock = (
   input: Provider.Settings<BedrockConverse.OptionsInput> & {

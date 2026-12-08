@@ -267,6 +267,66 @@ describe("SessionModelRequest.unsupportedParts", () => {
       ],
     })
   })
+
+  test("repairs mismatched image MIME from magic bytes and rejects empty, invalid base64, or unsupported formats", () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64")
+    const gif = Buffer.from("GIF89a").toString("base64")
+    const pdf = Buffer.from("%PDF-1.7").toString("base64")
+    const accepts = capabilities(["text", "image"])
+
+    const messages = [
+      Message.user([
+        { type: "media", media: Media.base64(jpeg, "image/png"), filename: "photo.png" },
+        { type: "media", media: Media.base64(gif, "image/png"), filename: "anim.png" },
+        { type: "media", media: Media.base64("", "image/png"), filename: "empty.png" },
+        { type: "media", media: Media.base64("not!valid!b64", "image/png"), filename: "bad.png" },
+      ]),
+      Message.tool(
+        ToolResultPart.make({
+          id: "call_1",
+          name: "mcp_screenshot",
+          result: {
+            type: "content",
+            value: [
+              { type: "file", uri: `data:image/png;base64,${jpeg}`, mime: "image/png", name: "shot.png" },
+              { type: "file", uri: `data:image/png;base64,${pdf}`, mime: "image/png", name: "fake.png" },
+            ],
+          },
+        }),
+      ),
+    ]
+
+    // Valid BMP stays intact on models that accept image/bmp.
+    const bmp = Buffer.alloc(18)
+    bmp.set([0x42, 0x4d], 0)
+    bmp.writeUInt32LE(54, 10)
+    bmp.writeUInt32LE(40, 14)
+    const bmpMsg = [
+      Message.user({ type: "media", media: Media.base64(bmp.toString("base64"), "image/bmp"), filename: "ok.bmp" }),
+    ]
+    expect(unsupportedParts(bmpMsg, capabilities(["text", "image/bmp"]))[0]).toBe(bmpMsg[0])
+
+    const result = unsupportedParts(messages, accepts, "xai")
+    expect(result[0]?.content).toMatchObject([
+      { type: "media", filename: "photo.png", media: { mediaType: "image/jpeg" } },
+      TextPart.make('ERROR: Cannot read "anim.png" (this model does not support image/gif input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "empty.png" (the image data is empty or not valid base64). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "bad.png" (the image data is empty or not valid base64). Inform the user.'),
+    ])
+    expect(result[1]?.content[0]).toMatchObject({
+      type: "tool-result",
+      result: {
+        type: "content",
+        value: [
+          { type: "file", mime: "image/jpeg", uri: `data:image/jpeg;base64,${jpeg}`, name: "shot.png" },
+          {
+            type: "text",
+            text: 'ERROR: Cannot read "fake.png" (unsupported image format: application/pdf). Inform the user.',
+          },
+        ],
+      },
+    })
+  })
 })
 
 describe("SessionModelRequest.unsupportedParts audio and video", () => {

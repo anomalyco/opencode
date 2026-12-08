@@ -49,6 +49,8 @@
 "experimental.session.export":{"sessionID":"s0","sanitize":true},
 "experimental.session.skill":{"sessionID":"s0","id":"s0","resume":true},
 "experimental.session.wait":{"sessionID":"s0"},
+"experimental.session.contextUsage":{"sessionID":"s0","topItems":2,"includeText":true},
+"experimental.session.contextRaw":{"sessionID":"s0","includePrompt":true},
 "experimental.session.instructions.entry.list":{"sessionID":"s0"},
 "experimental.session.instructions.entry.put":{"sessionID":"s0","key":"s0","value":"any"},
 "experimental.session.instructions.entry.remove":{"sessionID":"s0","key":"s0"},
@@ -83,6 +85,8 @@
 "experimental.mcp.remove":{"server":"s0","location":{"directory":"s3"}},
 "experimental.mcp.connect":{"server":"s0","location":{"directory":"s3"}},
 "experimental.mcp.disconnect":{"server":"s0","location":{"directory":"s3"}},
+"experimental.mcp.app.resource":{"server":"s0","location":{"directory":"s3"},"sessionID":"s0","uri":"s0"},
+"experimental.mcp.app.call":{"server":"s0","location":{"directory":"s3"},"sessionID":"s0","name":"s0","arguments":{"key":"any"}},
 "experimental.mcp.client.token":{"location":{"directory":"s3"},"name":"s0","x-opencode-ticket":"s1"},
 "credential.list":{},
 "credential.create":{"id":"s0","integrationID":"s0","label":"s0","value":{"type":"oauth","methodID":"s2","refresh":"s2","access":"s2","expires":2,"metadata":{"key":"any"}},"activate":true},
@@ -198,5 +202,5 @@
 "experimental.flag.get":{"location":{"directory":"s3"}},
 "config.get":{"location":{"directory":"s3"}},
 "config.shells":{},
-"experimental.config.update":{"shell":"s1","agents":{"title":{"model":"s3"}}}
+"experimental.config.update":{"shell":"s1","agents":{"title":{"model":"s3"}},"experimental":{"mcp_apps":true}}
 }

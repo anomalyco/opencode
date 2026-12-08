@@ -3,12 +3,14 @@
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use opencode_api::generated::{
-    ExperimentalSessionWaitInput, SessionBackgroundInput, SessionInboxDelivery, SessionInfo, SessionInterruptInput,
-    SessionMessageAssistantContentItem, SessionMessageUser, SessionRevertCommitInput, SessionRevertStageInput,
+    ExperimentalSessionWaitInput, MessageListInput, MessageListInputOrder, SessionBackgroundInput,
+    SessionInboxDelivery, SessionInboxListInput, SessionInfo, SessionInterruptInput,
+    SessionMessageAssistantContentItem, SessionMessageID, SessionMessageUser, SessionRevertClearInput,
+    SessionRevertCommitInput, SessionRevertStageInput,
 };
 use opencode_local::cli_config::Permissions;
 use opencode_local::jsonl::empty_prompt;
-use opencode_plugin::slot;
+use opencode_plugin::{abi, slot};
 use opencode_store::SessionStatus;
 use opencode_store::location::Location;
 use opencode_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
@@ -148,13 +150,27 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
     let client = tui.data.client().clone();
     let target = session.clone();
     tui.app.spawn(
-        async move { client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session }).await },
+        async move {
+            client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session.clone() }).await?;
+            // Read from the server: the user may have left the tab meanwhile, and the store may drop its transcript.
+            let input = MessageListInput {
+                session_id: session,
+                limit: Some(20),
+                order: Some(MessageListInputOrder::Desc),
+                ..Default::default()
+            };
+            client.message_list(&input).await
+        },
         bind!(tui, |tui, _, result| {
-            if let Err(error) = result {
-                interrupt_error(&tui, &error);
-                return;
-            }
-            let Some(message) = tui.data.read(|state| unanswered_prompt(state.messages(&target))) else {
+            let mut newest = match result {
+                Ok(page) => page.data,
+                Err(error) => {
+                    interrupt_error(&tui, &error);
+                    return;
+                }
+            };
+            newest.reverse();
+            let Some(message) = unanswered_prompt(&newest) else {
                 return;
             };
             let prompt = crate::routes::session::actions::restored(
@@ -166,28 +182,49 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
                     message.skills.as_deref(),
                 ),
             );
-            let client = tui.data.client().clone();
-            let session = target.clone();
-            let id = message.id;
-            tui.app.spawn(
-                async move {
-                    // The model called no tool, so any file that changed meanwhile is the user's own edit.
-                    client
-                        .session_revert_stage(&SessionRevertStageInput {
-                            session_id: session.clone(),
-                            message_id: id,
-                            files: Some(false),
-                        })
-                        .await?;
-                    // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead
-                    // of leaving a "reverted" notice to redo from.
-                    client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await
-                },
-                bind!(tui, |tui, _, result| match result {
-                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
-                    Err(error) => interrupt_error(&tui, &error),
-                }),
-            );
+            // The commit releases the prompt's `media:` files, so their bytes are read back first.
+            let (session, id) = (target.clone(), message.id);
+            crate::routes::session::actions::read_back(&tui, prompt, true, move |tui, prompt| {
+                commit_take_back(tui, session, id, prompt);
+            });
+        }),
+    );
+}
+
+/// Reverts prompt `id` for good and puts `prompt` back in the composer, unless a prompt was admitted while the
+/// interrupt settled: the commit would delete it from the inbox without a trace. The composer was empty and nothing
+/// waited when the take-back began, so anything in the inbox now came since.
+fn commit_take_back(tui: &Tui, session: SessionID, id: SessionMessageID, prompt: Value) {
+    if tui.data.read(|state| !state.pending(&session).is_empty()) {
+        return;
+    }
+    let client = tui.data.client().clone();
+    let target = session.clone();
+    tui.app.spawn(
+        async move {
+            // The model called no tool, so any file that changed meanwhile is the user's own edit.
+            client
+                .session_revert_stage(&SessionRevertStageInput {
+                    session_id: session.clone(),
+                    message_id: id,
+                    files: Some(false),
+                })
+                .await?;
+            // The store may not have the admission yet; the server's inbox has it. Checked last, just before the
+            // commit, and a staged revert is undone.
+            let inbox = client.session_inbox_list(&SessionInboxListInput { session_id: session.clone() }).await?;
+            if !inbox.is_empty() {
+                client.session_revert_clear(&SessionRevertClearInput { session_id: session }).await?;
+                return Ok(false);
+            }
+            // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of
+            // leaving a "reverted" notice to redo from.
+            client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await.map(|()| true)
+        },
+        bind!(tui, |tui, _, result| match result {
+            Ok(true) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
+            Ok(false) => {}
+            Err(error) => interrupt_error(&tui, &error),
         }),
     );
 }
@@ -253,6 +290,10 @@ pub struct Inner {
     pub(crate) mode: Cell<Mode>,
     pub(crate) placeholder: Cell<usize>,
     pub(crate) prompt: RefCell<Value>,
+    /// Counts restores and resets, so kept files read again for an earlier draft are not put in this one.
+    restores: Cell<u64>,
+    /// While kept files are read again: the restore they belong to, and a submit that waits for them.
+    pub(crate) kept: RefCell<Option<(u64, Option<SessionInboxDelivery>)>>,
     interrupt: Cell<u32>,
     interrupt_timer: Cell<Option<TimerId>>,
     pub(crate) submitting: Cell<bool>,
@@ -474,6 +515,8 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         mode: Cell::new(Mode::Normal),
         placeholder: Cell::new(rand::random::<u32>() as usize),
         prompt: RefCell::new(empty_prompt()),
+        restores: Cell::new(0),
+        kept: RefCell::new(None),
         interrupt: Cell::new(0),
         interrupt_timer: Cell::new(None),
         submitting: Cell::new(false),
@@ -540,11 +583,11 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         let cursor = crate::features::system_commands::cursor(&tui.config());
         inner.textarea.cursor_style(cursor.0, cursor.1);
         inner.staging.set_animations(opencode_ui::motion::enabled(tui.config().info.animations));
-        inner.relayout(tui);
+        inner.relayout(tui, &abi::Changed::everything());
     }));
     inner.layers.borrow_mut().push(settings);
     let resize = tui.app.on_resize(bind!(inner, |inner, _, _, _| if let Some(tui) = inner.tui.upgrade() {
-        inner.relayout(&tui);
+        inner.relayout(&tui, &abi::Changed { size: true, ..abi::Changed::default() });
     }));
     let app = tui.app.clone();
     inner.layers.borrow_mut().push(Disposer::new(move || {
@@ -573,38 +616,44 @@ impl Inner {
         };
         self.textarea.set_text(&text);
         *self.prompt.borrow_mut() = prompt;
+        self.restores.set(self.restores.get() + 1);
         parts::restore(self);
         self.set_mode(mode);
         self.parts_changed();
         self.read_kept();
     }
 
-    /// Reads again, on a worker, the files history or the stash kept as local paths, so sending has their bytes; a
-    /// file that cannot be read is left out when the prompt is sent.
+    /// Reads again, on a worker, the files history or the stash kept as local paths, so sending has their bytes, and
+    /// restarts the grace window of the kept media (`keepPromptMedia`). A submit meanwhile waits for them; a file that
+    /// cannot be read is left out when the prompt is sent.
     fn read_kept(&self) {
         let prompt = self.prompt.borrow().clone();
-        let kept = prompt["files"].as_array().is_some_and(|files| {
-            files.iter().any(|file| {
-                file["uri"].as_str().is_some_and(|uri| uri.starts_with("file:")) && file["path"].is_string()
-            })
-        });
-        if !kept {
+        let files = prompt["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if !files.iter().any(|file| file["path"].is_string()) {
+            self.kept.take();
             return;
         }
-        let weak = self.this.clone();
-        self.app.spawn(
-            async move { tokio::task::spawn_blocking(move || super::media::read_kept(&prompt)).await.unwrap_or_default() },
-            move |_, read| {
-                let Some(inner) = weak.upgrade() else { return };
-                let mut prompt = inner.prompt.borrow_mut();
-                for (index, uri, data) in read {
-                    let file = &mut prompt["files"][index];
-                    if file["uri"].as_str() == Some(uri.as_str()) {
-                        file["uri"] = Value::String(data);
-                    }
-                }
-            },
-        );
+        let kept = files.iter().any(|file| file["uri"].as_str().is_some_and(|uri| uri.starts_with("file:")));
+        let restore = self.restores.get();
+        *self.kept.borrow_mut() = kept.then_some((restore, None));
+        let (weak, state) = (self.this.clone(), self.tui.upgrade().and_then(|tui| tui.state_dir()));
+        let read = move || {
+            if let Some(state) = state {
+                super::media::keep(&prompt, &state);
+            }
+            if kept { super::media::read_kept(&prompt) } else { Vec::new() }
+        };
+        self.app.spawn(async move { tokio::task::spawn_blocking(read).await.unwrap_or_default() }, move |_, read| {
+            let Some(inner) = weak.upgrade().filter(|inner| inner.restores.get() == restore) else { return };
+            let waiting = inner.kept.take().and_then(|(_, waiting)| waiting);
+            let changed = super::media::put_kept(&mut inner.prompt.borrow_mut(), read);
+            if changed {
+                inner.parts_changed();
+            }
+            if let Some(delivery) = waiting {
+                super::submit::submit(&inner, delivery);
+            }
+        });
     }
 
     pub(crate) fn set_text(&self, text: &str) {
@@ -630,6 +679,8 @@ impl Inner {
         }
         self.history.reset();
         *self.prompt.borrow_mut() = empty_prompt();
+        self.restores.set(self.restores.get() + 1);
+        self.kept.take();
         self.parts.clear();
         self.textarea.set_text("");
         self.parts_changed();
@@ -718,10 +769,10 @@ impl Inner {
             .is_some_and(|session| tui.data.read(|state| state.status(session)) == SessionStatus::Running)
     }
 
-    /// Whether the footer shows the directory and branch, which a click opens. A running reply takes their place.
-    /// Quiet, a session leaves them to the sidebar's footer; the home screen's prompt stays as it is.
-    fn shows_location(&self, tui: &Tui) -> bool {
-        !self.running(tui) && !(self.session.is_some() && tui.settings.experiment("quiet-chrome"))
+    /// Whether the footer shows the directory and branch, which a click opens: on the home screen. A session leaves them
+    /// to the sidebar's footer.
+    fn shows_location(&self) -> bool {
+        self.session.is_none()
     }
 
     pub(crate) fn location(&self, tui: &Tui) -> Location {
@@ -833,7 +884,7 @@ impl Inner {
                 (theme.text.base, theme.text.muted)
             };
             vec!["esc ".fg(key), (if armed { "again to interrupt" } else { "interrupt" }).fg(label)]
-        } else if !self.shows_location(tui) {
+        } else if !self.shows_location() {
             Vec::new()
         } else {
             let home = opencode_local::paths::home();
@@ -912,12 +963,11 @@ impl Inner {
         *spinner = Some(mounted);
     }
 
-    /// Repaints after a change outside the store, the terminal size or the settings, which the footer slots read too.
-    fn relayout(&self, tui: &Tui) {
+    /// Repaints after a change outside the store, the terminal size or the settings, which the footer slots read too:
+    /// a resize tells them only the size changed, so they do not read the whole session again at each step of a drag.
+    fn relayout(&self, tui: &Tui, changed: &abi::Changed) {
         self.refresh(tui);
-        crate::plugins::host::changed(tui, &Changes::everything(&tui.data), |changed| {
-            self.footer_slots.borrow().1.iter().for_each(|slot| slot.sync(tui, changed));
-        });
+        self.footer_slots.borrow().1.iter().for_each(|slot| slot.sync(tui, Some(changed)));
     }
 
     fn mount_footer(&self, tui: &Tui) {
@@ -1036,7 +1086,7 @@ fn connect_location(inner: &Rc<Inner>) {
     inner.footer.on_hover(bind!(inner, |prompt, _, hovered| {
         prompt.hovered.set(hovered);
         if let Some(tui) = prompt.tui.upgrade() {
-            prompt.footer.mouse_pointer(opencode_ui::click_pointer(prompt.shows_location(&tui)));
+            prompt.footer.mouse_pointer(opencode_ui::click_pointer(prompt.shows_location()));
             prompt.refresh(&tui);
         }
     }));
@@ -1045,7 +1095,7 @@ fn connect_location(inner: &Rc<Inner>) {
             return;
         }
         let Some(tui) = prompt.tui.upgrade() else { return };
-        if prompt.shows_location(&tui) {
+        if prompt.shows_location() {
             crate::dialogs::working_directory::show(&tui, &prompt.location(&tui).directory);
         }
     }));

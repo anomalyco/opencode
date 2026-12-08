@@ -75,9 +75,14 @@ export function resetLayout() {
 
 /** Drops repeated items (first wins), appends missing ones to Hidden and moves a hidden Title to the end of Line 1. */
 /** Layouts saved before Line 3 existed have none. */
-type StoredLayout = Omit<RowLayout, "line3"> & { line3?: RowItem[] }
+/** A layout as settings stored it: saved before Line 3, or before Worktree could show its name. */
+type StoredLayout = Omit<RowLayout, "line3" | "forms"> & {
+  line3?: RowItem[]
+  forms: Omit<RowLayout["forms"], "worktree"> & { worktree?: ItemForm }
+}
 
-const complete = (layout: StoredLayout): layout is RowLayout => layout.line3 !== undefined
+const complete = (layout: StoredLayout): layout is RowLayout =>
+  layout.line3 !== undefined && layout.forms.worktree !== undefined
 
 export function normalizeLayout(layout: StoredLayout | undefined): RowLayout {
   if (!layout) return resetLayout()
