@@ -36,7 +36,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
     expect(result.status).toBe(200)
     expect(result.body).toEqual({
       location: expect.objectContaining({ directory: result.project }),
-      data: { full_codemode: true, mcp_apps: false },
+      data: { full_codemode: true, mcp_apps: true },
     })
   }),
 )
@@ -53,7 +53,7 @@ it.live("follows the project's opencode.json", () =>
     const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: true } } })
     const off = yield* request({ channel: "dev", project: { experimental: { full_codemode: false } } })
     expect(on.body.data).toEqual({ full_codemode: true, mcp_apps: false })
-    expect(off.body.data).toEqual({ full_codemode: false, mcp_apps: false })
+    expect(off.body.data).toEqual({ full_codemode: false, mcp_apps: true })
   }),
 )
 
@@ -66,7 +66,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
     })
     const off = yield* request({ channel: "dev", overrides: "-full_codemode" })
     expect(on.body.data).toEqual({ full_codemode: true, mcp_apps: false })
-    expect(off.body.data).toEqual({ full_codemode: false, mcp_apps: false })
+    expect(off.body.data).toEqual({ full_codemode: false, mcp_apps: true })
   }),
 )
 
