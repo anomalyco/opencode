@@ -280,24 +280,23 @@ export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layo
               </For>
             </div>
           </DragDropProvider>
-          <Show when={!sameLayout(layout(), DEFAULT_ROW_LAYOUT)}>
-            <Button
-              variant="ghost"
-              size="small"
-              icon="outline-reset"
-              class="ms-[68px] self-start"
-              data-action="navigation-layout-reset"
-              onClick={() => update(() => resetLayout())}
-            >
-              {language.t("navigation.layout.reset")}
-            </Button>
-          </Show>
           <span class="sr-only" aria-live="polite">
             {announcement()}
           </span>
         </div>
       </DialogBody>
       <DialogFooter>
+        <Show when={!sameLayout(layout(), DEFAULT_ROW_LAYOUT)}>
+          <Button
+            variant="ghost"
+            icon="outline-reset"
+            class="me-auto"
+            data-action="navigation-layout-reset"
+            onClick={() => update(() => resetLayout())}
+          >
+            {language.t("navigation.layout.reset")}
+          </Button>
+        </Show>
         <Button variant="ghost" onClick={() => dialog.close()}>
           {language.t("common.cancel")}
         </Button>
