@@ -469,8 +469,8 @@ describe("SessionSearchIndex", () => {
   it.effect("keeps the index and triggers live across every migration since session_part", () =>
     Effect.gen(function* () {
       // The index needs session_part, so it can exist from that migration on; every later one runs over it.
-      // A future migration that rebuilds a source table fails here under legacy_alter_table = OFF unless it drops
-      // the search objects and clears kv['session.search'].
+      // DatabaseMigration detaches the view and triggers automatically if a migration rebuilds a source table;
+      // this assertion confirms existing migrations leave them attached without forcing a rebuild.
       const first = migrations.findIndex((migration) => migration.id.endsWith("_session_part")) + 1
       const db = yield* database((db) => DatabaseMigration.applyOnly(db, migrations.slice(0, first)))
       yield* db.run("PRAGMA legacy_alter_table = OFF")
@@ -488,6 +488,269 @@ describe("SessionSearchIndex", () => {
       expect(yield* SessionSearchIndex.state(db)).toMatchObject({ status: "done" })
       yield* addMessages(db, sessionA, [user("2", "live prompt")], 2)
       expect(yield* find(db, "migrated live")).toEqual([id("1"), id("2"), sessionA])
+    }),
+  )
+
+  const searchView = (db: Db) =>
+    db.get<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'view' AND name = 'session_search_source'`)
+
+  const rebuildMessageStatements = (filter = "") => [
+    `CREATE TABLE \`__new_session_message\` (
+      \`id\` text PRIMARY KEY,
+      \`session_id\` text NOT NULL,
+      \`type\` text NOT NULL,
+      \`seq\` integer NOT NULL,
+      \`time_created\` integer NOT NULL,
+      \`time_updated\` integer NOT NULL,
+      \`data\` text NOT NULL,
+      \`note\` text DEFAULT '' NOT NULL,
+      CONSTRAINT \`fk_session_message_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
+    );`,
+    `INSERT INTO \`__new_session_message\` (\`id\`, \`session_id\`, \`type\`, \`seq\`, \`time_created\`, \`time_updated\`, \`data\`)
+      SELECT \`id\`, \`session_id\`, \`type\`, \`seq\`, \`time_created\`, \`time_updated\`, \`data\` FROM \`session_message\` ${filter};`,
+    `DROP TABLE \`session_message\`;`,
+    `ALTER TABLE \`__new_session_message\` RENAME TO \`session_message\`;`,
+  ]
+
+  for (const layout of ["compact", "text"] as const)
+    it.effect(
+      `detaches on declarative session_message rebuild under legacy_alter_table = OFF and rebuilds without ghost hits (${layout})`,
+      () =>
+        Effect.gen(function* () {
+          const db = yield* database()
+          yield* db.run("PRAGMA legacy_alter_table = OFF")
+          yield* addSession(db, sessionA, "kept session title")
+          yield* addMessages(db, sessionA, [user("kept", "keptword"), user("dropped", "ghostword")])
+          yield* index(db, layout)
+          expect(yield* find(db, "keptword ghostword")).toEqual([id("dropped"), id("kept")])
+
+          yield* DatabaseMigration.applyOnly(db, [
+            {
+              id: "test_rebuild_session_message",
+              foreignKeys: false,
+              statements: rebuildMessageStatements(`WHERE id <> '${id("dropped")}'`),
+            },
+          ])
+
+          expect(yield* triggers(db)).toBe(0)
+          expect(yield* searchView(db)).toBeUndefined()
+
+          expect(yield* SessionSearchIndex.ensure(db)).toMatchObject({
+            status: "ready",
+            state: { status: "building", layout },
+          })
+          yield* build(db)
+          expect(yield* triggers(db)).toBeGreaterThan(0)
+          expect(yield* searchView(db)).toEqual({ name: "session_search_source" })
+          expect(yield* find(db, "keptword")).toEqual([id("kept")])
+          expect(yield* find(db, "ghostword")).toEqual([])
+
+          // Restored triggers track subsequent writes live.
+          yield* addMessages(db, sessionA, [user("after", "freshword")], 3)
+          expect(yield* find(db, "freshword")).toEqual([id("after")])
+        }),
+    )
+
+  it.effect(
+    "detaches on imperative rebuilds of session_v2, session_message, and session_part under legacy_alter_table = OFF",
+    () =>
+      Effect.gen(function* () {
+        const db = yield* database()
+        yield* db.run("PRAGMA legacy_alter_table = OFF")
+        yield* addSession(db, sessionA, "imperative title")
+        yield* addMessages(db, sessionA, [user("1", "imperative msg"), assistant("2", [])])
+        yield* addParts(db, id("2"), [text("imperative part")])
+        yield* index(db)
+
+        // Imperative session_message double-rebuild (same root page reuse cannot mask detach).
+        yield* DatabaseMigration.applyOnly(db, [
+          {
+            id: "test_imperative_double_rebuild_message",
+            foreignKeys: false,
+            up: (tx) =>
+              Effect.gen(function* () {
+                for (const statement of rebuildMessageStatements()) yield* tx.run(statement)
+                yield* tx.run("CREATE TABLE __tmp_session_message AS SELECT * FROM session_message")
+                yield* tx.run("DROP TABLE session_message")
+                yield* tx.run("ALTER TABLE __tmp_session_message RENAME TO session_message")
+              }),
+          },
+        ])
+        expect(yield* triggers(db)).toBe(0)
+        expect(yield* searchView(db)).toBeUndefined()
+        expect(yield* SessionSearchIndex.ensure(db)).toMatchObject({ status: "ready", state: { status: "building" } })
+        yield* build(db)
+
+        // Multi-statement imperative session_part rebuild.
+        yield* DatabaseMigration.applyOnly(db, [
+          {
+            id: "test_imperative_rebuild_part",
+            foreignKeys: false,
+            up: (tx) =>
+              tx.run(
+                `CREATE TABLE __new_session_part AS SELECT * FROM session_part;
+               DROP TABLE session_part;
+               ALTER TABLE __new_session_part RENAME TO session_part;`,
+              ),
+          },
+        ])
+        expect(yield* triggers(db)).toBe(0)
+        expect(yield* searchView(db)).toBeUndefined()
+        expect(yield* SessionSearchIndex.ensure(db)).toMatchObject({ status: "ready", state: { status: "building" } })
+        yield* build(db)
+
+        // Imperative session_v2 rebuild (referenced by both view and session_search_part_delete trigger).
+        yield* DatabaseMigration.applyOnly(db, [
+          {
+            id: "test_imperative_rebuild_session",
+            foreignKeys: false,
+            up: (tx) =>
+              Effect.gen(function* () {
+                yield* tx.run("CREATE TABLE __new_session_v2 AS SELECT * FROM session_v2")
+                yield* tx.run("DROP TABLE session_v2")
+                yield* tx.run("ALTER TABLE __new_session_v2 RENAME TO session_v2")
+              }),
+          },
+        ])
+        expect(yield* triggers(db)).toBe(0)
+        expect(yield* searchView(db)).toBeUndefined()
+        expect(yield* SessionSearchIndex.ensure(db)).toMatchObject({ status: "ready", state: { status: "building" } })
+        yield* build(db)
+        expect(yield* find(db, "imperative")).toEqual([id("1"), id("2"), sessionA])
+      }),
+  )
+
+  it.effect("keeps view and triggers intact without rebuilding on unrelated and data-only migrations", () =>
+    Effect.gen(function* () {
+      const db = yield* database()
+      yield* db.run("PRAGMA legacy_alter_table = OFF")
+      yield* addSession(db, sessionA, "stable title")
+      yield* addMessages(db, sessionA, [user("1", "keepme"), user("2", "removeme")])
+      yield* index(db)
+      const count = yield* triggers(db)
+      const writes = yield* ftsWrites(db)
+
+      yield* DatabaseMigration.applyOnly(db, [
+        {
+          id: "test_unrelated_ddl",
+          statements: [
+            "CREATE TABLE unrelated_foo (id text PRIMARY KEY, label text)",
+            "CREATE TABLE __new_unrelated_foo (id text PRIMARY KEY, label text NOT NULL DEFAULT '')",
+            "DROP TABLE unrelated_foo",
+            "ALTER TABLE __new_unrelated_foo RENAME TO unrelated_foo",
+            "ALTER TABLE session_v2 ADD COLUMN temp_unindexed text",
+            "ALTER TABLE session_v2 RENAME COLUMN temp_unindexed TO temp_unindexed_v2",
+            "ALTER TABLE session_v2 DROP COLUMN temp_unindexed_v2",
+          ],
+        },
+      ])
+
+      expect(yield* triggers(db)).toBe(count)
+      expect(yield* searchView(db)).toEqual({ name: "session_search_source" })
+      expect(yield* ftsWrites(db)).toEqual(writes)
+      expect(yield* SessionSearchIndex.ensure(db)).toMatchObject({ status: "ready", state: { status: "done" } })
+
+      // Data-only migrations keep triggers attached so updates and deletes stay indexed with no rebuild.
+      yield* DatabaseMigration.applyOnly(db, [
+        {
+          id: "test_data_migration",
+          statements: [
+            `UPDATE session_message SET data = '${JSON.stringify({ text: "updatedword", time: { created: 1000 } })}' WHERE id = '${id("1")}'`,
+            `DELETE FROM session_message WHERE id = '${id("2")}'`,
+          ],
+        },
+      ])
+
+      expect(yield* triggers(db)).toBe(count)
+      expect(yield* searchView(db)).toEqual({ name: "session_search_source" })
+      expect(yield* SessionSearchIndex.ensure(db)).toMatchObject({ status: "ready", state: { status: "done" } })
+      expect(yield* find(db, "keepme removeme")).toEqual([])
+      expect(yield* find(db, "updatedword")).toEqual([id("1")])
+    }),
+  )
+
+  it.effect("rolls back search detach on failed rebuild migration and detaches on error retry or snapshot change", () =>
+    Effect.gen(function* () {
+      const db = yield* database()
+      yield* db.run("PRAGMA legacy_alter_table = OFF")
+      yield* addSession(db, sessionA, "rollback title")
+      yield* addMessages(db, sessionA, [user("1", "rollbackword")])
+      yield* index(db)
+      const count = yield* triggers(db)
+
+      const failed = yield* DatabaseMigration.applyOnly(db, [
+        {
+          id: "test_failing_rebuild",
+          foreignKeys: false,
+          up: (tx) =>
+            Effect.gen(function* () {
+              for (const statement of rebuildMessageStatements()) yield* tx.run(statement)
+              yield* Effect.fail(new Error("abort migration"))
+            }),
+        },
+      ]).pipe(Effect.exit)
+      expect(Exit.isFailure(failed)).toBe(true)
+      expect(yield* triggers(db)).toBe(count)
+      expect(yield* searchView(db)).toEqual({ name: "session_search_source" })
+      expect(yield* SessionSearchIndex.ensure(db)).toMatchObject({ status: "ready", state: { status: "done" } })
+
+      // Commented DROP TABLE bypasses the regex; error retry still detaches under legacy_alter_table = OFF.
+      yield* DatabaseMigration.applyOnly(db, [
+        {
+          id: "test_commented_drop_off",
+          foreignKeys: false,
+          statements: [
+            "CREATE TABLE __new_session_message AS SELECT * FROM session_message",
+            "DROP /* comment */ TABLE session_message",
+            "ALTER TABLE __new_session_message RENAME TO session_message",
+          ],
+        },
+      ])
+      expect(yield* triggers(db)).toBe(0)
+      expect(yield* searchView(db)).toBeUndefined()
+      yield* SessionSearchIndex.ensure(db)
+      yield* build(db)
+
+      // Under legacy_alter_table = ON (macOS default), snapshot comparison cleans up orphaned view/triggers.
+      yield* db.run("PRAGMA legacy_alter_table = ON")
+      yield* DatabaseMigration.applyOnly(db, [
+        {
+          id: "test_commented_drop_on",
+          foreignKeys: false,
+          statements: [
+            "CREATE TABLE __new_session_message AS SELECT * FROM session_message",
+            "DROP /* comment */ TABLE session_message",
+            "ALTER TABLE __new_session_message RENAME TO session_message",
+          ],
+        },
+      ])
+      expect(yield* triggers(db)).toBe(0)
+      expect(yield* searchView(db)).toBeUndefined()
+      yield* SessionSearchIndex.ensure(db)
+      yield* build(db)
+
+      // Renaming or dropping an indexed column under legacy_alter_table = OFF detaches cleanly.
+      yield* db.run("PRAGMA legacy_alter_table = OFF")
+      yield* DatabaseMigration.applyOnly(db, [
+        {
+          id: "test_rename_indexed_column",
+          statements: ["ALTER TABLE session_v2 RENAME COLUMN title TO heading"],
+        },
+      ])
+      expect(yield* triggers(db)).toBe(0)
+      expect(yield* searchView(db)).toBeUndefined()
+      yield* db.run("ALTER TABLE session_v2 RENAME COLUMN heading TO title")
+      yield* SessionSearchIndex.ensure(db)
+      yield* build(db)
+
+      yield* DatabaseMigration.applyOnly(db, [
+        {
+          id: "test_drop_indexed_column",
+          statements: ["ALTER TABLE session_v2 DROP COLUMN title"],
+        },
+      ])
+      expect(yield* triggers(db)).toBe(0)
+      expect(yield* searchView(db)).toBeUndefined()
     }),
   )
 
