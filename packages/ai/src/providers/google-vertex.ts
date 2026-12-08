@@ -4,6 +4,7 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
+import { GoogleTranscription } from "../protocols/google-transcription.js"
 import { GoogleVertexEmbedContent, type VertexOptionsInput } from "../protocols/google-vertex-embed-content.js"
 import {
   GoogleVertexPredictEmbeddings,
@@ -172,14 +173,14 @@ const mistral = {
 /**
  * Google Vertex AI in `project` and `location`, which fall back to `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`,
  * `GCP_PROJECT`, `GCLOUD_PROJECT` and `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `VERTEX_LOCATION`, then
- * `global`. Gemini, Interactions, images and embeddings also take an Express Mode `apiKey`, or
+ * `global`. Gemini, Interactions, images, transcription and embeddings also take an Express Mode `apiKey`, or
  * `GOOGLE_VERTEX_API_KEY` when neither credentials nor a project or location are configured; every other API uses an
  * `accessToken` or Application Default Credentials. The environment is read when a request is sent.
  */
 export const googleVertex = (
   input: Provider.Settings<GeminiNativeOptionsInput> &
     Location &
-    // Gemini, Interactions, images and embeddings take project credentials or an Express Mode API key.
+    // Gemini, Interactions, images, transcription and embeddings take project credentials or an Express Mode API key.
     (| { readonly accessToken?: string; readonly apiKey?: never }
       | { readonly accessToken?: never; readonly apiKey?: string }
     ) = {},
@@ -293,6 +294,7 @@ export const googleVertex = (
         }),
       ],
       image: GoogleImages.api.with({ baseURL: publisher, auth }),
+      transcription: GoogleTranscription.api.with({ baseURL: publisher, auth }),
       embedding: [
         // `gemini-embedding-001` takes one text per `:predict` request.
         GoogleVertexPredictEmbeddings.api.with<VertexEmbeddingOptions>({
