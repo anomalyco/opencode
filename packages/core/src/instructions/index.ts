@@ -37,6 +37,8 @@ export interface Source {
   readonly initial: (value: Schema.Json) => string | undefined
   readonly changed: (previous: Schema.Json, current: Schema.Json) => string | undefined
   readonly removed: (previous: Schema.Json) => string | undefined
+  /** A change this source has nothing to say about still advances the stored value. */
+  readonly advanceUntold: boolean
 }
 
 export declare namespace Source {
@@ -50,6 +52,11 @@ export declare namespace Source {
       readonly changed: (previous: A, current: A) => string | undefined
       readonly removed?: (previous: A) => string | undefined
     }
+    /**
+     * Set when the source's silent changes change nothing the model needs, such as a reordering, so the stored value
+     * (and the baseline after a compaction) follows them. Otherwise only what the model was told advances.
+     */
+    readonly advanceUntold?: boolean
   }
 }
 
@@ -94,6 +101,7 @@ export function make<A>(source: Source.Definition<A>): List {
   return [
     {
       key: source.key,
+      advanceUntold: source.advanceUntold === true,
       read: source.read.pipe(
         Effect.map((value) => {
           if (isUnavailable(value)) return unavailable

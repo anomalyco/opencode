@@ -229,7 +229,37 @@ describe("InstructionState", () => {
     }),
   )
 
-  it.effect("commits nothing for a change with no text, so every later update has a notice", () =>
+  it.effect("commits nothing for a change with no text, then commits the next change with its notice", () =>
+    Effect.gen(function* () {
+      const sessionID = SessionSchema.ID.make("ses_instruction_untold")
+      const { db, events } = yield* setup(sessionID)
+      let value = "a:visible"
+      // Only the part before the colon is ever told.
+      const instructions = Instructions.make({
+        key: Instructions.Key.make("test/untold"),
+        codec: Schema.toCodecJson(Schema.String),
+        read: Effect.sync(() => value),
+        render: {
+          initial: (current) => current.split(":")[0]!,
+          changed: (previous, current) =>
+            previous.split(":")[0] === current.split(":")[0] ? undefined : current.split(":")[0]!,
+        },
+      })
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      value = "a:hidden"
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      expect(yield* instructionEvents(db, sessionID)).toHaveLength(1)
+      expect((yield* InstructionState.current(db, sessionID))?.["test/untold"]).toBe(Instructions.hash("a:visible"))
+
+      value = "b:hidden"
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      const committed = yield* instructionEvents(db, sessionID)
+      expect(committed.map((event) => event.data.text)).toEqual([undefined, "b"])
+      expect(yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)).toHaveLength(1)
+    }),
+  )
+
+  it.effect("advances a source that opts in through changes it says nothing about, such as a reorder", () =>
     Effect.gen(function* () {
       const sessionID = SessionSchema.ID.make("ses_instruction_reorder")
       const { db, events } = yield* setup(sessionID)
@@ -244,20 +274,11 @@ describe("InstructionState", () => {
       const initial = yield* arrange([first, second])
       yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
       yield* initial.dispose
-      // A reorder says nothing, so it isn't committed.
-      const reordered = yield* arrange([second, first])
+      yield* arrange([second, first])
       yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
-      expect(yield* instructionEvents(db, sessionID)).toHaveLength(1)
-      expect(yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)).toEqual([])
 
-      // The next change that says something is committed with its notice.
-      yield* reordered.dispose
-      yield* arrange([second, new InstructionDiscovery.File({ path: "/instructions/first.md", content: "uno" })])
-      yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
-      const committed = yield* instructionEvents(db, sessionID)
-      expect(committed).toHaveLength(2)
-      expect(committed[1]?.data.text).toContain("/instructions/first.md")
-      expect(yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect((yield* instructionEvents(db, sessionID)).map((event) => event.data.text)).toEqual([undefined, undefined])
+      expect(yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)).toEqual([])
     }),
   )
 

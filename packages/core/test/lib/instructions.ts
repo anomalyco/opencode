@@ -35,12 +35,16 @@ export const readUpdate = (instructions: Instructions.List, previous: State) =>
       ]),
     ) as Readonly<Record<string, Option.Option<Schema.Json>>>
     const rendered = Instructions.renderUpdate(instructions, previous.values, delta)
-    // Like InstructionState.commit, only sources that said something advance.
+    // Like InstructionState.commit, only sources that said something, or that opt in, advance.
+    const advanced = new Set<string>([
+      ...rendered.map((part) => part.key),
+      ...instructions.flatMap((source) => (source.advanceUntold ? [source.key] : [])),
+    ])
     const values: Record<string, Schema.Json> = { ...previous.values }
-    for (const part of rendered) {
-      const value = delta[part.key]!
-      if (Option.isNone(value)) delete values[part.key]
-      else values[part.key] = value.value
+    for (const [key, value] of Object.entries(delta)) {
+      if (!advanced.has(key)) continue
+      if (Option.isNone(value)) delete values[key]
+      else values[key] = value.value
     }
     return {
       values,

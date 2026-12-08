@@ -90,6 +90,8 @@ export const layer = (options?: Options) =>
             changed: renderUpdate,
             removed: () => "Previously loaded instructions no longer apply.",
           },
+          // A reorder of the same files says nothing; the baseline still follows it.
+          advanceUntold: true,
         })
 
       const list = Effect.fn("InstructionDiscovery.list")(function* () {

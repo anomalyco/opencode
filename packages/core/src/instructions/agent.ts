@@ -29,6 +29,9 @@ export const make = (agent: Agent.Info): Instructions.List =>
       // that adds them. It hasn't been left, so the model isn't told it has.
       removed: (previous) => (previous.id === agent.id ? undefined : previous.inactive),
     },
+    // Its silent changes (an edit to the selected agent's unselected text, or the selected agent losing its
+    // instructions) still advance, so leaving later sends the current unselected text.
+    advanceUntold: true,
   })
 
 function selected(agent: Agent.Info): Selected | undefined {

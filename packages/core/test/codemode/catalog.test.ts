@@ -436,7 +436,7 @@ const sorted = (belief: Belief) => [...belief].toSorted(([left], [right]) => (le
  * between two steps), at every step:
  * 1. Reading the baseline and every update gives exactly the blocks a fresh render shows.
  * 2. Rendering is readable back into the blocks it came from.
- * 3. An update says something exactly when something visible changed.
+ * 3. An update says something exactly when something visible changed; when it says nothing, the render is the same.
  * 4. Only pinned tools are shown with a signature.
  * 5. A namespace is marked exactly when it shows some of its tools but not all.
  * 6. The "more tools" line shows exactly when some unpinned top-level tools aren't listed, and the listed ones stay
@@ -604,8 +604,13 @@ test("catalog updates match a fresh catalog", () => {
         const same =
           JSON.stringify(previous.blocks) === JSON.stringify(current.blocks) &&
           (previous.header === current.header || current.blocks.length === 0)
-        // Nothing is said exactly when nothing visible changed.
+        // Nothing is said exactly when nothing visible changed, so a silent change never leaves a stale baseline.
         expect({ context, silent: text === undefined }).toEqual({ context, silent: same })
+        if (text === undefined)
+          expect({ context, rendered: CodeModeInstructions.render(current) }).toEqual({
+            context,
+            rendered: CodeModeInstructions.render(previous),
+          })
         counts.steps += 1
         if (
           text !== undefined &&

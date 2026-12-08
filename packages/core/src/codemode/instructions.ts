@@ -129,4 +129,6 @@ export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List =
       removed: () =>
         "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
     },
+    // An update says nothing only when the rendered catalog is the same, such as a stored legacy value.
+    advanceUntold: true,
   })

@@ -44,20 +44,23 @@ export const commit = Effect.fn("InstructionState.commit")(function* (
   // The rendered text is frozen into the durable event because re-rendering it
   // later would require the original Location-scoped instruction sources.
   const rendered = observation.initial ? [] : yield* renderUpdateText(db, instructions, observation)
-  // Only what the model is told advances the state; a source with nothing to say is observed again next step, so every
-  // later delta has a notice.
-  if (!observation.initial && rendered.length === 0) return
-  const told = new Set<string>(rendered.map((part) => part.key))
+  // Only what the model is told advances the state, so the baseline after a compaction never shows a value the model
+  // wasn't given; a source with nothing to say is observed again next step. Sources whose silent changes are
+  // invisible to the model opt into advancing anyway.
+  const advanced = new Set<string>([
+    ...rendered.map((part) => part.key),
+    ...instructions.flatMap((source) => (source.advanceUntold ? [source.key] : [])),
+  ])
+  const delta = observation.initial
+    ? observation.delta
+    : Object.fromEntries(Object.entries(observation.delta).filter(([key]) => advanced.has(key)))
+  if (!observation.initial && Object.keys(delta).length === 0) return
   yield* bus.publish(
     SessionEvent.InstructionsUpdated,
     {
       sessionID: observation.sessionID,
-      ...(observation.initial
-        ? { delta: observation.delta }
-        : {
-            delta: Object.fromEntries(Object.entries(observation.delta).filter(([key]) => told.has(key))),
-            text: Instructions.join(rendered),
-          }),
+      delta,
+      ...(rendered.length === 0 ? {} : { text: Instructions.join(rendered) }),
     },
     {
       // Initial sync establishes the baseline; unlike later deltas it is not chronological history.
