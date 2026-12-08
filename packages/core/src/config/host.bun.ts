@@ -1,13 +1,15 @@
 export * as ConfigHost from "./host.bun.js"
 
 import { CString, dlopen, read } from "bun:ffi"
-import { lazy } from "../util/lazy.js"
 
 /**
  * Windows' own directory (`C:\Windows`), read from the kernel. `%SystemRoot%` and `%windir%` are whatever the launching
  * process set. kernel32 is a KnownDLL, so it always loads from System32.
  */
-export const windowsDirectory = lazy(() => {
+let windows: string | undefined
+export const windowsDirectory = () => (windows ??= readWindowsDirectory())
+
+function readWindowsDirectory() {
   const kernel32 = dlopen("kernel32.dll", {
     GetSystemWindowsDirectoryW: { args: ["ptr", "u32"], returns: "u32" },
   })
@@ -19,10 +21,13 @@ export const windowsDirectory = lazy(() => {
   } finally {
     kernel32.close()
   }
-})
+}
 
 /** The effective user's account name from the user database. Bun's `os.userInfo()` returns `$USER` as is. */
-export const userName = lazy(() => {
+let user: string | undefined
+export const userName = () => (user ??= readUserName())
+
+function readUserName() {
   const libc = dlopen("/usr/lib/libSystem.B.dylib", {
     getpwuid: { args: ["u32"], returns: "ptr" },
   })
@@ -33,4 +38,4 @@ export const userName = lazy(() => {
   } finally {
     libc.close()
   }
-})
+}
