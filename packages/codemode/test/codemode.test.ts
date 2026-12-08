@@ -1330,6 +1330,29 @@ describe("CodeMode public contract", () => {
     expect(await paths({ query: "labels", namespace: "slack" })).toStrictEqual([])
   })
 
+  test("search matches non-ASCII words", async () => {
+    const simple = (description: string) =>
+      Tool.make({
+        description,
+        input: Schema.Struct({}),
+        output: Schema.String,
+        execute: () => Effect.succeed("ok"),
+      })
+    const runtime = CodeMode.make({
+      tools: {
+        notes: { find: simple("搜索记录"), menu: simple("Lister le menu du café"), archive: simple("Archive notes") },
+      },
+    })
+    const paths = async (query: string) => {
+      const result = await Effect.runPromise(runtime.execute(`return search(${JSON.stringify({ query })})`))
+      return result.ok ? (result.value as { items: Array<{ path: string }> }).items.map((item) => item.path) : []
+    }
+
+    expect(await paths("记录")).toStrictEqual(["tools.notes.find"])
+    // A decomposed accent (NFD) matches the composed form.
+    expect(await paths("cafe\u0301")).toStrictEqual(["tools.notes.menu"])
+  })
+
   test("a plural query term matches singular-only tool text", async () => {
     const simple = (description: string) =>
       Tool.make({

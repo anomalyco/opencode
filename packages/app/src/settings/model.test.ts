@@ -283,7 +283,7 @@ describe("New navigation settings", () => {
         line2: [],
         line3: [],
         hidden: ["projectIcon", "time", "projectName", "branch", "worktree", "server", "subagents"],
-        forms: { branch: "icon", server: "name" },
+        forms: { branch: "icon", worktree: "icon", server: "name" },
       },
     })
     expect(settings.navigation).not.toHaveProperty("rowsPerGroup")
@@ -306,7 +306,7 @@ describe("New navigation settings", () => {
       line2: ["branch"],
       line3: [],
       hidden: ["projectIcon", "projectName", "worktree", "server", "subagents"],
-      forms: { branch: "icon", server: "name" },
+      forms: { branch: "icon", worktree: "icon", server: "name" },
     })
   })
 

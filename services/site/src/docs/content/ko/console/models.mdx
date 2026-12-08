@@ -76,7 +76,6 @@ Console은 OpenCode의 다른 제공자와 똑같이 동작합니다. **완전�
 | Claude Sonnet 5.5           | claude-sonnet-5-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 5             | claude-sonnet-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 4.6           | claude-sonnet-4-6           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
-| Claude Sonnet 4.5           | claude-sonnet-4-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 5.5            | claude-haiku-5-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 4.5            | claude-haiku-4-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Gemini 4 Neon               | gemini-4-neon               | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon`                          | `@ai-sdk/google`            |
@@ -344,8 +343,6 @@ Console은 종량제 가격을 사용합니다. 아래는 **1M 토큰당** 가�
 | Claude Sonnet 5.5                   | $2.00           | $10.00            | $0.10              | $2.50        |
 | Claude Sonnet 5                     | $2.00           | $10.00            | $0.20              | $2.50        |
 | Claude Sonnet 4.6                   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (≤ 200K tokens)   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (> 200K tokens)   | $6.00           | $22.50            | $0.60              | $7.50        |
 | Claude Haiku 5.5 (≤ 100K tokens)    | $0.10           | $0.50             | $0.01              | $0.125       |
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
@@ -477,6 +474,7 @@ OpenCode에서 무료 모델을 숨기려면 `OPENCODE_DISABLE_FREE_MODELS=1`을
 
 | 모델                   | 사용 비권장 전환일 |
 | ---------------------- | ----------------- |
+| Claude Sonnet 4.5      | 2026년 12월 7일   |
 | Kimi K2.7 Code         | 2026년 12월 1일   |
 | LongCat-2.0            | 2026년 11월 22일  |
 | GLM 5.2                | 2026년 11월 19일  |

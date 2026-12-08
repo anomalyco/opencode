@@ -1733,7 +1733,7 @@ describe("OpenAI Responses route", () => {
         model: "gpt-4.1-mini",
         input: [
           { type: "message", role: "user", content: [{ type: "input_text", text: "What is the weather?" }] },
-          { type: "function_call", call_id: "call_1", name: "lookup", arguments: '{"query":"weather"}' },
+          { type: "function_call", call_id: "call_1", name: "lookup", arguments: '{"query":"weather"}', status: "completed" },
           { type: "function_call_output", call_id: "call_1", output: '{"forecast":"sunny"}' },
         ],
         store: false,
@@ -2770,6 +2770,7 @@ describe("OpenAI Responses route", () => {
           namespace: "crm",
           name: "lookup",
           arguments: '{"id":"123"}',
+          status: "completed",
         },
         { type: "function_call_output", call_id: "call_1", output: '{"customer":"Ada"}' },
       ])
@@ -4067,12 +4068,14 @@ describe("OpenAI Responses route", () => {
           call_id: "call_1",
           name: "lookup",
           arguments: '{"query":"weather"}',
+          status: "completed",
         },
         {
           type: "function_call",
           call_id: "call_2",
           name: "lookup",
           arguments: '{"query":"news"}',
+          status: "completed",
         },
         { type: "function_call_output", call_id: "call_1", output: "Tool result missing" },
         { type: "function_call_output", call_id: "call_2", output: "Tool result missing" },
@@ -4404,6 +4407,7 @@ describe("OpenAI Responses route", () => {
         call_id: "call_1",
         name: "lookup",
         arguments: '{"query":"weather"}',
+        status: "completed",
       })
     }),
   )

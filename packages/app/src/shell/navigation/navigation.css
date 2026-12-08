@@ -160,6 +160,11 @@
   color: var(--v2-text-text-base);
 }
 
+/* The current session's title is medium, so it stands out from the rest without a second colour. */
+[data-slot="navigation-row"][data-selected] :is([data-slot="tab-link"], [data-slot="navigation-row-title"]) {
+  font-weight: var(--font-weight-medium);
+}
+
 [data-component="navigation-list"] [data-titlebar-tab-list][data-orientation="vertical"] {
   gap: 0;
 }
@@ -168,4 +173,42 @@
 [data-slot="navigation-row"]:has([data-slot="navigation-row-lines"][data-lines="3"])
   > [data-slot="navigation-subagent-stem"][data-nesting="named"] {
   display: none;
+}
+
+/* A group you made: its colour square alone, at the start edge where project avatars sit, as far before the group's
+   name as an avatar is before a title. */
+[data-slot="navigation-section-leading"]:has(> [data-slot="navigation-group-mark"]) {
+  width: auto;
+  justify-content: flex-start;
+}
+
+[data-slot="navigation-group-mark"] {
+  display: flex;
+}
+
+/* A group's sessions sit under its marker, with a line from the marker down to the last title, as subagents sit under
+   their parent. They indent to the group's name, so the line runs through the marker's centre. */
+[data-titlebar-tab-list][data-group-rail] {
+  position: relative;
+  padding-inline-start: 18px;
+}
+
+[data-titlebar-tab-list][data-group-rail]::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: 12.5px;
+  inset-block: 0 6px;
+  width: 1px;
+  background: var(--v2-border-border-strong);
+  pointer-events: none;
+}
+
+[data-titlebar-tab-list][data-group-rail="detailed"]::before {
+  inset-block-end: 8px;
+}
+
+/* Groups folded down to their headings sit 6px apart, half the gap between sections, so they read as one list. */
+[data-kind="group"][data-collapsed] + [data-kind="group"] {
+  margin-block-start: -6px;
 }

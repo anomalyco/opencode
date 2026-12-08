@@ -462,7 +462,7 @@ security boundary. The limits keep one plugin from freezing or starving the clie
 
 | What is bounded | Linked | Script | Pipe (TS) |
 | --- | --- | --- | --- |
-| Time in one frame | 1 ms a plugin, 4 ms for all. Over it in more than 12 of its last 120 frames, the plugin is slow, which the user is told once a session | the same | no frame waits |
+| Time in one frame | 1 ms a plugin, 4 ms for all. Over it in more than 12 of its last 120 frames, the plugin is slow, which the user is told once a session (a built-in's is only logged and listed in `/plugins`) | the same | no frame waits |
 | One call | an external plugin over 100 ms of CPU time fails when the call returns; a built-in's overrun is logged as a host bug | the VM stops each stretch between two waits at 100 ms of CPU time, and the plugin fails | a JS host that owes an answer and is silent for 1 s (10 s for a load or setup) is restarted; the plugin it was running fails |
 | A call that never returns | a built-in's bug: nothing stops it | stopped by the CPU slice | as above |
 | Memory | the client's | 32 MiB of live values a VM; 1 MiB of sources | 512 MiB resident for the JS host |

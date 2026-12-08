@@ -18,6 +18,7 @@ import { sessionTabTitle } from "@/shell/titlebar/tab-title"
 import type {
   DraftKey,
   DraftRow,
+  FormItem,
   NavigationGroup,
   NavigationKey,
   NavServer,
@@ -551,7 +552,7 @@ function RowLines(props: {
 
   const inSlot = () => SLOT_STATUSES.includes(status()) && lines().some((line) => line.includes("time"))
 
-  const form = (item: "branch" | "server") => (props.ctx.narrow ? "icon" : props.layout.forms[item])
+  const form = (item: FormItem) => (props.ctx.narrow ? "icon" : props.layout.forms[item])
 
   // A branch set to show as an icon still names itself when no project name shares its line.
   const branchForm = (line: RowItem[]) => {
@@ -645,12 +646,17 @@ function RowLines(props: {
 
     if (item === "branch") return <Meta icon="branch" text={session().branch ?? ""} form={branchForm(line)} />
 
-    if (item === "worktree") return <Meta icon="outline-worktree" text={session().worktree ?? ""} form="icon" />
+    if (item === "worktree")
+      return <Meta icon="outline-worktree" text={session().worktree ?? ""} form={form("worktree")} />
 
     if (item === "server") return <Meta icon="server" text={serverName()} form={form("server")} />
 
     if (item === "subagents")
-      return <Meta icon="fork" text={language.plural("navigation.running", running())} form="name" keep />
+      return (
+        <span data-slot="navigation-row-meta" data-form="name" class="max-w-[45%] min-w-0 shrink-0 truncate">
+          {language.plural("navigation.running", running())}
+        </span>
+      )
   }
 
   return (
@@ -688,7 +694,7 @@ function RowLines(props: {
 }
 
 /** An item with an icon, and its name unless it shows as an icon only; then the name is its tooltip. */
-function Meta(props: { icon: string; text: string; form: "icon" | "name"; keep?: boolean }) {
+function Meta(props: { icon: string; text: string; form: "icon" | "name" }) {
   return (
     <Show
       when={props.form === "name"}
@@ -701,12 +707,7 @@ function Meta(props: { icon: string; text: string; form: "icon" | "name"; keep?:
         </Tooltip>
       }
     >
-      <span
-        data-slot="navigation-row-meta"
-        data-form="name"
-        class="flex min-w-0 items-center gap-1"
-        classList={{ shrink: !props.keep, "max-w-[45%] shrink-0": props.keep }}
-      >
+      <span data-slot="navigation-row-meta" data-form="name" class="flex min-w-0 shrink items-center gap-1">
         <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
         <span dir="auto" class="min-w-0 truncate">
           {props.text}
