@@ -486,6 +486,7 @@ const allowlist = [
   { action: "plugin.use" as const, resource: "@acme/approved", effect: "allow" as const },
   { action: "plugin.use" as const, resource: "acme-*", effect: "allow" as const },
   { action: "plugin.use" as const, resource: "git+https://github.com/acme/repo.git", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://*.corp.com/*", effect: "allow" as const },
 ]
 
 for (const target of [
@@ -497,6 +498,7 @@ for (const target of [
   "pwn@acme-evil.tgz",
   "acme-evil/pwn",
   "git+https://github.com/acme/../evil/repo.git",
+  "git+https://evil.com/.corp.com/x.git",
   "@acme/approved@bad tag",
 ]) {
   it.live(`does not let ${target} pass as an allowed plugin`, () =>
@@ -530,6 +532,15 @@ for (const [target, resource] of [
     }),
   )
 }
+
+it.live("blocks a Git plugin by a deny on its URL as written", () =>
+  Effect.gen(function* () {
+    const modules = yield* PluginModule.make()
+    yield* setOrganizationPolicy([{ action: "plugin.use", resource: "https://github.com/acme/repo", effect: "deny" }])
+    const operation = { type: "add" as const, target: "https://github.com/acme/repo", options: {} }
+    expect(yield* modules.load(operation, { install: false })).toEqual({ blocked: true })
+  }),
+)
 
 it.live("blocks a denied package installed under an alias", () =>
   Effect.gen(function* () {

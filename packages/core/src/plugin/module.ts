@@ -3,6 +3,7 @@ export * as PluginModule from "./module.js"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { Host } from "@opencode/plugin/host"
 import { GuiBundle, type Source } from "@opencode/schema/plugin"
+import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { createPluginSources } from "@opencode/plugin/source"
 import { Hash } from "@opencode/util/hash"
 import { Npm } from "@opencode/util/npm"
@@ -15,6 +16,7 @@ import type { Generation } from "../plugin.js"
 import { PluginPromise } from "./promise.js"
 import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
+import { Wildcard } from "../util/wildcard.js"
 import { Watcher } from "../filesystem/watcher.js"
 
 export const make = Effect.fn("PluginModule.make")(function* () {
@@ -55,13 +57,23 @@ export const make = Effect.fn("PluginModule.make")(function* () {
         const denied =
           target === undefined
             ? policies.some((policy) => policy.action === "plugin.use" && policy.effect === "deny")
-            : ManagedPolicy.decision(policies, "plugin.use", target) === "deny"
+            : policies.findLast((policy) => policy.action === "plugin.use" && matches(policy, target, operation.target))
+                ?.effect === "deny"
         if (denied) return { blocked: true as const }
         return yield* load(operation, sources, watch, options)
       }),
     changes: () => Stream.fromPubSub(changes),
   }
 })
+
+// A deny also matches the spec as written. A Git or URL source, which npm records with a scheme unlike a package name
+// or path, is only allowed by its exact source or a bare `*`, since a wildcard over a URL is not a safe boundary.
+function matches(policy: ConfigPolicy.Info, target: string, spec: string) {
+  if (policy.effect === "deny") return Wildcard.match(target, policy.resource) || Wildcard.match(spec, policy.resource)
+  if (policy.resource !== "*" && policy.resource.includes("*") && !path.isAbsolute(target) && target.includes(":"))
+    return false
+  return Wildcard.match(target, policy.resource)
+}
 
 // A local plugin's directory (or legacy standalone file), where clients resolve its other parts.
 export function source(target: string, version?: string): Source {
