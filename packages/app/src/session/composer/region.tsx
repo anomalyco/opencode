@@ -255,8 +255,8 @@ export function createActiveSessionRegion(input: {
 
   const recalled = new Set<string>()
 
-  // The free allowance or a Go usage limit stops a prompt after it was sent. Hand its text back so switching models and
-  // resending is one step, unless the user has already started typing something else.
+  // The free allowance, a Go usage limit or Go's standing stops a prompt after it was sent. Hand its text back so
+  // switching models and resending is one step, unless the user has already started typing something else.
   onCleanup(
     location().event.on("session.step.failed", (event) => {
       const sessionID = input.session.identity.params.id
@@ -264,7 +264,7 @@ export function createActiveSessionRegion(input: {
 
       if (!sessionID || event.data.sessionID !== sessionID) return
 
-      if (type !== "provider.free-limit" && type !== "provider.go-limit") return
+      if (type !== "provider.free-limit" && type !== "provider.go-limit" && type !== "provider.go-access") return
 
       if (recalled.has(event.data.assistantMessageID)) return
       recalled.add(event.data.assistantMessageID)

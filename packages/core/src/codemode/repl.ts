@@ -19,6 +19,11 @@ type DB = Database.Interface["db"]
 
 /** Unload top-level bindings untouched for more than this many cells so live RAM stays bounded. */
 export const UNLOAD_AFTER_CELLS = 5
+/**
+ * Unload top-level bindings whose shallow `sizeHint` reaches this threshold immediately after each cell
+ * (code units for strings, bytes for `ArrayBuffer`/`DataView`/typed arrays, item count for arrays/maps/sets/objects).
+ */
+export const UNLOAD_IMMEDIATE_SIZE_HINT = 512 * 1024
 /** Maximum number of live session interpreters kept warm in memory across the process. */
 export const MAX_WARM_SESSIONS = 64
 /** Soft byte budget (estimated interpreter baseline plus latest root snapshot size) for warm live interpreters. */
@@ -254,6 +259,17 @@ function entryBusy(entry: WarmEntry | undefined): boolean {
   )
 }
 
+const GLOBAL_THIS = "globalThis"
+
+const isUntouchedGlobalThis = (item: CodeMode.SessionBinding) =>
+  item.name === GLOBAL_THIS && item.cellId === "cell-1" && item.lastCell === 1 && item.sizeHint === 0
+
+// Seed an empty per-session `globalThis` bag as a real binding so cell-1 writes persist and cold values unload cleanly.
+const seedGlobalThis = (session: CodeMode.Session<never>) =>
+  session.bindings().some((item) => item.name === GLOBAL_THIS)
+    ? Effect.void
+    : session.eval(`const ${GLOBAL_THIS} = {}`).pipe(Effect.ignore)
+
 function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
   let max = 0
   for (const item of bindings) if (item.lastCell > max) max = item.lastCell
@@ -383,9 +399,16 @@ const unloadCold = (entry: WarmEntry) =>
   Effect.gen(function* () {
     const items = entry.session.bindings()
     entry.cellCounter = Math.max(entry.cellCounter + 1, maxLastCell(items))
-    if (entry.cellCounter <= UNLOAD_AFTER_CELLS) return
     const cutoff = entry.cellCounter - UNLOAD_AFTER_CELLS
-    const stale = items.filter((item) => item.loaded && item.lastCell <= cutoff).map((item) => item.name)
+    const stale = items
+      .filter(
+        (item) =>
+          item.loaded &&
+          !isUntouchedGlobalThis(item) &&
+          (item.sizeHint >= UNLOAD_IMMEDIATE_SIZE_HINT ||
+            (entry.cellCounter > UNLOAD_AFTER_CELLS && item.lastCell <= cutoff)),
+      )
+      .map((item) => item.name)
     if (stale.length === 0) return
     yield* entry.session.unload(stale).pipe(Effect.ignore)
   })
@@ -759,7 +782,9 @@ export const make = Effect.gen(function* () {
       input.lock.epoch === entry.epoch && warm.get(input.sessionID) === entry && !isSuspended(entry)
     if (!isCurrent()) return
     const initialBindings = entry.session.bindings()
-    if (!entry.persisted && entry.cellCounter === 0 && initialBindings.length === 0) {
+    const hasNoUserBindings =
+      initialBindings.length === 0 || (initialBindings.length === 1 && isUntouchedGlobalThis(initialBindings[0]!))
+    if (!entry.persisted && entry.cellCounter === 0 && hasNoUserBindings) {
       entry.dirty = false
       entry.pendingMessageIDs.clear()
       if (isCurrent()) touchWarm(input.sessionID, entry)
@@ -1192,7 +1217,14 @@ export const make = Effect.gen(function* () {
 
             const outcome = formatOutcome(rawOutcome)
             finishedOutcome = outcome
-            if (!blobFailed && lock.epoch === active.entry.epoch) {
+            // Compile/parse failures stop in psychoscript's prepareCell before any JS executes or bindings change;
+            // runtime SyntaxErrors (e.g. JSON.parse, new RegExp) and UnsupportedSyntax carry other kinds and still persist.
+            const failedBeforeRun =
+              rawOutcome.ok === false &&
+              rawOutcome.error.kind === "ParseError" &&
+              rawOutcome.toolCalls.length === 0 &&
+              rawOutcome.logs === undefined
+            if (!blobFailed && !failedBeforeRun && lock.epoch === active.entry.epoch) {
               active.entry.dirty = true
               if (input.messageID !== undefined) active.entry.pendingMessageIDs.add(input.messageID)
             }
@@ -1305,6 +1337,7 @@ export const make = Effect.gen(function* () {
                     : { _tag: "None" as const }
                 if (restored._tag === "Some") {
                   const session = restored.value as unknown as CodeMode.Session<never>
+                  yield* seedGlobalThis(session)
                   const next = makeWarmEntry({
                     session,
                     runtime: input.runtime,
@@ -1328,12 +1361,14 @@ export const make = Effect.gen(function* () {
 
             // When older-epoch rows may still remain in SQLite, pass undefined so the next save queries and prunes them.
             const tracked = makeStore(input.db, clearedState === "cleared" ? new Set() : undefined)
+            const session = input.runtime.experimental.session(undefined, {
+              extensions: input.extensions,
+              runId: input.runID,
+              store: tracked.store,
+            }) as unknown as CodeMode.Session<never>
+            yield* seedGlobalThis(session)
             const fresh = makeWarmEntry({
-              session: input.runtime.experimental.session(undefined, {
-                extensions: input.extensions,
-                runId: input.runID,
-                store: tracked.store,
-              }) as unknown as CodeMode.Session<never>,
+              session,
               runtime: input.runtime,
               modeKey: input.modeKey,
               store: tracked,

@@ -29,7 +29,14 @@ describe("web UI", () => {
         },
       })
       const server = yield* ServerProcess.start<never, never>(
-        { hostname: "127.0.0.1", port: 0, password: "secret", database: { path: ":memory:" } },
+        // Pairing reads managed policy, which loads config.
+        {
+          hostname: "127.0.0.1",
+          port: 0,
+          password: "secret",
+          database: { path: ":memory:" },
+          models: { fetch: false },
+        },
         undefined,
         transform,
       )

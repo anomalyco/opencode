@@ -84,6 +84,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Create a short-lived, single-use code for a /auth/connect/:code pairing link.",
@@ -132,6 +142,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
                 }
               }
             }
@@ -3152,6 +3172,191 @@
           }
         },
         "summary": "Commit staged revert"
+      }
+    },
+    "/api/experimental/session/{sessionID}/context/usage": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.contextUsage",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "topItems",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Maximum number of top items returned per bucket (1-50). Defaults to 12."
+          },
+          {
+            "name": "includeText",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "When true, include verbatim text/JSON bodies on prompt.system[] and prompt.tools[] entries. Defaults to false."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionContextUsage.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Compute per-step provider-delta context occupancy and bucket breakdown for a session's active epoch.",
+        "summary": "Get session context usage"
+      }
+    },
+    "/api/experimental/session/{sessionID}/context/raw": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.contextRaw",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "includePrompt",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "When true, embed verbatim text on system and tools parts only (message bodies stay lazy). Defaults to false."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/SessionContextUsage.RawInfo"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Return a lightweight wire-ordered index of system prompt slices, tool definitions, and active epoch messages.",
+        "summary": "Get ordered raw session context index"
       }
     },
     "/api/session/{sessionID}/context": {
@@ -14262,11 +14467,14 @@
             }
           },
           "404": {
-            "description": "SessionNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
+            "description": "ProviderNotFoundError | SessionNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
                     {
                       "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
                     },
@@ -20131,6 +20339,7 @@
                     "tool.use",
                     "experimental.tool.auto",
                     "experimental.permission.save",
+                    "experimental.server.pair",
                     "integration.connect",
                     "integration.use",
                     "mcp.use",
@@ -20597,6 +20806,7 @@
                         "tool.use",
                         "experimental.tool.auto",
                         "experimental.permission.save",
+                        "experimental.server.pair",
                         "integration.connect",
                         "integration.use",
                         "mcp.use",
@@ -28657,6 +28867,529 @@
           }
         },
         "required": ["_tag", "sessionID", "message"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Bucket": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionContextUsage.BucketID"
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.BucketItem"
+            }
+          },
+          "inTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "outTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["id", "tokens", "count", "items"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.BucketID": {
+        "type": "string",
+        "enum": [
+          "codemode",
+          "files",
+          "shell",
+          "agents",
+          "media",
+          "compaction",
+          "notices",
+          "skills",
+          "agents_global",
+          "agents_local",
+          "mcp",
+          "cm_catalog",
+          "baseline",
+          "reasoning",
+          "chat"
+        ]
+      },
+      "SessionContextUsage.BucketItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "ref": {
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRef"
+          },
+          "inTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "outTok": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["id", "label", "tokens", "chars"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Cache": {
+        "type": "object",
+        "properties": {
+          "last": {
+            "$ref": "#/components/schemas/SessionContextUsage.CacheTokens"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionContextUsage.CacheTokens"
+          },
+          "misses": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["last", "session", "misses"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.CacheTokens": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheRead": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheWrite": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["input", "cacheRead", "cacheWrite"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Info": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "throughSeq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "compacted": {
+            "type": "boolean"
+          },
+          "compactionCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "estimatedTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "window": {
+            "$ref": "#/components/schemas/SessionContextUsage.Window"
+          },
+          "cache": {
+            "$ref": "#/components/schemas/SessionContextUsage.Cache"
+          },
+          "media": {
+            "$ref": "#/components/schemas/SessionContextUsage.Media"
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/SessionContextUsage.Prompt"
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.Bucket"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.Step"
+            }
+          }
+        },
+        "required": [
+          "sessionID",
+          "throughSeq",
+          "compacted",
+          "compactionCount",
+          "estimatedTotal",
+          "window",
+          "cache",
+          "media",
+          "prompt",
+          "buckets",
+          "steps"
+        ],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.ItemRef": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRefKind"
+          },
+          "source": {
+            "type": "string"
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "partID": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "name": {
+            "type": "string"
+          },
+          "toolName": {
+            "type": "string"
+          }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.ItemRefKind": {
+        "type": "string",
+        "enum": ["system", "tools", "instruction", "message", "part", "compaction"]
+      },
+      "SessionContextUsage.Media": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "dims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.MediaDim"
+            }
+          }
+        },
+        "required": ["count", "bytes"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.MediaDim": {
+        "type": "object",
+        "properties": {
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mime": {
+            "type": "string"
+          }
+        },
+        "required": ["width", "height", "mime"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Prompt": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
+          },
+          "system": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.PromptPart"
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.PromptPart"
+            }
+          }
+        },
+        "required": ["source", "system", "tools"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.PromptPart": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["label", "source", "chars", "tokens"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.PromptSource": {
+        "type": "string",
+        "enum": ["live", "estimated"]
+      },
+      "SessionContextUsage.RawInfo": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "throughSeq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionContextUsage.PromptSource"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "measuredPrompt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionContextUsage.RawPart"
+            }
+          }
+        },
+        "required": ["sessionID", "throughSeq", "source", "measuredPrompt", "parts"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.RawPart": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "slot": {
+            "$ref": "#/components/schemas/SessionContextUsage.RawSlot"
+          },
+          "wire": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/SessionContextUsage.RawRole"
+          },
+          "category": {
+            "$ref": "#/components/schemas/SessionContextUsage.BucketID"
+          },
+          "title": {
+            "type": "string"
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "offsetTokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "meta": {
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/SessionContextUsage.ItemRef"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["index", "slot", "wire", "role", "category", "title", "chars", "tokens", "offsetTokens"],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.RawRole": {
+        "type": "string",
+        "enum": ["system", "tools", "user", "assistant", "tool"]
+      },
+      "SessionContextUsage.RawSlot": {
+        "type": "string",
+        "enum": ["system", "tools", "messages"]
+      },
+      "SessionContextUsage.Step": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "prompt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "input": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reasoning": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheRead": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheWrite": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "delta": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "primary": {
+            "$ref": "#/components/schemas/SessionContextUsage.BucketID"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "messageID",
+          "prompt",
+          "input",
+          "output",
+          "reasoning",
+          "cacheRead",
+          "cacheWrite",
+          "delta",
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "SessionContextUsage.Window": {
+        "type": "object",
+        "properties": {
+          "measured": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "compactionTrigger": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reserve": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "lastOutput": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "lastReasoning": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          }
+        },
+        "required": ["measured", "limit", "lastOutput", "lastReasoning"],
         "additionalProperties": false
       },
       "SessionGenerateResponse": {

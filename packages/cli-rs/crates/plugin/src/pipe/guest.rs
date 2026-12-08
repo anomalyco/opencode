@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use opencode_plugin_abi::interact::{Event, Handled};
 use opencode_plugin_abi::v2::{self, ContentRef};
-use opencode_plugin_abi::{HostRequest, InputTo, Manifest, Request, Scope, Span};
+use opencode_plugin_abi::{Changed, HostRequest, InputTo, Manifest, Request, Scope, Span};
 use opencode_ui::keymap::TuiCommand;
 use opentui::keymap::Disposer;
 
@@ -41,6 +41,10 @@ impl Measure {
         let mut measure = Self::default();
         let _ = serde_json::to_writer(&mut measure, value);
         measure
+    }
+
+    fn hash(&self) -> u64 {
+        std::hash::Hasher::finish(&self.hasher)
     }
 }
 
@@ -196,6 +200,7 @@ pub(crate) fn define(scripts: &Rc<Scripts>, loaded: Rc<Loaded>) -> (Definition, 
                 watches: RefCell::default(),
                 pushed: RefCell::default(),
                 failures: RefCell::default(),
+                dirty: RefCell::default(),
                 watcher: RefCell::default(),
                 disposed: Cell::new(false),
                 rects: Cell::new((u64::MAX, 0)),
@@ -261,6 +266,8 @@ pub(crate) struct Guest {
     /// Why each read that failed last failed, as the JS host was told: a retry that fails the same way tells it
     /// nothing again.
     failures: RefCell<BTreeMap<String, String>>,
+    /// The change batches the mounts' views saw since the data refresh they deferred ([`Viewer::view`]).
+    dirty: RefCell<Option<Changed>>,
     watcher: RefCell<Option<Disposer>>,
     disposed: Cell<bool>,
     /// The frame its watched rects were last compared in, and how many frames in a row they changed with no other
@@ -851,10 +858,10 @@ impl Guest {
             );
             return;
         }
-        let (value, hash) = self.evaluate(&request);
-        watches.insert(key.clone(), (request, Some(hash)));
+        let (value, measure) = self.evaluate(&request);
+        watches.insert(key.clone(), (request, Some(measure.hash())));
         drop(watches);
-        if !self.push(key.clone(), value) {
+        if !self.push(key.clone(), value, measure.bytes) {
             self.undelivered(&key);
         }
     }
@@ -866,9 +873,10 @@ impl Guest {
         }
     }
 
-    /// Pushes a watched read. If the snapshot exceeds the plugin or transport budget, push a failed read instead.
-    fn push(&self, key: String, value: serde_json::Value) -> bool {
-        let bytes = Measure::of(&value).bytes;
+    /// Pushes a watched read of `bytes` of JSON. If the snapshot exceeds the plugin or transport budget, push a failed
+    /// read instead. Whether the JS host holds what the value gives: the value, or the failure of one that alone is past
+    /// what the plugin may hold or the JS host takes, which only another value changes.
+    fn push(&self, key: String, value: serde_json::Value, bytes: usize) -> bool {
         let held = self.pushed.borrow().get(&key).copied().unwrap_or(0);
         let activation = self.js.get();
         let snapshot = Down::Snapshot {
@@ -879,13 +887,18 @@ impl Guest {
             error: None,
             parted: false,
         };
-        let error = if bytes as u64 > limits::room(self.id(), limits::Kind::Content, held) {
-            Some(format!("the read is {bytes} bytes, past what the plugin may hold"))
+        let (error, stuck) = if bytes as u64 > limits::room(self.id(), limits::Kind::Content, held) {
+            let error = format!("the read is {bytes} bytes, past what the plugin may hold");
+            (Some(error), bytes as u64 > limits::get().plugin_content)
         } else {
             // Sent as it is, a frame the queue refuses would leave the plugin with the value before: what goes in
-            // neither one frame nor the parts the overflow has room for fails now.
-            let untaken = self.scripts.upgrade().and_then(|scripts| scripts.untaken(&snapshot));
-            untaken.map(|size| format!("the read's snapshot is {size} bytes, more than the JS host takes"))
+            // neither one frame nor the parts the overflow has room for fails now. One whose parts alone are past the
+            // inbox never goes.
+            let scripts = self.scripts.upgrade();
+            let untaken = scripts.as_ref().and_then(|scripts| scripts.untaken(&snapshot));
+            let stuck =
+                untaken.is_some() && scripts.is_some_and(|scripts| bytes.div_ceil(3) * 4 > scripts.config.limits.inbox);
+            (untaken.map(|size| format!("the read's snapshot is {size} bytes, more than the JS host takes")), stuck)
         };
         let charged = if error.is_some() { 0 } else { bytes as u64 };
         limits::recharge(self.id(), limits::Kind::Content, held, charged);
@@ -894,7 +907,7 @@ impl Guest {
             self.failures.borrow_mut().remove(&key);
         }
         let snapshot = match error {
-            Some(error) if self.failures.borrow().get(&key) == Some(&error) => return false,
+            Some(error) if self.failures.borrow().get(&key) == Some(&error) => return stuck,
             Some(error) => {
                 log::warn!("plugin {}: the read it watches as {key}: {error}", self.id());
                 self.failures.borrow_mut().insert(key.clone(), error.clone());
@@ -912,7 +925,7 @@ impl Guest {
         };
         let pushed = matches!(snapshot, Down::Snapshot { error: None, .. });
         self.send(snapshot, None);
-        pushed
+        pushed || stuck
     }
 
     /// Gives back what the reads it watched charged.
@@ -921,12 +934,12 @@ impl Guest {
         limits::release(self.id(), limits::Kind::Content, pushed.values().sum());
     }
 
-    /// The read's value now, and a hash of its JSON, which tells a change without keeping the value.
-    fn evaluate(&self, request: &HostRequest) -> (serde_json::Value, u64) {
+    /// The read's value now, and its JSON's bytes and hash, which tells a change without keeping the value.
+    fn evaluate(&self, request: &HostRequest) -> (serde_json::Value, Measure) {
         let keys = self.keys.borrow().clone();
         let value = super::evaluate(&self.host, self.id(), keys, Some(self.owners.clone()), request);
-        let hash = std::hash::Hasher::finish(&Measure::of(&value).hasher);
-        (value, hash)
+        let measure = Measure::of(&value);
+        (value, measure)
     }
 
     /// The route as a call carries it ([`super::proto::Down::Call`]): only when the plugin does not watch it, as then
@@ -959,33 +972,69 @@ impl Guest {
         self.refresh_where(|_| true);
     }
 
-    /// Pushes what changed of the watched reads `which` picks: whether any did.
+    /// Pushes the watched reads a change batch may have changed, after the views it deferred them from.
+    fn refresh_dirty(&self) {
+        if let Some(changed) = self.dirty.take() {
+            self.refresh_where(|request| touched(request, &changed));
+        }
+    }
+
+    /// Pushes what changed of the watched reads `which` picks, one at a time: whether any did.
     fn refresh_where(&self, which: impl Fn(&HostRequest) -> bool) -> bool {
         if self.ended() {
             return false;
         }
-        let changed: Vec<(String, serde_json::Value)> = {
-            let mut watches = self.watches.borrow_mut();
+        let picked: Vec<(String, HostRequest)> = {
+            let watches = self.watches.borrow();
             watches
-                .iter_mut()
+                .iter()
                 .filter(|(_, (request, _))| which(request))
-                .filter_map(|(key, (request, last))| {
-                    let (value, hash) = self.evaluate(request);
-                    (*last != Some(hash)).then(|| {
-                        *last = Some(hash);
-                        (key.clone(), value)
-                    })
-                })
+                .map(|(key, (request, _))| (key.clone(), request.clone()))
                 .collect()
         };
-        let any = !changed.is_empty();
-        for (key, value) in changed {
-            if !self.push(key.clone(), value) {
-                self.undelivered(&key);
+        let mut any = false;
+        for (key, request) in picked {
+            let (value, measure) = self.evaluate(&request);
+            let changed = match self.watches.borrow_mut().get_mut(&key) {
+                Some((_, last)) if *last != Some(measure.hash()) => {
+                    *last = Some(measure.hash());
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                any = true;
+                if !self.push(key.clone(), value, measure.bytes) {
+                    self.undelivered(&key);
+                }
             }
         }
         any
     }
+}
+
+/// Whether the change batch `changed` may change what `request` reads: a session's messages only when its list or one
+/// of its messages changed, a session only when it did, the catalogs only when a location did, a family when either
+/// did. Any other read may.
+fn touched(request: &HostRequest, changed: &Changed) -> bool {
+    let listed = |id: &str| changed.lists.iter().any(|list| list == id);
+    changed.all
+        || match request {
+            HostRequest::Messages { id } => listed(id) || changed.messages.iter().any(|(session, _)| session == id),
+            HostRequest::Message { session, message } => {
+                listed(session) || changed.messages.iter().any(|(s, m)| s == session && m == message)
+            }
+            HostRequest::Session { id } => changed.sessions.iter().any(|session| session == id),
+            HostRequest::Sessions => !changed.sessions.is_empty(),
+            // A family counts its sessions' shells, which change only their location.
+            HostRequest::Family { .. } => !changed.sessions.is_empty() || !changed.locations.is_empty(),
+            HostRequest::Models { .. }
+            | HostRequest::Providers { .. }
+            | HostRequest::McpServers { .. }
+            | HostRequest::Integrations { .. }
+            | HostRequest::Vcs { .. } => !changed.locations.is_empty(),
+            _ => true,
+        }
 }
 
 impl Answers for Guest {
@@ -1324,8 +1373,8 @@ impl surface::Viewer for Viewer {
         }
         // What changed since the last view is not the JS host's input: its views run again as what they watch changes,
         // and an input it is told is a new layout epoch, which a tree in flight would be refused for. A change of the
-        // host's data reaches the plugin only here, as the host watches only its own state: the reads it watches go
-        // again once the view returned.
+        // host's data reaches the plugin only here, as the host watches only its own state: the reads the batch may
+        // have changed go again once the view returned, once for all the guest's mounts.
         let changed = &viewing.input.changed;
         let data = changed.all
             || !changed.sessions.is_empty()
@@ -1333,14 +1382,36 @@ impl surface::Viewer for Viewer {
             || !changed.messages.is_empty()
             || !changed.locations.is_empty();
         if data {
-            let refreshing = Rc::downgrade(&guest);
-            crate::defer(&guest.host, move |_| {
-                if let Some(guest) = refreshing.upgrade() {
-                    guest.refresh();
+            let mut dirty = guest.dirty.borrow_mut();
+            match dirty.as_mut() {
+                Some(seen) if seen == changed => {}
+                Some(seen) => {
+                    seen.all |= changed.all;
+                    seen.sessions.extend_from_slice(&changed.sessions);
+                    seen.lists.extend_from_slice(&changed.lists);
+                    seen.messages.extend_from_slice(&changed.messages);
+                    seen.locations.extend_from_slice(&changed.locations);
                 }
-            });
+                None => {
+                    *dirty = Some(changed.clone());
+                    let refreshing = Rc::downgrade(&guest);
+                    crate::defer(&guest.host, move |_| {
+                        if let Some(guest) = refreshing.upgrade() {
+                            guest.refresh_dirty();
+                        }
+                    });
+                }
+            }
         }
-        let input = v2::SurfaceInput { full: false, changed: Default::default(), ..viewing.input.clone() };
+        let input = v2::SurfaceInput {
+            width: viewing.input.width,
+            height: viewing.input.height,
+            palette: viewing.input.palette.clone(),
+            full: false,
+            panel: viewing.input.panel,
+            changed: Default::default(),
+            slot: viewing.input.slot.clone(),
+        };
         let (started, sent, real) = {
             let mut mounts = self.mounts.borrow_mut();
             let mount = mounts.entry(id.clone()).or_default();

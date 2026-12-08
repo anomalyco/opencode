@@ -2,7 +2,7 @@ import { useLocation, useNavigate } from "@solidjs/router"
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import { createSimpleContext } from "@opencode/ui/context"
 import { useLayout, type LayoutRoute } from "@/shell/state/layout"
-import { useTabs } from "@/shell/tabs/tabs"
+import { tabHref, tabMatchesRoute, useTabs } from "@/shell/tabs/tabs"
 import { useProjectNavigation } from "@/shell/project-navigation"
 import { useServers } from "@/runtime/server/registry"
 import { useCommand } from "@/shell/commands/command"
@@ -127,7 +127,7 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
       const current = view()
 
       if (current.type === "root") {
-        if (!platform.settingsWindow) command.trigger("common.goBack")
+        if (!platform.settingsWindow) leave()
 
         return
       }
@@ -136,7 +136,19 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
     }
 
     const close = () => {
-      if (open() && !platform.settingsWindow) command.trigger("common.goBack")
+      if (open() && !platform.settingsWindow) leave()
+    }
+
+    // Going back to a session or draft whose tab was closed in Settings would open that tab again.
+    const leave = () => {
+      const route = source()
+
+      const tab = tabs.restoreTab(route)
+
+      if ((route.type !== "session" && route.type !== "draft") || (tab && tabMatchesRoute(tab, route)))
+        return command.trigger("common.goBack")
+
+      navigate(tab ? tabHref(tab) : "/", { replace: true })
     }
 
     const stop = () => {

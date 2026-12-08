@@ -1,7 +1,8 @@
 //! Direct serde bridge between contract types and psychoscript's [`HostValue`], with no intermediate JSON tree.
 //!
 //! - Rust -> script ([`to_host`]): `Option::None` becomes `HostValue::Undefined` and is omitted from objects and maps;
-//!   JSON `null` (`serialize_unit`) stays `HostValue::Null`.
+//!   JSON `null` (`serialize_unit`) stays `HostValue::Null`. Fails as it builds once the value passes what crosses
+//!   into the VM ([`super::vm`]), so a read past it is never built whole.
 //! - Script -> Rust ([`from_host`]): enforces parts ([`parts_limit`]), text byte, and nesting depth ([`MAX_DEPTH`])
 //!   budgets directly on [`HostValue`], charging skipped/ignored values so nothing bypasses the bounds.
 
@@ -66,7 +67,9 @@ impl de::Error for Error {
 }
 
 pub(crate) fn to_host<T: Serialize + ?Sized>(value: &T) -> Result<HostValue, Error> {
-    value.serialize(HostSerializer)
+    let nodes = parts_limit().saturating_add(super::vm::VALUE_NODES_SLACK);
+    let mut budget = Budget::new(nodes, super::vm::VALUE_STRING_BYTES as u64, MAX_DEPTH);
+    value.serialize(HostSerializer(&mut budget))
 }
 
 pub(crate) fn from_host<T: DeserializeOwned>(value: &HostValue) -> Result<T, Error> {
@@ -86,18 +89,19 @@ macro_rules! ser_numbers {
     };
 }
 
-struct HostSerializer;
+/// Builds a [`HostValue`], charging each element and each string's bytes to its budget.
+struct HostSerializer<'a>(&'a mut Budget);
 
-impl Serializer for HostSerializer {
+impl<'a> Serializer for HostSerializer<'a> {
     type Ok = HostValue;
     type Error = Error;
-    type SerializeSeq = SeqSer;
-    type SerializeTuple = SeqSer;
-    type SerializeTupleStruct = SeqSer;
-    type SerializeTupleVariant = SeqSer;
-    type SerializeMap = ObjectSer;
-    type SerializeStruct = ObjectSer;
-    type SerializeStructVariant = ObjectSer;
+    type SerializeSeq = SeqSer<'a>;
+    type SerializeTuple = SeqSer<'a>;
+    type SerializeTupleStruct = SeqSer<'a>;
+    type SerializeTupleVariant = SeqSer<'a>;
+    type SerializeMap = ObjectSer<'a>;
+    type SerializeStruct = ObjectSer<'a>;
+    type SerializeStructVariant = ObjectSer<'a>;
 
     fn serialize_bool(self, v: bool) -> Result<HostValue, Error> {
         Ok(HostValue::Bool(v))
@@ -119,14 +123,17 @@ impl Serializer for HostSerializer {
     );
 
     fn serialize_char(self, v: char) -> Result<HostValue, Error> {
+        self.0.charge_bytes(v.len_utf8())?;
         Ok(HostValue::String(HostString::from(v.to_string())))
     }
 
     fn serialize_str(self, v: &str) -> Result<HostValue, Error> {
+        self.0.charge_bytes(v.len())?;
         Ok(HostValue::String(HostString::from(v)))
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<HostValue, Error> {
+        self.0.charge_bytes(v.len())?;
         Ok(HostValue::Bytes(v.to_vec()))
     }
 
@@ -164,16 +171,16 @@ impl Serializer for HostSerializer {
         Ok(HostValue::Object(vec![(HostString::from(variant), value.serialize(self)?)]))
     }
 
-    fn serialize_seq(self, len: Option<usize>) -> Result<SeqSer, Error> {
-        Ok(SeqSer::new(None, len.unwrap_or(0)))
+    fn serialize_seq(self, len: Option<usize>) -> Result<SeqSer<'a>, Error> {
+        SeqSer::new(self.0, None, len.unwrap_or(0))
     }
 
-    fn serialize_tuple(self, len: usize) -> Result<SeqSer, Error> {
-        Ok(SeqSer::new(None, len))
+    fn serialize_tuple(self, len: usize) -> Result<SeqSer<'a>, Error> {
+        SeqSer::new(self.0, None, len)
     }
 
-    fn serialize_tuple_struct(self, _: &'static str, len: usize) -> Result<SeqSer, Error> {
-        Ok(SeqSer::new(None, len))
+    fn serialize_tuple_struct(self, _: &'static str, len: usize) -> Result<SeqSer<'a>, Error> {
+        SeqSer::new(self.0, None, len)
     }
 
     fn serialize_tuple_variant(
@@ -182,16 +189,16 @@ impl Serializer for HostSerializer {
         _: u32,
         variant: &'static str,
         len: usize,
-    ) -> Result<SeqSer, Error> {
-        Ok(SeqSer::new(Some(variant), len))
+    ) -> Result<SeqSer<'a>, Error> {
+        SeqSer::new(self.0, Some(variant), len)
     }
 
-    fn serialize_map(self, len: Option<usize>) -> Result<ObjectSer, Error> {
-        Ok(ObjectSer::new(None, len.unwrap_or(0)))
+    fn serialize_map(self, len: Option<usize>) -> Result<ObjectSer<'a>, Error> {
+        ObjectSer::new(self.0, None, len.unwrap_or(0))
     }
 
-    fn serialize_struct(self, _: &'static str, len: usize) -> Result<ObjectSer, Error> {
-        Ok(ObjectSer::new(None, len))
+    fn serialize_struct(self, _: &'static str, len: usize) -> Result<ObjectSer<'a>, Error> {
+        ObjectSer::new(self.0, None, len)
     }
 
     fn serialize_struct_variant(
@@ -200,23 +207,26 @@ impl Serializer for HostSerializer {
         _: u32,
         variant: &'static str,
         len: usize,
-    ) -> Result<ObjectSer, Error> {
-        Ok(ObjectSer::new(Some(variant), len))
+    ) -> Result<ObjectSer<'a>, Error> {
+        ObjectSer::new(self.0, Some(variant), len)
     }
 }
 
-struct SeqSer {
+struct SeqSer<'a> {
+    budget: &'a mut Budget,
     variant: Option<&'static str>,
     items: Vec<Option<HostValue>>,
 }
 
-impl SeqSer {
-    fn new(variant: Option<&'static str>, cap: usize) -> Self {
-        Self { variant, items: Vec::with_capacity(cap) }
+impl<'a> SeqSer<'a> {
+    fn new(budget: &'a mut Budget, variant: Option<&'static str>, cap: usize) -> Result<Self, Error> {
+        budget.check_room(cap)?;
+        Ok(Self { budget, variant, items: Vec::with_capacity(cap) })
     }
 
     fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
-        self.items.push(Some(value.serialize(HostSerializer)?));
+        self.budget.charge()?;
+        self.items.push(Some(value.serialize(HostSerializer(&mut *self.budget))?));
         Ok(())
     }
 
@@ -229,7 +239,7 @@ impl SeqSer {
     }
 }
 
-impl SerializeSeq for SeqSer {
+impl SerializeSeq for SeqSer<'_> {
     type Ok = HostValue;
     type Error = Error;
     fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
@@ -240,7 +250,7 @@ impl SerializeSeq for SeqSer {
     }
 }
 
-impl SerializeTuple for SeqSer {
+impl SerializeTuple for SeqSer<'_> {
     type Ok = HostValue;
     type Error = Error;
     fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
@@ -251,7 +261,7 @@ impl SerializeTuple for SeqSer {
     }
 }
 
-impl SerializeTupleStruct for SeqSer {
+impl SerializeTupleStruct for SeqSer<'_> {
     type Ok = HostValue;
     type Error = Error;
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
@@ -262,7 +272,7 @@ impl SerializeTupleStruct for SeqSer {
     }
 }
 
-impl SerializeTupleVariant for SeqSer {
+impl SerializeTupleVariant for SeqSer<'_> {
     type Ok = HostValue;
     type Error = Error;
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
@@ -273,19 +283,22 @@ impl SerializeTupleVariant for SeqSer {
     }
 }
 
-struct ObjectSer {
+struct ObjectSer<'a> {
+    budget: &'a mut Budget,
     variant: Option<&'static str>,
     entries: Vec<(HostString, HostValue)>,
     key: Option<HostString>,
 }
 
-impl ObjectSer {
-    fn new(variant: Option<&'static str>, cap: usize) -> Self {
-        Self { variant, entries: Vec::with_capacity(cap), key: None }
+impl<'a> ObjectSer<'a> {
+    fn new(budget: &'a mut Budget, variant: Option<&'static str>, cap: usize) -> Result<Self, Error> {
+        budget.check_room(cap)?;
+        Ok(Self { budget, variant, entries: Vec::with_capacity(cap), key: None })
     }
 
     fn insert<T: Serialize + ?Sized>(&mut self, key: HostString, value: &T) -> Result<(), Error> {
-        let val = value.serialize(HostSerializer)?;
+        self.budget.charge()?;
+        let val = value.serialize(HostSerializer(&mut *self.budget))?;
         if !matches!(val, HostValue::Undefined) {
             self.entries.push((key, val));
         }
@@ -301,12 +314,12 @@ impl ObjectSer {
     }
 }
 
-impl SerializeMap for ObjectSer {
+impl SerializeMap for ObjectSer<'_> {
     type Ok = HostValue;
     type Error = Error;
 
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Error> {
-        let key = match key.serialize(HostSerializer)? {
+        let key = match key.serialize(HostSerializer(&mut *self.budget))? {
             HostValue::String(s) => s,
             HostValue::Bool(b) => HostString::from(if b { "true" } else { "false" }),
             HostValue::Number(n) if n.is_finite() && n.fract() == 0.0 => HostString::from(format!("{n:.0}")),
@@ -326,7 +339,7 @@ impl SerializeMap for ObjectSer {
     }
 }
 
-impl SerializeStruct for ObjectSer {
+impl SerializeStruct for ObjectSer<'_> {
     type Ok = HostValue;
     type Error = Error;
 
@@ -339,7 +352,7 @@ impl SerializeStruct for ObjectSer {
     }
 }
 
-impl SerializeStructVariant for ObjectSer {
+impl SerializeStructVariant for ObjectSer<'_> {
     type Ok = HostValue;
     type Error = Error;
 

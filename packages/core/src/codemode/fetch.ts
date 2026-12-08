@@ -15,6 +15,7 @@ type Init = {
   readonly method?: string
   readonly headers?: Record<string, string> | Array<[string, string]>
   readonly body?: string | Uint8Array<ArrayBuffer> | URLSearchParams | Blob
+  readonly redirect?: "follow" | "manual" | "error"
 }
 
 const fetch = (input: string | URL, given: Init = {}) =>
@@ -44,33 +45,22 @@ const fetch = (input: string | URL, given: Init = {}) =>
     if (parsed?.protocol === "opencode:") return yield* fetchOpencode(url, init)
     const execution = yield* CodeModeExecution.Service
     const permission = yield* Permission.Service
-    const source = { type: "tool" as const, messageID: execution.messageID, id: execution.id }
     // The same rules as the webfetch tool, so a URL denied there is denied here.
-    yield* permission
-      .assert({
-        action: "webfetch",
-        resources: [url],
-        save: Permission.site(url),
-        metadata: display([input, init]),
-        sessionID: execution.sessionID,
-        agent: execution.agent,
-        source,
-      })
-      .pipe(
-        // The feedback is the user talking to the model, so it must reach the program as the error's message.
-        Effect.catchTag("Permission.CorrectedError", (error) =>
-          Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
-        ),
-      )
-    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops.
+    yield* ask(permission, url, {
+      action: "webfetch",
+      resources: [url],
+      save: Permission.site(url),
+      metadata: display([input, init]),
+      ...Permission.invocation(execution),
+    })
+    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops. A "manual"
+    // redirect returns the redirect response itself, as Bun's and Node's fetch do.
     const check = (next: string) =>
       permission.assertNotDenied({
         action: "webfetch",
         resources: [next],
         metadata: { ...display([next, init]), redirectedFrom: url },
-        sessionID: execution.sessionID,
-        agent: execution.agent,
-        source,
+        ...Permission.invocation(execution),
       })
     const signal = AbortSignal.any([execution.signal, AbortSignal.timeout(TIMEOUT_MS)])
     let target = url
@@ -81,9 +71,11 @@ const fetch = (input: string | URL, given: Init = {}) =>
         catch: (error) => error,
       })
       const location = response.headers.get("location")
-      if (!redirectStatuses.has(response.status) || location === null)
+      if (!redirectStatuses.has(response.status) || location === null || init.redirect === "manual")
         return streamingResponse(response, redirects > 0)
       yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
+      if (init.redirect === "error")
+        return yield* Effect.fail(new TypeError(`fetch got a redirect from ${target} with redirect: "error".`))
       if (redirects >= MAX_REDIRECTS)
         return yield* Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
       const next = new URL(location, target)
@@ -98,7 +90,17 @@ const fetch = (input: string | URL, given: Init = {}) =>
     }
   })
 
-export const MAX_REDIRECTS = 20
+// The feedback is the user talking to the model, so it must reach the program as the error's message.
+const ask = (permission: Permission.Interface, url: string, request: Parameters<Permission.Interface["assert"]>[0]) =>
+  permission
+    .assert(request)
+    .pipe(
+      Effect.catchTag("Permission.CorrectedError", (error) =>
+        Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
+      ),
+    )
+
+const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 
 // No timeout: the request runs in this process and ends with the execute call.
@@ -109,24 +111,15 @@ const fetchOpencode = (url: string, init: Init) =>
     const path = yield* CodeModeApi.path(url, execution.sessionID)
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
     const method = (init.method ?? "GET").toUpperCase()
-    const source = { type: "tool" as const, messageID: execution.messageID, id: execution.id }
     // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
     // too, and saving approval saves what the shell tool saves for it.
-    yield* permission
-      .assert({
-        action: "shell",
-        resources: [`opencode api ${method.toLowerCase()} ${path}`],
-        save: ["opencode *"],
-        metadata: display([url, init]),
-        sessionID: execution.sessionID,
-        agent: execution.agent,
-        source,
-      })
-      .pipe(
-        Effect.catchTag("Permission.CorrectedError", (error) =>
-          Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
-        ),
-      )
+    yield* ask(permission, url, {
+      action: "shell",
+      resources: [`opencode api ${method.toLowerCase()} ${path}`],
+      save: ["opencode *"],
+      metadata: display([url, init]),
+      ...Permission.invocation(execution),
+    })
     const headers = new Headers(init.headers)
     // Without a directory the server would answer for its own default Location, not the session's.
     const location = yield* Effect.serviceOption(Location.Service)

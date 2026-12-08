@@ -26,6 +26,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
     };
     let paths = Paths::from_env()?;
     crate::panic::install();
+    opencode_util::memory::tune();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

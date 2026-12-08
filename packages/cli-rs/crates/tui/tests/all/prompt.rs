@@ -719,7 +719,6 @@ fn interrupt_undo_harness(
         ("GET", "/api/session/active") => (200, json!({ "data": { "ses_interrupt_undo": { "type": "running" } } })),
         ("GET", p) if p == format!("/api/session/{id}") => (200, json!({ "data": session })),
         ("GET", p) if p == format!("/api/session/{id}/inbox") => (200, json!({ "data": pending })),
-        ("GET", p) if p == format!("/api/session/{id}/permission") => (200, json!({ "data": [] })),
         ("GET", p) if p == format!("/api/session/{id}/message") => (200, json!({ "data": [reply, ask], "cursor": {} })),
         ("POST", p) if p == format!("/api/session/{id}/interrupt") => (200, json!({ "interrupted": interrupted })),
         ("POST", p) if p == format!("/api/experimental/session/{id}/wait") => (204, Value::Null),

@@ -1,9 +1,10 @@
-import { Context, Effect, Layer } from "effect"
+import { Effect, Layer } from "effect"
+import { AIService } from "./ai-service.js"
 import { DecisionClient } from "./decision-client.js"
 import { EmbeddingClient } from "./embedding-client.js"
 import { collectImageResponse, type ImageEvent, type ImageRequest, type ImageResponse } from "./image.js"
 import { MediaClient } from "./media-client.js"
-import { textOperations, type TextOperations } from "./route/client.js"
+import { textOperations } from "./route/client.js"
 import { RequestExecutor } from "./route/executor.js"
 import { collectSpeechResponse, type SpeechEvent, type SpeechRequest, type SpeechResponse } from "./speech.js"
 import {
@@ -14,17 +15,8 @@ import {
 } from "./transcription.js"
 import type { VideoEvent, VideoRequest, VideoResponse } from "./video.js"
 
-/** Every operation: text (`stream`, `generate`, `compact`) at the top, media grouped by modality. */
-export interface Interface extends TextOperations {
-  readonly image: MediaClient.Interface<ImageRequest, ImageEvent, ImageResponse>
-  readonly video: MediaClient.Interface<VideoRequest, VideoEvent, VideoResponse>
-  readonly speech: MediaClient.Interface<SpeechRequest, SpeechEvent, SpeechResponse>
-  readonly transcription: MediaClient.Interface<TranscriptionRequest, TranscriptionEvent, TranscriptionResponse>
-  readonly decision: DecisionClient.Interface
-  readonly embedding: EmbeddingClient.Interface
-}
-
-export class AIService extends Context.Service<AIService, Interface>()("@opencode/AI") {}
+export { AIService } from "./ai-service.js"
+export type { Interface } from "./ai-service.js"
 export const Service = AIService
 export type Service = AIService
 

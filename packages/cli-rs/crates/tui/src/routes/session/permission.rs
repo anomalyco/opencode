@@ -150,7 +150,7 @@ impl Permission {
         let asked = inner.prompt.borrow().request().map(|request| changes.has(&request.session_id, content));
         let waiting = || {
             let family = inner.family.borrow();
-            tui.data.read(|state| family.iter().any(|id| state.permissions(id).is_some_and(|list| !list.is_empty())))
+            tui.data.read(|state| family.iter().any(|id| !state.permissions(id).is_empty()))
         };
         let members = inner.family.borrow().iter().any(|id| changes.has(id, Touched::INFO | Touched::PERMISSIONS));
         if !(autoaccept || members || changes.all() || asked.unwrap_or_else(waiting)) {
@@ -159,12 +159,12 @@ impl Permission {
         let (requests, family) = tui.data.read(|state| {
             let family = family(state, &inner.session);
             let requests: Vec<PermissionRequest> =
-                family.iter().flat_map(|id| state.permissions(id).unwrap_or_default()).cloned().collect();
+                family.iter().flat_map(|id| state.permissions(id)).cloned().collect();
             (requests, family)
         });
         if changes.all() || family.iter().any(|id| changes.has(id, Touched::INFO)) || *inner.family.borrow() != family {
-            for id in &family {
-                super::form::quiet(tui, tui.data.permission_sync(id));
+            for location in tui.data.read(|state| state.session_locations(&family)) {
+                super::form::quiet(tui, tui.data.permission_sync(&location));
             }
             *inner.family.borrow_mut() = family;
         }
@@ -219,7 +219,8 @@ pub fn tool_pending(tui: &Tui, state: &State, session: &SessionID, part: &str) -
     let autoaccept = tui.config().permissions == Permissions::Autoaccept;
     state
         .permissions(session)
-        .and_then(|list| list.iter().find(|request| !autoaccept || is_required(request)))
+        .into_iter()
+        .find(|request| !autoaccept || is_required(request))
         .and_then(|request| request.source.as_ref())
         .is_some_and(|source| source.r#type == "tool" && source.id == part)
 }
