@@ -110,7 +110,7 @@ test("empty input normalization preserves explicit Effect overrides and raw JSON
   }
 })
 
-// Projection rules are covered by @opencode/ai; core must delegate to them and execute the decoded input.
+// Core projects empty Effect inputs the same way @opencode/ai does, and executes the decoded input.
 test("Effect inputs project an empty input as an empty object", async () => {
   // Callers send `{}`; the handler receives a token.
   const defaulted = Schema.Struct({}).pipe(
