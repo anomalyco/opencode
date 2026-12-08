@@ -53,10 +53,11 @@ impl Strip {
     /// Shows `items` in tiles `height` rows tall within `width` columns. Unchanged items keep their tiles.
     pub fn update(&self, items: &[MediaItem], width: u16, height: u16, on_open: OnOpen) {
         *self.on_open.borrow_mut() = Some(on_open);
-        let next = (items.to_vec(), width, height);
-        if self.rendered.borrow().as_ref() == Some(&next) {
+        let same = |(shown, w, h): &(Vec<MediaItem>, u16, u16)| shown == items && (*w, *h) == (width, height);
+        if self.rendered.borrow().as_ref().is_some_and(same) {
             return;
         }
+        let next = (items.to_vec(), width, height);
         let Some(tui) = self.tui.upgrade() else { return };
         let theme = tui.page();
         let widths = strip_tiles(items, width, height);
@@ -68,9 +69,9 @@ impl Strip {
             let reuse = tiles.iter().position(|tile| tile.0.item == *item);
             let tile = match reuse {
                 Some(at) => tiles.remove(at),
-                None => Tile::new(&tui, item.clone()),
+                None => Tile::new(&tui, item.clone(), size),
             };
-            tile.resize(size.0, size.1);
+            tile.resize(&tui, size);
             tile.set_index(index, self.on_open.clone());
             kept.push(tile);
         }
@@ -168,6 +169,9 @@ pub fn on_click(tui: &Tui, view: &impl Widget, run: impl Fn(&Rc<Tui>) + 'static)
 /// active video plays silently in a loop once the pointer rests on it; leaving closes its player and shows the still.
 pub struct Tile(Rc<TileInner>);
 
+/// A decoded picture, and the pixels it was decoded to cover.
+type Picture = (opentui::native::Image, (u32, u32));
+
 pub(super) struct TileInner {
     pub key: u64,
     tui: Weak<Tui>,
@@ -179,8 +183,10 @@ pub(super) struct TileInner {
     pub failed: Cell<bool>,
     root: View,
     mode: Cell<Option<Mode>>,
-    /// The image's bytes, once read; `Err` when no source could supply them.
-    image: RefCell<Option<Result<Vec<u8>, String>>>,
+    /// The picture, decoded for the size in [`Self::cells`] at the time; `Err` when it did not load.
+    picture: RefCell<Option<Result<Picture, ()>>>,
+    /// The tile's size in cells.
+    cells: Cell<(u16, u16)>,
     /// The file to play, while the tile is active; `None` inside until it is found.
     file: RefCell<Option<Option<std::path::PathBuf>>>,
     video: RefCell<Option<VideoView>>,
@@ -216,7 +222,7 @@ impl Drop for TileInner {
 }
 
 impl Tile {
-    pub fn new(tui: &Tui, item: MediaItem) -> Self {
+    pub fn new(tui: &Tui, item: MediaItem, size: (u16, u16)) -> Self {
         let theme = tui.page();
         let root = View::new(&tui.app).shrink(0.0).bg(theme.background.raised.base);
         let inner = Rc::new(TileInner {
@@ -228,7 +234,8 @@ impl Tile {
             failed: Cell::new(false),
             root,
             mode: Cell::new(None),
-            image: RefCell::default(),
+            picture: RefCell::default(),
+            cells: Cell::new(size),
             file: RefCell::default(),
             video: RefCell::default(),
             badge: RefCell::default(),
@@ -283,8 +290,20 @@ impl Tile {
         &self.0.root
     }
 
-    fn resize(&self, width: u16, height: u16) {
+    /// A picture decoded for a smaller tile is read again at the new size.
+    fn resize(&self, tui: &Tui, (width, height): (u16, u16)) {
         self.0.root.width(width).height(height);
+        let inner = &self.0;
+        if inner.cells.replace((width, height)) == (width, height) {
+            return;
+        }
+        let target = super::picture_pixels(tui, (width, height));
+        let small = matches!(&*inner.picture.borrow(), Some(Ok((_, done))) if target.0 > done.0 || target.1 > done.1);
+        if small {
+            inner.picture.take();
+            inner.mode.set(None);
+            inner.refresh(tui);
+        }
     }
 
     fn set_index(&self, index: usize, on_open: Rc<RefCell<Option<OnOpen>>>) {
@@ -355,7 +374,7 @@ impl TileInner {
 
     fn mode(&self, tui: &Tui) -> Mode {
         if self.item.kind == MediaKind::Image {
-            return if matches!(*self.image.borrow(), Some(Err(_))) { Mode::Label } else { Mode::Image };
+            return if matches!(*self.picture.borrow(), Some(Err(()))) { Mode::Label } else { Mode::Image };
         }
         if !self.poster() || self.failed.get() {
             return Mode::Label;
@@ -415,28 +434,27 @@ impl TileInner {
     }
 
     fn show_image(self: &Rc<Self>, tui: &Tui) {
-        let loaded = self.image.borrow().as_ref().map(|result| result.as_ref().ok().cloned());
+        let loaded = self.picture.borrow().as_ref().map(|result| result.as_ref().ok().map(|(image, _)| image.clone()));
         match loaded {
-            Some(Some(bytes)) => {
+            Some(Some(picture)) => {
                 let image = ImageView::new(&tui.app)
                     .fit(ImageFit::Cover)
                     .width(Length::percent(100.0))
                     .height(Length::percent(100.0));
-                if image.load(&bytes).is_ok() {
-                    self.root.add(&image);
-                } else {
-                    *self.image.borrow_mut() = Some(Err("decode".into()));
-                    self.mode.set(None);
-                    self.refresh(tui);
-                }
+                self.root.add(&image.image(Some(picture)));
             }
             Some(None) => {}
             None => {
+                let target = super::picture_pixels(tui, self.cells.get());
                 let (weak, owner) = (Rc::downgrade(self), tui.weak());
-                let read = super::files::image_bytes(self.item.clone(), super::sources(tui));
+                let read = super::files::picture(self.item.clone(), super::sources(tui), Some(target));
                 tui.app.spawn(read, move |_, result| {
                     let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
-                    *inner.image.borrow_mut() = Some(result);
+                    let image = result.ok().and_then(|pixels| super::image(&tui, &pixels));
+                    // A tile that grew while it decoded reads it again, at its new size.
+                    let wanted = super::picture_pixels(&tui, inner.cells.get());
+                    let small = image.is_some() && (wanted.0 > target.0 || wanted.1 > target.1);
+                    *inner.picture.borrow_mut() = (!small).then(|| image.map(|image| (image, target)).ok_or(()));
                     inner.mode.set(None);
                     inner.refresh(&tui);
                 });

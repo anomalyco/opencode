@@ -35,6 +35,8 @@ pub struct Media {
     /// The scroll boxes tiles may sit in, by widget id: a tile's share counts only what they show.
     scrolls: RefCell<Vec<(u32, WeakWidget)>>,
     durations: RefCell<HashMap<String, Duration>>,
+    /// The last answer of [`has_media`]: for which session, at which store revision and with how many files found.
+    has_media: RefCell<Option<(SessionID, u64, usize, bool)>>,
     /// Whether the files replies name exist, by server path.
     pub(crate) checks: RefCell<HashMap<String, checks::Check>>,
     pub(crate) viewer: RefCell<Option<Rc<viewer::Viewer>>>,
@@ -64,6 +66,7 @@ impl Media {
             measuring: Cell::new(false),
             scrolls: RefCell::default(),
             durations: RefCell::default(),
+            has_media: RefCell::default(),
             checks: RefCell::default(),
             viewer: RefCell::default(),
             pip: RefCell::default(),
@@ -187,6 +190,19 @@ impl Media {
     }
 }
 
+/// The pixels a picture of `cells` keeps: twice those it is drawn at, so a terminal that scales it stays sharp.
+pub(crate) fn picture_pixels(tui: &Tui, (width, height): (u16, u16)) -> (u32, u32) {
+    let cell = Media::cell_pixels(tui);
+    let side = |cells: u16, aspect: f64| (f64::from(cells) * cell * aspect * 2.0).ceil() as u32;
+    (side(width, 1.0), side(height, Media::cell_aspect(tui)))
+}
+
+/// A decoded picture as an image of this app.
+pub(crate) fn image(tui: &Tui, pixels: &opencode_plugin::image::Pixels) -> Option<opentui::native::Image> {
+    let context = tui.app.session().context();
+    opentui::native::Image::from_rgba(context, pixels.width, pixels.height, &pixels.rgba).ok()
+}
+
 /// `resolveImageRenderProtocol("auto", …)`: a protocol the environment forces, else Kitty or Sixel as the terminal
 /// supports them, and blocks in tmux. Sixel needs the terminal's pixel size.
 pub fn resolve_protocol(
@@ -241,8 +257,8 @@ fn moved(tui: &Tui) -> bool {
     })
 }
 
-/// Kitty frames pass through temporary files instead of base64 in the output while rich media is on, and the transport
-/// asked for before comes back when it turns off. OpenTUI keeps sending them inline until a probe shows the terminal
+/// Kitty frames pass through temporary files instead of base64 in the output while rich media is on or the transcript
+/// shows pictures, and the transport asked for before comes back when neither does. OpenTUI keeps sending them inline until a probe shows the terminal
 /// reads the files, and always in a remote session, a multiplexer, or on Windows.
 pub(crate) fn sync_transport(tui: &Tui) {
     let previous = match tui.media.transport.get() {
@@ -253,7 +269,7 @@ pub(crate) fn sync_transport(tui: &Tui) {
             requested
         }
     };
-    let next = if tui.rich_media() { KittyImageTransport::File } else { previous };
+    let next = if tui.rich_media() || tui.transcript_media() { KittyImageTransport::File } else { previous };
     if tui.app.kitty_image_transport_status().requested != next {
         tui.app.set_kitty_image_transport(next);
     }
@@ -428,9 +444,25 @@ pub fn gallery(tui: &Tui, session: &SessionID) -> Vec<MediaItem> {
     collect(tui, session, usize::MAX)
 }
 
-/// Whether the session shows any media: what `session.media.view` needs. It stops at the first message with some.
+/// Whether the session shows any media: what `session.media.view` needs, which the keymap asks at every key. It stops
+/// at the first message with some, and looks again only once the store or the files found have changed.
 pub fn has_media(tui: &Tui, session: &SessionID) -> bool {
-    tui.rich_media() && !collect(tui, session, 1).is_empty()
+    if !tui.rich_media() {
+        return false;
+    }
+    let key = (tui.data.revision(), checks::found_count(tui));
+    let cached = tui
+        .media
+        .has_media
+        .borrow()
+        .as_ref()
+        .filter(|known| known.0 == *session && (known.1, known.2) == key)
+        .map(|known| known.3);
+    cached.unwrap_or_else(|| {
+        let found = !collect(tui, session, 1).is_empty();
+        *tui.media.has_media.borrow_mut() = Some((session.clone(), key.0, key.1, found));
+        found
+    })
 }
 
 /// The gallery up to its first `limit` messages with media.
