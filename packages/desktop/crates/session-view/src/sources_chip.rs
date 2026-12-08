@@ -64,7 +64,7 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
                     }
                 }
                 "webfetch" => {
-                    let Some(url) = payload.summary().input.url.as_deref() else { continue };
+                    let Some(url) = payload.summary().input.url() else { continue };
                     let Some(p) = page(url) else { continue };
                     steps += 1;
                     if !matches!(status, ToolStatus::Error) {
@@ -104,7 +104,7 @@ pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut
                 }
             }
             "webfetch" => {
-                if let Some(parts) = payload.summary().input.url.as_deref().and_then(page_parts) {
+                if let Some(parts) = payload.summary().input.url().and_then(page_parts) {
                     2u8.hash(h);
                     matches!(status, ToolStatus::Error).hash(h);
                     hash_page_parts(parts, h);

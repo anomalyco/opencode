@@ -150,7 +150,7 @@ impl<'s> Counts<'s> {
             Mode::Edit => {
                 self.has_edit = true;
                 let mut any = false;
-                for f in &summary.files {
+                for f in summary.files() {
                     self.add_file(&f.file);
                     any = true;
                 }
@@ -201,7 +201,7 @@ impl<'s> Counts<'s> {
     /// Expands an `execute` script's pre-extracted `metadata.toolCalls` facts directly into `self`
     /// (`stepFacts`, `packages/session-ui/src/timeline/facts.ts:307-350`, `opencode#66650`).
     fn record_script_summary(&mut self, summary: &'s opencode_kit::model::ToolSummary) -> bool {
-        let Some(exec) = summary.execute.as_deref() else { return false };
+        let Some(exec) = summary.execute() else { return false };
         let g = &exec.group;
         if !g.any {
             return false;

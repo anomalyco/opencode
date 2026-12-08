@@ -317,7 +317,7 @@ impl Transcript {
                 let shell = &d["shell"];
                 let shell_id = shell["id"].as_str().filter(|id| !id.is_empty())?;
                 let find_shell = |msgs: &[Message]| msgs.iter().enumerate().rev().find_map(|(i, m)| match m {
-                    Message::Note { step, .. } if step.parts.iter().any(|p| matches!(p, Part::Tool { payload, .. } if payload.summary().shell_id.as_deref() == Some(shell_id))) => Some(i),
+                    Message::Note { step, .. } if step.parts.iter().any(|p| matches!(p, Part::Tool { payload, .. } if payload.summary().shell_id() == Some(shell_id))) => Some(i),
                     _ => None,
                 });
                 let unpacked = find_shell(&self.messages).is_none() && self.has_cold() && self.unpack_all() > 0;

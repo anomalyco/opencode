@@ -492,7 +492,7 @@ pub(super) fn extract_message_links(m: &Message) -> Vec<(String, Option<String>)
                     Part::Tool { status, payload, .. }
                         if !matches!(status, ToolStatus::Pending | ToolStatus::Error) =>
                     {
-                        if let Some(url) = payload.summary().input.url.as_deref() {
+                        if let Some(url) = payload.summary().input.url() {
                             out.push((url.to_owned(), None));
                         }
                     }

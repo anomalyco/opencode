@@ -32,7 +32,7 @@ pub fn answers(input: &Value, metadata: &Value) -> (Vec<String>, Option<Vec<Stri
 
 /// The error a failed call shows, without its "Error: " prefix.
 fn error(status: &ToolStatus, payload: &ToolPayload) -> Option<String> {
-    let e = payload.summary().error.as_deref().filter(|_| *status == ToolStatus::Error)?;
+    let e = payload.summary().error().filter(|_| *status == ToolStatus::Error)?;
     Some(e.replace("Error: ", "").trim().to_owned()).filter(|e| !e.is_empty())
 }
 

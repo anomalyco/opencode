@@ -67,13 +67,13 @@ fn outcome(c: &Call) -> Option<(String, bool)> {
         return Some((opencode_i18n::t!("ui.timeline.shell.stopped").to_owned(), false));
     }
     let sum = c.summary();
-    if sum.interrupted || sum.meta_status.as_deref() == Some("killed") {
+    if sum.interrupted || sum.meta_status() == Some("killed") {
         return Some((opencode_i18n::t!("ui.timeline.shell.stopped").to_owned(), false));
     }
-    if sum.timeout || sum.meta_status.as_deref() == Some("timeout") {
+    if sum.timeout || sum.meta_status() == Some("timeout") {
         return Some((opencode_i18n::t!("ui.timeline.shell.timedOut").to_owned(), true));
     }
-    sum.exit
+    sum.exit()
         .filter(|e| *e != 0)
         .map(|e| (opencode_i18n::t!("ui.timeline.shell.exit", code = e), true))
 }
@@ -85,7 +85,7 @@ fn outcome(c: &Call) -> Option<(String, bool)> {
 /// any other reads once. None for a call with no shell.
 pub fn follow<'a>(c: &Call<'a>, running: impl Fn(&str) -> bool) -> Option<(&'a str, bool)> {
     let sum = c.summary();
-    let (id, st) = (sum.shell_id.as_deref().filter(|s| !s.is_empty())?, sum.meta_status.as_deref());
+    let (id, st) = (sum.shell_id().filter(|s| !s.is_empty())?, sum.meta_status());
     let saved = st.is_some_and(|s| matches!(s, "completed" | "exited" | "timeout" | "killed"));
     if saved || *c.status == opencode_kit::model::ToolStatus::Pending {
         return None;

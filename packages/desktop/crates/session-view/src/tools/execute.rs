@@ -59,7 +59,7 @@ pub fn script_output_text(c: &Call) -> String {
 
 /// Whether a flat `execute` block under `full_codemode` renders rows below its title line.
 pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
-    let any_calls = c.summary().execute.as_deref().is_some_and(|e| e.has_any_tool_str);
+    let any_calls = c.summary().execute().is_some_and(|e| e.has_any_tool_str);
     let has_err = has_error(c);
     let has_out = !has_err && !after_changes && !script_output_cow(c).is_empty();
     any_calls || has_err || has_out
@@ -70,7 +70,7 @@ pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
 /// title locked open over flush-left calls in the UI sans face, with `Output` moving after the
 /// script's file changes when `after_changes` is true.
 pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes: bool) -> El {
-    let any_calls = c.summary().execute.as_deref().is_some_and(|e| e.has_any_tool_str);
+    let any_calls = c.summary().execute().is_some_and(|e| e.has_any_tool_str);
     let error = error(c);
     let out = if error.is_some() || after_changes { std::borrow::Cow::Borrowed("") } else { script_output_cow(c) };
     let output_here = !out.is_empty();
@@ -271,8 +271,7 @@ pub fn error(c: &Call) -> Option<String> {
     has_error(c).then(|| {
         let raw = c
             .summary()
-            .error
-            .as_deref()
+            .error()
             .filter(|e| !e.is_empty() && *c.status == ToolStatus::Error)
             .unwrap_or(output(c));
         let text = strip_ansi(raw);

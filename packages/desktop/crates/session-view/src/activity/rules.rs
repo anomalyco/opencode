@@ -98,7 +98,7 @@ pub fn stopped_msg(status: &ToolStatus, message: Option<&str>) -> bool {
 
 /// Whether the user stopped a call, by stopping the turn or cancelling its command (`toolStopped`).
 pub fn stopped_summary(status: &ToolStatus, summary: &ToolSummary) -> bool {
-    stopped_msg(status, summary.error.as_deref())
+    stopped_msg(status, summary.error())
 }
 
 /// The changes a script made to files, in order, one per change (`scriptChanges`,
@@ -110,7 +110,7 @@ pub fn script_change_summaries<'a>(
     summary: &'a ToolSummary,
 ) -> impl Iterator<Item = (usize, &'a ToolFileSummary)> + 'a {
     let shown = shows_changes_summary(name, status, summary);
-    summary.files.iter().filter(move |f| shown && f.script_valid).map(|f| (f.raw_index, f))
+    summary.files().iter().filter(move |f| shown && f.script_valid).map(|f| (f.raw_index, f))
 }
 
 /// The change at offset `raw` of a script's `metadata.files`, where [`script_change_summaries`] lists it.
@@ -121,14 +121,14 @@ pub fn script_change_summary_at<'a>(
     raw: usize,
 ) -> Option<&'a ToolFileSummary> {
     shows_changes_summary(name, status, summary)
-        .then(|| summary.files.iter().find(|f| f.raw_index == raw && f.script_valid))
+        .then(|| summary.files().iter().find(|f| f.raw_index == raw && f.script_valid))
         .flatten()
 }
 
 pub fn shows_changes_summary(name: &str, status: &ToolStatus, summary: &ToolSummary) -> bool {
     name == "execute"
         && *status != ToolStatus::Pending
-        && matches!(summary.job_id, opencode_kit::model::JobIdField::Absent)
+        && summary.job_id_is_absent()
         && !(*status == ToolStatus::Completed && summary.meta_background == Some(true))
 }
 

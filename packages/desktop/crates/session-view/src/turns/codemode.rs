@@ -44,7 +44,7 @@ fn visible_collapsed<'a>(
         return None;
     }
     let summary = payload.summary();
-    let collapsed = summary.execute.as_deref()?.collapsed.as_deref()?;
+    let collapsed = summary.execute()?.collapsed.as_deref()?;
     if collapsed.is_empty() || collapsed.len() > FLATTEN_THRESHOLD {
         return None;
     }
@@ -161,8 +161,7 @@ pub fn script_runtime_error_payload(status: &ToolStatus, payload: &ToolPayload) 
         return None;
     }
     let raw = summary
-        .error
-        .as_deref()
+        .error()
         .filter(|_| *status == ToolStatus::Error)
         .or_else(|| payload.output(status))?;
     clean_runtime_error(raw)

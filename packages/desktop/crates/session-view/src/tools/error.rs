@@ -24,7 +24,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     let open = crate::disclosure::is_open(s, &k, default_open);
     // A fold springing shut keeps its body mounted under the row's clip until it lands.
     let shutting = !open && crate::disclosure::is_shutting(s, &k);
-    let raw = c.summary().error.as_deref().unwrap_or("");
+    let raw = c.summary().error().unwrap_or("");
     let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim().to_owned();
     let id = format!("tool-{}", c.id);
     let title = name(c);
@@ -50,7 +50,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         let sub_el = readable(p, text(first).key("subtitle").font(sub_font).color(p.text).truncate_fade()).shrink().min_w(0.0);
         words = words.child(if shell { crate::style::align_baseline(sub_el, UI, sub_font) } else { sub_el });
     }
-    if let Some(badge) = super::codemode::repeat_badge(p, c.summary().repeat_count) {
+    if let Some(badge) = super::codemode::repeat_badge(p, c.summary().repeat_count()) {
         words = words.child(badge);
     }
     words = words.child(crate::activity::tag(p, opencode_i18n::t!("ui.toolErrorCard.failed"), true).key("failed"));
@@ -135,7 +135,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
 /// line and the error's gist, the arrow, and the gaps between them. A card that lays out inside a
 /// row as wide as its content needs it, as its texts would otherwise give way to nothing.
 pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
-    let raw = c.summary().error.as_deref().unwrap_or("");
+    let raw = c.summary().error().unwrap_or("");
     let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim();
     let shell = matches!(c.name, "shell" | "bash");
     let measure = |t: &str, style| rune::text::measure(t, &[], style, None).0;
@@ -166,21 +166,21 @@ fn subtitle<S: TimelineHost>(s: &S, session: &str, c: &Call) -> Option<String> {
         "shell" | "bash" => sum.command()?.to_owned(),
         "read" | "edit" | "multiedit" | "write" => file_name(sum.input.path()?).to_owned(),
         "list" | "glob" | "grep" => directory(s, session, sum.input.path().unwrap_or(s.session_directory(session).unwrap_or("/")))?,
-        "webfetch" => non_empty(sum.input.url.as_deref())?.to_owned(),
+        "webfetch" => non_empty(sum.input.url())?.to_owned(),
         "websearch" => sum.query()?.to_owned(),
         "skill" => super::lists::skill_name(c)?.to_owned(),
         "patch" | "apply_patch" => {
-            let n = sum.files_len.unwrap_or(0);
+            let n = sum.files_len().unwrap_or(0);
             if n == 0 {
                 return None;
             }
             files_count(n)
         }
-        "question" => match sum.input.questions_len.unwrap_or(0) {
+        "question" => match sum.input.questions_len().unwrap_or(0) {
             0 => return None,
             n => format!("{n} {}", opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.common.question"), n as u64)),
         },
-        "subagent" | "task" => non_empty(sum.input.description.as_deref())?.to_owned(),
+        "subagent" | "task" => non_empty(sum.input.description())?.to_owned(),
         _ => return None,
     };
     Some(text).filter(|t| !t.is_empty())

@@ -213,11 +213,11 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
     };
     let held: Vec<(Option<&str>, &str)> = running()
         .filter(|(_, name, _)| *name == "shell")
-        .map(|(_, _, pl)| (pl.summary().shell_id.as_deref(), pl.summary().input.command.as_deref().unwrap_or("")))
+        .map(|(_, _, pl)| (pl.summary().shell_id(), pl.summary().input.command().unwrap_or("")))
         .collect();
     let scripts: Vec<(&str, i64, Vec<&str>)> = running()
         .filter(|(_, name, _)| *name == "execute")
-        .map(|(call, _, pl)| (call, pl.summary().ran.unwrap_or(0), jobs::script_shell_commands(pl)))
+        .map(|(call, _, pl)| (call, pl.summary().ran().unwrap_or(0), jobs::script_shell_commands(pl)))
         .collect();
     // A shell whose call ended while it runs has a running job (`background.ts:196-199`,
     // anomalyco/opencode#66402): the script no longer holds it.

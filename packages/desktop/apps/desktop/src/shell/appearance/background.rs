@@ -185,7 +185,7 @@ fn last_blocking<'a>(s: &'a App, session: &str) -> Option<(&'a str, Option<i64>)
         Part::Tool { id, name, status: ToolStatus::Running, payload, .. }
             if name == "shell" || (name == "execute" && payload.summary().meta_background == Some(true)) =>
         {
-            Some((id.as_str(), payload.summary().ran))
+            Some((id.as_str(), payload.summary().ran()))
         }
         _ => None,
     })

@@ -236,8 +236,8 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
         .map(std::borrow::Cow::Borrowed)
         .or_else(|| call.payload.input()["file"].as_str().map(|f| std::borrow::Cow::Owned(f.to_owned())))?;
     let path = relative(&raw, directory)?;
-    let offset = sum.input.offset.and_then(|n| u64::try_from(n).ok()).map(|n| u32::try_from(n.max(1)).unwrap_or(u32::MAX));
-    let limit = sum.input.limit.and_then(|n| u64::try_from(n).ok());
+    let offset = sum.input.offset().and_then(|n| u64::try_from(n).ok()).map(|n| u32::try_from(n.max(1)).unwrap_or(u32::MAX));
+    let limit = sum.input.limit().and_then(|n| u64::try_from(n).ok());
     let lines = offset.map(|a| (a, limit.map_or(a, |n| a.saturating_add(u32::try_from(n.max(1)).unwrap_or(u32::MAX) - 1))));
     let t = Target::File { path, lines };
     let step = id.to_owned();

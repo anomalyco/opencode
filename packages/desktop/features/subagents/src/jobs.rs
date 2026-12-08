@@ -128,12 +128,12 @@ fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScri
         for p in &a.parts {
             if let Part::Tool { name, status: ToolStatus::Completed, payload, .. } = p
                 && name == "execute"
-                && let Some(job) = payload.summary().job_id.as_str()
+                && let Some(job) = payload.summary().job_id_str()
             {
                 out.push(CachedScriptCall {
                     mi,
                     job_id: job.to_owned(),
-                    label: payload.summary().input.code_first_line.as_deref().map(str::to_owned),
+                    label: payload.summary().input.code_first_line().map(str::to_owned),
                 });
             }
         }
@@ -232,8 +232,7 @@ pub fn first_line(code: Option<&str>) -> Option<String> {
 pub fn script_shell_commands(payload: &opencode_kit::model::ToolPayload) -> Vec<&str> {
     payload
         .summary()
-        .execute
-        .as_deref()
+        .execute()
         .map(|e| e.running_shell_commands.iter().map(AsRef::as_ref).collect())
         .unwrap_or_default()
 }

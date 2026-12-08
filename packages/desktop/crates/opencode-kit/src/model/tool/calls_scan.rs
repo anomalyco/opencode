@@ -9,7 +9,8 @@ use super::codemode::{
     CODEMODE_LLM_TOOL, ExecuteSummary, ExecuteSummaryBuilder, InnerQuickInput, inner_status,
 };
 use super::summary::{
-    CustomInputSummary, InputScanResult, count_write_lines, one_line_prefix, truncate_line,
+    CustomInputSummary, InputScanBuilder, InputScanResult, count_write_lines, one_line_prefix,
+    truncate_line,
 };
 use crate::model::parse::lenient::{
     Atom, KeyStr, drain_seq, hash64, lenient_arms, map_visitor, seq_visitor,
@@ -133,10 +134,10 @@ struct RawInputVisitor<'a> {
 }
 
 impl<'de> Visitor<'de> for RawInputVisitor<'_> {
-    lenient_arms!(InputScanResult, InputScanResult { empty_input: true, ..Default::default() });
+    lenient_arms!(InputScanBuilder, InputScanBuilder::empty());
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
         drain_seq(seq)?;
-        Ok(InputScanResult { empty_input: true, ..Default::default() })
+        Ok(InputScanBuilder::empty())
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let is_edit = matches!(self.raw_tool, "edit" | "multiedit");
@@ -145,7 +146,7 @@ impl<'de> Visitor<'de> for RawInputVisitor<'_> {
         let is_llm = matches!(self.raw_tool, "llm" | CODEMODE_LLM_TOOL);
         let is_question = self.raw_tool == "question";
 
-        let mut scan = InputScanResult { empty_input: true, ..Default::default() };
+        let mut scan = InputScanBuilder::empty();
         let mut old_str: Option<Cow<'de, str>> = None;
         let mut new_str: Option<Cow<'de, str>> = None;
         let mut llm_label: Option<Box<str>> = None;
@@ -155,19 +156,19 @@ impl<'de> Visitor<'de> for RawInputVisitor<'_> {
         while let Some(k) = map.next_key::<KeyStr<'de>>()? {
             scan.empty_input = false;
             match &*k {
-                "filePath" => scan.file_path = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "path" => scan.raw_path = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "pattern" => scan.pattern = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "include" => scan.include = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "query" => scan.query = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "namespace" => scan.namespace = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "command" => scan.command = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "description" => scan.description = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "filePath" => scan.f.file_path = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "path" => scan.f.raw_path = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "pattern" => scan.f.pattern = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "include" => scan.f.include = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "query" => scan.f.query = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "namespace" => scan.f.namespace = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "command" => scan.f.command = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "description" => scan.f.description = map.next_value::<Atom<'de>>()?.into_boxed_str(),
                 "prompt" => {
                     let a = map.next_value::<Atom<'de>>()?;
                     if let Some(p) = a.as_str() {
                         let line = p.lines().next().unwrap_or("").trim();
-                        scan.prompt_title_line = Some(truncate_line(line).into_boxed_str());
+                        scan.f.prompt_title_line = Some(truncate_line(line).into_boxed_str());
                         if is_llm {
                             let l = p.trim().lines().next().unwrap_or("").trim();
                             llm_prompt = (!l.is_empty()).then(|| {
@@ -191,26 +192,26 @@ impl<'de> Visitor<'de> for RawInputVisitor<'_> {
                     let a = map.next_value::<Atom<'de>>()?;
                     llm_model = a.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Box::from);
                 }
-                "url" => scan.url = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "name" => scan.input_name = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "id" => scan.input_id = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "agent" => scan.raw_agent = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                "subagent_type" => scan.raw_subagent_type = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "url" => scan.f.url = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "name" => scan.f.input_name = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "id" => scan.f.input_id = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "agent" => scan.f.raw_agent = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                "subagent_type" => scan.f.raw_subagent_type = map.next_value::<Atom<'de>>()?.into_boxed_str(),
                 "sessionID" => {
-                    scan.input_session_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
+                    scan.f.input_session_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
                 }
                 "background" => scan.input_background = map.next_value::<Atom<'de>>()?.as_bool(),
-                "offset" => scan.offset = map.next_value::<Atom<'de>>()?.as_i64(),
-                "limit" => scan.limit = map.next_value::<Atom<'de>>()?.as_i64(),
-                "questions" if is_question => scan.questions_len = map.next_value::<Atom<'de>>()?.seq_len(),
+                "offset" => scan.f.offset = map.next_value::<Atom<'de>>()?.as_i64(),
+                "limit" => scan.f.limit = map.next_value::<Atom<'de>>()?.as_i64(),
+                "questions" if is_question => scan.f.questions_len = map.next_value::<Atom<'de>>()?.seq_len(),
                 "code" if is_exec => {
                     let a = map.next_value::<Atom<'de>>()?;
                     if let Some(code) = a.as_str() {
                         scan.has_code = !code.trim_end().is_empty();
-                        scan.code_first_line = code.lines().map(str::trim).find(|l| !l.is_empty()).map(Box::from);
+                        scan.f.code_first_line = code.lines().map(str::trim).find(|l| !l.is_empty()).map(Box::from);
                     } else {
                         scan.has_code = false;
-                        scan.code_first_line = None;
+                        scan.f.code_first_line = None;
                     }
                 }
                 "oldString" if is_edit => {
@@ -226,7 +227,7 @@ impl<'de> Visitor<'de> for RawInputVisitor<'_> {
                     };
                 }
                 "content" if is_write => {
-                    scan.write_lines = map.next_value::<Atom<'de>>()?.as_str().and_then(count_write_lines);
+                    scan.f.write_lines = map.next_value::<Atom<'de>>()?.as_str().and_then(count_write_lines);
                 }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
@@ -234,13 +235,13 @@ impl<'de> Visitor<'de> for RawInputVisitor<'_> {
             }
         }
         if is_llm {
-            scan.llm_subtitle = llm_label.or(llm_model).or(llm_prompt);
+            scan.f.llm_subtitle = llm_label.or(llm_model).or(llm_prompt);
         }
-        if scan.path().is_some() {
+        if scan.has_non_empty_path() {
             scan.input_draws_card = if is_edit {
                 old_str.zip(new_str).is_some_and(|(o, n)| o != n)
             } else if is_write {
-                scan.write_lines.is_some()
+                scan.f.write_lines.is_some()
             } else {
                 false
             };
@@ -257,15 +258,15 @@ pub(crate) fn scan_input_json(tool_name: &str, raw: &str) -> InputScanResult {
             de.end()?;
             Ok(res)
         })
-        .unwrap_or_else(|_| InputScanResult { empty_input: true, ..Default::default() });
+        .unwrap_or_else(|_| InputScanBuilder::empty());
     if !scan.empty_input
         && !is_always_builtin(tool_name)
         && let Ok(Value::Object(obj)) = crate::json::from_str::<Value>(raw)
     {
-        scan.custom = Some(Box::new(custom_summary(&obj)));
+        scan.f.custom = Some(custom_summary(&obj));
     }
     scan.input_hash = hash64(raw);
-    scan
+    scan.finish()
 }
 
 map_visitor!('de, InnerQuickInput, InnerQuickInput::default(), |map| {

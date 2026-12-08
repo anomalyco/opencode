@@ -289,15 +289,15 @@ fn lazy_patch_entry<'a>(
 /// never re-parse `c.payload.input()` per frame).
 fn entries<'a>(c: &Call<'a>) -> Vec<Entry<'a>> {
     let sum = c.summary();
-    if sum.files_len.is_some_and(|n| n > 0) {
-        return sum.files.iter().filter_map(|f| lazy_patch_entry(*c, f, true)).collect();
+    if sum.files_len().is_some_and(|n| n > 0) {
+        return sum.files().iter().filter_map(|f| lazy_patch_entry(*c, f, true)).collect();
     }
     if !sum.input.input_draws_card {
         return Vec::new();
     }
     let Some(p) = sum.input.path() else { return Vec::new() };
     let counts = if c.name == "write" {
-        sum.input.write_lines.map(|lines| (lines, 0))
+        sum.input.write_lines().map(|lines| (lines, 0))
     } else if matches!(c.name, "edit" | "multiedit") {
         cached_edit_counts(c, p)
     } else {
@@ -495,7 +495,7 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     let diag_file = owner_sum.input.path().unwrap_or(item.path);
     let errors = first_entry
         .check_diagnostics
-        .then(|| diagnostics(p, &owner_sum.diagnostics, diag_file))
+        .then(|| diagnostics(p, owner_sum.diagnostics(), diag_file))
         .flatten();
     // The card's bottom corners round whichever section ends it: the errors, the change or the row.
     let end = errors.is_none();

@@ -703,7 +703,7 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
                 Part::Reasoning { text, started, completed } => (1u8, text.trim().is_empty(), started, completed).hash(h),
                 Part::Tool { id, name, status, payload, files, .. } => {
                     let sum = payload.summary();
-                    (2u8, id, name, std::mem::discriminant(status), crate::detail::failed_summary(name, status, sum), sum.job_id.as_str(), crate::images::shows(files)).hash(h);
+                    (2u8, id, name, std::mem::discriminant(status), crate::detail::failed_summary(name, status, sum), sum.job_id_str(), crate::images::shows(files)).hash(h);
                     (sum.input.input_hash, sum.metadata_hash).hash(h);
                     if name == "execute" {
                         crate::turns::codemode::hash_execute_flattened_signature(id, status, payload, script_diffs, execute_block, h);
@@ -711,7 +711,7 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
                     if script_diffs && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden {
                         crate::activity::rules::script_change_summaries(name, status, sum).count().hash(h);
                     }
-                    (sum.input.path(), sum.loaded_len, sum.input.input_name.as_deref()).hash(h);
+                    (sum.input.path(), sum.loaded_len(), sum.input.input_name()).hash(h);
                 }
             }
         }

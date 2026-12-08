@@ -2,49 +2,13 @@
 //! streaming pass so collapsed rows, turn folding, activity labels, structural hashes, and
 //! background scans never expand raw `input` or `metadata` JSON into `serde_json::Value` trees.
 
-use std::borrow::Cow;
+use std::num::NonZeroU64;
 
 use super::codemode::ExecuteSummary;
-
-pub(crate) fn count_write_lines(content: &str) -> Option<u64> {
-    if content.is_empty() {
-        return None;
-    }
-    let newlines = content.bytes().filter(|&b| b == b'\n').count();
-    Some((newlines + 1 - usize::from(content.ends_with('\n'))) as u64)
-}
-
-pub(crate) fn truncate_line(line: &str) -> String {
-    if line.chars().count() > 120 {
-        line.chars().take(119).collect::<String>() + "…"
-    } else {
-        line.to_owned()
-    }
-}
-
-/// Collapses runs of whitespace to single spaces, stopping as soon as more than `max_chars`
-/// characters would be emitted without scanning the remainder of large tool arguments.
-pub fn one_line_prefix(s: &str, max_chars: usize) -> (String, bool) {
-    let mut out = String::with_capacity(s.len().min(max_chars.saturating_mul(4)));
-    let mut count = 0usize;
-    for word in s.split_whitespace() {
-        if !out.is_empty() {
-            if count >= max_chars {
-                return (out, true);
-            }
-            out.push(' ');
-            count += 1;
-        }
-        for ch in word.chars() {
-            if count >= max_chars {
-                return (out, true);
-            }
-            out.push(ch);
-            count += 1;
-        }
-    }
-    (out, false)
-}
+pub(crate) use super::input::{
+    InputScanBuilder, count_write_lines, tool_title_from_scan, truncate_line,
+};
+pub use super::input::{CustomInputSummary, InputScanResult, one_line_prefix};
 
 /// Fast-path precheck matching `tools::files::Source::contents` (`completePatchContents`):
 /// true only when `p` is a single-hunk full-context patch starting at line 0 or 1.
@@ -123,62 +87,6 @@ impl ToolFileSummary {
     }
 }
 
-/// Pre-formatted inline preview args for MCP / non-built-in tools so collapsed `mcp_tool` and
-/// `lists::generic` rows never parse `input`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CustomInputSummary {
-    pub arg_count: usize,
-    pub has_complex_arg: bool,
-    pub mcp_args: Box<[(Box<str>, Box<str>)]>,
-    pub generic_args: Box<[Box<str>]>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct InputScanResult {
-    pub input_hash: u64,
-    pub empty_input: bool,
-    pub file_path: Option<Box<str>>,
-    pub raw_path: Option<Box<str>>,
-    pub command: Option<Box<str>>,
-    pub description: Option<Box<str>>,
-    pub pattern: Option<Box<str>>,
-    pub include: Option<Box<str>>,
-    pub query: Option<Box<str>>,
-    pub namespace: Option<Box<str>>,
-    pub prompt_title_line: Option<Box<str>>,
-    pub llm_subtitle: Option<Box<str>>,
-    pub url: Option<Box<str>>,
-    pub input_name: Option<Box<str>>,
-    pub input_id: Option<Box<str>>,
-    pub raw_agent: Option<Box<str>>,
-    pub raw_subagent_type: Option<Box<str>>,
-    pub input_session_id: Option<Box<str>>,
-    pub input_background: Option<bool>,
-    pub offset: Option<i64>,
-    pub limit: Option<i64>,
-    pub questions_len: Option<usize>,
-    pub has_code: bool,
-    pub code_first_line: Option<Box<str>>,
-    pub input_draws_card: bool,
-    pub write_lines: Option<u64>,
-    pub custom: Option<Box<CustomInputSummary>>,
-}
-
-impl InputScanResult {
-    /// Non-empty `filePath`, else non-empty `path` (`tools::path`).
-    pub fn path(&self) -> Option<&str> {
-        self.file_path
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.raw_path.as_deref().filter(|s| !s.is_empty()))
-    }
-
-    /// Raw `filePath`, else raw `path` (preserving empty `"filePath": ""` for `tool_title` / `step_of`).
-    pub fn raw_file_or_path(&self) -> Option<&str> {
-        self.file_path.as_deref().or(self.raw_path.as_deref())
-    }
-}
-
 /// State of the `"jobID"` key in tool `metadata`: distinguishes absent (`shows_changes_summary`),
 /// explicit `null`, and non-null (`script_summary_from` + string id extraction).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -198,67 +106,348 @@ impl JobIdField {
     }
 }
 
-/// Complete collapsed/projection summary for a [`super::ToolPayload`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KnownStatus {
+    None,
+    Running,
+    Completed,
+    Exited,
+    Killed,
+    Timeout,
+}
+
+impl KnownStatus {
+    fn from_opt(s: Option<&str>) -> Option<Self> {
+        match s {
+            None => Some(Self::None),
+            Some("running") => Some(Self::Running),
+            Some("completed") => Some(Self::Completed),
+            Some("exited") => Some(Self::Exited),
+            Some("killed") => Some(Self::Killed),
+            Some("timeout") => Some(Self::Timeout),
+            Some(_) => None,
+        }
+    }
+
+    fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Running => Some("running"),
+            Self::Completed => Some("completed"),
+            Self::Exited => Some("exited"),
+            Self::Killed => Some("killed"),
+            Self::Timeout => Some("timeout"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobIdState {
+    Absent,
+    Null,
+    NonNull,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CountKind {
+    MetaCount,
+    MetaMatches,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExecuteFilesMeta {
+    exec: Option<Box<ExecuteSummary>>,
+    files_len: usize,
+    files: Box<[ToolFileSummary]>,
+    job_id: JobIdField,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MetaFields {
+    pub(crate) error: Option<Box<str>>,
+    pub(crate) meta_session_id: Option<Box<str>>,
+    pub(crate) shell_id: Option<Box<str>>,
+    pub(crate) job_id: JobIdField,
+    pub(crate) meta_status: Option<Box<str>>,
+    pub(crate) meta_name: Option<Box<str>>,
+    pub(crate) meta_command: Option<Box<str>>,
+    pub(crate) meta_count: Option<u64>,
+    pub(crate) meta_matches: Option<u64>,
+    pub(crate) exit: Option<i64>,
+    pub(crate) diagnostics: Box<[ToolDiagnosticSummary]>,
+    pub(crate) repeat_count: Option<u64>,
+    pub(crate) source_call_id: Option<Box<str>>,
+    pub(crate) loaded_len: Option<usize>,
+    pub(crate) loaded: Box<[Box<str>]>,
+    pub(crate) files_len: Option<usize>,
+    pub(crate) files: Box<[ToolFileSummary]>,
+    pub(crate) execute: Option<Box<ExecuteSummary>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum MetaDetail {
+    #[default]
+    None,
+    /// `glob` (`metadata.count`) or `grep` (`metadata.matches`).
+    Count { value: u64, kind: CountKind },
+    /// `read` (`metadata.loaded`).
+    Loaded { len: usize, items: Box<[Box<str>]> },
+    /// `edit` / `write` / `patch` (`metadata.files`, no diagnostics).
+    Files { len: usize, items: Box<[ToolFileSummary]> },
+    /// `shell` / `bash` (`shellID`, `exit`, standard `status`).
+    Shell { shell_id: Option<Box<str>>, exit: i64, has_exit: bool, status: KnownStatus },
+    /// Synthetic flattened inner call (`sourceCallID`, optional `repeatCount > 1`, standard `status`).
+    Synthetic { source_call_id: Option<Box<str>>, repeat_count: Option<NonZeroU64>, status: KnownStatus },
+    /// `subagent` / `task` (`sessionID`, optional standard `status`).
+    Subagent { session_id: Box<str>, status: KnownStatus },
+    /// `skill` (`metadata.name`).
+    Skill(Box<str>),
+    /// Simple failed call (`error` only).
+    Error(Box<str>),
+    /// `execute` (`metadata.toolCalls` and/or `metadata.jobID`).
+    Execute { exec: Option<Box<ExecuteSummary>>, job_id: Option<Box<str>>, job_state: JobIdState },
+    /// `execute` that also reports `metadata.files`.
+    ExecuteFiles(Box<ExecuteFilesMeta>),
+    /// Arbitrary multi-field combination not covered by a compact variant.
+    Overflow(Box<MetaFields>),
+}
+
+const BIT_FROM_EXECUTE: u8 = 1 << 0;
+const BIT_HAS_RAN: u8 = 1 << 1;
+const BIT_WIRE_RAN: u8 = 1 << 2;
+
+#[derive(Clone, Copy, Debug, Default, Eq)]
+struct SummaryBits(u8);
+
+impl PartialEq for SummaryBits {
+    fn eq(&self, other: &Self) -> bool {
+        (self.0 & !BIT_WIRE_RAN) == (other.0 & !BIT_WIRE_RAN)
+    }
+}
+
+/// Complete collapsed/projection summary for a [`super::ToolPayload`] (`112 B` on 64-bit).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolSummary {
     pub input: InputScanResult,
     pub metadata_hash: u64,
-    pub error: Option<Box<str>>,
-    pub ran: Option<i64>,
+    ran_raw: i64,
+    meta: MetaDetail,
     pub shell_message: bool,
-    pub meta_session_id: Option<Box<str>>,
-    pub shell_id: Option<Box<str>>,
-    pub job_id: JobIdField,
-    pub meta_status: Option<Box<str>>,
-    pub meta_name: Option<Box<str>>,
-    pub meta_command: Option<Box<str>>,
-    pub meta_count: Option<u64>,
-    pub meta_matches: Option<u64>,
-    pub exit: Option<i64>,
     pub timeout: bool,
     pub interrupted: bool,
     pub truncated: bool,
-    pub diagnostics: Box<[ToolDiagnosticSummary]>,
+    pub script_error: bool,
     pub meta_error: Option<bool>,
     pub meta_background: Option<bool>,
-    pub repeat_count: Option<u64>,
-    pub from_execute: bool,
-    pub source_call_id: Option<Box<str>>,
-    pub script_error: bool,
-    pub loaded_len: Option<usize>,
-    pub loaded: Box<[Box<str>]>,
-    pub files_len: Option<usize>,
-    pub files: Box<[ToolFileSummary]>,
-    pub execute: Option<Box<ExecuteSummary>>,
+    bits: SummaryBits,
 }
 
 impl ToolSummary {
+    pub fn error(&self) -> Option<&str> {
+        match &self.meta {
+            MetaDetail::Error(e) => Some(e),
+            MetaDetail::Overflow(o) => o.error.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn ran(&self) -> Option<i64> {
+        (self.bits.0 & BIT_HAS_RAN != 0).then_some(self.ran_raw)
+    }
+
+    pub(crate) fn has_wire_ran(&self) -> bool {
+        self.bits.0 & BIT_WIRE_RAN != 0
+    }
+
+    pub fn from_execute(&self) -> bool {
+        self.bits.0 & BIT_FROM_EXECUTE != 0
+    }
+
+    pub fn meta_session_id(&self) -> Option<&str> {
+        match &self.meta {
+            MetaDetail::Subagent { session_id, .. } => Some(session_id),
+            MetaDetail::Overflow(o) => o.meta_session_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn shell_id(&self) -> Option<&str> {
+        match &self.meta {
+            MetaDetail::Shell { shell_id, .. } => shell_id.as_deref(),
+            MetaDetail::Overflow(o) => o.shell_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn job_id_str(&self) -> Option<&str> {
+        match &self.meta {
+            MetaDetail::Execute { job_id, job_state: JobIdState::NonNull, .. } => job_id.as_deref(),
+            MetaDetail::ExecuteFiles(ef) => ef.job_id.as_str(),
+            MetaDetail::Overflow(o) => o.job_id.as_str(),
+            _ => None,
+        }
+    }
+
+    pub fn job_id_is_absent(&self) -> bool {
+        match &self.meta {
+            MetaDetail::Execute { job_state, .. } => *job_state == JobIdState::Absent,
+            MetaDetail::ExecuteFiles(ef) => matches!(ef.job_id, JobIdField::Absent),
+            MetaDetail::Overflow(o) => matches!(o.job_id, JobIdField::Absent),
+            _ => true,
+        }
+    }
+
+    pub fn job_id_is_non_null(&self) -> bool {
+        match &self.meta {
+            MetaDetail::Execute { job_state, .. } => *job_state == JobIdState::NonNull,
+            MetaDetail::ExecuteFiles(ef) => matches!(ef.job_id, JobIdField::NonNull(_)),
+            MetaDetail::Overflow(o) => matches!(o.job_id, JobIdField::NonNull(_)),
+            _ => false,
+        }
+    }
+
+    pub fn meta_status(&self) -> Option<&str> {
+        match &self.meta {
+            MetaDetail::Shell { status, .. }
+            | MetaDetail::Synthetic { status, .. }
+            | MetaDetail::Subagent { status, .. } => status.as_str(),
+            MetaDetail::Overflow(o) => o.meta_status.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn meta_name(&self) -> Option<&str> {
+        match &self.meta {
+            MetaDetail::Skill(n) => Some(n),
+            MetaDetail::Overflow(o) => o.meta_name.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn meta_command(&self) -> Option<&str> {
+        match &self.meta {
+            MetaDetail::Overflow(o) => o.meta_command.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn meta_count(&self) -> Option<u64> {
+        match &self.meta {
+            MetaDetail::Count { value, kind: CountKind::MetaCount } => Some(*value),
+            MetaDetail::Overflow(o) => o.meta_count,
+            _ => None,
+        }
+    }
+
+    pub fn meta_matches(&self) -> Option<u64> {
+        match &self.meta {
+            MetaDetail::Count { value, kind: CountKind::MetaMatches } => Some(*value),
+            MetaDetail::Overflow(o) => o.meta_matches,
+            _ => None,
+        }
+    }
+
+    pub fn exit(&self) -> Option<i64> {
+        match &self.meta {
+            MetaDetail::Shell { exit, has_exit: true, .. } => Some(*exit),
+            MetaDetail::Overflow(o) => o.exit,
+            _ => None,
+        }
+    }
+
+    pub fn diagnostics(&self) -> &[ToolDiagnosticSummary] {
+        match &self.meta {
+            MetaDetail::Overflow(o) => &o.diagnostics,
+            _ => &[],
+        }
+    }
+
+    pub fn repeat_count(&self) -> Option<u64> {
+        match &self.meta {
+            MetaDetail::Synthetic { repeat_count, .. } => repeat_count.map(NonZeroU64::get),
+            MetaDetail::Overflow(o) => o.repeat_count,
+            _ => None,
+        }
+    }
+
+    /// Raw non-empty `metadata.sourceCallID` regardless of `fromExecute`.
+    pub fn raw_source_call_id(&self) -> Option<&str> {
+        match &self.meta {
+            MetaDetail::Synthetic { source_call_id, .. } => source_call_id.as_deref(),
+            MetaDetail::Overflow(o) => o.source_call_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn loaded_len(&self) -> Option<usize> {
+        match &self.meta {
+            MetaDetail::Loaded { len, .. } => Some(*len),
+            MetaDetail::Overflow(o) => o.loaded_len,
+            _ => None,
+        }
+    }
+
+    pub fn loaded(&self) -> &[Box<str>] {
+        match &self.meta {
+            MetaDetail::Loaded { items, .. } => items,
+            MetaDetail::Overflow(o) => &o.loaded,
+            _ => &[],
+        }
+    }
+
+    pub fn files_len(&self) -> Option<usize> {
+        match &self.meta {
+            MetaDetail::Files { len, .. } => Some(*len),
+            MetaDetail::ExecuteFiles(ef) => Some(ef.files_len),
+            MetaDetail::Overflow(o) => o.files_len,
+            _ => None,
+        }
+    }
+
+    pub fn files(&self) -> &[ToolFileSummary] {
+        match &self.meta {
+            MetaDetail::Files { items, .. } => items,
+            MetaDetail::ExecuteFiles(ef) => &ef.files,
+            MetaDetail::Overflow(o) => &o.files,
+            _ => &[],
+        }
+    }
+
+    pub fn execute(&self) -> Option<&ExecuteSummary> {
+        match &self.meta {
+            MetaDetail::Execute { exec, .. } => exec.as_deref(),
+            MetaDetail::ExecuteFiles(ef) => ef.exec.as_deref(),
+            MetaDetail::Overflow(o) => o.execute.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn include(&self) -> Option<&str> {
-        self.input.include.as_deref().filter(|s| !s.is_empty())
+        self.input.include().filter(|s| !s.is_empty())
     }
 
     pub fn query(&self) -> Option<&str> {
-        self.input.query.as_deref().filter(|s| !s.is_empty())
+        self.input.query().filter(|s| !s.is_empty())
     }
 
     pub fn namespace(&self) -> Option<&str> {
-        self.input.namespace.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        self.input.namespace().map(str::trim).filter(|s| !s.is_empty())
     }
 
     pub fn llm_subtitle(&self) -> Option<&str> {
-        self.input.llm_subtitle.as_deref()
+        self.input.llm_subtitle()
     }
 
     /// Subtitle fallback order for `tools::lists::generic`: first non-empty of
     /// `["description", "query", "url", "path", "pattern", "name"]`.
     pub fn generic_subtitle(&self) -> Option<&str> {
         [
-            self.input.description.as_deref(),
-            self.input.query.as_deref(),
-            self.input.url.as_deref(),
-            self.input.raw_path.as_deref(),
-            self.input.pattern.as_deref(),
-            self.input.input_name.as_deref(),
+            self.input.description(),
+            self.input.query(),
+            self.input.url(),
+            self.input.raw_path(),
+            self.input.pattern(),
+            self.input.input_name(),
         ]
         .into_iter()
         .flatten()
@@ -268,88 +457,220 @@ impl ToolSummary {
     /// Non-empty `input["agent"]`, else non-empty `input["subagent_type"]` (`events::tool_event`).
     pub fn agent_non_empty(&self) -> Option<&str> {
         self.input
-            .raw_agent
-            .as_deref()
+            .raw_agent()
             .filter(|s| !s.is_empty())
-            .or_else(|| self.input.raw_subagent_type.as_deref().filter(|s| !s.is_empty()))
+            .or_else(|| self.input.raw_subagent_type().filter(|s| !s.is_empty()))
     }
 
     /// `input["agent"].as_str().or(input["subagent_type"].as_str()).unwrap_or("")` (`subagents::cache`).
     pub fn agent_or_subagent_type(&self) -> &str {
-        self.input
-            .raw_agent
-            .as_deref()
-            .or(self.input.raw_subagent_type.as_deref())
-            .unwrap_or("")
+        self.input.raw_agent().or_else(|| self.input.raw_subagent_type()).unwrap_or("")
     }
 
     pub fn input_session_id(&self) -> Option<&str> {
-        self.input.input_session_id.as_deref().filter(|s| !s.is_empty())
+        self.input.input_session_id().filter(|s| !s.is_empty())
     }
 
     pub fn subagent_session(&self) -> Option<&str> {
-        self.meta_session_id
-            .as_deref()
+        self.meta_session_id()
             .filter(|s| !s.is_empty())
             .or_else(|| self.input_session_id())
     }
 
     pub fn command(&self) -> Option<&str> {
         self.input
-            .command
-            .as_deref()
+            .command()
             .filter(|s| !s.is_empty())
-            .or_else(|| self.meta_command.as_deref().filter(|s| !s.is_empty()))
+            .or_else(|| self.meta_command().filter(|s| !s.is_empty()))
     }
 
     /// `skill_name`: non-empty `metadata.name`, else `input.id`, else `input.name`.
     pub fn skill_name(&self) -> Option<&str> {
-        self.meta_name
-            .as_deref()
+        self.meta_name()
             .filter(|s| !s.is_empty())
-            .or_else(|| self.input.input_id.as_deref().filter(|s| !s.is_empty()))
-            .or_else(|| self.input.input_name.as_deref().filter(|s| !s.is_empty()))
+            .or_else(|| self.input.input_id().filter(|s| !s.is_empty()))
+            .or_else(|| self.input.input_name().filter(|s| !s.is_empty()))
     }
 
     pub fn source_call_id(&self) -> Option<&str> {
-        self.from_execute
-            .then(|| self.source_call_id.as_deref().filter(|s| !s.is_empty()))
+        self.from_execute()
+            .then(|| self.raw_source_call_id().filter(|s| !s.is_empty()))
             .flatten()
     }
 
     /// Matches `tools::files::draws_card`.
     pub fn draws_card(&self) -> bool {
-        if self.files_len.is_some_and(|n| n > 0) {
-            return self.files.iter().any(|f| f.patch_card);
+        if self.files_len().is_some_and(|n| n > 0) {
+            return self.files().iter().any(|f| f.patch_card);
         }
         self.input.input_draws_card
     }
 
     pub fn execute_has_error_call(&self) -> bool {
-        self.execute.as_ref().is_some_and(|e| e.has_error_call)
+        self.execute().is_some_and(|e| e.has_error_call)
+    }
+
+    /// Heap bytes of cold sub-structs boxed by this summary (plus any nested `InputScanResult`
+    /// overflow boxes inside `ExecuteSummary::collapsed`).
+    pub(crate) fn boxed_bytes(&self) -> usize {
+        let meta_box = match &self.meta {
+            MetaDetail::ExecuteFiles(_) => std::mem::size_of::<ExecuteFilesMeta>(),
+            MetaDetail::Overflow(_) => std::mem::size_of::<MetaFields>(),
+            _ => 0,
+        };
+        let exec_inner = self.execute().map_or(0, |e| {
+            e.collapsed.as_deref().map_or(0, |list| {
+                list.iter().fold(0usize, |acc, c| acc.saturating_add(c.input_summary.boxed_bytes()))
+            })
+        });
+        self.input.boxed_bytes().saturating_add(meta_box).saturating_add(exec_inner)
     }
 }
 
-pub(crate) fn tool_title_from_scan(name: &str, scan: &InputScanResult) -> String {
-    let short = |p: &str| {
-        if p.split(crate::path::SEPARATORS).count() > 3 {
-            crate::path::tail(p, 2).to_owned()
-        } else {
-            p.to_owned()
+/// Stack-only accumulator populated during streaming metadata JSON scan, then packed canonically
+/// into [`ToolSummary`].
+#[derive(Default)]
+pub(crate) struct MetaSummaryBuilder {
+    pub(crate) ran: Option<i64>,
+    wire_ran: bool,
+    pub(crate) shell_message: bool,
+    pub(crate) timeout: bool,
+    pub(crate) interrupted: bool,
+    pub(crate) truncated: bool,
+    pub(crate) meta_error: Option<bool>,
+    pub(crate) meta_background: Option<bool>,
+    pub(crate) from_execute: bool,
+    pub(crate) script_error: bool,
+    pub(crate) f: MetaFields,
+}
+
+impl MetaSummaryBuilder {
+    pub(crate) fn with_wire(error: Option<Box<str>>, ran: Option<i64>) -> Self {
+        Self {
+            ran,
+            wire_ran: ran.is_some(),
+            f: MetaFields { error, ..Default::default() },
+            ..Default::default()
         }
-    };
-    let t: Option<Cow<'_, str>> = match name {
-        "shell" | "bash" => scan.description.as_deref().or(scan.command.as_deref()).map(Cow::Borrowed),
-        "read" | "write" | "edit" => scan.raw_file_or_path().map(|p| Cow::Owned(short(p))),
-        "grep" | "glob" => scan.pattern.as_deref().map(Cow::Borrowed),
-        "task" | "subagent" => scan.description.as_deref().or(scan.prompt_title_line.as_deref()).map(Cow::Borrowed),
-        "webfetch" => scan.url.as_deref().map(Cow::Borrowed),
-        "skill" => scan.input_name.as_deref().or(scan.input_id.as_deref()).map(Cow::Borrowed),
-        _ => None,
-    };
-    let t = t.as_deref().unwrap_or("");
-    let line = t.lines().next().unwrap_or("").trim();
-    truncate_line(line)
+    }
+
+    pub(crate) fn finish(self, input: InputScanResult, metadata_hash: u64) -> ToolSummary {
+        const ERR: u32 = 1 << 0;
+        const SID: u32 = 1 << 1;
+        const SHID: u32 = 1 << 2;
+        const JID: u32 = 1 << 3;
+        const ST: u32 = 1 << 4;
+        const NAME: u32 = 1 << 5;
+        const CMD: u32 = 1 << 6;
+        const CNT: u32 = 1 << 7;
+        const MAT: u32 = 1 << 8;
+        const EXIT: u32 = 1 << 9;
+        const DIAG: u32 = 1 << 10;
+        const REP: u32 = 1 << 11;
+        const SRC: u32 = 1 << 12;
+        const LOAD: u32 = 1 << 13;
+        const FILES: u32 = 1 << 14;
+        const EXEC: u32 = 1 << 15;
+
+        let f = self.f;
+        let b = |on: bool, bit: u32| if on { bit } else { 0 };
+        let m = b(f.error.is_some(), ERR)
+            | b(f.meta_session_id.is_some(), SID)
+            | b(f.shell_id.is_some(), SHID)
+            | b(!matches!(f.job_id, JobIdField::Absent), JID)
+            | b(f.meta_status.is_some(), ST)
+            | b(f.meta_name.is_some(), NAME)
+            | b(f.meta_command.is_some(), CMD)
+            | b(f.meta_count.is_some(), CNT)
+            | b(f.meta_matches.is_some(), MAT)
+            | b(f.exit.is_some(), EXIT)
+            | b(!f.diagnostics.is_empty(), DIAG)
+            | b(f.repeat_count.is_some(), REP)
+            | b(f.source_call_id.is_some(), SRC)
+            | b(f.loaded_len.is_some() || !f.loaded.is_empty(), LOAD)
+            | b(f.files_len.is_some() || !f.files.is_empty(), FILES)
+            | b(f.execute.is_some(), EXEC);
+
+        let known_st = KnownStatus::from_opt(f.meta_status.as_deref());
+        let nz_repeat = f.repeat_count.map(NonZeroU64::new);
+        let meta = if m == 0 {
+            MetaDetail::None
+        } else if m == CNT && let Some(value) = f.meta_count {
+            MetaDetail::Count { value, kind: CountKind::MetaCount }
+        } else if m == MAT && let Some(value) = f.meta_matches {
+            MetaDetail::Count { value, kind: CountKind::MetaMatches }
+        } else if m == LOAD && let Some(len) = f.loaded_len {
+            MetaDetail::Loaded { len, items: f.loaded }
+        } else if m == FILES && let Some(len) = f.files_len {
+            MetaDetail::Files { len, items: f.files }
+        } else if m == NAME {
+            let Some(name) = f.meta_name else { unreachable!() };
+            MetaDetail::Skill(name)
+        } else if m == ERR {
+            let Some(err) = f.error else { unreachable!() };
+            MetaDetail::Error(err)
+        } else if let Some(status) = known_st && m & !(SHID | EXIT | ST) == 0 {
+            let (exit, has_exit) = f.exit.map_or((0, false), |v| (v, true));
+            MetaDetail::Shell { shell_id: f.shell_id, exit, has_exit, status }
+        } else if let Some(status) = known_st
+            && m & !(SRC | REP | ST) == 0
+            && nz_repeat.is_none_or(|o| o.is_some())
+        {
+            MetaDetail::Synthetic {
+                source_call_id: f.source_call_id,
+                repeat_count: nz_repeat.flatten(),
+                status,
+            }
+        } else if let Some(status) = known_st && m & !(SID | ST) == 0 && f.meta_session_id.is_some() {
+            let Some(session_id) = f.meta_session_id else { unreachable!() };
+            MetaDetail::Subagent { session_id, status }
+        } else if m & !(EXEC | JID) == 0 {
+            let (job_id, job_state) = match f.job_id {
+                JobIdField::Absent => (None, JobIdState::Absent),
+                JobIdField::Null => (None, JobIdState::Null),
+                JobIdField::NonNull(s) => (s, JobIdState::NonNull),
+            };
+            MetaDetail::Execute { exec: f.execute, job_id, job_state }
+        } else if m & !(EXEC | FILES | JID) == 0 && let Some(files_len) = f.files_len {
+            MetaDetail::ExecuteFiles(Box::new(ExecuteFilesMeta {
+                exec: f.execute,
+                files_len,
+                files: f.files,
+                job_id: f.job_id,
+            }))
+        } else {
+            MetaDetail::Overflow(Box::new(f))
+        };
+
+        let mut bits = 0u8;
+        if self.from_execute {
+            bits |= BIT_FROM_EXECUTE;
+        }
+        let ran_raw = match self.ran {
+            Some(r) => {
+                bits |= BIT_HAS_RAN;
+                r
+            }
+            None => 0,
+        };
+        if self.wire_ran {
+            bits |= BIT_WIRE_RAN;
+        }
+        ToolSummary {
+            input,
+            metadata_hash,
+            ran_raw,
+            meta,
+            shell_message: self.shell_message,
+            timeout: self.timeout,
+            interrupted: self.interrupted,
+            truncated: self.truncated,
+            script_error: self.script_error,
+            meta_error: self.meta_error,
+            meta_background: self.meta_background,
+            bits: SummaryBits(bits),
+        }
+    }
 }
 
 pub(crate) fn summarize_file_entry(
@@ -390,3 +711,9 @@ pub(crate) fn summarize_file_entry(
         chainable_patch,
     })
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<MetaDetail>() == 32);
+    assert!(std::mem::size_of::<ToolSummary>() <= 112);
+};

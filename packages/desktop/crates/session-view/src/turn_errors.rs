@@ -461,8 +461,8 @@ fn script_line<S: TimelineHost>(s: &S, id: &str) -> Option<String> {
             Message::Assistant(a) => Some(a),
             _ => None,
         }).flat_map(|a| a.parts.iter().rev()).find_map(|p| match p {
-            Part::Tool { name, payload, .. } if name == "execute" && payload.summary().job_id.as_str() == Some(id) => {
-                payload.summary().input.code_first_line.as_deref().map(crate::tools::plain::one_line)
+            Part::Tool { name, payload, .. } if name == "execute" && payload.summary().job_id_str() == Some(id) => {
+                payload.summary().input.code_first_line().map(crate::tools::plain::one_line)
             }
             _ => None,
         })

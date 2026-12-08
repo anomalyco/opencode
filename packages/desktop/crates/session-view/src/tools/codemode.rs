@@ -172,10 +172,10 @@ fn format_script_counts(sc: &opencode_kit::model::ExecuteScriptCounts) -> Option
 }
 
 fn script_summary_from(sum: &opencode_kit::model::ToolSummary, status: &ToolStatus) -> Option<String> {
-    if matches!(sum.job_id, opencode_kit::model::JobIdField::NonNull(_)) || (*status == ToolStatus::Completed && sum.meta_background == Some(true)) {
+    if sum.job_id_is_non_null() || (*status == ToolStatus::Completed && sum.meta_background == Some(true)) {
         return Some(opencode_i18n::t!("ui.timeline.script.backgrounded").to_owned());
     }
-    format_script_counts(&sum.execute.as_deref()?.script)
+    format_script_counts(&sum.execute()?.script)
 }
 
 /// Minimum column width needed to keep `mcp_tool`'s inline preview on one line without expanding,
@@ -183,7 +183,7 @@ fn script_summary_from(sum: &opencode_kit::model::ToolSummary, status: &ToolStat
 /// Returns `None` when there are no args (never expands), `Some(INFINITY)` when args always
 /// expand (> 3 entries or long/multiline/nested values), or the exact overflow threshold.
 fn mcp_min_width(sum: &opencode_kit::model::ToolSummary, tool_name: &str, repeat: Option<u64>) -> Option<f32> {
-    let ci = sum.input.custom.as_deref()?;
+    let ci = sum.input.custom()?;
     if ci.arg_count == 0 {
         return None;
     }
@@ -246,9 +246,9 @@ fn is_primitive_array(v: &Value) -> Option<&[Value]> {
 /// when args overflow or contain nested values.
 pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let sum = c.summary();
-    let ci = sum.input.custom.as_deref();
+    let ci = sum.input.custom();
     let arg_count = ci.map_or(0, |x| x.arg_count);
-    let repeat = sum.repeat_count;
+    let repeat = sum.repeat_count();
     let expandable = mcp_expandable(s, cx.session, sum, c.name, repeat);
     let d = Display::of(s, cx, c, expandable);
     let id = format!("tool-{}", c.id);
@@ -449,7 +449,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 /// `Loaded <namespace> tools` when filtering by namespace, or `Searched tools <query>`.
 pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
-    let repeat = repeat_badge(p, c.summary().repeat_count);
+    let repeat = repeat_badge(p, c.summary().repeat_count());
     let code_act = super::source_execute_code_action(s, p, cx.session, c);
     let sum = c.summary();
     if let Some(ns) = sum.namespace() {

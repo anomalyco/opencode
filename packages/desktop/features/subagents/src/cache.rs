@@ -57,7 +57,7 @@ fn scan_subagent_calls(messages: &[Message], from: usize, out: &mut Vec<CachedSu
                     child: child.to_owned(),
                     title: title.clone(),
                     agent: agent.to_owned(),
-                    ran: payload.summary().ran,
+                    ran: payload.summary().ran(),
                 });
             }
         }

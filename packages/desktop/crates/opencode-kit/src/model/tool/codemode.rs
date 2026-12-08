@@ -85,6 +85,9 @@ pub struct CollapsedCallSummary {
     pub input_summary: InputScanResult,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<CollapsedCallSummary>() <= 104);
+
 /// Counts for `ScriptTool`'s collapsed subtitle (`script_summary` in `session-view`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExecuteScriptCounts {

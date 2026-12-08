@@ -53,20 +53,20 @@ pub fn tool_event_summary(
         verb,
         kind,
         failed,
-        title: non_empty(if subagent { summary.input.description.as_deref() } else { summary.input.command.as_deref() })
+        title: non_empty(if subagent { summary.input.description() } else { summary.input.command() })
             .or_else(|| (subagent && !title.is_empty()).then(|| title.to_owned())),
         agent: if subagent { summary.agent_non_empty().map(str::to_owned) } else { None },
         session: if subagent { summary.subagent_session().map(str::to_owned) } else { None },
-        shell: if subagent { None } else { non_empty(summary.shell_id.as_deref()) },
-        count: summary.repeat_count,
+        shell: if subagent { None } else { non_empty(summary.shell_id()) },
+        count: summary.repeat_count(),
     };
     if *status == ToolStatus::Running {
         return Some(item(if follow_up { Verb::Updated } else { Verb::Started }, false));
     }
     let background = if subagent {
-        summary.meta_status.as_deref() != Some("completed")
+        summary.meta_status() != Some("completed")
     } else {
-        summary.meta_status.as_deref() == Some("running") || summary.input.input_background == Some(true)
+        summary.meta_status() == Some("running") || summary.input.input_background == Some(true)
     };
     let verb = if background { Verb::Started } else { Verb::Ran };
     if *status == ToolStatus::Error {

@@ -753,7 +753,7 @@ fn grouped_read(st: &Step) -> bool {
         let p = p.to_ascii_lowercase();
         [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp", ".ico"].iter().any(|e| p.ends_with(e))
     });
-    *t.status != ToolStatus::Error && !image && sum.loaded.is_empty() && sum.repeat_count.is_none()
+    *t.status != ToolStatus::Error && !image && sum.loaded().is_empty() && sum.repeat_count().is_none()
 }
 
 /// An edit, write or patch that didn't fail: it joins the file card of the steps beside it.
@@ -779,7 +779,7 @@ fn named_skill(st: &Step) -> bool {
         let sum = t.summary();
         t.name == "skill"
             && *t.status != ToolStatus::Error
-            && sum.repeat_count.is_none()
+            && sum.repeat_count().is_none()
             && sum.skill_name().is_some()
     })
 }

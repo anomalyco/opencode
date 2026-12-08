@@ -8,8 +8,8 @@ use serde_json::{Value, value::RawValue};
 
 use super::calls_scan::ToolCallsScan;
 use super::summary::{
-    FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary, ToolFileSummary,
-    ToolSummary, is_chainable_patch, summarize_file_entry,
+    FileChangeStatus, InputScanResult, JobIdField, MetaSummaryBuilder, ToolDiagnosticSummary,
+    ToolFileSummary, is_chainable_patch, summarize_file_entry,
 };
 use super::{SHELL_MESSAGE, TOOL_ERROR, TOOL_OUTPUT, TOOL_RAN, ToolPayloadInner};
 use crate::model::parse::lenient::{Atom, KeyStr, drain_seq, hash64, lenient_arms, seq_visitor};
@@ -181,12 +181,7 @@ pub(crate) fn scan_metadata_with_input(
     keep_meta_out: bool,
 ) -> ToolPayloadInner {
     let wire_has_content = wire_content_out.is_some();
-    let mut summary = ToolSummary {
-        input,
-        error: wire_error.clone(),
-        ran: wire_ran,
-        ..Default::default()
-    };
+    let mut meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
     let mut scanned_content_out: Option<Box<str>> = None;
     let mut scanned_meta_out: Option<Box<str>> = None;
     let mut output_members: Vec<(usize, usize)> = Vec::new();
@@ -195,7 +190,7 @@ pub(crate) fn scan_metadata_with_input(
         raw_src: &'a str,
         wire_has_content: bool,
         keep_meta_out: bool,
-        summary: &'a mut ToolSummary,
+        meta: &'a mut MetaSummaryBuilder,
         scanned_content_out: &'a mut Option<Box<str>>,
         scanned_meta_out: &'a mut Option<Box<str>>,
         output_members: &'a mut Vec<(usize, usize)>,
@@ -211,14 +206,14 @@ pub(crate) fn scan_metadata_with_input(
                 match &*k {
                     TOOL_ERROR => {
                         let a = map.next_value::<Atom<'de>>()?;
-                        if self.summary.error.is_none() {
-                            self.summary.error = a.into_boxed_str();
+                        if self.meta.f.error.is_none() {
+                            self.meta.f.error = a.into_boxed_str();
                         }
                     }
                     TOOL_RAN => {
                         let a = map.next_value::<Atom<'de>>()?;
-                        if self.summary.ran.is_none() {
-                            self.summary.ran = a.as_i64();
+                        if self.meta.ran.is_none() {
+                            self.meta.ran = a.as_i64();
                         }
                     }
                     TOOL_OUTPUT => {
@@ -255,56 +250,56 @@ pub(crate) fn scan_metadata_with_input(
                     }
                     "files" => {
                         let FilesScan(flen, fitems) = map.next_value()?;
-                        self.summary.files_len = flen;
-                        self.summary.files = fitems;
+                        self.meta.f.files_len = flen;
+                        self.meta.f.files = fitems;
                     }
                     "toolCalls" => {
                         let ToolCallsScan(exec) = map.next_value()?;
-                        self.summary.execute = exec.map(Box::new);
+                        self.meta.f.execute = exec.map(Box::new);
                     }
                     "loaded" => {
                         let LoadedScan(llen, litems) = map.next_value()?;
-                        self.summary.loaded_len = llen;
-                        self.summary.loaded = litems;
+                        self.meta.f.loaded_len = llen;
+                        self.meta.f.loaded = litems;
                     }
                     "diagnostics" => {
                         let rv = map.next_value::<&'de RawValue>()?;
-                        self.summary.diagnostics = parse_diagnostics(rv.get());
+                        self.meta.f.diagnostics = parse_diagnostics(rv.get());
                     }
-                    "count" => self.summary.meta_count = map.next_value::<Atom<'de>>()?.as_u64(),
-                    "matches" => self.summary.meta_matches = map.next_value::<Atom<'de>>()?.as_u64(),
-                    SHELL_MESSAGE => self.summary.shell_message = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
+                    "count" => self.meta.f.meta_count = map.next_value::<Atom<'de>>()?.as_u64(),
+                    "matches" => self.meta.f.meta_matches = map.next_value::<Atom<'de>>()?.as_u64(),
+                    SHELL_MESSAGE => self.meta.shell_message = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
                     "sessionID" => {
-                        self.summary.meta_session_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
+                        self.meta.f.meta_session_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
                     }
-                    "shellID" => self.summary.shell_id = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                    "shellID" => self.meta.f.shell_id = map.next_value::<Atom<'de>>()?.into_boxed_str(),
                     "jobID" => {
                         let a = map.next_value::<Atom<'de>>()?;
-                        self.summary.job_id = if a.is_null() {
+                        self.meta.f.job_id = if a.is_null() {
                             JobIdField::Null
                         } else {
                             JobIdField::NonNull(a.into_boxed_str())
                         };
                     }
-                    "status" => self.summary.meta_status = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-                    "name" => self.summary.meta_name = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty()),
+                    "status" => self.meta.f.meta_status = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+                    "name" => self.meta.f.meta_name = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty()),
                     "command" => {
-                        self.summary.meta_command = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
+                        self.meta.f.meta_command = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
                     }
-                    "exit" => self.summary.exit = map.next_value::<Atom<'de>>()?.as_i64(),
-                    "timeout" => self.summary.timeout = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
-                    "interrupted" => self.summary.interrupted = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
-                    "truncated" => self.summary.truncated = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
-                    "error" => self.summary.meta_error = map.next_value::<Atom<'de>>()?.as_bool(),
-                    "background" => self.summary.meta_background = map.next_value::<Atom<'de>>()?.as_bool(),
+                    "exit" => self.meta.f.exit = map.next_value::<Atom<'de>>()?.as_i64(),
+                    "timeout" => self.meta.timeout = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
+                    "interrupted" => self.meta.interrupted = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
+                    "truncated" => self.meta.truncated = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
+                    "error" => self.meta.meta_error = map.next_value::<Atom<'de>>()?.as_bool(),
+                    "background" => self.meta.meta_background = map.next_value::<Atom<'de>>()?.as_bool(),
                     "repeatCount" => {
-                        self.summary.repeat_count = map.next_value::<Atom<'de>>()?.as_u64().filter(|&n| n > 1);
+                        self.meta.f.repeat_count = map.next_value::<Atom<'de>>()?.as_u64().filter(|&n| n > 1);
                     }
-                    "fromExecute" => self.summary.from_execute = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
+                    "fromExecute" => self.meta.from_execute = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
                     "sourceCallID" => {
-                        self.summary.source_call_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
+                        self.meta.f.source_call_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
                     }
-                    "scriptError" => self.summary.script_error = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
+                    "scriptError" => self.meta.script_error = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
                     _ => { map.next_value::<IgnoredAny>()?; }
                 }
             }
@@ -318,7 +313,7 @@ pub(crate) fn scan_metadata_with_input(
             raw_src: metadata_raw,
             wire_has_content,
             keep_meta_out,
-            summary: &mut summary,
+            meta: &mut meta,
             scanned_content_out: &mut scanned_content_out,
             scanned_meta_out: &mut scanned_meta_out,
             output_members: &mut output_members,
@@ -326,13 +321,7 @@ pub(crate) fn scan_metadata_with_input(
         .and_then(|()| de.end());
 
     let (content_out, mut meta_out) = if parsed.is_err() {
-        let input_kept = std::mem::take(&mut summary.input);
-        summary = ToolSummary {
-            input: input_kept,
-            error: wire_error.clone(),
-            ran: wire_ran,
-            ..Default::default()
-        };
+        meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
         output_members.clear();
         (wire_content_out, preset_meta_out)
     } else {
@@ -349,13 +338,14 @@ pub(crate) fn scan_metadata_with_input(
         metadata_raw.into()
     };
 
-    summary.metadata_hash = hash64((
+    let metadata_hash = hash64((
         &*cleaned_meta,
         content_out.as_deref(),
         meta_out.as_deref(),
         wire_error.as_deref(),
         wire_ran,
     ));
+    let summary = meta.finish(input, metadata_hash);
 
     ToolPayloadInner {
         summary,
@@ -364,7 +354,6 @@ pub(crate) fn scan_metadata_with_input(
         content_output: content_out,
         meta_output: meta_out,
         wire_error,
-        wire_ran,
     }
 }
 

@@ -218,7 +218,7 @@ fn is_waiting_shell(p: &Part) -> bool {
     }
     name == "execute"
         && *status == ToolStatus::Running
-        && payload.summary().execute.as_deref().is_some_and(|e| e.has_running_shell)
+        && payload.summary().execute().is_some_and(|e| e.has_running_shell)
 }
 
 fn running(p: &Part) -> Option<Call> {
