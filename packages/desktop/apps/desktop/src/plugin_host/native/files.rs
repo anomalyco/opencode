@@ -98,13 +98,17 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
             // A file not read yet, one still loading with no read running (its session's folder
             // wasn't known), or one a failed refresh left stale, reads as it shows.
             let files = app.kernel.slots.get(&crate::files::FILES);
-            let doc = files.sessions.get(&sid).and_then(|w| w.docs.get(&path));
+            let ws = files.sessions.get(&sid);
+            // Hidden tabs evicted under `HIDDEN_DOC_BUDGET` reload via `touch_or_restore_doc`
+            // when revealed; skip queueing here so `panel.tabs` / close-slide reads don't loop.
+            let evicted = ws.is_some_and(|w| w.doc_evicted(&path));
+            let doc = ws.and_then(|w| w.docs.get(&path));
             let known = app.session(&sid).is_some_and(|i| !i.directory.is_empty());
             let waiting = known
                 && doc.is_some_and(|d| d.content().is_loading())
                 && !files.reads.running(&sid, &path)
                 && !files.video_loading(&sid, &path);
-            if doc.is_none() || waiting || (known && files.reads.stale(&sid, &path)) {
+            if !evicted && (doc.is_none() || waiting || (known && files.reads.stale(&sid, &path))) {
                 let (id, at) = (sid.clone(), path.clone());
                 app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
@@ -437,6 +441,7 @@ pub fn version(app: &App, session: &str) -> u64 {
             if d.find_open() {
                 w.file_matches(path, d).hash(&mut eh);
             }
+            w.preview_cache_state(path).hash(&mut eh);
             w.md.get(path).map(|v| (v.mode, v.matches.len(), v.active)).hash(&mut eh);
             w.code_paths.get(path).map(|c| c.rev).hash(&mut eh);
             docs.insert_hash(eh.finish());
@@ -468,13 +473,15 @@ pub fn version(app: &App, session: &str) -> u64 {
 
 /// Whether `path` in `session` is ready and missing (`Dep::FilesMissing`).
 pub fn missing_version(app: &App, session: &str, path: &str) -> Option<(bool, bool)> {
-    app.kernel
-        .slots
-        .get(&crate::files::FILES)
-        .sessions
-        .get(session)
-        .and_then(|w| w.docs.get(path))
-        .map(|d| (!d.content().is_loading(), d.content().is_missing()))
+    let w = app.kernel.slots.get(&crate::files::FILES).sessions.get(session)?;
+    if let Some(d) = w.docs.get(path) {
+        Some((!d.content().is_loading(), d.content().is_missing()))
+    } else if w.doc_evicted(path) {
+        // Only loaded text docs are evicted under `HIDDEN_DOC_BUDGET`, never missing files.
+        Some((true, false))
+    } else {
+        None
+    }
 }
 
 /// The workspace tree and file search version for `session` (`Dep::FilesTree`).
@@ -525,6 +532,7 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
                 w.file_matches(path, d).hash(&mut h);
             }
         }
+        (w.doc_evicted(path), w.preview_cache_state(path)).hash(&mut h);
         w.md.get(path).map(|v| (v.mode, v.matches.len(), v.active)).hash(&mut h);
         w.code_paths.get(path).map(|c| c.rev).hash(&mut h);
         if let Some(img) = w.images.get(path) {

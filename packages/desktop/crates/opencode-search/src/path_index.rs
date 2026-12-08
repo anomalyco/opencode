@@ -13,32 +13,59 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 const MOST: usize = 100;
 
 pub struct PathIndex {
-    paths: Vec<String>,
+    /// All paths packed end-to-end into a single exact-sized allocation (zero per-path heap
+    /// blocks or `Vec`/`String` slack, O(1) drop).
+    data: Box<str>,
+    /// Byte end offset in `data` for each path (`start` is `ends[i - 1]` or `0`).
+    ends: Box<[usize]>,
     arena: SearchArena,
 }
 
 impl PathIndex {
     pub fn new(paths: impl Iterator<Item = String>) -> Self {
         let mut arena = SearchArena::default();
-        let paths: Vec<_> = paths
-            .inspect(|p| {
-                arena.push(p);
-            })
-            .collect();
+        let (lower, _) = paths.size_hint();
+        let mut data = String::new();
+        let mut ends = Vec::with_capacity(lower);
+        for p in paths {
+            arena.push(&p);
+            data.push_str(&p);
+            ends.push(data.len());
+        }
         // A first letter answers from a list made here, not by ranking every path on the key.
         arena.prepare_first_letters(MOST);
         arena.compact();
-        Self { paths, arena }
+        Self {
+            data: data.into_boxed_str(),
+            ends: ends.into_boxed_slice(),
+            arena,
+        }
+    }
+
+    #[inline]
+    fn path(&self, index: usize) -> &str {
+        let start = index.checked_sub(1).map_or(0, |prev| self.ends[prev]);
+        &self.data[start..self.ends[index]]
+    }
+
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
     }
 
     pub fn query(&self, query: &str, limit: usize) -> Vec<String> {
         if query.is_empty() {
-            return self.paths.iter().take(limit).cloned().collect();
+            return (0..self.ends.len().min(limit))
+                .map(|i| self.path(i).to_owned())
+                .collect();
         }
         self.arena
             .query(query, limit)
             .into_iter()
-            .map(|i| self.paths[i].clone())
+            .map(|i| self.path(i).to_owned())
             .collect()
     }
 }
@@ -61,18 +88,18 @@ enum PathsState {
     Empty,
     Building {
         generation: u64,
-        shown: Option<(u64, PathIndex)>,
+        shown: Option<(u64, Arc<PathIndex>)>,
     },
     Ready {
         generation: u64,
-        index: PathIndex,
+        index: Arc<PathIndex>,
     },
 }
 
 enum PathsEvent {
     /// The list changed: generation `0` is the one to build.
     Changed(u64),
-    Landed(u64, PathIndex),
+    Landed(u64, Arc<PathIndex>),
 }
 
 enum PathsEffect {
@@ -100,7 +127,7 @@ impl PathsState {
         }
     }
 
-    fn index(&self) -> Option<&PathIndex> {
+    fn index(&self) -> Option<&Arc<PathIndex>> {
         match self {
             PathsState::Empty => None,
             PathsState::Building { shown, .. } => shown.as_ref().map(|(_, i)| i),
@@ -175,7 +202,7 @@ mod worker {
         #[default]
         Idle,
         /// No worker thread is running; the latest built index waits for `take`.
-        Ready(u64, PathIndex),
+        Ready(u64, Arc<PathIndex>),
         /// A worker thread exists and a newer job is queued (either freshly spawned before its
         /// first dequeue, or currently building a stale generation whose result will be discarded).
         Queued(u64, Vec<String>),
@@ -183,7 +210,7 @@ mod worker {
         Building(u64),
         /// The worker finished its current build (storing `landed` if it succeeded and has not
         /// yet been taken) and is looping back to exit unless another request arrives first.
-        Draining(Option<(u64, PathIndex)>),
+        Draining(Option<(u64, Arc<PathIndex>)>),
     }
 
     /// Shared worker slot protected by `Inner::slot`: either active or cancelled on drop (which
@@ -208,22 +235,22 @@ mod worker {
         Take,
         Cancel,
         WorkerNext,
-        WorkerFinished { generation: u64, built: Option<PathIndex> },
+        WorkerFinished { generation: u64, built: Option<Arc<PathIndex>> },
     }
 
     enum SlotEffect {
         DropWaker(Option<Waker>),
         Requested {
             spawn: bool,
-            drop_landed: Option<(u64, PathIndex)>,
+            drop_landed: Option<(u64, Arc<PathIndex>)>,
             drop_pending: Option<(u64, Vec<String>)>,
         },
-        Taken(Option<(u64, PathIndex)>),
+        Taken(Option<(u64, Arc<PathIndex>)>),
         DropSlot(Slot),
         Run(Option<(u64, Vec<String>)>),
         Finished {
             wake: Option<Waker>,
-            drop_index: Option<PathIndex>,
+            drop_index: Option<Arc<PathIndex>>,
         },
     }
 
@@ -369,7 +396,7 @@ mod worker {
             }
         }
 
-        pub(super) fn take(&mut self) -> Option<(u64, PathIndex)> {
+        pub(super) fn take(&mut self) -> Option<(u64, Arc<PathIndex>)> {
             match self.inner.step(SlotEvent::Take) {
                 SlotEffect::Taken(landed) => landed,
                 _ => None,
@@ -391,7 +418,7 @@ mod worker {
             else {
                 return;
             };
-            let built = catch_unwind(AssertUnwindSafe(|| PathIndex::new(paths.into_iter()))).ok();
+            let built = catch_unwind(AssertUnwindSafe(|| Arc::new(PathIndex::new(paths.into_iter())))).ok();
             let SlotEffect::Finished { wake, drop_index } =
                 inner.step(SlotEvent::WorkerFinished { generation, built })
             else {
@@ -407,11 +434,13 @@ mod worker {
 
 #[cfg(target_arch = "wasm32")]
 mod worker {
+    use std::sync::Arc;
+
     use super::{PathIndex, Waker};
 
     #[derive(Default)]
     pub(super) struct PathWorker {
-        landed: Option<(u64, PathIndex)>,
+        landed: Option<(u64, Arc<PathIndex>)>,
         waker: Option<Waker>,
     }
 
@@ -421,13 +450,13 @@ mod worker {
         }
 
         pub(super) fn request(&mut self, generation: u64, paths: Vec<String>) {
-            self.landed = Some((generation, PathIndex::new(paths.into_iter())));
+            self.landed = Some((generation, Arc::new(PathIndex::new(paths.into_iter()))));
             if let Some(waker) = self.waker.clone() {
                 waker();
             }
         }
 
-        pub(super) fn take(&mut self) -> Option<(u64, PathIndex)> {
+        pub(super) fn take(&mut self) -> Option<(u64, Arc<PathIndex>)> {
             self.landed.take()
         }
     }

@@ -197,6 +197,7 @@ pub fn shows_rendered(ws: &SessionFiles, path: &str) -> bool {
         || svg
         || ws.html.contains_key(path)
         || ws.tables.contains_key(path)
+        || ws.evicted_previews.contains_key(path)
         || ws.diagram.current(d).is_some())
     {
         return false;
@@ -399,8 +400,11 @@ pub fn toggle_rendered(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut
         .or_default()
         .mode
         .step(PreviewModeEvent::Toggle { currently_preview });
-    if next && let Some(d) = ws.docs.get_mut(path) {
-        d.set_selection(None);
+    if next {
+        ws.restore_evicted_preview(path);
+        if let Some(d) = ws.docs.get_mut(path) {
+            d.set_selection(None);
+        }
     }
     if super::image::is_svg(path) {
         if next {
@@ -484,6 +488,9 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
         }
         ws.table_find.reveal(sid, path, tx);
         return true;
+    }
+    if ws.evicted_previews.contains_key(path) {
+        return false;
     }
     let q = doc.find_input.text.clone();
     let v = ws.md.entry(path.to_owned()).or_default();

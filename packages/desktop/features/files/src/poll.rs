@@ -1,15 +1,13 @@
 //! Non-generic frame polling, background read landing, and keyboard dispatch for the Files panel.
 
-use std::collections::BTreeSet;
-
 use opencode_ui::keymap::Bind;
 use rune::time::Instant;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
 use crate::{
-    DirBatch, FilesHost, FilesKeyMatch, SessionFiles, TreeLoad, TreeLoadEffect, TreeLoadEvent,
-    TreeRefresh, TreeRefreshEffect, TreeRefreshEvent, code_paths, content, image, links, markdown,
-    ops, trace, video, watch,
+    FilesHost, FilesKeyMatch, TreeLoad, TreeLoadEffect, TreeLoadEvent, TreeRefresh,
+    TreeRefreshEffect, TreeRefreshEvent, cache_budget, code_paths, content, image, links, markdown,
+    ops, path_index, trace, video, watch,
 };
 
 /// Landing a positive path check changes a visible reply's plain code to a link.
@@ -25,21 +23,21 @@ pub fn poll_reply_links(host: &dyn FilesHost, tx: &mut Tx) -> bool {
 /// Lands the folder listings, file loads and finds the panel asked for.
 pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if host.files().sessions.values().any(|ws| ws.paths.is_building()) {
-        for ws in host.files_mut().sessions.values_mut() {
-            changed |= ws.paths.poll();
-        }
+    if host.files().any_paths_building() {
+        changed |= host.files_mut().poll_paths();
     }
     while let Ok(batch) = host.files().dir_results.1.try_recv() {
-        changed |= apply_dir_batch(host, batch, tx);
+        changed |= path_index::apply_dir_batch(host, batch, tx);
     }
     poll_tree_timers(host, tx);
     let mut should_trim_images = false;
+    let mut should_trim_caches = false;
     while let Some(landed) = host.files().reads.take() {
         let was_img = matches!(landed.body, content::Body::Image { .. } | content::Body::Svg { image: Some(_), .. });
         if land_read(host, landed, tx) {
             changed = true;
             should_trim_images |= was_img;
+            should_trim_caches = true;
         }
     }
     if let Some((session_id, query, found)) = host.files().find_fetch.take()
@@ -73,6 +71,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             watch::shown(host, &sid);
         }
         should_trim_images = true;
+        should_trim_caches = true;
     }
     // When the Files tree becomes visible again (panel opened, switched back, sidebar opened,
     // narrow tree opened, or session changed), retry failed loads or run a throttled refresh.
@@ -115,6 +114,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             pane.mounted_image_pins.clear();
         }
         should_trim_images = true;
+        should_trim_caches = true;
     }
     let active_file = active_tab.and_then(|(sid, path)| Some((sid, path?)));
     // Settle `shown` unconditionally on the first tick after `active_file` changes (separate from
@@ -135,9 +135,11 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             {
                 ws.tab_opened.insert(path.clone());
             }
+            changed |= cache_budget::touch_or_restore_doc(host, sid, path);
             changed |= touch_or_restore_image(host, sid, path);
         }
         should_trim_images = true;
+        should_trim_caches = true;
     }
     // A workspace file tab that comes to show arms its watch once its folder is known.
     if active_file != host.files().shown_watched {
@@ -153,13 +155,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             host.files_mut().shown_watched = active_file.clone();
         }
     }
-    let track_visible = {
-        let pane = host.files();
-        !pane.shown_visible.is_empty()
-            || !pane.mounted_image_pins.is_empty()
-            || !pane.pending_mounted_images.borrow().is_empty()
-            || pane.sessions.values().any(|ws| !ws.images.is_empty() || !ws.evicted_images.is_empty())
-    };
+    let track_visible = host.files().has_tracked_files();
     let visible_files = if track_visible { host.visible_file_tabs() } else { Vec::new() };
     if track_visible && visible_files != host.files().shown_visible {
         {
@@ -176,9 +172,11 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             {
                 ws.tab_opened.insert(path.clone());
             }
+            changed |= cache_budget::touch_or_restore_doc(host, sid, path);
             changed |= touch_or_restore_image(host, sid, path);
         }
         should_trim_images = true;
+        should_trim_caches = true;
     }
     if !host.files().pending_mounted_images.borrow().is_empty() {
         let reqs: Vec<(String, String)> = host.files().pending_mounted_images.borrow_mut().drain(..).collect();
@@ -200,6 +198,9 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     if should_trim_images && host.is_live() {
         changed |= evict_background_images(host, &visible_files);
     }
+    if should_trim_caches {
+        changed |= cache_budget::trim_hidden_caches(host, &visible_files);
+    }
     // Sync active file's live find query if open.
     if let Some((sid, path)) = active_file
         && host
@@ -218,6 +219,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
                 Some(
                     (!ws.html.contains_key(&path)
                         && !ws.tables.contains_key(&path)
+                        && !ws.evicted_previews.contains_key(&path)
                         && ws.diagram.current(doc).is_none())
                         || ws.md.get(&path).is_some_and(|v| v.mode.is_forced_source()),
                 )
@@ -260,120 +262,6 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         host.files_mut().spoken_match = None;
     }
     changed
-}
-
-/// Merges one successfully listed directory's direct children into `ws`, pruning removed files
-/// and removed subdirectories (along with their cached descendants). Returns `(tree_changed, files_changed)`.
-fn merge_dir_entries(ws: &mut SessionFiles, rel_dir: &str, entries: Vec<(String, bool)>) -> (bool, bool) {
-    fn parent_of(p: &str) -> &str {
-        p.rsplit_once('/').map_or("", |(dir, _)| dir)
-    }
-    let mut listed_files: BTreeSet<&str> = BTreeSet::new();
-    let mut listed_dirs: BTreeSet<&str> = BTreeSet::new();
-    for (path, is_dir) in &entries {
-        if *is_dir {
-            listed_dirs.insert(path.as_str());
-        } else {
-            listed_files.insert(path.as_str());
-        }
-    }
-    let removed_dirs: Vec<String> = ws
-        .known_dirs
-        .iter()
-        .filter(|d| parent_of(d) == rel_dir && !listed_dirs.contains(d.as_str()))
-        .cloned()
-        .collect();
-    let before_files = ws.known_files.len();
-    let before_dirs = ws.known_dirs.len();
-    let before_expanded = ws.expanded_dirs.len();
-    ws.known_files.retain(|f| parent_of(f) != rel_dir || listed_files.contains(f.as_str()));
-    ws.known_dirs.retain(|d| parent_of(d) != rel_dir || listed_dirs.contains(d.as_str()));
-    for dead in &removed_dirs {
-        let prefix = format!("{dead}/");
-        ws.known_files.retain(|f| !f.starts_with(&prefix));
-        ws.known_dirs.retain(|d| d != dead && !d.starts_with(&prefix));
-        ws.listed_dirs.retain(|d| d != dead && !d.starts_with(&prefix));
-        ws.expanded_dirs.retain(|d| d != dead && !d.starts_with(&prefix));
-    }
-    let mut files_changed = ws.known_files.len() != before_files;
-    let mut dirs_changed = ws.known_dirs.len() != before_dirs || ws.expanded_dirs.len() != before_expanded;
-    for (path, is_dir) in entries {
-        if is_dir {
-            dirs_changed |= ws.known_dirs.insert(path);
-        } else {
-            files_changed |= ws.known_files.insert(path);
-        }
-    }
-    (files_changed || dirs_changed, files_changed)
-}
-
-/// Applies a completed [`DirBatch`] from a background worker onto its session.
-fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mut Tx) -> bool {
-    let now = Instant::now();
-    let has_failed_root = batch.results.iter().any(|(rel, entries)| rel.is_empty() && entries.is_none());
-    let tree_visible = has_failed_root
-        && host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str());
-    let pane = host.files_mut();
-    let waker = pane.waker.clone();
-    let Some(ws) = pane.sessions.get_mut(&batch.session_id) else {
-        return false;
-    };
-    let mut tree_changed = false;
-    let mut files_changed = false;
-    let mut root_succeeded = false;
-    let mut wake_delay = None;
-
-    for (rel_dir, maybe_entries) in batch.results {
-        match maybe_entries {
-            None => {
-                // Failed listing: preserve existing entries and never mark `rel_dir` as listed.
-                if rel_dir.is_empty()
-                    && !ws.tree_load.is_ready()
-                    && let TreeLoadEffect::WakeAfter(d) = ws.tree_load.step(TreeLoadEvent::Failed(now))
-                    && tree_visible
-                {
-                    wake_delay = Some(d);
-                }
-            }
-            Some(entries) => {
-                if rel_dir.is_empty() {
-                    root_succeeded = true;
-                }
-                let newly_listed = ws.listed_dirs.insert(rel_dir.clone());
-                let (d_changed, f_changed) = merge_dir_entries(ws, &rel_dir, entries);
-                tree_changed |= d_changed || newly_listed;
-                files_changed |= f_changed;
-                if rel_dir.is_empty() && !ws.tree_load.is_ready() {
-                    ws.tree_load.step(TreeLoadEvent::Loaded);
-                    tree_changed = true;
-                }
-            }
-        }
-    }
-
-    // After a full tree refresh where root succeeded, drop collapsed folders from `listed_dirs`
-    // so re-expanding them later fetches their current children fresh from disk.
-    if batch.is_refresh && root_succeeded {
-        ws.listed_dirs.retain(|d| d.is_empty() || ws.expanded_dirs.contains(d));
-    }
-
-    if files_changed {
-        ws.reindex(waker.as_ref());
-    }
-    if batch.is_refresh
-        && let TreeRefreshEffect::WakeAfter(d) = ws.tree_refresh.step(TreeRefreshEvent::Finished(now))
-    {
-        wake_delay = Some(wake_delay.map_or(d, |cur| cur.min(d)));
-    }
-    if let Some(d) = wake_delay {
-        tx.wake_after(d);
-    }
-    if tree_changed {
-        tx.instant();
-        ws.rebuild_tree();
-        return true;
-    }
-    false
 }
 
 /// Fires due scheduled trailing refreshes and automatic root-load retries without mutating
@@ -497,6 +385,7 @@ fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> 
         let pane = host.files_mut();
         let wrap = pane.wrap;
         let seq = pane.next_image_seq();
+        let dseq = pane.next_doc_seq();
         let (picture, svg_deferred, body) = match body {
             content::Body::Image { len, image } => (
                 image.map(|h| image::FileImage::from_handle(h, len as u64, false, seq)),
@@ -533,6 +422,9 @@ fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> 
             ws.html_find.forget(&previous);
             opencode_code_view::drop_off_ui(previous);
         }
+        ws.evicted_previews.remove(&path);
+        ws.evicted_docs.remove(&path);
+        ws.doc_last_used.insert(path.clone(), dseq);
         let doc = ws.docs.entry(path.clone()).or_insert_with(|| wrap.doc(&path, ""));
         match body {
             content::Body::Text(text) | content::Body::Svg { text, .. } => doc.refresh(text),
@@ -694,13 +586,21 @@ fn restore_evicted_image(host: &mut dyn FilesHost, sid: &str, path: &str) -> boo
     let Some(svg_bytes) = host.files().sessions.get(sid).and_then(|ws| {
         let ev = ws.evicted_images.get(path)?;
         if ev.svg {
-            if !markdown::shows_rendered(ws, path) {
+            if ws.md.get(path).is_some_and(|m| m.mode.is_forced_source()) {
                 return None;
             }
-            ws.docs
-                .get(path)
-                .filter(|d| d.content().is_text())
-                .map(|d| Some(std::sync::Arc::<[u8]>::from(d.text().as_bytes())))
+            if let Some(doc) = ws.docs.get(path).filter(|d| d.content().is_text()) {
+                if !markdown::shows_rendered(ws, path) {
+                    return None;
+                }
+                Some(Some(std::sync::Arc::<[u8]>::from(doc.text().as_bytes())))
+            } else if ws.evicted_docs.contains(path) {
+                // Monster SVG whose source text was also evicted above `HIDDEN_DOC_BUDGET`:
+                // reload asynchronously via `reads`.
+                Some(None)
+            } else {
+                None
+            }
         } else {
             Some(None)
         }

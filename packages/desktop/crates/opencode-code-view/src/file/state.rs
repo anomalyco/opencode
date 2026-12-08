@@ -104,28 +104,28 @@ impl FileLineSelection {
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
     path: String,
-    source: SourceLines,
-    content: Content,
+    pub(super) source: SourceLines,
+    pub(super) content: Content,
     wrap: bool,
     /// The text ends with a newline: the empty line after it shows numbered.
     trailing: bool,
     digits: u32,
     /// Monotonic identity per logical line, preserved across unchanged prefixes and suffixes.
-    line_ids: std::sync::Arc<[u64]>,
-    row_keys: std::sync::Arc<[Box<str>]>,
+    pub(super) line_ids: std::sync::Arc<[u64]>,
+    pub(super) row_keys: std::sync::Arc<[Box<str>]>,
     mounted_cur: Cell<(u32, u32)>,
     mounted_prev: Cell<(u32, u32)>,
     /// The selected lines and the gesture on the line numbers making them (rune-kit's shared machine).
     lines: LineSelection<u32>,
-    chunks: RefCell<ChunkMap<u32>>,
+    pub(super) chunks: RefCell<ChunkMap<u32>>,
     pub find_input: TextEdit,
     find: DocFind,
     /// The text's folded lines for Find, folded on a worker when Find opens and dropped when
     /// Find closes or the text changes: a keystroke scans it, never folds the file.
-    slab: Slab,
+    pub(super) slab: Slab,
     /// `(1-based line, byte_range_in_line)`
-    matches: Vec<(u32, Range<usize>)>,
-    by_line_matches: HashMap<u32, Vec<(Range<usize>, bool)>>,
+    pub(super) matches: Vec<(u32, Range<usize>)>,
+    pub(super) by_line_matches: HashMap<u32, Vec<(Range<usize>, bool)>>,
     pub(crate) scroll: crate::ScrollMetrics,
     /// The rows' laid-out heights, for a drag down the numbers.
     pub(crate) heights: RowHeights,
@@ -553,7 +553,7 @@ impl CodeDocState {
     }
 
     /// Open on a text: its slab starts folding on a worker, ready before a person's first key.
-    fn prepare_slab(&mut self) {
+    pub fn prepare_slab(&mut self) {
         if self.find_open() && !self.source.is_empty() && matches!(self.slab, Slab::Absent) {
             self.slab = Slab::fold(&self.source);
         }

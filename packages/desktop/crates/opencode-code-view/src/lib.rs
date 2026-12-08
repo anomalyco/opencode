@@ -619,6 +619,13 @@ impl HighlightChunk {
         self.line_hashes.get(offset).copied().unwrap_or(0)
     }
 
+    /// Approximate heap bytes owned by this highlight chunk.
+    pub fn estimated_bytes(&self) -> usize {
+        self.starts.len() * std::mem::size_of::<u32>()
+            + self.hl.len() * std::mem::size_of::<Highlight>()
+            + self.line_hashes.len() * std::mem::size_of::<u64>()
+    }
+
     /// Token highlights within `offset` (`0..CHUNK_LINES`), shifted to line-local byte offsets.
     pub fn line_highlights(&self, offset: usize) -> Vec<Highlight> {
         let Some(&a) = self.starts.get(offset) else {

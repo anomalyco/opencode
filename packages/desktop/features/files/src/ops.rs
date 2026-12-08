@@ -50,6 +50,7 @@ pub(crate) fn spawn_dir_batch(
     dirs: Vec<String>,
     is_refresh: bool,
 ) {
+    let dir_key = Some(crate::path_index::DirKey::live(&server.base, &directory));
     let (sender, waker) = (host.files().dir_results.0.clone(), host.files().waker.clone());
     drop(rune::task::spawn("file-dir-list", move || {
         let mut results = Vec::with_capacity(dirs.len());
@@ -57,7 +58,7 @@ pub(crate) fn spawn_dir_batch(
             let entries = fetch_live_dir(&server, &directory, &rel);
             results.push((rel, entries));
         }
-        if sender.send(DirBatch { session_id, is_refresh, results }).is_ok()
+        if sender.send(DirBatch { session_id, dir_key, is_refresh, results }).is_ok()
             && let Some(w) = waker
         {
             w();
@@ -76,12 +77,12 @@ pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
             return;
         };
         let (files, contents) = load_fixture_workspace(fixture);
+        let fixture_dir = host.session_directory(session_id).unwrap_or("").to_owned();
         let pane = host.files_mut();
         let wrap = pane.wrap;
-        let waker = pane.waker.clone();
+        pane.bind_session_dir(session_id, crate::path_index::DirKey::fixture(&fixture_dir));
+        pane.replace_known_files(session_id, files);
         let ws = pane.sessions.entry(session_id.to_owned()).or_default();
-        ws.known_files = files;
-        ws.reindex(waker.as_ref());
         ws.expanded_dirs.insert("src".into());
         ws.expanded_dirs.insert("src/net".into());
         for (path, text) in contents {
@@ -117,8 +118,18 @@ pub fn ensure_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
     {
         return;
     }
+    let dir_key = crate::path_index::DirKey::live(&srv.base, &directory);
     let effect = {
-        let ws = host.files_mut().sessions.entry(session_id.to_owned()).or_default();
+        let pane = host.files_mut();
+        if pane.bind_session_dir(session_id, dir_key) {
+            // Another open tab in the same workspace directory already listed the root: reuse its
+            // shared `Arc<BTreeSet<String>>` and `Arc<PathIndex>` without a duplicate RPC.
+            let ws = pane.sessions.entry(session_id.to_owned()).or_default();
+            ws.tree_load.step(TreeLoadEvent::Loaded);
+            ws.rebuild_tree();
+            return;
+        }
+        let ws = pane.sessions.entry(session_id.to_owned()).or_default();
         ws.tree_load.step(TreeLoadEvent::RequestLive(now))
     };
     if effect == TreeLoadEffect::FetchRoot {
@@ -266,12 +277,11 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
         let (_, contents) = load_fixture_workspace(fixture);
         let pane = host.files_mut();
         let wrap = pane.wrap;
-        let waker = pane.waker.clone();
-        let ws = pane.sessions.entry(session_id.to_owned()).or_default();
         // A file outside the folder, and a skill's virtual file, is no row of the tree.
-        if !crate::data::is_outside(path) && ws.known_files.insert(path.to_owned()) {
-            ws.reindex(waker.as_ref());
+        if !crate::data::is_outside(path) {
+            pane.insert_known_file(session_id, path.to_owned());
         }
+        let ws = pane.sessions.entry(session_id.to_owned()).or_default();
         let mut doc = wrap.doc(path, "");
         ws.invalidate_document(path);
         if let Some(txt) = contents.get(path) {
@@ -398,6 +408,7 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
         let pane = host.files_mut();
         let wrap = pane.wrap;
         let ws = pane.sessions.entry(session_id.to_owned()).or_default();
+        ws.evicted_docs.remove(path);
         if !ws.docs.get(path).is_some_and(|d| !matches!(d.content(), opencode_code_view::Content::Loading | opencode_code_view::Content::Failed { .. })) {
             ws.docs.insert(path.to_owned(), wrap.doc(path, ""));
         }
@@ -541,6 +552,8 @@ pub fn prepare_preview_reload(host: &mut dyn FilesHost, sid: &str, path: &str) -
     let Some(ws) = pane.sessions.get_mut(sid) else {
         return running;
     };
+    // Do not include `evicted_docs`: `ensure_file_loaded` already kicks off read attempt #1
+    // when `ws.docs` lacks `path`, so returning `true` here would force a duplicate download.
     let has_content = ws.docs.get(path).is_some_and(|d| d.content().has_content())
         || ws.evicted_images.contains_key(path);
     if ws

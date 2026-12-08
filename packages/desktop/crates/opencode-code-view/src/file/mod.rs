@@ -1,5 +1,6 @@
 //! Single-file virtualized code viewer and document state.
 
+mod cache;
 pub mod state;
 pub mod view;
 

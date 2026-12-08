@@ -530,19 +530,30 @@ fn open_file_link(
 pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, link: LinkOpen, tx: &mut Tx) {
     let missing = {
         let pane = host.files_mut();
-        let waker = pane.waker.clone();
-        let Some(ws) = pane.sessions.get_mut(sid) else { return };
-        if ws.docs.get(path).is_none_or(|d| d.content().is_missing()) {
-            ws.invalidate_document(path);
-            if ws.known_files.remove(path) {
-                ws.reindex(waker.as_ref());
+        if !pane.sessions.contains_key(sid) {
+            return;
+        }
+        let is_missing = pane
+            .sessions
+            .get(sid)
+            .is_none_or(|ws| ws.docs.get(path).is_none_or(|d| d.content().is_missing()));
+        if is_missing {
+            if let Some(ws) = pane.sessions.get_mut(sid) {
+                ws.invalidate_document(path);
             }
-            ws.rebuild_tree();
+            pane.remove_known_file(sid, path);
+            if let Some(ws) = pane.sessions.get_mut(sid) {
+                ws.rebuild_tree();
+            }
             true
         } else {
             // A line is in the source: a rendered file shows it there.
-            if link.lines.is_some()
-                && (markdown::is_markdown(path) || ws.html.contains_key(path) || ws.tables.contains_key(path))
+            if let Some(ws) = pane.sessions.get_mut(sid)
+                && link.lines.is_some()
+                && (markdown::is_markdown(path)
+                    || ws.html.contains_key(path)
+                    || ws.tables.contains_key(path)
+                    || ws.evicted_previews.contains_key(path))
             {
                 ws.close_preview(path);
                 ws.md.entry(path.to_owned()).or_default().mode.step(markdown::PreviewModeEvent::ShowSource);

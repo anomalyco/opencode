@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cache_budget;
 pub mod code_paths;
 pub mod content;
 pub mod data;
@@ -63,9 +64,11 @@ pub use poll::{key_files, poll_files, poll_reply_links};
 
 pub struct SessionFiles {
     pub docs: HashMap<String, CodeDocState>,
-    pub known_files: BTreeSet<String>,
-    pub(crate) paths: path_index::LivePaths,
-    pub known_dirs: BTreeSet<String>,
+    /// Shared across open tabs on the same `(server, directory)` (`path_index::SharedDir`).
+    pub known_files: std::sync::Arc<BTreeSet<String>>,
+    pub(crate) dir_binding: path_index::DirBinding,
+    /// Shared across open tabs on the same `(server, directory)` (`path_index::SharedDir`).
+    pub known_dirs: std::sync::Arc<BTreeSet<String>>,
     pub expanded_dirs: BTreeSet<String>,
     pub listed_dirs: BTreeSet<String>,
     pub tree: TreeModel<FileNode<bool>>,
@@ -90,6 +93,12 @@ pub struct SessionFiles {
     pub images: HashMap<String, image::FileImage>,
     /// Evicted background picture metadata (0 decoded pixel bytes), mutually exclusive with `images`.
     pub(crate) evicted_images: HashMap<String, image::EvictedImage>,
+    /// Evicted hidden CSV/TSV/HTML preview kinds, mutually exclusive with `tables` and `html`.
+    pub(crate) evicted_previews: HashMap<String, cache_budget::EvictedPreview>,
+    /// Hidden `tab_opened` text files evicted above `HIDDEN_DOC_BUDGET`, mutually exclusive with `docs`.
+    pub(crate) evicted_docs: HashSet<String>,
+    /// Monotonic MRU counter per loaded text document (used by `cache_budget`).
+    pub(crate) doc_last_used: HashMap<String, u64>,
     /// Paths opened as concrete `file:` side-panel tabs so `prune_closed_tabs` never evicts
     /// documents created directly by third-party plugins via `Workspace.OpenDocument`.
     pub(crate) tab_opened: HashSet<String>,
@@ -255,6 +264,8 @@ pub enum TreeRefreshEvent {
     MarkStale,
     /// Background refresh batch completed.
     Finished(Instant),
+    /// A sibling tab sharing this workspace directory just refreshed root and our expanded dirs.
+    Synced(Instant),
     /// Frame poll check for a scheduled trailing refresh.
     Poll(Instant),
 }
@@ -307,6 +318,10 @@ impl TreeRefresh {
             (Self::RunningStale { .. }, TreeRefreshEvent::Finished(now)) => {
                 *self = Self::Scheduled { due: now + TREE_REFRESH_THROTTLE };
                 TreeRefreshEffect::WakeAfter(TREE_REFRESH_THROTTLE)
+            }
+            (Self::Stale | Self::Idle | Self::Cooldown { .. }, TreeRefreshEvent::Synced(now)) => {
+                *self = Self::Cooldown { until: now + TREE_REFRESH_THROTTLE };
+                TreeRefreshEffect::None
             }
             (Self::Scheduled { due }, TreeRefreshEvent::Poll(now)) if now < due => {
                 TreeRefreshEffect::WakeAfter(due - now)
@@ -384,9 +399,9 @@ impl Default for SessionFiles {
     fn default() -> Self {
         Self {
             docs: HashMap::new(),
-            known_files: BTreeSet::new(),
-            paths: Default::default(),
-            known_dirs: BTreeSet::new(),
+            known_files: path_index::empty_path_set(),
+            dir_binding: Default::default(),
+            known_dirs: path_index::empty_path_set(),
             expanded_dirs: BTreeSet::new(),
             listed_dirs: BTreeSet::new(),
             tree: TreeModel::new().key("files-tree"),
@@ -405,6 +420,9 @@ impl Default for SessionFiles {
             code_paths: HashMap::new(),
             images: HashMap::new(),
             evicted_images: HashMap::new(),
+            evicted_previews: HashMap::new(),
+            evicted_docs: HashSet::new(),
+            doc_last_used: HashMap::new(),
             tab_opened: HashSet::new(),
             videos: HashMap::new(),
             tree_load: TreeLoad::Idle,
@@ -420,7 +438,12 @@ impl SessionFiles {
     /// source: two revisions with the same path, dimensions and query can have different hits.
     pub fn invalidate_document(&mut self, path: &str) {
         self.close_preview(path);
-        self.docs.remove(path);
+        if let Some(mut doc) = self.docs.remove(path) {
+            doc.release_buffers_off_ui();
+        }
+        self.evicted_previews.remove(path);
+        self.evicted_docs.remove(path);
+        self.doc_last_used.remove(path);
         self.code_paths.remove(path);
         if let Some(previous) = self.tables.remove(path) {
             self.table_find.forget(&previous);
@@ -494,14 +517,25 @@ impl SessionFiles {
         self.code_paths.remove(path);
         self.pending_jump.remove(path);
         self.link_opens.remove(path);
-        self.docs.remove(path);
+        self.evicted_previews.remove(path);
+        self.evicted_docs.remove(path);
+        self.doc_last_used.remove(path);
+        if let Some(mut doc) = self.docs.remove(path) {
+            doc.release_buffers_off_ui();
+        }
+        shrink_if_empty(&mut self.docs);
         shrink_if_empty(&mut self.images);
         shrink_if_empty(&mut self.evicted_images);
+        shrink_if_empty(&mut self.evicted_previews);
+        shrink_if_empty(&mut self.doc_last_used);
         shrink_if_empty(&mut self.tables);
         shrink_if_empty(&mut self.html);
         shrink_if_empty(&mut self.videos);
         shrink_if_empty(&mut self.code_paths);
         shrink_if_empty(&mut self.md);
+        if self.evicted_docs.is_empty() && self.evicted_docs.capacity() > 8 {
+            self.evicted_docs.shrink_to_fit();
+        }
         if self.tab_opened.is_empty() && self.tab_opened.capacity() > 8 {
             self.tab_opened.shrink_to_fit();
         }
@@ -528,20 +562,36 @@ impl SessionFiles {
                     || image::is_svg(path)
                     || self.html.contains_key(path)
                     || self.tables.contains_key(path)
+                    || self.evicted_previews.contains_key(path)
                     || self.diagram.current(d).is_some())
         })
     }
 
     pub fn local_files(&self, q: &str, limit: usize) -> Vec<String> {
-        self.paths.query(q, limit)
+        self.dir_binding.query(q, limit)
     }
 
     /// The known files changed: their index builds again, off the UI thread.
     pub fn reindex(&mut self, waker: Option<&Waker>) {
-        if let Some(w) = waker {
-            self.paths.set_waker(w.clone());
+        match &mut self.dir_binding {
+            path_index::DirBinding::Unbound(paths) => {
+                if let Some(w) = waker {
+                    paths.set_waker(w.clone());
+                }
+                paths.changed(self.known_files.iter().cloned().collect());
+            }
+            path_index::DirBinding::Shared(dir) => {
+                let mut shared = dir.borrow_mut();
+                if !std::sync::Arc::ptr_eq(&shared.known_files, &self.known_files) {
+                    shared.known_files = std::sync::Arc::clone(&self.known_files);
+                }
+                if let Some(w) = waker {
+                    shared.paths.set_waker(w.clone());
+                }
+                let list = shared.known_files.iter().cloned().collect();
+                shared.paths.changed(list);
+            }
         }
-        self.paths.changed(self.known_files.iter().cloned().collect());
     }
 
     pub fn rebuild_tree(&mut self) {
@@ -577,6 +627,7 @@ pub(crate) type DirEntries = Vec<(String, bool)>;
 /// `None` entries represent a failed server/network fetch (never treated as an empty folder).
 pub(crate) struct DirBatch {
     pub session_id: String,
+    pub dir_key: Option<path_index::DirKey>,
     pub is_refresh: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
@@ -586,6 +637,9 @@ pub struct FilesPane {
     /// Last count read for the active find bar; don't repeat it for every typed character.
     pub(crate) spoken_match: Option<(String, String, usize, usize)>,
     pub sessions: HashMap<String, SessionFiles>,
+    /// Weak directory catalog table keyed by `(server, normalized_dir)`; drops automatically
+    /// once the last open tab for that directory closes.
+    pub(crate) shared_dirs: HashMap<path_index::DirKey, std::rc::Weak<std::cell::RefCell<path_index::SharedDir>>>,
     pub empty_doc: CodeDocState,
     pub filter: TextEdit,
     pub wrap: markdown::WrapPrefs,
@@ -619,6 +673,8 @@ pub struct FilesPane {
     pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
     /// Monotonic MRU counter assigned to `FileImage::last_used`.
     pub(crate) image_seq: u64,
+    /// Monotonic MRU counter assigned to `SessionFiles::doc_last_used`.
+    pub(crate) doc_seq: u64,
     /// Non-tab plugin `ui.codeView` images pinned while the side panel stays open.
     pub(crate) mounted_image_pins: Vec<(String, String)>,
     /// Evicted images rendered by a live pane and queued for reload on the next `poll_files`.
@@ -630,7 +686,7 @@ pub struct FilesPane {
     pub stage_size: std::rc::Rc<std::cell::Cell<[f32; 2]>>,
 }
 
-fn shrink_if_empty<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+pub(crate) fn shrink_if_empty<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
     if map.is_empty() && map.capacity() > 8 {
         map.shrink_to_fit();
     }
@@ -640,6 +696,7 @@ impl Default for FilesPane {
     fn default() -> Self {
         Self {
             sessions: HashMap::new(),
+            shared_dirs: HashMap::new(),
             replies: Default::default(),
             spoken_match: None,
             empty_doc: CodeDocState::default(),
@@ -659,6 +716,7 @@ impl Default for FilesPane {
             find_fetch: Latest::default().debounce(Duration::from_millis(100)),
             images: None,
             image_seq: 0,
+            doc_seq: 0,
             mounted_image_pins: Vec::new(),
             pending_mounted_images: Default::default(),
             waker: None,

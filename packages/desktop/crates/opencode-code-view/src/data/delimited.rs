@@ -138,6 +138,17 @@ impl Table {
         self.rows.len()
     }
 
+    /// Approximate heap bytes owned by this decoded table and its Find slab.
+    pub fn estimated_bytes(&self) -> usize {
+        self.text
+            .capacity()
+            .saturating_add(self.cells.capacity().saturating_mul(std::mem::size_of::<Range<usize>>()))
+            .saturating_add(self.rows.capacity().saturating_mul(std::mem::size_of::<Range<usize>>()))
+            .saturating_add(self.widths.capacity())
+            .saturating_add(self.text.len())
+            .saturating_add(self.cells.len().saturating_mul(std::mem::size_of::<usize>()))
+    }
+
     pub fn widths(&self) -> &[u8] {
         &self.widths
     }
