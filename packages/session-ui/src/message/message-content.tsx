@@ -665,9 +665,7 @@ export function CurrentUserMessageDisplay(props: {
             </div>
           </Show>
           <div data-slot="user-message-text" dir={incoming() ? undefined : "auto"} onCopy={copySessionReferences}>
-            <Show when={incoming()}>
-              {(value) => <MessageOriginHeader origin={value()} message={props.message} />}
-            </Show>
+            <Show when={incoming()}>{(value) => <MessageOriginHeader origin={value()} message={props.message} />}</Show>
             <Show when={bubble()}>
               <Show when={props.fold} fallback={renderBody()}>
                 <UserMessageFold

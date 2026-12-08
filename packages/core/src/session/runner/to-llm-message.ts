@@ -255,8 +255,6 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
   return [Message.make({ id: message.id, role: "assistant", content: meaningful }), ...results]
 }
 
-
-
 /** One line telling the model where a prompt came from. */
 const originFraming = (origin: MessageOrigin.Origin) => {
   switch (origin.type) {
@@ -309,15 +307,25 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, metadataKe
       // with only legacy `metadata.automation`, or malformed `metadata.origin` beside it) keeps its exact bytes and
       // prompt cache. An initial subagent spawn prefix already says where it came from, so it is never framed twice.
       const origin = MessageOrigin.parse(message.metadata?.[MessageOrigin.Key])
-      const framed =
-        origin === undefined || (origin.type === "session" && message.text.startsWith(OriginFormat.SUBAGENT_SPAWN_PREFIX))
-          ? message.text
-          : `${originFraming(origin)}\n\n${message.text}`
-      const content = [
-        ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [TextPart.make(skill.text)])),
-        ...(message.text === "" ? [] : [TextPart.make(framed)]),
-        ...userAttachmentContent(message.files ?? []),
-      ]
+      const alreadyFramed =
+        origin?.type === "session" &&
+        (message.text.startsWith(OriginFormat.SUBAGENT_SPAWN_PREFIX) ||
+          message.text.startsWith(OriginFormat.CODEMODE_SUBAGENT_SPAWN_PREFIX))
+      const skills = (message.skills ?? []).flatMap((skill) =>
+        skill.text === undefined ? [] : [TextPart.make(skill.text)],
+      )
+      const attachments = userAttachmentContent(message.files ?? [])
+      const textPart =
+        message.text !== ""
+          ? [
+              TextPart.make(
+                origin === undefined || alreadyFramed ? message.text : `${originFraming(origin)}\n\n${message.text}`,
+              ),
+            ]
+          : origin !== undefined && (skills.length > 0 || attachments.length > 0)
+            ? [TextPart.make(originFraming(origin))]
+            : []
+      const content = [...skills, ...textPart, ...attachments]
       if (content.length === 0) return []
       return [
         Message.make({

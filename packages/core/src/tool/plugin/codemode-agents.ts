@@ -5,6 +5,7 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
+import type { MessageOrigin } from "@opencode/schema/message-origin"
 import { Cause, Effect, Exit, Result, type Schema, Scope } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -18,6 +19,7 @@ import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import type { SessionMessage } from "../../session/message.js"
+import { OriginFormat } from "../../session/origin-format.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -222,7 +224,11 @@ export const Plugin = {
         ],
       })
       // Wake it now, so it keeps running while the script waits, and across a suspend.
-      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
+      yield* sessions.prompt({
+        sessionID: child.id,
+        text: frame(input.prompt, output !== undefined),
+        metadata: { origin: { type: "session", sessionID: parent.id } satisfies MessageOrigin.Session },
+      })
       return { childSessionID: child.id }
     })
 
@@ -231,9 +237,12 @@ export const Plugin = {
     const waitAgent = Effect.fn("CodeModeAgents.agent.wait")(function* (
       data: CodeModeAgents.AgentData,
       input: CodeModeAgents.AgentInput,
-      _execution: Execution,
+      execution: Execution,
     ): Effect.fn.Return<unknown, unknown> {
       const childID = SessionSchema.ID.make(data.childSessionID)
+      const originMetadata = {
+        origin: { type: "session", sessionID: execution.sessionID } satisfies MessageOrigin.Session,
+      }
       const output = input.output
       const retries = input.retries ?? 0
       const task = frame(input.prompt, output !== undefined)
@@ -282,7 +291,7 @@ export const Plugin = {
       const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if (error.limit || (yield* taskPrompts()) > retries) return yield* error
-          yield* sessions.prompt({ sessionID: childID, text: task })
+          yield* sessions.prompt({ sessionID: childID, text: task, metadata: originMetadata })
           return yield* attempt()
         })
 
@@ -290,7 +299,7 @@ export const Plugin = {
       const schemaMiss = (): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if ((yield* taskPrompts()) > retries) return yield* fail(schemaMissError(childID))
-          yield* sessions.prompt({ sessionID: childID, text: task })
+          yield* sessions.prompt({ sessionID: childID, text: task, metadata: originMetadata })
           return yield* attempt()
         })
 
@@ -314,7 +323,7 @@ export const Plugin = {
           // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
           const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
           if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT) return yield* schemaMiss()
-          yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT })
+          yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT, metadata: originMetadata })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
@@ -402,7 +411,12 @@ export const Plugin = {
                 order: "desc",
                 type: "assistant",
               })
-              yield* sessions.prompt({ sessionID: child.id, text, resume: false })
+              yield* sessions.prompt({
+                sessionID: child.id,
+                text,
+                metadata: { origin: { type: "session", sessionID: parent.id } satisfies MessageOrigin.Session },
+                resume: false,
+              })
               yield* sessions
                 .resume(child.id)
                 .pipe(
@@ -627,7 +641,7 @@ const followUpStructured = (message: string) =>
 
 const frame = (prompt: string, structured: boolean) =>
   [
-    "You are a subagent started by a Code Mode script. The script reads your response as data as soon as you stop; no person reads it.",
+    `${OriginFormat.CODEMODE_SUBAGENT_SPAWN_PREFIX} The script reads your response as data as soon as you stop; no person reads it.`,
     "- Do the task below, and only that task.",
     "- If a background script or shell command is running and your answer depends on it, wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
     structured
