@@ -424,9 +424,11 @@ fn install_toggle(tui: &Tui, inner: &Rc<Inner>) {
         tui.dialogs.clear();
     };
     let title = toggle_title(inner.placed.get());
+    // Not while the media viewer covers the sidebar.
     let layer = KeymapLayer::global(vec![
         TuiCommand::new("session.sidebar.toggle", toggle).title(title).group("Session").palette().bind(Bind::Default),
-    ]);
+    ])
+    .enabled(Condition::when(bind!(tui, |tui| !tui.media.viewer_open())));
     match tui.keymap.layer(layer) {
         Ok(disposer) => *inner.toggle.borrow_mut() = Some((title, disposer)),
         Err(error) => log::error!("sidebar keymap layer: {error}"),
