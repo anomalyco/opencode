@@ -4197,6 +4197,37 @@ describe("SessionRunnerLLM", () => {
     expect(retriedAssistants[1]).toEqual(rejectedAssistants[1])
   })
 
+  scenario(
+    "does not retry when the rejected chat-completions request already sent empty reasoning_content",
+    function* (s) {
+      s.currentModel = LanguageModel.make({
+        id: "beam-thinking-configured",
+        provider: "reflection",
+        api: OpenAIChat.api.with({ baseURL: "https://reflection.test/v1", metadataKey: "reflection" }),
+        compatibility: { reasoningField: "reasoning_content" },
+      })
+      yield* s.llm.push(TestLLM.text("Unreasoned answer", "text-1"))
+      yield* s.runPrompt("First")
+      yield* s.llm.push(
+        TestLLM.failAfter(
+          new AIError({
+            reason: classifyProviderFailure({
+              message:
+                "[missing_required_parameter] Missing required parameter: 'messages[1].reasoning_content'. This model needs the reasoning of every earlier assistant message.",
+              status: 400,
+            }),
+          }),
+        ),
+      )
+      const exit = yield* Effect.exit(s.runPrompt("Second"))
+
+      // The second request already sent reasoning_content: "" via reasoningField, so retrying would be identical.
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(s.requests).toHaveLength(2)
+      expect(s.requests[1]?.model.compatibility?.requireReasoning).toBeUndefined()
+    },
+  )
+
   scenario("refreshes preparation after overflow compaction without promoting new input", function* (s) {
     yield* setupOverflowRecovery(s)
 

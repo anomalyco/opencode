@@ -8,6 +8,7 @@ import {
   type LLMRequest,
   type ToolCall,
 } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -435,6 +436,7 @@ const sendsEmptySignature = (request: LLMRequest, key: string) =>
 const omitsReasoning = (request: LLMRequest) =>
   request.model.compatibility?.requireReasoning === undefined &&
   request.model.api.name === "chat-completions" &&
+  !OpenAIChat.requiresReasoning(request.model) &&
   request.messages.some(
     (message) => message.role === "assistant" && !message.content.some((part) => part.type === "reasoning"),
   )
