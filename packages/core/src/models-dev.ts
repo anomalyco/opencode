@@ -323,7 +323,7 @@ function route(
   unknown: Set<string>,
   recommended: boolean,
 ): Route | undefined {
-  // A chat model uses its first API with a package. Other types (image, decision…) only run through the
+  // A chat model uses its first API with a package. Other types (image, decision, transcription…) only run through the
   // opencode entrypoint for their type (`providers/<P>/images`) that this build can load, and are skipped
   // without one: a chat entrypoint loads a chat model, which can't generate images or decisions.
   const apis = entries(model.api, decodeApi).map(
@@ -334,16 +334,6 @@ function route(
     const api = apis[0]?.[1]
     if (!api) return undefined
     return api.base_url ? { baseURL: api.base_url } : {}
-  }
-  // A transcription model names the transcription protocol of its `transcriptions` API
-  // (`protocols/openai-transcription`), which isn't a provider package: it's kept for the model's caller to load.
-  if (model.type === "transcription") {
-    const api = apis.find(([protocol, entry]) => protocol === "transcriptions" && entry.sdk?.opencodeai)?.[1]
-    if (!api?.sdk?.opencodeai) return undefined
-    return {
-      package: api.sdk.opencodeai,
-      ...(api.base_url ? { baseURL: api.base_url } : {}),
-    }
   }
   const eligible = ([, entry, opencodeai]: (typeof apis)[number]) =>
     model.type === "chat" ? opencodeai || entry.sdk?.aisdk : opencodeai?.endsWith(`/${model.type}s`)

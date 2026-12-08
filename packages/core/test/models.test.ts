@@ -724,7 +724,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("keeps embedding models at their embeddings entrypoint and transcription models at their protocol", () =>
+  it.effect("routes embedding and transcription models only through their kind's entrypoint", () =>
     Effect.gen(function* () {
       const [acme] = yield* ModelsDev.decodeSnapshot(
         JSON.stringify({
@@ -746,11 +746,30 @@ describe("ModelsDev Service", () => {
                 api: {
                   transcriptions: {
                     base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible/transcriptions" },
+                  },
+                },
+              }),
+              // A protocol module isn't a `/transcriptions` entrypoint, so nothing loads it.
+              "transcribe-protocol": sourceModel("transcribe-protocol", {
+                type: "transcription",
+                api: {
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
                     sdk: { opencodeai: "@opencode/ai/protocols/openai-transcription" },
                   },
                 },
               }),
-              // No OpenCode protocol for this API, so nothing can call it.
+              // A chat entrypoint loads a chat model, which can't transcribe.
+              "transcribe-chat": sourceModel("transcribe-chat", {
+                type: "transcription",
+                api: {
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible" },
+                  },
+                },
+              }),
               "transcribe-unknown": sourceModel("transcribe-unknown", {
                 type: "transcription",
                 api: { transcriptions: { base_url: "https://api.acme.test/v1", sdk: {} } },
@@ -762,7 +781,7 @@ describe("ModelsDev Service", () => {
       expect(acme?.models.map((item) => [item.id, item.type, item.package])).toEqual([
         ["chat", "chat", undefined],
         ["embed", "embedding", "@opencode/ai/providers/openai-compatible/embeddings"],
-        ["transcribe", "transcription", "@opencode/ai/protocols/openai-transcription"],
+        ["transcribe", "transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
       ])
     }),
   )
