@@ -1014,7 +1014,8 @@ impl Guest {
 }
 
 /// Whether the change batch `changed` may change what `request` reads: a session's messages only when its list or one
-/// of its messages changed, a session only when it did, the catalogs only when a location did. Any other read may.
+/// of its messages changed, a session only when it did, the catalogs only when a location did, a family when either
+/// did. Any other read may.
 fn touched(request: &HostRequest, changed: &Changed) -> bool {
     let listed = |id: &str| changed.lists.iter().any(|list| list == id);
     changed.all
@@ -1024,7 +1025,9 @@ fn touched(request: &HostRequest, changed: &Changed) -> bool {
                 listed(session) || changed.messages.iter().any(|(s, m)| s == session && m == message)
             }
             HostRequest::Session { id } => changed.sessions.iter().any(|session| session == id),
-            HostRequest::Sessions | HostRequest::Family { .. } => !changed.sessions.is_empty(),
+            HostRequest::Sessions => !changed.sessions.is_empty(),
+            // A family counts its sessions' shells, which change only their location.
+            HostRequest::Family { .. } => !changed.sessions.is_empty() || !changed.locations.is_empty(),
             HostRequest::Models { .. }
             | HostRequest::Providers { .. }
             | HostRequest::McpServers { .. }
