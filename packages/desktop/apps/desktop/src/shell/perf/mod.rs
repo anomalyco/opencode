@@ -10,10 +10,10 @@
 //! - Live bar charts (`histogram`, `alloc`, `tapeH`, `tapeV`) update every accepted `Drawn` frame
 //!   via `El::shape_with_rev` keyed on a per-window passive `drawn_gen` cell backed by an
 //!   L1D-resident [`live_ring::LiveBarRing`].
-//! - JS scalar publication is capped at `<= 4 Hz` (`250 ms`) with one non-rearming trailing flush
-//!   and one non-rearming idle-settle wake so `App::on_rest` runs undisturbed at 10 s. Immediate
-//!   publication triggers on upward `CeilState` step-up so Y-axis labels and `opts.ceil_ms` stay
-//!   atomically synchronized.
+//! - JS scalar publication is capped at `<= 1 Hz` (`1000 ms`; `250 ms` during initial warmup
+//!   before the first frame and OS memory sample) with a single keyed trailing-flush / idle-settle
+//!   wake (`PERF_WAKE_KEY`) so `App::on_rest` runs undisturbed at 10 s. User actions, trigger
+//!   auto-freeze, and upward `CeilState` step-ups flush immediately.
 
 // Keep unsafe denied across `shell::perf`; only `process::native::mimalloc_stats::sample` opts in
 // with `#[allow(unsafe_code)]` for version- and size-checked `mi_stats_get` on macOS/Linux builds.
@@ -34,7 +34,7 @@ use std::rc::Rc;
 use opencode_kernel::Slot;
 use opencode_plugin_spec::PerfChartKind;
 use rune::time::Instant;
-use rune::{FrameGate, FrameObservation, FrameOutcome, Shape, Tx};
+use rune::{FrameGate, FrameObservation, FrameOutcome, Shape, Tx, WakeKey, Waker};
 use rune_perf_monitor::{
     CacheCounts, Capture, Control, HostSpanHandle, MonitorConfig, Quantile, WindowMonitor,
 };
@@ -91,6 +91,10 @@ pub(crate) struct SeedView {
 /// Per-window slot holding this window's isolated performance monitor state.
 pub static PERF: Slot<WindowPerf> = Slot::new();
 
+/// Per-window keyed wake slot shared by `TrailingFlush` and `IdleSettle` so re-arming replaces
+/// the prior deadline in place and hiding/freezing/idling cancels without orphaned wakes.
+const PERF_WAKE_KEY: WakeKey = WakeKey::new(0x7065_7266_5f77_616b);
+
 fn build_default_monitor(config: MonitorConfig) -> WindowMonitor {
     match WindowMonitor::new(config) {
         Ok(monitor) => monitor,
@@ -112,6 +116,10 @@ enum SelfDraw {
     Normal,
     IgnoreNextUnprompted,
 }
+
+/// Deferred keyed-wake cancellation when `Hide` / `Close` / `Rest` runs without a `&mut Tx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WakeSlot { #[default] Synced, CancelPending }
 
 /// Shared UI-thread handle connecting a window's `.on_frame_observation_when` closure directly
 /// to that exact window's [`WindowPerf`] slot and passive `El::shape_with_rev` bar charts.
@@ -137,6 +145,7 @@ struct MonitorCore {
     ceil_state: CeilState,
     raw_gen: u64,
     self_draw: SelfDraw,
+    waker: Option<Waker>,
 }
 
 impl WindowHandle {
@@ -153,6 +162,7 @@ impl WindowHandle {
                 ceil_state: CeilState::new(budget_ms),
                 raw_gen: 0,
                 self_draw: SelfDraw::Normal,
+                waker: None,
             })),
             drawn_gen: Rc::new(Cell::new(0)),
             spans,
@@ -182,6 +192,7 @@ impl WindowHandle {
         let is_drawn = enc.outcome() == FrameOutcome::Drawn;
         let at = enc.at();
         let was_frozen = core.monitor.snapshot(at).capture() == Capture::Frozen;
+        let prev_ceil = core.ceil_state.rung_ms();
 
         // Always feed `WindowMonitor` so `AttemptReducer` and `HostSpanHandle` drain cleanly.
         core.monitor.observe(event);
@@ -202,18 +213,20 @@ impl WindowHandle {
         }
 
         let just_froze = !was_frozen && core.monitor.snapshot(at).capture() == Capture::Frozen;
+        let ceil_stepped_up = core.ceil_state.rung_ms() > prev_ceil;
         if core.self_draw == SelfDraw::IgnoreNextUnprompted {
             if is_drawn {
                 core.self_draw = SelfDraw::Normal;
-                if !has_input && !just_froze {
-                    return;
-                }
+                if !has_input && !just_froze { return; }
             } else if !has_input {
                 return;
             }
         }
 
         core.raw_gen = core.raw_gen.wrapping_add(1);
+        let wake = (just_froze || ceil_stepped_up).then(|| core.waker.clone()).flatten();
+        drop(core);
+        if let Some(wake) = wake { wake(); }
     }
 
     /// Paints a live frame chart into Rune's recycled [`Shape`] buffer. On an unexpected
@@ -279,6 +292,8 @@ pub struct WindowPerf {
     lease: Option<ProcessLease>,
     /// Consumed by the next [`poll`] when `lifecycle::poll` settled exclusively `perf` images.
     pending_image: Cell<PendingImageDecode>,
+    /// Deferred `tx.cancel_wake(PERF_WAKE_KEY)` for transitions outside `poll`.
+    wake_slot: Cell<WakeSlot>,
     /// Monotonic per-window counter bumped when exclusively `perf` SVG images finish decoding so
     /// `Dep::Perf` refreshes `perf`'s active window slot without touching `app.plugins`.
     img_rev: Cell<u64>,
@@ -322,25 +337,16 @@ impl WindowPerf {
                 Effect::SuppressNextSelfDraw => {
                     self.handle.core.borrow_mut().self_draw = SelfDraw::IgnoreNextUnprompted;
                 }
-                Effect::WakeAt(due) => {
-                    if let Some(tx) = tx.as_deref_mut() {
-                        tx.wake_at(due);
-                    }
-                }
-                Effect::Publish {
-                    next_win_rev,
-                    has_new_win,
-                    settle_due,
-                    only_settle,
-                    self_only_draw,
-                } => {
-                    publish_req = Some(PublishReq {
-                        next_win_rev,
-                        has_new_win,
-                        settle_due,
-                        only_settle,
-                        self_only_draw,
-                    });
+                Effect::WakeAt(due) => if let Some(tx) = tx.as_deref_mut() {
+                    self.wake_slot.set(WakeSlot::Synced);
+                    tx.wake_at_key(PERF_WAKE_KEY, due);
+                },
+                Effect::CancelWake => match tx.as_deref_mut() {
+                    Some(tx) => { self.wake_slot.set(WakeSlot::Synced); tx.cancel_wake(PERF_WAKE_KEY); }
+                    None => self.wake_slot.set(WakeSlot::CancelPending),
+                },
+                Effect::Publish { next_win_rev, has_new_win, settle_due, only_settle, self_only_draw } => {
+                    publish_req = Some(PublishReq { next_win_rev, has_new_win, settle_due, only_settle, self_only_draw });
                 }
             }
         }
@@ -417,7 +423,9 @@ pub fn on_close(app: &mut App) {
     slot.pending_image.set(PendingImageDecode::None);
     slot.handle.core.borrow_mut().self_draw = SelfDraw::Normal;
     let _ = slot.execute_effects(fx, rune::time::now(), None);
-    slot.handle.core.borrow_mut().monitor.release_export_ring();
+    let mut core = slot.handle.core.borrow_mut();
+    core.waker = None;
+    core.monitor.release_export_ring();
 }
 
 /// Commits this window's resolved [`SlotDisplay`] after rendering both `window.bottom` and
@@ -437,10 +445,11 @@ pub fn note_slot_display(app: &App, next: SlotDisplay, viewport: Option<[f32; 2]
         slot.viewport.set([w.round() as u32, h.round() as u32]);
     }
     let prev = slot.slot_open.replace(next);
-    if prev.is_visible() != next.is_visible()
-        && let Some(wake) = &*app.waker
-    {
-        wake();
+    if prev.is_visible() != next.is_visible() {
+        if let Ok(mut core) = slot.handle.core.try_borrow_mut() {
+            core.waker = next.is_visible().then(|| (*app.waker).clone()).flatten();
+        }
+        if let Some(wake) = &*app.waker { wake(); }
     }
 }
 
@@ -485,6 +494,7 @@ pub fn apply_control(app: &mut App, control: Control) {
     }
     let capture_after = {
         let mut core = slot.handle.core.borrow_mut();
+        if matches!(control, Control::Arm) && core.waker.is_none() { core.waker = (*app.waker).clone(); }
         core.monitor.control(control, now);
         if matches!(control, Control::Clear) {
             core.live_ring.clear();
@@ -559,8 +569,8 @@ fn sample_poll_inputs(slot: &WindowPerf, app_changed: bool) -> PollInputs {
 
 /// Piggybacked per-window poll (`tick::poll`): reconciles true displayed visibility, feeds plugin
 /// surface cache hit/miss deltas into slot 0, polls shared process memory at `<= 1 Hz`, and
-/// publishes immutable snapshots at `<= 4 Hz` (immediately on upward ceiling step-up) with at most
-/// one non-rearming trailing flush and one non-rearming idle settle wake.
+/// publishes immutable snapshots at `<= 1 Hz` (`250 ms` warmup, immediately on controls, trigger
+/// freeze, or upward ceiling step-up) via a single keyed wake (`PERF_WAKE_KEY`).
 pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     let clock = *app.clock;
     let hits = app.plugins.hits.get();
@@ -568,6 +578,7 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
     let displayed = is_slot_displayed(app);
 
     let pre = if let Some(slot) = app.kernel.slots.try_untracked(&PERF) {
+        if slot.wake_slot.replace(WakeSlot::Synced) == WakeSlot::CancelPending { tx.cancel_wake(PERF_WAKE_KEY); }
         if matches!(slot.state, PerfState::Seeded { .. })
             || (!displayed && matches!(slot.state, PerfState::Hidden { .. }))
         {
@@ -659,7 +670,8 @@ pub fn poll(app: &mut App, app_changed: bool, tx: &mut Tx) -> bool {
             &slot.state
         && prev.window.activity == win_view.activity
     {
-        let _ = step(&mut slot.state, Event::SettleNoChange);
+        let settle_fx = step(&mut slot.state, Event::SettleNoChange);
+        let _ = slot.execute_effects(settle_fx, now, Some(tx));
         if pending_image == PendingImageDecode::SelfOnly {
             slot.handle.core.borrow_mut().self_draw = SelfDraw::IgnoreNextUnprompted;
         }

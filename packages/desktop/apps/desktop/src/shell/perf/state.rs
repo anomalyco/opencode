@@ -9,14 +9,24 @@ use std::time::Duration;
 use rune::time::Instant;
 use rune_perf_monitor::{Capture, ProcessHistory};
 
-use super::snapshot::{PerfActivity, PerfProcess, PerfSnapshot};
+use super::snapshot::{PerfActivity, PerfProcess, PerfSnapshot, ProcessStatus};
 
-/// Maximum publication rate to JS (`4 Hz` ceiling, never a repeating clock).
-const PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
+/// Faster initial publication ceiling (`4 Hz`) while the panel still lacks its first frame or
+/// first OS memory sample so opening or resetting populates promptly instead of holding `—` for 1 s.
+const WARMUP_INTERVAL: Duration = Duration::from_millis(250);
+
+/// One-shot trailing flush delay matching [`WARMUP_INTERVAL`] during initial panel warmup.
+const WARMUP_TRAILING_SECS: f64 = 0.25;
+
+/// Maximum steady-state scalar publication rate to JS (`1 Hz` ceiling, never a repeating clock).
+/// Live GPU bar charts (`ui.perfChart` via `El::shape_with_rev`) keep animating at full display
+/// rate inside paint via passive `drawn_gen`, while user control actions and upward ceiling
+/// step-ups still flush immediately.
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// One-shot trailing flush delay matching [`PUBLISH_INTERVAL`] so a burst ending mid-cooldown
-/// flushes its final bar and 4 Hz numbers once without spinning.
-const TRAILING_FLUSH_SECS: f64 = 0.25;
+/// flushes its final settled 1 Hz scalar numbers once without spinning.
+const TRAILING_FLUSH_SECS: f64 = 1.0;
 
 /// Single non-rearming settle delay so moving activity transitions to `Idle` once drawing stops.
 const IDLE_SETTLE_SECS: f64 = 2.15;
@@ -88,10 +98,23 @@ impl PublishedView {
         }
     }
 
+    fn is_warming(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Ready { snapshot, .. } => {
+                (snapshot.window.latency.count == 0 && snapshot.window.frames.is_empty())
+                    || snapshot.process.status == ProcessStatus::Waiting
+            }
+        }
+    }
+
     fn interval_elapsed(&self, now: Instant) -> bool {
         match self {
             Self::None => true,
-            Self::Ready { at, .. } => now.saturating_duration_since(*at) >= PUBLISH_INTERVAL,
+            Self::Ready { at, .. } => {
+                let interval = if self.is_warming() { WARMUP_INTERVAL } else { PUBLISH_INTERVAL };
+                now.saturating_duration_since(*at) >= interval
+            }
         }
     }
 
@@ -102,14 +125,32 @@ impl PublishedView {
     }
 
     fn trailing_due_clock(&self, clock: f64) -> f64 {
+        let delay = if self.is_warming() { WARMUP_TRAILING_SECS } else { TRAILING_FLUSH_SECS };
         match self {
-            Self::None => clock + TRAILING_FLUSH_SECS,
-            Self::Ready { at_clock, .. } => (at_clock + TRAILING_FLUSH_SECS).max(clock + 1e-3),
+            Self::None => clock + delay,
+            Self::Ready { at_clock, .. } => (at_clock + delay).max(clock + 1e-3),
         }
     }
 }
 
-/// Reason a visible monitor must publish on the next poll even within the 250 ms ceiling.
+/// Prefers `fallback` (the latest ingested OS memory sample) when it has a newer revision than
+/// the last published snapshot without regressing an `Available` sample back to `Waiting`.
+fn pick_frozen_process(published: &PublishedView, fallback: Option<PerfProcess>) -> PerfProcess {
+    match (published.snapshot().map(|s| &s.process), fallback) {
+        (Some(prev), Some(fresh))
+            if fresh.revision > prev.revision
+                && (fresh.status != ProcessStatus::Waiting
+                    || prev.status == ProcessStatus::Waiting) =>
+        {
+            fresh
+        }
+        (Some(prev), _) => prev.clone(),
+        (None, Some(fresh)) => fresh,
+        (None, None) => PerfProcess::empty(),
+    }
+}
+
+/// Reason a visible monitor must publish on the next poll even within the 1000 ms ceiling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ControlSync {
     #[default]
@@ -179,7 +220,7 @@ impl PerfState {
                     IdleTimer::TrailingFlush { due_clock }
                     | IdleTimer::IdleSettle { due_clock } => clock + 1e-6 >= *due_clock,
                 };
-                let arm_trailing = has_new_win
+                let arm_trailing = (has_new_win || (has_new_proc && published.is_warming()))
                     && !interval_ok
                     && capture != Capture::Frozen
                     && !matches!(timer, IdleTimer::TrailingFlush { .. });
@@ -262,6 +303,7 @@ pub(super) enum Effect {
         self_only_draw: bool,
     },
     WakeAt(f64),
+    CancelWake,
     SuppressNextSelfDraw,
 }
 
@@ -278,9 +320,12 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                 }
                 PerfState::Seeded { pub_rev, .. } => pub_rev.wrapping_add(1).max(1),
             };
-            if matches!(prev, PerfState::Visible { .. }) {
+            if let PerfState::Visible { timer, .. } = &prev {
                 fx.push(Effect::SetGateVisible(false));
                 fx.push(Effect::DropLease);
+                if *timer != IdleTimer::Quiet {
+                    fx.push(Effect::CancelWake);
+                }
             }
             *state = PerfState::Seeded { snapshot: next, pub_rev: next_rev };
         }
@@ -291,11 +336,14 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             *state = PerfState::Hidden { retained, retained_history, counters };
         }
         (
-            PerfState::Visible { capture_lease, published, counters, .. },
+            PerfState::Visible { capture_lease, timer, published, counters, .. },
             Event::Hide { fallback_history },
         ) => {
             fx.push(Effect::SetGateVisible(false));
             fx.push(Effect::DropLease);
+            if timer != IdleTimer::Quiet {
+                fx.push(Effect::CancelWake);
+            }
             let retained_history = match capture_lease {
                 CaptureLease::Frozen { retained_history, .. } => retained_history,
                 CaptureLease::Live => fallback_history,
@@ -309,9 +357,12 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
         (PerfState::Hidden { retained, counters, .. }, Event::Close) => {
             *state = PerfState::Hidden { retained, retained_history: None, counters };
         }
-        (PerfState::Visible { published, counters, .. }, Event::Close) => {
+        (PerfState::Visible { timer, published, counters, .. }, Event::Close) => {
             fx.push(Effect::SetGateVisible(false));
             fx.push(Effect::DropLease);
+            if timer != IdleTimer::Quiet {
+                fx.push(Effect::CancelWake);
+            }
             *state = PerfState::Hidden {
                 retained: published.snapshot().cloned(),
                 retained_history: None,
@@ -335,6 +386,9 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                 };
             } else {
                 fx.push(Effect::NoteRest);
+                if timer != IdleTimer::Quiet {
+                    fx.push(Effect::CancelWake);
+                }
                 let next_sync = match control_sync {
                     ControlSync::NeedsPublish => ControlSync::NeedsPublish,
                     ControlSync::Clean | ControlSync::ActivityOnly => ControlSync::ActivityOnly,
@@ -383,11 +437,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             }
             if capture_after == Capture::Frozen {
                 if matches!(capture_lease, CaptureLease::Live) {
-                    let retained_process = published
-                        .snapshot()
-                        .map(|s| s.process.clone())
-                        .or(fallback_process)
-                        .unwrap_or_else(PerfProcess::empty);
+                    let retained_process = pick_frozen_process(&published, fallback_process);
                     capture_lease = CaptureLease::Frozen {
                         retained_process,
                         retained_history: fallback_history,
@@ -413,11 +463,14 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             *state = PerfState::Hidden { retained, retained_history, counters };
         }
         (
-            PerfState::Visible { capture_lease, published, counters, .. },
+            PerfState::Visible { capture_lease, timer, published, counters, .. },
             Event::Poll { displayed: false, fallback_history, .. },
         ) => {
             fx.push(Effect::SetGateVisible(false));
             fx.push(Effect::DropLease);
+            if timer != IdleTimer::Quiet {
+                fx.push(Effect::CancelWake);
+            }
             let retained_history = match capture_lease {
                 CaptureLease::Frozen { retained_history, .. } => retained_history,
                 CaptureLease::Live => fallback_history,
@@ -504,11 +557,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
 
             if capture == Capture::Frozen {
                 if matches!(capture_lease, CaptureLease::Live) {
-                    let retained_process = published
-                        .snapshot()
-                        .map(|s| s.process.clone())
-                        .or(fallback_process)
-                        .unwrap_or_else(PerfProcess::empty);
+                    let retained_process = pick_frozen_process(&published, fallback_process);
                     capture_lease = CaptureLease::Frozen {
                         retained_process,
                         retained_history: fallback_history,
@@ -582,7 +631,7 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                     self_only_draw,
                 });
             } else {
-                if has_new_win
+                if (has_new_win || (has_new_proc && published.is_warming()))
                     && !interval_ok
                     && capture != Capture::Frozen
                     && !matches!(timer, IdleTimer::TrailingFlush { .. })
@@ -647,6 +696,9 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
                     }
                 }
             } else {
+                if prev_timer != IdleTimer::Quiet {
+                    fx.push(Effect::CancelWake);
+                }
                 IdleTimer::Quiet
             };
             if self_only_draw {
@@ -661,9 +713,12 @@ pub(super) fn step(state: &mut PerfState, event: Event) -> Vec<Effect> {
             };
         }
         (
-            PerfState::Visible { capture_lease, published, control_sync, counters, .. },
+            PerfState::Visible { capture_lease, timer, published, control_sync, counters },
             Event::SettleNoChange,
         ) => {
+            if timer != IdleTimer::Quiet {
+                fx.push(Effect::CancelWake);
+            }
             *state = PerfState::Visible {
                 capture_lease,
                 timer: IdleTimer::Quiet,

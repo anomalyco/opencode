@@ -885,7 +885,7 @@ function summarizeMemory(proc) {
     return { supported: true, waiting: false, latest, slopeMbS, restDropMb, restAtMs };
 }
 
-// Revision-keyed per-window cache skipping redundant 4 Hz memory decoding between 1 Hz OS samples.
+// Revision-keyed per-window cache skipping redundant memory decoding between 1 Hz OS samples.
 // Clears on `rev === 0` so a `24 -> 0 -> 24` reset never returns stale data, and checks sample
 // timestamp/counters so distinct seeded presets sharing a revision also invalidate.
 function cachedMemoryState(env, proc) {
@@ -935,6 +935,14 @@ function cachedMemoryState(env, proc) {
         env._memCache = entry;
     }
     return entry;
+}
+
+function cachedMemoryTooltip(ms) {
+    if (!ms) return undefined;
+    if (ms._tipComputed) return ms._tip;
+    ms._tip = memoryTooltip(ms.pm, ms.mem, ms.bd);
+    ms._tipComputed = true;
+    return ms._tip;
 }
 
 // Revision-keyed per-window cache skipping stage slice allocation/sorting on 1 Hz memory-only ticks.
@@ -1307,22 +1315,6 @@ function memo(v, key, version, build) {
     return v && typeof v.Memo === "function" ? v.Memo(key, version, build) : build();
 }
 
-function activityKey(act) {
-    if (!act) return "none";
-    if (act.kind === "active") {
-        const hz = typeof act.drawnHz === "number" && isFinite(act.drawnHz) ? Math.round(act.drawnHz) : 0;
-        return `a:${hz}`;
-    }
-    if (act.kind === "phantomWake") {
-        const hz =
-            typeof act.unchangedHz === "number" && isFinite(act.unchangedHz)
-                ? Math.round(act.unchangedHz)
-                : 0;
-        return `p:${hz}`;
-    }
-    return act.kind || "u";
-}
-
 function stageRingKey(data, mode, rs, themeTag, activeCulpritKey) {
     const center = data.centerMs != null ? data.centerMs.toFixed(2) : "n";
     if (!data.available) {
@@ -1372,44 +1364,52 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
         `${stacked ? 1 : 0}${tightCtl ? 1 : 0}${narrowTitle ? 1 : 0}${showAct ? 1 : 0}` +
         `${showStatus ? 1 : 0}${showP50P95 ? 1 : 0}${showP99 ? 1 : 0}${showInput ? 1 : 0}` +
         `${showStackedStatus ? 1 : 0}${tightStackedCtl ? 1 : 0}:${actionsKey}:${exportKey}`;
+    // Key on formatted visible KPI strings (not monotonic `w.revision` / raw `l.count`).
+    // Live `histogram` and `alloc` `ui.perfChart` nodes update inside paint via passive `drawn_gen`.
+    const p995 = fmtBinShort(l.p995, budget);
+    const p50 = showP50P95 ? fmtBinShort(l.p50, budget) : "";
+    const p95 = showP50P95 ? fmtBinShort(l.p95, budget) : "";
+    const p99 = showP99 ? fmtBinShort(l.p99, budget) : "";
+    const inputMs = showInput ? latestInputMs(w) : null;
+    const inputStr = inputMs !== null ? fmt1(inputMs) : "";
+    const allocStr = fmtAllocMean(w.meanAllocBytes);
+    const actKind = w.activity ? w.activity.kind || "" : "";
+    const actText = showAct ? fmtActivity(w.activity, false) : "";
+    const showAnyStatus = showStatus || (stacked && showStackedStatus);
+    const statusText = showAnyStatus
+        ? w.capture === "frozen"
+            ? "Frozen"
+            : w.capture === "armed"
+              ? "Armed"
+              : l.verdict === "warming"
+                ? `${l.count}/${l.minimumSamples}`
+                : l.breaches > 0
+                  ? `${l.breaches} over`
+                  : "Within budget"
+        : "";
+    const statusMuted = showAnyStatus && (l.breaches > 0 || w.capture !== "live");
     const memoKey =
-        `${w.revision}:${activityKey(w.activity)}:${w.capture}:${l.verdict}:${l.count}:${l.breaches}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${exactPlotH}:${ah}:${layoutFlags}`;
+        `${p995}|${p50}|${p95}|${p99}|${inputStr}|${allocStr}|${actKind}|${actText}|` +
+        `${w.capture}|${l.verdict}|${statusText}|${statusMuted ? 1 : 0}|${budget}|${ceil}|` +
+        `${themeId}|${themeTag}|${exactPlotH}|${ah}|${layoutFlags}`;
 
     return memo(v, `${keyPrefix}-frame`, memoKey, () => {
-        const p50 = fmtBinShort(l.p50, budget);
-        const p95 = fmtBinShort(l.p95, budget);
-        const p99 = fmtBinShort(l.p99, budget);
-        const p995 = fmtBinShort(l.p995, budget);
-        const inputMs = showInput ? latestInputMs(w) : null;
-        const allocStr = fmtAllocMean(w.meanAllocBytes);
-
         const trailingActions =
             typeof opts.trailingActions === "function" ? opts.trailingActions() : opts.trailingActions || null;
-        const statusText =
-            w.capture === "frozen"
-                ? "Frozen"
-                : w.capture === "armed"
-                  ? "Armed"
-                  : l.verdict === "warming"
-                    ? `${l.count}/${l.minimumSamples}`
-                    : l.breaches > 0
-                      ? `${l.breaches} over`
-                      : "Within budget";
 
         const headerLeft = [
-            ledDot(`${keyPrefix}-led`, dark, l.verdict, w.activity?.kind),
+            ledDot(`${keyPrefix}-led`, dark, l.verdict, actKind),
             ui.text(narrowTitle ? "Frame" : "Frame time", SECTION_TITLE),
         ];
         if (showAct) {
-            headerLeft.push(sepDot(`${keyPrefix}-s0`), ui.text(fmtActivity(w.activity, false), META));
+            headerLeft.push(sepDot(`${keyPrefix}-s0`), ui.text(actText, META));
         }
         if (showStatus) {
             headerLeft.push(
                 sepDot(`${keyPrefix}-s1`),
                 ui.text(statusText, {
                     ...MICRO,
-                    color: l.breaches > 0 || w.capture !== "live" ? "text-muted" : "text-faint",
+                    color: statusMuted ? "text-muted" : "text-faint",
                 })
             );
         }
@@ -1443,8 +1443,8 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
         if (showP99) {
             kpiItems.push(sepDot(`${keyPrefix}-ks3`), ui.text("p99", MICRO), ui.text(p99, META_MED));
         }
-        if (showInput && inputMs !== null) {
-            kpiItems.push(sepDot(`${keyPrefix}-ks4`), ui.text("Input", MICRO), ui.text(`${fmt1(inputMs)} ms`, META));
+        if (showInput && inputStr !== "") {
+            kpiItems.push(sepDot(`${keyPrefix}-ks4`), ui.text("Input", MICRO), ui.text(`${inputStr} ms`, META));
         }
 
         // Exact pinned Y-axis ticks matching native `ui.perfChart` `y_budget` coordinates:
@@ -1506,7 +1506,7 @@ function renderFrameSection(env, v, snap, dark, themeId, plotW, plotH, allocH, o
                         showStackedStatus
                             ? ui.text(statusText, {
                                   ...MICRO,
-                                  color: l.breaches > 0 || w.capture !== "live" ? "text-muted" : "text-faint",
+                                  color: statusMuted ? "text-muted" : "text-faint",
                               })
                             : ui.row({ w: 0, h: 0 }),
                     ]
@@ -1645,7 +1645,7 @@ function renderStageSection(env, v, snap, dark, themeId, ringSize, showInlineCac
                           ? vermilionHex(dark)
                           : ui.hex((ramp[sl.rampIndex] || "#8f8f8f") + "ff");
                       const pct = denom > 0 ? Math.round((sl.ms / denom) * 100) : 0;
-                      // Positional key prevents live 4 Hz rank swaps from mid-spring overlapping text.
+                      // Positional key prevents live rank swaps from mid-spring overlapping text.
                       const rowGapX = narrowRows ? 4 : 6;
                       const valW = narrowRows ? 42 : 48;
                       const pctW = narrowRows ? 22 : 27;
@@ -1734,8 +1734,11 @@ function renderMemorySection(env, v, snap, dark, themeId, sparkW, sparkH, keyPre
     const rowBudgetTier = effSparkH >= 72 ? 4 : effSparkH >= 56 ? 3 : 2;
     // Keep "RSS peak" explicit beside Private WS; omit from hero (still in tooltip) when too narrow.
     const showHeroPeak = !(pm && pm.kind === "privateWs" && sparkW < 224);
+    // Keep `p.revision` while `memorySpark` is mounted so the static history sparkline shifts on
+    // each new 1 Hz OS sample; drop it when unsupported or waiting (placeholder text only).
+    const memRev = mem.supported && !mem.waiting ? (p ? p.revision : "n") : "idle";
     const memoKey =
-        `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${restKey}:` +
+        `${memRev}:${p ? p.status : "n"}:${themeId}:${themeTag}:${restKey}:` +
         `${pm ? pm.kind : ""}:${actionsKey || (hasActions ? "1" : "0")}:${showRestInline ? 1 : 0}${showSlopeInline ? 1 : 0}${showSplitBar ? 1 : 0}:${rowBudgetTier}:${showHeroPeak ? 1 : 0}`;
 
     return memo(v, `${keyPrefix}-memory`, memoKey, () => {
@@ -2152,20 +2155,29 @@ function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) 
     const tapeH = 26;
     const themeTag = dark ? "d" : "l";
 
+    // Key on formatted visible KPI strings (no monotonic `w.revision` / `p.revision`).
+    // Live `tapeH` `ui.perfChart` updates inside paint via passive `drawn_gen`.
     const pm = ms.pm;
+    const p995 = fmtBinShort(l.p995, budget);
+    const actKind = w.activity ? w.activity.kind || "" : "";
+    const act = showAct ? fmtActivity(w.activity, false) : "";
+    const stage = showStage ? tapeStageSummary(w) : null;
+    const stageKey = stage ? `${stage.label}:${stage.highlight ? 1 : 0}` : "";
+    const showMemBlock = showMem && mem.supported;
+    const memStr = showMemBlock ? (mem.latest ? fmtMb(pm.bytes, false) : "—") : "";
+    const memTip = showMemBlock ? cachedMemoryTooltip(ms) : undefined;
+    const slopeStr =
+        showMemBlock && showSlope
+            ? `${pm.kind === "privateWs" ? "RSS " : ""}${fmtSignedRate(mem.slopeMbS, 1)}`
+            : "";
+    const frozenRev = w.capture === "frozen" ? w.revision : "";
     const memoKey =
-        `${w.revision}:${p ? p.revision : "n"}:${p ? p.status : "n"}:${pm.kind}:${activityKey(w.activity)}:${l.verdict}:${budget}:${ceil}:` +
-        `${themeId}:${themeTag}:${tapeH}:${showStage ? 1 : 0}${showMem ? 1 : 0}${showSlope ? 1 : 0}${showAct ? 1 : 0}${showTray ? 1 : 0}:${ctlReserve}:${exportKey}`;
+        `${p995}|${actKind}|${act}|${l.verdict}|${frozenRev}|${stageKey}|${showMemBlock ? 1 : 0}|${memStr}|${slopeStr}|${memTip || ""}|` +
+        `${ceil}|${themeId}|${themeTag}|${tapeH}|${showStage ? 1 : 0}${showSlope ? 1 : 0}${showAct ? 1 : 0}${showTray ? 1 : 0}|${ctlReserve}|${exportKey}`;
 
     return memo(v, "bt-body", memoKey, () => {
-        const p995 = fmtBinShort(l.p995, budget);
-        const act = fmtActivity(w.activity, false);
-        const stage = tapeStageSummary(w);
-        const memStr = mem.latest ? fmtMb(pm.bytes, false) : "—";
-        const memTip = memoryTooltip(pm, mem, ms.bd);
-
         const rightItems = [];
-        if (showStage) {
+        if (stage) {
             rightItems.push(
                 ui.row({ key: "bt-stg", gap: 4, align: "center", shrink: false }, [
                     stage.highlight
@@ -2179,19 +2191,18 @@ function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) 
                 ])
             );
         }
-        if (showMem && mem.supported) {
+        if (showMemBlock) {
             if (rightItems.length > 0) rightItems.push(sepDot("bt-s2"));
             const memProps = { key: "bt-mem", gap: 4, align: "center", shrink: false };
             if (memTip) {
                 memProps.help = memTip;
                 memProps.helpSide = "top";
             }
-            const tapeSlopePrefix = pm.kind === "privateWs" ? "RSS " : "";
             rightItems.push(
                 ui.row(memProps, [
                     ui.text(memStr, META_MED),
                     showSlope
-                        ? ui.text(`${tapeSlopePrefix}${fmtSignedRate(mem.slopeMbS, 1)}`, {
+                        ? ui.text(slopeStr, {
                               ...MICRO,
                               color: mutedAmberHex(dark),
                               weight: "medium",
@@ -2208,7 +2219,7 @@ function renderBottomTapeBody(env, v, snap, winW, dark, themeId, forcedCompact) 
         rightItems.push(ui.row({ key: "bt-act", gap: 2, align: "center", shrink: false }, tailBtns));
 
         const leftItems = [
-            ledDot("bt-led", dark, l.verdict, w.activity?.kind),
+            ledDot("bt-led", dark, l.verdict, actKind),
             ui.text(`${p995} ms`, { ...KPI_VALUE, size: 13 }),
             ui.text("p99.5", MICRO),
         ];
@@ -2411,13 +2422,14 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
     const exportKey = showExport ? `${env.getExportState()}:${hasFrames ? 1 : 0}` : "0";
     const trackW = Math.max(24, Math.min(36, RIGHT_TAPE_W - 14));
 
-    const headKey = `${w.revision}:${activityKey(w.activity)}:${l.verdict}:${budget}:${themeId}:${themeTag}`;
-    const headEl = memo(v, "rt-head-memo", headKey, () => {
-        const p995 = fmtBinShort(l.p995, budget);
-        const act = fmtActivity(w.activity, true);
-        return ui.col({ key: "rt-head", align: "center", gap: 1.5, shrink: false }, [
+    const p995 = fmtBinShort(l.p995, budget);
+    const actKind = w.activity ? w.activity.kind || "" : "";
+    const act = fmtActivity(w.activity, true);
+    const headKey = `${p995}|${actKind}|${act}|${l.verdict}|${themeId}|${themeTag}`;
+    const headEl = memo(v, "rt-head-memo", headKey, () =>
+        ui.col({ key: "rt-head", align: "center", gap: 1.5, shrink: false }, [
             ui.box({ pb: 2, center: true }, [
-                ledDot("rt-led", dark, l.verdict, w.activity?.kind),
+                ledDot("rt-led", dark, l.verdict, actKind),
             ]),
             ui.text(p995, {
                 size: 13,
@@ -2433,10 +2445,12 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
             ui.box({ pt: 1, center: true }, [
                 ui.text(act, { ...AXIS_TEXT, size: 9.5, color: "text-muted" }),
             ]),
-        ]);
-    });
+        ])
+    );
 
-    const trayKey = `${w.revision}:${ceil}:${themeId}:${themeTag}:${trackW}`;
+    // Live `tapeV` `ui.perfChart` updates inside paint via passive `drawn_gen`; include `w.revision`
+    // only while frozen so an armed-trigger freeze with matching rounded KPIs still paints its breach bar.
+    const trayKey = `${ceil}:${w.capture === "frozen" ? w.revision : ""}:${themeId}:${themeTag}:${trackW}`;
     const trayEl = memo(v, "rt-tray-memo", trayKey, () =>
         chartTray(
             "rt-tray",
@@ -2445,10 +2459,10 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
         )
     );
 
-    const stageKey = `${w.revision}:${l.verdict}:${themeId}:${themeTag}`;
-    const stageEl = memo(v, "rt-stg-memo", stageKey, () => {
-        const stage = tapeStageSummary(w);
-        return ui.col({ key: "rt-stg", align: "center", gap: 1, shrink: false }, [
+    const stage = tapeStageSummary(w);
+    const stageKey = `${stage.shortLabel}|${stage.shortPct}|${stage.highlight ? 1 : 0}|${themeId}|${themeTag}`;
+    const stageEl = memo(v, "rt-stg-memo", stageKey, () =>
+        ui.col({ key: "rt-stg", align: "center", gap: 1, shrink: false }, [
             ui.row({ gap: 3, align: "center", shrink: false }, [
                 stage.highlight
                     ? ui.box({ w: 4, h: 4, radius: 1, fill: vermilionHex(dark), shrink: false })
@@ -2465,16 +2479,18 @@ function renderRightTapeBody(env, v, snap, availH, dark, themeId) {
             stage.shortPct
                 ? ui.text(stage.shortPct, { ...AXIS_TEXT, size: 9.5 })
                 : ui.row({ w: 0, h: 0 }),
-        ]);
-    });
+        ])
+    );
 
-    // Separate 1 Hz memo so `memorySparkMini` stays completely calm across 4 Hz frame ticks.
-    const memKey = `${p ? p.revision : "n"}:${p ? p.status : "n"}:${themeId}:${themeTag}:${trackW}:${showMiniSpark ? 1 : 0}:${pm.kind}`;
+    // Keep `p.revision` only while `memorySparkMini` is mounted so the static history sparkline
+    // advances at 1 Hz; without the sparkline, key strictly on formatted memory label + tooltip.
+    const memShort = mem.supported ? (mem.latest ? fmtMb(pm.bytes, true) : "—") : "";
+    const memTip = mem.supported ? cachedMemoryTooltip(ms) : undefined;
+    const climbing = mem.supported && mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
+    const memRevKey = showMiniSpark ? `${p ? p.revision : "n"}:${p ? p.status : "n"}:${pm.kind}` : "nosprk";
+    const memKey = `${memRevKey}|${memShort}|${climbing ? 1 : 0}|${memTip || ""}|${themeId}|${themeTag}|${trackW}|${showMiniSpark ? 1 : 0}`;
     const memEl = mem.supported
         ? memo(v, "rt-mem-memo", memKey, () => {
-              const memShort = mem.latest ? fmtMb(pm.bytes, true) : "—";
-              const memTip = memoryTooltip(pm, mem, ms.bd);
-              const climbing = mem.slopeMbS !== null && mem.slopeMbS >= 0.25;
               const items = [
                   ui.text(memShort, {
                       size: 10,
