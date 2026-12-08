@@ -254,11 +254,56 @@ extern "C" fn on_fatal_signal(
         };
         record_fault(tag, FLAG_OS_EXCEPTION, sig as u32, 0, avail, true);
     }
-    // End at once via `_exit` rather than re-raising into CrashReporter or unwinding on an exhausted stack.
+    // The record above is all OpenCode can say about the fault itself: a tag, the signal and some
+    // memory context, but not the thread that faulted or a backtrace. On macOS the only place a
+    // native fault says where it happened is ReportCrash's `.ips`, and it writes one only for a
+    // signal the kernel delivers to the faulting thread. So once the record is safe, put the
+    // signal back to its default action and let the fault stand: a kernel-generated synchronous
+    // fault (positive `si_code`) re-executes its faulting instruction when this handler returns,
+    // and the kernel then terminates the process with the real signal and thread state. SIGABRT,
+    // SIGTRAP and a signal sent with `kill` have no instruction to return to, so they are raised.
+    // SAFETY: `signal`, `sigemptyset`, `sigaddset`, `sigprocmask` and `raise` are
+    // async-signal-safe and act on a disposition this process installed at startup; `SIG_DFL`
+    // has no preconditions.
+    let kernel_fault = is_kernel_generated_fault(sig, info);
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        if !kernel_fault {
+            // The handler runs with `sig` blocked (the disposition has no `SA_NODEFER`), so
+            // unblock it or `raise` would only leave it pending and the `_exit` below would win.
+            let mut set: libc::sigset_t = core::mem::zeroed();
+            libc::sigemptyset(&raw mut set);
+            libc::sigaddset(&raw mut set, sig);
+            let _ = libc::sigprocmask(libc::SIG_UNBLOCK, &raw const set, core::ptr::null_mut());
+            let _ = libc::raise(sig);
+        }
+    }
+    if kernel_fault {
+        return;
+    }
+    // The default action still did not end the process (`raise` failed, or the disposition changed
+    // in between), so end at once rather than unwinding on an exhausted stack.
     // SAFETY: `_exit` is async-signal-safe and immediately terminates the process with no memory preconditions.
     unsafe {
         libc::_exit(128 + sig);
     }
+}
+
+/// Whether `sig` is a synchronous fault the kernel generated for this thread, so returning from
+/// the handler re-executes the faulting instruction instead of leaving the handler hanging.
+#[cfg(unix)]
+fn is_kernel_generated_fault(sig: libc::c_int, info: *mut libc::siginfo_t) -> bool {
+    if sig != libc::SIGSEGV && sig != libc::SIGBUS && sig != libc::SIGILL && sig != libc::SIGFPE {
+        return false;
+    }
+    if info.is_null() {
+        return false;
+    }
+    // SAFETY: private helper called only from `on_fatal_signal` (`SA_SIGINFO`) with the kernel's
+    // `siginfo_t` pointer, checked non-null above; `si_code` reads a POD integer field. Positive
+    // codes come from the kernel or a synchronous hardware fault; `SI_USER`/`SI_QUEUE` are <= 0.
+    let code = unsafe { (*info).si_code };
+    code > 0
 }
 
 #[cfg(windows)]
