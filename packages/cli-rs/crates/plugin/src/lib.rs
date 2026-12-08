@@ -1373,6 +1373,8 @@ impl abi::Read for Scoped<'_> {
         session(id: &str) -> Option<abi::Session>;
         family(id: &str) -> abi::Family;
         messages(id: &str, visit: &mut dyn FnMut(&[abi::types::SessionMessageInfo]));
+        message(session: &str, message: &str, visit: &mut dyn FnMut(Option<&abi::types::SessionMessageInfo>));
+        at_tail(id: &str) -> bool;
         pending(id: &str) -> Vec<abi::types::SessionInboxInfo>;
         models(location: Option<&abi::LocationRef>) -> Option<std::sync::Arc<[abi::types::ModelInfo]>>;
         model() -> Option<abi::types::ModelRef>;

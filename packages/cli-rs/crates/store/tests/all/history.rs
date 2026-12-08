@@ -151,7 +151,7 @@ async fn reading_the_newest_page_again_keeps_the_loaded_history() {
         let setup = Setup::new(notes(1, loaded));
         let session = session_id();
         setup.data.message_sync(&session).await.unwrap();
-        setup.data.message_load_more(&session, LoadMore { all: true, cancel: None }).await.unwrap();
+        setup.data.message_load_more(&session, LoadMore { all: true, cancel: None, keep: None }).await.unwrap();
         assert_eq!(setup.ids(), note_ids(&notes(1, loaded)), "{name}");
         let first = || setup.data.read(|state| state.messages(&session_id())[0].id().as_ptr());
         let kept = first();
@@ -226,7 +226,7 @@ async fn a_kept_message_that_was_still_running_is_read_again() {
     let setup = Setup::new(initial);
     let session = session_id();
     setup.data.message_sync(&session).await.unwrap();
-    setup.data.message_load_more(&session, LoadMore { all: true, cancel: None }).await.unwrap();
+    setup.data.message_load_more(&session, LoadMore { all: true, cancel: None, keep: None }).await.unwrap();
 
     let updated: Vec<Value> = notes(1, 4)
         .into_iter()

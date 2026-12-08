@@ -1,8 +1,15 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { ai, AIError, HttpContext, Message, RateLimitError } from "@opencode/ai/effect"
-import { classifyProviderFailure } from "@opencode/ai/internal"
+import {
+  ai,
+  AIError,
+  HttpContext,
+  Message,
+  ProviderInternalError,
+  RateLimitError,
+  UnknownProviderError,
+} from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
@@ -405,10 +412,12 @@ describe("ChatGPTPlugin", () => {
         ["subscription_sharing_user_unavailable", true],
       ] as const
       for (const [code, retry] of cases) {
+        // The AI package classifies `*_unavailable` codes as provider failures and leaves the rest unknown.
+        const Reason = code.endsWith("_unavailable") ? ProviderInternalError : UnknownProviderError
         const cause = new AIError({
-          reason: classifyProviderFailure({
+          reason: new Reason({
             message: "Request failed",
-            rawBody: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
+            body: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
           }),
         })
         expect(cause.isRetryable).toBe(true)

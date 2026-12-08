@@ -460,7 +460,7 @@ export const discard = (input: {
     // another build may still know the tool: this is best effort.
     if (snapshot.value.header.runID !== input.runID || snapshot.value.header.sessionID !== input.context.sessionID)
       return
-    if (repl !== undefined && CodeModeRepl.isSuspendedSession(snapshot.value.bytes)) {
+    if (repl !== undefined && snapshot.value.header.repl !== false) {
       yield* repl.dropResumed(input.context.sessionID, input.runID, snapshot.value.bytes)
     }
     const state = decodeRunState(snapshot.value.header.state)
@@ -511,7 +511,8 @@ export const suspend: (
       const outcome = yield* program.suspend()
       if (outcome.ok !== "suspended") return false
       const bytes = CodeMode.toBytes(outcome.state)
-      const isReplGroup = group.length > 1 && CodeModeRepl.isSuspendedSession(bytes)
+      const suspendedSession = outcome.state.header.session?.suspended === true
+      const isReplGroup = group.length > 1 && suspendedSession
       const targets = isReplGroup ? group.filter(([id]) => CodeModeRepl.snapshotContainsRun(outcome.state, id)) : group
       const writtenRuns: Array<readonly [string, LiveRun]> = []
       let failed = false
@@ -524,6 +525,7 @@ export const suspend: (
               runID: id,
               sessionID: entry.sessionID,
               state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,
+              repl: suspendedSession,
             },
             bytes,
           ),
@@ -937,7 +939,7 @@ export const create = (options: {
       const launched = yield* launch(
         runID,
         context,
-        options.repl !== undefined && CodeModeRepl.isSuspendedSession(bytes)
+        options.repl !== undefined && (saved.value.saved.header.repl ?? CodeModeRepl.isSuspendedSession(bytes))
           ? options.repl.resume({
               db: options.db,
               sessionID: context.sessionID,

@@ -618,8 +618,10 @@ function applyPatch(text: string, patch: Patch) {
   const buffer = patch.compaction?.buffer
   const withBuffer =
     buffer !== undefined ? editConfigJson(withShell, ["compaction", "buffer"], buffer ?? undefined) : withShell
-  if (patch.agents?.title?.model === undefined) return withBuffer
-  return applyTitleModelPatch(withBuffer, patch.agents.title.model)
+  const withTitle =
+    patch.agents?.title?.model === undefined ? withBuffer : applyTitleModelPatch(withBuffer, patch.agents.title.model)
+  if (patch.experimental?.mcp_apps === undefined) return withTitle
+  return editConfigJson(withTitle, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
 }
 
 function applyTitleModelPatch(text: string, model: string | null) {

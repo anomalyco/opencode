@@ -225,6 +225,14 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "experimental",
+    label: "settings.experimental.row.mcpApps.title",
+    target: "settings-mcp-apps",
+    description: "settings.experimental.row.mcpApps.description",
+    keywords: "mcp apps interactive views ui tools widgets",
+    available: "desktop",
+  },
+  {
+    tab: "experimental",
     label: "settings.experimental.row.tabGroups.title",
     target: "settings-tab-groups",
     description: "settings.experimental.row.tabGroups.description",

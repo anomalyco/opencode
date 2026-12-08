@@ -18,9 +18,10 @@ import {
   type UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { ChatCompletions, Messages } from "@opencode/ai/apis"
+import { openai } from "@opencode/ai/providers/openai"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
-import { classifyProviderFailure, RequestExecutor } from "@opencode/ai/internal"
+import { RequestExecutor } from "@opencode/ai/internal"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -148,7 +149,7 @@ const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageM
   return LanguageModel.make({
     id,
     provider: "fake",
-    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
   })
 }
 const model = testModel("fake-model")
@@ -2302,7 +2303,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = LanguageModel.make({
       id: "gpt-5",
       provider: "openai",
-      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
     })
     yield* s.admit("First")
 
@@ -2320,7 +2321,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = LanguageModel.make({
       id: "gpt-5",
       provider: "openai",
-      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
     })
     const agent = yield* Agent.Service
     yield* agent.transform((editor) =>
@@ -2638,7 +2639,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = LanguageModel.make({
       id: "claude-opus-5",
       provider: "anthropic",
-      api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
+      api: Messages.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
     })
     const model = { id: ID.make("claude-opus-5"), providerID: Provider.ID.make("anthropic") }
     yield* s.bus.publish(SessionEvent.ModelSelected, {
@@ -3141,13 +3142,21 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
-  for (const api of [
-    OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
-    OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1" }),
-    AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }),
+  for (const model of [
+    LanguageModel.make({
+      id: "gpt-5",
+      provider: "openai",
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+    }),
+    openai({ apiKey: "test" }).model("gpt-5"),
+    LanguageModel.make({
+      id: "claude-sonnet-4-6",
+      provider: "anthropic",
+      api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }),
+    }),
   ]) {
     for (const reason of ["manual", "auto"] as const) {
-      scenario(`preserves the session request prefix during ${reason} compaction (${api.protocol.id})`, function* (s) {
+      scenario(`preserves the session request prefix during ${reason} compaction (${model.api.name})`, function* (s) {
         const agents = yield* Agent.Service
         const hooks = yield* PluginHooks.Service
         const compaction = yield* SessionCompaction.Service
@@ -3156,11 +3165,7 @@ describe("SessionRunnerLLM", () => {
         yield* compaction.transform((editor) => editor.configure({ background: false }))
         const agentID = Agent.ID.make("reviewer")
         const variant = Model.VariantID.make("test-variant")
-        s.currentModel = LanguageModel.make({
-          id: api.name === "messages" ? "claude-sonnet-4-6" : "gpt-5",
-          provider: api.name === "messages" ? "anthropic" : "openai",
-          api,
-        })
+        s.currentModel = model
         yield* agents.transform((editor) =>
           editor.update(agentID, (agent) => {
             agent.system = "Review the project carefully."
@@ -3247,7 +3252,7 @@ describe("SessionRunnerLLM", () => {
         // Compare wire content without the cache breakpoints that move to the new final message.
         const before = yield* compileRequest({ ...normal, cache: "none" })
         const after = yield* compileRequest({ ...compact, cache: "none" })
-        const key = api.name === "responses" ? "input" : "messages"
+        const key = model.api.name === "responses" ? "input" : "messages"
         const input = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))
         const prefix = input(before.body[key])
         expect(input(after.body[key]).slice(0, prefix.length)).toEqual([...prefix])
@@ -3911,15 +3916,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("automatically persists native windows, retains earlier users, and waits for fresh usage", function* (s) {
-    s.currentModel = LanguageModel.make({
-      id: "native",
-      provider: "openai",
-      api: OpenAIResponses.api.with({
-        baseURL: "https://api.openai.com/v1",
-        metadataKey: "openai",
-        options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
-      }),
-    })
+    s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
     s.compaction = { type: "native" }
     const agents = yield* Agent.Service
@@ -3971,15 +3968,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("recovers an overflowing native window with another native compaction", function* (s) {
-    s.currentModel = LanguageModel.make({
-      id: "native",
-      provider: "openai",
-      api: OpenAIResponses.api.with({
-        baseURL: "https://api.openai.com/v1",
-        metadataKey: "openai",
-        options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
-      }),
-    })
+    s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
     s.compaction = { type: "native" }
     const checkpoint = (encrypted: string) =>
@@ -4071,7 +4060,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = LanguageModel.make({
       id: "glm-4.6",
       provider: "gateway",
-      api: AnthropicMessages.api.with({ baseURL: "https://gateway.test/v1", metadataKey: "gateway" }),
+      api: Messages.with({ baseURL: "https://gateway.test/v1", metadataKey: "gateway" }),
     })
     const unsigned = { gateway: { signature: "" } }
     yield* s.llm.push(
@@ -4088,9 +4077,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "messages.1.content.0: Invalid `signature` in `thinking` block",
-            status: 400,
+            classification: "invalid-reasoning",
           }),
         }),
       ),
@@ -4141,9 +4130,9 @@ describe("SessionRunnerLLM", () => {
       TestLLM.text("Answer 3", "a3"),
       Stream.fail(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "Invalid data for image - reason too many images in request (max 4)",
-            status: 400,
+            classification: "media-limit",
           }),
         }),
       ),
@@ -4185,9 +4174,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       Stream.fail(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "Invalid data for image - reason too many images in request (max 32)",
-            status: 400,
+            classification: "media-limit",
           }),
         }),
       ),
@@ -4247,9 +4236,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       Stream.fail(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "Too many images in request: 35 > 30",
-            status: 400,
+            classification: "media-limit",
           }),
         }),
       ),
