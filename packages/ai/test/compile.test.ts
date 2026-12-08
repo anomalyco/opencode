@@ -98,6 +98,29 @@ describe("request option precedence", () => {
     }),
   )
 
+  it.effect("drops sampling options the model marks unsupported", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.make({
+            id: "gpt-5.5",
+            provider: "openai",
+            api: openaiChat,
+            capabilities: { temperature: false, topP: false },
+            options: { temperature: 0.5 },
+          }),
+          prompt: "Say hello.",
+          topP: 0.9,
+          maxTokens: 30,
+        }),
+      )
+
+      expect(prepared.body.temperature).toBeUndefined()
+      expect(prepared.body.top_p).toBeUndefined()
+      expect(prepared.body.max_completion_tokens).toBe(30)
+    }),
+  )
+
   it.effect("keeps the last tool definition for duplicate names", () =>
     Effect.gen(function* () {
       const request = ai.request({
