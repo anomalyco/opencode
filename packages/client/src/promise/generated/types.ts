@@ -3008,6 +3008,7 @@ export type ConfigEntry =
           compaction_jobs?: boolean
           sqlite_fts?: boolean
           google_ai_plan?: boolean
+          portkey?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           video_generate?:
