@@ -234,13 +234,15 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                 type="button"
                 data-action="session-queue-edit"
                 dir="auto"
-                aria-disabled={entry().pending}
+                aria-disabled={entry().pending || entry().incoming}
+                disabled={entry().incoming}
                 class="flex max-w-full min-w-0 items-center gap-2 self-start rounded-sm text-start text-[13px] font-[440] leading-[var(--line-height-compact)]"
                 classList={{
                   "text-v2-text-text-faint": editing() || entry().pending,
                   "cursor-progress": entry().pending,
+                  "cursor-default text-v2-text-text-base": entry().incoming && !entry().pending,
                   "cursor-text text-v2-text-text-base hover:bg-v2-overlay-simple-overlay-hover":
-                    !editing() && !entry().pending,
+                    !entry().incoming && !editing() && !entry().pending,
                 }}
                 onClick={() => props.queue.edit(props.id)}
               >
@@ -320,18 +322,20 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                   {props.queue.working() ? language.t("session.queue.steer") : language.t("session.queue.send")}
                 </Button>
               </Tooltip>
-              <Tooltip placement="top" value={language.t("session.queue.undo")}>
-                <IconButton
-                  data-action="session-queue-undo"
-                  type="button"
-                  class="rounded-sm"
-                  variant="ghost-muted"
-                  icon={<Icon name="reset" />}
-                  disabled={props.queue.busy()}
-                  aria-label={language.t("session.queue.undo")}
-                  onClick={() => props.queue.undo(props.id)}
-                />
-              </Tooltip>
+              <Show when={!entry().incoming}>
+                <Tooltip placement="top" value={language.t("session.queue.undo")}>
+                  <IconButton
+                    data-action="session-queue-undo"
+                    type="button"
+                    class="rounded-sm"
+                    variant="ghost-muted"
+                    icon={<Icon name="reset" />}
+                    disabled={props.queue.busy()}
+                    aria-label={language.t("session.queue.undo")}
+                    onClick={() => props.queue.undo(props.id)}
+                  />
+                </Tooltip>
+              </Show>
             </Show>
             <Show when={!entry().pending}>
               <Tooltip placement="top" value={language.t("session.queue.remove")}>

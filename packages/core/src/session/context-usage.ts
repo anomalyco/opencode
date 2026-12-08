@@ -3,6 +3,7 @@ export * as SessionContextUsage from "./context-usage.js"
 import type { ContentPart, Message, ToolDefinition } from "@opencode/ai/effect"
 import type { Entry } from "@opencode/schema/config"
 import type { Instruction } from "@opencode/schema/instruction"
+import { MessageOrigin } from "@opencode/schema/message-origin"
 import type { Attachment, FileAttachment } from "@opencode/schema/prompt"
 import { Provider } from "@opencode/schema/provider"
 import type { SessionContextUsage as SCU } from "@opencode/schema/session-context-usage"
@@ -381,6 +382,7 @@ function projectMessages(
     if (m.type === "user") {
       const wm = wired[0]!
       const skills = (m.skills ?? []).map((s, index) => ({ s, index })).filter((x) => x.s.text !== undefined)
+      const hasChatPart = m.text !== "" || MessageOrigin.parse(m.metadata?.[MessageOrigin.Key]) !== undefined
       const seen = new Map<string, Set<string>>()
       const files = (m.files ?? []).flatMap((file, index) => {
         if (isMediaMime(file.mime) && file.source.type === "inline" && file.mention?.text) {
@@ -406,8 +408,8 @@ function projectMessages(
         if (pi < skills.length && p.type === "text") {
           const { s, index } = skills[pi]!
           put("skills", s.name, p.text.length, estimateTokens(p.text.length), msgRef(m.id, { index, name: s.name }))
-        } else if (m.text !== "" && pi === skills.length && p.type === "text") {
-          put("chat", snip(m.text) || "User message", p.text.length, estimateTokens(p.text.length), msgRef(m.id))
+        } else if (hasChatPart && pi === skills.length && p.type === "text") {
+          put("chat", snip(m.text || p.text) || "User message", p.text.length, estimateTokens(p.text.length), msgRef(m.id))
         } else if (p.type === "text" && p.text.startsWith("\n\nAttached ")) {
           const hit = pick((f) => f.mime === "text/plain" || f.mime === "application/x-directory", true)
           const chars = p.text.length + (hit && "uri" in hit.file ? (hit.file.bytes ?? 0) : 0)

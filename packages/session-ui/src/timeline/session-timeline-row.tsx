@@ -63,7 +63,6 @@ import type { TimelineDetail } from "./detail"
 import { scriptFileFact, type FileFact } from "./facts"
 import { scriptOutputLayout } from "./script-output"
 import { diffOpens, placeContent } from "./place"
-import { MessageOrigin } from "@opencode/schema/message-origin"
 import { userMessageRuns, userRunSpring } from "./user-runs"
 import { attached } from "../components/message-file"
 import {
@@ -178,8 +177,6 @@ export function createSessionTimelineRowRenderer(input: {
       const user = context.get(id)
 
       if (message?.type !== "user" || !user) return undefined
-
-      if (MessageOrigin.read(message.metadata) !== undefined) return undefined
       const status = input.actions?.pending?.status(id)
       const presentation = input.presentation(message)
 

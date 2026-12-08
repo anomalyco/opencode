@@ -34,7 +34,8 @@ import { ImagePreview } from "@opencode/ui/image-preview"
 import { getFilename } from "@opencode/util/path"
 import { AttachmentCard } from "./attachment-card"
 import { UserMessageQuotes } from "./user-message-quotes"
-import { MessageOriginHeader, MessageVoiceOrigin, readOrigin } from "./message-origin"
+import { MessageOrigin } from "@opencode/schema/message-origin"
+import { MessageOriginHeader, MessageVoiceOrigin } from "./message-origin"
 import { TimelineSeparator } from "../components/timeline-separator"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { IconButton } from "@opencode/ui/icon-button"
@@ -312,7 +313,7 @@ export function CurrentUserMessageDisplay(props: {
 
   // A prompt another Session, an automation or an outside source sent is not the user's own speech: it reads as
   // incoming. The user's voice, and a row with no origin at all, stay their ordinary bubble.
-  const origin = createMemo(() => readOrigin(props.message))
+  const origin = createMemo(() => MessageOrigin.read(props.message.metadata))
 
   const incoming = createMemo(() => {
     const value = origin()
@@ -665,7 +666,9 @@ export function CurrentUserMessageDisplay(props: {
             </div>
           </Show>
           <div data-slot="user-message-text" dir={incoming() ? undefined : "auto"} onCopy={copySessionReferences}>
-            <Show when={incoming()}>{(value) => <MessageOriginHeader origin={value()} message={props.message} />}</Show>
+            <Show when={incoming()}>
+              {(value) => <MessageOriginHeader origin={value()} metadata={props.message.metadata} />}
+            </Show>
             <Show when={bubble()}>
               <Show when={props.fold} fallback={renderBody()}>
                 <UserMessageFold

@@ -215,14 +215,20 @@ export function SessionUIProvider(
   )
   onCleanup(() => dispatchReferenceLookup({ type: "disposed" }))
 
-  const sessionTitle = (id: string) => {
-    if (id === params.id) return
+  const referencedSession = (id: string) => {
     const session = data.session.get(id)
 
-    // Markdown calls this inside its render effect.
+    // Markdown and origin headers call this inside render effects.
     if (!session) untrack(() => dispatchReferenceLookup({ type: "requested", sessionID: id }))
 
-    return session && !session.time.archived ? session.title || language.t("command.session.new") : undefined
+    return session && !session.time.archived ? session : undefined
+  }
+
+  const sessionTitle = (id: string) => {
+    if (id === params.id) return
+    const session = referencedSession(id)
+
+    return session ? session.title || language.t("command.session.new") : undefined
   }
 
   const [referenceMenu, setReferenceMenu] = createSignal<SessionReferenceMenuTarget>()
@@ -300,14 +306,7 @@ export function SessionUIProvider(
         turnDiff={turnDiff()}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
-        onSessionTitle={(id) => {
-          if (id === params.id) return
-          const s = data.session.get(id)
-
-          if (!s) untrack(() => dispatchReferenceLookup({ type: "requested", sessionID: id }))
-
-          return s && !s.time.archived ? s.title : undefined
-        }}
+        onSessionTitle={(id) => referencedSession(id)?.title}
         automations={{ href: "/automations", open: () => navigate("/automations"), name: automationName }}
       >
         <MarkdownProvider
