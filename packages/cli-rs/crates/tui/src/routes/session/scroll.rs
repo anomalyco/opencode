@@ -326,14 +326,18 @@ impl Inner {
             })
         };
         let layers = [
-            KeymapLayer::global(commands).bindings([
-                "session.page.up",
-                "session.page.down",
-                "session.line.up",
-                "session.line.down",
-                "session.half.page.up",
-                "session.half.page.down",
-            ]),
+            KeymapLayer::global(commands),
+            // Not while the media viewer covers the transcript.
+            KeymapLayer::global(Vec::new())
+                .enabled(Condition::when(bind!(tui, |tui| !tui.media.viewer_open())))
+                .bindings([
+                    "session.page.up",
+                    "session.page.down",
+                    "session.line.up",
+                    "session.line.down",
+                    "session.half.page.up",
+                    "session.half.page.down",
+                ]),
             // In composer mode (a subagent session's open composer has no prompt), so Home and End still jump.
             KeymapLayer::default()
                 .mode(crate::composer::MODE)

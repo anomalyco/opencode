@@ -179,6 +179,9 @@ pub fn names_file(item: &MediaItem) -> bool {
     item.path.is_some() || item.source.is_some() || item.uri.starts_with("file:")
 }
 
+/// The version of a data URI's file: its bytes are in the URI.
+const DATA: &str = "data";
+
 async fn open(
     item: MediaItem,
     sources: Sources,
@@ -195,13 +198,21 @@ async fn open(
     let named = item.path.as_deref().or(item.name.as_deref()).unwrap_or_default();
     let extension =
         find(&item.mime.to_lowercase()).or_else(|| media_mime(named, Flavor::NATIVE).and_then(find)).unwrap_or(".mp4");
+    // A media ref or data URI never changes, so its version is the hash or `DATA`, and that version reads nothing again.
     if let Some(hash) = media_hash(&item.uri) {
+        if version.as_deref() == Some(hash) {
+            return Ok(None);
+        }
         let call = calls::experimental_media_get(&ExperimentalMediaGetInput { hash: MediaHash(hash.to_owned()) });
-        return download(&sources, call.try_into()?, (Some(hash), extension), limit, None).await;
+        let origin = download(&sources, call.try_into()?, (Some(hash), extension), limit, None).await?;
+        return Ok(origin.map(|origin| Origin { version: hash.to_owned(), ..origin }));
     }
     if !item.uri.starts_with("data:") {
         let call = calls::file_read(&server_file(&item)?);
         return download(&sources, call.try_into()?, (None, extension), limit, version).await;
+    }
+    if version.as_deref() == Some(DATA) {
+        return Ok(None);
     }
     let (meta, payload) = item.uri.split_once(',').unwrap_or_default();
     if !meta.ends_with(";base64") {
@@ -210,7 +221,7 @@ async fn open(
     let bytes = base64::engine::general_purpose::STANDARD.decode(payload.trim())?;
     let files = sources.files.clone();
     let path = blocking(move || files.write(&bytes, extension).map_err(|error| error.to_string())).await?;
-    Ok(Some(Origin { path, version: String::new() }))
+    Ok(Some(Origin { path, version: DATA.to_owned() }))
 }
 
 /// Streams the reply to `call` into the media files, without holding it in memory: under `hash`, else under the URL and

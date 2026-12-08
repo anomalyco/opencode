@@ -1140,8 +1140,9 @@ impl State {
             *n = (*n).min(position);
         }
         // Short of the tail, the newer cursor names a message the revert removed: what is left reaches the new tail,
-        // or nothing is left and the newest page replaces it.
-        if record.newer.is_some() {
+        // or nothing is left and the newest page replaces it. A revert past every loaded message also removed the one
+        // the older cursor names, so the newest page replaces them too.
+        if record.newer.is_some() || (position == 0 && record.cursor.is_some()) {
             record.anchored = Anchor::Prefix(position);
             if position == 0 {
                 (record.anchored, record.cursor, record.cursor_asc) = (Anchor::None, None, false);
@@ -1787,6 +1788,16 @@ mod tests {
         state.revert_messages(&session, &SessionMessageID("m030".into()), &mut effects);
         assert!(!state.beyond_tail(&session) && matches!(effects[..], [Effect::Messages(_)]));
         assert_eq!(state.messages(&session).len(), 30);
+    }
+
+    /// A revert past every loaded message at the tail also removed the one the older cursor names: the tail is read again.
+    #[test]
+    fn a_revert_past_the_loaded_messages_drops_the_older_cursor() {
+        let (mut state, session, mut effects) = (State::default(), SessionID::from("ses_a"), Vec::new());
+        state.transcript_mut(&session).append(message("m050"));
+        state.sessions.get_mut(&session).unwrap().cursor = Some("c".into());
+        state.revert_messages(&session, &SessionMessageID("m040".into()), &mut effects);
+        assert!(!state.has_more_messages(&session) && matches!(effects[..], [Effect::Messages(_)]));
     }
 
     fn message(id: &str) -> SessionMessageInfo {

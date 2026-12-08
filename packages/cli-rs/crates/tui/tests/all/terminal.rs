@@ -200,6 +200,11 @@ fn the_terminal_and_the_docked_sidebar_take_turns() {
     harness.tui.keymap.dispatch("session.sidebar.toggle", None);
     assert!(harness.wait(|harness| harness.selection()["sessions"]["ses_a"].is_null()));
     assert!(harness.wait(docked), "{}", harness.app.text());
+    // Neither key reaches the panes behind the media viewer.
+    opencode_tui::media::viewer::open(&harness.tui, vec![crate::media::media_item()], 0, Default::default());
+    ["t", "b"].into_iter().for_each(|key| harness.leader(key));
+    let moved = || !harness.selection()["sessions"]["ses_a"].is_null() || !harness.tui.frame.sidebar_shown();
+    assert!(!harness.app.wait_until(Duration::from_secs(1), moved), "{}", harness.app.text());
 }
 
 #[test]

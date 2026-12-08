@@ -46,12 +46,22 @@ impl Ask for FormInfo {
     }
 }
 
-/// Every waiting request of one kind: a handful, however many sessions there are.
+/// Every waiting request of one kind: a handful, however many sessions there are. A request is known by its location
+/// and ID: callers choose IDs, so two worktrees may each hold one under the same ID.
 pub(crate) struct Pending<T> {
     list: Vec<Waiting<T>>,
-    /// The read in flight per location, with what was asked and answered anywhere since it began: a read names its
-    /// location as the caller spells it, and only its answer says which events are about it.
+    /// The read in flight per location, with what was asked and answered anywhere since it began, by [`key`]: a read
+    /// names its location as the caller spells it, and only its answer says which events are about it.
     reads: HashMap<LocationKey, Overlay<Waiting<T>>>,
+}
+
+/// How an overlay names a request: its location and ID.
+fn key(location: &Location, id: &str) -> String {
+    format!("{}{id}", location.key())
+}
+
+fn is<T: Ask>(item: &Waiting<T>, location: &Location, id: &str) -> bool {
+    item.location == *location && item.info.id() == id
 }
 
 impl<T> Default for Pending<T> {
@@ -73,9 +83,9 @@ impl<T: Ask> Pending<T> {
     /// Adds what an event asked; false when it waits already.
     pub(crate) fn add(&mut self, item: Waiting<T>) -> bool {
         for read in self.reads.values_mut() {
-            read.record(item.info.id(), Some(item.clone()));
+            read.record(&key(&item.location, item.info.id()), Some(item.clone()));
         }
-        let known = self.list.iter().any(|old| old.info.id() == item.info.id());
+        let known = self.list.iter().any(|old| is(old, &item.location, item.info.id()));
         if !known {
             self.list.push(item);
         }
@@ -83,18 +93,38 @@ impl<T: Ask> Pending<T> {
     }
 
     /// Drops an answered request; false when it did not wait.
-    pub(crate) fn remove(&mut self, id: &str) -> bool {
+    pub(crate) fn remove(&mut self, location: &Location, id: &str) -> bool {
         for read in self.reads.values_mut() {
-            read.record(id, None);
+            read.record(&key(location, id), None);
         }
         let before = self.list.len();
-        self.list.retain(|item| item.info.id() != id);
+        self.list.retain(|item| !is(item, location, id));
         self.list.len() != before
+    }
+
+    /// Where the request `id` of `owner` waits, when the event that settles it names no location.
+    pub(crate) fn location(&self, owner: &str, id: &str) -> Option<&Location> {
+        let found = self.list.iter().find(|item| item.info.owner() == owner && item.info.id() == id);
+        found.map(|item| &item.location)
     }
 
     /// Drops everything of a deleted session.
     pub(crate) fn forget(&mut self, owner: &str) {
         self.list.retain(|item| item.info.owner() != owner);
+    }
+
+    /// Drops what `owner` asked anywhere but `directory`, where it moved: also from the answers of reads in flight.
+    pub(crate) fn relocate(&mut self, owner: &str, directory: &str) {
+        let moved: Vec<String> = self
+            .list
+            .iter()
+            .filter(|item| item.info.owner() == owner && item.location.directory != directory)
+            .map(|item| key(&item.location, item.info.id()))
+            .collect();
+        for read in self.reads.values_mut() {
+            moved.iter().for_each(|moved| read.record(moved, None));
+        }
+        self.list.retain(|item| item.info.owner() != owner || item.location.directory == directory);
     }
 
     fn begin(&mut self, at: LocationKey, ticket: u64) {
@@ -116,7 +146,7 @@ impl<T: Ask> Pending<T> {
         gone: impl Fn(&str) -> bool,
     ) -> Option<IndexSet<String>> {
         let answer = answer.into_iter().map(|info| Waiting { info, location: location.clone() }).collect();
-        let mut answer = overtook.apply(answer, |item| item.info.id())?;
+        let mut answer = overtook.apply(answer, |item| key(&item.location, item.info.id()))?;
         answer.retain(|item| item.location == *location && !gone(item.info.owner()));
         let here = self.list.iter().filter(|item| item.location == *location);
         let owners = here.chain(&answer).map(|item| item.info.owner().to_owned()).collect();
@@ -149,6 +179,17 @@ impl State {
         location.map(Location::from).or_else(known).unwrap_or_else(|| self.default_location().clone())
     }
 
+    /// Where a settled request waited: the event's location, else where the store holds it, else where its owner is.
+    pub(crate) fn settled_at<T: Ask>(
+        &self,
+        pending: &Pending<T>,
+        location: Option<Location>,
+        owner: &str,
+        id: &str,
+    ) -> Location {
+        location.or_else(|| pending.location(owner, id).cloned()).unwrap_or_else(|| self.asked_at(None, owner))
+    }
+
     /// Reads the first ancestor of the waiting session `owner` that is not loaded, itself included: a view finds the
     /// request through its family, and a family read lists direct children only.
     pub(crate) fn place(&self, owner: &str, effects: &mut Vec<Effect>) {
@@ -156,5 +197,25 @@ impl State {
         if owner != GLOBAL && self.session(root).is_none() {
             effects.push(Effect::Session(SessionID::from(root)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Worktrees may hold requests under one ID: answering one keeps the other, and a moved session drops its own.
+    #[test]
+    fn requests_are_known_by_location_and_id() {
+        let ask = |at: &str, owner: &str| {
+            let info =
+                PermissionRequest { id: PermissionID("per".into()), session_id: owner.into(), ..Default::default() };
+            Waiting { info, location: Location::new(at) }
+        };
+        let mut pending = Pending::default();
+        assert!(pending.add(ask("/a", "ses_a")) && pending.add(ask("/b", "ses_b")));
+        assert!(pending.remove(&Location::new("/a"), "per") && pending.of("ses_b").count() == 1);
+        pending.relocate("ses_b", "/c");
+        assert_eq!(pending.of("ses_b").count(), 0);
     }
 }
