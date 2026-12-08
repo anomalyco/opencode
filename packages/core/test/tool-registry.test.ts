@@ -39,6 +39,8 @@ import { codeModeServices } from "./fixture/codemode"
 const imageStore = Layer.mock(Image.Service, {
   normalize: (resource, content) => {
     if (resource === "corrupt.png") return Effect.fail(new Image.DecodeError({ resource }))
+    if (resource === "passthrough.png") return Effect.succeed(content)
+    if (resource === "unavailable.png") return Effect.fail(new Image.ResizerUnavailableError())
     if (resource === "too-large.png")
       return Effect.fail(
         new Image.SizeError({
@@ -1811,6 +1813,53 @@ describe("Tool", () => {
         { type: "text", text: "snapshot" },
         { type: "text", text: "[1 image omitted: could not be decoded.]" },
         { type: "text", text: "[1 image omitted: could not be resized below the image size limit.]" },
+      ])
+    }),
+  )
+
+  it.effect("repairs tool image MIME from magic bytes and omits invalid base64 or non-image payloads", () =>
+    Effect.gen(function* () {
+      const webp = Buffer.from("RIFF\x00\x00\x00\x00WEBP", "latin1").toString("base64")
+      const pdf = Buffer.from("%PDF-1.7").toString("base64")
+      const service = yield* Tool.Service
+      yield* transform(
+        service,
+        {
+          sniff: {
+            name: "sniff",
+            description: "Return mislabeled images",
+            input: Schema.Struct({ text: Schema.String }),
+            output: Schema.Struct({ text: Schema.String }),
+            execute: ({ text }) =>
+              Effect.succeed({
+                output: { text },
+                content: [
+                  {
+                    type: "file",
+                    uri: `data:image/png;base64,${webp}`,
+                    mime: "IMAGE/PNG; charset=binary",
+                    name: "passthrough.png",
+                  },
+                  {
+                    type: "file",
+                    uri: `data:image/png;base64,${webp}`,
+                    mime: "image/png",
+                    name: "unavailable.png",
+                  },
+                  { type: "file", uri: "data:image/png;base64,not!valid", mime: "image/png", name: "bad.png" },
+                  { type: "file", uri: `data:image/png;base64,${pdf}`, mime: "image/png", name: "doc.png" },
+                ],
+              }),
+          },
+        },
+        { codemode: false },
+      )
+
+      const execution = yield* executeTool(service, call("sniff"))
+      expect(execution.content).toEqual([
+        { type: "file", uri: `data:image/webp;base64,${webp}`, mime: "image/webp", name: "passthrough.png" },
+        { type: "file", uri: `data:image/webp;base64,${webp}`, mime: "image/webp", name: "unavailable.png" },
+        { type: "text", text: "[2 images omitted: could not be decoded.]" },
       ])
     }),
   )

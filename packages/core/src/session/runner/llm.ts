@@ -33,6 +33,7 @@ import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
+import { MediaLimit } from "../media-limit.js"
 import { ThinkingSignature } from "../thinking-signature.js"
 import { toSessionError } from "../to-session-error.js"
 import { DrainResult, reach, Service, type Interface, type Position } from "./index.js"
@@ -82,6 +83,8 @@ const renderAcpSkills = (skills: ReadonlyArray<Skill.Info>) => {
     "</available_skills>",
   ].join("\n")
 }
+
+const MAX_MEDIA_RECOVERIES = 4
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -142,6 +145,7 @@ const layer = Layer.effect(
     const pty = yield* PersistentPty.Service
     const handoff = yield* ServerHandoff.Service
     const repl = yield* CodeModeRepl.Service
+    const mediaLimits = yield* MediaLimit.Service
     const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
@@ -246,7 +250,7 @@ const layer = Layer.effect(
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
                     const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, resolved.ref)
-                    return yield* compaction.compact({
+                    const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
                       context: {
@@ -258,6 +262,8 @@ const layer = Layer.effect(
                         messages: history.messages,
                       },
                     })
+                    if (result.status === "completed") mediaLimits.clearSession(sessionID)
+                    return result
                   }).pipe(
                     Effect.catch((error) =>
                       bus.publish(SessionEvent.Compaction.Failed, {
@@ -525,6 +531,7 @@ const layer = Layer.effect(
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
+      let mediaRecoveries = MAX_MEDIA_RECOVERIES
       let recoverSignature = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
@@ -540,6 +547,7 @@ const layer = Layer.effect(
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
+          mediaLimits.clearSession(sessionID)
           assistantMessageID = SessionMessage.ID.create()
           continue
         }
@@ -619,6 +627,18 @@ const layer = Layer.effect(
                     .pipe(Effect.map((result) => result.status === "completed"))
                 : Effect.succeed(false),
             ),
+            recoverMedia: (failure, request) =>
+              Effect.sync(() => {
+                if (mediaRecoveries <= 0) return false
+                const media = SessionModelRequest.measureMedia(request.messages)
+                if (failure.details.kind === "media-limit") {
+                  const detail = [failure.message, failure.reason.body]
+                    .filter((v): v is string => Boolean(v))
+                    .join("\n")
+                  return mediaLimits.recordCountFailure(sessionID, loaded.model, detail, media.counts)
+                }
+                return mediaLimits.recordPayloadFailure(sessionID, loaded.model, media.bytes)
+              }),
             recoverSignature: Effect.sync(() => {
               if (!recoverSignature) return false
               signatures.reject(loaded.model)
@@ -686,7 +706,11 @@ const layer = Layer.effect(
           }),
           Compacted: Effect.fnUntraced(function* () {
             recoverOverflow = false
+            mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()
+          }),
+          TrimMedia: Effect.fnUntraced(function* () {
+            mediaRecoveries--
           }),
           RequireSignature: Effect.fnUntraced(function* () {
             recoverSignature = false
@@ -789,6 +813,7 @@ export const node = makeLocationNode({
     PluginHooks.node,
     Job.node,
     SessionTitle.node,
+    MediaLimit.node,
     ThinkingSignature.node,
     Snapshot.node,
     PersistentPty.node,

@@ -165,14 +165,17 @@ impl Host for Tui {
 
     fn slow(&self, id: &str, cost: &str) {
         // A failed or disabled plugin already has its own report.
-        if !self.plugins.entries().iter().any(|entry| entry.id == id && entry.status == Status::Active) {
+        let entries = self.plugins.entries();
+        let Some(entry) = entries.iter().find(|entry| entry.id == id && entry.status == Status::Active) else { return };
+        tell_plugins(self);
+        // A slow built-in is ours to fix, and a stalled machine can cause it: the log and `/plugins` say so.
+        if entry.source == opencode_plugin::Source::Builtin {
             return;
         }
         let options = ToastOptions::new(Variant::Warning, format!("{cost}. Run /plugins for details."))
             .title(format!("Plugin is slow: {id}"))
             .keep();
-        tell_plugins(self);
-        // Keep the manager available to reopen `/plugins`.
+        // Keep the manager available to reopen `/plugins`, also one that replaces ours.
         if id == super::manager::ID {
             return self.toasts.show(options);
         }

@@ -41,7 +41,11 @@ test("a resize away from the bottom unmounts rows far from the viewport", async 
       animations: false,
       session: { verbosity: "medium" },
       tabs: { enabled: false },
-      keybinds: { "session.messages_last_user": "ctrl+shift+u", "session.page.up": "ctrl+shift+k" },
+      keybinds: {
+        "session.messages_last_user": "ctrl+shift+u",
+        "session.message.user.previous": "ctrl+shift+p",
+        "session.page.up": "ctrl+shift+k",
+      },
     },
     fetch: (url) => {
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
@@ -74,12 +78,18 @@ test("a resize away from the bottom unmounts rows far from the viewport", async 
   app.mockInput.pressKey("u", { ctrl: true, shift: true })
   await app.waitFor(() => mounted(0))
   await app.waitForVisualIdle({ quietFrames: 3 })
+  // Step above the last turn's bottom navigation slack so clearing it on the first page-up
+  // does not clamp scrollTop back to max and let awayTimer reset to the tail window.
+  for (let step = 0; step < 10 && app.captureCharFrame().includes("Prompt 119"); step++) {
+    app.mockInput.pressKey("p", { ctrl: true, shift: true })
+    await app.renderOnce()
+  }
+  await waitForHighlightedFrame(app, (frame) => !frame.includes("Prompt 119"))
   // Page halfway up the fully mounted transcript; every row stays mounted on the way.
   for (let page = 0; page < 40; page++) {
     app.mockInput.pressKey("k", { ctrl: true, shift: true })
     await app.renderOnce()
   }
-  await waitForHighlightedFrame(app, (frame) => !frame.includes("Prompt 119"))
   await app.waitForVisualIdle({ quietFrames: 3 })
   expect(mounted(0)).toBe(true)
   const total = transcript.getChildren().length

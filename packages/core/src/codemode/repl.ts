@@ -19,6 +19,11 @@ type DB = Database.Interface["db"]
 
 /** Unload top-level bindings untouched for more than this many cells so live RAM stays bounded. */
 export const UNLOAD_AFTER_CELLS = 5
+/**
+ * Unload top-level bindings whose shallow `sizeHint` reaches this threshold immediately after each cell
+ * (code units for strings, bytes for `ArrayBuffer`/`DataView`/typed arrays, item count for arrays/maps/sets/objects).
+ */
+export const UNLOAD_IMMEDIATE_SIZE_HINT = 512 * 1024
 /** Maximum number of live session interpreters kept warm in memory across the process. */
 export const MAX_WARM_SESSIONS = 64
 /** Soft byte budget (estimated interpreter baseline plus latest root snapshot size) for warm live interpreters. */
@@ -186,7 +191,6 @@ export interface ProgramInput<R> {
   readonly code: string
   readonly bindings: Readonly<Record<string, CodeMode.DataValue>> | undefined
   readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
-  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
 }
 
 export interface ResumeInput<R> {
@@ -200,7 +204,6 @@ export interface ResumeInput<R> {
   readonly location?: Location.Ref | undefined
   readonly subagent?: boolean | undefined
   readonly state: CodeMode.Snapshot | Uint8Array
-  readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
 }
 
 export interface Interface {
@@ -255,6 +258,17 @@ function entryBusy(entry: WarmEntry | undefined): boolean {
     entry.suspendState._tag === "Suspending"
   )
 }
+
+const GLOBAL_THIS = "globalThis"
+
+const isUntouchedGlobalThis = (item: CodeMode.SessionBinding) =>
+  item.name === GLOBAL_THIS && item.cellId === "cell-1" && item.lastCell === 1 && item.sizeHint === 0
+
+// Seed an empty per-session `globalThis` bag as a real binding so cell-1 writes persist and cold values unload cleanly.
+const seedGlobalThis = (session: CodeMode.Session<never>) =>
+  session.bindings().some((item) => item.name === GLOBAL_THIS)
+    ? Effect.void
+    : session.eval(`const ${GLOBAL_THIS} = {}`).pipe(Effect.ignore)
 
 function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
   let max = 0
@@ -385,9 +399,16 @@ const unloadCold = (entry: WarmEntry) =>
   Effect.gen(function* () {
     const items = entry.session.bindings()
     entry.cellCounter = Math.max(entry.cellCounter + 1, maxLastCell(items))
-    if (entry.cellCounter <= UNLOAD_AFTER_CELLS) return
     const cutoff = entry.cellCounter - UNLOAD_AFTER_CELLS
-    const stale = items.filter((item) => item.loaded && item.lastCell <= cutoff).map((item) => item.name)
+    const stale = items
+      .filter(
+        (item) =>
+          item.loaded &&
+          !isUntouchedGlobalThis(item) &&
+          (item.sizeHint >= UNLOAD_IMMEDIATE_SIZE_HINT ||
+            (entry.cellCounter > UNLOAD_AFTER_CELLS && item.lastCell <= cutoff)),
+      )
+      .map((item) => item.name)
     if (stale.length === 0) return
     yield* entry.session.unload(stale).pipe(Effect.ignore)
   })
@@ -761,7 +782,9 @@ export const make = Effect.gen(function* () {
       input.lock.epoch === entry.epoch && warm.get(input.sessionID) === entry && !isSuspended(entry)
     if (!isCurrent()) return
     const initialBindings = entry.session.bindings()
-    if (!entry.persisted && entry.cellCounter === 0 && initialBindings.length === 0) {
+    const hasNoUserBindings =
+      initialBindings.length === 0 || (initialBindings.length === 1 && isUntouchedGlobalThis(initialBindings[0]!))
+    if (!entry.persisted && entry.cellCounter === 0 && hasNoUserBindings) {
       entry.dirty = false
       entry.pendingMessageIDs.clear()
       if (isCurrent()) touchWarm(input.sessionID, entry)
@@ -879,7 +902,6 @@ export const make = Effect.gen(function* () {
     sessionID: SessionSchema.ID,
     entry: WarmEntry,
     options: CodeMode.SuspendOptions | undefined,
-    onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>,
   ): Effect.Effect<CodeMode.Suspended, CodeMode.SuspendError> => {
     if (entry.suspendState._tag === "Suspending") return entry.suspendState.shared
     if (entry.suspendState._tag === "Suspended" && entry.suspendState.shared !== undefined) {
@@ -890,18 +912,11 @@ export const make = Effect.gen(function* () {
     entry.suspendState = { _tag: "Suspending", shared }
     const wasWarm = warm.get(sessionID) === entry
     return Effect.suspend(() => {
-      const precheck = onBeforeSuspend === undefined ? Effect.void : onBeforeSuspend([...entry.runs.keys()])
-      return precheck.pipe(
-        Effect.andThen(
-          Effect.suspend(() => {
-            // Detach from warm before session.suspend() starts so concurrent program() calls cannot pick it up.
-            if (warm.get(sessionID) === entry) warm.delete(sessionID)
-            return entry.session.suspend(options)
-          }),
-        ),
-        Effect.tap(() => flushSuspendedOnce(sessionID, entry)),
-      )
+      // Detach from warm before session.suspend() starts so concurrent program() calls cannot pick it up.
+      if (warm.get(sessionID) === entry) warm.delete(sessionID)
+      return entry.session.suspend(options)
     }).pipe(
+      Effect.tap(() => flushSuspendedOnce(sessionID, entry)),
       Effect.onExit((exit) =>
         Effect.suspend(() => {
           if (Exit.isSuccess(exit)) {
@@ -1045,7 +1060,6 @@ export const make = Effect.gen(function* () {
     readonly runID: string
     readonly modeKey: string
     readonly onParseError?: (error: CodeMode.Diagnostic) => CodeMode.Diagnostic
-    readonly onBeforeSuspend?: (activeRunIDs: ReadonlyArray<string>) => Effect.Effect<void, CodeMode.SuspendError>
     readonly prepare: (lock: SessionLock, startEpoch: number) => Effect.Effect<ActiveCell<R>, CodeMode.SnapshotError>
   }): CodeMode.Program<R, CodeMode.SnapshotError> => {
     const started = Deferred.makeUnsafe<ActiveCell<R>, CodeMode.SuspendError>()
@@ -1203,7 +1217,14 @@ export const make = Effect.gen(function* () {
 
             const outcome = formatOutcome(rawOutcome)
             finishedOutcome = outcome
-            if (!blobFailed && lock.epoch === active.entry.epoch) {
+            // Compile/parse failures stop in psychoscript's prepareCell before any JS executes or bindings change;
+            // runtime SyntaxErrors (e.g. JSON.parse, new RegExp) and UnsupportedSyntax carry other kinds and still persist.
+            const failedBeforeRun =
+              rawOutcome.ok === false &&
+              rawOutcome.error.kind === "ParseError" &&
+              rawOutcome.toolCalls.length === 0 &&
+              rawOutcome.logs === undefined
+            if (!blobFailed && !failedBeforeRun && lock.epoch === active.entry.epoch) {
               active.entry.dirty = true
               if (input.messageID !== undefined) active.entry.pendingMessageIDs.add(input.messageID)
             }
@@ -1223,7 +1244,7 @@ export const make = Effect.gen(function* () {
             }
             return formatOutcome(outcome)
           }
-          const suspended = yield* suspendEntryOnce(input.sessionID, active.entry, options, input.onBeforeSuspend)
+          const suspended = yield* suspendEntryOnce(input.sessionID, active.entry, options)
           const settled = currentOutcome()
           if (settled !== undefined && settled.ok !== "suspended") return settled
           if (!snapshotContainsRun(suspended.state, input.runID)) {
@@ -1243,7 +1264,6 @@ export const make = Effect.gen(function* () {
       runID: input.runID,
       modeKey: input.modeKey,
       onParseError: input.onParseError,
-      onBeforeSuspend: input.onBeforeSuspend,
       prepare: (lock, initialEpoch) =>
         Effect.gen(function* () {
           let epoch = initialEpoch
@@ -1317,6 +1337,7 @@ export const make = Effect.gen(function* () {
                     : { _tag: "None" as const }
                 if (restored._tag === "Some") {
                   const session = restored.value as unknown as CodeMode.Session<never>
+                  yield* seedGlobalThis(session)
                   const next = makeWarmEntry({
                     session,
                     runtime: input.runtime,
@@ -1340,12 +1361,14 @@ export const make = Effect.gen(function* () {
 
             // When older-epoch rows may still remain in SQLite, pass undefined so the next save queries and prunes them.
             const tracked = makeStore(input.db, clearedState === "cleared" ? new Set() : undefined)
+            const session = input.runtime.experimental.session(undefined, {
+              extensions: input.extensions,
+              runId: input.runID,
+              store: tracked.store,
+            }) as unknown as CodeMode.Session<never>
+            yield* seedGlobalThis(session)
             const fresh = makeWarmEntry({
-              session: input.runtime.experimental.session(undefined, {
-                extensions: input.extensions,
-                runId: input.runID,
-                store: tracked.store,
-              }) as unknown as CodeMode.Session<never>,
+              session,
               runtime: input.runtime,
               modeKey: input.modeKey,
               store: tracked,
@@ -1377,7 +1400,6 @@ export const make = Effect.gen(function* () {
       messageID: input.messageID,
       runID: input.runID,
       modeKey: input.modeKey,
-      onBeforeSuspend: input.onBeforeSuspend,
       prepare: (lock, initialEpoch) =>
         Effect.gen(function* () {
           const loc = input.location === undefined ? undefined : locationKey(input.location)
