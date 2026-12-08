@@ -89,6 +89,21 @@ describe("MCP attached clients", () => {
     }),
   )
 
+  it.live("give the name back to a configured server added while they're still listed", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      const place = yield* (yield* world).open({ detachGrace: Duration.hours(1) })
+      const first = yield* attach(place, ["first"])
+      yield* first.disconnect
+      const call = place.mcp.callTool({ server: "client", name: "first" }).pipe(Effect.flip)
+      yield* until("the detach", call, (error) => error.message.includes("disconnected"))
+      yield* place.mcp.add("client", remote(server.url))
+      yield* place.settled("client")
+      expect(yield* names(place)).not.toContain("first")
+      expect((yield* place.mcp.callTool({ server: "client", name: "echo" })).content).toBeDefined()
+    }),
+  )
+
   it.live("give their instructions for the model while attached", () =>
     Effect.gen(function* () {
       const place = yield* (yield* world).open({})

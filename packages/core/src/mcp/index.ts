@@ -1085,6 +1085,8 @@ export const layer = (options?: Options) =>
         if (previous) yield* disposeServer(name, previous)
         const entry = makeEntry(name, serverConfig, yield* Clock.currentTimeMillis)
         entries.set(name, entry)
+        // A configured server takes back a name a departed client still holds, as detach would have given it.
+        if (departed.delete(name)) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
         yield* Effect.gen(function* () {
           yield* register(name, entry)
           yield* load(name, entry)
