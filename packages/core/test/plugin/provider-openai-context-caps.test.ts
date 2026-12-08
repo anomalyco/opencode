@@ -5,8 +5,10 @@ import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { ClaudeContextCapsPlugin } from "@opencode/core/plugin/provider/claude-context-caps"
 import { OpenAIContextCapsPlugin } from "@opencode/core/plugin/provider/openai-context-caps"
 import { Provider } from "@opencode/core/provider"
+import { SessionCompaction } from "@opencode/core/session/compaction"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -75,6 +77,42 @@ describe("OpenAIContextCapsPlugin", () => {
 
       expect(yield* limit("gpt-5.6-sol")).toEqual(full)
       expect(yield* limit("gpt-6.1-sol")).toEqual(full)
+    }),
+  )
+})
+
+describe("ClaudeContextCapsPlugin", () => {
+  it.effect("caps 1M Claude models from any provider and leaves smaller windows alone", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models: [string, string, string, number][] = [
+        ["anthropic", "claude-opus-5-5", "claude-opus", 1_000_000],
+        ["openrouter", "anthropic/claude-sonnet-5", "claude-sonnet", 1_000_000],
+        ["anthropic", "claude-haiku-5", "claude-haiku", 200_000],
+        ["openrouter", "google/gemini-4-neon", "gemini", 1_000_000],
+      ]
+      yield* catalog.transform((catalog) => {
+        for (const [providerID, id, family, context] of models)
+          catalog.models.update(Provider.ID.make(providerID), Model.ID.make(id), (model) => {
+            model.family = Model.Family.make(family)
+            model.limit = { context, output: 64_000 }
+          })
+      })
+      const plugin = yield* Plugin.Service
+      yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, "test"))
+
+      const registry = yield* Model.Service
+      const limits = yield* Effect.forEach(models, ([providerID, id]) =>
+        registry.get(Provider.ID.make(providerID), Model.ID.make(id)).pipe(Effect.map((model) => model?.limit)),
+      )
+      const capped = { context: 496_000, input: 432_000, output: 64_000 }
+      expect(limits).toEqual([
+        capped,
+        capped,
+        { context: 200_000, output: 64_000 },
+        { context: 1_000_000, output: 64_000 },
+      ])
+      expect(SessionCompaction.calculateCeiling(capped, undefined)).toBe(367_200)
     }),
   )
 })
