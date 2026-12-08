@@ -11,6 +11,7 @@ pub mod list;
 pub mod migrate;
 pub mod model;
 mod row;
+mod row_actions;
 pub mod source;
 pub mod tabs;
 pub mod view_model;

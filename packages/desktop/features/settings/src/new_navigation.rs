@@ -91,6 +91,21 @@ impl GroupBy {
         }
     }
 
+    /// Group by choices to offer: Server only once there are two servers (`groupBysFor`, `opencode#69103`).
+    pub fn for_servers(servers: usize) -> Vec<Self> {
+        if servers > 1 {
+            Self::ALL.to_vec()
+        } else {
+            vec![Self::None, Self::Status, Self::Project]
+        }
+    }
+
+    /// Grouping the list uses: Server with one server reads as None, while the saved choice returns
+    /// once a second server appears (`effectiveGroupBy`, `opencode#69103`).
+    pub fn effective(self, servers: usize) -> Self {
+        if self == Self::Server && servers < 2 { Self::None } else { self }
+    }
+
     /// Parses persisted `groupBy`; legacy `"manual"` maps to `None` (`settings/model.tsx:416`).
     pub fn parse(v: Option<&str>) -> Self {
         match v {

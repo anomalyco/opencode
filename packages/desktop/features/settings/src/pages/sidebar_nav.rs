@@ -138,9 +138,10 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
             setting(p, "settings-navigation-tab-position", title, t!("navigation.setting.tabPosition.description"), ctrl),
         ));
     } else {
+        let servers = s.servers_inventory().into_iter().filter(|e| !s.server_is_hidden(&e.key)).count();
         let g_title = t!("navigation.setting.groupBy.title");
-        let g_opts = GroupBy::ALL.iter().map(|v| (v.name().to_owned(), v.label().to_owned())).collect();
-        let g_ctrl = select(s, p, "settings-navigation-group-by", g_title, g_opts, nav.group_by.name(), pick_group_by);
+        let g_opts = GroupBy::for_servers(servers).into_iter().map(|v| (v.name().to_owned(), v.label().to_owned())).collect();
+        let g_ctrl = select(s, p, "settings-navigation-group-by", g_title, g_opts, nav.group_by.effective(servers).name(), pick_group_by);
         out.push((
             "settings-navigation-group-by",
             setting(p, "settings-navigation-group-by", g_title, t!("navigation.setting.groupBy.description"), g_ctrl),

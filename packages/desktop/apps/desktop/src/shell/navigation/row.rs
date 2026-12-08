@@ -6,31 +6,16 @@ use opencode_feature_settings::row_layout::{FormItem, ItemForm, RowItem, RowLayo
 use opencode_i18n::{plural, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::popup::{self, Item, Menu};
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::groups::{self, nav_key};
+use super::row_actions::{ACTION_CLEAR_GAP, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
 use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentMore};
 use crate::App;
 use crate::session_menu::{Spot, Target};
-use crate::tabs::pins::{self, PinRef};
 use crate::view::{INSTANT, UI, UI_MED};
 
 const SUB_META: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
-const ACTION_BTN: f32 = 22.0;
-const ACTION_GAP: f32 = 2.0;
-const ACTION_CLEAR_GAP: f32 = 4.0;
-const ROW_END_PAD: f32 = 6.0;
-
-fn visible_action_count(sr: &SessionRow, actions: &[RowAction]) -> usize {
-    actions.iter().filter(|&&a| !(a == RowAction::HideUntilReply && (sr.archived || sr.session.archived))).count()
-}
-
-fn actions_clear(count: usize) -> f32 {
-    if count == 0 { 0.0 } else { count as f32 * ACTION_BTN + (count - 1) as f32 * ACTION_GAP + ACTION_CLEAR_GAP }
-}
-
 /// Dual-layer zero-rebuild hover swap (`sidebar.rs` `action_row` / `sections/row.rs` pattern):
 /// `rest` stays in flow at full width to drive row height; `hovered` overlays inset by
 /// `end_clear` so truncation shifts left of the action bar without rebuilds or layout shifts.
@@ -38,20 +23,6 @@ fn hover_swap(key: &'static str, rest_el: El, hovered_el: El, end_clear: f32) ->
     let hovered = row().key("hovered").pin(Some(0.0), Some(0.0), Some(end_clear), Some(0.0)).center_y().a11y_hidden().group_opacity(0.0, 1.0).child(hovered_el);
     el().key(key).grow(1.0).shrink().min_w(0.0).child(row().key("rest").w_full().center_y().group_opacity(1.0, 0.0).child(rest_el)).child(hovered)
 }
-
-/// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).
-static PIN: rune::Icon = rune::Icon {
-    name: "pin",
-    view: 16.0,
-    body: r#"<path d="M9.5 2.5L13.5 6.5M10.5 3.5L7.5 6.5H5.5L9.5 10.5V8.5L12.5 5.5M7.5 8.5L2.5 13.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
-};
-
-/// Hide-until-reply glyph (eye with diagonal slash, matching `packages/ui/src/icons/catalog.ts` eye).
-static EYE_OFF: rune::Icon = rune::Icon {
-    name: "eye-off",
-    view: 16.0,
-    body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
-};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_row(
@@ -289,13 +260,20 @@ fn item_shows(sr: &SessionRow, ctx: &LayoutCtx<'_>, item: RowItem) -> bool {
 }
 
 /// Beside a project name, the branch name shows in full or not at all: only the project name
-/// truncates, and when the branch name can't fit too it wraps out of the clipped line, leaving
-/// its icon (`fitsBranch`, `packages/app/src/shell/navigation/row.tsx`, `opencode#69104`).
-fn fits_branch(ctx: &LayoutCtx<'_>, line: &[RowItem]) -> bool {
-    line.contains(&RowItem::ProjectName)
-        && line.contains(&RowItem::Branch)
-        && !line.contains(&RowItem::Title)
-        && ctx.layout.form(FormItem::Branch) == ItemForm::Name
+/// truncates, and when the branch name can't fit too it wraps out of a clipped run from
+/// `ProjectName` to `Branch`, leaving its icon. Only `Worktree` may sit between them so items
+/// outside the run (status, time, subagents) keep their place (`branchRun`, `opencode#69106`,
+/// `opencode#69110`).
+fn branch_run(ctx: &LayoutCtx<'_>, line: &[RowItem]) -> Option<(usize, usize)> {
+    if line.contains(&RowItem::Title) || ctx.layout.form(FormItem::Branch) != ItemForm::Name {
+        return None;
+    }
+    let start = line.iter().position(|&x| x == RowItem::ProjectName)?;
+    let end = line.iter().position(|&x| x == RowItem::Branch)?;
+    if start >= end || !line[start + 1..end].iter().all(|&x| x == RowItem::Worktree) {
+        return None;
+    }
+    Some((start, end + 1))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -308,6 +286,7 @@ fn push_layout_item(
     item: RowItem,
     title: &str,
     include_spinner: bool,
+    in_run: bool,
     out: &mut Vec<El>,
 ) {
     let info = &sr.session;
@@ -342,7 +321,7 @@ fn push_layout_item(
         }
         RowItem::ProjectName if !ctx.under_project && !info.project_name.is_empty() => {
             let label = text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate();
-            let min_w = if fits_branch(ctx, line) {
+            let min_w = if in_run {
                 let natural = rune::text::measure(&info.project_name, &[], SUB_META, None).0
                     + if ctx.named_project { 20.0 } else { 0.0 };
                 natural.min(56.0)
@@ -367,7 +346,7 @@ fn push_layout_item(
         RowItem::ProjectName => {}
         RowItem::Branch => {
             let Some(br) = info.branch.as_ref() else { return };
-            if fits_branch(ctx, line) {
+            if in_run {
                 out.push(
                     el().size(14.0, 16.0)
                         .center()
@@ -392,6 +371,10 @@ fn push_layout_item(
             if let Some(wt) = info.worktree.as_ref() {
                 let mut r = row().gap(3.0).center_y().shrink().min_w(0.0).child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted));
                 if ctx.layout.form(FormItem::Worktree) == ItemForm::Name {
+                    if in_run {
+                        // In the branch run a long worktree name truncates instead of wrapping out (`opencode#69106`).
+                        r = r.max_w(96.0);
+                    }
                     r = r.child(text(wt.clone()).font(SUB_META).color(p.faint).truncate());
                 } else {
                     r = r.help(wt.clone()).help_above();
@@ -494,8 +477,35 @@ fn render_session_row(
             let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
             for (line_idx, line) in lines.iter().enumerate() {
                 let mut cells: Vec<El> = Vec::with_capacity(line.len() + 2);
-                for &item in line {
-                    push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, &mut cells);
+                if let Some((start, end)) = branch_run(&ctx, line) {
+                    for &item in &line[..start] {
+                        push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, false, &mut cells);
+                    }
+                    let mut run_cells: Vec<El> = Vec::with_capacity(end - start + 1);
+                    for &item in &line[start..end] {
+                        push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, true, &mut run_cells);
+                    }
+                    if !run_cells.is_empty() {
+                        cells.push(
+                            row()
+                                .key("nav-branch-run")
+                                .h(16.0)
+                                .min_w(80.0)
+                                .shrink()
+                                .gap(6.0)
+                                .center_y()
+                                .wrap()
+                                .clip_soft(0.0)
+                                .children(run_cells),
+                        );
+                    }
+                    for &item in &line[end..] {
+                        push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, false, &mut cells);
+                    }
+                } else {
+                    for &item in line {
+                        push_layout_item(s, p, sr, &ctx, line, item, &title, include_spinner, false, &mut cells);
+                    }
                 }
                 if line_idx == 0 {
                     if !line.contains(&RowItem::Title) {
@@ -510,11 +520,7 @@ fn render_session_row(
                     }
                 }
                 if !cells.is_empty() {
-                    let mut line_row = row().w_full().gap(6.0).center_y();
-                    if fits_branch(&ctx, line) {
-                        line_row = line_row.h(16.0).wrap().clip_soft(0.0);
-                    }
-                    stack = stack.child(line_row.children(cells));
+                    stack = stack.child(row().w_full().gap(6.0).center_y().children(cells));
                 }
             }
             if sr.hidden_until_reply {
@@ -645,155 +651,4 @@ fn render_session_row(
         );
     }
     wrap
-}
-
-fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], always_show: bool) -> Option<El> {
-    let mut bar = row().key("nav-actions").gap(ACTION_GAP).center_y();
-    let mut count = 0usize;
-    for &act in actions {
-        if act == RowAction::HideUntilReply && (sr.archived || sr.session.archived) {
-            continue;
-        }
-        count += 1;
-        let (srv, id, uid, activity, pinned, archived) = (
-            sr.session.server.clone(),
-            sr.session.id.clone(),
-            sr.uid().to_owned(),
-            sr.session.activity,
-            sr.pinned,
-            sr.archived,
-        );
-        let (glyph, label) = match act {
-            RowAction::Archive => (&ic::ARCHIVE, if archived { t!("navigation.rowAction.undo.archive") } else { t!("navigation.rowAction.archive") }),
-            RowAction::Pin => (&PIN, if pinned { t!("navigation.rowAction.undo.pin") } else { t!("navigation.rowAction.pin") }),
-            RowAction::MarkRead => (&ic::CHECK, if sr.status == Status::Unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
-            RowAction::HideUntilReply => (&EYE_OFF, t!("navigation.rowAction.hideUntilReply")),
-        };
-        let btn = el()
-            .key(format!("nav-act-{}-{}", act.name(), sr.uid()))
-            .role("button")
-            .label_static(label)
-            .help(label)
-            .focusable(true)
-            .size(ACTION_BTN, ACTION_BTN)
-            .radius(4.0)
-            .center()
-            .focus_inset(p)
-            .hover(p.layer2)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                match act {
-                    RowAction::Archive => {
-                        if archived {
-                            crate::session_menu::preferences::show_again(s, &srv, &id);
-                            crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&id));
-                        } else {
-                            super::archive::select_next_if_current(s, &uid, tx);
-                            crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&id, tx));
-                        }
-                    }
-                    RowAction::Pin => {
-                        let r = PinRef::new(srv.clone(), id.clone());
-                        pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
-                    }
-                    RowAction::MarkRead => {
-                        let target = Target::on(&srv, &id, Spot::Row);
-                        let cmd = if crate::session_menu::unread::manual(s, &srv, &id) { "read" } else { "unread" };
-                        crate::session_menu::run(s, &target, cmd, tx);
-                    }
-                    RowAction::HideUntilReply => {
-                        super::archive::select_next_if_current(s, &uid, tx);
-                        crate::session_menu::preferences::hide_until_reply(s, &srv, &id, activity);
-                    }
-                }
-            })
-            .child(icon(glyph, 13.0).color(p.icon_muted));
-        bar = bar.child(btn);
-    }
-    if count == 0 {
-        return None;
-    }
-    if always_show {
-        Some(bar)
-    } else {
-        Some(bar.pin(None, Some(0.0), Some(ROW_END_PAD), Some(0.0)).group_opacity(0.0, 1.0))
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn open_session_menu(
-    s: &mut App,
-    server: &opencode_kit::servers::ServerKey,
-    id: &str,
-    uid: &str,
-    activity: i64,
-    pinned: bool,
-    archived: bool,
-    press: rune::PointerPress,
-    tx: &mut Tx,
-) {
-    crate::session_menu::hydrate(s);
-    let target = Target::on(server, id, Spot::Row);
-    let key = nav_key(server, id);
-    let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
-    let subagent = crate::servers::runtime::with_server(s, server, |s| s.session(id).is_some_and(|i| i.parent.is_some())).unwrap_or(false);
-    let read = crate::servers::runtime::with_server(s, server, |s| {
-        crate::session_menu::lines(s, &target).into_iter().find_map(|line| match line {
-            crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread") => Some(Item::new(i.id, i.title)),
-            _ => None,
-        })
-    })
-    .flatten();
-    let copy_sub = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::copy::submenu(s, server, id)).flatten();
-    let mut menu = Menu::new(t!("command.category.session"))
-        .item(Item::new("rename", t!("common.rename")).enabled(!regenerating))
-        .item(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(!subagent && !regenerating))
-        .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
-    for line in groups::group_menu_lines(s, &key) {
-        if let crate::session_menu::Line::Sub { id: sid, title, menu: sub } = line {
-            menu = menu.submenu(sid, title, sub);
-        }
-    }
-    menu = menu.items(read).separator();
-    if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub }) = copy_sub {
-        menu = menu.submenu(sid, title, sub);
-    }
-    menu = menu
-        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)))
-        .separator()
-        .items((!archived).then(|| Item::new("hide-until-reply", t!("navigation.rowAction.hideUntilReply"))))
-        .item(if archived { Item::new("unarchive", t!("sidebar.inbox.unarchive")) } else { Item::new("archive", t!("common.archive")) })
-        .item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
-    let (srv, sid, row_uid) = (server.clone(), id.to_owned(), uid.to_owned());
-    s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
-    tx.instant();
-    popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
-        s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
-        tx.instant();
-        let Some(picked) = picked else { return };
-        if groups::run_group_menu(s, &key, picked) {
-            return;
-        }
-        match picked {
-            "rename" => s.open_rename_dialog(&target),
-            "pin" => {
-                let r = PinRef::new(srv.clone(), sid.clone());
-                pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
-            }
-            "hide-until-reply" => {
-                super::archive::select_next_if_current(s, &row_uid, tx);
-                crate::session_menu::preferences::hide_until_reply(s, &srv, &sid, activity);
-            }
-            "archive" => {
-                super::archive::select_next_if_current(s, &row_uid, tx);
-                crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&sid, tx));
-            }
-            "unarchive" => {
-                crate::session_menu::preferences::show_again(s, &srv, &sid);
-                crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&sid));
-            }
-            "delete" => s.ask_delete_on(&srv, &sid),
-            other => crate::session_menu::run(s, &target, other, tx),
-        }
-    });
 }

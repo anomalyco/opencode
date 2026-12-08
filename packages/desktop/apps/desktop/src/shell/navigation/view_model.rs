@@ -330,7 +330,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             .collect()
     };
 
-    match settings.group_by {
+    match settings.group_by.effective(input.servers.len()) {
         GroupBy::None => {
             specs.push(Spec { id: "main".into(), kind: SectionKind::Main, heading: None, entries: SpecEntries::Sessions(build_entries(ungrouped_sessions, &cmp_recent)) });
         }

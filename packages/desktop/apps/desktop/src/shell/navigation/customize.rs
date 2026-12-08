@@ -15,10 +15,12 @@ const ANCHOR: &str = "navigation-view";
 
 fn build_menu(s: &App) -> Menu {
     let nav = &s.settings.new_navigation;
+    let servers = crate::servers::registry::visible(s).len();
+    let eff_group = nav.group_by.effective(servers);
 
-    let group_by = GroupBy::ALL.iter().fold(
+    let group_by = GroupBy::for_servers(servers).into_iter().fold(
         Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0),
-        |m, &g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == nav.group_by)),
+        |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
     );
 
     let mut row_details = RowDetails::ALL.iter().fold(
@@ -49,7 +51,7 @@ fn build_menu(s: &App) -> Menu {
         .align(Align::End)
         .min_width(220.0)
         .gap(4.0)
-        .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), nav.group_by.label(), group_by)
+        .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
         .submenu_value(
             "navv:rowDetails",
             t!("navigation.setting.rowDetails.title"),

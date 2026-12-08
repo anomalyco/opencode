@@ -1,0 +1,194 @@
+//! Inline row action buttons and session context menu for New navigation rows
+//! (`packages/app/src/shell/navigation/row-actions.tsx`, `opencode#67793`).
+
+use opencode_feature_settings::new_navigation::RowAction;
+use opencode_i18n::t;
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Pal;
+use opencode_ui::popup::{self, Item, Menu};
+use rune::{El, Tx, el, icon, row};
+use rune_theme_opencode::icons as ic;
+
+use super::groups::{self, nav_key};
+use super::view_model::{SessionRow, Status};
+use crate::App;
+use crate::session_menu::{Spot, Target};
+use crate::tabs::pins::{self, PinRef};
+
+pub(super) const ACTION_BTN: f32 = 22.0;
+pub(super) const ACTION_GAP: f32 = 2.0;
+pub(super) const ACTION_CLEAR_GAP: f32 = 4.0;
+pub(super) const ROW_END_PAD: f32 = 6.0;
+
+pub(super) fn visible_action_count(sr: &SessionRow, actions: &[RowAction]) -> usize {
+    actions.iter().filter(|&&a| !(a == RowAction::HideUntilReply && (sr.archived || sr.session.archived))).count()
+}
+
+pub(super) fn actions_clear(count: usize) -> f32 {
+    if count == 0 { 0.0 } else { count as f32 * ACTION_BTN + (count - 1) as f32 * ACTION_GAP + ACTION_CLEAR_GAP }
+}
+
+/// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).
+static PIN: rune::Icon = rune::Icon {
+    name: "pin",
+    view: 16.0,
+    body: r#"<path d="M9.5 2.5L13.5 6.5M10.5 3.5L7.5 6.5H5.5L9.5 10.5V8.5L12.5 5.5M7.5 8.5L2.5 13.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// Hide-until-reply glyph (eye with diagonal slash, matching `packages/ui/src/icons/catalog.ts` eye).
+static EYE_OFF: rune::Icon = rune::Icon {
+    name: "eye-off",
+    view: 16.0,
+    body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], always_show: bool) -> Option<El> {
+    let mut bar = row().key("nav-actions").gap(ACTION_GAP).center_y();
+    let mut count = 0usize;
+    for &act in actions {
+        if act == RowAction::HideUntilReply && (sr.archived || sr.session.archived) {
+            continue;
+        }
+        count += 1;
+        let (srv, id, uid, activity, pinned, archived) = (
+            sr.session.server.clone(),
+            sr.session.id.clone(),
+            sr.uid().to_owned(),
+            sr.session.activity,
+            sr.pinned,
+            sr.archived,
+        );
+        let (glyph, label) = match act {
+            RowAction::Archive => (&ic::ARCHIVE, if archived { t!("navigation.rowAction.undo.archive") } else { t!("navigation.rowAction.archive") }),
+            RowAction::Pin => (&PIN, if pinned { t!("navigation.rowAction.undo.pin") } else { t!("navigation.rowAction.pin") }),
+            RowAction::MarkRead => (&ic::CHECK, if sr.status == Status::Unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
+            RowAction::HideUntilReply => (&EYE_OFF, t!("navigation.rowAction.hideUntilReply")),
+        };
+        let btn = el()
+            .key(format!("nav-act-{}-{}", act.name(), sr.uid()))
+            .role("button")
+            .label_static(label)
+            .help(label)
+            .focusable(true)
+            .size(ACTION_BTN, ACTION_BTN)
+            .radius(4.0)
+            .center()
+            .focus_inset(p)
+            .hover(p.layer2)
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                match act {
+                    RowAction::Archive => {
+                        if archived {
+                            crate::session_menu::preferences::show_again(s, &srv, &id);
+                            crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&id));
+                        } else {
+                            super::archive::select_next_if_current(s, &uid, tx);
+                            crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&id, tx));
+                        }
+                    }
+                    RowAction::Pin => {
+                        let r = PinRef::new(srv.clone(), id.clone());
+                        pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
+                    }
+                    RowAction::MarkRead => {
+                        let target = Target::on(&srv, &id, Spot::Row);
+                        let cmd = if crate::session_menu::unread::manual(s, &srv, &id) { "read" } else { "unread" };
+                        crate::session_menu::run(s, &target, cmd, tx);
+                    }
+                    RowAction::HideUntilReply => {
+                        super::archive::select_next_if_current(s, &uid, tx);
+                        crate::session_menu::preferences::hide_until_reply(s, &srv, &id, activity);
+                    }
+                }
+            })
+            .child(icon(glyph, 13.0).color(p.icon_muted));
+        bar = bar.child(btn);
+    }
+    if count == 0 {
+        return None;
+    }
+    if always_show {
+        Some(bar)
+    } else {
+        Some(bar.pin(None, Some(0.0), Some(ROW_END_PAD), Some(0.0)).group_opacity(0.0, 1.0))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_session_menu(
+    s: &mut App,
+    server: &opencode_kit::servers::ServerKey,
+    id: &str,
+    uid: &str,
+    activity: i64,
+    pinned: bool,
+    archived: bool,
+    press: rune::PointerPress,
+    tx: &mut Tx,
+) {
+    crate::session_menu::hydrate(s);
+    let target = Target::on(server, id, Spot::Row);
+    let key = nav_key(server, id);
+    let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
+    let subagent = crate::servers::runtime::with_server(s, server, |s| s.session(id).is_some_and(|i| i.parent.is_some())).unwrap_or(false);
+    let read = crate::servers::runtime::with_server(s, server, |s| {
+        crate::session_menu::lines(s, &target).into_iter().find_map(|line| match line {
+            crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread") => Some(Item::new(i.id, i.title)),
+            _ => None,
+        })
+    })
+    .flatten();
+    let copy_sub = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::copy::submenu(s, server, id)).flatten();
+    let mut menu = Menu::new(t!("command.category.session"))
+        .item(Item::new("rename", t!("common.rename")).enabled(!regenerating))
+        .item(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(!subagent && !regenerating))
+        .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
+    for line in groups::group_menu_lines(s, &key) {
+        if let crate::session_menu::Line::Sub { id: sid, title, menu: sub } = line {
+            menu = menu.submenu(sid, title, sub);
+        }
+    }
+    menu = menu.items(read).separator();
+    if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub }) = copy_sub {
+        menu = menu.submenu(sid, title, sub);
+    }
+    menu = menu
+        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)))
+        .separator()
+        .items((!archived).then(|| Item::new("hide-until-reply", t!("navigation.rowAction.hideUntilReply"))))
+        .item(if archived { Item::new("unarchive", t!("sidebar.inbox.unarchive")) } else { Item::new("archive", t!("common.archive")) })
+        .item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
+    let (srv, sid, row_uid) = (server.clone(), id.to_owned(), uid.to_owned());
+    s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
+    tx.instant();
+    popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
+        s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
+        tx.instant();
+        let Some(picked) = picked else { return };
+        if groups::run_group_menu(s, &key, picked) {
+            return;
+        }
+        match picked {
+            "rename" => s.open_rename_dialog(&target),
+            "pin" => {
+                let r = PinRef::new(srv.clone(), sid.clone());
+                pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
+            }
+            "hide-until-reply" => {
+                super::archive::select_next_if_current(s, &row_uid, tx);
+                crate::session_menu::preferences::hide_until_reply(s, &srv, &sid, activity);
+            }
+            "archive" => {
+                super::archive::select_next_if_current(s, &row_uid, tx);
+                crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&sid, tx));
+            }
+            "unarchive" => {
+                crate::session_menu::preferences::show_again(s, &srv, &sid);
+                crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&sid));
+            }
+            "delete" => s.ask_delete_on(&srv, &sid),
+            other => crate::session_menu::run(s, &target, other, tx),
+        }
+    });
+}
