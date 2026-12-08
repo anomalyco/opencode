@@ -64,14 +64,14 @@ const RemoteModel = Schema.Struct({
 const Response = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 const decodeModel = Schema.decodeUnknownOption(RemoteModel)
 const Metadata = Schema.Struct({
-  auto: Schema.optional(
-    Schema.Struct({
-      tiers: Schema.Array(
-        Schema.Struct({ id: Schema.String, type: Schema.String, status: Schema.Struct({ enabled: Schema.Boolean }) }),
-      ),
-    }),
-  ),
+  auto: Schema.optional(Schema.Struct({ tiers: Schema.Array(Schema.Unknown) })),
 })
+const decodeTier = Schema.decodeUnknownOption(
+  Schema.Struct({ id: Schema.String, type: Schema.String, status: Schema.Struct({ enabled: Schema.Boolean }) }),
+)
+
+/** The tiers Copilot offered before `/meta` listed them per account. */
+export const standardTiers = ["efficiency", "balance", "intelligence"]
 
 export const loadTiers = Effect.fn("CopilotModels.loadTiers")(function* (
   http: HttpClient.HttpClient,
@@ -83,11 +83,17 @@ export const loadTiers = Effect.fn("CopilotModels.loadTiers")(function* (
   )
   // Older deployments have no discovery endpoint, so offer the standard tiers. /auto accepts unknown tiers and routes
   // them untiered, so this list is what limits the choices.
-  if (response.status === 404 || response.status === 405) return ["efficiency", "balance", "intelligence"]
+  if (response.status === 404 || response.status === 405) return standardTiers
   const metadata = yield* HttpClientResponse.filterStatusOk(response).pipe(
     Effect.flatMap(HttpClientResponse.schemaBodyJson(Metadata)),
   )
-  return metadata.auto?.tiers.flatMap((tier) => (tier.type === "auto" && tier.status.enabled ? [tier.id] : [])) ?? []
+  // Skip tiers this client can't read rather than losing the whole list, as for /models.
+  return (
+    metadata.auto?.tiers.flatMap((value) => {
+      const tier = Option.getOrUndefined(decodeTier(value))
+      return tier?.type === "auto" && tier.status.enabled ? [tier.id] : []
+    }) ?? []
+  )
 })
 
 type RemoteModel = typeof RemoteModel.Type

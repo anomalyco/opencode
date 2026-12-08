@@ -875,14 +875,7 @@ describe("GithubCopilotPlugin", () => {
         id: Model.ID.make("routed"),
       })
       yield* resolve("efficiency")
-      expect(picks).toEqual([
-        {
-          prompt: "",
-          tier: "efficiency",
-          multi_turn: { routing_intent: "anchor", turns_since_anchor: 0 },
-          hydra_rl_multi_turn: {},
-        },
-      ])
+      expect(picks).toEqual([{ prompt: "", tier: "efficiency" }])
       yield* resolve("intelligence")
       expect(picks).toHaveLength(2)
       expect(picks.at(-1)).toMatchObject({ tier: "intelligence" })
@@ -902,20 +895,39 @@ describe("GithubCopilotPlugin", () => {
       const rejected = yield* resolve("balance").pipe(Effect.exit)
       expect(String(rejected)).toContain("not enabled for this account")
       expect(picks).toHaveLength(3)
-      state.available = false
-      const failed = yield* resolve("intelligence").pipe(Effect.exit)
-      expect(String(failed)).toContain("could not select tier 'intelligence'")
+      yield* resolve("intelligence")
       expect(picks).toHaveLength(4)
+      // After compaction, a failed route keeps the last pick while its token is valid and the next request tries again.
+      yield* hooks.trigger("session", "compaction", {
+        sessionID: ids.parent,
+        agent: Agent.ID.make("compaction"),
+        model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("routed") }),
+        system: [],
+        messages: [],
+        options: {},
+        tools: {},
+      })
+      state.available = false
+      expect((yield* resolve("intelligence")).model.id).toBe(Model.ID.make("routed"))
+      yield* resolve("intelligence")
+      expect(picks).toHaveLength(6)
+      const failed = yield* resolve("intelligence", ids.child).pipe(Effect.exit)
+      expect(String(failed)).toContain("could not select tier 'intelligence'")
+      const untieredFailure = yield* resolve(undefined, ids.child).pipe(Effect.exit)
+      expect(String(untieredFailure)).toContain("Copilot Auto could not select a model")
+      expect(picks).toHaveLength(8)
+      // Until the account's tiers are known, the standard ones are offered and left to the router.
+      state.available = true
       state.metadata = false
       state.listed = false
       yield* connect({ apiEndpoint: "https://copilot-unavailable.test" })
       yield* advance(() => state.listed)
       yield* drain
-      const unverified = yield* resolve("efficiency").pipe(Effect.exit)
-      expect(String(unverified)).toContain("Could not verify Copilot Auto tier availability")
-      expect(picks).toHaveLength(4)
-      const untieredFailure = yield* resolve(undefined, ids.child).pipe(Effect.exit)
-      expect(String(untieredFailure)).toContain("Copilot Auto could not select a model")
+      expect(
+        required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("auto"))).variants.map((v) => v.id),
+      ).toEqual(["efficiency", "balance", "intelligence"].map((tier) => Model.VariantID.make(tier)))
+      expect((yield* resolve("balance", ids.child)).model.id).toBe(Model.ID.make("routed"))
+      expect(picks.at(-1)).toEqual({ prompt: "", tier: "balance" })
     }),
   )
 

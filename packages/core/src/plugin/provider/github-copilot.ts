@@ -51,6 +51,8 @@ const AutoRoute = Schema.Struct({
   expires_at: Schema.Number,
   selected_model: Schema.Struct({ id: Schema.String }),
 })
+// `reroute` asks for a new pick on the next request while keeping this one if routing fails.
+type SessionRoute = { model: string; account: string; tier?: string; token?: string; until: number; reroute?: boolean }
 const JsonBody = Schema.fromJsonString(Schema.Unknown)
 const decodeBody = Schema.decodeUnknownOption(JsonBody)
 
@@ -171,11 +173,9 @@ export const GithubCopilotPlugin = define({
     const http = yield* HttpClient.HttpClient
     const outbound = yield* FetchHttpClient.Fetch
     // Each Session keeps the model Copilot's Auto router picked until its token nears expiry, the Session is compacted,
-    // or the account changes. The token unlocks the pick and its Auto discount; Copilot rejects it for any other model.
-    const routes = new Map<
-      Session.ID,
-      { model: string; account: string; tier?: string; token?: string; until: number }
-    >()
+    // its Auto tier changes or the account changes. The token unlocks the pick and its Auto discount; Copilot rejects it
+    // for any other model.
+    const routes = new Map<Session.ID, SessionRoute>()
     // The endpoint saved at login serves requests until the first refresh reads the account's current one, so an
     // Enterprise login doesn't send its token to the public host while that refresh is still running.
     const login = yield* credentialSettings(ctx, "github-copilot", (value) =>
@@ -258,12 +258,19 @@ export const GithubCopilotPlugin = define({
               .get({
                 key: `${key}:tiers`,
                 ...options,
-                load: CopilotModels.loadTiers(http, url, {
-                  ...headers,
-                  Authorization: `Bearer ${credential.refresh}`,
-                  "User-Agent": App.useragent(ctx.app),
-                  "X-GitHub-Api-Version": apiVersion,
-                }).pipe(Effect.timeout("5 seconds")),
+                load: ctx.integration.connection.resolve(connection).pipe(
+                  Effect.flatMap((current) =>
+                    current?.type === "oauth"
+                      ? CopilotModels.loadTiers(http, url, {
+                          ...headers,
+                          Authorization: `Bearer ${current.refresh}`,
+                          "User-Agent": App.useragent(ctx.app),
+                          "X-GitHub-Api-Version": apiVersion,
+                        })
+                      : Effect.fail(new Error("GitHub Copilot connection has no OAuth credential")),
+                  ),
+                  Effect.timeout("5 seconds"),
+                ),
               })
               .pipe(Effect.orElseSucceed(() => undefined)),
           },
@@ -298,7 +305,8 @@ export const GithubCopilotPlugin = define({
       const loaded = discovered.current
       const url = loaded.baseURL ?? (typeof login.settings.baseURL === "string" ? login.settings.baseURL : baseURL())
       if (loaded.models) {
-        const router = CopilotModels.autoModel(url, loaded.models, loaded.tiers)
+        // Until the account's tiers are known, offer the standard ones and let Copilot's router check them.
+        const router = CopilotModels.autoModel(url, loaded.models, loaded.tiers ?? CopilotModels.standardTiers)
         evt.add({
           info: item.provider,
           models: [
@@ -353,7 +361,11 @@ export const GithubCopilotPlugin = define({
         }),
       { providerID: Provider.ID.githubCopilot },
     )
-    const route = Effect.fn("GithubCopilotPlugin.route")(function* (sessionID: Session.ID, tier?: string) {
+    const route = Effect.fn("GithubCopilotPlugin.route")(function* (
+      sessionID: Session.ID,
+      tier: string | undefined,
+      previous: SessionRoute | undefined,
+    ) {
       const loaded = discovered.current
       if (!loaded.baseURL || !loaded.token || !loaded.models) return
       const user = yield* ctx.session.context({ sessionID }).pipe(
@@ -373,9 +385,7 @@ export const GithubCopilotPlugin = define({
             HttpClientRequest.bodyJsonUnsafe({
               prompt: user?.text ?? "",
               ...(user?.files?.some((file) => file.mime.startsWith("image/")) ? { has_image: true } : {}),
-              ...(tier
-                ? { tier, multi_turn: { routing_intent: "anchor", turns_since_anchor: 0 }, hydra_rl_multi_turn: {} }
-                : {}),
+              ...(tier ? { tier } : {}),
             }),
           ),
         )
@@ -383,23 +393,28 @@ export const GithubCopilotPlugin = define({
           Effect.flatMap(HttpClientResponse.schemaBodyJson(AutoRoute)),
           Effect.timeout("5 seconds"),
           Effect.tapError((cause) => Effect.logWarning("Copilot Auto routing failed", { cause })),
-          Effect.catch((cause) =>
-            tier
-              ? Effect.die(new Error(`Copilot Auto could not select tier '${tier}'`, { cause }))
-              : Effect.succeed(undefined),
-          ),
+          Effect.option,
         )
       const now = yield* Clock.currentTimeMillis
-      if (picked && loaded.models.has(picked.selected_model.id))
+      if (Option.isSome(picked) && loaded.models.has(picked.value.selected_model.id))
         return {
-          model: picked.selected_model.id,
+          model: picked.value.selected_model.id,
           account: loaded.token,
           tier,
-          token: picked.session_token,
+          token: picked.value.session_token,
           // Route again before the token can expire mid-request.
-          until: picked.expires_at * 1000 - 5 * 60_000,
+          until: picked.value.expires_at * 1000 - 5 * 60_000,
         }
-      if (tier) return yield* Effect.die(new Error(`Copilot Auto tier '${tier}' selected an unavailable model`))
+      // Keep the last pick while its token is valid, like Copilot's own clients, and try routing again next request.
+      if (previous) return previous
+      if (tier)
+        return yield* Effect.die(
+          new Error(
+            Option.isSome(picked)
+              ? `Copilot Auto tier '${tier}' selected an unavailable model`
+              : `Copilot Auto could not select tier '${tier}'`,
+          ),
+        )
       const models = Array.from(loaded.models.values())
       const fallback =
         models.find((model) => model.is_chat_fallback) ?? models.find((model) => model.billing?.auto_discount)
@@ -415,20 +430,16 @@ export const GithubCopilotPlugin = define({
           // Titles use Copilot's utility model, so they never route.
           if (evt.model.id !== CopilotModels.auto || evt.kind === "title") return
           const tier = evt.model.variant === "default" ? undefined : evt.model.variant
-          if (tier && !discovered.current.tiers?.includes(tier))
-            return yield* Effect.die(
-              new Error(
-                discovered.current.tiers
-                  ? `Copilot Auto tier '${tier}' is not enabled for this account`
-                  : "Could not verify Copilot Auto tier availability",
-              ),
-            )
+          // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
+          if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))
+            return yield* Effect.die(new Error(`Copilot Auto tier '${tier}' is not enabled for this account`))
           const now = yield* Clock.currentTimeMillis
           const cached = routes.get(evt.sessionID)
-          const current =
+          const usable =
             cached && cached.until > now && cached.account === discovered.current.token && cached.tier === tier
               ? cached
-              : yield* route(evt.sessionID, tier)
+              : undefined
+          const current = usable && !usable.reroute ? usable : yield* route(evt.sessionID, tier, usable)
           if (!current) return
           for (const [id, route] of routes) if (route.until <= now) routes.delete(id)
           routes.set(evt.sessionID, current)
@@ -443,7 +454,7 @@ export const GithubCopilotPlugin = define({
       (evt) =>
         Effect.sync(() => {
           const route = routes.get(evt.sessionID)
-          if (route) route.until = 0
+          if (route) route.reroute = true
         }),
       { providerID: Provider.ID.githubCopilot },
     )
