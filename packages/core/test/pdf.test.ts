@@ -61,4 +61,12 @@ describe("Pdf.needsPassword", () => {
     const pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R/Encrypt 3 0 R>>\n%%EOF\n"
     expect(Pdf.needsPassword(Buffer.from(pdf))).toBe(false)
   })
+
+  test("ignores non-array /ID entries after the trailer", async () => {
+    const pdf = Buffer.concat([
+      await fixture("owner-aes128"),
+      Buffer.from("\n99 0 obj\n<< /Type /StructElem /S /P /ID (elem-1) >>\nendobj\n"),
+    ])
+    expect(Pdf.needsPassword(pdf)).toBe(false)
+  })
 })

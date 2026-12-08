@@ -142,7 +142,7 @@ describe("Open Responses-compatible route", () => {
           role: "user",
           content: [{ type: "input_file", filename: "input.pdf", file_data: pdf }],
         },
-        { type: "function_call", call_id: "call_1", name: "read", arguments: "{}" },
+        { type: "function_call", call_id: "call_1", name: "read", arguments: "{}", status: "completed" },
         {
           type: "function_call_output",
           call_id: "call_1",
@@ -230,7 +230,7 @@ describe("Open Responses-compatible route", () => {
       )
 
       expect(prepared.body.input).toEqual([
-        { type: "function_call", call_id: "call_1", name: "crm_lookup", namespace: undefined, arguments: "{}" },
+        { type: "function_call", call_id: "call_1", name: "crm_lookup", namespace: undefined, arguments: "{}", status: "completed" },
         { type: "function_call_output", call_id: "call_1", output: "done" },
       ])
     }),

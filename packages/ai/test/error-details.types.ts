@@ -14,6 +14,7 @@ export type Checks = [
       | "quota-exceeded"
       | "context-overflow"
       | "payload-too-large"
+      | "media-limit"
       | "invalid-reasoning"
       | "invalid-request"
       | "auth"
@@ -39,6 +40,7 @@ export const narrowing = (details: AIErrorDetails) => {
       return [details.status, details.code, details.retryAfterMs]
     case "context-overflow":
     case "payload-too-large":
+    case "media-limit":
     case "invalid-reasoning":
     case "auth":
     case "content-filter":

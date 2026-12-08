@@ -28,8 +28,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
         "Playback",
         &[
             ("space", "Play or pause"),
-            ("← →", "Seek 5 seconds"),
-            ("⇧← ⇧→", "Seek 1 second"),
+            ("⇧← ⇧→", "Seek 5 seconds"),
             (", .", "Step one frame"),
             ("0–9", "Jump to 0–90%"),
             ("↑ ↓", "Volume"),
@@ -37,21 +36,14 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("l", "Loop"),
         ],
     ),
-    (
-        "Navigate",
-        &[
-            ("[ ]", "Previous or next"),
-            ("← →", "Previous or next image"),
-            ("p", "Picture-in-picture"),
-            ("esc", "Close"),
-        ],
-    ),
+    ("Navigate", &[("← →", "Previous or next"), ("p", "Picture-in-picture"), ("esc", "Close")]),
     (
         "View",
         &[
             ("+ -", "Zoom"),
             ("f", "Fit, fill, actual size"),
             ("r", "Reset zoom"),
+            ("⇧← ⇧→", "Pan a zoomed picture"),
             ("drag", "Pan a zoomed picture"),
             ("i", "Details"),
             ("c", "Copy path"),
@@ -115,7 +107,7 @@ pub struct Viewer {
     transport_row: View,
     toggles: RefCell<Option<Toggles>>,
     filmstrip: View,
-    cards: RefCell<Vec<Card>>,
+    cards: RefCell<Vec<Rc<Card>>>,
     osd: RefCell<Option<(View, Text, TimerId)>>,
     info: RefCell<Option<(View, Vec<Text>)>>,
     keys: RefCell<Option<(View, View, usize)>>,
@@ -166,6 +158,7 @@ pub fn close(tui: &Tui) {
     super::pip::covered(tui, false);
     super::invalidate(tui);
     tui.app.request_redraw();
+    crate::features::release::freed(&tui.app);
 }
 
 /// Another mode, such as a question form mounting behind the viewer, takes the keys: a playing video moves to the PiP,
@@ -353,12 +346,14 @@ impl Viewer {
             }),
             command("[,pageup", "Previous item", |viewer, tui| viewer.go(tui, -1)),
             command("],pagedown", "Next item", |viewer, tui| viewer.go(tui, 1)),
-            command("left", "Previous image, pan or seek back", |viewer, tui| viewer.arrow(tui, -1, 0)),
-            command("right", "Next image, pan or seek forward", |viewer, tui| viewer.arrow(tui, 1, 0)),
+            command("left", "Previous item", |viewer, tui| viewer.go(tui, -1)),
+            command("right", "Next item", |viewer, tui| viewer.go(tui, 1)),
             command("up", "Pan up or volume up", |viewer, tui| viewer.arrow(tui, 0, -1)),
             command("down", "Pan down or volume down", |viewer, tui| viewer.arrow(tui, 0, 1)),
-            command("shift+left", "Seek back 1s", |viewer, _| viewer.seek_by(-1.0, Some("−1s"))),
-            command("shift+right", "Seek forward 1s", |viewer, _| viewer.seek_by(1.0, Some("+1s"))),
+            command("shift+left", "Pan left or seek back", |viewer, tui| viewer.arrow(tui, -1, 0)),
+            command("shift+right", "Pan right or seek forward", |viewer, tui| viewer.arrow(tui, 1, 0)),
+            command("shift+up", "Pan up", |viewer, tui| viewer.arrow(tui, 0, -1)),
+            command("shift+down", "Pan down", |viewer, tui| viewer.arrow(tui, 0, 1)),
             command("space", "Play or pause", |viewer, _| viewer.toggle()),
             command(".", "Next frame", |viewer, _| viewer.step(1)),
             command("m", "Mute", |viewer, _| viewer.toggle_mute()),
@@ -551,9 +546,6 @@ impl Viewer {
             return self.scroll_keys(tui, dy);
         }
         if self.current().kind == MediaKind::Image && !self.zoomed() {
-            if dx != 0 {
-                self.go(tui, dx);
-            }
             return;
         }
         if self.current().kind == MediaKind::Image {
@@ -642,21 +634,18 @@ impl Viewer {
         };
         let (weak, index) = (self.this.clone(), self.index.get());
         if item.kind == MediaKind::Image {
-            tui.app.spawn(files::image_bytes(item, sources), move |_, result| {
+            // Whole, for zoom, and decoded off the UI thread.
+            tui.app.spawn(files::picture(item, sources, None), move |_, result| {
                 let Some(viewer) = weak.upgrade().filter(|viewer| viewer.index.get() == index) else { return };
                 let Some(tui) = viewer.tui.upgrade() else { return };
                 let image = ImageView::new(&tui.app)
                     .fit(ImageFit::Contain)
                     .width(Length::percent(100.0))
                     .height(Length::percent(100.0));
-                let decoded = result.ok().and_then(|bytes| {
-                    let decoded = opentui::native::Image::decode(tui.app.session().context(), &bytes).ok()?;
-                    let info = decoded.info().ok()?;
-                    Some((decoded, info))
-                });
+                let decoded = result.ok().and_then(|pixels| Some((super::image(&tui, &pixels)?, pixels)));
                 match decoded {
-                    Some((decoded, info)) => {
-                        viewer.image_size.set(Some((info.width, info.height)));
+                    Some((decoded, pixels)) => {
+                        viewer.image_size.set(Some((pixels.width, pixels.height)));
                         viewer.stage.add(&image.image(Some(decoded)));
                         *viewer.image.borrow_mut() = Some(image);
                         viewer.apply_crop();
@@ -976,7 +965,7 @@ impl Viewer {
         let shown = count > 1 && height >= 24;
         self.filmstrip.visible(shown);
         self.filmstrip.clear();
-        self.cards.borrow_mut().clear();
+        let mut kept = std::mem::take(&mut *self.cards.borrow_mut());
         if !shown {
             return;
         }
@@ -984,9 +973,16 @@ impl Viewer {
         let card = (room / count).saturating_sub(usize::from(CARD_GAP)).clamp(12, 18);
         let fit = (room / (card + usize::from(CARD_GAP))).clamp(1, count);
         let first = self.index.get().saturating_sub(fit / 2).min(count - fit);
+        let width = card as u16;
         for index in first..first + fit {
-            let current = index == self.index.get();
-            let card = Card::new(tui, self, &self.items[index], index, card as u16, current);
+            let duration = tui.media.duration(&self.items[index]);
+            let reused =
+                kept.iter().position(|card| card.index == index && card.width == width && card.duration == duration);
+            let card = match reused {
+                Some(at) => kept.swap_remove(at),
+                None => Card::new(tui, self, &self.items[index], index, width),
+            };
+            card.paint(tui, index == self.index.get());
             self.filmstrip.add(&card.root);
             self.cards.borrow_mut().push(card);
         }
@@ -1156,57 +1152,40 @@ impl Viewer {
 }
 
 /// A filmstrip card: an image's thumbnail, or for a video a play mark and its duration once a player has read it,
-/// with the name under it. The current item has a heavy border in the accent.
+/// with the name under it. The current item has a heavy border in the accent. A rebuild of the filmstrip keeps the
+/// cards it still shows.
 struct Card {
     root: View,
+    frame: View,
+    name: Text,
+    index: usize,
+    width: u16,
+    current: Cell<bool>,
+    image: Option<ImageView>,
+    /// The video's duration it shows; a card built before the viewer knew it is built again.
+    duration: Option<Duration>,
 }
 
 impl Card {
-    fn new(tui: &Tui, viewer: &Viewer, item: &MediaItem, index: usize, width: u16, current: bool) -> Self {
+    fn new(tui: &Tui, viewer: &Viewer, item: &MediaItem, index: usize, width: u16) -> Rc<Self> {
         let theme = tui.page();
-        let formfield = theme.text.formfield;
-        let border = if current { formfield.selected } else { theme.border.base };
-        let frame = View::new(&tui.app)
-            .height(CARD_HEIGHT)
-            .border(if current { BorderStyle::Heavy } else { BorderStyle::Rounded })
-            .border_color(border)
-            .align_items(Align::Center)
-            .justify(Justify::Center);
-        match item.kind {
-            MediaKind::Image => {
-                let image = ImageView::new(&tui.app)
-                    .fit(ImageFit::Cover)
-                    .width(Length::percent(100.0))
-                    .height(Length::percent(100.0));
-                frame.add(&image);
-                let sources = files::Sources {
-                    files: tui.media.files.clone(),
-                    local_server: tui.startup.args.local,
-                    client: tui.data.client().clone(),
-                };
-                tui.app.spawn(files::image_bytes(item.clone(), sources), move |_, result| {
-                    if let Ok(bytes) = result {
-                        drop(image.load(&bytes));
-                    }
-                });
-            }
-            _ => {
-                let fg = if is_playable_video(item) { theme.text.base } else { theme.text.muted };
-                frame.add(&Text::new(&tui.app, "▶").fg(fg).selectable(false));
-                if let Some(duration) = tui.media.duration(item) {
-                    let text = format_duration(duration.as_secs_f64());
-                    frame.add(&Text::new(&tui.app, text).fg(theme.text.muted).selectable(false));
-                }
+        let frame = View::new(&tui.app).height(CARD_HEIGHT).align_items(Align::Center).justify(Justify::Center);
+        let image = (item.kind == MediaKind::Image).then(|| {
+            let image = ImageView::new(&tui.app)
+                .fit(ImageFit::Cover)
+                .width(Length::percent(100.0))
+                .height(Length::percent(100.0));
+            frame.add(&image);
+            image
+        });
+        if image.is_none() {
+            let fg = if is_playable_video(item) { theme.text.base } else { theme.text.muted };
+            frame.add(&Text::new(&tui.app, "▶").fg(fg).selectable(false));
+            if let Some(duration) = tui.media.duration(item) {
+                let text = format_duration(duration.as_secs_f64());
+                frame.add(&Text::new(&tui.app, text).fg(theme.text.muted).selectable(false));
             }
         }
-        let hovered = formfield.hovered;
-        let base = border;
-        let target = frame.clone();
-        frame.on_hover(move |_, over| {
-            if !current {
-                target.border_color(if over { hovered } else { base });
-            }
-        });
         let weak = viewer.this.clone();
         on_click(tui, &frame, move |tui| {
             if let Some(viewer) = weak.upgrade() {
@@ -1215,15 +1194,43 @@ impl Card {
             }
         });
         let name = Text::new(&tui.app, truncate_middle(&media_name(item), usize::from(width)))
-            .fg(if current { theme.text.base } else { theme.text.muted })
             .wrap(WrapMode::None)
             .selectable(false)
             .align_self(Align::Center);
         let root = View::new(&tui.app).width(width).shrink(0.0).column().child(&frame).child(&name);
-        Self { root }
+        let duration = tui.media.duration(item);
+        let card = Rc::new(Self { root, frame, name, index, width, current: Cell::new(false), image, duration });
+        card.paint(tui, false);
+        // Weak: the frame owns its handler, so a handle to the frame would keep the card and its picture alive.
+        let weak = Rc::downgrade(&card);
+        let (hovered, base) = (theme.text.formfield.hovered, theme.border.base);
+        card.frame.on_hover(move |_, over| {
+            if let Some(card) = weak.upgrade().filter(|card| !card.current.get()) {
+                card.frame.border_color(if over { hovered } else { base });
+            }
+        });
+        if card.image.is_some() {
+            let target = super::picture_pixels(tui, (width.saturating_sub(2), CARD_HEIGHT - 2));
+            let (weak, owner) = (Rc::downgrade(&card), tui.weak());
+            tui.app.spawn(files::picture(item.clone(), super::sources(tui), Some(target)), move |_, result| {
+                let (Some(card), Some(tui), Ok(pixels)) = (weak.upgrade(), owner.upgrade(), result) else { return };
+                if let (Some(view), Some(image)) = (&card.image, super::image(&tui, &pixels)) {
+                    view.image(Some(image));
+                }
+            });
+        }
+        card
+    }
+
+    /// Draws the card as the current item's, or not.
+    fn paint(&self, tui: &Tui, current: bool) {
+        self.current.set(current);
+        let theme = tui.page();
+        let border = if current { theme.text.formfield.selected } else { theme.border.base };
+        self.frame.border(if current { BorderStyle::Heavy } else { BorderStyle::Rounded }).border_color(border);
+        self.name.fg(if current { theme.text.base } else { theme.text.muted });
     }
 }
-
 /// `+value.toFixed(2)`: two decimals without trailing zeros.
 fn fixed(value: f64) -> String {
     let text = format!("{value:.2}");

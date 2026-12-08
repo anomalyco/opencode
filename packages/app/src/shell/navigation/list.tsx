@@ -19,6 +19,7 @@ import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
+import type { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useCommand } from "@/shell/commands/command"
 import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
@@ -80,6 +81,8 @@ export type NavigationGroupActions = {
   onRenameGroup?: (id: string, name: string) => void
   onRecolorGroup?: (id: string, color: GroupColor) => void
   onUngroup?: (id: string) => void
+  onEditProject?: (server: ServerConnection.Key, projectID: string) => void
+  onCloseProject?: (server: ServerConnection.Key, projectID: string) => void
 }
 
 const NEEDS_YOU = new Set(["approval", "question", "unread", "failed"])
@@ -394,7 +397,17 @@ function SectionView(props: {
 
   const actions = () => props.groupActions
 
-  const hasMenu = () => !!group() && !!(actions().onRenameGroup || actions().onRecolorGroup || actions().onUngroup)
+  const project = () => {
+    const heading = props.section.heading
+
+    return heading?.type === "project" && heading.projectID
+      ? { server: heading.server, projectID: heading.projectID }
+      : undefined
+  }
+
+  const hasMenu = () =>
+    (!!group() && !!(actions().onRenameGroup || actions().onRecolorGroup || actions().onUngroup)) ||
+    (!!project() && !!(actions().onEditProject || actions().onCloseProject))
 
   const stopRenaming = () => {
     setRenaming(false)
@@ -402,9 +415,12 @@ function SectionView(props: {
   }
 
   const groupMenu = () => (
-    <Show when={group()}>
-      {(item) => <GroupMenuItems group={item()} actions={actions()} onRename={() => setRenaming(true)} />}
-    </Show>
+    <>
+      <Show when={group()}>
+        {(item) => <GroupMenuItems group={item()} actions={actions()} onRename={() => setRenaming(true)} />}
+      </Show>
+      <Show when={project()}>{(item) => <ProjectMenuItems {...item()} actions={actions()} />}</Show>
+    </>
   )
 
   const label = () => headingLabel(props.section.heading, (key) => language.t(key))
@@ -748,6 +764,37 @@ function GroupMenuItems(props: { group: NavigationGroup; actions: NavigationGrou
             <Menu.Item onSelect={() => ungroup()(props.group.id)}>
               {language.t("navigation.tabGroup.ungroup")}
             </Menu.Item>
+          </>
+        )}
+      </Show>
+    </>
+  )
+}
+
+/** Edit project and Close, for a project section's header. */
+function ProjectMenuItems(props: {
+  server: ServerConnection.Key
+  projectID: string
+  actions: NavigationGroupActions
+}) {
+  const language = useLanguage()
+
+  return (
+    <>
+      <Show when={props.actions.onEditProject}>
+        {(edit) => (
+          <Menu.Item onSelect={() => edit()(props.server, props.projectID)}>
+            {language.t("dialog.project.edit.title")}
+          </Menu.Item>
+        )}
+      </Show>
+      <Show when={props.actions.onCloseProject}>
+        {(close) => (
+          <>
+            <Show when={props.actions.onEditProject}>
+              <Menu.Separator />
+            </Show>
+            <Menu.Item onSelect={() => close()(props.server, props.projectID)}>{language.t("common.close")}</Menu.Item>
           </>
         )}
       </Show>

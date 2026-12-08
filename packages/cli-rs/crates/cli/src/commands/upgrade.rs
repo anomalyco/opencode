@@ -18,8 +18,8 @@ fn message(version: &str) -> &'static str {
                 `opencode upgrade` updates a separate TypeScript install, not this one.\n";
     }
     "opencode-native does not update itself. Download the newest release whose tag starts with cli-rs-v from\n\
-     https://github.com/anomalyco/opencode/releases and replace this one's whole folder: opencode-native and the\n\
-     opencode beside it must be the same version.\n\
+     https://github.com/anomalyco/opencode/releases and replace this one's whole folder, opencode-native and the\n\
+     opencode beside it.\n\
      `opencode upgrade` updates a separate TypeScript install, not this one.\n"
 }
 

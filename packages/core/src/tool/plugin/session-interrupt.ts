@@ -3,7 +3,6 @@ export * as SessionInterruptTool from "./session-interrupt.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
-import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { Session } from "../../session.js"
 import { toolFailure } from "../runtime.js"
@@ -17,7 +16,6 @@ export const Plugin = {
   effect: Effect.fn("SessionInterruptTool.Plugin")(function* (ctx: Context) {
     const sessions = yield* Session.Service
     const jobs = yield* Job.Service
-    const flags = yield* Flag.Service
 
     // Cancelled jobs send no completion notice, so nothing wakes these sessions again. They're cancelled before the
     // interrupt, so none finishes in between, and after it, for any the last step started.
@@ -32,7 +30,6 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!flags.current().full_codemode.enabled) return
         editor.add({
           name: "interrupt",
           description: "Interrupt a session, and stop its background commands and subagents too.",

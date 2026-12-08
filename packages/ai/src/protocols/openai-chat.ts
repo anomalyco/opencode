@@ -341,6 +341,7 @@ interface LoweringOptions {
 
 type MessageLoweringOptions = LoweringOptions & {
   readonly metadataKey: string
+  readonly requireAssistantContent?: boolean
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
 }
 
@@ -528,7 +529,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     role: "assistant" as const,
     content: (() => {
       if (content.some((part) => part.cache_control !== undefined)) return content
-      if (content.length === 0 && toolCalls.length > 0) return null
+      if (content.length === 0 && toolCalls.length > 0) return options.requireAssistantContent ? "" : null
       return content.map((part) => part.text).join("")
     })(),
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
@@ -615,6 +616,7 @@ const lowerMessages = Effect.fnUntraced(function* (
   const lowering = {
     ...options,
     metadataKey: request.model.api.metadataKey ?? request.model.provider,
+    requireAssistantContent: request.model.compatibility?.requireAssistantContent,
     toolCallID: (id: string) => {
       if (mistral)
         return id

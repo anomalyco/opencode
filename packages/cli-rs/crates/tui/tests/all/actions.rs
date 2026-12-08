@@ -20,12 +20,11 @@ fn fake(session: Value, messages: Vec<Value>, inbox: Vec<Value>) -> Fake {
         match (seen.method.as_str(), seen.path.as_str()) {
             ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
             ("GET", p) if p == base => (200, json!({ "data": session })),
-            ("GET", p) if p == format!("{base}/message") => {
-                let page: Vec<_> = messages.iter().rev().cloned().collect();
-                (200, json!({ "data": page, "cursor": {} }))
-            }
+            ("GET", p) if p == format!("{base}/message") => (
+                200,
+                support::message_page(&messages, &seen.param("limit"), &seen.param("order"), &seen.param("cursor")),
+            ),
             ("GET", p) if p == format!("{base}/inbox") => (200, json!({ "data": inbox })),
-            ("GET", p) if p.ends_with("/permission") => (200, json!({ "data": [] })),
             ("GET", p) if p.starts_with("/api/session/ses_") => {
                 let other = p.trim_start_matches("/api/session/");
                 match other.split_once('/') {
@@ -65,6 +64,7 @@ fn fake(session: Value, messages: Vec<Value>, inbox: Vec<Value>) -> Fake {
                 (204, Value::Null)
             }
             ("DELETE", p) if p.starts_with(&format!("{base}/inbox/")) => (204, Value::Null),
+            ("GET", p) if p.starts_with("/api/experimental/media/") => (200, json!(42)),
             _ => support::base(seen, LOCATION),
         }
     })
@@ -260,38 +260,43 @@ fn fork_forks_the_whole_session_or_before_a_prompt_and_opens_it() {
     assert!(found, "{:?}\n{}", kit.prompt_text(), kit.app.text());
 }
 
+/// Whichever way the server answered (bytes, or a `media:` ref whose bytes the fork reads first).
 #[test]
 fn fork_before_a_prompt_keeps_its_attachments_and_opens_the_returned_session() {
-    let mut messages = turns();
-    messages[2] = json!({
-        "id": "msg_03", "type": "user", "text": "Review @note.ts [Image 1]", "time": { "created": 1_772_539_260_000_u64 },
-        "files": [
-            {
-                "data": "", "mime": "text/plain", "name": "note.ts",
-                "source": { "type": "uri", "uri": "file:///project/note.ts" },
-                "mention": { "start": 7, "end": 15, "text": "@note.ts" },
-            },
-            {
-                "data": "iVBORw0KGgo=", "mime": "image/png", "source": { "type": "inline" },
-                "mention": { "start": 16, "end": 25, "text": "[Image 1]" },
-            },
-        ],
-    });
-    let kit = Kit::new(session("ses_a", json!({})), messages, vec![]);
-    kit.ready();
-    kit.tui.keymap.dispatch("session.fork", None);
-    kit.wait_for("Full session");
-    kit.app.press("down");
-    kit.app.press("return");
-    let fork = SessionID("ses_fork".into());
-    let opened = kit.app.wait_until(WAIT, || *kit.tui.route() == Route::Session { id: fork.clone() });
-    assert!(opened, "{:?}", kit.tui.route());
-    let known = kit.tui.data.read(|state| state.session(&fork).and_then(|info| info.title.clone()));
-    assert_eq!(known.as_deref(), Some("Forked"));
-    let restored = kit.app.wait_until(WAIT, || kit.prompt_text() == "Review @note.ts [Image 1]");
-    assert!(restored, "{:?}", kit.prompt_text());
-    let marks = kit.tui.textarea.borrow().as_ref().map(|textarea| textarea.extmarks().len());
-    assert_eq!(marks, Some(2));
+    for image in [json!({ "data": "iVBORw0KGgo=" }), json!({ "uri": format!("media:{}", "a".repeat(64)), "bytes": 2 })]
+    {
+        let mut messages = turns();
+        let file = json!({
+            "mime": "image/png", "source": { "type": "inline" },
+            "mention": { "start": 16, "end": 25, "text": "[Image 1]" },
+        });
+        messages[2] = json!({
+            "id": "msg_03", "type": "user", "text": "Review @note.ts [Image 1]", "time": { "created": 1_772_539_260_000_u64 },
+            "files": [
+                {
+                    "data": "", "mime": "text/plain", "name": "note.ts",
+                    "source": { "type": "uri", "uri": "file:///project/note.ts" },
+                    "mention": { "start": 7, "end": 15, "text": "@note.ts" },
+                },
+                support::merge(file, image.clone()),
+            ],
+        });
+        let kit = Kit::new(session("ses_a", json!({})), messages, vec![]);
+        kit.ready();
+        kit.tui.keymap.dispatch("session.fork", None);
+        kit.wait_for("Full session");
+        kit.app.press("down");
+        kit.app.press("return");
+        let fork = SessionID("ses_fork".into());
+        let opened = kit.app.wait_until(WAIT, || *kit.tui.route() == Route::Session { id: fork.clone() });
+        assert!(opened, "{image}: {:?}", kit.tui.route());
+        let known = kit.tui.data.read(|state| state.session(&fork).and_then(|info| info.title.clone()));
+        assert_eq!(known.as_deref(), Some("Forked"));
+        let restored = kit.app.wait_until(WAIT, || kit.prompt_text() == "Review @note.ts [Image 1]");
+        assert!(restored, "{image}: {:?}", kit.prompt_text());
+        let marks = kit.tui.textarea.borrow().as_ref().map(|textarea| textarea.extmarks().len());
+        assert_eq!(marks, Some(2), "{image}");
+    }
 }
 
 #[test]
@@ -339,41 +344,56 @@ fn undo_reverts_to_the_last_prompt_and_puts_it_back_in_the_prompt() {
     assert!(kit.writes().is_empty(), "{:?}", kit.writes());
 }
 
+/// The image comes back as a `data:` URI whichever way the server answered the read that opts into refs: with its
+/// bytes, or with a `media:` ref, whose bytes undo reads.
 #[test]
 fn undo_puts_the_attachments_back_after_the_composer_parts() {
-    let mut messages = turns();
-    messages[2] = json!({
-        "id": "msg_03", "type": "user", "text": "Review @note.ts [Image 1]", "time": { "created": 1_772_539_260_000_u64 },
-        "files": [
-            {
-                "data": "", "mime": "text/plain", "name": "note.ts",
-                "source": { "type": "uri", "uri": "file:///project/note.ts" },
-                "mention": { "start": 7, "end": 15, "text": "@note.ts" },
-            },
-            {
-                "data": "iVBORw0KGgo=", "mime": "image/png", "source": { "type": "inline" },
-                "mention": { "start": 16, "end": 25, "text": "[Image 1]" },
-            },
-        ],
-    });
-    let kit = Kit::new(session("ses_a", json!({})), messages, vec![]);
-    kit.ready();
-    kit.app.paste("one\ntwo\nthree\nfour");
-    kit.wait_for("[Pasted ~4 lines]");
-    kit.leader("u");
-    kit.wait_writes(3);
-    let restored = "[Pasted ~4 lines] \n\nReview @note.ts [Image 1]";
-    let found = kit.app.wait_until(WAIT, || kit.prompt_text() == restored);
-    assert!(found, "{:?}", kit.prompt_text());
-    kit.clear();
-    kit.app.press("return");
-    let found = kit.app.wait_until(WAIT, || kit.writes().iter().any(|write| write.contains("/prompt")));
-    let writes = kit.writes();
-    assert!(found, "{writes:?}");
-    let body = writes.iter().find(|write| write.contains("/prompt")).unwrap();
-    assert!(body.contains(r#"one\ntwo\nthree\nfour \n\nReview @note.ts [Image 1]"#), "{body}");
-    assert!(body.contains(r#""uri":"file:///project/note.ts""#), "{body}");
-    assert!(body.contains("data:image/png;base64,iVBORw0KGgo="), "{body}");
+    // The fake answers in JSON, so the ref's bytes are `42`.
+    let image = [json!({ "data": "NDI=" }), json!({ "uri": format!("media:{}", "a".repeat(64)), "bytes": 2 })];
+    for image in image {
+        let mut messages = turns();
+        let file = json!({
+            "mime": "image/png", "source": { "type": "inline" },
+            "mention": { "start": 16, "end": 25, "text": "[Image 1]" },
+        });
+        messages[2] = json!({
+            "id": "msg_03", "type": "user", "text": "Review @note.ts [Image 1]", "time": { "created": 1_772_539_260_000_u64 },
+            "files": [
+                {
+                    "data": "", "mime": "text/plain", "name": "note.ts",
+                    "source": { "type": "uri", "uri": "file:///project/note.ts" },
+                    "mention": { "start": 7, "end": 15, "text": "@note.ts" },
+                },
+                support::merge(file, image.clone()),
+            ],
+        });
+        let kit = Kit::new(session("ses_a", json!({})), messages, vec![]);
+        kit.ready();
+        let opted = kit.seen.lock().unwrap().iter().any(|seen| {
+            seen.path == "/api/session/ses_a/message"
+                && seen
+                    .headers
+                    .iter()
+                    .any(|header| *header == ("x-opencode-capabilities".into(), "experimental-media-uri".into()))
+        });
+        assert!(opted, "{image}");
+        kit.app.paste("one\ntwo\nthree\nfour");
+        kit.wait_for("[Pasted ~4 lines]");
+        kit.leader("u");
+        kit.wait_writes(3);
+        let restored = "[Pasted ~4 lines] \n\nReview @note.ts [Image 1]";
+        let found = kit.app.wait_until(WAIT, || kit.prompt_text() == restored);
+        assert!(found, "{image}: {:?}", kit.prompt_text());
+        kit.clear();
+        kit.app.press("return");
+        let found = kit.app.wait_until(WAIT, || kit.writes().iter().any(|write| write.contains("/prompt")));
+        let writes = kit.writes();
+        assert!(found, "{image}: {writes:?}");
+        let body = writes.iter().find(|write| write.contains("/prompt")).unwrap();
+        assert!(body.contains(r#"one\ntwo\nthree\nfour \n\nReview @note.ts [Image 1]"#), "{body}");
+        assert!(body.contains(r#""uri":"file:///project/note.ts""#), "{body}");
+        assert!(body.contains("data:image/png;base64,NDI="), "{body}");
+    }
 }
 
 /// The web client stores a mention as string indexes; undo moves it to the cells that a tab and a wide character
@@ -419,6 +439,42 @@ fn undo_cancels_a_prompt_still_in_the_inbox() {
     assert_eq!(kit.wait_writes(1), ["DELETE /api/session/ses_a/inbox/msg_05 null"]);
     let found = kit.app.wait_until(WAIT, || kit.prompt_text() == "draft\n\nQueued question");
     assert!(found, "{:?}", kit.prompt_text());
+}
+
+/// Paged away from the tail (`Home`), the sidebar keeps the context use and todo list it read there, and undo still
+/// takes back the prompt waiting in the inbox.
+#[test]
+fn home_keeps_the_tail_for_the_sidebar_and_undo() {
+    let mut messages: Vec<Value> =
+        (0..60).map(|n| user(&format!("msg_00{n:03}"), 1_772_539_000_000 + n, &format!("Old {n}"))).collect();
+    messages.extend(turns());
+    let last = messages.last_mut().unwrap();
+    last["tokens"] = json!({ "input": 1234, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
+    last["content"].as_array_mut().unwrap().push(json!({
+        "type": "tool", "id": "call_todo", "name": "todowrite", "time": { "created": 1, "completed": 2 },
+        "state": { "status": "completed", "input": { "todos": [{ "content": "Ship the window", "status": "pending" }] }, "content": [] },
+    }));
+    let inbox = vec![json!({
+        "id": "msg_05", "sessionID": "ses_a", "time": { "created": 1_772_539_300_000_u64 }, "type": "user",
+        "payload": { "text": "Queued question" }, "delivery": "queue",
+    })];
+    let kit = Kit::sized(160, 40, session("ses_a", json!({})), messages, inbox);
+    kit.wait_for_all(&["1,234 tokens", "Ship the window", "Queued question"]);
+    kit.app.press("ctrl+g");
+    let screen = kit.wait_for("Old 0");
+    assert!(screen.contains("1,234 tokens") && screen.contains("Ship the window"), "{screen}");
+    kit.leader("u");
+    assert_eq!(kit.wait_writes(1), ["DELETE /api/session/ses_a/inbox/msg_05 null"]);
+    // Back at the tail, the prompt in the inbox has its row again, which undo takes back.
+    kit.clear();
+    kit.app.press("ctrl+g");
+    kit.wait_for("Old 0");
+    kit.app.press("end");
+    let id = SessionID("ses_a".into());
+    let shown = kit.app.wait_until(WAIT, || kit.tui.data.read(|state| state.message(&id, "msg_05").is_some()));
+    assert!(shown, "{}", kit.app.text());
+    kit.leader("u");
+    assert_eq!(kit.wait_writes(1), ["DELETE /api/session/ses_a/inbox/msg_05 null"]);
 }
 
 #[test]

@@ -24,13 +24,16 @@ const searchNote = `You can also look up tools that aren't listed with the globa
 
 const UPDATE_BUDGET = 1_000
 
+const namespaceLines = (namespace: CodeModeCatalog.NamespaceSummary) => [
+  CodeModeCatalog.namespaceLine(namespace),
+  ...namespace.entries.map((entry) => entry.line),
+]
+
 export function render(catalog: CodeModeCatalog.Summary) {
   if (catalog.total === 0)
     return "No Code Mode tools are currently available. Later Code Mode catalog updates may add or remove tools. Do not call `execute` unless there is at least one available Code Mode tool."
 
-  const tools = catalog.namespaces.flatMap((namespace) => {
-    return [CodeModeCatalog.namespaceLine(namespace), ...namespace.entries.map((entry) => entry.line)]
-  })
+  const tools = catalog.namespaces.flatMap((namespace) => namespaceLines(namespace))
 
   return `${prompt(!complete(catalog))}
 
@@ -84,15 +87,7 @@ ${render(current)}`
   ]
   const parts = ["The Code Mode tool catalog has changed."]
   if (restated.length > 0) {
-    parts.push(
-      [
-        "New tools are available:",
-        ...restated.flatMap((namespace) => [
-          CodeModeCatalog.namespaceLine(namespace),
-          ...namespace.entries.map((entry) => entry.line),
-        ]),
-      ].join("\n"),
-    )
+    parts.push(["New tools are available:", ...restated.flatMap((namespace) => namespaceLines(namespace))].join("\n"))
   }
   if (added.length > 0) {
     const shown = fit(added, lookup, complete(current) ? Infinity : UPDATE_BUDGET)
