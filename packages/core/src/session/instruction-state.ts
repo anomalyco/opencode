@@ -94,7 +94,7 @@ export const apply = Effect.fn("InstructionState.apply")(function* (
 ) {
   const stored = yield* find(db, sessionID)
   const current = Instructions.applyHashDelta(stored?.current_values ?? {}, delta)
-  if (!stored) return yield* initialize(db, sessionID, { epochStart: seq, throughSeq: seq, initial: current, current })
+  if (!stored) return yield* initialize(db, sessionID, seq, current)
   yield* db
     .update(InstructionStateTable)
     .set({ through_seq: seq, current_values: current })
@@ -103,27 +103,22 @@ export const apply = Effect.fn("InstructionState.apply")(function* (
     .pipe(Effect.orDie)
 })
 
-export interface Epoch {
-  readonly epochStart: number
-  /** The last update folded into `current`. */
-  readonly throughSeq: number
-  readonly initial: Instructions.Values
-  readonly current: Instructions.Values
-}
-
+/** Starts an epoch at `seq` with `values` as its baseline, already advanced to `folded` when given. */
 export const initialize = Effect.fn("InstructionState.initialize")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  epoch: Epoch,
+  seq: number,
+  values: Instructions.Values,
+  folded?: { readonly throughSeq: number; readonly current: Instructions.Values },
 ) {
   yield* db
     .insert(InstructionStateTable)
     .values({
       session_id: sessionID,
-      epoch_start: epoch.epochStart,
-      through_seq: epoch.throughSeq,
-      initial_values: epoch.initial,
-      current_values: epoch.current,
+      epoch_start: seq,
+      through_seq: folded?.throughSeq ?? seq,
+      initial_values: values,
+      current_values: folded?.current ?? values,
     })
     .onConflictDoNothing()
     .run()
@@ -186,8 +181,7 @@ export const at = Effect.fn("InstructionState.at")(function* (
   const state = yield* find(db, sessionID)
   if (!state || seq < state.epoch_start) return undefined
   const epoch = { epochStart: state.epoch_start, initial: state.initial_values }
-  if (seq >= state.through_seq)
-    return { ...epoch, throughSeq: state.through_seq, current: state.current_values } satisfies Epoch
+  if (seq >= state.through_seq) return { ...epoch, throughSeq: state.through_seq, current: state.current_values }
   const notices = yield* db
     .select({ seq: SessionMessageTable.seq, data: SessionMessageTable.data })
     .from(SessionMessageTable)
@@ -209,7 +203,7 @@ export const at = Effect.fn("InstructionState.at")(function* (
     ...epoch,
     throughSeq: notices.at(-1)?.seq ?? state.epoch_start,
     current: deltas.reduce((values, delta) => Instructions.applyHashDelta(values, delta.value), state.initial_values),
-  } satisfies Epoch
+  }
 })
 
 const decodeDelta = Schema.decodeUnknownOption(Instructions.Delta)
@@ -226,7 +220,7 @@ export const initial = Effect.fn("InstructionState.initial")(function* (
   return Instructions.renderInitial(instructions, dereference(state.initial_values, blobs))
 })
 
-/** The current instruction values. */
+/** The current instruction values, used to seed a fork's baseline. */
 export const current = Effect.fn("InstructionState.current")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,

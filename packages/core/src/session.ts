@@ -365,7 +365,7 @@ const layer = Layer.effect(
       fork: Effect.fn("Session.fork")(function* (input) {
         const parent = yield* result.get(input.sessionID)
         const boundary = yield* db
-          .select({ id: SessionMessageTable.id, seq: SessionMessageTable.seq })
+          .select({ id: SessionMessageTable.id })
           .from(SessionMessageTable)
           .where(
             and(
@@ -386,21 +386,14 @@ const layer = Layer.effect(
         const sessionID = SessionSchema.ID.create()
         const inherited = yield* db
           .transaction(() =>
-            Effect.gen(function* () {
-              // The state the parent's model had through the boundary keeps the fork's prompt identical to the parent's,
-              // so it reuses the parent's prompt cache. Before the parent's last compaction that state is gone, and the
-              // fork takes the newest values instead.
-              const epoch = yield* InstructionState.at(db, parent.id, input.before ? boundary.seq - 1 : boundary.seq)
-              return {
-                instructions: epoch?.current ?? (yield* InstructionState.current(db, parent.id)),
-                ...(epoch && {
-                  instructionEpoch: { start: epoch.epochStart, through: epoch.throughSeq, initial: epoch.initial },
-                }),
-                instructionEntries: yield* InstructionEntry.snapshot(db, parent.id),
-              }
+            Effect.all({
+              instructions: InstructionState.current(db, parent.id),
+              instructionEntries: InstructionEntry.snapshot(db, parent.id),
             }),
           )
           .pipe(Effect.orDie)
+        // The projector seeds the fork from the parent's instruction state at the boundary when it can; these newest
+        // values are its fallback.
         // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
         const media = yield* mediaBlob(parent)
         yield* bus

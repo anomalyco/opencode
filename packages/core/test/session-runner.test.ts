@@ -1958,6 +1958,55 @@ describe("SessionRunnerLLM", () => {
     },
   )
 
+  scenario("rebuilds the same fork instructions when its fork event is projected again", function* (s) {
+    yield* s.runPrompt("First")
+    s.systemBaseline = "Changed context"
+    const second = yield* s.runPrompt("Second")
+    s.systemBaseline = "Latest context"
+    const third = yield* s.runPrompt("Third")
+
+    const forked = yield* s.session.fork({ sessionID, before: second.id })
+    const forkEvent = yield* s.db
+      .select()
+      .from(EventTable)
+      .where(and(eq(EventTable.aggregate_id, forked.id), eq(EventTable.type, "session.forked.2")))
+      .get()
+    if (!forkEvent) return yield* Effect.die(new Error("Fork event not recorded"))
+    const state = s.db.select().from(InstructionStateTable).where(eq(InstructionStateTable.session_id, forked.id)).get()
+    const reproject = Effect.gen(function* () {
+      yield* s.bus.remove(forked.id)
+      yield* s.db.delete(SessionTable).where(eq(SessionTable.id, forked.id)).run()
+      yield* s.bus.replay({
+        id: forkEvent.id,
+        created: forkEvent.created,
+        aggregateID: forkEvent.aggregate_id,
+        seq: forkEvent.seq,
+        type: forkEvent.type,
+        data: forkEvent.data,
+      })
+      return yield* state
+    })
+    const projected = yield* state
+
+    // The parent's history through the boundary doesn't change when it moves on or reverts past the boundary.
+    s.systemBaseline = "Even newer context"
+    yield* s.runPrompt("Fourth")
+    expect(yield* reproject).toEqual(projected)
+    yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: third.id })
+    expect(yield* reproject).toEqual(projected)
+
+    // After the parent compacts, its baseline from before is gone, so the fork falls back to the values its event
+    // recorded, with the copied notices hidden: consistent, just not the parent's cached prefix.
+    yield* s.llm.push(TestLLM.text("## Objective\n- summary", "reproject-summary"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+    expect(yield* reproject).toMatchObject({
+      initial_values: { "test/context": Instructions.hash("Latest context") },
+      current_values: { "test/context": Instructions.hash("Latest context") },
+    })
+    return undefined
+  })
+
   scenario("starts a fork from before the parent's last compaction from the newest instructions", function* (s) {
     yield* s.runPrompt("First")
     s.systemBaseline = "Changed context"
@@ -1995,9 +2044,8 @@ describe("SessionRunnerLLM", () => {
     expect(
       yield* s.db.select().from(InstructionStateTable).where(eq(InstructionStateTable.session_id, grandchild.id)).get(),
     ).toMatchObject({
-      // Before anything was copied, the grandchild starts from the baseline its first message saw.
-      initial_values: { "test/context": Instructions.hash("Initial context") },
-      current_values: { "test/context": Instructions.hash("Initial context") },
+      initial_values: { "test/context": Instructions.hash("Changed context") },
+      current_values: { "test/context": Instructions.hash("Changed context") },
     })
     return undefined
   })
