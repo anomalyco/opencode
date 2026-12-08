@@ -155,6 +155,25 @@ test.describe("New timeline flattened Code Mode", () => {
     },
   )
 
+  test("marks a Script the user stopped as Stopped, not Failed", async ({ mount }) => {
+    const root = await mount("codemode-flattened-scenarios--scenarios")
+
+    await root
+      .page()
+      .goto(
+        `${new URL(root.page().url()).origin}/?id=codemode-flattened-scenarios--scenarios&scenario=fanout-and-pure-js&preset=everything&flag=on&flatten=on`,
+      )
+    await root.page().waitForSelector('[data-component="session-timeline"]')
+
+    const row = root
+      .page()
+      .locator('[data-component="tool-part-wrapper"][data-timeline-part-id="exec_stopped"]')
+
+    await expect(row.locator('[data-component="script-tool-row"]')).toHaveCount(1)
+    await expect(row).toContainText("Stopped")
+    await expect(row).not.toContainText("Failed")
+  })
+
   test(
     "with full_codemode and flattenCodeMode off, draws each script as one flat Execute block, Output after its changes",
     async ({ mount }) => {

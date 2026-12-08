@@ -128,7 +128,11 @@ export function ToolDisplay(
               {...toolProps}
               status={toolProps.tool === "execute" && flatExecuteBlock() ? "completed" : toolProps.status}
               error={undefined}
-              metadata={toolProps.tool === "shell" ? { ...toolProps.metadata, interrupted: true } : toolProps.metadata}
+              metadata={
+                toolProps.tool === "shell" || toolProps.tool === "execute"
+                  ? { ...toolProps.metadata, interrupted: true }
+                  : toolProps.metadata
+              }
               action={codeAction()}
             />
           </Match>

@@ -31,6 +31,9 @@ function formatExecuteError(
   outputText: string | undefined,
   i18n: UiI18n,
 ) {
+  // A script the user stopped ended with an error status, but it was interrupted rather than failed.
+  if (metadata.interrupted === true) return undefined
+
   if (status !== "error" && metadata.error !== true) return undefined
   const fallback = i18n.t("ui.toolErrorCard.failed")
   const text = stripAnsi((status === "error" ? errorText : undefined) || outputText || fallback)
@@ -132,6 +135,9 @@ export function ScriptTool(props: ToolProps) {
                 <TextShimmer text={i18n.t("ui.timeline.script.title")} active={pending()} />
               </span>
               <Show when={summary()}>{(text) => <span data-slot="basic-tool-tool-subtitle">{text()}</span>}</Show>
+              <Show when={props.metadata.interrupted === true}>
+                <Badge variant="neutral">{i18n.t("ui.timeline.script.stopped")}</Badge>
+              </Show>
               <Show when={error()}>
                 <Badge variant="danger">{i18n.t("ui.toolErrorCard.failed")}</Badge>
               </Show>

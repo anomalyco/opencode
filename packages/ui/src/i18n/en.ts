@@ -215,6 +215,7 @@ const source = {
   "ui.timeline.shell.stopped": "Stopped",
   "ui.timeline.script.title": "Script",
   "ui.timeline.script.backgrounded": "Running in background",
+  "ui.timeline.script.stopped": "Stopped",
   "ui.timeline.codemode.loadedTools": "Loaded {{name}} tools",
   "ui.timeline.codemode.searchedTools": "Searched tools",
   "ui.timeline.codemode.modelCall": "Model",
