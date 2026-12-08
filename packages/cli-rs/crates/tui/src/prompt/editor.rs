@@ -4,8 +4,9 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use opencode_api::generated::{
     ExperimentalSessionWaitInput, MessageListInput, MessageListInputOrder, SessionBackgroundInput,
-    SessionInboxDelivery, SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageUser,
-    SessionRevertCommitInput, SessionRevertStageInput,
+    SessionInboxDelivery, SessionInboxInfo, SessionInboxListInput, SessionInfo, SessionInterruptInput,
+    SessionMessageAssistantContentItem, SessionMessageID, SessionMessageUser, SessionRevertCommitInput,
+    SessionRevertStageInput,
 };
 use opencode_local::cli_config::Permissions;
 use opencode_local::jsonl::empty_prompt;
@@ -181,30 +182,53 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
                     message.skills.as_deref(),
                 ),
             );
-            let client = tui.data.client().clone();
-            let session = target.clone();
-            let id = message.id;
-            tui.app.spawn(
-                async move {
-                    // The model called no tool, so any file that changed meanwhile is the user's own edit.
-                    client
-                        .session_revert_stage(&SessionRevertStageInput {
-                            session_id: session.clone(),
-                            message_id: id,
-                            files: Some(false),
-                        })
-                        .await?;
-                    // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead
-                    // of leaving a "reverted" notice to redo from.
-                    client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await
-                },
-                bind!(tui, |tui, _, result| match result {
-                    Ok(()) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
-                    Err(error) => interrupt_error(&tui, &error),
-                }),
-            );
+            // The commit releases the prompt's `media:` files, so their bytes are read back first.
+            let (session, id) = (target.clone(), message.id);
+            crate::routes::session::actions::read_back(&tui, prompt, true, move |tui, prompt| {
+                commit_take_back(tui, session, id, prompt);
+            });
         }),
     );
+}
+
+/// Reverts prompt `id` for good and puts `prompt` back in the composer, unless a prompt was admitted after it while
+/// the interrupt settled: the commit would delete that one from the inbox without a trace.
+fn commit_take_back(tui: &Tui, session: SessionID, id: SessionMessageID, prompt: Value) {
+    if tui.data.read(|state| queued_after(state.pending(&session), &id)) {
+        return;
+    }
+    let client = tui.data.client().clone();
+    let target = session.clone();
+    tui.app.spawn(
+        async move {
+            // The store may not have the admission yet; the server's inbox has it.
+            let inbox = client.session_inbox_list(&SessionInboxListInput { session_id: session.clone() }).await?;
+            if queued_after(&inbox, &id) {
+                return Ok(false);
+            }
+            // The model called no tool, so any file that changed meanwhile is the user's own edit.
+            client
+                .session_revert_stage(&SessionRevertStageInput {
+                    session_id: session.clone(),
+                    message_id: id,
+                    files: Some(false),
+                })
+                .await?;
+            // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of
+            // leaving a "reverted" notice to redo from.
+            client.session_revert_commit(&SessionRevertCommitInput { session_id: session }).await.map(|()| true)
+        },
+        bind!(tui, |tui, _, result| match result {
+            Ok(true) => crate::routes::session::actions::append_prompt(&tui, &target, prompt.clone(), false),
+            Ok(false) => {}
+            Err(error) => interrupt_error(&tui, &error),
+        }),
+    );
+}
+
+/// Whether the inbox holds an item admitted at or after prompt `id`, which a revert to `id` deletes.
+fn queued_after(pending: &[SessionInboxInfo], id: &SessionMessageID) -> bool {
+    pending.iter().any(|item| item.id() >= id.as_str())
 }
 
 fn interrupt_error(tui: &Tui, error: &opencode_api::error::Error) {
@@ -1252,6 +1276,19 @@ mod tests {
             "type": "assistant", "id": id, "agent": "build",
             "model": { "providerID": "p", "id": "m" }, "time": { "created": 2 }, "content": content,
         }))
+    }
+
+    /// A prompt queued while the interrupt settled keeps the one before it from being taken back.
+    #[test]
+    fn take_back_spares_a_prompt_queued_after() {
+        let item = |id: &str| -> SessionInboxInfo {
+            let time = json!({ "created": 1 });
+            serde_json::from_value(json!({ "type": "user", "id": id, "sessionID": "ses", "time": time,
+                "payload": { "text": "b" }, "delivery": "queue" }))
+            .unwrap()
+        };
+        let a = SessionMessageID("msg_2".into());
+        assert!(!queued_after(&[item("msg_1")], &a) && queued_after(&[item("msg_1"), item("msg_3")], &a));
     }
 
     #[test]
