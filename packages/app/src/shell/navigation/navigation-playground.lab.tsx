@@ -18,6 +18,7 @@ import {
   DEFAULT_CUSTOM_LAYOUT,
   FORM_ITEMS,
   GROUP_BYS,
+  groupBysFor,
   ITEM_FORMS,
   LANES,
   ROW_ACTIONS,
@@ -598,10 +599,6 @@ const ARG_TYPES = {
     ...choiceArg("Data", "Sessions in a worktree", WORKTREE_KEYS, WORKTREE_LABELS),
     description: "Rows name the worktree once Worktree is on a line of the Custom row layout; Detailed hides it.",
   },
-  branches: arg("Data", "Branches loaded", {
-    description:
-      "What rows show once a session in each folder has been opened; New navigation doesn't load them itself.",
-  }),
   groupBy: choiceArg("Settings", "Group by", GROUP_BYS, GROUP_BY_LABELS, DEFAULT_NAVIGATION.groupBy),
   rowDetails: choiceArg("Settings", "Row details", ROW_DETAILS, DETAIL_LABELS, DEFAULT_NAVIGATION.rowDetails),
   show: choiceArg("Settings", "Sessions to show", SHOW_COUNTS, SHOW_LABELS, DEFAULT_NAVIGATION.show),
@@ -628,7 +625,6 @@ const ARGS: LabArgs = {
   projectColors: "none",
   worktrees: "one",
   subagentCount: "2",
-  branches: false,
   groupBy: DEFAULT_NAVIGATION.groupBy,
   rowDetails: DEFAULT_NAVIGATION.rowDetails,
   show: DEFAULT_NAVIGATION.show,
@@ -667,9 +663,6 @@ function report(args: LabArgs) {
     .join("\n\n")
 }
 
-/** The sidebar around the previews, plus whether branches have loaded, which only Sessions rows show. */
-type Preview = Frame & { branches: boolean }
-
 function Workbench(props: { args: LabArgs }) {
   const [seed, setSeed] = createSignal(0)
 
@@ -680,7 +673,7 @@ function Workbench(props: { args: LabArgs }) {
 
   const compare = () => pick(props.args.compare, COMPARE_KEYS, "details")
 
-  const frame = createMemo((): Preview => ({ ...readFrame(props.args), branches: flag(props.args.branches) }))
+  const frame = createMemo(() => readFrame(props.args))
 
   // What each preview's runtime is seeded with; changing it starts the previews over.
   const world = createMemo(
@@ -699,7 +692,8 @@ function Workbench(props: { args: LabArgs }) {
   )
 
   const panes = createMemo(() => {
-    const groupBys: GroupBy[] = compare() === "groupBy" || compare() === "grid" ? [...GROUP_BYS] : [settings().groupBy]
+    const groupBys: GroupBy[] =
+      compare() === "groupBy" || compare() === "grid" ? groupBysFor(world().servers ? 2 : 1) : [settings().groupBy]
 
     const details: RowDetails[] =
       compare() === "details" || compare() === "grid" ? [...ROW_DETAILS] : [settings().rowDetails]
@@ -757,7 +751,7 @@ type World = {
 }
 
 /** One preview: its own window, as the app would open it, seeded from `world`. */
-function Pane(props: { id: string; label: string; frame: Preview; world: World; settings: ListSettings }) {
+function Pane(props: { id: string; label: string; frame: Frame; world: World; settings: ListSettings }) {
   const fixtures = withWorktrees(
     withSubagents(
       FIXTURES.filter((fixture) => props.world.servers || !fixture.build),
@@ -793,7 +787,7 @@ const navigationSettings = (settings: ListSettings): NavigationSettings => ({
   ...settings,
 })
 
-function PaneWindow(props: { frame: Preview; world: World; settings: ListSettings }) {
+function PaneWindow(props: { frame: Frame; world: World; settings: ListSettings }) {
   const route = createRouteTabSync()
 
   const settings = useSettings()
@@ -808,7 +802,7 @@ function PaneWindow(props: { frame: Preview; world: World; settings: ListSetting
 }
 
 /** The shell's sidebar markup (`shell.tsx` and `titlebar.tsx`) around `NavigationSessions`, in Sessions mode. */
-function PaneSidebar(props: { frame: Preview; world: World; currentTab: Tab | undefined }) {
+function PaneSidebar(props: { frame: Frame; world: World; currentTab: Tab | undefined }) {
   const tabs = useTabs()
 
   const layout = useLayout()
@@ -840,10 +834,6 @@ function PaneSidebar(props: { frame: Preview; world: World; currentTab: Tab | un
   const global = useGlobal()
 
   onMount(() => void global.serverCtx(local)?.data.session.sync("ses_landing", { children: true }))
-
-  createEffect(() => {
-    if (props.frame.branches) navigation.source.inbox.loadBranches(navigation.source.inbox.entries())
-  })
 
   return (
     <SidebarFrame frame={props.frame} after={<NavigationAnnouncer navigation={navigation} />}>

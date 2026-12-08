@@ -14,6 +14,14 @@ export const GROUP_BYS = ["none", "status", "project", "server"] as const
 
 export type GroupBy = (typeof GROUP_BYS)[number]
 
+/** Group by choices to offer: Server only once there are two servers to group by. */
+export const groupBysFor = (servers: number) =>
+  servers > 1 ? [...GROUP_BYS] : GROUP_BYS.filter((value) => value !== "server")
+
+/** The grouping the list uses. Server with one server reads as None, and the saved choice returns with a second server. */
+export const effectiveGroupBy = (groupBy: GroupBy, servers: number): GroupBy =>
+  groupBy === "server" && servers < 2 ? "none" : groupBy
+
 /** Compact is the one-line `TabNavItem`; Detailed renders `DEFAULT_ROW_LAYOUT`; Custom renders `rowLayout`. */
 export const ROW_DETAILS = ["compact", "detailed", "custom"] as const
 

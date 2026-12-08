@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect"
-import { diagnostic } from "./diagnostic.js"
+import { Diagnostic, diagnostic, DiagnosticKind } from "./diagnostic.js"
 import type { Extension } from "./extension.js"
 import { scanProgram, scanTools } from "./scan.js"
 import { type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
@@ -20,7 +20,7 @@ import {
 
 export const SuspendError: typeof Language.SuspendError = Language.SuspendError
 export type SuspendError = Language.SuspendError
-export { formatLocation, fromBytes, scanProgram, scanTools, SnapshotError, toBytes }
+export { Diagnostic, DiagnosticKind, formatLocation, fromBytes, scanProgram, scanTools, SnapshotError, toBytes }
 export type { Snapshot, SnapshotHeader }
 
 /** A program parsed and compiled by `compile`, which `execute` and `program` run as they would its source. */
@@ -169,31 +169,6 @@ export type DataValue = Schema.Json
 export const Input = Schema.Struct({ code: Schema.String })
 export type Input = typeof Input.Type
 
-export const DiagnosticKind = Schema.Literals([
-  "ParseError",
-  "UnsupportedSyntax",
-  "UnknownTool",
-  "InvalidToolInput",
-  "InvalidToolOutput",
-  "InvalidDataValue",
-  "ToolCallLimitExceeded",
-  "TimeoutExceeded",
-  "ToolFailure",
-  "ExecutionFailure",
-  "Truncated",
-])
-/** Stable categories produced by program, schema, tool, limit, and truncation diagnostics. */
-export type DiagnosticKind = typeof DiagnosticKind.Type
-
-export const Diagnostic = Schema.Struct({
-  kind: DiagnosticKind,
-  message: Schema.String,
-  location: Schema.optionalKey(Schema.Struct({ line: Schema.Number, column: Schema.Number })),
-  suggestions: Schema.optionalKey(Schema.Array(Schema.String)),
-})
-/** A normalized program diagnostic safe to return across an agent tool boundary. */
-export type Diagnostic = typeof Diagnostic.Type
-
 const ToolCallSchema = Schema.Struct({ name: Schema.String })
 export const Success = Schema.Struct({
   ok: Schema.Literal(true),
@@ -252,10 +227,7 @@ export type Runtime<R = never> = {
   readonly resume: (state: Snapshot | Uint8Array, options?: RunOptions) => Program<R, SnapshotError>
   /** Experimental APIs that may change without compatibility guarantees. */
   readonly experimental: {
-    readonly session: (
-      bindings?: Readonly<Record<string, DataValue>>,
-      options?: SessionOptions,
-    ) => Session<R>
+    readonly session: (bindings?: Readonly<Record<string, DataValue>>, options?: SessionOptions) => Session<R>
     readonly restore: (
       state: Snapshot | Uint8Array,
       options?: RestoreSessionOptions,
@@ -341,16 +313,16 @@ export function make<
       globals: (run) => {
         createdRun = run
         return {
-        ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls),
-        ...Object.fromEntries(
-          picked.flatMap((extension) =>
-            Object.entries(extension.globals).map(([name, value]) => [
-              name,
-              extensionValue(extension, name, value, hooks, run),
-            ]),
+          ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls),
+          ...Object.fromEntries(
+            picked.flatMap((extension) =>
+              Object.entries(extension.globals).map(([name, value]) => [
+                name,
+                extensionValue(extension, name, value, hooks, run),
+              ]),
+            ),
           ),
-        ),
-      }
+        }
       },
       // A later extension's module name wins over an earlier one's.
       modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
@@ -449,15 +421,15 @@ const extensionValue = <R>(
   hooks: ToolRuntime.Hooks<R>,
   run: Run,
 ): unknown => {
-  if (value instanceof Host.Fn || value instanceof Host.DurableFn || value instanceof Host.Namespace) {
+  if (
+    value instanceof Host.Fn ||
+    value instanceof Host.DurableFn ||
+    value instanceof Host.Namespace ||
+    typeof value === "function"
+  ) {
     const observing = observeHooks(extension, label, hooks, run)
     const made = lowered(value) as Host.Fn<unknown> | Host.DurableFn<unknown> | Host.Namespace<unknown>
     return observing === undefined ? made : Host.observe(made, observing)
-  }
-  if (typeof value === "function") {
-    const plain = extensionPlain(value)
-    const observing = observeHooks(extension, label, hooks, run)
-    return observing === undefined ? plain : Host.observe(plain, observing)
   }
   if (typeof value !== "object" || value === null) return value
   const prototype = Object.getPrototypeOf(value)

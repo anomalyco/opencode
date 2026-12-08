@@ -1,4 +1,5 @@
 import {
+  effectiveGroupBy,
   navigationKey,
   SUBAGENT_LIMIT,
   type DraftRow,
@@ -347,9 +348,11 @@ function groupedSpecs(
   request: Map<NavigationKey, FamilyRequest>,
   entries: (sessions: NavSession[], order?: Order) => Entry[],
 ): Spec[] {
-  if (settings.groupBy === "none") return [spec("main", "main", undefined, entries(sessions))]
+  const groupBy = effectiveGroupBy(settings.groupBy, input.servers.length)
 
-  if (settings.groupBy === "status") {
+  if (groupBy === "none") return [spec("main", "main", undefined, entries(sessions))]
+
+  if (groupBy === "status") {
     const sectionOf = (session: NavSession) => {
       if (request.has(session.key)) return "attention"
 
@@ -375,7 +378,7 @@ function groupedSpecs(
     )
   }
 
-  const bucketOf = bucketer(input, settings.groupBy)
+  const bucketOf = bucketer(input, groupBy)
 
   const tagged = sessions.map((session) => ({ session, bucket: bucketOf(session) }))
 

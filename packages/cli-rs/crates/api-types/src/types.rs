@@ -1009,6 +1009,7 @@ string_type!(PromptBase64, "`Prompt.Base64`");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PromptFileAttachment {
+    #[serde(alias = "uri")]
     pub data: PromptBase64,
     pub mime: String,
     pub source: PromptFileSource,
@@ -14099,8 +14100,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub compaction_jobs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite_fts: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub google_ai_plan: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

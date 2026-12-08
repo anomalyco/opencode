@@ -4,7 +4,7 @@ import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type BaseRequest } from "./schema/index.js"
-import { AI } from "./ai.js"
+import { AIService } from "./ai-service.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -159,21 +159,21 @@ const requestEffect = (input: TranscriptionRequestInput) => parseRequest(() => r
 export function generate<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
   options?: AwaitOptions,
-): Effect.Effect<TranscriptionResponse, AIError, AI.Service>
+): Effect.Effect<TranscriptionResponse, AIError, AIService>
 export function generate(input: TranscriptionRequestInput, options?: AwaitOptions) {
   return requestEffect(input).pipe(
-    Effect.flatMap((request) => AI.Service.use((ai) => ai.transcription.generate(request, options))),
+    Effect.flatMap((request) => AIService.use((ai) => ai.transcription.generate(request, options))),
   )
 }
 
 export function stream<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
   options?: AwaitOptions,
-): Stream.Stream<TranscriptionEvent, AIError, AI.Service>
+): Stream.Stream<TranscriptionEvent, AIError, AIService>
 export function stream(input: TranscriptionRequestInput, options?: AwaitOptions) {
   return Stream.unwrap(
     requestEffect(input).pipe(
-      Effect.flatMap((request) => AI.Service.useSync((ai) => ai.transcription.stream(request, options))),
+      Effect.flatMap((request) => AIService.useSync((ai) => ai.transcription.stream(request, options))),
     ),
   )
 }
@@ -181,9 +181,9 @@ export function stream(input: TranscriptionRequestInput, options?: AwaitOptions)
 /** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
 export function start<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
-): Effect.Effect<TranscriptionJob, AIError, AI.Service>
+): Effect.Effect<TranscriptionJob, AIError, AIService>
 export function start(input: TranscriptionRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.transcription.start(request))))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.transcription.start(request))))
 }
 
 /** One status read for a job ID. */
@@ -191,23 +191,23 @@ export const status = (
   model: TranscriptionModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<TranscriptionStatus, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.transcription.status(model, id, options))
+): Effect.Effect<TranscriptionStatus, AIError, AIService> =>
+  AIService.use((ai) => ai.transcription.status(model, id, options))
 
 /** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
 export const result = (
   model: TranscriptionModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<TranscriptionResponse, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.transcription.result(model, id, options))
+): Effect.Effect<TranscriptionResponse, AIError, AIService> =>
+  AIService.use((ai) => ai.transcription.result(model, id, options))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
 export const cancel = (
   model: TranscriptionModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<void, AIError, AI.Service> => AI.Service.use((ai) => ai.transcription.cancel(model, id, options))
+): Effect.Effect<void, AIError, AIService> => AIService.use((ai) => ai.transcription.cancel(model, id, options))
 
 export const Transcription = {
   request,

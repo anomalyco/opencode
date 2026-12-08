@@ -141,7 +141,6 @@ pub fn base(seen: &Seen, directory: &str) -> Reply {
             | "/api/skill"
             | "/api/reference",
         ) => (200, list(directory, json!([]))),
-        ("GET", _) if path.ends_with("/form") || path.ends_with("/permission") => (200, json!({ "data": [] })),
         ("GET", "/api/config") => (200, json!([])),
         // Report migration complete; a fixture 404 would produce an unrelated delayed toast.
         ("GET", "/api/experimental/migration/v1") => (200, json!({ "status": "completed" })),
@@ -196,14 +195,11 @@ pub fn test_session(id: &str, title: &str) -> Value {
 
 pub fn session_routes(session: &Value) -> Vec<memory::Route> {
     let path = format!("/api/session/{}", session["id"].as_str().unwrap());
-    let mut routes = vec![
+    vec![
         memory::Route::json("GET", &path, 200, &json!({ "data": session })),
         memory::Route::json("GET", &format!("{path}/message"), 200, &json!({ "data": [], "cursor": {} })),
-    ];
-    for list in ["inbox", "permission", "form"] {
-        routes.push(memory::Route::json("GET", &format!("{path}/{list}"), 200, &json!({ "data": [] })));
-    }
-    routes
+        memory::Route::json("GET", &format!("{path}/inbox"), 200, &json!({ "data": [] })),
+    ]
 }
 
 pub fn catalog_session() -> Value {

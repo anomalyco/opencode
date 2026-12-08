@@ -365,8 +365,9 @@ describe("MCP reconnect", () => {
   it.effect("fails a tool call a reconnect cut off instead of sending it again", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "legacy" })
+      // Direct, so the only session is this connection's and not a discarded pooled attempt's.
       const place = yield* (yield* world).open({
-        servers: { fixture: remote(server.url) },
+        servers: { fixture: remote(server.url, { pool: false }) },
       })
       yield* place.settled("fixture")
       const [expiredSession] = server.seen.sessions

@@ -1,5 +1,8 @@
 import type {
+  ExperimentalMcpAppCallInput,
   FileDiffInfo,
+  McpAppCallResult,
+  McpResourceContent,
   SessionInfo,
   SessionStatus,
   ShellOutputInput,
@@ -74,6 +77,20 @@ export type ToolFileSource = {
 /** The host's automations page: the address a link carries, the in-app navigation, and optional name lookup. */
 export type AutomationsRoute = { href: string; open: () => void; name?: (id: string) => string | undefined }
 
+/** Reads an MCP App's resources and calls its server's tools for the view a call shows. Views show only where it is given. */
+export type McpAppSource = {
+  read: (input: { sessionID: string; server: string; uri: string }, signal?: AbortSignal) => Promise<McpResourceContent>
+  call: (input: {
+    sessionID: string
+    server: string
+    name: string
+    arguments: NonNullable<ExperimentalMcpAppCallInput["arguments"]>
+  }) => Promise<McpAppCallResult>
+  openLink: (url: string) => void
+  /** The app's version, which views read in `hostInfo`. */
+  version: string
+}
+
 export const {
   use: useData,
   provider: DataProvider,
@@ -92,6 +109,7 @@ export const {
     readMedia?: ReadMediaUrlFn
     peekMedia?: PeekMediaUrlFn
     toolFile?: ToolFileSource
+    mcpApp?: McpAppSource
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
     onSessionTitle?: SessionTitleFn
@@ -132,6 +150,7 @@ export const {
       readMedia: props.readMedia,
       peekMedia: props.peekMedia,
       toolFile: props.toolFile,
+      mcpApp: props.mcpApp,
     }
   },
 })
