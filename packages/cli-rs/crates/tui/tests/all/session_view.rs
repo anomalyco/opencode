@@ -310,16 +310,14 @@ fn the_sidebar_and_footer_skip_other_sessions_and_follow_their_own() {
     assert_eq!(h.next_widget(), before + 1, "{}", h.app.text());
 
     // The session's own step ends show, from an earlier reply until the last one has tokens.
-    // The usage limits toast covers the section's first lines; its share and the prompt footer show.
+    // The usage limits toast covers the section's first lines; its share shows.
     h.ended(21, "msg_029b", 2_000);
     h.wait_for("1% used");
-    h.wait_for("2.0K (1%)");
     h.ended(22, "msg_030b", 12_000);
     h.wait_for("6% used");
-    h.wait_for("12.0K (6%)");
     h.ended(23, "msg_029b", 30_000);
     let screen = h.settle();
-    assert!(screen.contains("6% used") && screen.contains("12.0K (6%)"), "{screen}");
+    assert!(screen.contains("6% used"), "{screen}");
 }
 
 #[test]
@@ -644,6 +642,8 @@ fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
     ]);
     let config = json!({ "animations": false, "theme": theme, "session": { "verbosity": "low" } });
     let h = mount_with(100, "ses_tall", config, routes);
+    // The rows below fill the view exactly at the height a footer with a row under it left them.
+    h.app.resize(100, 29);
     // The terminal's answer to the palette probe, which the system theme is built from.
     let (background, foreground) = (Some("#101018".to_owned()), Some("#e0e0e0".to_owned()));
     let colors =

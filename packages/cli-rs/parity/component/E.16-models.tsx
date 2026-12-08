@@ -256,17 +256,7 @@ async function settle(setup: Setup, ready: (frame: string) => boolean) {
 }
 
 const size = { width: 90, height: 34 }
-// Tall enough for the whole model list: TS does not scroll to a current model below the first screen
-// (parity/deviations/DLG13-model-scroll.md).
-const tall = { width: 90, height: 60 }
-await capture({ ...tall, fixture: "model", dialog: () => <DialogModel />, ready: (f) => f.includes("favorite") })
-await capture({
-  ...tall,
-  fixture: "model-filter",
-  dialog: () => <DialogModel />,
-  ready: (f) => f.includes("favorite"),
-  act: (setup) => setup.mockInput.typeText("gpt"),
-})
+// The model picker differs from TS's by design (parity/deviations/E16-model-picker.md), so it is not recorded.
 await capture({ ...size, fixture: "agent", dialog: () => <DialogAgent />, ready: (f) => f.includes("plan") })
 await capture({ ...size, fixture: "variant", dialog: () => <DialogVariant />, ready: (f) => f.includes("high") })
 await capture({ ...size, fixture: "usage", dialog: () => <DialogUsage />, ready: (f) => f.includes("left") })
