@@ -240,6 +240,8 @@ Permission: `subagent` with the selected agent ID as its resource.
 
 Send the full list on every call. Each item has `content` and a `status` of `pending`, `in_progress`, `completed`, or `cancelled`; the list replaces the previous one. Send an empty list to clear it, and only call the tool when the list changes.
 
+Subagents do not get `todowrite` by default; it must be granted explicitly on the subagent definition, e.g. `"permission": { "todowrite": "allow" }`.
+
 Permission: `todowrite` with `*` as its resource.
 
 ### Execute
