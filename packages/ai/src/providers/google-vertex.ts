@@ -56,7 +56,7 @@ type VertexEmbeddingOptions = VertexOptionsInput & PredictOptionsInput
 const ID = ProviderID.make("google-vertex")
 const EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google"
 
-// A value from settings, or one read from the environment when a request is sent.
+// A value from settings, or one read from the environment when it is needed.
 type Lazy<A> = A | Effect.Effect<A, ProviderConfigurationError>
 
 const chain = <A, B>(value: Lazy<A>, f: (value: A) => Lazy<B>): Lazy<B> =>
@@ -176,7 +176,8 @@ const mistral = {
  * `GCP_PROJECT`, `GCLOUD_PROJECT` and `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `VERTEX_LOCATION`, then
  * `global`. Gemini, Interactions, images, speech, transcription and embeddings also take an Express Mode `apiKey`, or
  * `GOOGLE_VERTEX_API_KEY` when neither credentials nor a project or location are configured; every other API uses an
- * `accessToken` or Application Default Credentials. The environment is read when a request is sent.
+ * `accessToken` or Application Default Credentials. The project, location and Express Mode key's presence are read when a
+ * model is made; credentials when a request is sent.
  */
 export const googleVertex = (
   input: Provider.Settings<GeminiNativeOptionsInput> &

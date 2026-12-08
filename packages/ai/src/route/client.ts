@@ -203,26 +203,13 @@ const isProviderFrame = (frame: unknown) =>
 /** `provider/api`, the name errors give a model's API. */
 export const label = (model: LanguageModel) => `${model.provider}/${model.api.name}`
 
-/**
- * The request with its model's base URL read: the environment is read and settings are checked when a request is
- * sent. A model with no base URL fails here, before any I/O.
- */
-const resolveModel = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =>
-  Endpoint.resolve({ baseURL: Api.baseURL(internal(request.model.api).baseURL, request.model.id), path: "" }).pipe(
-    Effect.flatMap(({ baseURL }) => {
-      if (baseURL === undefined)
-        return Effect.fail(
-          new AIError({
-            reason: new InvalidRequestError({ message: `${label(request.model)} needs a baseURL` }),
-          }),
-        )
-      if (baseURL === internal(request.model.api).baseURL) return Effect.succeed(request)
-      return Effect.succeed({
-        ...request,
-        model: LanguageModel.update(request.model, { api: request.model.api.with({ baseURL }) }),
-      })
-    }),
-  )
+/** A model with no base URL fails here, before any I/O. */
+const requireBaseURL = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =>
+  request.model.api.baseURL !== undefined
+    ? Effect.succeed(request)
+    : Effect.fail(
+        new AIError({ reason: new InvalidRequestError({ message: `${label(request.model)} needs a baseURL` }) }),
+      )
 
 /** Where a model whose base URL is read sends its requests. */
 export const endpoint = <Body>(
@@ -388,7 +375,7 @@ export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, 
     return yield* ProviderShared.invalidRequest(
       `Tool choice names "${forced}", which is not one of the request's tools`,
     )
-  const resolved = prepareRequest(yield* resolveModel(request))
+  const resolved = prepareRequest(yield* requireBaseURL(request))
   const api = internal(resolved.model.api)
   const body = yield* api.protocol.body.from(resolved)
   const prepared = yield* prepareTransport(api, body, resolved, options)
@@ -466,12 +453,12 @@ export const textOperations = (executor: RequestExecutor.Interface): TextOperati
       const operations = internal(request.model.api).compact
       const trigger = operations?.trigger
       if (options?.mechanism === "trigger" && trigger)
-        return resolveModel(request).pipe(
+        return requireBaseURL(request).pipe(
           Effect.flatMap((resolved) => trigger(prepareRequest(resolved), executor, options)),
         )
       const endpoint = operations?.endpoint
       if ((options?.mechanism === undefined || options.mechanism === "endpoint") && endpoint)
-        return resolveModel(request).pipe(
+        return requireBaseURL(request).pipe(
           Effect.flatMap((resolved) => endpoint(prepareRequest(resolved), executor, options)),
         )
       return unsupportedCompaction(request.model, options?.mechanism)
