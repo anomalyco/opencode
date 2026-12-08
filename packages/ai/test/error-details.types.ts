@@ -23,6 +23,7 @@ export type Checks = [
       | "timeout"
       | "network"
       | "unsupported"
+      | "output-limit"
     >
   }>,
 ]
@@ -61,6 +62,8 @@ export const narrowing = (details: AIErrorDetails) => {
       // @ts-expect-error an operation the route lacks never reached the provider
       details.code
       return [details.operation]
+    case "output-limit":
+      return [details.partial, details.maxTokens]
     default: {
       const exhaustive: never = details
       return exhaustive

@@ -82,6 +82,12 @@ export function toSessionError(cause: unknown): SessionError.Error {
         return providerError("provider.unknown", cause.reason)
       case "Timeout":
         return providerError("provider.timeout", cause.reason)
+      // Only `ai.text` fails this way, and sessions don't call it.
+      case "AnswerCutOff":
+        return providerError(
+          cause.reason.stop === "content-filter" ? "provider.content-filter" : "output-limit",
+          cause.reason,
+        )
       default: {
         const exhaustive: never = cause.reason
         return exhaustive
