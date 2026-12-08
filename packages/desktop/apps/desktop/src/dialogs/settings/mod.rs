@@ -423,7 +423,8 @@ impl SettingsHost for App {
     }
 
     fn hide_project(&mut self, id: &str, tx: &mut Tx) {
-        App::hide_project(self, id, tx);
+        let server = crate::servers::runtime::active(self).clone();
+        App::close_project(self, &server, id, tx);
     }
 
     fn project_has_unread(&self, project: &Project) -> bool {

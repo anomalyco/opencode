@@ -276,7 +276,10 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
                 }
             }
             Some("clear") => s.clear_project_notifications(&proj, tx),
-            Some("close") => s.hide_project(&proj.id, tx),
+            Some("close") => {
+                let server = crate::servers::runtime::active(s).clone();
+                s.close_project(&server, &proj.id, tx);
+            }
             _ => {}
         });
     });
