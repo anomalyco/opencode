@@ -1,5 +1,5 @@
 import { internal } from "./api-internal.js"
-import { Effect } from "effect"
+import { Context, Effect } from "effect"
 import type {
   DecisionAnswer,
   DecisionModel,
@@ -13,7 +13,7 @@ import type {
 } from "./decision.js"
 import { jsonRouteOf } from "./media-model.js"
 import { RequestExecutor } from "./route/executor.js"
-import { AIError, InvalidProviderOutputError, mergeTransport } from "./schema/index.js"
+import { AIError, InvalidProviderOutputError, mergeTransport, type RequestTimeout } from "./schema/index.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -23,15 +23,12 @@ export interface Interface {
   ) => Effect.Effect<DecisionResponseFor<Questions>, AIError>
 }
 
-export const make = (execute: Execute): Interface => ({
+export const make = (execute: Execute, http: Context.Context<RequestExecutor.Http>): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
     const route = jsonRouteOf<DecisionRequest, DecisionResponse>(request, internal(request.model.api))
     const input = internal(request.model.api).protocol.inlineMedia
       ? yield* Effect.forEach(request.input, (part) =>
-          materialize(
-            part,
-            RequestExecutor.withTimeout(execute, mergeTransport(request.model.transport, request).http?.timeout),
-          ),
+          materialize(part, http, mergeTransport(request.model.transport, request).http?.timeout),
         )
       : request.input
     const response = yield* route.generate(input === request.input ? request : { ...request, input }, execute)
@@ -47,10 +44,18 @@ export const make = (execute: Execute): Interface => ({
   }),
 })
 
-const materialize = (part: DecisionPart, execute: Execute) =>
+const materialize = (
+  part: DecisionPart,
+  http: Context.Context<RequestExecutor.Http>,
+  timeout: RequestTimeout | undefined,
+) =>
   part.type === "media" && part.media.source.type === "url"
     ? part.media.materialize().pipe(
-        Effect.provideService(RequestExecutor.Service, { execute }),
+        Effect.provideContext(http),
+        (download) =>
+          timeout === undefined
+            ? download
+            : download.pipe(Effect.provideService(RequestExecutor.CurrentTimeout, timeout)),
         Effect.map((media) => ({ ...part, media })),
       )
     : Effect.succeed(part)

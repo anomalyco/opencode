@@ -1,6 +1,5 @@
 import { expect } from "bun:test"
 import { ai, AI, LanguageModel } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -55,7 +54,7 @@ const layers = (body: string) => {
     AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
       Bus.node.replace(Bus.configured({ persist: true })),
     ]),
-    AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http)))),
+    AI.layer.pipe(Layer.provide(http)),
   )
 }
 

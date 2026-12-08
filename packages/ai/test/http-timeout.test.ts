@@ -4,7 +4,6 @@ import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
 import { Auth } from "../src/route/auth.js"
-import { RequestExecutor } from "../src/route/executor.js"
 import { mergeTransport } from "../src/schema/index.js"
 import { Provider } from "../src/provider.js"
 import { AssemblyAITranscription } from "../src/protocols/assemblyai-transcription.js"
@@ -29,7 +28,7 @@ const video = BytePlus.byteplus({ baseURL: "https://api.byteplus.test/v3", apiKe
 const SSE = { headers: { "content-type": "text/event-stream" } }
 
 const silentServer = dynamicResponse(() => Effect.never)
-const silentClients = AI.layerWith(RequestExecutor.layer.pipe(Layer.provide(handlerLayer(() => Effect.never))))
+const silentClients = AI.layerWith(handlerLayer(() => Effect.never))
 
 const slowHeadersServer = dynamicResponse((input) =>
   Effect.sleep("10 minutes").pipe(

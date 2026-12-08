@@ -1,6 +1,7 @@
 import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
+import { HttpClient } from "effect/http"
 import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
 import { Api, RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
 import {
@@ -124,19 +125,19 @@ describe("public exports", () => {
     expect(promiseEvent.type).toBe("raw")
   })
 
-  test("AI.layerWith shares one executor across every client", async () => {
+  test("AI.layerWith shares one HttpClient across every client and download", async () => {
     let built = 0
     const counting = Layer.effect(
-      RequestExecutor.Service,
+      HttpClient.HttpClient,
       Effect.sync(() => {
         built++
-        return RequestExecutor.Service.of({ execute: () => Effect.die("unexpected request") })
+        return HttpClient.make(() => Effect.die("unexpected request"))
       }),
     )
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* AI.Service
-        yield* RequestExecutor.Service
+        yield* HttpClient.HttpClient
       }).pipe(Effect.provide(AI.layerWith(counting))),
     )
     expect(built).toBe(1)
@@ -151,7 +152,7 @@ describe("public exports", () => {
 
   test("internal entrypoints expose what other workspace packages use", async () => {
     const internal = await import("@opencode/ai/internal")
-    expect(internal.RequestExecutor).toBe(RequestExecutor)
+    expect(internal.RequestExecutor.httpFailure).toBe(RequestExecutor.httpFailure)
     expect(internal.WebSocketTransport).toBe(WebSocketTransport)
   })
 
