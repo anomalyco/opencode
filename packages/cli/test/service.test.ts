@@ -482,6 +482,38 @@ test.concurrent("concurrent service processes elect one server", async () => {
   }
 }, 120_000)
 
+test.concurrent("a policy that turns off remote access refuses it before the CLI changes anything", async () => {
+  const content = JSON.stringify({ policies: [{ action: "experimental.server.pair", resource: "*", effect: "deny" }] })
+  const service = await startManagedService("opencode-service-remote-policy-", false, content)
+  try {
+    for (const args of [
+      ["pair", "--remote", "--yes"],
+      ["service", "set", "remote", "true"],
+    ]) {
+      const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), ...args], {
+        env: serviceEnv(service.root, content),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+      expect(exitCode).not.toBe(0)
+      expect(stdout + stderr).toContain("Blocked by configuration policy: remote access is turned off")
+    }
+    const config = JSON.parse(
+      await fs.readFile(path.join(service.root, "config", "opencode", "service-local.json"), "utf8"),
+    )
+    expect(config.remote).toBeUndefined()
+    expect(config.remoteAccepted).toBeUndefined()
+  } finally {
+    await stopManagedService(service)
+  }
+}, 45_000)
+
 test.concurrent("configured managed service port overrides the channel default", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-port-"))
   const port = await availablePort()
@@ -809,12 +841,12 @@ const registered = Effect.fnUntraced(function* () {
   return { fileSystem, file, stops, cleanup }
 })
 
-function serviceEnv(root: string) {
+function serviceEnv(root: string, content = "{}") {
   return {
     ...process.env,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache,
     HOME: root,
-    OPENCODE_CONFIG_CONTENT: "{}",
+    OPENCODE_CONFIG_CONTENT: content,
     OPENCODE_CONFIG_DIR: undefined,
     OPENCODE_DB: path.join(root, "opencode.db"),
     OPENCODE_DISABLE_FILEWATCHER: "true",
@@ -828,7 +860,7 @@ function serviceEnv(root: string) {
   }
 }
 
-async function startManagedService(prefix: string, failBoot = false) {
+async function startManagedService(prefix: string, failBoot = false, content = "{}") {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix))
   const port = await availablePort()
   const registration = path.join(root, "state", "opencode", "service-local.json")
@@ -836,7 +868,7 @@ async function startManagedService(prefix: string, failBoot = false) {
   if (failBoot) await fs.mkdir(path.join(root, "database"))
   await fs.writeFile(path.join(root, "config", "opencode", "service-local.json"), JSON.stringify({ port }))
   const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
-    env: failBoot ? { ...serviceEnv(root), OPENCODE_DB: path.join(root, "database") } : serviceEnv(root),
+    env: failBoot ? { ...serviceEnv(root), OPENCODE_DB: path.join(root, "database") } : serviceEnv(root, content),
     stderr: "pipe",
     stdout: "ignore",
   })
