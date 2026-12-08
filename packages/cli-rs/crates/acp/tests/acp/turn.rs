@@ -3,9 +3,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::wire::{
-    Reply, Wire, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event,
-    ephemeral_event, events, lock, permission_asked, shell_notice, start_session, step_ended, succeeded, text_delta,
-    tokens, tool_called, tool_progress, tool_started, tool_succeeded, turn,
+    Reply, Wire, WireOptions, assert_matches, background_shell, background_subagent, child_created, delivered,
+    durable_event, ephemeral_event, events, lock, permission_asked, shell_notice, start_session, step_ended, succeeded,
+    text_delta, tokens, tool_called, tool_progress, tool_started, tool_succeeded, turn,
 };
 
 fn child_work() -> WireOptions {
@@ -215,6 +215,58 @@ async fn run_child_work(acp: &Wire) {
     ]);
     acp.until("child permission replies", || (acp.server.state().replies.len() == 2).then_some(())).await;
     assert_eq!(acp.prompt(&acp.session_id, "again").await.unwrap()["stopReason"], "end_turn");
+}
+
+// A background delegation's tool call stays in progress while the child runs and completes when the
+// child settles, so the client's card spins for the child's whole lifetime instead of reading done.
+#[tokio::test]
+async fn a_background_delegation_spins_until_the_child_settles() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.count > 1 {
+                    return turn(session, &call.id, Vec::new());
+                }
+                let mut events = vec![child_created("ses_bg", session, "Research")];
+                events.extend(background_subagent(session, "ses_bg"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+
+    let delegation: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| item["update"]["toolCallId"] == "call_ses_bg")
+        .map(|item| item["update"].clone())
+        .collect();
+    assert_matches(
+        &json!(delegation),
+        &json!([
+            { "sessionUpdate": "tool_call", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress",
+              "_meta": { "subagent_session_info": { "session_id": "ses_bg", "message_start_index": 0 } } },
+        ]),
+    );
+
+    acp.server.send(&[durable_event("session.execution.succeeded", json!({ "sessionID": "ses_bg" }))]);
+    acp.until("child idle", || (subagent_updates(&acp).len() == 2).then_some(())).await;
+    let delegation: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| item["update"]["toolCallId"] == "call_ses_bg")
+        .map(|item| item["update"].clone())
+        .collect();
+    assert_matches(
+        &json!(delegation.last().unwrap()),
+        &json!({ "sessionUpdate": "tool_call_update", "status": "completed" }),
+    );
 }
 
 // #67598: a client advertising the standard `subagents` capability sees each child session as `subagent_update`

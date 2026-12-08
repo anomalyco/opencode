@@ -123,6 +123,9 @@ pub struct TurnState {
     pub open_children: HashSet<String>,
     /// Background shells that will wake their session, with the inbox ID of their notice once it is queued.
     pub shells: HashMap<String, Option<String>>,
+    /// Delegation tool calls still in progress, by child session: a `subagent` tool call completes
+    /// when the child settles, not when the delegation returns (`child_ended` completes them).
+    pub subagent_tools: HashMap<String, Vec<String>>,
     pub asks: HashSet<String>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
@@ -383,6 +386,9 @@ pub fn response(state: &TurnState, session_id: &str, terminal: Terminal) -> Valu
 
 // Child compactions are left to the background consumer.
 pub fn abandon<'a>(state: &mut TurnState, ctx: &'a TurnContext) -> Folded<'a> {
+    // The cancel already errors every tracked tool call, the delegation ones included; drop their
+    // pending entries so a later child settle does not complete them a second time.
+    state.subagent_tools.clear();
     let mut outputs: Vec<Output> = std::mem::take(&mut state.tools)
         .into_iter()
         .flat_map(|((session_id, id), tool)| {
@@ -565,11 +571,26 @@ fn session_event<'a>(
         }
         V2Event::SessionToolSuccess(success) => {
             let data = &success.data;
+            let metadata = data.metadata.as_ref();
+            let tracked = state.tools.get(&ToolRef(data.session_id.as_str(), &data.id));
+            // A subagent delegation returns while the child is still running: keep the tool call in
+            // progress so the client's card spins until the child settles (`child_ended` completes it).
+            if let Some(link) = tracked.and_then(|tool| subagent_link(ctx, &tool.name, metadata)) {
+                state.subagent_tools.entry(link.session_id.clone()).or_default().push(data.id.clone());
+                let tool = tracked.map_or_else(|| new_tool("tool"), |tool| tool.clone());
+                let mut update = Update::from(Kind::ToolCallUpdate(tools::running_tool_update(
+                    Cow::Borrowed(data.id.as_str()),
+                    &tool.name,
+                    &tool.input,
+                    cwd,
+                )));
+                update.meta.subagent_session_info = Some(link);
+                return Folded::new(route(ctx, child, update));
+            }
             let tool = state
                 .tools
                 .shift_remove(&ToolRef(data.session_id.as_str(), &data.id))
                 .unwrap_or_else(|| new_tool("tool"));
-            let metadata = data.metadata.as_ref();
             let text = |key| metadata?.get(key)?.as_str();
             // A shell moved to the background reports its end through a notice that wakes the session. A command
             // that exits at once can queue its notice first; keep the notice it already has.
@@ -580,8 +601,7 @@ fn session_event<'a>(
             }
             let parts: Vec<Part> = data.content.iter().map(Part::of).collect();
             let id = Cow::Borrowed(data.id.as_str());
-            let link = subagent_link(ctx, &tool.name, metadata);
-            let mut update = Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
+            let update = Update::from(Kind::ToolCallUpdate(tools::completed_tool_update(
                 id,
                 &tool.name,
                 &tool.input,
@@ -589,7 +609,6 @@ fn session_event<'a>(
                 metadata.map(Cow::Borrowed),
                 cwd,
             )));
-            update.meta.subagent_session_info = link;
             let source = DiffSource { tool_name: tool.name, input: tool.input, metadata: metadata.cloned() };
             let outputs = route(ctx, child, update);
             return Folded::new(outputs.into_iter().map(|output| with_diff(output, &source)).collect());
@@ -768,7 +787,65 @@ fn child_ended<'a>(
     status: child::Event<'a>,
 ) -> Folded<'a> {
     state.open_children.remove(&child.id);
-    Folded::new(child_status(ctx, child, status))
+    // Peek at the status before `child_status` consumes the event.
+    let settled = match &status {
+        child::Event::Status(status, _) => Some(*status),
+        _ => None,
+    };
+    let mut outputs: Vec<Output<'a>> = child_status(ctx, child, status).into_iter().collect();
+    if let Some(status) = settled {
+        outputs.extend(settle_subagent_tools(state, ctx, &child.id, status));
+    }
+    Folded::new(outputs)
+}
+
+/// Complete the delegation tool calls a settling child leaves behind: the card stops spinning when
+/// the child's work ends, succeeded or not.
+fn settle_subagent_tools(
+    state: &mut TurnState,
+    ctx: &TurnContext,
+    child_id: &str,
+    status: &str,
+) -> Vec<Output<'static>> {
+    let Some(ids) = state.subagent_tools.remove(child_id) else { return Vec::new() };
+    let failed = status != "completed";
+    let error = match status {
+        "interrupted" => "Cancelled",
+        "failed" => "Subagent failed",
+        _ => "",
+    };
+    let link = ctx.subagents.then(|| SubagentSessionInfo { session_id: child_id.to_owned(), message_start_index: 0 });
+    ids.into_iter()
+        .map(|id| {
+            let tool = state
+                .tools
+                .shift_remove(&ToolRef(ctx.session_id.as_str(), &id))
+                .unwrap_or_else(|| new_tool("subagent"));
+            let update = if failed {
+                tools::error_tool_update(
+                    Cow::Owned(id),
+                    &tool.name,
+                    &tool.input,
+                    &[],
+                    Some(Cow::Owned(tool.metadata)),
+                    error,
+                    &ctx.cwd,
+                )
+            } else {
+                tools::completed_tool_update(
+                    Cow::Owned(id),
+                    &tool.name,
+                    &tool.input,
+                    &[],
+                    Some(Cow::Owned(tool.metadata)),
+                    &ctx.cwd,
+                )
+            };
+            let mut update = Update::from(Kind::ToolCallUpdate(update));
+            update.meta.subagent_session_info = link.clone();
+            Output::SessionUpdate { update, diff: None }
+        })
+        .collect()
 }
 
 fn record_step(state: &mut TurnState, tokens: &TokenUsageInfo) {

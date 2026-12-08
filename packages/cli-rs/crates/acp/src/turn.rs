@@ -280,6 +280,7 @@ impl Turns {
             state.open_children = inherited.open_children.clone();
             state.shells = inherited.shells.clone();
             state.reports = inherited.reports.clone();
+            state.subagent_tools = inherited.subagent_tools.clone();
         }
         let scope = self.scope.child_token();
         let (event_sender, events) = mpsc::unbounded_channel();
