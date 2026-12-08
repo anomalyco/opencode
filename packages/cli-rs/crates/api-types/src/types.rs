@@ -14399,11 +14399,18 @@ pub struct ExperimentalConfigUpdateInputAgents {
     pub title: Option<ExperimentalConfigUpdateInputAgentsTitle>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputExperimental {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub mcp_apps: Option<Option<bool>>,
+}
+
 /// Input of `Client::experimental_config_update`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalConfigUpdateInput {
     pub shell: Option<Option<String>>,
     pub agents: Option<ExperimentalConfigUpdateInputAgents>,
+    pub experimental: Option<ExperimentalConfigUpdateInputExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
