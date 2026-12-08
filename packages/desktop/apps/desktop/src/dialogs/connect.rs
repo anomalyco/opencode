@@ -168,6 +168,16 @@ impl ConnectHost for App {
         self.composer_ext.pickers.load_agents(list);
     }
 
+    fn try_apply_cached_picker_list(&mut self, list: PickerList, content_id: u64) -> bool {
+        match list {
+            PickerList::Providers => self.composer_ext.pickers.try_apply_cached_providers(content_id),
+            PickerList::Models => self.composer_ext.pickers.try_apply_cached_models(content_id),
+            PickerList::Agents => self.composer_ext.pickers.try_apply_cached_agents(content_id),
+            // Config always feeds `app_meta::update_from_config(value)`.
+            PickerList::Config | PickerList::Integrations => false,
+        }
+    }
+
     fn apply_picker_list(&mut self, list: PickerList, content_id: u64, value: &Value) {
         match list {
             PickerList::Providers => self.composer_ext.pickers.apply_cached_providers(content_id, value),

@@ -364,6 +364,12 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn load_models(&mut self, list: &Value);
     /// Updates the host's picker agents list from `/api/agent`.
     fn load_agents(&mut self, list: &Value);
+    /// Attempts to swap `list`'s pre-parsed slice for `content_id` from cache without
+    /// materializing its compact JSON payload. Returns `false` on a cache miss or when the host
+    /// always inspects the raw JSON (e.g. `Config`).
+    fn try_apply_cached_picker_list(&mut self, _list: PickerList, _content_id: u64) -> bool {
+        false
+    }
     /// Applies `list`'s payload keyed by its globally unique non-zero `content_id`, letting hosts
     /// swap pre-parsed slices from an LRU cache without re-parsing JSON.
     fn apply_picker_list(&mut self, list: PickerList, content_id: u64, value: &Value) {
