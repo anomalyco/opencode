@@ -245,6 +245,9 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
 
     /// Loaded transcript for session `id`, if in memory.
     fn transcript(&self, _id: &str) -> Option<&Transcript> { None }
+    /// Session `id`'s loaded transcript version, which moves on every edit to it (a message that
+    /// isn't the last one included).
+    fn transcript_version(&self, _id: &str) -> Option<u64> { None }
     /// Whether session `id`'s transcript is already in memory.
     fn has_transcript(&self, id: &str) -> bool { self.transcript(id).is_some() }
     /// Inserts a decoded boot preview or offline copy transcript into memory.

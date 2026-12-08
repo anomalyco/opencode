@@ -31,9 +31,11 @@ const PLACE_BYTES: usize = 12 * 1024;
 #[derive(Default)]
 pub struct Previews(HashMap<String, (u64, Option<usize>)>);
 
-/// What a session's preview depends on, cheap to take every poll.
-pub fn stamp(messages: &[Message]) -> u64 {
+/// What a session's preview depends on, cheap to take every poll: its transcript's version,
+/// which moves on any edit (a message that isn't the last one included), and its messages' stamp.
+pub fn stamp(messages: &[Message], version: Option<u64>) -> u64 {
     let mut h = DefaultHasher::new();
+    version.hash(&mut h);
     messages.len().hash(&mut h);
     if let Some(last) = messages.last() {
         last.id().hash(&mut h);
@@ -82,8 +84,9 @@ pub(crate) fn take_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, 
         return false;
     }
     rune::marks::mark("state.preview");
-    host.restore_mut().previews.0.insert(id.to_owned(), (stamp(&messages), None));
     host.insert_transcript(id.to_owned(), Transcript { session: id.to_owned(), messages });
+    let msg_stamp = host.transcript(id).map(|t| stamp(&t.messages, host.transcript_version(id))).unwrap_or_default();
+    host.restore_mut().previews.0.insert(id.to_owned(), (msg_stamp, None));
     true
 }
 
@@ -166,7 +169,7 @@ pub fn preview_place(host: &mut dyn RestoreHost) {
         if is_busy(host, id, &t.messages) || t.messages.is_empty() || host.is_cold_transcript(id) || host.has_pages_gap(id) {
             return;
         }
-        let msg_stamp = stamp(&t.messages);
+        let msg_stamp = stamp(&t.messages, host.transcript_version(id));
         let turn = place_turn(host, id, &t.messages);
         if host.restore().previews.0.get(id) == Some(&(msg_stamp, turn)) {
             return;
@@ -194,7 +197,7 @@ pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
         if (busy && !now) || t.messages.is_empty() || host.has_pages_gap(id) {
             return;
         }
-        let msg_stamp = stamp(&t.messages);
+        let msg_stamp = stamp(&t.messages, host.transcript_version(id));
         // The session's copy for reading it later (`copies`), once it has settled.
         // A transcript that's still the boot record's two turns would overwrite a fuller copy.
         let cold = host.is_cold_transcript(id);

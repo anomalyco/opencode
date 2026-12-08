@@ -389,8 +389,12 @@ impl RestoreHost for App {
         self.transcripts.get(id)
     }
 
+    fn transcript_version(&self, id: &str) -> Option<u64> {
+        self.has_transcript(id).then(|| self.own_transcript_version(id))
+    }
+
     fn insert_transcript(&mut self, id: String, transcript: Transcript) {
-        self.transcripts.insert(id, transcript);
+        self.transcript_edits.edit_or_insert(&mut self.transcripts, &id, |t, _| { *t = transcript; (Some(0), ()) });
     }
 
     fn restore_expanded(&mut self, touched: Vec<(String, bool)>) {

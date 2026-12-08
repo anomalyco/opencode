@@ -21,6 +21,7 @@ use opencode_kit::client::{PathAttachment, Ticket, TicketKind, Write};
 use opencode_kit::mention::{self, MentionKind};
 use opencode_kit::model::{self, Attachment, Inbox, Message, PromptComment, SessionInfo, Transcript};
 use opencode_kit::wire_error::WireError;
+use opencode_runtime::ContextFile;
 use opencode_ui::popup::{Align, Item, Menu, MenuButton as _, PopupHost};
 use rune::machine::Attempt;
 use rune::{El, LocalTime, Tx, icon};
@@ -38,17 +39,27 @@ pub struct SavedDraft {
     pub caret: usize,
     pub files: Vec<Attachment>,
     pub paths: Vec<PathAttachment>,
+    /// The staged code-context cards the draft carries, which a rewind must not drop.
+    pub context: Vec<ContextFile>,
     pub quotes: Vec<PromptComment>,
 }
 
 impl SavedDraft {
-    /// The same words, pills, files, paths and quotes, wherever the caret is.
+    /// The same words, pills, files, paths, context and quotes, wherever the caret is.
     pub fn same_words(&self, other: &SavedDraft) -> bool {
-        self.entry == other.entry && self.files == other.files && self.paths == other.paths && self.quotes == other.quotes
+        self.entry == other.entry
+            && self.files == other.files
+            && self.paths == other.paths
+            && self.context == other.context
+            && self.quotes == other.quotes
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entry.text.trim().is_empty() && self.files.is_empty() && self.paths.is_empty() && self.quotes.is_empty()
+        self.entry.text.trim().is_empty()
+            && self.files.is_empty()
+            && self.paths.is_empty()
+            && self.context.is_empty()
+            && self.quotes.is_empty()
     }
 }
 
@@ -250,6 +261,7 @@ pub fn draft_from_message_with(
         caret,
         files: model::user_files(id).to_vec(),
         paths,
+        context: Vec::new(),
         quotes: model::user_comments(id).to_vec(),
     }
 }
@@ -296,7 +308,7 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
     host.apply_draft(session, restored.clone());
     let toast = host.toast_rewound(UndoRewind { session: session.to_owned(), attempt });
 
-    let rollback = Rollback { revert: prior.clone(), stopped, draft: Some(prior_draft.clone()), toast: Some(toast) };
+    let rollback = Rollback { revert: prior.clone(), stopped, draft: Some(prior_draft.clone()), left: Some(restored.clone()), toast: Some(toast) };
     let operation = Operation::Rewind { message: message_id.to_owned(), prior, draft: prior_draft, restored, rollback };
     let now = host.clock();
     step_revert(host, session, Event::Requested { operation, now });
@@ -396,7 +408,11 @@ fn revert_effect(host: &mut dyn RewindHost, session: &str, effect: Effect) {
                 if let Some(id) = rollback.toast {
                     host.toast_dismiss_id(id);
                 }
-                if let Some(draft) = rollback.draft {
+                // Only while the composer still holds what the press put there: words typed
+                // while waiting stay, as when a rolled-back rewind lands late.
+                if let Some(draft) = rollback.draft
+                    && rollback.left.as_ref().is_none_or(|left| host.capture_draft(session).same_words(left))
+                {
                     host.apply_draft(session, draft);
                 }
             }

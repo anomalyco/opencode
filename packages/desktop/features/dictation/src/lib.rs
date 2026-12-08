@@ -479,7 +479,8 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// The words at the caret, replacing a selection, with a space from the text either side.
+/// The words at the caret, replacing a selection, with a space from the text either side. A stale
+/// byte offset from a caret that moved under it is clamped to a character boundary before reading.
 fn insert(host: &mut dyn DictationHost, words: &str) {
     let words = words.trim();
     if words.is_empty() {
@@ -487,7 +488,9 @@ fn insert(host: &mut dyn DictationHost, words: &str) {
     }
     let c = host.composer_mut();
     let (start, end) = (c.anchor.min(c.focus), c.anchor.max(c.focus));
-    let before = c.text[..start.min(c.text.len())].chars().next_back().is_some_and(|ch| !ch.is_whitespace());
+    let start = c.text.floor_char_boundary(start.min(c.text.len()));
+    let end = c.text.floor_char_boundary(end.max(start).min(c.text.len()));
+    let before = c.text[..start].chars().next_back().is_some_and(|ch| !ch.is_whitespace());
     let after = c.text.get(end..).and_then(|t| t.chars().next()).is_some_and(|ch| !ch.is_whitespace());
     let mut put = String::new();
     if before {

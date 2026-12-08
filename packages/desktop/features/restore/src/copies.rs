@@ -116,8 +116,9 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
             continue;
         }
         rune::marks::mark("state.copy");
-        host.restore_mut().copies.written.insert(id.clone(), crate::preview::stamp(&messages));
         host.insert_transcript(id.clone(), Transcript { session: id.clone(), messages });
+        let stamp = host.transcript(&id).map(|t| crate::preview::stamp(&t.messages, host.transcript_version(&id))).unwrap_or_default();
+        host.restore_mut().copies.written.insert(id.clone(), stamp);
         host.on_copy_received(&id);
         host.settle_timeline_jump(tx);
         changed = true;

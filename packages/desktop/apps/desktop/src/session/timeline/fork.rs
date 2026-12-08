@@ -42,7 +42,10 @@ impl ForkHost for App {
     }
 
     fn insert_transcript(&mut self, session: String, transcript: Transcript) {
-        self.transcripts.insert(session, transcript);
+        self.transcript_edits.edit_or_insert(&mut self.transcripts, &session, |t, _| {
+            *t = transcript;
+            (Some(0), ())
+        });
     }
 
     fn open_session(&mut self, session: &str, tx: &mut Tx) {

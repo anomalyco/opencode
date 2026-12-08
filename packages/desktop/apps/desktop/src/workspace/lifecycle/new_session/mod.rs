@@ -686,7 +686,7 @@ impl App {
         });
         let on_session = self.route == Route::here(session.into());
         self.sessions.retain(|s| s.id != session);
-        self.transcripts.remove(session);
+        self.transcript_edits.remove(&mut self.transcripts, session);
         self.inboxes.remove(session);
         self.running.remove(session);
         let draft = draft.unwrap_or_else(crate::tabs::draft_id);
@@ -719,7 +719,7 @@ impl App {
                 let quotes = sent.prompt.map(|p| p.comments).unwrap_or_default();
                 if self.capture_draft(&draft).is_empty() {
                     let caret = sent.draft.text.len();
-                    self.apply_draft(&draft, crate::rewind::SavedDraft { entry: sent.draft, caret, files: sent.files, paths: sent.paths, quotes });
+                    self.apply_draft(&draft, crate::rewind::SavedDraft { entry: sent.draft, caret, files: sent.files, paths: sent.paths, context: Vec::new(), quotes });
                 }
             }
         } else if on_session
