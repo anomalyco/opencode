@@ -60,7 +60,11 @@ export function homeSessionSearchQuery(
     queryFn:
       ctx && input.search
         ? ({ signal }) =>
-            searchHomeSessions((request, options) => ctx.sdk.api.session.list(request, options), input, signal)
+            searchHomeSessions(
+              (request, options) => ctx.sdk.api.session.list(request, options),
+              input,
+              withDeadline(signal),
+            )
         : skipToken,
     retry: false,
     gcTime: 30_000,
@@ -117,11 +121,7 @@ export function projectSessionsQuery(
     queryFn:
       ctx && directories
         ? async ({ signal }) => {
-            // Older WebKit supports cancelling the query but has no AbortSignal.any.
-            const deadline =
-              "any" in AbortSignal && "timeout" in AbortSignal
-                ? AbortSignal.any([signal, AbortSignal.timeout(HOME_SESSIONS_FETCH_TIMEOUT_MS)])
-                : signal
+            const deadline = withDeadline(signal)
 
             if (looksLikeSessionID(search)) {
               const exact = await lookupHomeSession(ctx, search, deadline)
@@ -155,4 +155,12 @@ export function projectSessionsQuery(
         : skipToken,
     select: (result) => () => result,
   })
+}
+
+// A stalled server ends the request instead of leaving search loading. Older WebKit supports cancelling the query but
+// has no AbortSignal.any.
+function withDeadline(signal: AbortSignal) {
+  return "any" in AbortSignal && "timeout" in AbortSignal
+    ? AbortSignal.any([signal, AbortSignal.timeout(HOME_SESSIONS_FETCH_TIMEOUT_MS)])
+    : signal
 }
