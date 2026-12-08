@@ -400,6 +400,17 @@ impl Local {
         self.model_index()?.get(&model.provider_id, &model.model_id).cloned()
     }
 
+    /// Model `model` of `provider` in `models`, through the cached index when `models` is the current catalog, as a
+    /// transcript's are unless its session works in another directory.
+    pub(crate) fn find_model<'m>(&self, models: &'m [ModelInfo], provider: &str, model: &str) -> Option<&'m ModelInfo> {
+        let indexed = |index: &Rc<ModelIndex>| std::ptr::eq(index.models(), models);
+        let cached = self.model_index.borrow().clone().filter(indexed);
+        match cached.or_else(|| self.model_index().filter(indexed)) {
+            Some(index) => models.get(index.position(provider, model)?),
+            None => models.iter().find(|item| item.provider_id.as_str() == provider && item.id == model),
+        }
+    }
+
     /// Runs `f` on the providers (empty until loaded).
     pub fn providers<R>(&self, f: impl FnOnce(&[ProviderInfo]) -> R) -> R {
         self.catalog(|data| f(data.and_then(|data| data.provider.as_deref()).unwrap_or_default()))
@@ -927,8 +938,11 @@ impl ModelIndex {
     }
 
     pub(crate) fn get(&self, provider_id: &str, model_id: &str) -> Option<&ModelInfo> {
-        let index = *self.by_provider.get(provider_id)?.get(model_id)?;
-        self.models.get(index)
+        self.models.get(self.position(provider_id, model_id)?)
+    }
+
+    fn position(&self, provider_id: &str, model_id: &str) -> Option<usize> {
+        self.by_provider.get(provider_id)?.get(model_id).copied()
     }
 
     pub(crate) fn contains(&self, provider_id: &str, model_id: &str) -> bool {

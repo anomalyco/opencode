@@ -4,7 +4,7 @@ import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
-import { AI } from "./ai.js"
+import { AIService } from "./ai-service.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -134,17 +134,17 @@ const requestEffect = (input: SpeechRequestInput) => parseRequest(() => request(
 
 export function generate<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Effect.Effect<SpeechResponse, AIError, AI.Service>
+): Effect.Effect<SpeechResponse, AIError, AIService>
 export function generate(input: SpeechRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.speech.generate(request))))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.speech.generate(request))))
 }
 
 export function stream<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Stream.Stream<SpeechEvent, AIError, AI.Service>
+): Stream.Stream<SpeechEvent, AIError, AIService>
 export function stream(input: SpeechRequestInput) {
   return Stream.unwrap(
-    requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.useSync((ai) => ai.speech.stream(request)))),
+    requestEffect(input).pipe(Effect.flatMap((request) => AIService.useSync((ai) => ai.speech.stream(request)))),
   )
 }
 

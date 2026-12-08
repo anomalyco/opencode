@@ -480,7 +480,7 @@ impl Data {
         });
         self.inner.joined.set(text);
         let mut told = false;
-        for Payload(kind) in batch.drain(..) {
+        for Payload(kind, _) in batch.drain(..) {
             let Kind::Event(event) = kind else { continue };
             if Delta::of(&event).is_some() {
                 // A delta of a session whose messages are not loaded changes nothing, and is kept all the same.
@@ -604,6 +604,14 @@ impl Mail {
     pub(crate) fn events(&self) -> usize {
         match self {
             Mail::Batch(events, _) => events.len(),
+            _ => 0,
+        }
+    }
+
+    /// The bytes of JSON its events were read from.
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Mail::Batch(events, _) => events.iter().map(|payload| payload.1).sum(),
             _ => 0,
         }
     }

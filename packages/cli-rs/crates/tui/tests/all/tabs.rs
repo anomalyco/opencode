@@ -135,6 +135,8 @@ fn tabs_open_close_and_persist_in_the_cwd_scope() {
     h.app.press("ctrl+x");
     h.app.press("w");
     h.wait_tabs(&["ses_a"], Some("ses_a"));
+    // A closed tab drops its transcript at once, though it was viewed last.
+    assert!(h.tui.data.read(|state| state.messages(&SessionID::from("ses_b")).is_empty()));
     h.app.press("ctrl+shift+t");
     h.wait_tabs(&["ses_a", "ses_b"], Some("ses_b"));
     // A tab that can be reopened keeps its draft.
@@ -171,9 +173,9 @@ fn clear_closes_the_tab_and_goes_home() {
     assert!(screen.lines().next().unwrap().contains("Fix the parser"), "{screen}");
 }
 
-// Open tabs retain transcripts; background retention keeps the three most recently viewed roots.
+// The routed session and the two viewed before it keep their transcripts; every session keeps its info.
 #[test]
-fn only_the_last_three_viewed_sessions_keep_their_transcripts() {
+fn only_the_routed_and_two_recent_sessions_keep_their_transcripts() {
     let ids: Vec<String> = (1..=6).map(|n| format!("ses_{n}")).collect();
     let mut routes = vec![
         MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [], "cursor": {} })),
@@ -202,12 +204,12 @@ fn only_the_last_three_viewed_sessions_keep_their_transcripts() {
         h.tui.navigate(support::session_route(id));
         h.wait_for(&format!("Hello from {id}"));
     }
-    h.tui.navigate(Route::Home);
     let loaded = |id: &String| h.tui.data.read(|state| !state.messages(&SessionID(id.clone())).is_empty());
     let kept = h.app.wait_until(WAIT, || ids.iter().filter(|id| loaded(id)).count() == 3);
     let held: Vec<_> = ids.iter().filter(|id| loaded(id)).collect();
     assert!(kept, "{held:?}");
     assert_eq!(held, ids[3..].iter().collect::<Vec<_>>());
+    assert!(h.tui.data.read(|state| ids.iter().all(|id| state.session(id).is_some())));
 }
 
 #[test]

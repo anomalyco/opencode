@@ -3,8 +3,9 @@
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use opencode_api::generated::{
-    ExperimentalSessionWaitInput, SessionBackgroundInput, SessionInboxDelivery, SessionInfo, SessionInterruptInput,
-    SessionMessageAssistantContentItem, SessionMessageUser, SessionRevertCommitInput, SessionRevertStageInput,
+    ExperimentalSessionWaitInput, MessageListInput, MessageListInputOrder, SessionBackgroundInput,
+    SessionInboxDelivery, SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageUser,
+    SessionRevertCommitInput, SessionRevertStageInput,
 };
 use opencode_local::cli_config::Permissions;
 use opencode_local::jsonl::empty_prompt;
@@ -148,13 +149,27 @@ fn wait_and_take_back(tui: &Tui, session: SessionID) {
     let client = tui.data.client().clone();
     let target = session.clone();
     tui.app.spawn(
-        async move { client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session }).await },
+        async move {
+            client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session.clone() }).await?;
+            // Read from the server: the user may have left the tab meanwhile, and the store may drop its transcript.
+            let input = MessageListInput {
+                session_id: session,
+                limit: Some(20),
+                order: Some(MessageListInputOrder::Desc),
+                ..Default::default()
+            };
+            client.message_list(&input).await
+        },
         bind!(tui, |tui, _, result| {
-            if let Err(error) = result {
-                interrupt_error(&tui, &error);
-                return;
-            }
-            let Some(message) = tui.data.read(|state| unanswered_prompt(state.messages(&target))) else {
+            let mut newest = match result {
+                Ok(page) => page.data,
+                Err(error) => {
+                    interrupt_error(&tui, &error);
+                    return;
+                }
+            };
+            newest.reverse();
+            let Some(message) = unanswered_prompt(&newest) else {
                 return;
             };
             let prompt = crate::routes::session::actions::restored(

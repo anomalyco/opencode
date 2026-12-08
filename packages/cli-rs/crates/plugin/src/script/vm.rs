@@ -52,9 +52,9 @@ const MAX_SOURCE_BYTES: usize = crate::source::SOURCES as usize + 4096;
 // Slightly above `value::MAX_DEPTH` so the pump's call envelope fits alongside a 128-level value.
 const VALUE_DEPTH: usize = value::MAX_DEPTH + 2;
 // Matches `MEMORY` so large errors/logs cross to be cut by the host while shared string DAGs stop before host OOM.
-const VALUE_STRING_BYTES: usize = MEMORY;
+pub(super) const VALUE_STRING_BYTES: usize = MEMORY;
 // Slack so `done(token, value)` does not eat into the contract value's parts budget.
-const VALUE_NODES_SLACK: usize = 16;
+pub(super) const VALUE_NODES_SLACK: usize = 16;
 
 const ENTRY_MODULE: &str = "opencode:entry";
 const HOST_MODULE: &str = "opencode:host";

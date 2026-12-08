@@ -725,11 +725,7 @@ const layer = Layer.effect(
               if (codemode && (name === "execute" || found)) {
                 // A planned handoff saves every running script and blocks new ones. Refuse this on the call, before a
                 // background receipt could start a job its script would never get to run.
-                if (mode.full && handoff.active())
-                  return yield* new Tool.Error({
-                    message:
-                      "The server is restarting, so this Code Mode script was not started. Run it again after the restart.",
-                  })
+                if (mode.full && handoff.active()) return yield* new Tool.Error({ message: ServerHandoff.REFUSED })
                 // Like an execute program, it moves to the background when it runs long.
                 const run = (ctx: Tool.Context) =>
                   (found
