@@ -194,7 +194,13 @@ export function make(spec: Spec, state: State, changed: () => void) {
       case "chart":
       case "refresh":
         return Promise.resolve({
-          content: [{ type: "text" as const, text: `${request.params.name}: 3 points` }],
+          content: [
+            { type: "text" as const, text: `${request.params.name}: 3 points` },
+            // `image: true` adds the chart as an image.
+            ...(request.params.arguments?.image === true
+              ? [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }]
+              : []),
+          ],
           structuredContent: { points: [1, 2, 3] },
           _meta: { rendered: request.params.name },
         })

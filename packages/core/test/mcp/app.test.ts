@@ -31,11 +31,11 @@ const setup = (flags = "mcp_apps") =>
     })
     yield* place.settled("charts")
     yield* place.mcpTool.flush
-    const call = (name: string) =>
+    const call = (name: string, input: Record<string, unknown> = {}) =>
       executeTool(place.tools, {
         sessionID: SESSION,
         ...toolIdentity,
-        call: { type: "tool-call", id: `call_${name}`, name, input: {} },
+        call: { type: "tool-call", id: `call_${name}`, name, input },
       })
     return { server, place, initialized, asked, decision, call }
   })
@@ -70,6 +70,10 @@ describe("MCP Apps", () => {
           },
         },
       })
+      // The image goes to the model, but the view's copy of the blocks leaves it out.
+      const imaged = yield* call("charts_chart", { image: true })
+      expect(imaged).toMatchObject({ content: [{ type: "text" }, { type: "file", mime: "image/png" }] })
+      expect(imaged).toMatchObject({ metadata: { mcpApp: { content: [{ type: "text", text: "chart: 3 points" }] } } })
     }),
   )
 

@@ -152,7 +152,14 @@ export const layer = Layer.effect(
                                 server: tool.server,
                                 tool: tool.name,
                                 resourceUri: view,
-                                content: result.blocks,
+                                // Text, links and text resources only: binary data is already kept once for the model, and the
+                                // view can fetch it through the server.
+                                content: result.blocks.filter(
+                                  (block) =>
+                                    block.type === "text" ||
+                                    block.type === "resource_link" ||
+                                    (block.type === "resource" && isRecord(block.resource) && "text" in block.resource),
+                                ),
                                 ...(result.structured === undefined ? {} : { structuredContent: result.structured }),
                                 ...(result.meta ? { meta: result.meta } : {}),
                               },

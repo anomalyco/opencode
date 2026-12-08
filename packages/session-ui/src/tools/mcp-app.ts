@@ -20,7 +20,10 @@ const Call = Schema.Struct({
   server: Schema.String,
   tool: Schema.String,
   resourceUri: Schema.String,
-  /** The result's content blocks as the server sent them. Calls recorded before these were kept have none. */
+  /**
+   * The result's text, link and text resource blocks as the server sent them; binary ones are left out. Calls recorded
+   * before these were kept have none.
+   */
   content: lenient(Schema.Array(JsonRecord)),
   structuredContent: lenient(Schema.Json),
   meta: lenient(JsonRecord),
@@ -152,8 +155,8 @@ export function mcpAppDocument(content: McpResourceContent, uri: string): McpApp
 }
 
 /**
- * The result a view reads in `ui/notifications/tool-result`: the server's own blocks, or for a call recorded before
- * they were kept, the call's text.
+ * The result a view reads in `ui/notifications/tool-result`: the server's own blocks without binary data, or for a call
+ * recorded before they were kept, the call's text.
  */
 export function mcpAppToolResult(call: McpAppCall, output: string | undefined) {
   return {
