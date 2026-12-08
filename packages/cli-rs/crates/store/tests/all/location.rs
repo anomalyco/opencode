@@ -669,12 +669,11 @@ async fn keeps_global_forms_per_location_and_settles_them_with_the_location_head
     emit(&data, form("frm_global", "/other dir"));
     emit(&data, form("frm_global", "/other dir"));
     emit(&data, form("frm_project", "/other dir"));
-    let count =
-        |directory: &str| data.read(|state| state.forms("global", Some(&at(directory))).map(|forms| forms.len()));
-    assert_eq!(count("/project"), Some(1));
-    assert_eq!(count("/other dir"), Some(1));
-    assert!(data.read(|state| state.forms("global", None).is_none()));
-    assert!(data.read(|state| state.form_sessions().is_empty()));
+    let count = |directory: &str| data.read(|state| state.forms("global", Some(&at(directory))).len());
+    assert_eq!(count("/project"), 1);
+    assert_eq!(count("/other dir"), 1);
+    assert!(data.read(|state| state.forms("global", None).is_empty()));
+    assert_eq!(data.read(|state| state.form_sessions().count()), 0);
 
     data.form_cancel(
         SessionFormCancelInput { session_id: "global".into(), form_id: FormID("frm_global".into()), message: None },
@@ -682,8 +681,8 @@ async fn keeps_global_forms_per_location_and_settles_them_with_the_location_head
     )
     .await
     .unwrap();
-    assert_eq!(count("/other dir"), Some(0));
-    assert_eq!(count("/project"), Some(1));
+    assert_eq!(count("/other dir"), 0);
+    assert_eq!(count("/project"), 1);
     wait(|| requests.len() == 2).await;
     assert_eq!(
         requests.get(),

@@ -727,11 +727,10 @@ impl Server {
                 Some(messages) => (200, message_page(messages, &query)),
                 None => (200, Bytes::from_static(b"{\"data\":[],\"cursor\":{}}")),
             },
-            [_, "inbox" | "permission" | "form"] => (200, Bytes::from_static(b"{\"data\":[]}")),
-            _ if path.ends_with("/form") || path.ends_with("/permission") || path.ends_with("/request") => {
-                (200, Bytes::from(support::list(support::DIRECTORY, json!([])).to_string()))
-            }
-            _ if ["/api/command", "/api/skill", "/api/reference", "/api/form"].contains(&path) => {
+            [_, "inbox"] => (200, Bytes::from_static(b"{\"data\":[]}")),
+            _ if ["/api/command", "/api/skill", "/api/reference", "/api/form", "/api/permission/request"]
+                .contains(&path) =>
+            {
                 (200, Bytes::from(support::list(support::DIRECTORY, json!([])).to_string()))
             }
             _ => (404, Bytes::from_static(b"{}")),

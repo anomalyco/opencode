@@ -373,6 +373,11 @@
               ],
               [
                 "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
                 "/api/plugin",
                 null
               ],
@@ -398,22 +403,12 @@
               ],
               [
                 "GET",
-                "/api/session/ses_a/form",
-                null
-              ],
-              [
-                "GET",
                 "/api/session/ses_a/inbox",
                 null
               ],
               [
                 "GET",
                 "/api/session/ses_a/message",
-                null
-              ],
-              [
-                "GET",
-                "/api/session/ses_a/permission",
                 null
               ],
               [
@@ -499,6 +494,11 @@
               ],
               [
                 "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
                 "/api/plugin",
                 null
               ],
@@ -524,22 +524,12 @@
               ],
               [
                 "GET",
-                "/api/session/ses_a/form",
-                null
-              ],
-              [
-                "GET",
                 "/api/session/ses_a/inbox",
                 null
               ],
               [
                 "GET",
                 "/api/session/ses_a/message",
-                null
-              ],
-              [
-                "GET",
-                "/api/session/ses_a/permission",
                 null
               ],
               [
@@ -625,6 +615,11 @@
               ],
               [
                 "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
                 "/api/plugin",
                 null
               ],
@@ -650,22 +645,12 @@
               ],
               [
                 "GET",
-                "/api/session/ses_a/form",
-                null
-              ],
-              [
-                "GET",
                 "/api/session/ses_a/inbox",
                 null
               ],
               [
                 "GET",
                 "/api/session/ses_a/message",
-                null
-              ],
-              [
-                "GET",
-                "/api/session/ses_a/permission",
                 null
               ],
               [
@@ -751,6 +736,11 @@
               ],
               [
                 "GET",
+                "/api/permission/request",
+                null
+              ],
+              [
+                "GET",
                 "/api/plugin",
                 null
               ],
@@ -776,22 +766,12 @@
               ],
               [
                 "GET",
-                "/api/session/ses_a/form",
-                null
-              ],
-              [
-                "GET",
                 "/api/session/ses_a/inbox",
                 null
               ],
               [
                 "GET",
                 "/api/session/ses_a/message",
-                null
-              ],
-              [
-                "GET",
-                "/api/session/ses_a/permission",
                 null
               ],
               [

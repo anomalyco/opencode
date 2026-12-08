@@ -255,7 +255,7 @@ impl State {
             // provider can change with it, and a read served before the location's VCS provider
             // loaded has neither.
             V2Event::VcsBranchUpdated(_) => self.refresh_catalog(Catalog::Vcs, &location, effects),
-            V2Event::FormCreated(event) => self.on_form_created(&event.data.form, &location),
+            V2Event::FormCreated(event) => self.on_form_created(&event.data.form, &location, effects),
             V2Event::ShellCreated(event) => self.on_shell_created(&event.data.info, &location),
             V2Event::ShellExited(event) => self.remove_shell(&event.data.id, &location),
             V2Event::ShellDeleted(event) => self.remove_shell(&event.data.id, &location),
