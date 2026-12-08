@@ -35,6 +35,7 @@ import { SkillSchema } from "@modelcontextprotocol/core/ext/skills"
 import {
   Cause,
   Clock,
+  Context,
   Duration,
   Effect,
   Exit,
@@ -78,7 +79,10 @@ const DEFAULT_CATALOG_TIMEOUT = 30_000
 const DEFAULT_EXECUTION_TIMEOUT = 12 * 60 * 60 * 1_000 // 12 hours
 const ATTACHED_EXECUTION_TIMEOUT = 10 * 60 * 1_000 // 10 minutes
 const TERMINATE_TIMEOUT = 1_000
-const PROBE_TIMEOUT = 5_000
+/** How long a server has to answer the version probe before it is taken for a legacy one. */
+export const ProbeTimeout = Context.Reference<number>("@opencode/McpClient/ProbeTimeout", {
+  defaultValue: () => 5_000,
+})
 // SEP-2243 HeaderMismatch; the SDK does not export the constant.
 const HEADER_MISMATCH = -32020
 const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
@@ -447,7 +451,10 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             }
           : {}),
       },
-      versionNegotiation: negotiation(protocol, timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT),
+      versionNegotiation: negotiation(
+        protocol,
+        Math.min(yield* ProbeTimeout, timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT),
+      ),
       listChanged: {
         tools: listChanged("tools"),
         prompts: listChanged("prompts"),
@@ -535,7 +542,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     )
       return new NeedsAuthError({ server, message: describe(error) })
     // Our SDK patch fails a request whose response stream ended once nothing is left to resume it from.
-    if (error instanceof SdkError && error.code === SdkErrorCode.ResponseStreamEnded) return new ReplyLostError({ server })
+    if (error instanceof SdkError && error.code === SdkErrorCode.ResponseStreamEnded)
+      return new ReplyLostError({ server })
     // Reconnecting after an expiry closes this client, aborting any other calls still in flight on it.
     if (session.reported && error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed)
       return new RequestInterruptedError({ server })
@@ -1150,10 +1158,10 @@ function repeats(error: unknown): boolean {
 }
 
 // Legacy sends the plain initialize handshake with no discover probe.
-function negotiation(protocol: ConfigMCP.Protocol, startup: number): VersionNegotiationOptions | undefined {
+function negotiation(protocol: ConfigMCP.Protocol, timeoutMs: number): VersionNegotiationOptions | undefined {
   if (protocol === "legacy") return undefined
   // Fail fast on servers that never answer the probe; stdio then falls back in place, HTTP through `negotiate`.
-  if (protocol === "auto") return { mode: "auto", probe: { timeoutMs: Math.min(PROBE_TIMEOUT, startup) } }
+  if (protocol === "auto") return { mode: "auto", probe: { timeoutMs } }
   return { mode: { pin: protocol } }
 }
 

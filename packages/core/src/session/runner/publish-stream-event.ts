@@ -627,6 +627,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     failUnsettledTools,
     failIncompleteTools,
     hasStarted: () => stepStarted,
+    providerFailed: () => providerFailed,
+    outputStarted: () => outputStarted,
     /** Immutable snapshot of everything recorded for this step so far. */
     record: (): StepRecord => ({
       outputStarted,

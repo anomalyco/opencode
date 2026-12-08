@@ -967,8 +967,7 @@ impl Model {
         let mut specs = grouping::project(rows, lookup, groups.verbosity.get());
         let blocked: HashSet<&str> = state
             .permissions(visible.session)
-            .unwrap_or_default()
-            .iter()
+            .into_iter()
             .filter_map(|request| request.source.as_ref().filter(|source| source.r#type == "tool"))
             .map(|source| source.id.as_str())
             .collect();

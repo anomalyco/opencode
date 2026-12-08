@@ -176,6 +176,8 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
       password: "secret",
       app: { version: "test-version" },
       database: { path: ":memory:" },
+      // Pairing reads managed policy, which loads config.
+      models: { fetch: false },
     })
     const base = HttpServer.formatAddress(server.address)
     const request = (pathname: string, init?: RequestInit) =>

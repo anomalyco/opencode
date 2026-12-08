@@ -10,6 +10,8 @@ use crate::prelude::*;
 
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+/// A check that failed this many times in a row stops, until a reader asks again: about ten minutes of retries.
+const RETRIES: u32 = 12;
 
 #[derive(Default)]
 pub(crate) struct Check {
@@ -56,6 +58,11 @@ pub fn exists(
     false
 }
 
+/// How many files the checks have found, which only grows.
+pub fn found_count(tui: &Tui) -> usize {
+    tui.media.checks.borrow().values().filter(|check| check.found).count()
+}
+
 /// Whether `file` is known to exist, without asking.
 pub fn found(tui: &Tui, file: &str) -> bool {
     tui.media.checks.borrow().get(file).is_some_and(|check| check.found)
@@ -86,6 +93,10 @@ fn finish(tui: &Rc<Tui>, file: String, location: LocationRef, result: Result<boo
             return start(tui, file, location);
         }
         Ok(false) => {}
+        // No reader is left to show the file, or the server has not answered for long: stop until one asks again.
+        Err(_) if check.failures >= RETRIES || check.waiters.iter().all(|waiter| waiter.strong_count() == 0) => {
+            check.failures = 0;
+        }
         Err(_) => {
             let delay = RETRY_FIRST.saturating_mul(2u32.saturating_pow(check.failures)).min(RETRY_MAX);
             check.failures += 1;

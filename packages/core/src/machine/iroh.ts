@@ -68,7 +68,9 @@ export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<b
     (endpoint) => Effect.promise(() => endpoint.close()),
   )
   const machines = yield* Machines.Service
-  machines.setCustomRelays(!testing.offline && Array.isArray(options?.relays) && options.relays.length > 0)
+  machines.configureRelays(
+    !testing.offline && Array.isArray(options?.relays) && options.relays.length > 0 ? "custom" : "public",
+  )
   testing.watch(endpoint)
   const handshakes = Semaphore.makeUnsafe(MAX_HANDSHAKES)
   yield* Effect.forkScoped(

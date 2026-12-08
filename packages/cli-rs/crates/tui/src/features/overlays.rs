@@ -25,6 +25,11 @@ pub fn connected(tui: &Tui) -> bool {
     tui.overlays.connected.get()
 }
 
+/// Whether the lost connection's overlay shows, which dims the screen.
+pub(crate) fn reconnecting_shown(tui: &Tui) -> bool {
+    tui.overlays.reconnecting.borrow().is_some()
+}
+
 pub fn install(_tui: &Tui) {}
 
 /// Shows or hides the reconnecting overlay after its grace period.
@@ -45,6 +50,7 @@ pub fn connection_changed(tui: &Tui, state: &State) {
     if connected {
         if let Some(view) = overlays.reconnecting.take() {
             view.detach();
+            crate::frame::ring::layered(tui);
             tui.app.request_redraw();
         }
         return;
@@ -62,6 +68,7 @@ pub fn connection_changed(tui: &Tui, state: &State) {
             let view = reconnecting(&tui);
             opencode_ui::root::add(&tui.app, &view);
             *tui.overlays.reconnecting.borrow_mut() = Some(view);
+            crate::frame::ring::layered(&tui);
             tui.app.request_redraw();
         }),
     )));

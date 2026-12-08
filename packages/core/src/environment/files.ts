@@ -11,6 +11,9 @@ import { Effect, Option, Stream } from "effect"
 
 export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFound, WrongKind }
 
+export const isValidReadRange = (range: { readonly offset: number; readonly length: number }) =>
+  Number.isSafeInteger(range.offset) && range.offset >= 0 && Number.isSafeInteger(range.length) && range.length >= 0
+
 export interface FilesImpl {
   /**
    * Content operations (`read`, `list`) follow final symlinks; metadata operations (`stat` and entry

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use opencode_api::generated::{SessionInboxInfo, SessionInboxItem, SessionInfoOutcome, SessionViewInput};
 use opencode_local::cli_config::TabsScope;
 use opencode_local::storage::Storage;
-use opencode_store::{Catalog, Location, SessionStatus, State};
+use opencode_store::{Catalog, SessionStatus, State};
 use opentui::input::{KeyCode, Modifiers};
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +117,11 @@ pub struct Tabs {
 }
 
 impl Tabs {
+    /// Whether the terminal said that it lost the focus.
+    pub fn blurred(&self) -> bool {
+        self.focused.get() == Some(false)
+    }
+
     pub fn enabled(tui: &Tui) -> bool {
         tui.config().tabs.enabled
     }
@@ -314,8 +319,9 @@ fn install_commands(tui: &Rc<Tui>) {
     );
 }
 
+/// While tabs are on and the media viewer is closed: it shows one session's media, over that session.
 fn enabled(weak: &std::rc::Weak<Tui>) -> Condition {
-    Condition::when(bind!(weak, |tui| Tabs::enabled(&tui)))
+    Condition::when(bind!(weak, |tui| Tabs::enabled(&tui) && !tui.media.viewer_open()))
 }
 
 /// After a route change: admit the routed session as a tab and record it in the history.
@@ -423,16 +429,8 @@ fn prefetch(tui: &Tui, changes: &Changes) {
     tui.app.spawn(
         futures_util::future::join_all(reads),
         bind!(tui, |tui, _, _| {
-            let mut directories: Vec<String> = tui.data.read(|state| {
-                sessions
-                    .iter()
-                    .filter_map(|id| Some(state.session(id)?.location.directory.as_str().to_owned()))
-                    .collect()
-            });
-            directories.sort();
-            directories.dedup();
-            for location in directories.iter().map(|directory| Location::new(directory.as_str())) {
-                let location = &location;
+            // With what waits for an answer there, in the tabs' sessions and their subagents.
+            for location in &tui.data.read(|state| state.session_locations(&sessions)) {
                 quiet(&tui, tui.data.location_sync(Some(location)));
                 quiet(&tui, tui.data.catalog_sync(Catalog::Vcs, Some(location)));
             }
@@ -450,8 +448,6 @@ fn prefetch(tui: &Tui, changes: &Changes) {
                 let id = SessionID(tab.session_id.clone());
                 quiet(&tui, tui.data.message_sync(&id));
                 quiet(&tui, tui.data.pending_sync(&id));
-                quiet(&tui, tui.data.permission_sync(&id));
-                quiet(&tui, tui.data.form_sync(&id.0, None));
             }
         }),
     );
@@ -500,6 +496,9 @@ fn retain(tui: &Tui) {
     });
     retention.previous = viewed;
     drop(retention);
+    if !evict.is_empty() {
+        crate::features::release::freed(&tui.app);
+    }
     for root in evict {
         tui.data.evict(&SessionID(root));
     }
@@ -586,6 +585,10 @@ fn remove(tui: &Tui, session: &str, navigate: bool) {
             None => Route::Home,
         });
     }
+    // A closed tab keeps its drafts while it can be reopened. After the navigation, whose closing prompt saves one.
+    if !tabs.closed.borrow().iter().any(|entry| entry.tab.session_id == target) {
+        family.iter().for_each(|id| tui.prompt.drafts.remove(&SessionID::from(id.as_str())));
+    }
     changed(tui);
 }
 
@@ -641,7 +644,13 @@ pub fn close(tui: &Tui, session: Option<&str>) {
         return;
     };
     if let Some(index) = open.iter().position(|tab| tab.session_id == target) {
-        model::record_closed(&mut tabs.closed.borrow_mut(), open[index].clone(), index);
+        // A tab that can no longer be reopened takes its sessions' drafts with it, unless it was opened again.
+        let forgotten = model::record_closed(&mut tabs.closed.borrow_mut(), open[index].clone(), index);
+        for entry in forgotten.iter().filter(|entry| !open.iter().any(|tab| tab.session_id == entry.tab.session_id)) {
+            let root = SessionID::from(entry.tab.session_id.as_str());
+            let family = tui.data.read(|state| state.family(&root).to_vec());
+            family.iter().chain([&root]).for_each(|id| tui.prompt.drafts.remove(id));
+        }
     }
     remove(tui, &target, true);
 }
@@ -775,9 +784,9 @@ pub fn status(state: &State, session: &(impl AsRef<str> + ?Sized), prompt_pulse:
             Unread::Activity
         })
     });
-    let attention = if members().any(|id| state.permissions(id).is_some_and(|list| !list.is_empty())) {
+    let attention = if members().any(|id| !state.permissions(id).is_empty()) {
         Some(Attention::Permission)
-    } else if members().any(|id| state.forms(id, None).is_some_and(|list| !list.is_empty())) {
+    } else if members().any(|id| !state.forms(id, None).is_empty()) {
         Some(Attention::Question)
     } else {
         None
