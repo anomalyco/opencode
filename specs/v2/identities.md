@@ -137,20 +137,22 @@ The person still signs in once. opencode uses the refresh token from that sign-i
 
 ## Sign-in
 
-- Each identity is an integration, with the identity's ID and `name`. It appears in `/connect` like any other integration, and remote MCP servers are already registered this way.
-- An `oidc` identity has one OAuth method. It reuses the MCP OAuth code (`packages/core/src/mcp/oauth.ts`, `packages/core/src/oauth/`): discovery, PKCE, the loopback callback, the pasted redirect URL fallback, refresh and credential storage.
+- An identity shows in `/connect` under each provider that uses it, not as an entry of its own. The provider keeps its own name ("Acme AI", or "LiteLLM" for `litellm`) and offers "Sign in with Acme SSO" as its first method, ahead of any it already has (an API key, its own sign-in). A provider with no integration of its own (a custom provider such as `acme-ai`) gets an entry with just that method.
+- A remote MCP server that uses an identity offers the same "Sign in with Acme SSO" in the MCP dialog, in place of its own OAuth.
+- Signing in through any of them stores one credential, for the identity. Every provider and MCP server that uses the identity then shows as connected with that sign-in, labelled with the person and the identity ("alice@acme.com · Acme SSO"), and their sign-out confirmation says that signing out applies to all of them.
+- An `oidc` identity's sign-in reuses the MCP OAuth code (`packages/core/src/mcp/oauth.ts`, `packages/core/src/oauth/`): discovery, PKCE, the loopback callback, the pasted redirect URL fallback, refresh and credential storage.
 - When the server is remote and the identity provider supports the device authorization grant, the method uses it instead: the person opens a URL and enters a short code, with nothing to paste back.
-- A `command` identity needs no sign-in. It appears in `/connect` only to show whether the command currently succeeds.
-- Credentials live in the global credential store under `identity:<id>`, apart from provider and MCP integrations, so every Location shares one sign-in and an identity named like a provider (`openai`) never touches that provider's credentials.
+- A `command` identity needs no sign-in and offers none.
+- Credentials live in the global credential store under `identity:<id>`, apart from provider and MCP integrations, so every Location shares one sign-in and an identity named like a provider (`openai`) never touches that provider's credentials. Where the sign-in is offered doesn't change where the credential lives, so a standalone entry for an identity (for example, once several providers use it) can be added later without moving credentials.
 - A credential is bound to the issuer and `client_id` it was issued for. One that doesn't match the identity's current definition is never sent and its refresh token never used; the identity counts as signed out.
 - A provider or MCP server whose identity has no valid token reports "sign in to Acme SSO" and points to `/connect`, instead of failing with a 401.
-- Signing out of an identity signs out every provider and MCP server that uses it.
+- Signing out of an identity, from any provider or MCP server that uses it, signs out every one of them.
 - A refresh token the identity provider refuses invalidates that credential version in place. It stays selected, so no other saved account takes over, until the person signs in again.
 
 ## Delivery
 
-- IT ships the identity and the providers that use it in managed config (MDM) or `/.well-known/opencode`. The person runs `/connect`, picks "Acme SSO" and signs in.
-- Policy uses the existing actions. For example, IT can allow `integration.connect` only for `acme` and `provider.use` only for `acme-ai`, so personal API keys can't be used.
+- IT ships the identity and the providers that use it in managed config (MDM) or `/.well-known/opencode`. The person runs `/connect`, picks "Acme AI", chooses "Sign in with Acme SSO" and signs in.
+- Policy uses the existing actions. For example, IT can allow `integration.connect` and `provider.use` only for `acme-ai`, so personal API keys can't be used.
 
 ## Gateway Plugins
 
@@ -171,7 +173,7 @@ A plugin reads the token through the provider's identity, so it works the same w
 Implemented behind the `identities` flag:
 
 - The `identities` config with `oidc` and `command` entries, `identity` on providers and remote MCP servers, and `{identity:<id>}` in provider and model `headers`.
-- Each `oidc` identity as an integration (`identity:<id>`) with one OAuth method: discovery from `issuer`, PKCE, the loopback callback and the pasted redirect URL, refresh, and the credential in the global store, bound to the issuer and client.
+- "Sign in with <identity>" under each provider and remote MCP server that uses an `oidc` identity: discovery from `issuer`, PKCE, the loopback callback and the pasted redirect URL, refresh, and one credential in the global store under `identity:<id>`, bound to the issuer and client.
 - Providers and remote MCP servers sending the token as `Authorization: Bearer <token>`, read again on every request, and "Sign in to <name> in /connect." when there is no token. AI SDK packages get the token as bearer auth at their transport, not where they put an API key.
 
 Not yet:
@@ -182,7 +184,6 @@ Not yet:
 - `{identity:<id>}` in MCP server `headers`.
 - Retrying a provider request once with a renewed token after a 401.
 - Token exchange and trust rules for identities from `/.well-known/opencode` (see below).
-- How `/connect` presents identities: one entry per identity, or "Sign in with <name>" under each provider that uses it. Credentials belong to the identity either way.
 - Tracking where an identity's config came from, so a repository or `.well-known` config can't point it at another destination or add a token command. This is the same trust question as API keys and local MCP commands, and is handled separately.
 
 ## Open Questions
