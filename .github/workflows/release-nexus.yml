@@ -1,6 +1,8 @@
 name: Release Nexus
 
 on:
+  push:
+    branches: [dev]
   workflow_dispatch:
     inputs:
       version:
@@ -12,7 +14,32 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'mrodrigueznav/nexus'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-$(jq -r .version package.json)}"
+          test "$version" != "null"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -39,7 +66,7 @@ jobs:
       - run: bun run --cwd packages/cli build --skip-web-ui
         env:
           OPENCODE_TARGET: ${{ matrix.target }}
-          OPENCODE_VERSION: ${{ inputs.version }}
+          OPENCODE_VERSION: ${{ needs.prepare.outputs.version }}
           OPENCODE_CHANNEL: latest
       - name: Package Unix artifact
         if: runner.os != 'Windows'

@@ -59,8 +59,18 @@ function fixture(
             async (input: string | URL | Request) => {
               const url = input instanceof Request ? input.url : input.toString()
               requests.push(url)
-              if (new URL(url).hostname === "formulae.brew.sh") return Response.json({ versions: { stable: "2.0.21" } })
-              return Response.json({ version: "2.3.4", metadata: { package: releasePackage } })
+               if (new URL(url).hostname === "formulae.brew.sh") return Response.json({ versions: { stable: "2.0.21" } })
+               if (new URL(url).hostname === "api.github.com")
+                 return Response.json({
+                   tag_name: "v2.3.4-beta.1",
+                   assets: [
+                     {
+                       name: `nexus-${process.platform === "win32" ? "windows" : process.platform}-${process.arch}${process.platform === "win32" ? ".zip" : ".tar.gz"}`,
+                       browser_download_url: `https://github.com/mrodrigueznav/nexus/releases/download/v2.3.4-beta.1/nexus-${process.platform === "win32" ? "windows" : process.platform}-${process.arch}${process.platform === "win32" ? ".zip" : ".tar.gz"}`,
+                     },
+                   ],
+                 })
+               return Response.json({ version: "2.3.4", metadata: { package: releasePackage } })
             },
             { preconnect: fetch.preconnect },
           ),
@@ -363,27 +373,31 @@ it.live("bun ignores install cache cleanup failures", () =>
     expect(test.commands).toHaveLength(1)
   }),
 )
-;["success", "download", "install"].forEach((failure) => {
-  it.live(`curl uses the V2 installer and cleans its directory: ${failure}`, () =>
+;["success", "download", "extract", "install"].forEach((failure) => {
+  it.live(`curl installs the Nexus release and cleans its directory: ${failure}`, () =>
     Effect.gen(function* () {
       const test = yield* fixture((command) => {
-        const installer = command.command === "curl" ? command.args[2] : command.args[0]
-        expect(existsSync(path.dirname(installer))).toBe(true)
+        const executable = path.basename(command.command, ".exe")
         return {
-          exitCode:
-            path.basename(command.command, ".exe") ===
-            (failure === "download" ? "curl" : failure === "install" ? "bash" : "")
-              ? 1
-              : 0,
+          exitCode: executable === (failure === "download" ? "curl" : failure === "extract" ? "tar" : failure === "install" ? "mv" : "") ? 1 : 0,
           stderr: Buffer.from(`${failure} failed`),
         }
       })
       const result = yield* test.updater.upgrade("curl", "v2.3.4-beta.1").pipe(Effect.flip, Effect.option)
-      const installer = test.commands[0]?.[3]
-      expect(installer).toStartWith(path.join(test.global.cache, "update-"))
+      const archive = test.commands[0]?.[3]
+      expect(archive).toStartWith(path.join(test.global.cache, "update-"))
+      const extracted = process.platform === "win32" ? "unzip" : "tar"
+      const extraction = process.platform === "win32" ? [extracted, "-q", archive, "-d", path.dirname(archive)] : [extracted, "-xzf", archive, "-C", path.dirname(archive)]
       expect(test.commands).toEqual([
-        ["curl", "-fsSL", "-o", installer, "https://opencode.ai/v2/install"],
-        ...(failure === "download" ? [] : [[test.bash, installer, "--version", "2.3.4-beta.1", "--no-modify-path"]]),
+        ["curl", "-fsSL", "-o", archive, `https://github.com/mrodrigueznav/nexus/releases/download/v2.3.4-beta.1/nexus-${process.platform === "win32" ? "windows" : process.platform}-${process.arch}${process.platform === "win32" ? ".zip" : ".tar.gz"}`],
+        ...(failure === "download"
+          ? []
+          : [
+              extraction,
+              ...(failure === "extract"
+                ? []
+                : [["mv", path.join(path.dirname(archive), process.platform === "win32" ? "nexus.exe" : "nexus"), path.join(test.global.home, ".nexus", "bin", process.platform === "win32" ? "nexus.exe" : "nexus")]]),
+            ]),
       ])
       expect(yield* test.fs.readDirectory(test.global.cache)).toEqual([])
       expect(result._tag).toBe(failure === "success" ? "None" : "Some")
@@ -633,7 +647,7 @@ windows("windows links the curl binary before the installer replaces it", () =>
     const layout = { executable: "", cache: "" }
     const test = yield* fixture(
       (command) => {
-        if (path.basename(command.command, ".exe") === "bash") {
+        if (path.basename(command.command, ".exe") === "mv") {
           expect(readFileSync(layout.executable, "utf8")).toBe("binary")
           expect(upgradeLinks(layout.cache)).toHaveLength(1)
         }
@@ -652,7 +666,7 @@ windows("windows links the curl binary before the installer replaces it", () =>
     yield* Effect.addFinalizer(() => Effect.sync(() => (process.execPath = original)))
     expect(yield* test.updater.method()).toBe("curl")
     yield* test.updater.upgrade("curl", "2.3.4")
-    expect(test.commands.map((command) => command[0])).toEqual(["curl", test.bash])
+    expect(test.commands.map((command) => command[0])).toEqual(["curl", "unzip", "mv"])
     expect(yield* test.fs.readFileString(layout.executable)).toBe("binary")
     expect(links(test.global.cache)).toEqual([])
   }),
@@ -666,11 +680,11 @@ unix("curl method detection resolves symlinked home directories", () =>
       false,
       "@opencode/cli",
       undefined,
-      (root, home) =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem
-          const realHome = path.join(root, "real-home")
-          const bin = path.join(realHome, ".opencode", "bin", "opencode")
+       (root, home) =>
+         Effect.gen(function* () {
+           const fs = yield* FileSystem.FileSystem
+           const realHome = path.join(root, "real-home")
+           const bin = path.join(realHome, ".nexus", "bin", "nexus")
           yield* fs.makeDirectory(path.dirname(bin), { recursive: true })
           yield* fs.symlink(realHome, home)
           return bin

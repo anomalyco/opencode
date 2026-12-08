@@ -49,7 +49,7 @@ const decodeManifestVersion = Schema.decodeUnknownOption(
 )
 
 const installNames: Record<Method, string> = {
-  curl: "The OpenCode installer",
+  curl: "The Nexus installer",
   npm: "npm",
   pnpm: "pnpm",
   bun: "Bun",
@@ -62,10 +62,12 @@ const installNames: Record<Method, string> = {
 const wingetPackage = "Anomaly.OpenCode"
 const nexusRepository = process.env.NEXUS_REPOSITORY ?? "mrodrigueznav/nexus"
 
-type NexusRelease = {
-  readonly tag_name: string
-  readonly assets: ReadonlyArray<{ readonly name: string; readonly browser_download_url: string }>
-}
+const decodeNexusRelease = Schema.decodeUnknownOption(
+  Schema.Struct({
+    tag_name: Schema.String,
+    assets: Schema.Array(Schema.Struct({ name: Schema.String, browser_download_url: Schema.String })),
+  }),
+)
 const wingetArgs = [
   "--id",
   wingetPackage,
@@ -328,7 +330,7 @@ const make = Effect.gen(function* () {
           }),
         )
       const data = yield* Effect.tryPromise({
-        try: () => response.json() as Promise<NexusRelease>,
+        try: () => response.json() as Promise<unknown>,
         catch: (cause) =>
           new UpgradeError({
             title: "Could not read the Nexus release information",
@@ -336,8 +338,17 @@ const make = Effect.gen(function* () {
             retry: "Try again in a few minutes.",
           }, { cause }),
       })
-      const version = data.tag_name.replace(/^nexus-/, "")
-      const asset = data.assets.find((item) => item.name === archive)
+      const release = Option.getOrUndefined(decodeNexusRelease(data))
+      if (!release)
+        return yield* Effect.fail(
+          new UpgradeError({
+            title: "Could not read the Nexus release information",
+            detail: "The GitHub release response was incomplete or invalid.",
+            retry: "Try again in a few minutes.",
+          }),
+        )
+      const version = release.tag_name.replace(/^nexus-/, "").replace(/^v/, "")
+      const asset = release.assets.find((item) => item.name === archive)
       if (!parseReleaseVersion(version) || !asset)
         return yield* Effect.fail(
           new UpgradeError({
@@ -364,9 +375,9 @@ const make = Effect.gen(function* () {
       catch: (cause) =>
         new UpgradeError(
           {
-            title: "Could not check for OpenCode updates",
+            title: "Could not check for Nexus updates",
             detail: errorDetail(cause),
-            retry: "Check your network, then run opencode upgrade again.",
+            retry: "Check your network, then run nexus upgrade again.",
           },
           { cause },
         ),
@@ -374,7 +385,7 @@ const make = Effect.gen(function* () {
     if (!response.ok)
       return yield* Effect.fail(
         new UpgradeError({
-          title: "Could not check for OpenCode updates",
+          title: "Could not check for Nexus updates",
           detail: `The update service returned HTTP ${response.status}.`,
           retry: "Try again in a few minutes.",
         }),
@@ -385,7 +396,7 @@ const make = Effect.gen(function* () {
         catch: (cause) =>
           new UpgradeError(
             {
-              title: "Could not read the OpenCode update information",
+              title: "Could not read the Nexus update information",
               detail: errorDetail(cause),
               retry: "Try again in a few minutes.",
             },
@@ -397,7 +408,7 @@ const make = Effect.gen(function* () {
     if (!version || !packageName)
       return yield* Effect.fail(
         new UpgradeError({
-          title: "Could not read the OpenCode update information",
+          title: "Could not read the Nexus update information",
           detail: "The update service returned incomplete release information.",
           retry: "Try again in a few minutes.",
         }),
@@ -410,10 +421,10 @@ const make = Effect.gen(function* () {
     const failure = (detail: string, cause?: unknown) =>
       new UpgradeError(
         {
-          title: "Could not check for OpenCode updates",
+          title: "Could not check for Nexus updates",
           detail,
           command: ["winget", "search", ...wingetArgs].join(" "),
-          retry: "Fix the issue above, then run opencode upgrade again.",
+          retry: "Fix the issue above, then run nexus upgrade again.",
         },
         cause === undefined ? undefined : { cause },
       )
@@ -491,10 +502,10 @@ const make = Effect.gen(function* () {
     const failure = (detail: string, cause?: unknown) =>
       new UpgradeError(
         {
-          title: input.title ?? `${installNames[input.method]} could not install OpenCode`,
+          title: input.title ?? `${installNames[input.method]} could not install Nexus`,
           detail,
           command: (input.displayCommand ?? input.command).join(" "),
-          retry: input.retry ?? "Fix the issue above, then run opencode upgrade again.",
+          retry: input.retry ?? "Fix the issue above, then run nexus upgrade again.",
         },
         cause === undefined ? undefined : { cause },
       )
@@ -630,9 +641,9 @@ const make = Effect.gen(function* () {
           ? cause
           : new UpgradeError(
               {
-                title: "Could not prepare the OpenCode upgrade",
+                title: "Could not prepare the Nexus upgrade",
                 detail: errorDetail(cause),
-                retry: "Fix the issue above, then run opencode upgrade again.",
+                retry: "Fix the issue above, then run nexus upgrade again.",
               },
               { cause },
             ),
@@ -648,9 +659,9 @@ const make = Effect.gen(function* () {
     if (installed !== version)
       return yield* Effect.fail(
         new UpgradeError({
-          title: `${installNames[method]} did not update this copy of OpenCode`,
+          title: `${installNames[method]} did not update this copy of Nexus`,
           detail: `${installNames[method]} reported success, but ${executable} is still version ${installed ?? "unknown"}.`,
-          retry: `Update the copy at ${executable} with the package manager that installed it, then run opencode upgrade again.`,
+          retry: `Update the copy at ${executable} with the package manager that installed it, then run nexus upgrade again.`,
         }),
       )
   })
@@ -681,7 +692,7 @@ const make = Effect.gen(function* () {
       yield* Effect.logInfo("update check done", { action: "up-to-date" })
       return undefined
     }
-    yield* Effect.logInfo("OpenCode update available", { current, latest: version, action: next })
+    yield* Effect.logInfo("Nexus update available", { current, latest: version, action: next })
     return { policy, version }
   })
 
@@ -694,7 +705,7 @@ const make = Effect.gen(function* () {
     const current = yield* Ref.get(installedVersion)
     yield* upgrade(detected, version)
     yield* Ref.set(installedVersion, version)
-    yield* Effect.logInfo("updated OpenCode", { from: current, to: version, method: detected })
+    yield* Effect.logInfo("updated Nexus", { from: current, to: version, method: detected })
     return true
   })
 
@@ -714,7 +725,7 @@ const make = Effect.gen(function* () {
     if (OPENCODE_LOCAL)
       return {
         type: "unavailable" as const,
-        message: "This build runs from a source checkout. Use an installed OpenCode release to check for updates.",
+         message: "This build runs from a source checkout. Use an installed Nexus release to check for updates.",
       }
     const detected = yield* method()
     if (!detected && installedOwner) {
