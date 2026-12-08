@@ -12,7 +12,7 @@ import { mergeRequestOptions, ProviderConfigurationError, ProviderID } from "../
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
-const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 55 * 60 * 1000
+const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 45 * 60 * 1000
 
 type AtLeastOne<T> = { [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>> }[keyof T]
 

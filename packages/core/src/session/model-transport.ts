@@ -20,7 +20,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionSchema } from "./schema.js"
 import { webSocketConstructor } from "../effect/app-node-platform.js"
 
-const ROTATE_AFTER_MS = 55 * 60 * 1000
+const ROTATE_AFTER_MS = 45 * 60 * 1000
 const CONNECT_TIMEOUT = "15 seconds"
 // Reasoning models can stream nothing for several minutes while still working.
 const IDLE_TIMEOUT = "30 minutes"
