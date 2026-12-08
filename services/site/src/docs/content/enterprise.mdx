@@ -155,14 +155,14 @@ followed), create it again, then give SYSTEM and Administrators full control and
 well-known SIDs work in any Windows language.
 
 ```cmd
-rmdir /S /Q "C:\ProgramData\opencode"
-mkdir "C:\ProgramData\opencode"
-icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q
-icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
+rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
+  && icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q ^
+  && icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
 ```
 
-If `mkdir` says the folder already exists, a user's files couldn't be deleted. Take ownership of the folder, delete it
-and run the commands again.
+The permissions are only set on a folder these commands just created. If `mkdir` says the folder already exists, a
+user's files couldn't be deleted and nothing was changed. Take ownership of the folder, delete it and run the commands
+again.
 
 Run them even if you manage policies only through a Console workspace, so users can't create the folder themselves.
 
