@@ -10,7 +10,6 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { useLocal } from "@/providers/models/selection"
 import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
-import { usePlatform } from "@/runtime/platform/platform"
 import { useTabs } from "@/shell/tabs/tabs"
 import { createWorktree } from "@/workspaces/create"
 import { showToast } from "@/shell/notifications/toast"
@@ -91,7 +90,6 @@ export function createNewSessionComposerAdapter(props: {
   const data = useData()
   const server = useServer()
   const serverSDK = useServerSDK()
-  const platform = usePlatform()
   const tabs = useTabs()
   const language = useLanguage()
   const model = createComposerModelSelection({ agent: () => local.agent.current() })
@@ -215,8 +213,6 @@ export function createNewSessionComposerAdapter(props: {
                       variant: selection.variant,
                     },
                     location: { directory: effect.directory },
-                    // Only the desktop draws MCP App views (see session-ui-provider.tsx), so only its Sessions ask for them.
-                    experimental: { mcpApps: platform.platform === "desktop" },
                   })
                   .request.then(
                     () => {

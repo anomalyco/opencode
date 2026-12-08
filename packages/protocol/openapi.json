@@ -1160,30 +1160,6 @@
                       }
                     ],
                     "description": "Applied on top of the agent's rules. Child sessions inherit the parent's rules unless you pass your own."
-                  },
-                  "experimental": {
-                    "anyOf": [
-                      {
-                        "type": "object",
-                        "properties": {
-                          "mcpApps": {
-                            "anyOf": [
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "description": "The client draws MCP App views, so the session's MCP servers are asked for the tools that have one. Child sessions inherit it unless you pass your own. Requires the mcp_apps flag. Experimental: may change without compatibility guarantees."
-                          }
-                        },
-                        "additionalProperties": false
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
                   }
                 },
                 "additionalProperties": false

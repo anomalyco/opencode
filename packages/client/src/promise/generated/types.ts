@@ -3754,7 +3754,6 @@ export type SessionCreateInput = {
     | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
     | null
     | undefined
-  readonly experimental?: { readonly mcpApps?: boolean | null } | null | undefined
 }
 
 export type SessionCreateOutput = { data: SessionInfo }["data"]

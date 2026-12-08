@@ -704,7 +704,6 @@ export function make(options: ClientOptions) {
               location: input?.["location"],
               metadata: input?.["metadata"],
               permissions: input?.["permissions"],
-              experimental: input?.["experimental"],
             },
             successStatus: 200,
             declaredStatuses: [400, 401, 404],

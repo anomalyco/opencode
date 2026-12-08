@@ -324,7 +324,7 @@ const withSessionRow = (
         id: sessionID,
         project_id: Project.ID.global,
         directory,
-        metadata: SessionCwd.writeStored(undefined, { cwd }),
+        metadata: SessionCwd.writeStored(undefined, cwd),
         slug: "test",
         version: "test",
         agent: toolIdentity.agent,

@@ -4,16 +4,15 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { Context, Effect, Fiber, type JsonSchema, Layer, Option, PubSub, Schema, Semaphore, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
 import { extension } from "mime-types"
 import { Bus } from "../bus.js"
-import { Database } from "../database/database.js"
 import { Flag } from "../flag.js"
 
 import { Mcp } from "../mcp/index.js"
 import { Mime } from "../mime.js"
 import { Permission } from "../permission.js"
-import { SessionCwdStore } from "../session/cwd-store.js"
 import { SessionErrors } from "../session/error.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
@@ -41,12 +40,6 @@ export interface Interface {
    * finish, then bring the registry up to date without waiting for the debounced reload.
    */
   readonly flush: Effect.Effect<void>
-  /**
-   * Experimental: `flush` for a step of a Session, and the MCP tools to hide from its model. A Session whose client
-   * draws MCP App views (see the `mcp_apps` flag) also waits for the servers' MCP Apps connections, and sees the tools
-   * they list in place of the ones only other Sessions see.
-   */
-  readonly session: (sessionID: Session.ID) => Effect.Effect<ReadonlySet<string>>
   /**
    * Experimental: reads a resource for an MCP App's view in a Session. A view reads its server's `ui://` resources
    * freely; any other resource asks as `opencode_read_mcp_resource` does.
@@ -78,44 +71,20 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const permission = yield* Permission.Service
     const toolOutput = yield* ToolOutput.Service
-    const db = (yield* Database.Service).db
     const apps = yield* Flag.enabled("mcp_apps")
     const lock = Semaphore.makeUnsafe(1)
     let discovered: Mcp.Tool[] = []
-    // MCP Apps: what the servers list for Sessions whose client draws views, and the registry names each kind of
-    // Session goes without, since a server may list other tools to a client that declares the extension.
-    let viewed: Mcp.Tool[] = []
-    let hidden = { views: new Set<string>(), plain: new Set<string>() }
-    const discover = Effect.gen(function* () {
-      discovered = yield* mcp.tools()
-      viewed = apps ? yield* mcp.tools({ apps: true }) : discovered
-    })
-    const drawsViews = (sessionID: Session.ID) =>
-      apps ? SessionCwdStore.readMcpApps(db, sessionID) : Effect.succeed(false)
 
     // Register once after initial discovery; only subsequent updates need a debounced reload.
     const initial = yield* lock
       .withPermit(
         Effect.gen(function* () {
-          yield* discover
+          discovered = yield* mcp.tools()
           yield* tools.transform((editor) => {
-            const key = (tool: Mcp.Tool) => name(tool.server, tool.name)
-            // A tool the server shows only to its app is never offered to the model.
-            const offered = (list: Mcp.Tool[]) =>
-              new Map(
-                list.flatMap((tool) =>
-                  apps && !Mcp.appView(tool).visibility.includes("model") ? [] : [[key(tool), tool] as const],
-                ),
-              )
-            const plain = offered(discovered)
-            const shown = offered(viewed)
-            hidden = {
-              views: new Set([...plain.keys()].filter((id) => !shown.has(id))),
-              plain: new Set([...shown.keys()].filter((id) => !plain.has(id))),
-            }
-            // A tool both lists have is registered as the first connection lists it; a call runs the one its Session sees.
-            for (const tool of new Map([...shown, ...plain]).values()) {
-              const variants = { plain: plain.get(key(tool)), views: shown.get(key(tool)) }
+            for (const tool of discovered) {
+              // MCP Apps: a tool the server shows only to its app is never offered to the model.
+              if (apps && !appView(tool).visibility.includes("model")) continue
+              const view = apps ? appView(tool).resourceUri : undefined
               editor.add({
                 name: tool.name,
                 options: {
@@ -140,16 +109,12 @@ export const layer = Layer.effect(
                       metadata: { input: input ?? {} },
                       ...Permission.invocation(context),
                     })
-                    const draws = yield* drawsViews(context.sessionID)
-                    const variant = (draws ? variants.views : variants.plain) ?? tool
-                    const view = apps ? Mcp.appView(variant).resourceUri : undefined
                     const result = yield* mcp
                       .callTool({
                         server: tool.server,
                         name: tool.name,
                         args: (input ?? {}) as Record<string, unknown>,
                         sessionID: context.sessionID,
-                        apps: draws,
                       })
                       .pipe(
                         Effect.catchTags({
@@ -172,7 +137,7 @@ export const layer = Layer.effect(
                       if (result.structured !== undefined) return result.structured
                       if (text === "") return null
                       // Agents assume JSON returned as text is already an object, so parse it when the server declares no schema.
-                      if (variant.outputSchema === undefined && (text.startsWith("{") || text.startsWith("[")))
+                      if (tool.outputSchema === undefined && (text.startsWith("{") || text.startsWith("[")))
                         return Option.getOrElse(decodeJson(text), () => text)
                       return text
                     }
@@ -212,21 +177,10 @@ export const layer = Layer.effect(
       .pipe(Effect.forkScoped)
     const reconcile = lock.withPermit(
       Effect.gen(function* () {
-        yield* discover
+        discovered = yield* mcp.tools()
         yield* tools.reload()
       }),
     )
-    // Each catalog refresh creates new tool objects, so identity shows whether the registry is behind.
-    const same = (a: Mcp.Tool[], b: Mcp.Tool[]) => a.length === b.length && a.every((tool, index) => tool === b[index])
-    const catchUp = Effect.gen(function* () {
-      const current = yield* mcp.tools()
-      if (!same(current, discovered) || (apps && !same(yield* mcp.tools({ apps: true }), viewed))) yield* reconcile
-    })
-    const flush = Effect.gen(function* () {
-      yield* Fiber.await(initial)
-      yield* mcp.awaitStartup()
-      yield* catchUp
-    })
 
     // Servers announce tools in bursts and each read loads the whole catalog, so settle and refresh
     // once. The bus subscription stays eager; only the already-open sliding subscription is debounced.
@@ -269,19 +223,16 @@ export const layer = Layer.effect(
             sessionID: input.sessionID,
           })
         const content = yield* mcp
-          .readResource({ server: input.server, uri: input.uri, apps: yield* drawsViews(input.sessionID) })
+          .readResource({ server: input.server, uri: input.uri })
           .pipe(Effect.mapError((error) => (error instanceof Mcp.NotFoundError ? error : refuse(error.message))))
         if (!content) return yield* refuse(`MCP server "${input.server}" offers no resources`)
         return content
       }),
       appCall: Effect.fn("McpTool.appCall")(function* (input) {
         yield* enabled
-        const draws = yield* drawsViews(input.sessionID)
-        const tool = (yield* mcp.tools({ apps: draws })).find(
-          (tool) => tool.server === input.server && tool.name === input.name,
-        )
+        const tool = (yield* mcp.tools()).find((tool) => tool.server === input.server && tool.name === input.name)
         // An app reaches only its own server's tools that the server lets it call; the route takes the server the view came from.
-        if (!tool || !Mcp.appView(tool).visibility.includes("app"))
+        if (!tool || !appView(tool).visibility.includes("app"))
           return yield* refuse(`MCP server "${input.server}" has no tool "${input.name}" its app can call`)
         yield* ask({
           action: name(tool.server, tool.name),
@@ -291,7 +242,7 @@ export const layer = Layer.effect(
           sessionID: input.sessionID,
         })
         return yield* mcp
-          .callTool({ server: tool.server, name: tool.name, args: input.args, sessionID: input.sessionID, apps: draws })
+          .callTool({ server: tool.server, name: tool.name, args: input.args, sessionID: input.sessionID })
           .pipe(
             Effect.flatMap((result) =>
               // Absent fields stay absent: the schema's optional keys refuse an explicit undefined.
@@ -307,13 +258,13 @@ export const layer = Layer.effect(
             ),
           )
       }),
-      flush,
-      session: Effect.fn("McpTool.session")(function* (sessionID) {
-        yield* flush
-        if (!(yield* drawsViews(sessionID))) return hidden.plain
-        yield* mcp.awaitApps()
-        yield* catchUp
-        return hidden.views
+      flush: Effect.gen(function* () {
+        yield* Fiber.await(initial)
+        yield* mcp.awaitStartup()
+        // Each catalog refresh creates new tool objects, so identity shows whether the registry is behind.
+        const current = yield* mcp.tools()
+        if (current.length !== discovered.length || current.some((tool, index) => tool !== discovered[index]))
+          yield* reconcile
       }),
     })
   }),
@@ -326,6 +277,17 @@ const toBlock = (part: Mcp.ToolResultContent) => {
     return { type: "resource", resource: { uri: part.uri, mimeType: part.mimeType, blob: part.data } }
   const type = part.mimeType.startsWith("audio/") ? "audio" : "image"
   return { type, data: part.data, mimeType: part.mimeType }
+}
+
+/** The view an MCP Apps tool names in `_meta.ui` and who may call it, which is everyone for other tools. */
+const appView = (tool: Mcp.Tool) => {
+  const ui = isRecord(tool._meta?.ui) ? tool._meta.ui : {}
+  // `_meta["ui/resourceUri"]` is the extension's deprecated spelling, which servers still send.
+  const uri = typeof ui.resourceUri === "string" ? ui.resourceUri : tool._meta?.["ui/resourceUri"]
+  return {
+    resourceUri: typeof uri === "string" && uri.startsWith("ui://") ? uri : undefined,
+    visibility: Array.isArray(ui.visibility) ? ui.visibility : ["model", "app"],
+  }
 }
 
 // Only media the read tool also accepts is sent inline; other types would fail request lowering on every later turn.
@@ -350,5 +312,5 @@ const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, tool
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Tool.node, Mcp.node, Bus.node, Permission.node, ToolOutput.node, Flag.node, Database.node],
+  deps: [Tool.node, Mcp.node, Bus.node, Permission.node, ToolOutput.node, Flag.node],
 })

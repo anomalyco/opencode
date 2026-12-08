@@ -213,12 +213,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             description:
               "Applied on top of the agent's rules. Child sessions inherit the parent's rules unless you pass your own.",
           }),
-          experimental: Schema.Struct({
-            mcpApps: Schema.Boolean.pipe(Schema.optional).annotate({
-              description:
-                "The client draws MCP App views, so the session's MCP servers are asked for the tools that have one. Child sessions inherit it unless you pass your own. Requires the mcp_apps flag. Experimental: may change without compatibility guarantees.",
-            }),
-          }).pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
         error: SessionNotFoundError,
