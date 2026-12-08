@@ -604,6 +604,43 @@ pub(crate) fn fifo_cache<K, V: Clone>(
     })
 }
 
+pub(crate) type ByteLruSlot<K, V> = std::thread::LocalKey<std::cell::RefCell<Vec<(K, usize, V)>>>;
+
+/// Bounded thread-local LRU lookup helper with both entry-count and byte budgets.
+/// Always preserves the single newest entry even when it alone exceeds `max_bytes`.
+pub(crate) fn byte_lru_cache<K, V: Clone>(
+    slot: &'static ByteLruSlot<K, V>,
+    registered: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    on_rest: fn(),
+    cap: usize,
+    max_bytes: usize,
+    matches: impl Fn(&K) -> bool,
+    make: impl FnOnce() -> (K, usize, V),
+) -> V {
+    registered.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(on_rest);
+        }
+    });
+    slot.with_borrow_mut(|cache| {
+        if let Some(pos) = cache.iter().position(|(k, _, _)| matches(k)) {
+            let entry = cache.remove(pos);
+            let out = entry.2.clone();
+            cache.push(entry);
+            return out;
+        }
+        let (k, bytes, v) = make();
+        let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
+        while !cache.is_empty() && (cache.len() >= cap || total.saturating_add(bytes) > max_bytes) {
+            let (_, old_b, _) = cache.remove(0);
+            total = total.saturating_sub(old_b);
+        }
+        cache.push((k, bytes, v.clone()));
+        v
+    })
+}
+
 /// "1 file", "3 files" (`ui.common.file`).
 pub fn files_count(n: usize) -> String {
     format!("{n} {}", opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.common.file"), n as u64))

@@ -19,6 +19,7 @@ use crate::turns::Entry;
 
 const CHUNK: usize = 64;
 const KEPT: usize = 64;
+const REST_KEPT: usize = 16;
 
 type Flags = (Detail, bool, bool, bool, u32);
 
@@ -115,8 +116,8 @@ pub(super) fn prefix<S: TimelineHost>(
     }
     let flags = flags_of(detail, script_diffs, flatten, turn_diffs);
     let lookup = (s.transcript_source_id(), t.session.as_str(), t.messages.get(start)?.id());
-    TURNS.with_borrow(|cache| {
-        let turn = cache.get(&lookup as &dyn TurnKey).filter(|k| k.start == start && k.flags == flags)?;
+    TURNS.with_borrow_mut(|cache| {
+        let turn = cache.get_mut(&lookup as &dyn TurnKey).filter(|k| k.start == start && k.flags == flags)?;
         let from = if turn.version == version {
             usize::MAX
         } else {
@@ -257,8 +258,19 @@ pub(super) fn rows<S: TimelineHost>(
     );
     turn.version = version;
     let key = OwnedTurnKey(source_id, t.session.clone(), msg_id.to_owned());
+    super::lru::ensure_rest_hook();
     TURNS.with_borrow_mut(|cache| {
         cache.insert_or_evict(key, turn);
+    });
+}
+
+pub(super) fn rest_trim(kept: &[(u64, String)]) {
+    TURNS.with(|cell| {
+        let Ok(mut m) = cell.try_borrow_mut() else { return };
+        if !kept.is_empty() {
+            m.retain(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+        }
+        m.trim_to(REST_KEPT);
     });
 }
 

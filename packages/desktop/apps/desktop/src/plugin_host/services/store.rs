@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use rune_psychoscript::LogLevel;
 
@@ -27,6 +27,88 @@ thread_local! {
     /// Monotonic counter bumped on `store_changed` / `memory_changed` so watched-signal stamps
     /// and menubar checks notice store writes without bumping global `plugin_host::epoch()`.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// Live per-store parsed JSON caches cleared and shrunk when the window rests.
+    static PARSED_CACHES: RefCell<Vec<Weak<RefCell<ParsedCache>>>> = const { RefCell::new(Vec::new()) };
+    static PARSED_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+const MAX_PARSED_ENTRIES: usize = 64;
+
+struct ParsedEntry {
+    version: u64,
+    data: Data,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct ParsedCache {
+    map: HashMap<Rc<str>, ParsedEntry>,
+    tick: u64,
+}
+
+impl ParsedCache {
+    fn get(&mut self, key: &Rc<str>, version: u64) -> Option<&Data> {
+        let entry = self.map.get_mut(key)?;
+        if entry.version != version {
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        entry.last_used = self.tick;
+        Some(&entry.data)
+    }
+
+    fn insert(&mut self, key: Rc<str>, version: u64, data: Data) {
+        if self.map.len() >= MAX_PARSED_ENTRIES
+            && !self.map.contains_key(&key)
+            && let Some(oldest) = self
+                .map
+                .iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| Rc::clone(k))
+        {
+            self.map.remove(&oldest);
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.map.insert(key, ParsedEntry { version, data, last_used: self.tick });
+        if self.map.capacity() > MAX_PARSED_ENTRIES * 2 {
+            self.map.shrink_to(MAX_PARSED_ENTRIES);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.map.shrink_to_fit();
+    }
+}
+
+fn rest_parsed_caches() {
+    PARSED_CACHES.with_borrow_mut(|list| {
+        list.retain(|weak| {
+            let Some(rc) = weak.upgrade() else { return false };
+            if let Ok(mut cache) = rc.try_borrow_mut() {
+                cache.clear();
+            }
+            true
+        });
+        if list.is_empty() {
+            list.shrink_to_fit();
+        } else if list.capacity() > list.len().saturating_mul(2).max(16) {
+            list.shrink_to(list.len());
+        }
+    });
+}
+
+fn register_parsed_cache(cache: &Rc<RefCell<ParsedCache>>) {
+    PARSED_REST_REGISTERED.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(rest_parsed_caches);
+        }
+    });
+    PARSED_CACHES.with_borrow_mut(|list| {
+        list.retain(|w| w.strong_count() > 0);
+        list.push(Rc::downgrade(cache));
+    });
 }
 
 /// Monotonic version across all `Store` and `Store.Memory` writes.
@@ -218,9 +300,9 @@ fn value(
     let ns: Rc<str> = opencode_storage::plugin_namespace(&plugin).into();
     let read = {
         let (plugin, ns, name, default) = (plugin.clone(), ns.clone(), name.clone(), default);
-        type ParsedCache = HashMap<Rc<str>, (u64, Data)>;
-        // Each key's value as last parsed, by its version: a render reads it every time it runs.
+        // Bounded LRU of each key's value as last parsed, by its version: cleared on window rest.
         let parsed: Rc<RefCell<ParsedCache>> = Rc::default();
+        register_parsed_cache(&parsed);
         move |ctx: &mut HostCtx<'_>, session: &str| -> JsResult<Val> {
             let key: Rc<str> = if per_session {
                 with_app("Store", |app| {
@@ -238,10 +320,8 @@ fn value(
             };
             cx::read(Dep::Store(plugin.clone(), key.clone()));
             let version = store_version(&plugin, &key);
-            if let Some((v, data)) = parsed.borrow().get(&key)
-                && *v == version
-            {
-                return Ok(data_to_val(ctx, data));
+            if let Some(val) = parsed.borrow_mut().get(&key, version).map(|data| data_to_val(ctx, data)) {
+                return Ok(val);
             }
             // A value saved before values were kept per server is under the bare session id.
             let text = if per_session {
@@ -255,7 +335,7 @@ fn value(
             let data = text
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                 .map_or_else(|| default.clone(), |j| super::json_to_data(&j));
-            parsed.borrow_mut().insert(key, (version, data.clone()));
+            parsed.borrow_mut().insert(key, version, data.clone());
             Ok(data_to_val(ctx, &data))
         }
     };

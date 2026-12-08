@@ -9,6 +9,7 @@ use rune_kit::diff::{DiffLine, DiffMode, Expand, FileDiff, Hunk, LineKind, Side,
 use rune_kit::line_selection::LineSelection;
 use rune_kit::syntax::Paint;
 
+use super::full_texts::FullTextCache;
 use crate::fold::{ExpandMode, Fold, FoldEffect, FoldEvent, GapFacts, Reveal};
 pub use crate::prepared::PreparedDiffDoc;
 use crate::{
@@ -86,7 +87,7 @@ fn compute_gaps(file: &FileDiff, full: Option<&SourceLines>) -> Vec<GapSpan> {
 pub struct DiffDocState {
     pub(crate) files: Vec<FileDiff>,
     pub(crate) sole_sides: Vec<Option<Side>>,
-    pub(crate) full_texts: HashMap<String, SourceLines>,
+    pub(crate) full_texts: FullTextCache,
     pub(crate) ui: Vec<FileUi>,
     pub(crate) mode: DiffMode,
     pub(crate) expand_mode: ExpandMode,
@@ -141,42 +142,24 @@ impl std::fmt::Debug for DiffDocState {
 }
 
 impl DiffDocState {
-    pub fn new(files: Vec<FileDiff>) -> Self {
-        let mut s = Self {
-            files: Vec::new(),
-            sole_sides: Vec::new(),
-            full_texts: HashMap::new(),
-            ui: Vec::new(),
-            mode: DiffMode::Unified,
-            expand_mode: ExpandMode::Collapse,
+    fn empty(mode: DiffMode, expand_mode: ExpandMode) -> Self {
+        Self {
+            files: Vec::new(), sole_sides: Vec::new(), full_texts: FullTextCache::new(), ui: Vec::new(),
+            mode, expand_mode,
             // Desktop's review wraps long lines (`overflow={props.overflow ?? "wrap"}`,
             // session-ui `session-review.tsx:691`); only the narrow review lets them scroll.
-            wrap: true,
-            hide_file_headers: false,
-            only: None,
-            lines: LineSelection::default(),
-            copy_side: Side::New,
-            chunks: RefCell::new(HashMap::new()),
-            side_lines: Vec::new(),
-            gaps: Vec::new(),
-            digits: Vec::new(),
-            columns: 0,
-            rows: Vec::new(),
-            keys: Vec::new(),
-            row_of: HashMap::new(),
-            file_rows: Vec::new(),
-            hunk_rows: Vec::new(),
-            rev: 0,
-            keys_rev: 0,
-            visible_rows: 0..0,
-            view_w: Cell::new(0.0), scroll: Default::default(),
-            heights: RowHeights::default(),
-            visible: 0,
-            reported: None,
-            nav: None,
-            cursor: None,
+            wrap: true, hide_file_headers: false, only: None, lines: LineSelection::default(),
+            copy_side: Side::New, chunks: RefCell::new(HashMap::new()), side_lines: Vec::new(),
+            gaps: Vec::new(), digits: Vec::new(), columns: 0, rows: Vec::new(), keys: Vec::new(),
+            row_of: HashMap::new(), file_rows: Vec::new(), hunk_rows: Vec::new(), rev: 0, keys_rev: 0,
+            visible_rows: 0..0, view_w: Cell::new(0.0), scroll: Default::default(),
+            heights: RowHeights::default(), visible: 0, reported: None, nav: None, cursor: None,
             find: Default::default(),
-        };
+        }
+    }
+
+    pub fn new(files: Vec<FileDiff>) -> Self {
+        let mut s = Self::empty(DiffMode::Unified, ExpandMode::Collapse);
         s.set_files(files);
         s
     }
@@ -203,39 +186,7 @@ impl DiffDocState {
         active_path: Option<&str>,
         find_query: Option<String>,
     ) -> PreparedDiffDoc {
-        let mut s = Self {
-            files: Vec::new(),
-            sole_sides: Vec::new(),
-            full_texts: HashMap::new(),
-            ui: Vec::new(),
-            mode,
-            expand_mode,
-            wrap: true,
-            hide_file_headers: false,
-            only: None,
-            lines: LineSelection::default(),
-            copy_side: Side::New,
-            chunks: RefCell::new(HashMap::new()),
-            side_lines: Vec::new(),
-            gaps: Vec::new(),
-            digits: Vec::new(),
-            columns: 0,
-            rows: Vec::new(),
-            keys: Vec::new(),
-            row_of: HashMap::new(),
-            file_rows: Vec::new(),
-            hunk_rows: Vec::new(),
-            rev: 0,
-            keys_rev: 0,
-            visible_rows: 0..0,
-            view_w: Cell::new(0.0), scroll: Default::default(),
-            heights: RowHeights::default(),
-            visible: 0,
-            reported: None,
-            nav: None,
-            cursor: None,
-            find: Default::default(),
-        };
+        let mut s = Self::empty(mode, expand_mode);
         if let Some(q) = find_query {
             s.seed_find(q);
         }
@@ -251,6 +202,7 @@ impl DiffDocState {
     /// Draws only file `file`'s rows (`None`: every file's, one under another).
     pub fn show_only(&mut self, file: Option<usize>) {
         let file = file.filter(|&f| f < self.files.len());
+        if let Some(p) = file.and_then(|f| self.files.get(f)).map(FileDiff::path) { self.full_texts.touch(p); }
         if self.only != file {
             self.only = file;
             self.set_selection(None);
@@ -300,17 +252,9 @@ impl DiffDocState {
                     .collect()
             })
             .collect();
-        if !self.full_texts.is_empty() {
-            self.full_texts.retain(|p, _| files.iter().any(|f| f.path() == p));
-        }
         // A folded full-context diff carries its whole new text, so its unchanged ranges expand
-        // without a fetch, and a stale text from an earlier load gives way to it.
-        for f in &files {
-            if let Some(text) = f.text(Side::New) {
-                self.full_texts.insert(f.path().to_owned(), SourceLines::new(text));
-            }
-        }
-        crate::shrink_map_slack(&mut self.full_texts, 4);
+        // without a fetch, within `MAX_FULL_TEXT_BYTES` (`active_path` kept first).
+        self.full_texts.sync_files(&files, active_path);
         self.sole_sides = files.iter().map(FileDiff::sole_side).collect();
         self.files = files;
         self.only = active_path.and_then(|p| self.file_index(p));
@@ -413,19 +357,38 @@ impl DiffDocState {
     /// Attaches full file contents for `path`: every range of that file waiting on it opens as
     /// it was asked to, and under "Show all lines" the rest open too.
     pub fn attach_file_text(&mut self, path: &str, text: &str) -> bool {
-        let src = SourceLines::new(text);
-        self.full_texts.insert(path.to_owned(), src);
+        let active = self.files.get(self.only.unwrap_or(self.visible)).map(|f| f.path().to_owned());
+        if let Some(act) = active.as_deref().filter(|&a| a != path) {
+            let new_bytes = super::full_texts::estimate_bytes(path, text);
+            if self.full_texts.entry_bytes_of(act).saturating_add(new_bytes) > super::full_texts::MAX_FULL_TEXT_BYTES {
+                self.text_failed(path);
+                return false;
+            }
+        }
+        self.full_texts.insert(path.to_owned(), SourceLines::new(text));
+        let evicted = self.full_texts.evict_over_budget(|p| p == path || active.as_deref() == Some(p));
         self.recompute_metrics();
         crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 16);
-        let of_path: Vec<usize> = (0..self.files.len()).filter(|&f| self.files[f].path() == path).collect();
-        for f in of_path {
-            self.step_file_folds(Some(f), FoldEvent::TextArrived);
-            if self.expand_mode == ExpandMode::Expand {
-                self.step_file_folds(Some(f), FoldEvent::Unfold);
+        for f in 0..self.files.len() {
+            let fp = self.files[f].path();
+            if evicted.iter().any(|e| e == fp) {
+                self.step_file_folds(Some(f), FoldEvent::Fold);
+            } else if fp == path {
+                self.step_file_folds(Some(f), FoldEvent::TextArrived);
+                if self.expand_mode == ExpandMode::Expand { self.step_file_folds(Some(f), FoldEvent::Unfold); }
             }
         }
         self.rebuild();
         true
+    }
+
+    pub fn full_text_bytes(&self) -> usize { self.full_texts.total_bytes() }
+
+    /// Drops all cached full file texts, shrinks storage, clears measured heights, and refolds gaps.
+    pub fn clear_full_texts(&mut self) -> bool {
+        if self.full_texts.is_empty() { return false; }
+        self.full_texts.clear(); self.recompute_metrics(); self.step_file_folds(None, FoldEvent::Fold);
+        crate::clear_shrink_map(&mut self.chunks.borrow_mut(), 16); self.heights.clear(); self.rebuild(); true
     }
 
     /// The text of `path` can't be had: ranges waiting on it fold again.
@@ -543,6 +506,7 @@ impl DiffDocState {
     /// [`Self::attach_file_text`] or [`Self::text_failed`].
     pub fn reveal(&mut self, file: usize, gap: usize, how: Reveal) -> Option<FoldEffect> {
         let fold = self.fold(file, gap)?;
+        if let Some(f) = self.files.get(file) { self.full_texts.touch(f.path()); }
         let (next, effect) = fold.step(FoldEvent::Reveal(how), self.gap_facts(file, gap));
         if next != fold {
             self.ui[file].folds[gap] = next;

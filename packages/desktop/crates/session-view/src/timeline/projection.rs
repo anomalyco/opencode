@@ -254,8 +254,9 @@ impl Session {
     }
 }
 
-/// The sessions whose projections are kept: the open one, and tabs/subagents visited beside it.
+/// The sessions whose projections are kept hot, and the subset preserved across idle rest.
 const KEPT: usize = 12;
+const REST_KEPT: usize = 4;
 
 #[derive(Clone)]
 struct OwnedSessionKey(u64, String);
@@ -347,6 +348,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
         None => first(s, t, &inp, global, version, tail, partial),
     };
     let rows = session.rows.clone();
+    super::lru::ensure_rest_hook();
     SESSIONS.with_borrow_mut(|m| {
         m.insert_or_evict(OwnedSessionKey(source_id, t.session.clone()), session);
     });
@@ -749,6 +751,10 @@ fn inbox_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
         }
     }
     h.finish()
+}
+
+pub(super) fn rest_trim() -> Vec<(u64, String)> {
+    SESSIONS.with(|c| c.try_borrow_mut().map(|mut m| { m.trim_to(REST_KEPT); m.keys().map(|k| (k.0, k.1.clone())).collect() }).unwrap_or_default())
 }
 
 /// Where the timeline's region learns a partial projection was filled in: an input of the

@@ -175,6 +175,20 @@ impl SessionReview {
         }
     }
 
+    pub(crate) fn retained_bytes(&self) -> usize {
+        diff_bytes(self.diffs.files()).saturating_add(self.diffs.full_text_bytes()).saturating_add(self.narrow.retained_bytes())
+    }
+
+    pub(crate) fn has_full_texts(&self) -> bool { self.diffs.full_text_bytes() > 0 || self.narrow.has_full_texts() }
+
+    pub(crate) fn clear_full_texts(&mut self) {
+        if (self.diffs.clear_full_texts() | self.narrow.clear_full_texts())
+            && let Load::Ready { revision, .. } | Load::NoVcs { revision, .. } = &mut self.load
+        {
+            *revision = 0;
+        }
+    }
+
     pub(crate) fn drop_heavy_off_ui(self) {
         if !self.diffs.files().is_empty() || !self.meta.is_empty() {
             drop_off_ui((self.diffs.into_prepared(), self.meta, self.listed, self.tree, self.folders, self.narrow.into_prepared()));
@@ -518,17 +532,20 @@ const REVIEW_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const VCS_CACHE_CAP: usize = 64;
 /// Resident `SessionReview` entries kept hot; older inactive sessions drop off the UI thread.
 const REVIEW_SESSIONS_CAP: usize = 4;
+/// Total retained bytes allowed across inactive background `SessionReview` entries (`16 MiB`).
+const REVIEW_SESSIONS_MAX_INACTIVE_BYTES: usize = 16 * 1024 * 1024;
 
 fn meta_lines(meta: &[ReviewFileMeta]) -> usize {
     meta.iter().fold(0usize, |acc, m| acc.saturating_add(m.additions as usize).saturating_add(m.deletions as usize))
 }
 
-fn diff_bytes(files: &[FileDiff]) -> usize {
+pub(crate) fn diff_bytes(files: &[FileDiff]) -> usize {
     files.iter().fold(0usize, |acc, f| {
         let h = f.hunks.iter().fold(0usize, |a, hk| {
-            hk.lines.iter().fold(a.saturating_add(hk.section.len()), |b, l| b.saturating_add(l.text.len()))
+            let base = a.saturating_add(std::mem::size_of_val(hk)).saturating_add(hk.section.len());
+            hk.lines.iter().fold(base, |b, l| b.saturating_add(std::mem::size_of_val(l)).saturating_add(l.text.len()))
         });
-        acc.saturating_add(h).saturating_add(f.old_path.as_ref().map_or(0, String::len)).saturating_add(f.new_path.as_ref().map_or(0, String::len))
+        acc.saturating_add(std::mem::size_of_val(f)).saturating_add(h).saturating_add(f.old_path.as_ref().map_or(0, String::len)).saturating_add(f.new_path.as_ref().map_or(0, String::len))
     })
 }
 
@@ -617,18 +634,16 @@ impl ReviewPane {
     }
 
     pub(crate) fn evict_inactive_sessions(&mut self, keep: &str, active: Option<&str>) {
-        while self.sessions.len() > REVIEW_SESSIONS_CAP {
+        loop {
             let asked_id = self.asked.as_ref().map(|(sid, ..)| sid.as_str());
-            let oldest = self.sessions.iter()
-                .filter(|(k, _)| {
-                    let id = k.as_str();
-                    id != keep && active != Some(id) && asked_id != Some(id) && !self.waiting.contains(id)
-                })
-                .min_by_key(|(_, sr)| sr.last_used)
-                .map(|(k, _)| k.clone());
+            let can_evict = |id: &str| id != keep && active != Some(id) && asked_id != Some(id) && !self.waiting.contains(id);
+            let inactive: usize = self.sessions.iter().filter(|(k, _)| can_evict(k.as_str())).map(|(_, sr)| sr.retained_bytes()).fold(0, usize::saturating_add);
+            if self.sessions.len() <= REVIEW_SESSIONS_CAP && inactive <= REVIEW_SESSIONS_MAX_INACTIVE_BYTES { break; }
+            let oldest = self.sessions.iter().filter(|(k, _)| can_evict(k.as_str())).min_by_key(|(_, sr)| sr.last_used).map(|(k, _)| k.clone());
             let Some(id) = oldest else { break };
             if let Some(evicted) = self.sessions.remove(&id) { evicted.drop_heavy_off_ui(); }
         }
+        if self.sessions.capacity() > REVIEW_SESSIONS_CAP * 2 { self.sessions.shrink_to(REVIEW_SESSIONS_CAP); }
     }
 
     pub(crate) fn store_cache(&mut self, key: ReviewCacheKey, mut entry: CachedReview) {
@@ -648,33 +663,33 @@ impl ReviewPane {
         }
     }
 
-    /// Whether `prune_cache` would remove any cached diff, VCS record, or orphaned `waiting` key.
+    /// Whether `prune_cache` would remove any cached diff, VCS record, orphaned `waiting` key, or cold `full_texts`.
     pub fn has_prunable_cache(&self, keep_sessions: &HashSet<&str>, keep_dirs: &HashSet<String>) -> bool {
         self.cache.keys().any(|k| match k {
             ReviewCacheKey::Turn { session_id, .. } => !keep_sessions.contains(session_id.as_str()),
             ReviewCacheKey::Vcs { directory, .. } => !keep_dirs.contains(directory),
         }) || self.vcs_cache.keys().any(|(_, dir)| !keep_dirs.contains(dir))
             || self.waiting.iter().any(|sid| !self.sessions.contains_key(sid))
+            || self.sessions.iter().any(|(sid, sr)| !keep_sessions.contains(sid.as_str()) && sr.has_full_texts())
     }
 
-    /// Drops cached diffs and VCS records for sessions and directories no open tab or route keeps
-    /// (`App::rest`), keeping memory bounded when windows rest.
+    /// Drops cached diffs, VCS records, and cold full texts for sessions/directories outside the
+    /// active/warm set (`App::rest`), keeping memory bounded when windows rest.
     pub fn prune_cache(&mut self, keep_sessions: &HashSet<&str>, keep_dirs: &HashSet<String>) {
-        let drop_keys: Vec<ReviewCacheKey> = self
-            .cache
-            .keys()
-            .filter(|k| match k {
-                ReviewCacheKey::Turn { session_id, .. } => !keep_sessions.contains(session_id.as_str()),
-                ReviewCacheKey::Vcs { directory, .. } => !keep_dirs.contains(directory),
-            })
-            .cloned()
-            .collect();
+        let drop_keys: Vec<ReviewCacheKey> = self.cache.keys().filter(|k| match k {
+            ReviewCacheKey::Turn { session_id, .. } => !keep_sessions.contains(session_id.as_str()),
+            ReviewCacheKey::Vcs { directory, .. } => !keep_dirs.contains(directory),
+        }).cloned().collect();
         let evicted: Vec<CachedReview> = drop_keys.into_iter().filter_map(|k| self.cache.remove(&k)).collect();
-        if !evicted.is_empty() {
-            drop_off_ui(evicted);
-        }
+        if !evicted.is_empty() { drop_off_ui(evicted); }
         self.vcs_cache.retain(|(_, dir), _| keep_dirs.contains(dir));
         self.waiting.retain(|sid| self.sessions.contains_key(sid));
+        for (sid, sr) in &mut self.sessions {
+            if !keep_sessions.contains(sid.as_str()) { sr.clear_full_texts(); }
+        }
+        if self.cache.capacity() > self.cache.len().max(REVIEW_CACHE_CAP) * 2 { self.cache.shrink_to(self.cache.len()); }
+        if self.vcs_cache.capacity() > self.vcs_cache.len().max(8) * 2 { self.vcs_cache.shrink_to(self.vcs_cache.len()); }
+        if self.sessions.capacity() > self.sessions.len().max(REVIEW_SESSIONS_CAP) * 2 { self.sessions.shrink_to(self.sessions.len()); }
     }
 }
 
@@ -723,35 +738,20 @@ pub trait ReviewHost: opencode_kernel::AppEnv {
     /// Live OpenCode server handle when connected, or `None` in fixture mode.
     fn live_server(&self) -> Option<&Server>;
     /// Fixture JSON root used when [`Self::live_server`] is `None`.
-    fn fixture_root(&self) -> Option<&Value> {
-        None
-    }
-
+    fn fixture_root(&self) -> Option<&Value> { None }
     /// The source session `sid` last chose, where the host keeps one (Desktop's stored review
     /// state). Asked when a session the engine waited for is listed: it's kept under the
     /// session's folder, which nothing knew before.
-    fn saved_mode(&self, sid: &str) -> Option<ChangeMode> {
-        let _ = sid;
-        None
-    }
-
+    fn saved_mode(&self, _sid: &str) -> Option<ChangeMode> { None }
     /// Whether the changes surface is currently visible (side panel open or narrow Changes view).
     fn review_shown(&self) -> bool;
     /// Whether a due refresh on [`poll`] should fetch changes (defaults to [`Self::review_shown`];
     /// desktop also refreshes while a Storybook stage is active).
-    fn should_refresh_on_poll(&self) -> bool {
-        self.review_shown()
-    }
-
+    fn should_refresh_on_poll(&self) -> bool { self.review_shown() }
     /// Whether narrow-window diffs wrap long lines (`Settings › Wrap lines`).
-    fn wrap_lines(&self) -> bool {
-        true
-    }
-
+    fn wrap_lines(&self) -> bool { true }
     /// Human-readable label of the active server for error descriptions.
-    fn server_label(&self) -> String {
-        String::new()
-    }
+    fn server_label(&self) -> String { String::new() }
     /// Formats a failed review diff read into a user-facing description.
     fn format_wire_error(&self, what: &str, error: &WireError) -> String {
         let server = self.server_label();

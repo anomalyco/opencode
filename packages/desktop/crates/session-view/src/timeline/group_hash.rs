@@ -18,8 +18,9 @@ use super::lru::SessionLru;
 use crate::TimelineHost;
 use crate::turns::{self, Step};
 
-/// Sessions kept in the thread-local cache (matches `projection::KEPT`).
+/// Sessions kept hot in the thread-local cache (matches `projection::KEPT`) and kept across rest.
 const KEPT: usize = 12;
+const REST_KEPT: usize = 4;
 /// Settled tool-part detail hashes kept per session, keyed by authoritative `Assistant::part_gen`.
 const PART_KEPT: usize = 256;
 
@@ -207,11 +208,22 @@ fn with_entry<S: TimelineHost, R>(
         }
         return f(entry);
     }
+    super::lru::ensure_rest_hook();
     let entry = cache.insert_or_evict(
         OwnedSessionKey(source_id, t.session.clone()),
         SessionCache::new(version, edits, script_diffs, flatten_cm, t),
     );
     f(entry)
+}
+
+pub(super) fn rest_trim(kept: &[(u64, String)]) {
+    CACHE.with(|cell| {
+        let Ok(mut m) = cell.try_borrow_mut() else { return };
+        if !kept.is_empty() {
+            m.retain(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+        }
+        m.trim_to(REST_KEPT);
+    });
 }
 
 /// Summary hash of the turn slice `range` of `t` for collapsed `c-*` groups, `Events`, and closed

@@ -96,7 +96,7 @@ impl Look {
 
 /// `fd`'s hunks, each line on its own row; pass `plain_add = true` for newly created files
 /// (`timeline-next.css:89-96`) so code reads plain without green addition washes.
-pub fn view<S: 'static>(p: &Pal, fd: FileDiff, plain_add: bool) -> El {
+pub fn view<S: 'static>(p: &Pal, fd: Rc<FileDiff>, plain_add: bool) -> El {
     let look = Look::new(p, &fd, plain_add);
     let lang = language(&fd);
     // Code reads left to right in any window: numbers and bars at the left.
@@ -129,7 +129,7 @@ enum Item {
 
 /// [`view`]'s rows built by index: each hunk coloured as a whole the first time one of its
 /// lines shows, and its colours split by line once.
-fn virtual_view<S: 'static>(look: Look, lang: Option<String>, fd: FileDiff, out: El) -> El {
+fn virtual_view<S: 'static>(look: Look, lang: Option<String>, fd: Rc<FileDiff>, out: El) -> El {
     let mut items = Vec::new();
     for (hi, h) in fd.hunks.iter().enumerate() {
         if hi > 0 {
@@ -139,7 +139,7 @@ fn virtual_view<S: 'static>(look: Look, lang: Option<String>, fd: FileDiff, out:
     }
     let painted: Rc<[std::cell::OnceCell<Vec<Vec<Highlight>>>]> = fd.hunks.iter().map(|_| std::cell::OnceCell::new()).collect();
     let version = (fd.old_path.clone(), fd.new_path.clone(), items.len());
-    let (fd, items) = (Rc::new(fd), Rc::new(items));
+    let items = Rc::new(items);
     let keys = items.clone();
     let key = move |i: usize| match keys[i] {
         Item::Line(hi, li) => format!("l-{hi}-{li}"),

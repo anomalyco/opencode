@@ -44,10 +44,53 @@ impl<K: Eq + Hash, V, const N: usize> SessionLru<K, V, N> {
         self.map.remove(key).map(|s| s.value)
     }
 
-    #[allow(dead_code)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.map.keys()
+    }
+
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
         self.map.retain(|k, s| keep(k, &mut s.value));
     }
+
+    /// Retains at most the `keep` most recently used entries and trims excess map capacity.
+    pub(crate) fn trim_to(&mut self, keep: usize) {
+        if keep == 0 {
+            self.map.clear();
+            self.map.shrink_to_fit();
+            return;
+        }
+        let evicted = self.map.len() > keep;
+        if evicted {
+            let mut ticks: Vec<u64> = self.map.values().map(|s| s.last_used).collect();
+            let pivot = ticks.len() - keep;
+            let (_, cutoff, _) = ticks.select_nth_unstable(pivot);
+            let min_tick = *cutoff;
+            self.map.retain(|_, s| s.last_used >= min_tick);
+        }
+        if self.map.is_empty() {
+            self.map.shrink_to_fit();
+        } else if evicted || self.map.capacity() > self.map.len().max(4).saturating_mul(2) {
+            self.map.shrink_to(self.map.len());
+        }
+    }
+}
+
+pub(super) fn ensure_rest_hook() {
+    thread_local! {
+        static REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    REGISTERED.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(rest_timeline_caches);
+        }
+    });
+}
+
+fn rest_timeline_caches() {
+    let kept = super::projection::rest_trim();
+    super::group_hash::rest_trim(&kept);
+    super::turn_cache::rest_trim(&kept);
 }
 
 impl<K: Eq + Hash + Clone, V, const N: usize> SessionLru<K, V, N> {

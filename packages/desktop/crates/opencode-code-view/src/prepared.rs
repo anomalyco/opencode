@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::diff::find::DiffFind;
+use crate::diff::full_texts::FullTextCache;
 use crate::diff::state::{DiffDocState, DiffRow, FileUi, GapSpan};
 use crate::file::state::Slab;
 use crate::{CHUNK_LINES, ChunkMap, ExpandMode, HighlightChunk, RowHeights, SourceLines, lang_for_path};
@@ -379,7 +380,7 @@ impl SentFileDiff {
 /// A [`DiffDocState`] built off the UI thread (`Send`), ready to install in O(files).
 pub struct PreparedDiffDoc {
     files: Vec<SentFileDiff>,
-    full_texts: HashMap<String, SourceLines>,
+    full_texts: FullTextCache,
     ui: Vec<FileUi>,
     mode: rune_kit::diff::DiffMode,
     expand_mode: ExpandMode,
@@ -422,11 +423,7 @@ impl PreparedDiffDoc {
             && self.files.len() == current.sole_sides.len()
             && self.files.iter().zip(&current.sole_sides).all(|(a, &sole)| a.sole == sole)
             && self.files.iter().zip(&current.files).all(|(a, b)| a.matches_diff(b))
-            && self.full_texts.len() == current.full_texts.len()
-            && self
-                .full_texts
-                .iter()
-                .all(|(k, v)| current.full_texts.get(k).is_some_and(|c| c.text() == v.text()))
+            && self.full_texts.matches(&current.full_texts)
     }
 
     pub(crate) fn from_state(mut s: DiffDocState) -> Self {

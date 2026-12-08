@@ -65,6 +65,27 @@ struct Cache {
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+    static REST_REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn rest_cache() {
+    CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else { return };
+        cache.parts.clear();
+        cache.parts.shrink_to_fit();
+        cache.order.clear();
+        cache.order.shrink_to_fit();
+        cache.total_bytes = 0;
+    });
+}
+
+fn ensure_rest_hook() {
+    REST_REGISTERED.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(rest_cache);
+        }
+    });
 }
 
 /// Retain at most this many call/flag combinations and total estimated bytes so cached
@@ -73,21 +94,32 @@ const KEPT: usize = 512;
 const MAX_BYTES: usize = 4 << 20;
 const MAX_ENTRY_BYTES: usize = 1 << 20;
 
-fn parts_weight(parts: &Parts) -> usize {
-    let Some(list) = parts else { return 64 };
-    list.iter().fold(0usize, |acc, t| {
-        // `Attachment::bytes` is an `Arc<[u8]>` owned by the transcript's `Part::Tool`;
-        // count only the handle overhead so `> 1 MiB` screenshots stay cached.
-        let files: usize = t
-            .files
-            .iter()
-            .map(|f| f.mime.capacity() + f.name.capacity() + std::mem::size_of::<std::sync::Arc<[u8]>>())
-            .sum();
-        acc.saturating_add(std::mem::size_of::<SyntheticTool>())
+/// Returns `(payload_bytes, attachment_bytes)`, counting each distinct non-empty `Arc<[u8]>` once
+/// within the entry so `1–4 MiB` active screenshots stay cached under `MAX_ENTRY_BYTES` while the
+/// combined weight enforces `MAX_BYTES` across closed/hibernated tabs.
+fn parts_weight(parts: &Parts) -> (usize, usize) {
+    let Some(list) = parts else { return (64, 0) };
+    let mut seen_arcs: Vec<usize> = Vec::new();
+    list.iter().fold((0usize, 0usize), |(pay, att), t| {
+        let (meta, bytes) = t.files.iter().fold((0usize, 0usize), |(m, b), f| {
+            let uniq = if !f.bytes.is_empty() {
+                let ptr = f.bytes.as_ptr() as usize;
+                if seen_arcs.contains(&ptr) { 0 } else { seen_arcs.push(ptr); f.bytes.len() }
+            } else {
+                0
+            };
+            let handle = f.mime.capacity()
+                .saturating_add(f.name.capacity())
+                .saturating_add(std::mem::size_of::<std::sync::Arc<[u8]>>());
+            (m.saturating_add(handle), b.saturating_add(uniq))
+        });
+        let p = pay
+            .saturating_add(std::mem::size_of::<SyntheticTool>())
             .saturating_add(t.id.capacity())
             .saturating_add(t.name.capacity())
             .saturating_add(t.payload.retained_bytes())
-            .saturating_add(files)
+            .saturating_add(meta);
+        (p, att.saturating_add(bytes))
     })
 }
 
@@ -124,8 +156,9 @@ pub(in crate::turns) fn flatten(
         }
         let parts = super::flatten_execute_parts(id, status, payload, files, script_diffs, execute_block)
             .map(|parts| parts.into_iter().map(Rc::new).collect::<Rc<[_]>>());
-        let weight = parts_weight(&parts);
-        if weight > MAX_ENTRY_BYTES {
+        let (payload_bytes, attachment_bytes) = parts_weight(&parts);
+        let weight = payload_bytes.saturating_add(attachment_bytes);
+        if payload_bytes > MAX_ENTRY_BYTES || weight > MAX_BYTES {
             if let Some(old) = cache.parts.remove(&lookup as &dyn KeyRef) {
                 cache.total_bytes = cache.total_bytes.saturating_sub(old.weight);
                 cache.order.retain(|k| k.parts() != lookup);
@@ -147,6 +180,7 @@ pub(in crate::turns) fn flatten(
                 cache.evict_for(0, KEPT.saturating_add(1));
             }
         } else {
+            ensure_rest_hook();
             cache.evict_for(weight, KEPT);
             let key = OwnedKey(id.to_owned(), script_diffs, execute_block);
             cache.order.push_back(key.clone());
