@@ -17,6 +17,7 @@ import { DatabaseBatch } from "../database/batch.js"
 import { Database } from "../database/database.js"
 import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
+import { Mime } from "../mime.js"
 import { Model } from "../model.js"
 import { IdentityPlugin } from "../plugin/identity.js"
 import { OptimizePlugin } from "../plugin/optimize.js"
@@ -100,7 +101,9 @@ const safeJson = (v: unknown) => {
 }
 const isFileEntry = (v: unknown): v is { path: string; content: string } =>
   isRecord(v) && typeof v.path === "string" && typeof v.content === "string"
-const isMediaMime = (mime: string) => SessionCompaction.estimateMedia(mime, 1) > 0
+const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+// Matches `isMediaAttachment` in `./runner/to-llm-message.ts` so skipped images (e.g. image/bmp) don't shift file indices.
+const isMediaMime = (mime: string) => IMAGE_MIMES.has(mime) || mime === "application/pdf" || Mime.audioVideo.has(mime)
 const isNative = (m: SessionMessage.MediaInfo) => m.type === "compaction" && SessionHistory.isNativeCompaction(m)
 const toRole = (r: Message["role"]): SCU.RawRole => (r === "system" || r === "assistant" || r === "tool" ? r : "user")
 const toolsLen = (tools: readonly SCU.PromptPart[]) =>
@@ -829,32 +832,37 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
     eq(SessionMessageTable.type, "compaction"),
     sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
   )
-  const [maxRow, lastAsst, compRows] = yield* Effect.all(
-    [
-      db
-        .select({ maxSeq: sql<number | null>`max(${SessionMessageTable.seq})` })
-        .from(SessionMessageTable)
-        .where(byS)
-        .get()
-        .pipe(Effect.orDie),
-      db
-        .select({ model: modelCol })
-        .from(SessionMessageTable)
-        .where(and(byS, eq(SessionMessageTable.type, "assistant")))
-        .orderBy(desc(SessionMessageTable.seq))
-        .limit(1)
-        .get()
-        .pipe(Effect.orDie),
-      db
-        .select({ seq: SessionMessageTable.seq, model: modelCol, isNative: nativeCol })
-        .from(SessionMessageTable)
-        .where(completedComp)
-        .orderBy(desc(SessionMessageTable.seq))
-        .all()
-        .pipe(Effect.orDie),
-    ],
-    { concurrency: "unbounded" },
-  )
+  const maxRow = yield* db
+    .select({ maxSeq: sql<number | null>`max(${SessionMessageTable.seq})` })
+    .from(SessionMessageTable)
+    .where(byS)
+    .get()
+    .pipe(Effect.orDie)
+  const watermark = maxRow?.maxSeq
+  const hi = watermark !== null && watermark !== undefined ? lte(SessionMessageTable.seq, watermark) : undefined
+  const [lastAsst, compRows] =
+    hi === undefined
+      ? [undefined, []]
+      : yield* Effect.all(
+          [
+            db
+              .select({ model: modelCol })
+              .from(SessionMessageTable)
+              .where(and(byS, hi, eq(SessionMessageTable.type, "assistant")))
+              .orderBy(desc(SessionMessageTable.seq))
+              .limit(1)
+              .get()
+              .pipe(Effect.orDie),
+            db
+              .select({ seq: SessionMessageTable.seq, model: modelCol, isNative: nativeCol })
+              .from(SessionMessageTable)
+              .where(and(completedComp, hi))
+              .orderBy(desc(SessionMessageTable.seq))
+              .all()
+              .pipe(Effect.orDie),
+          ],
+          { concurrency: "unbounded" },
+        )
 
   const model =
     (lastAsst?.model ? Option.getOrUndefined(decodeModelJson(lastAsst.model)) : undefined) ??
@@ -870,11 +878,9 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
     undefined,
   ]
 
-  const watermark = maxRow?.maxSeq
-  const hi = watermark !== null && watermark !== undefined ? lte(SessionMessageTable.seq, watermark) : undefined
   let active: Array<{ seq: number; message: SessionMessage.MediaInfo }> = []
   for (const bound of bounds) {
-    if (watermark === null || watermark === undefined) break
+    if (hi === undefined) break
     const where = bound === undefined ? and(byS, hi) : and(byS, gte(SessionMessageTable.seq, bound), hi)
     const rows = yield* db
       .select()
@@ -884,7 +890,7 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
       .all()
       .pipe(Effect.orDie)
     const decoded = yield* SessionHistory.decodeMessageRowsWithRefs(db, rows)
-    if (bound !== undefined && decoded[0] && !canReplay(decoded[0])) continue
+    if (bound !== undefined && (!decoded[0] || !canReplay(decoded[0]))) continue
     active = rows.map((row, i) => ({ seq: row.seq, message: decoded[i]! }))
     break
   }

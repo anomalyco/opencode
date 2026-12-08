@@ -471,6 +471,7 @@ describe("SessionContextUsage", () => {
               source: { type: "inline" },
               mention: { text: "@img.png", start: 8, end: 16 },
             },
+            { mime: "image/bmp", name: "skip.bmp", data: dupPng, source: { type: "inline" } },
             { mime: "application/pdf", name: "spec.pdf", data: pdfData, source: { type: "inline" } },
             {
               mime: "image/png",
@@ -524,9 +525,9 @@ describe("SessionContextUsage", () => {
         const mediaParts = raw.parts.filter((p) => p.category === "media")
         expect(mediaParts.map((p) => [p.ref?.index, p.title, p.meta])).toEqual([
           [0, "img.png", "image/png"],
-          [2, "spec.pdf", "application/pdf"],
-          [3, "pasted.png", "image/png"],
+          [3, "spec.pdf", "application/pdf"],
           [4, "pasted.png", "image/png"],
+          [5, "pasted.png", "image/png"],
         ])
         expect(usage.media.count).toBe(4)
       }),
