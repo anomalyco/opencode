@@ -36,6 +36,7 @@ test("finds the identity's sign-in among the accounts, which settings offer no o
     method: "oauth" as const,
     experimental: { identity: "Acme SSO" },
   }
+
   expect(identityAccount(providerAccounts(integration([acme])))).toEqual(acme)
   expect(
     identityAccount(

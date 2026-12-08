@@ -78,7 +78,7 @@ export function createProviderDialogController(options: {
 
     const identity = list.find((account) => account.experimental?.identity)?.experimental?.identity
 
-    return { count: list.length, activeID: list[0]?.id, problem: !!list[0]?.status, ...(identity ? { identity } : {}) }
+    return { count: list.length, activeID: list[0]?.id, problem: !!list[0]?.status, identity }
   }
 
   const providerName = createMemo(() => {
