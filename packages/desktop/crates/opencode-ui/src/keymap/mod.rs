@@ -128,6 +128,7 @@ pub enum Bind {
     QuestionBack,
     SettingsSearch,
     PromptModeToggle,
+    GroupTabs,
 }
 
 /// Settings > Shortcuts' groups (Desktop's `CommandSection`).
@@ -319,6 +320,8 @@ fn table() -> Vec<Binding> {
         scoped(SettingsSearch, "settings.search.focus", key!("settings.search.placeholder"), General, on("mod+f")),
         // The composer's shell mode (`composer/model.ts:579-585`).
         row(PromptModeToggle, "prompt.mode.toggle", key!("command.prompt.mode.toggle"), Prompt, on("mod+shift+x")),
+        // Experimental › Sidebar sections: gather selected side tabs into a new section.
+        hidden(GroupTabs, "sidebar.sections.new", key!("rune.sections.new"), Navigation, on("mod+g")),
     ];
     assert!(rows.iter().enumerate().all(|(i, r)| r.bind as usize == i), "keymap rows follow `Bind`'s order");
     rows

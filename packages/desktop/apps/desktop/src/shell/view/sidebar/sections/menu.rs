@@ -9,9 +9,9 @@ use crate::tabs::sections as sec;
 use opencode_i18n::{plural, t};
 use rune::{PointerPress, PopupAnchor};
 
-/// ⌘G, as the menus show it.
+/// `Bind::GroupTabs` (⌘G by default), as the menus show it.
 fn group_keys() -> Vec<String> {
-    crate::keymap::Bind::FindNext.keycaps()
+    crate::keymap::Bind::GroupTabs.keycaps()
 }
 
 /// Move to section: every section but `except`.

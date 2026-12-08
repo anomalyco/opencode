@@ -1,8 +1,8 @@
 //! Experimental › Sidebar sections, drawn: one list of side tabs, some under quiet section headers
-//! ("Whisper headers": a label, no box) anywhere in it, a hairline under a section that a tab in no
-//! section follows. With no sections it draws as the vertical `TabStrip` does (28 pt rows, 3 pt
-//! apart). Selected tabs wear a soft accent wash, and while any are selected a small bar along the
-//! sidebar's foot counts them and offers Group (⌘G) and Clear.
+//! ("Whisper headers": a label, no box) anywhere in it, set 12 pt clear of neighbouring sections
+//! and ungrouped tabs. With no sections it draws as the vertical `TabStrip` does (28 pt rows, 3 pt
+//! apart). Selected tabs wear a quiet neutral surface and inset ring, and while any are selected a
+//! small bar along the sidebar's foot counts them and offers Group (⌘G) and Clear.
 
 mod bar;
 mod header;
@@ -24,12 +24,8 @@ const FADE: f32 = 16.0;
 /// How far the list's clip reaches into the sidebar's start padding: a header's triangle hangs
 /// there, before its label.
 const GUTTER: f32 = 8.0;
-/// Half the 3 pt gap between rows (`TabStrip`'s vertical gap): each row's slot reaches it above
-/// and below, so the list starts this far up.
-pub(super) const REACH: f32 = 1.5;
-/// Above a header that something stands over, and around the hairline under a section.
-const HEAD_ABOVE: f32 = 12.0;
-const LINE_AROUND: f32 = 6.0;
+/// Shared list geometry from `tabs::sections::model` so drawn rows and drag hit-testing stay locked.
+pub(super) use crate::tabs::sections::model::{HEAD_H, REACH, ROW_H, SECTION_GAP, SLOT_H};
 
 /// What the list moves on: a tab gliding to its new slot (into a section, back out, past a
 /// fold), the rows a fold or a header pushes, and a pick's wash. Critical, never bouncy.
@@ -66,7 +62,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
             }
             Entry::Section(section, tabs) => {
                 // 12 pt over a header, less what stands above it already; none over the first.
-                let above = below.map_or(REACH, |b| HEAD_ABOVE - b);
+                let above = below.map_or(REACH, |b| SECTION_GAP - b);
                 let carried_sec = st.drag.carried_section(&section.id);
                 let landing_sec = !st.drag.is_gesture() && section.members.first().is_some_and(|u| st.drag.landing(u));
                 let raised_sec = carried_sec.is_some() || landing_sec;
@@ -79,8 +75,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     .fill(p.bg_deep)
                     .motion(GLIDE)
                     .child(header::header(s, p, section, tabs));
-                below = Some(0.0);
-                if !section.collapsed {
+                let trail = if !section.collapsed {
                     let rows = tabs.iter().filter_map(|&i| s.tabs.get(i).map(|t| row::tab_row(s, p, t, i, &nav_order, show_hints, created)));
                     let group = col()
                         .key(format!("sec-rows-{}", section.id))
@@ -90,8 +85,14 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                         .motion(GLIDE)
                         .transition(if created { rune::Transition::none() } else { fold() });
                     block = block.child(group);
-                    below = Some(REACH);
+                    REACH
+                } else {
+                    0.0
+                };
+                if matches!(laid.entries.get(n + 1), Some(Entry::Tab(_))) {
+                    block = block.mb(SECTION_GAP - trail - REACH);
                 }
+                below = Some(trail);
                 block = match carried_sec {
                     Some(dy) => block.radius(6.0).elevate(p.floating).raise().offset(0.0, dy).offset_motion(rune::Anim::INSTANT),
                     None => {
@@ -100,37 +101,10 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     }
                 };
                 items = items.child(block);
-                if matches!(laid.entries.get(n + 1), Some(Entry::Tab(_))) {
-                    let hidden = st.drag.line_hidden(&section.id);
-                    let line = el()
-                        .key(format!("sec-line-{}", section.id))
-                        .mx(8.0)
-                        .h(1.0)
-                        .fill(p.border_muted)
-                        .mt(LINE_AROUND - below.unwrap_or(0.0))
-                        .mb(LINE_AROUND - REACH)
-                        .motion(GLIDE)
-                        .offset(0.0, st.drag.line_shift(&section.id))
-                        .opacity(if hidden { 0.0 } else { 1.0 })
-                        .transition(rune::Transition::opacity())
-                        .a11y_hidden();
-                    items = items.child(line);
-                    below = None;
-                }
             }
         }
     }
     if let Some(shifts) = st.drag.shifts() {
-        for (id, ly) in &shifts.preview_lines {
-            items = items.child(
-                el().key(format!("sec-preview-line-{id}"))
-                    .pin(Some(8.0), Some(*ly), Some(8.0), None)
-                    .h(1.0)
-                    .fill(p.border_muted)
-                    .transition(rune::Transition::opacity())
-                    .a11y_hidden(),
-            );
-        }
         if let Some(ey) = shifts.end_line {
             items = items.child(
                 el().key("sections-end-drop")

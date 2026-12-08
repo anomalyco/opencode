@@ -168,27 +168,22 @@ pub(crate) fn listed_uids(s: &App) -> Vec<String> {
     laid(s).all().filter_map(|i| s.tabs.get(i).map(Tab::uid)).collect()
 }
 
-/// Reads the window's row (from the boot packet at launch). A row saved before the list was one
-/// order showed every section above the other tabs: the tabs take that order here, in memory, and
-/// keep it once anything in the list changes (`persists()` reads false this early).
+/// Reads the window's sections row (from the boot packet at launch), pruning closed tabs and
+/// upgrading pre-`v: 2` rows in place without hoisting sections above loose tabs.
 pub fn restore(s: &mut App) {
     let ns = opencode_storage::window_namespace(&s.window.id);
     let saved = crate::storage::json(&ns, ROW);
     let mut doc = saved.as_ref().map(Doc::from_json).unwrap_or_default();
     let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
-    if !uids.is_empty() {
-        doc.retain_open(&uids);
-    }
+    let pruned = !uids.is_empty() && doc.retain_open(&uids);
     let legacy = saved.as_ref().is_some_and(|v| v["v"].as_u64() != Some(2));
-    if legacy && !doc.sections.is_empty() && s.settings.sidebar_sections() {
-        let order = model::legacy_order(&doc, &uids);
-        arrange_tabs(s, &order, false);
+    if (legacy || pruned) && crate::attended() {
+        crate::windows::store::save(&s.window, ROW, &doc.to_json());
     }
-    let seen = s.tabs.iter().map(Tab::uid).collect();
     let tabs_ver = rune::Tracked::version(&s.tabs);
     let st = state_mut(s);
     st.doc = doc;
-    st.seen = seen;
+    st.seen = uids;
     st.seen_tabs_ver.set(Some(tabs_ver));
 }
 
@@ -300,13 +295,13 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// ⌘G (Ctrl+G off macOS) with tabs selected: a new section of them. Find's own ⌘G (Find next)
-/// keeps the key while its bar is open.
+/// `Bind::GroupTabs` (⌘G / Ctrl+G by default) with tabs selected: a new section of them. Find's
+/// own `Bind::FindNext` keeps the key while its bar is open.
 fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !ev.is_command('g') || ev.mods.shift || ev.mods.alt || state(s).selection.is_empty() || !on(s) || s.settings_open() {
+    if !crate::keymap::Bind::GroupTabs.matches_tx(ev, tx) || state(s).selection.is_empty() || !on(s) || s.settings_open() {
         return false;
     }
-    if s.kernel.slots.get(&crate::find::FIND).is_open() {
+    if s.kernel.slots.get(&crate::find::FIND).is_open() && crate::keymap::Bind::FindNext.matches_tx(ev, tx) {
         return false;
     }
     let uids = state(s).selection.uids().to_vec();

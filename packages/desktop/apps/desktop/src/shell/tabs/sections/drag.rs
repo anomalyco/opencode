@@ -1,8 +1,8 @@
 //! Dragging in the sections list as one explicit state machine:
 //! - Vertical press + 4 pt travel on a tab drags it (or every selected tab in list order when the
 //!   pressed tab is part of a multi-selection): siblings part smoothly on `GLIDE` to show the
-//!   exact landing slot, section headers light when targeted, and section-end hairlines preview
-//!   bare drops below a section.
+//!   exact landing slot, section headers light when targeted, and a drop bar previews bare drops
+//!   at the list's end.
 //! - Vertical press + 4 pt travel on a Whisper header lifts and carries the entire section
 //!   (header + member rows together) past bare tabs or other sections without height flip-flop.
 //! - Hysteresis stabilizes every boundary against pointer tremor; `Escape`, window blur or pointer
@@ -32,10 +32,7 @@ pub struct Shifts {
     pub tucked: HashMap<String, f32>,
     pub heads: HashMap<String, f32>,
     pub blocks: HashMap<String, f32>,
-    pub lines: HashMap<String, f32>,
-    pub hide_lines: Vec<String>,
     pub dissolve_heads: Vec<String>,
-    pub preview_lines: Vec<(String, f32)>,
     pub end_line: Option<f32>,
 }
 
@@ -391,14 +388,14 @@ fn zone_at(layout: &Layout, carried: &[String], y: f32) -> Option<Drop> {
                     return Some(if y < mid { Drop::Before(r.uid.clone()) } else { Drop::After(r.uid.clone()) });
                 }
             }
-            BlockPos::Section { id, collapsed, members, block: span, head, rows, line } => {
+            BlockPos::Section { id, collapsed, members, block: span, head, rows } => {
                 let before_sec_end = head[0] + if *collapsed { 4.0 } else { 7.5 };
                 if y < before_sec_end {
                     return Some(Drop::BeforeSection(id.clone()));
                 }
                 if *collapsed {
                     let into_end = match next {
-                        Some(BlockPos::Tab(_)) => line.unwrap_or(head[1] + 6.0),
+                        Some(BlockPos::Tab(_)) => head[1] + 6.0,
                         Some(BlockPos::Section { .. }) => head[1] + 3.5,
                         None => head[1] + 6.0,
                     };
@@ -422,7 +419,7 @@ fn zone_at(layout: &Layout, carried: &[String], y: f32) -> Option<Drop> {
                 }
                 let bot = span[1] - REACH;
                 let sec_end = match next {
-                    Some(BlockPos::Tab(_)) => line.unwrap_or(bot + 6.0),
+                    Some(BlockPos::Tab(_)) => bot + 6.0,
                     Some(BlockPos::Section { .. }) => bot + 4.5,
                     None => bot + 9.0,
                 };
@@ -459,7 +456,7 @@ fn tab_shifts(before: &Layout, after: &Layout, carried: &[String], drop: &Drop) 
                     }
                 }
             }
-            BlockPos::Section { id, head, rows, line, .. } => {
+            BlockPos::Section { id, head, rows, .. } => {
                 match after.head_top(id) {
                     Some(ah) => {
                         let d = ah - head[0];
@@ -478,12 +475,6 @@ fn tab_shifts(before: &Layout, after: &Layout, carried: &[String], drop: &Drop) 
                             any_moved = true;
                         }
                     }
-                }
-                match (line, after.line_y(id)) {
-                    (Some(bl), Some(al)) if (al - bl).abs() > 0.01 => _ = out.lines.insert(id.clone(), al - bl),
-                    (Some(_), None) => out.hide_lines.push(id.clone()),
-                    (None, Some(al)) => out.preview_lines.push((id.clone(), al)),
-                    _ => {}
                 }
             }
             BlockPos::Tab(_) => {}
@@ -507,22 +498,13 @@ fn section_shifts(before: &Layout, after: &Layout, dragged_id: &str) -> Shifts {
                     }
                 }
             }
-            BlockPos::Section { id, block, line, .. } if id != dragged_id => {
+            BlockPos::Section { id, block, .. } if id != dragged_id => {
                 if let Some(ab) = after.block_span(id) {
                     let d = ab[0] - block[0];
                     if d.abs() > 0.01 {
                         out.blocks.insert(id.clone(), d);
                     }
                 }
-                match (line, after.line_y(id)) {
-                    (Some(bl), Some(al)) if (al - bl).abs() > 0.01 => _ = out.lines.insert(id.clone(), al - bl),
-                    (Some(_), None) => out.hide_lines.push(id.clone()),
-                    (None, Some(al)) => out.preview_lines.push((id.clone(), al)),
-                    _ => {}
-                }
-            }
-            BlockPos::Section { id, line: Some(_), .. } if id == dragged_id => {
-                out.hide_lines.push(id.clone());
             }
             BlockPos::Section { .. } => {}
         }
@@ -631,13 +613,5 @@ impl DragState {
 
     pub fn block_shift(&self, id: &str) -> f32 {
         self.shifts().and_then(|s| s.blocks.get(id).copied()).unwrap_or(0.0)
-    }
-
-    pub fn line_shift(&self, id: &str) -> f32 {
-        self.shifts().and_then(|s| s.lines.get(id).copied()).unwrap_or(0.0)
-    }
-
-    pub fn line_hidden(&self, id: &str) -> bool {
-        self.shifts().is_some_and(|s| s.hide_lines.iter().any(|x| x == id))
     }
 }

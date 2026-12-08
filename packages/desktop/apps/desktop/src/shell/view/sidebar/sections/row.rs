@@ -1,6 +1,6 @@
 //! A side tab in the sections list: pixel-identical to vertical `TabStrip` (`tab_strip/tab.rs`):
-//! 28 pt tall, `px(8) gap(8)`, a 16 pt avatar, `text-[13px] font-medium` in `p.faint` (`p.text`
-//! when open or picked) running the full pill width at rest, and an out-of-flow 20 pt status/close
+//! 28 pt tall, `px(8) gap(8)`, a 16 pt avatar, `text-[13px] font-medium` in `p.faint` (`p.muted`
+//! when picked, `p.text` when open) running the full pill width at rest, and an out-of-flow 20 pt status/close
 //! slot pinned 4 pt from the pill's end so inactive titles lose zero width.
 
 use super::*;
@@ -14,7 +14,7 @@ use rune_kit::shell::TabItemStatus;
 /// mark, a folded section's, and the button that takes the mark's place under the pointer, all
 /// on one column down the list.
 pub(super) const SLOT: f32 = 20.0;
-const SLOT_END: f32 = 4.0;
+pub(super) const SLOT_END: f32 = 4.0;
 const END_CLEAR: f32 = SLOT + SLOT_END;
 const TITLE_FADE: f32 = 16.0;
 const BADGE_FONT: TextStyle = TextStyle::new(11.0, 560.0).lh(14.0).features("\"tnum\"");
@@ -61,7 +61,7 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
     let editing = crate::session_menu_view::field(s, p, &target, UI_MED);
     let is_editing = editing.is_some();
     let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
-    let ink = if active || picked { p.text } else { p.faint };
+    let ink = if active { p.text } else if picked { p.muted } else { p.faint };
     let title = match editing {
         Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).child(field),
         None if active || status.is_some() || drag_count.is_some() || session_view::style::hover_none() => {
@@ -71,7 +71,7 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .h(28.0)
+                .h_full()
                 .center_y()
                 .mr(END_CLEAR)
                 .clip_fade_linear(0.0, 0.0, TITLE_FADE, 0.0)
@@ -87,7 +87,7 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
                 .clip_fade_linear(0.0, 0.0, TITLE_FADE, 0.0)
                 .child(make().truncate_fade_width(0.0).mr(-END_CLEAR))
                 .group_opacity(0.0, 1.0);
-            el().key("title").grow(1.0).shrink().min_w(0.0).h(28.0).child(rest).child(hov)
+            el().key("title").grow(1.0).shrink().min_w(0.0).h_full().child(rest).child(hov)
         }
     };
     let cut = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
@@ -120,7 +120,7 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
                 .on_press_tx(move |s: &mut App, tx: &mut Tx| s.close_tab(&close_uid, tx))
                 .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
             cut(el().key("tail")
-                .pin(None, Some((28.0 - SLOT) * 0.5), Some(SLOT_END), None)
+                .pin(None, Some((super::ROW_H - SLOT) * 0.5), Some(SLOT_END), None)
                 .size(SLOT, SLOT)
                 .children(status.map(|m| in_slot(m).group_opacity(1.0, 0.0)))
                 .child(session_view::style::hover_reveal(close).instant_changes()))
@@ -134,29 +134,30 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
     let rename = target.clone();
     let landing = !st.drag.is_gesture() && st.drag.landing(&uid);
     let raised = over || lifted || landing;
-    let fill = if picked {
-        p.accent.alpha(if p.dark { 0.15 } else { 0.11 })
-    } else if active || lifted {
+    let fill = if active || lifted {
         p.pressed
     } else if marked {
         p.hover
+    } else if picked {
+        p.text.alpha(if p.dark { 0.045 } else { 0.032 })
     } else {
         Color::TRANSPARENT
     };
+    let selection_ring = if p.forced { p.text } else { p.q.border_strong };
     let mut r = row()
         .key(anchor)
         .role("tab")
         .label(face.title.clone())
         .focus_selected(active)
         .w_full()
-        .h(28.0)
+        .h(super::ROW_H)
         .px(8.0)
         .gap(8.0)
         .center_y()
         .radius(6.0)
         .focus_inset(p)
         .fill(p.bg_deep)
-        .hover(if picked || active || lifted || marked || is_editing { Color::TRANSPARENT } else { p.hover })
+        .hover(if active || lifted || marked || is_editing { Color::TRANSPARENT } else { p.hover })
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
         .motion(super::GLIDE)
@@ -164,14 +165,14 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
             tx.live_only();
             s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
         })
-        .child(el().key("wash").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).fill(fill).motion(super::GLIDE).a11y_hidden())
+        .child(el().key("wash").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).fill(fill).motion(Spring::NONE).a11y_hidden())
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
         .child(title)
         .children(tail);
     r = if lifted {
         r.elevate(p.floating)
     } else {
-        r.box_shadow(Pal::ring_in(p.accent.alpha(if picked { 0.14 } else { 0.0 })))
+        r.box_shadow(Pal::ring_in(if picked { selection_ring } else { Color::TRANSPARENT }))
     };
     if !is_editing {
         r = r
@@ -194,16 +195,16 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
     let stacked = drag_count.map(|_| {
         el().key("stack")
             .pin(Some(3.0), Some(super::REACH + 3.0), Some(3.0), None)
-            .h(28.0)
+            .h(super::ROW_H)
             .radius(6.0)
             .fill(p.bg_deep)
-            .box_shadow(Pal::ring_in(p.accent.alpha(0.32)))
+            .box_shadow(Pal::ring_in(selection_ring))
             .a11y_hidden()
     });
     let mut slot = el()
         .key(format!("sec-slot-{uid}"))
         .w_full()
-        .h(28.0 + super::REACH * 2.0)
+        .h(super::SLOT_H)
         .py(super::REACH)
         .motion(super::GLIDE)
         .matched(format!("{}-{uid}", crate::view::tab_strip::MATCHED))

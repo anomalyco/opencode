@@ -18,8 +18,11 @@ const OUT: Spring = Spring::new(0.18, 0.0);
 
 pub(super) fn bar(s: &App, p: &Pal) -> El {
     let n = sec::state(s).selection.len();
-    let keys = crate::keymap::Bind::FindNext.keycaps();
-    let hint = opencode_ui::keycap::chord(p, &keys, opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Quiet).key("keys");
+    let keys = crate::keymap::Bind::GroupTabs.keycaps();
+    let hint = (!keys.is_empty()).then(|| {
+        opencode_ui::keycap::chord(p, &keys, opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row).key("keys")
+    });
+    let group_fill = if p.dark && p.theme == 0 { Color::WHITE.alpha(0.06) } else { p.q.neutral };
     let group = row()
         .key("sections-group")
         .role("button")
@@ -32,25 +35,25 @@ pub(super) fn bar(s: &App, p: &Pal) -> El {
         .center_y()
         .radius(6.0)
         .focus_inset(p)
-        .fill(p.accent.alpha(0.16))
-        .hover(p.accent.alpha(0.10))
-        .press(p.accent.alpha(0.16))
-        .box_shadow(Pal::ring_in(p.accent.alpha(0.2)))
+        .fill(group_fill)
+        .elevate(opencode_ui::toast::neutral_lift(p))
+        .hover(p.hover)
+        .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
         .on_press_tx(|s: &mut App, tx: &mut Tx| {
             let uids = sec::state(s).selection.uids().to_vec();
             sec::create(s, &uids, tx);
         })
         .child(text(t!("rune.sections.group")).font(BUTTON).color(p.text))
-        .child(hint);
+        .children(hint);
     let clear = row()
         .key("sections-clear")
         .role("button")
         .label_static(t!("rune.sections.clearSelection"))
         .help(t!("rune.sections.clearSelection"))
-        .size(BUTTON_H, BUTTON_H)
+        .size(super::row::SLOT, super::row::SLOT)
         .center()
-        .radius(6.0)
+        .radius(4.0)
         .focus_inset(p)
         .hover(p.hover)
         .press(p.pressed)
@@ -64,11 +67,11 @@ pub(super) fn bar(s: &App, p: &Pal) -> El {
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
         .h(H)
         .pl(8.0)
-        .pr(6.0)
-        .gap(2.0)
+        .pr(super::row::SLOT_END)
+        .gap(6.0)
         .center_y()
-        .radius(9.0)
-        .fill(if p.dark { p.layer1 } else { p.bg_base })
+        .radius(6.0)
+        .fill(if p.dark { p.layer1 } else { p.layer2 })
         .child(text(t!("rune.sections.selected", count = n)).key("count").font(COUNT).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate())
         .child(group)
         .child(clear)

@@ -4,8 +4,7 @@
 //! The list is one order: tabs in no section and sections stand anywhere in it, a section where
 //! its first tab is in the window's tab order. Every change writes the tab order back as the list
 //! shows it (`items`, then `split`), so a section's tabs stay together and ⌘1–9, Ctrl+Tab and the
-//! setting turned off keep the order a person sees. A row saved before (`v` missing) listed every
-//! section above the other tabs: `legacy_order` reads it so.
+//! setting turned off keep the order a person sees.
 
 use serde_json::{Value, json};
 
@@ -14,8 +13,7 @@ pub const ROW_H: f32 = 28.0;
 pub const REACH: f32 = 1.5;
 pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
 pub const HEAD_H: f32 = 26.0;
-pub const HEAD_ABOVE: f32 = 12.0;
-pub const LINE_AROUND: f32 = 6.0;
+pub const SECTION_GAP: f32 = 12.0;
 
 /// A section: its name, whether it's folded, and its tabs (`Tab::uid`) in the order it shows them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -189,12 +187,6 @@ pub fn compact(items: &mut Vec<Item>) {
     items.retain(|it| !matches!(it, Item::Section(s) if s.members.is_empty()));
 }
 
-/// The tab order a row saved before `v` 2 showed: every section's tabs, then the rest.
-pub fn legacy_order(doc: &Doc, order: &[String]) -> Vec<String> {
-    let grouped = doc.sections.iter().flat_map(|s| s.members.iter()).filter(|m| order.contains(m)).cloned();
-    grouped.chain(order.iter().filter(|u| doc.section_of(u).is_none()).cloned()).collect()
-}
-
 /// `uids` (in list order) leave where they were and land at `drop`.
 pub fn land(items: &mut Vec<Item>, uids: &[String], drop: &Drop) {
     enum At {
@@ -312,7 +304,6 @@ pub enum BlockPos {
         block: [f32; 2],
         head: [f32; 2],
         rows: Vec<RowPos>,
-        line: Option<f32>,
     },
 }
 
@@ -327,7 +318,7 @@ impl BlockPos {
     }
 }
 
-/// Exact laid-out positions of every block, header, visible row and hairline in `items`.
+/// Exact laid-out positions of every block, header and visible row in `items`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
     pub blocks: Vec<BlockPos>,
@@ -356,13 +347,6 @@ impl Layout {
             _ => None,
         })
     }
-
-    pub fn line_y(&self, id: &str) -> Option<f32> {
-        self.blocks.iter().find_map(|b| match b {
-            BlockPos::Section { id: s, line, .. } if s == id => *line,
-            _ => None,
-        })
-    }
 }
 
 /// Exact positions of `items` inside `sidebar-sections-items`, matching `view/sidebar/sections`.
@@ -380,13 +364,13 @@ pub fn measure(items: &[Item]) -> Layout {
                 blocks.push(BlockPos::Tab(RowPos { uid: uid.clone(), slot_top, pill }));
             }
             Item::Section(sec) => {
-                let above = below.map_or(REACH, |b| HEAD_ABOVE - b);
+                let above = below.map_or(REACH, |b| SECTION_GAP - b);
                 y += above;
                 let block_top = y;
                 let head = [y, y + HEAD_H];
                 y += HEAD_H;
                 let mut rows = Vec::new();
-                if !sec.collapsed {
+                let trail = if !sec.collapsed {
                     y += REACH;
                     for m in &sec.members {
                         let slot_top = y;
@@ -394,20 +378,15 @@ pub fn measure(items: &[Item]) -> Layout {
                         y += SLOT_H;
                         rows.push(RowPos { uid: m.clone(), slot_top, pill });
                     }
-                    below = Some(REACH);
+                    REACH
                 } else {
-                    below = Some(0.0);
-                }
-                let block_bottom = y;
-                let line = if matches!(items.get(n + 1), Some(Item::Tab(_))) {
-                    y += LINE_AROUND - below.unwrap_or(0.0);
-                    let ly = y;
-                    y += 1.0 + (LINE_AROUND - REACH);
-                    below = None;
-                    Some(ly)
-                } else {
-                    None
+                    0.0
                 };
+                let block_bottom = y;
+                if matches!(items.get(n + 1), Some(Item::Tab(_))) {
+                    y += SECTION_GAP - trail - REACH;
+                }
+                below = Some(trail);
                 blocks.push(BlockPos::Section {
                     id: sec.id.clone(),
                     collapsed: sec.collapsed,
@@ -415,7 +394,6 @@ pub fn measure(items: &[Item]) -> Layout {
                     block: [block_top, block_bottom],
                     head,
                     rows,
-                    line,
                 });
             }
         }
