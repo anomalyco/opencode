@@ -90,10 +90,7 @@ async function canonical(resource: string) {
     ? { ...swapped, source: swapped.source.replaceAll(wildcard, "*"), ref: swapped.ref?.replaceAll(wildcard, "*") }
     : await Npm.installs(resource)
   // Versions don't compare as text, so a rule naming one is rejected rather than read as every version.
-  if (result?.kind === "registry" && result.ref !== undefined) return
-  if (result) return result
-  // A wildcard npm can't parse, such as `@acme*`, still matches package names by its text, as it did before.
-  if (resource.includes("*")) return { kind: "registry", source: resource }
+  return result?.kind === "registry" && result.ref !== undefined ? undefined : result
 }
 
 // Allows match only the canonical source of the same kind (a package name, path, Git or URL source), or a bare `*`. A

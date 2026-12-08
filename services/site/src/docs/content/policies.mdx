@@ -209,10 +209,9 @@ cover `github:acme/plugin#path:/other`. Wildcards are matched after that normali
 and in a Git or URL source a `*` stays within one path segment, so
 `https://github.com/acme/*` covers every repository under `acme` and nothing else. A
 `file:` or other local plugin is matched by its absolute path, and an npm alias by the
-package it installs. A wildcard npm can't read as a plugin source, such as `@acme*`,
-matches package names by its text. Any other resource npm can't read, such as `@acme`,
-or one that names a version, such as `opencode-acme@1.2.3`, is logged as a warning; as
-an allow it matches nothing, and as a deny it matches by its text.
+package it installs. A resource npm can't read as a plugin source, such as `@acme`, or
+one that names a version, such as `opencode-acme@1.2.3`, is logged as a warning; as an
+allow it matches nothing, and as a deny it matches by its text.
 
 ```jsonc
 {
