@@ -1,7 +1,6 @@
 //! Latest-page prefetch into a bounded in-memory cache (as Desktop keeps none on disk; a restored
-//! tab's first screen comes from the storage's session preview). Two read lanes keep a foreground
-//! click independent of speculative reads. Neither lane writes to the server or to a file.
-use crate::pickers::PickerHost as _;
+//! tab's first screen comes from the storage's session preview). Foreground and background read
+//! lanes keep active clicks independent of speculative reads. Neither lane writes to disk.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc::{Receiver, Sender, channel}};
 use std::time::Duration;
@@ -115,6 +114,20 @@ impl State {
         self.pool.is_some()
     }
 
+    pub fn has_loaded(&self, id: &str) -> bool {
+        self.pool.as_ref().is_some_and(|p| p.has_loaded(id))
+    }
+
+    pub(crate) fn has_pending_or_ready(&self, id: &str) -> bool {
+        self.pool.as_ref().is_some_and(|p| p.has_pending_or_ready(id))
+    }
+
+    pub(crate) fn set_active(&self, id: Option<&str>) {
+        if let Some(pool) = &self.pool {
+            pool.set_active(id);
+        }
+    }
+
     /// The server the pool reads (its base URL; empty for a fixture's).
     pub(crate) fn server(&self) -> &str { self.pool.as_ref().map_or("", |p| p.server.as_str()) }
 
@@ -187,9 +200,29 @@ pub struct Page {
     pub read: crate::telemetry::Read,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Job { epoch: u64, key: Key, cursor: Option<String>, limit: usize, foreground: bool, one: bool }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Lane {
+    Speculative,
+    Resident,
+    Foreground,
+}
 
+#[derive(Clone)]
+struct Job {
+    epoch: u64,
+    key: Key,
+    cursor: Option<String>,
+    limit: usize,
+    lane: Lane,
+    one: bool,
+    preloaded: Option<(WireMessagePage, Instant, Instant)>,
+}
+
+impl Job {
+    fn explicit_open(&self) -> bool {
+        self.lane != Lane::Speculative || self.cursor.is_some()
+    }
+}
 
 /// Whether the open lane's reads are getting answers, or since when they began failing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -213,6 +246,7 @@ impl LaneHealth {
 #[derive(Default)]
 struct Queue {
     epoch: u64,
+    active_session: Option<String>,
     jobs: VecDeque<Job>,
     active: HashSet<(u64, Key, Option<String>, bool)>,
     ready: VecDeque<ready::ReadyEntry>,
@@ -272,10 +306,8 @@ pub struct Pages {
     wake: Option<Waker>,
     /// The server it reads (its base URL; empty for a fixture's or a test's).
     server: String,
-    /// What the web's lanes read with: a page has no threads to wait on the queue, so each
-    /// request starts a task that reads what's queued.
-    #[cfg(target_arch = "wasm32")]
-    lanes: Option<(Fetch, Sender<PageResult>, Waker, Arc<rune::ImageCache>)>,
+    early: Option<Early>,
+    io: Option<(Fetch, Sender<PageResult>, Waker, Arc<rune::ImageCache>)>,
 }
 
 impl Drop for Pages {
@@ -291,31 +323,70 @@ impl Pages {
         let (send, results) = channel();
         let mut q = Queue::default();
         q.ready.extend(ready.into_iter().map(ready::ReadyEntry::Loaded));
-        (Self { shared: Arc::new((Mutex::new(QueueState::Running(Box::new(q))), Condvar::new())), results, wake: None, server: String::new(), #[cfg(target_arch = "wasm32")] lanes: None }, send)
+        (Self { shared: Arc::new((Mutex::new(QueueState::Running(Box::new(q))), Condvar::new())), results, wake: None, server: String::new(), early: None, io: None }, send)
     }
     pub fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
         let base = server.base.clone();
-        let mut pages = Self::new(early::fetch(server, early), wake, images);
+        let mut pages = Self::new(early::fetch(server), wake, images);
         pages.server = base;
+        pages.early = early;
         pages
     }
 
     pub fn new(fetch: Fetch, wake: Waker, images: Arc<rune::ImageCache>) -> Self {
         let shared = Arc::new((Mutex::new(QueueState::default()), Condvar::new()));
         let (out, results) = channel();
+        let io = Some((fetch.clone(), out.clone(), wake.clone(), images.clone()));
         #[cfg(target_arch = "wasm32")]
-        return Self { shared, results, wake: Some(wake.clone()), server: String::new(), lanes: Some((fetch, out, wake, images)) };
+        return Self { shared, results, wake: Some(wake), server: String::new(), early: None, io };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            for foreground in [true, false] {
+            for (name, foreground) in [("session-open-1", true), ("session-open-2", true), ("session-prefetch", false)] {
                 let (q, fetch, out, wake, images) = (shared.clone(), fetch.clone(), out.clone(), wake.clone(), images.clone());
-                let name = format!("session-{}", if foreground { "open" } else { "prefetch" });
-                if let Err(e) = std::thread::Builder::new().name(name.clone()).spawn(move || worker::worker(q, fetch, out, wake, images, foreground)) {
+                if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(move || worker::worker(q, fetch, out, wake, images, foreground)) {
                     eprintln!("opencode-rune: couldn't spawn {name} thread: {e}");
                 }
             }
-            Self { shared, results, wake: Some(wake), server: String::new() }
+            Self { shared, results, wake: Some(wake), server: String::new(), early: None, io }
         }
+    }
+
+    /// Updates the currently routed session (`P0`) and demotes unstarted foreground jobs for tabs
+    /// the reader left so rapid tab switches never queue behind abandoned clicks.
+    pub fn set_active(&self, id: Option<&str>) {
+        let mut guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let QueueState::Running(q) = &mut *guard else { return };
+        if q.active_session.as_deref() == id {
+            return;
+        }
+        q.active_session = id.map(str::to_owned);
+        for j in &mut q.jobs {
+            if j.lane == Lane::Foreground && id != Some(j.key.id.as_str()) {
+                j.lane = if j.preloaded.is_some() { Lane::Resident } else { Lane::Speculative };
+            }
+        }
+        while q.jobs.iter().filter(|j| !j.explicit_open()).count() > ENTRIES
+            && let Some(i) = q.jobs.iter().position(|j| !j.explicit_open())
+        {
+            q.jobs.remove(i);
+        }
+        self.shared.1.notify_all();
+    }
+
+    pub fn has_loaded(&self, id: &str) -> bool {
+        match &*self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            QueueState::Running(q) => q.ready.iter().any(|e| e.is_loaded() && e.page().key.id == id),
+            QueueState::Stopped => false,
+        }
+    }
+
+    pub(crate) fn has_pending_or_ready(&self, id: &str) -> bool {
+        let guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let QueueState::Running(q) = &*guard else { return false };
+        let epoch = q.epoch;
+        q.active.iter().any(|(e, k, c, exp)| *e == epoch && k.id == id && c.is_none() && *exp)
+            || q.jobs.iter().any(|j| j.key.id == id && j.cursor.is_none() && j.explicit_open())
+            || q.ready.iter().any(|e| matches!(e, ready::ReadyEntry::Loaded(p) if p.key.id == id && p.explicit_open))
     }
 
     /// How long the open lane has gone without an answer from the server, if it has.
@@ -352,36 +423,78 @@ impl Pages {
     fn take_for_open(&self, id: &str) -> ready::OpenCache { match &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { QueueState::Running(q) => ready::take_for_open(&mut q.ready, id), QueueState::Stopped => ready::OpenCache::Miss } }
 
     pub fn request(&self, key: Key, foreground: bool) {
-        self.enqueue(Job { epoch: 0, key, foreground, cursor: None, limit: LATEST, one: false });
+        let lane = if foreground { Lane::Foreground } else { Lane::Speculative };
+        self.enqueue(Job { epoch: 0, key, lane, cursor: None, limit: LATEST, one: false, preloaded: None });
+    }
+
+    /// Background refresh of a resident inactive transcript (`P2`): keeps `explicit_open` without
+    /// starving `P0`/`P1` foreground opens.
+    pub fn request_resident(&self, key: Key) {
+        self.enqueue(Job { epoch: 0, key, lane: Lane::Resident, cursor: None, limit: LATEST, one: false, preloaded: None });
     }
 
     /// The `limit` messages before `cursor`.
     pub fn history(&self, key: Key, cursor: String, limit: usize) {
-        self.enqueue(Job { epoch: 0, key, foreground: false, cursor: Some(cursor), limit, one: false });
+        self.enqueue(Job { epoch: 0, key, lane: Lane::Speculative, cursor: Some(cursor), limit, one: false, preloaded: None });
     }
 
     fn enqueue(&self, mut job: Job) {
         let mut guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
         let QueueState::Running(q) = &mut *guard else { return };
         job.epoch = q.epoch;
-        let speculative = !job.foreground && job.cursor.is_none();
+        let explicit = job.explicit_open();
+        let speculative = !explicit;
         q.failed.retain(|_, until| *until > Instant::now());
         if speculative && q.failed.contains_key(&job.key) { return; }
         if speculative && job.key.updated != 0 && ready::has_key(&q.ready, &job.key) { return; }
         // A speculative in-flight read lacks explicit-open capabilities. It must not
         // swallow the foreground read when the reader selects its session.
         if q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), true))
-            || (!job.foreground && q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), false))) { return; }
-        if let Some(old) = q.jobs.iter_mut().find(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
-            old.foreground |= job.foreground;
-            old.limit = old.limit.max(job.limit);
-            if job.key.updated > old.key.updated { old.key = job.key; }
+            || (!explicit && q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), false))) { return; }
+        if job.lane == Lane::Foreground
+            && job.cursor.is_none()
+            && !job.one
+            && let (Some(early), Some((fetch, out, wake, images))) = (&self.early, &self.io)
+        {
+            let path = format!("/api/session/{}/message?limit={}&order=desc", job.key.id, job.limit.max(1));
+            let (shared, fetch, out, wake, images, cb_job) = (self.shared.clone(), fetch.clone(), out.clone(), wake.clone(), images.clone(), job.clone());
+            match early.claim(&path, move |asked| {
+                Box::new(move |answer, ended| {
+                    let mut cb_job = cb_job;
+                    if let Some(value) = answer {
+                        cb_job.preloaded = Some((value, asked, ended));
+                    }
+                    let _ = worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job);
+                })
+            }) {
+                early::Claim::Ready { value, asked, ended } => {
+                    rune::marks::mark("session.read.sent");
+                    job.preloaded = Some((value, asked, ended));
+                }
+                early::Claim::Attached => {
+                    rune::marks::mark("session.read.sent");
+                    q.jobs.retain(|j| !(j.key.id == job.key.id && j.cursor.is_none() && !j.one));
+                    q.active.insert((job.epoch, job.key.clone(), None, true));
+                    return;
+                }
+                early::Claim::Miss => {}
+            }
+        }
+        if let Some(i) = q.jobs.iter().position(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
+            if let Some(mut old) = q.jobs.remove(i) {
+                let promote = job.lane == Lane::Foreground;
+                old.lane = old.lane.max(job.lane);
+                old.limit = old.limit.max(job.limit);
+                if job.key.updated > old.key.updated { old.key = job.key; }
+                if job.preloaded.is_some() { old.preloaded = job.preloaded; }
+                if promote { q.jobs.push_back(old); } else { q.jobs.insert(i.min(q.jobs.len()), old); }
+            }
         } else {
             // A pointer sweeping the list cannot leave an unbounded speculative backlog, and must
-            // never evict an explicit history/bridge read.
+            // never evict an explicit history/bridge or resident read.
             if speculative
-                && q.jobs.iter().filter(|j| !j.foreground && j.cursor.is_none()).count() >= ENTRIES
-                && let Some(i) = q.jobs.iter().position(|j| !j.foreground && j.cursor.is_none())
+                && q.jobs.iter().filter(|j| !j.explicit_open()).count() >= ENTRIES
+                && let Some(i) = q.jobs.iter().position(|j| !j.explicit_open())
             {
                 q.jobs.remove(i);
             }
@@ -390,7 +503,7 @@ impl Pages {
         self.shared.1.notify_all();
         drop(guard);
         #[cfg(target_arch = "wasm32")]
-        if let Some((fetch, out, wake, images)) = self.lanes.clone() {
+        if let Some((fetch, out, wake, images)) = self.io.clone() {
             let shared = self.shared.clone();
             rune::task::spawn("session-pages", move || {
                 for foreground in [true, false] {
@@ -408,141 +521,6 @@ fn now() -> Instant { Instant::now() }
 
 
 impl crate::App {
-    pub fn cancel_open(&mut self, tx: &mut rune::Tx) {
-        if let Some(opening) = self.opening.take() {
-            *self.route = opening.from;
-            let _ = self.show_draft();
-            session_view::jump::settle(self, tx);
-        }
-    }
-
-    pub fn begin_open(&mut self, id: &str, tx: &mut rune::Tx) {
-        self.close_picker(false);
-        crate::subagents::shells::set_open(self, false);
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
-        let from = self.opening.as_ref().filter(|o| !o.loading()).map_or_else(|| (*self.route).clone(), |o| o.from.clone());
-        *self.opening = Some(Opening::new(id, from, self.transcripts.contains_key(id), *self.clock));
-        self.open_now(id, tx);
-        self.open_page(id, tx);
-        self.poll_open(tx);
-        if self.opening.is_some() { tx.wake_after(HOLD); }
-    }
-
-    fn poll_open(&mut self, tx: &mut rune::Tx) -> bool {
-        let Some(opening) = &*self.opening else { return false };
-        if self.route != opening.from && self.route != crate::Route::here(opening.id.clone()) {
-            *self.opening = None;
-            return false;
-        }
-        let id = opening.id.clone();
-        let ready = opening.received() && self.transcripts.get(&id).is_some_and(|t| self.composer_ext.attach.transcript_ready(t));
-        if ready {
-            *self.opening = None;
-            // Mount the finished transcript at its end, or where it was read, without
-            // resetting input or focus.
-            session_view::jump::settle(self, tx);
-            self.land_place(&id, tx);
-            if let Some(page) = self.pages.pool.as_ref().and_then(|p| p.peek(&id)) { self.schedule_history(&page, tx); }
-            return true;
-        }
-        let expired = opening.expired(self.live(), *self.clock);
-        if expired && self.opening.as_mut().is_some_and(|o| o.step(OpenEvent::Expired)) {
-            session_view::jump::settle(self, tx);
-            return true;
-        }
-        false
-    }
-
-    /// The session on screen with its messages painted (not held, not loading), for traces.
-    pub fn painted_session(&self) -> Option<(&str, usize)> {
-        let crate::Route::Session { id, .. } = &*self.route else { return None };
-        if self.opening.is_some() { return None; }
-        Some((id, self.transcripts.get(id).map_or(0, |t| t.messages.len())))
-    }
-
-    pub fn loading_session(&self, id: &str) -> bool {
-        self.opening.as_ref().is_some_and(|o| o.id == id && o.loading())
-    }
-
-    /// The held transcript is read-only; the route and composer already belong to the target.
-    pub(crate) fn displayed_session<'a>(&'a self, id: &'a str) -> Option<&'a str> {
-        match self.opening.as_ref().filter(|o| o.id == id && !o.loading()) {
-            Some(o) => match &o.from { crate::Route::Session { id: from, .. } => Some(from), _ => None },
-            None => Some(id),
-        }
-    }
-
-    pub(crate) fn page_key(&self, id: &str) -> Key {
-        let updated = self.session(id)
-            .or_else(|| self.kernel.slots.get(&crate::switcher::SWITCHER).loaded.iter().find(|s| s.id == id))
-            .or_else(|| self.inbox_archived().iter().find(|s| s.id == id))
-            .map_or(0, |s| s.updated.max(s.busy.unwrap_or(0)).max(s.idle.unwrap_or(0)));
-        Key { id: id.to_owned(), updated }
-    }
-
-    pub(crate) fn reload_session(&self, id: &str) {
-        if self.queue.starts.has(id) { return; }
-        let crate::Source::Live { requests: Some(r), .. } = &*self.source else { return };
-        match &self.pages.pool {
-            Some(pages) => pages.request(self.page_key(id), true),
-            None => {
-                r.send(opencode_kit::client::Request::Session(id.to_owned())).ok();
-            }
-        }
-    }
-
-    pub fn prefetch_session(&self, key: &str) {
-        // A draft tab has no session to read yet, and another server's tab reads as it opens.
-        let id = match self.tab(key) {
-            Some(t) if t.is_draft() || t.server != *crate::servers::runtime::active(self) => return,
-            Some(t) => t.id.as_str(),
-            None => key,
-        };
-        // A session near the pointer or the keyboard: what its screen draws from plugins starts ahead.
-        crate::plugin_host::dormant::near_session(self, id);
-        self.prefetch_page(id);
-    }
-
-    /// Reads session `id`'s newest page on the speculative lane, as launch warms the newest
-    /// sessions: no one is near it, so nothing else starts for it.
-    pub fn prefetch_page(&self, id: &str) {
-        if self.queue.starts.has(id) { return; }
-        if let Some(pages) = &self.pages.pool { pages.request(self.page_key(id), false); }
-    }
-
-    /// Runs before Rune's list focus traversal; start the next highlighted row's read now.
-    pub fn prefetch_navigation(&self, ids: &[String], index: usize, ev: &rune::KeyEvent) -> bool {
-        use rune::Key;
-        if ids.is_empty() { return false; }
-        let next = match ev.key {
-            Key::Down | Key::Tab if !ev.mods.shift => (index + 1).min(ids.len() - 1),
-            Key::Up | Key::Tab => index.saturating_sub(1),
-            Key::Home => 0,
-            Key::End => ids.len() - 1,
-            _ => index,
-        };
-        self.prefetch_session(&ids[next]);
-        false
-    }
-
-    pub fn open_page(&mut self, id: &str, tx: &mut rune::Tx) {
-        if self.queue.starts.has(id) { return; }
-        if !self.transcripts.contains_key(id) { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.remove_bridge(id); }
-        let Some(pages) = &self.pages.pool else { return };
-        let has_t = self.transcripts.contains_key(id);
-        let synced = has_t && self.pages.sync.live(id) && !self.launch.cold_transcript.as_ref().is_some_and(|c| c.id == id);
-        let key = self.page_key(id);
-        let cached = if synced { pages.peek(id).map_or(ready::OpenCache::Miss, ready::OpenCache::Adopted) } else { pages.take_for_open(id) };
-        let fresh = matches!(&cached, ready::OpenCache::Loaded(p) if p.key == key && p.explicit_open)
-            || (has_t && matches!(&cached, ready::OpenCache::Adopted(p) if p.key == key && p.explicit_open));
-        if !synced || key.updated == 0 || crate::reconnect::down(self) || !fresh { pages.request(key, true); }
-        match cached {
-            ready::OpenCache::Loaded(page) => self.show_page_arc(page, tx),
-            ready::OpenCache::Adopted(page) if synced => self.schedule_history(&page, tx),
-            ready::OpenCache::Adopted(_) | ready::OpenCache::Miss => {}
-        }
-    }
-
     pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) { self.show_page_with(page, None, tx); }
 
     pub(super) fn show_page_with(&mut self, page: &Page, owned: Option<Vec<Message>>, tx: &mut rune::Tx) {
@@ -567,7 +545,7 @@ impl crate::App {
         let mut messages = owned.unwrap_or_else(|| page.messages.clone());
         let raw_len = messages.len();
         let added = messages.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.contains_id(m.id()))).count();
-        let cold = self.launch.cold_transcript.as_ref().is_some_and(|c| c.id == *id);
+        let cold = self.launch.cold_transcripts.contains_key(id);
         let first_raw = cold.then(|| messages.first().map(|m| m.id().to_owned())).flatten();
         let echoes = &mut self.composer_ext.attach.echoes;
         let gaps = &mut self.pages.gaps;
@@ -613,7 +591,9 @@ impl crate::App {
         });
         if first && !page.history { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.remove_bridge(id); }
         self.settle_inbox(id, &delivered);
-        if cold { self.launch.cold_transcript = None; }
+        let active_srv = crate::servers::runtime::active(self).clone();
+        crate::restore::clear_boot_preview(self, &active_srv, id);
+        if cold { self.launch.cold_transcripts.remove(id); }
         // A timeline read up from its end (a place kept from the last run) isn't carried to it.
         if (first || cold) && self.route == crate::Route::here(id.clone()) { session_view::jump::settle(self, tx); }
         // A place coming back whose row this page brought lands in this commit
@@ -671,6 +651,13 @@ impl crate::App {
     }
 
     pub fn poll_pages(&mut self, tx: &mut rune::Tx) -> bool {
+        let active_route = match &*self.route {
+            crate::Route::Session { id, server } if server == crate::servers::runtime::active(self) => Some(id.as_str()),
+            _ => None,
+        };
+        if let Some(pool) = &self.pages.pool {
+            pool.set_active(active_route);
+        }
         let current_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
         let mut changed = self.read_shown_session(tx);
         let (bounded, started, mut shown, mut seen) = (!crate::headless() || crate::harness_writes(), Instant::now(), 0usize, 0usize);

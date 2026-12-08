@@ -238,7 +238,7 @@ pub(crate) enum Cmd {
     Preview { server: String, session: String, value: Option<(i64, Arc<[u8]>)> },
     GetPreview { server: String, session: String, done: PreviewRead },
     Cache { key: String, value: Option<(i64, Arc<[u8]>)> },
-    GetCache { key: String, version: i64, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send> },
+    GetCache { key: String, min_version: i64, max_version: i64, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send> },
     /// Commit the state, document and window rows set so far at the storage thread's next turn.
     CommitSoon,
 }

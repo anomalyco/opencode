@@ -365,6 +365,9 @@ pub struct Restore {
     pub(crate) drafts_stamp: Cell<Option<(u64, u64)>>,
     /// Whether the window has what the boot didn't hold: its closed tabs and other drafts.
     pub(crate) hydration: Hydration,
+    /// Raw `session_preview` bytes taken from the boot packet for inactive open tabs so switching
+    /// tabs paints Frame 0 synchronously after the boot packet is dropped.
+    pub(crate) boot_previews: HashMap<(ServerKey, String), Vec<u8>>,
     pub(crate) previews: preview::Previews,
     pub(crate) copies: copies::Copies,
     /// Which blob holds each draft file's bytes (`draft_doc`).

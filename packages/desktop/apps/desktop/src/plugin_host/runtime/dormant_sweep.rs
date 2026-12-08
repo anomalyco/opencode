@@ -325,10 +325,7 @@ fn session_has_code_block(app: &App, id: &str, session: &str, record: &Record) -
         return false;
     }
     let Some(transcript) = rune::Tracked::untracked(&app.transcripts).get(session) else {
-        return rune::Tracked::untracked(&app.launch)
-            .cold_transcript
-            .as_ref()
-            .is_some_and(|c| c.id == session);
+        return rune::Tracked::untracked(&app.launch).cold_transcripts.contains_key(session);
     };
     let ver = app.own_transcript_version(session);
     let cache = &rune::Tracked::untracked(&app.plugins).dormant.active.code_block_cache;

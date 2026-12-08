@@ -112,7 +112,7 @@ impl App {
             ReadOf::Newest => {
                 // A newer read takes the place of one still on its way to the loaded messages.
                 self.pages.remove_bridge(&id);
-                let cold = self.launch.cold_transcript.as_ref().is_some_and(|c| c.id == id);
+                let cold = self.launch.cold_transcripts.contains_key(&id);
                 let stale = self.page_key(&id).updated > page.key.updated;
                 let slice = owned.as_deref().unwrap_or(&page.messages);
                 if !cold && !stale && self.transcripts.get(&id).is_some_and(|t| apart(t, slice)) {
@@ -190,7 +190,7 @@ impl App {
     fn read_unsettled(&self, key: &super::Key, first_id: Option<&str>) {
         let (Some(pool), Some(t), Some(first)) = (&self.pages.pool, self.transcripts.get(&key.id), first_id) else { return };
         for m in t.messages.iter().filter(|m| m.id() < first && unsettled(m)).take(REFRESH) {
-            pool.enqueue(Job { epoch: 0, key: key.clone(), cursor: Some(m.id().to_owned()), limit: 1, foreground: false, one: true });
+            pool.enqueue(Job { epoch: 0, key: key.clone(), cursor: Some(m.id().to_owned()), limit: 1, lane: super::Lane::Speculative, one: true, preloaded: None });
         }
     }
 }

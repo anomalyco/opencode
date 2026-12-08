@@ -4,8 +4,9 @@
 //! session and hands the shown one to the first frame, so a restored session paints its
 //! messages before any server answers, with no `serde_json::Value` trees built on boot.
 //!
-//! The layout is private to this module and versioned ([`VERSION`]): bytes of another version
-//! decode as none, and the session waits for the server as it would without a preview.
+//! The layout is private to this module and versioned ([`MIN_VERSION`]..=[`VERSION`]): older
+//! compatible versions decode cleanly while writes emit [`VERSION`]; unknown versions decode as
+//! none, and the session waits for the server as it would without a preview.
 
 use std::sync::Arc;
 
@@ -14,7 +15,10 @@ use crate::mention::{MentionKind, UserMention};
 use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
 
-/// Bumped with every change to the layout.
+/// Oldest layout [`decode`] still reads (`2`, `4`, and `5` share the pre-`ToolPayload` wire layout;
+/// `3` had `context_tokens`; `6` packs raw `ToolPayload` slices).
+pub const MIN_VERSION: u8 = 2;
+/// Current layout version written by [`encode`].
 pub const VERSION: u8 = 6;
 /// An inline file larger than this keeps its name and kind but not its bytes (the server's
 /// copy fills it in once it answers): a preview stays a few pages of the database.
@@ -133,10 +137,14 @@ pub fn decode_for_search(bytes: &[u8]) -> Option<Vec<Message>> {
     read(bytes, Extras::Skip)
 }
 
+fn supported(version: u8) -> bool {
+    (MIN_VERSION..=VERSION).contains(&version)
+}
+
 /// How many messages [`encode`]'s bytes hold, read from their head. None for other bytes.
 pub fn count(bytes: &[u8]) -> Option<usize> {
-    let mut r = R { b: bytes, at: 0 };
-    if r.u8()? != VERSION {
+    let mut r = R::new(bytes);
+    if !supported(r.u8()?) {
         return None;
     }
     r.n()
@@ -146,14 +154,15 @@ pub fn count(bytes: &[u8]) -> Option<usize> {
 enum Extras { Restore, Skip }
 
 fn read(bytes: &[u8], extras: Extras) -> Option<Vec<Message>> {
-    let mut r = R { b: bytes, at: 0 };
-    if r.u8()? != VERSION {
+    let mut r = R::new(bytes);
+    let version = r.u8()?;
+    if !supported(version) {
         return None;
     }
     let n = r.n()?;
     let mut out = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
-        out.push(read_message(&mut r, extras)?);
+        out.push(read_message(&mut r, version, extras)?);
     }
     (r.at == bytes.len()).then_some(out)
 }
@@ -185,10 +194,10 @@ impl W {
     pub(super) fn oi(&mut self, v: Option<i64>) { self.b(v.is_some()); if let Some(v) = v { self.i(v); } }
 }
 
-pub(super) struct R<'a> { b: &'a [u8], at: usize }
+pub(super) struct R<'a> { b: &'a [u8], at: usize, scratch: Vec<u8> }
 
 impl<'a> R<'a> {
-    pub(super) fn new(b: &'a [u8]) -> Self { Self { b, at: 0 } }
+    pub(super) fn new(b: &'a [u8]) -> Self { Self { b, at: 0, scratch: Vec::new() } }
     pub(super) fn is_eof(&self) -> bool { self.at == self.b.len() }
     pub(super) fn u8(&mut self) -> Option<u8> { let v = *self.b.get(self.at)?; self.at += 1; Some(v) }
     pub(super) fn u64(&mut self) -> Option<u64> {
@@ -267,15 +276,15 @@ fn message(w: &mut W, m: &Message) {
     }
 }
 
-fn read_message(r: &mut R<'_>, extras: Extras) -> Option<Message> {
+fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
     Some(match r.u8()? {
         0 => {
             let (id, text) = (r.s()?, r.s()?);
             match extras { Extras::Restore => read_user_extras(r, &id)?, Extras::Skip => skip_extras(r)? }
             Message::User { id, text }
         }
-        1 => Message::Assistant(read_assistant(r)?),
-        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant(r)?) },
+        1 => Message::Assistant(read_assistant(r, version)?),
+        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant(r, version)?) },
         3 => Message::Compaction(Compaction {
             id: r.s()?,
             status: match r.u8()? {
@@ -453,12 +462,15 @@ fn assistant(w: &mut W, a: &Assistant) {
     }
 }
 
-fn read_assistant(r: &mut R<'_>) -> Option<Assistant> {
+fn read_assistant(r: &mut R<'_>, version: u8) -> Option<Assistant> {
     let id = r.s()?;
     let completed = r.oi()?;
-    let parts = (0..r.n()?).map(|_| read_part(r)).collect::<Option<Vec<_>>>()?;
+    let parts = (0..r.n()?).map(|_| read_part(r, version)).collect::<Option<Vec<_>>>()?;
     let cost = r.f()?;
     let tokens = read_tokens(r)?;
+    if version == 3 {
+        r.oi()?;
+    }
     let error = r.os()?;
     let failure = if r.b()? {
         Some(StepError { kind: r.s()?, message: r.s()?, status: r.oi()?.and_then(|s| u16::try_from(s).ok()), retry_after_ms: r.oi()?, body: r.os()? })
@@ -498,7 +510,7 @@ fn part(w: &mut W, p: &Part) {
     }
 }
 
-fn read_part(r: &mut R<'_>) -> Option<Part> {
+fn read_part(r: &mut R<'_>, version: u8) -> Option<Part> {
     Some(match r.u8()? {
         0 => Part::Text { text: r.s()? },
         1 => Part::Reasoning { text: r.s()?, started: r.i()?, completed: r.oi()? },
@@ -512,6 +524,10 @@ fn read_part(r: &mut R<'_>) -> Option<Part> {
                 _ => ToolStatus::Error,
             };
             let title = r.s()?;
+            if version < 6 {
+                let (files, payload) = read_legacy_tool_payload(r, &name)?;
+                return Some(Part::Tool { id, name, status, title, files, payload });
+            }
             let files = read_files(r)?;
             let in_raw = r.str_slice()?;
             let meta_raw = r.str_slice()?;
@@ -524,6 +540,63 @@ fn read_part(r: &mut R<'_>) -> Option<Part> {
         }
         _ => return None,
     })
+}
+
+fn read_legacy_tool_payload(r: &mut R<'_>, name: &str) -> Option<(Vec<Attachment>, ToolPayload)> {
+    let mut buf = std::mem::take(&mut r.scratch);
+    buf.clear();
+    read_legacy_json(r, &mut buf, 0)?;
+    let split = buf.len();
+    let files = read_files(r)?;
+    read_legacy_json(r, &mut buf, 0)?;
+    let in_raw = std::str::from_utf8(&buf[..split]).ok()?;
+    let meta_raw = std::str::from_utf8(&buf[split..]).ok()?;
+    let (_, payload) = ToolPayload::from_preview(name, in_raw, meta_raw, None, None, None, None);
+    r.scratch = buf;
+    Some((files, payload))
+}
+
+fn read_legacy_json(r: &mut R<'_>, buf: &mut Vec<u8>, depth: usize) -> Option<()> {
+    if depth > 128 {
+        return None;
+    }
+    match r.u8()? {
+        0 => buf.extend_from_slice(b"null"),
+        1 => buf.extend_from_slice(b"false"),
+        2 => buf.extend_from_slice(b"true"),
+        3 => serde_json::to_writer(&mut *buf, &r.i()?).ok()?,
+        4 => match serde_json::Number::from_f64(r.f()?) {
+            Some(n) => serde_json::to_writer(&mut *buf, &n).ok()?,
+            None => buf.extend_from_slice(b"null"),
+        },
+        5 => serde_json::to_writer(&mut *buf, r.str_slice()?).ok()?,
+        6 => {
+            let n = r.n()?;
+            buf.push(b'[');
+            for i in 0..n {
+                if i > 0 {
+                    buf.push(b',');
+                }
+                read_legacy_json(r, buf, depth + 1)?;
+            }
+            buf.push(b']');
+        }
+        7 => {
+            let n = r.n()?;
+            buf.push(b'{');
+            for i in 0..n {
+                if i > 0 {
+                    buf.push(b',');
+                }
+                serde_json::to_writer(&mut *buf, r.str_slice()?).ok()?;
+                buf.push(b':');
+                read_legacy_json(r, buf, depth + 1)?;
+            }
+            buf.push(b'}');
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 fn notice(w: &mut W, n: &Notice) {

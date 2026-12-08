@@ -310,7 +310,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             if let Some((sid, msgs)) = rt.state.painted_session()
                 && msgs > 0
                 && !crate::launch::waiting(&rt.state)
-                && rt.state.launch.cold_transcript.is_none()
+                && !rt.state.launch.cold_transcripts.contains_key(sid)
                 && rt.state.pages.first_read_done(sid)
             {
                 crate::launch::last_exit::mark_restore_settled(sid);

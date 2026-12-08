@@ -358,15 +358,15 @@ impl RestoreHost for App {
     }
 
     fn is_cold_transcript(&self, id: &str) -> bool {
-        self.launch.cold_transcript.as_ref().is_some_and(|cold| cold.id == id)
+        self.launch.cold_transcripts.contains_key(id)
     }
 
     fn is_session_busy(&self, id: &str) -> bool {
         self.session_busy(id)
     }
 
-    fn set_cold_transcript(&mut self, cold: Option<ColdTranscript>) {
-        self.launch.cold_transcript = cold;
+    fn set_cold_transcript(&mut self, cold: ColdTranscript) {
+        self.launch.cold_transcripts.insert(cold.id, cold.older);
     }
 
     fn more_above(&self, id: &str) -> bool {

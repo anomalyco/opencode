@@ -17,11 +17,30 @@ impl App {
             // messages render or any tool runs (zero boot syscalls for inactive listed projects).
             let _ = self.pinned_local_root(&dir);
         }
-        if self.opening.as_ref().is_some_and(|o| o.id == id) { return; }
+        if !self.transcripts.contains_key(id) {
+            if self.pages.has_loaded(id) {
+                let active_srv = crate::servers::runtime::active(self).clone();
+                crate::restore::clear_boot_preview(self, &active_srv, id);
+            } else {
+                let _ = crate::restore::hydrate_boot_preview(self, id);
+            }
+        }
+        if self.opening.as_ref().is_some_and(|o| o.id == id) {
+            if self.opening.as_ref().is_some_and(|o| !o.received() && o.error().is_none())
+                && self.pages.has_pool()
+                && !self.pages.has_pending_or_ready(id)
+            {
+                self.open_now(id, tx);
+                self.open_page(id, tx);
+                self.poll_open(tx);
+            }
+            return;
+        }
         // A warm transcript is already readable. An evicted thumbnail must not hold the
         // previous tab on screen while its pixels decode again. Like Desktop's
         // `session/timeline/sync-machine.ts`, only the initial sync needs a loading state.
-        let held = self.pages.has_pool() && !self.transcripts.contains_key(id)
+        let waiting_live = self.pages.has_pool() || (self.live() && crate::launch::waiting(self));
+        let held = waiting_live && !self.transcripts.contains_key(id)
             && self.route != Route::here(id.to_owned()) && !self.queue.starts.has(id);
         if self.route != Route::here(id.to_owned()) { crate::telemetry::open_begin(id, held); }
         if held {
@@ -94,6 +113,7 @@ impl App {
             crate::shell::memory_reclaim::on_tab_switched(self);
         }
         *self.route = Route::here(id.to_owned());
+        self.pages.set_active(Some(id));
         crate::narrow::follow_route(self, tx);
         crate::session_state::opened(self, id, tx);
         // Its own draft is in the composer on the first frame.

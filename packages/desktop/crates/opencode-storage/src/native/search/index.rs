@@ -181,8 +181,8 @@ fn consume(c: &mut Connection, cache: &mut IndexCache) -> rusqlite::Result<Optio
             .query_map([server, session], |r| Ok(((r.get(1)?, r.get(2)?), (r.get(0)?, r.get(3)?))))?
             .collect::<rusqlite::Result<_>>()?;
         let bytes: Option<Vec<u8>> = tx
-            .prepare_cached("SELECT data FROM cache WHERE key=?1 AND version=?2")?
-            .query_row(params![key, preview::VERSION], |r| r.get(0))
+            .prepare_cached("SELECT data FROM cache WHERE key=?1 AND version BETWEEN ?2 AND ?3")?
+            .query_row(params![key, preview::MIN_VERSION, preview::VERSION], |r| r.get(0))
             .optional()?;
         let session_key = (server.to_owned(), session.to_owned());
         if let Some(messages) = bytes.and_then(|b| preview::decode_for_search(&b)) {

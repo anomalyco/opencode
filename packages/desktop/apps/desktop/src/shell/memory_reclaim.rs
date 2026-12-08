@@ -570,10 +570,8 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
     let id = id.to_owned();
     let other_unreported = windows::any_other_window_unreported(&s.window.id);
     let mut dropped_ids = Vec::new();
-    let _ = crate::servers::runtime::with_server(s, server, |s| {
-        if was_shown {
-            s.composer_ext.attach.store.on_tab_switch();
-        }
+    if crate::servers::runtime::with_server(s, server, |s| {
+        if was_shown { s.composer_ext.attach.store.on_tab_switch(); }
         let active_server = crate::servers::runtime::active(s).clone();
         let other_shown = windows::other_windows_shown(&s.window.id, &active_server);
         let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
@@ -588,27 +586,28 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
                 || s.queue.starts.has(sid)
                 || other_shown.iter().any(|r| r == sid)
         };
-        if kept_here(&id) {
-            return;
-        }
-        let subagents: Vec<String> = s
-            .transcripts
-            .keys()
+        if kept_here(&id) { return; }
+        let subagents: Vec<String> = s.transcripts.keys()
             .filter(|sid| *sid != &id && s.ancestors(sid).any(|a| a == id) && !s.ancestors(sid).any(&kept_here))
             .cloned()
             .collect();
         for sid in std::iter::once(id.clone()).chain(subagents) {
+            crate::restore::clear_boot_preview(s, &active_server, &sid);
             if !other_unreported {
                 s.pages.forget(&sid);
                 s.transcript_edits.remove(&mut s.transcripts, &sid);
                 s.context_windows.forget(active_server.as_str(), &sid);
+                if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&sid) { s.launch.cold_transcripts.remove(&sid); }
             }
             dropped_ids.push(sid);
         }
-        if !was_shown {
-            s.composer_ext.attach.store.trim_active();
-        }
-    });
+        if !was_shown { s.composer_ext.attach.store.trim_active(); }
+    }).is_none()
+        && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
+        && !matches!(&*s.route, Route::Session { server: srv, id: rid } if srv == server && *rid == id)
+    {
+        crate::restore::clear_boot_preview(s, server, &id);
+    }
     // Drop server-agnostic per-window slots only for sessions not open under another server key.
     for sid in &dropped_ids {
         let open_elsewhere = s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid)

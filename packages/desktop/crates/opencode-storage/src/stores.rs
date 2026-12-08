@@ -319,6 +319,11 @@ impl CacheStore<'_> {
 
     /// Reads `key` at `version` on the storage thread.
     pub fn get(&self, key: &str, version: i64, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
-        self.storage.send(Cmd::GetCache { key: key.to_owned(), version, done });
+        self.get_range(key, version..=version, done);
+    }
+
+    /// Reads `key` when its stored version lies within `versions` on the storage thread.
+    pub fn get_range(&self, key: &str, versions: std::ops::RangeInclusive<i64>, done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) {
+        self.storage.send(Cmd::GetCache { key: key.to_owned(), min_version: *versions.start(), max_version: *versions.end(), done });
     }
 }

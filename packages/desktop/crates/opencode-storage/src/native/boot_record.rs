@@ -33,9 +33,26 @@ pub(crate) use crate::boot_packet::from_cache;
 use crate::WindowFrame;
 use crate::boot_packet::{DOC_CAP, HEAD, LAZY_KEYS, PREVIEW_CAP, Writer, encode_frame};
 
+/// Maximum open session tabs whose `session_preview` rows are packed into the boot record.
+const BOOT_PREVIEW_TABS: usize = 16;
+/// Cumulative byte cap for non-primary open-tab previews in the boot record (`< 2 ms` cold read).
+const BOOT_PREVIEW_TOTAL_CAP: usize = 512 * 1024;
+
+fn push_preview_target(targets: &mut Vec<(String, String, bool)>, server: &str, session: &str, primary: bool) {
+    if server.is_empty() || session.is_empty() {
+        return;
+    }
+    if let Some(existing) = targets.iter_mut().find(|(s, id, _)| s == server && id == session) {
+        existing.2 |= primary;
+        return;
+    }
+    targets.push((server.to_owned(), session.to_owned(), primary));
+}
+
 pub fn rebuild(tx: &Connection) -> rusqlite::Result<usize> {
     let mut w = Writer { buf: vec![0u8; HEAD], count: 0 };
     let mut recent: Vec<(String, String)> = Vec::new();
+    let mut preview_targets: Vec<(String, String, bool)> = Vec::new();
     {
         let mut stmt = tx.prepare_cached(
             crate::boot_state_query(),
@@ -43,13 +60,37 @@ pub fn rebuild(tx: &Connection) -> rusqlite::Result<usize> {
         let mut q = stmt.query([])?;
         while let Some(r) = q.next()? {
             let (name, key, value) = (r.get_ref(0)?.as_str()?, r.get_ref(1)?.as_str()?, r.get_ref(2)?.as_str()?);
-            if name.starts_with("opencode.window.") && LAZY_KEYS.contains(&key) {
+            let is_window = name.starts_with("opencode.window.");
+            if is_window && LAZY_KEYS.contains(&key) {
                 continue;
             }
-            if key == "tabs.recent"
-                && let Some(k) = serde_json::from_str::<serde_json::Value>(value).ok().and_then(|v| v["key"].as_str().map(str::to_owned))
+            if is_window && key == "lastActiveUrl"
+                && let Some(opencode_kit::servers::key::Route::Session { server, session_id }) =
+                    serde_json::from_str::<String>(value).ok().as_deref().and_then(opencode_kit::servers::key::Route::parse)
             {
-                recent.push((name.to_owned(), k));
+                push_preview_target(&mut preview_targets, server.as_str(), &session_id, true);
+            } else if key == "tabs.recent"
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(value)
+                && let Some(k) = v["key"].as_str()
+            {
+                recent.push((name.to_owned(), k.to_owned()));
+                if let Some((server, session)) = session_of(k) {
+                    if let Some(routed) = v["routeSessionId"].as_str() {
+                        push_preview_target(&mut preview_targets, server, routed, true);
+                    }
+                    push_preview_target(&mut preview_targets, server, session, true);
+                }
+            } else if is_window && key == "tabs"
+                && let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(value)
+            {
+                for item in &items {
+                    if let Some(t) = opencode_servers::tabs::SessionTab::from_json(item) {
+                        if let Some(routed) = t.route_session_id.as_deref() {
+                            push_preview_target(&mut preview_targets, t.server.as_str(), routed, false);
+                        }
+                        push_preview_target(&mut preview_targets, t.server.as_str(), &t.session_id, false);
+                    }
+                }
             }
             w.push(Kind::State, name, key, value.as_bytes());
         }
@@ -64,14 +105,27 @@ pub fn rebuild(tx: &Connection) -> rusqlite::Result<usize> {
             let rev: i64 = tx.prepare_cached("SELECT rev FROM draft_rev WHERE key = ?1")?.query_row([&key], |r| r.get(0)).optional()?.unwrap_or(0);
             w.push(Kind::DraftRev, &key, "", &rev.to_le_bytes());
         }
-        if let Some((server, session)) = session_of(tab) {
-            let row: Option<(i64, Vec<u8>)> = tx.prepare_cached("SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2")?.query_row([server, session], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-            if let Some((at, data)) = row.filter(|(_, d)| d.len() <= PREVIEW_CAP) {
-                let mut v = at.to_le_bytes().to_vec();
-                v.extend_from_slice(&data);
-                w.push(Kind::Preview, server, session, &v);
-            }
+    }
+    preview_targets.sort_by_key(|(_, _, primary)| !*primary);
+    let mut packed_previews = 0usize;
+    let mut preview_bytes = 0usize;
+    for (server, session, primary) in &preview_targets {
+        if !primary && packed_previews >= BOOT_PREVIEW_TABS {
+            continue;
         }
+        let row: Option<(i64, Vec<u8>)> = tx
+            .prepare_cached("SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2")?
+            .query_row([server.as_str(), session.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((at, data)) = row.filter(|(_, d)| d.len() <= PREVIEW_CAP) else { continue };
+        if !primary && preview_bytes.saturating_add(data.len()) > BOOT_PREVIEW_TOTAL_CAP {
+            continue;
+        }
+        preview_bytes = preview_bytes.saturating_add(data.len());
+        packed_previews += 1;
+        let mut v = at.to_le_bytes().to_vec();
+        v.extend_from_slice(&data);
+        w.push(Kind::Preview, server, session, &v);
     }
     let frames: Vec<(String, WindowFrame)> = tx
         .prepare_cached("SELECT id, x, y, width, height, maximized, full_screen, display_x, display_y, display_w, display_h FROM window_state")?

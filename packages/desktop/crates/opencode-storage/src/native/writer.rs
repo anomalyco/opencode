@@ -663,12 +663,12 @@ impl Writer {
                 }
                 done(row);
             }
-            Cmd::GetCache { key, version, done } => {
-                let row: Option<Vec<u8>> = self.conn.prepare_cached("SELECT data FROM cache WHERE key = ?1 AND version = ?2").and_then(|mut s| s.query_row(rusqlite::params![&key, version], |r| r.get(0)).optional()).ok().flatten();
-                if let Some(ref bytes) = row {
-                    self.cache().cache_sums.insert(key, (version, twox_hash::XxHash3_64::oneshot(bytes)));
+            Cmd::GetCache { key, min_version, max_version, done } => {
+                let row: Option<(i64, Vec<u8>)> = self.conn.prepare_cached("SELECT version, data FROM cache WHERE key = ?1 AND version BETWEEN ?2 AND ?3").and_then(|mut s| s.query_row(rusqlite::params![&key, min_version, max_version], |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten();
+                if let Some((stored_version, ref bytes)) = row {
+                    self.cache().cache_sums.insert(key, (stored_version, twox_hash::XxHash3_64::oneshot(bytes)));
                 }
-                done(row);
+                done(row.map(|(_, bytes)| bytes));
             }
         }
         false

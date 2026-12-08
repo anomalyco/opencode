@@ -231,8 +231,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn is_cold_transcript(&self, _id: &str) -> bool { false }
     /// Whether session `id` is actively running on the server or waiting on queued/unsettled work.
     fn is_session_busy(&self, _id: &str) -> bool { false }
-    /// Records the session whose transcript was seeded from the cold boot preview.
-    fn set_cold_transcript(&mut self, _cold: Option<crate::ColdTranscript>) {}
+    /// Records a session whose transcript was seeded from a cold boot preview.
+    fn set_cold_transcript(&mut self, _cold: crate::ColdTranscript) {}
     /// Whether messages older than session `id`'s loaded ones are still to read from its server.
     fn more_above(&self, _id: &str) -> bool { false }
 

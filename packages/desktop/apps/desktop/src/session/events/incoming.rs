@@ -4,7 +4,7 @@
 
 use opencode_kit::client::{Incoming, Ticket, TicketKind};
 use opencode_kit::model::{Pending, SessionInfo, Transcript};
-use rune::Tx;
+use rune::{Tracked, Tx};
 
 use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, stop, windows};
 
@@ -283,9 +283,11 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.tail_page(&session);
             s.judge_sends_by_page(&session, &messages);
             s.check_sends();
-            let cold = s.launch.cold_transcript.as_ref().is_some_and(|c| c.id == session);
+            let active_srv = crate::servers::runtime::active(s).clone();
+            crate::restore::clear_boot_preview(s, &active_srv, &session);
+            let cold = Tracked::untracked(&s.launch).cold_transcripts.contains_key(&session);
             if cold {
-                s.launch.cold_transcript = None;
+                s.launch.cold_transcripts.remove(&session);
             }
             let first = !s.transcripts.contains_key(&session);
             let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript::new(session.clone(), vec![]));
@@ -313,7 +315,9 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // A restored or `--session` route verified via `Request::Lookup` returned 404: fall back to Home.
             let here = crate::servers::runtime::active(s);
             if s.route == Route::here(id.clone()) && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *here && t.id == id) {
-                s.launch.cold_transcript = None;
+                if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
+                    s.launch.cold_transcripts.remove(&id);
+                }
                 *s.route = Route::Home;
                 return true;
             }

@@ -8,18 +8,27 @@ use opencode_kit::model::WireMessagePage;
 use rune::Waker;
 use rune::time::Instant;
 
-use super::{ENTRIES, Fetch, FetchOpts, Job, LaneHealthEvent, MEMORY_BYTES, Page, PageResult, QueueEvent, QueueState, Shared, bridge, now};
+use super::{ENTRIES, Fetch, FetchOpts, Job, Lane, LaneHealthEvent, MEMORY_BYTES, Page, PageResult, QueueEvent, QueueState, Shared, bridge, now};
 
-/// Selects the next job for `foreground`'s lane: foreground picks newest-first; background serves
-/// explicit history/bridge page reads ahead of single-message re-reads and speculative prefetches.
-fn pick_job(jobs: &std::collections::VecDeque<Job>, foreground: bool) -> Option<usize> {
+/// Selects the next job for `foreground`'s lane:
+/// - Foreground (`P0` -> `P1`): active routed session's newest page first (`P0`), then most-recent
+///   explicit foreground open (`P1`).
+/// - Background (`P0` -> `P2` -> `P3`): active session's history/bridge reads first, then other
+///   explicit history/bridge and resident refreshes (`P2`), then speculative prefetches (`P3`).
+fn pick_job(q: &super::Queue, foreground: bool) -> Option<usize> {
+    let active = q.active_session.as_deref();
+    let jobs = &q.jobs;
     if foreground {
-        jobs.iter().rposition(|j| j.foreground)
+        jobs.iter()
+            .rposition(|j| j.lane == Lane::Foreground && j.cursor.is_none() && active == Some(j.key.id.as_str()))
+            .or_else(|| jobs.iter().rposition(|j| j.lane == Lane::Foreground))
     } else {
         jobs.iter()
-            .position(|j| !j.foreground && j.cursor.is_some() && !j.one)
-            .or_else(|| jobs.iter().position(|j| !j.foreground && j.cursor.is_some()))
-            .or_else(|| jobs.iter().rposition(|j| !j.foreground))
+            .position(|j| j.lane != Lane::Foreground && j.cursor.is_some() && !j.one && active == Some(j.key.id.as_str()))
+            .or_else(|| jobs.iter().position(|j| j.lane != Lane::Foreground && j.cursor.is_some() && active == Some(j.key.id.as_str())))
+            .or_else(|| jobs.iter().position(|j| j.lane != Lane::Foreground && j.cursor.is_some() && !j.one))
+            .or_else(|| jobs.iter().position(|j| j.lane != Lane::Foreground && (j.cursor.is_some() || j.lane == Lane::Resident)))
+            .or_else(|| jobs.iter().rposition(|j| j.lane != Lane::Foreground))
     }
 }
 
@@ -31,10 +40,10 @@ pub(super) fn worker(q: Shared, fetch: Fetch, out: Sender<PageResult>, wake: Wak
             let mut state = q.0.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
                 let QueueState::Running(inner) = &mut *state else { return };
-                if let Some(i) = pick_job(&inner.jobs, foreground)
+                if let Some(i) = pick_job(inner, foreground)
                     && let Some(job) = inner.jobs.remove(i)
                 {
-                    inner.active.insert((job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));
+                    inner.active.insert((job.epoch, job.key.clone(), job.cursor.clone(), job.explicit_open()));
                     break job;
                 }
                 if worked {
@@ -58,16 +67,17 @@ pub(super) fn worker(q: Shared, fetch: Fetch, out: Sender<PageResult>, wake: Wak
 pub(super) fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
     let mut state = q.0.lock().unwrap_or_else(PoisonError::into_inner);
     let QueueState::Running(inner) = &mut *state else { return None };
-    let i = pick_job(&inner.jobs, foreground)?;
+    let i = pick_job(inner, foreground)?;
     let job = inner.jobs.remove(i)?;
-    inner.active.insert((job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));
+    inner.active.insert((job.epoch, job.key.clone(), job.cursor.clone(), job.explicit_open()));
     Some(job)
 }
 
 /// Reads `job` from the server and hands each page to `out`; false when the pool stopped.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &Waker, images: &rune::ImageCache, foreground: bool, job: Job) -> bool {
+pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &Waker, images: &rune::ImageCache, foreground: bool, mut job: Job) -> bool {
     {
+        let explicit_open = job.explicit_open();
         let publish = |wire: WireMessagePage, mut read: crate::telemetry::Read, asked: usize| {
             let parsing = Instant::now();
             let stubs = if job.one { Vec::new() } else { wire.stubs };
@@ -84,7 +94,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
             read.thread = std::thread::current().name().unwrap_or("").to_owned();
             let wire = if read.bytes > 0 { read.bytes } else { read.inline_image_bytes + messages.len() * 1024 };
             let page = Arc::new(Page {
-                explicit_open: foreground || job.cursor.is_some(),
+                explicit_open,
                 key: job.key.clone(), messages, stubs, asked,
                 cursor, history: job.cursor.is_some(), read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one),
                 bytes: wire + prepared.iter().map(|p| p.weight()).sum::<usize>(),
@@ -101,15 +111,27 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                         super::ready::insert_loaded(&mut inner.ready, page.clone(), ENTRIES, MEMORY_BYTES);
                     }
                     // Clear active before waking the UI thread so an immediate re-enqueue cannot race.
-                    inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));
+                    inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), explicit_open));
                 }
             }
             if out.send((job.epoch, Ok(page))).is_ok() { wake(); }
         };
-        let explicit_open = foreground || job.cursor.is_some();
         let mut effective_limit = job.limit.max(1);
-        let mut single_large = false;
         let first = foreground && job.cursor.is_none();
+        if let Some((value, asked, ended)) = job.preloaded.take() {
+            let mut state = q.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(&*state, QueueState::Running(inner) if inner.epoch == job.epoch) {
+                state.step(QueueEvent::Health(LaneHealthEvent::Answered));
+            }
+            drop(state);
+            if first {
+                rune::marks::mark("session.read.received");
+            }
+            let read = crate::telemetry::Read { source: "server", fetch: Some((asked, ended)), ..Default::default() };
+            publish(value, read, effective_limit);
+            return true;
+        }
+        let mut single_large = false;
         if first { rune::marks::mark("session.read.sent"); }
         let mut start;
         let mut attempt = 0u32;
@@ -173,7 +195,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                         if job.epoch == inner.epoch && job.cursor.is_none() {
                             inner.failed.insert(job.key.clone(), Instant::now() + Duration::from_secs(30));
                         }
-                        inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));
+                        inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), explicit_open));
                     }
                 }
                 let read_of = bridge::ReadOf::of(job.cursor.as_deref(), job.one);

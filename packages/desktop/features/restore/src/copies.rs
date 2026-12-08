@@ -78,9 +78,9 @@ pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
     let wake = host.waker();
     let (server, id) = (server.as_str().to_owned(), id.to_owned());
     host.with_storage(Box::new(move |s| {
-        s.caches().get(
+        s.caches().get_range(
             &key(&server, &id),
-            i64::from(preview::VERSION),
+            i64::from(preview::MIN_VERSION)..=i64::from(preview::VERSION),
             Box::new(move |bytes| {
                 let messages = bytes.and_then(|b| preview::decode(&b)).unwrap_or_default();
                 arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((server, id, messages));

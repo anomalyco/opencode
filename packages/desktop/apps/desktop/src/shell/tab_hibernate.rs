@@ -350,8 +350,8 @@ fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[Sessi
             let gaps = &mut s.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0;
             for id in &drop_global { gaps.remove(id); }
         }
-        if Tracked::untracked(&s.launch).cold_transcript.as_ref().is_some_and(|c| drop_global.contains(&c.id)) {
-            s.launch.cold_transcript = None;
+        if Tracked::untracked(&s.launch).cold_transcripts.keys().any(|id| drop_global.contains(id)) {
+            s.launch.cold_transcripts.retain(|id, _| !drop_global.contains(id));
         }
     }
     #[cfg(not(target_arch = "wasm32"))]

@@ -276,6 +276,22 @@ if [ -x /usr/bin/lsappinfo ]; then
         fi
         /bin/sleep 0.05
     done
+    # Sweep any stale lease-less (`Hold::Memory`) sibling registered at the same bundle path so
+    # `/usr/bin/open "$bundle"` launches the swapped binary instead of activating the old sibling.
+    for asn in $(/usr/bin/lsappinfo find "bundlepath=$bundle" 2>/dev/null | /usr/bin/tr ' ' '\n' | /usr/bin/sed -n 's/^\(ASN:[^:"]*\).*/\1/p'); do
+        spid=$(/usr/bin/lsappinfo info -only pid "$asn" 2>/dev/null | /usr/bin/sed -n 's/.*pid = \([0-9][0-9]*\).*/\1/p')
+        if [ -n "$spid" ] && [ "$spid" != "$$" ]; then
+            /bin/kill -TERM "$spid" 2>/dev/null || true
+        fi
+    done
+    k=0
+    while /usr/bin/lsappinfo find "bundlepath=$bundle" 2>/dev/null | /usr/bin/grep -q "ASN:"; do
+        k=$((k + 1))
+        if [ "$k" -ge 40 ]; then
+            break
+        fi
+        /bin/sleep 0.05
+    done
 fi
 /bin/sleep 0.1
 attempt=0

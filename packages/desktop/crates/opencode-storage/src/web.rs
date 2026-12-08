@@ -479,8 +479,8 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
         Cmd::GetPreview { server, session, done } => get(web, "previews", &format!("{server}\n{session}"), move |v| {
             done(bytes(&v).filter(|b| b.len() >= 8).map(|b| (i64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])), b[8..].to_vec())))
         }),
-        Cmd::GetCache { key, version, done } => get(web, "caches", &key, move |v| {
-            done(bytes(&v).filter(|b| b.len() >= 8 && i64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])) == version).map(|b| b[8..].to_vec()))
+        Cmd::GetCache { key, min_version, max_version, done } => get(web, "caches", &key, move |v| {
+            done(bytes(&v).filter(|b| b.len() >= 8 && (min_version..=max_version).contains(&i64::from_le_bytes(b[..8].try_into().unwrap_or([0; 8])))).map(|b| b[8..].to_vec()))
         }),
         other => offline(other),
     }

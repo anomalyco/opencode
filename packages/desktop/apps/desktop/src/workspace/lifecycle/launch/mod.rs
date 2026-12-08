@@ -245,11 +245,9 @@ pub struct Launch {
     pub inbox_wake: Option<rune::Waker>,
     /// Each server's launch, many at once: every server the window has a half of (`servers::runtime`).
     phases: std::collections::HashMap<ServerId, Phase>,
-    /// The restored session whose cached boot-preview messages painted on frame 0 and settle on the
-    /// first live message page (`session::pages` or `session::events::incoming`). Independent of
-    /// per-server `Phase`: set in `Waiting`, preserved across `Probing` and `Offline`, and still
-    /// live in `Connected` until the async first message page lands.
-    pub cold_transcript: Option<crate::restore::ColdTranscript>,
+    /// Sessions currently painted from cached boot-record previews (`session_id -> has_older`),
+    /// cleared per session once its first live server message page merges.
+    pub cold_transcripts: std::collections::HashMap<String, bool>,
     /// The session this window last began reading because its page showed it with nothing reading
     /// its messages (`App::read_shown_session`): asked once while it stays shown, so a failure isn't
     /// retried in a loop (the loading row's Retry asks again). Cleared when the route leaves it or
@@ -756,7 +754,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
     tx.instant();
     let Some(result) = ready.first else {
         step(s, LaunchEvent::Landed { reached, now, health_version: crate::servers::health::version() }, tx);
-        s.launch.cold_transcript = None;
+        s.launch.cold_transcripts.clear();
         crate::windows::peer::leave_server(s);
         s.transcripts.clear();
         s.tabs.clear();

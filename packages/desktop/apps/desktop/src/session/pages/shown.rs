@@ -1,6 +1,160 @@
-//! A window that shows a session nothing is reading, and the loading row's Retry (`session_pages.poll`).
+//! Session open lifecycle (`begin_open`, `poll_open`, `cancel_open`), windows showing a session
+//! nothing is reading yet, Retry, and obsolete-epoch requeueing (`session_pages.poll`).
+
+use crate::pickers::PickerHost as _;
+
+use super::{HOLD, Key, OpenEvent, Opening, ready};
 
 impl crate::App {
+    pub(crate) fn page_key(&self, id: &str) -> Key {
+        let updated = self.session(id)
+            .or_else(|| self.kernel.slots.get(&crate::switcher::SWITCHER).loaded.iter().find(|s| s.id == id))
+            .or_else(|| self.inbox_archived().iter().find(|s| s.id == id))
+            .map_or(0, |s| s.updated.max(s.busy.unwrap_or(0)).max(s.idle.unwrap_or(0)));
+        Key { id: id.to_owned(), updated }
+    }
+
+    pub(crate) fn reload_session(&self, id: &str) {
+        if self.queue.starts.has(id) { return; }
+        let crate::Source::Live { requests: Some(r), .. } = &*self.source else { return };
+        match &self.pages.pool {
+            Some(pages) => {
+                let active = self.route == crate::Route::here(id.to_owned())
+                    || self.opening.as_ref().is_some_and(|o| o.id == id);
+                if active {
+                    pages.request(self.page_key(id), true);
+                } else {
+                    pages.request_resident(self.page_key(id));
+                }
+            }
+            None => {
+                r.send(opencode_kit::client::Request::Session(id.to_owned())).ok();
+            }
+        }
+    }
+
+    pub fn prefetch_session(&self, key: &str) {
+        // A draft tab has no session to read yet, and another server's tab reads as it opens.
+        let id = match self.tab(key) {
+            Some(t) if t.is_draft() || t.server != *crate::servers::runtime::active(self) => return,
+            Some(t) => t.id.as_str(),
+            None => key,
+        };
+        // A session near the pointer or the keyboard: what its screen draws from plugins starts ahead.
+        crate::plugin_host::dormant::near_session(self, id);
+        self.prefetch_page(id);
+    }
+
+    /// Reads session `id`'s newest page on the speculative lane, as launch warms the newest
+    /// sessions: no one is near it, so nothing else starts for it.
+    pub fn prefetch_page(&self, id: &str) {
+        if self.queue.starts.has(id) { return; }
+        if let Some(pages) = &self.pages.pool { pages.request(self.page_key(id), false); }
+    }
+
+    /// Runs before Rune's list focus traversal; start the next highlighted row's read now.
+    pub fn prefetch_navigation(&self, ids: &[String], index: usize, ev: &rune::KeyEvent) -> bool {
+        use rune::Key;
+        if ids.is_empty() { return false; }
+        let next = match ev.key {
+            Key::Down | Key::Tab if !ev.mods.shift => (index + 1).min(ids.len() - 1),
+            Key::Up | Key::Tab => index.saturating_sub(1),
+            Key::Home => 0,
+            Key::End => ids.len() - 1,
+            _ => index,
+        };
+        self.prefetch_session(&ids[next]);
+        false
+    }
+
+    pub fn open_page(&mut self, id: &str, tx: &mut rune::Tx) {
+        if self.queue.starts.has(id) { return; }
+        if !self.transcripts.contains_key(id) { let srv = self.pages.server().to_owned(); self.pages.histories.forget(&srv, id); self.pages.gaps.remove(id); self.pages.remove_bridge(id); }
+        let Some(pages) = &self.pages.pool else { return };
+        let has_t = self.transcripts.contains_key(id);
+        let synced = has_t && self.pages.sync.live(id) && !self.launch.cold_transcripts.contains_key(id);
+        let key = self.page_key(id);
+        let cached = if synced { pages.peek(id).map_or(ready::OpenCache::Miss, ready::OpenCache::Adopted) } else { pages.take_for_open(id) };
+        let fresh = matches!(&cached, ready::OpenCache::Loaded(p) if p.key == key && p.explicit_open)
+            || (has_t && matches!(&cached, ready::OpenCache::Adopted(p) if p.key == key && p.explicit_open));
+        if !synced || key.updated == 0 || crate::reconnect::down(self) || !fresh { pages.request(key, true); }
+        match cached {
+            ready::OpenCache::Loaded(page) => self.show_page_arc(page, tx),
+            ready::OpenCache::Adopted(page) if synced => self.schedule_history(&page, tx),
+            ready::OpenCache::Adopted(_) | ready::OpenCache::Miss => {}
+        }
+    }
+    pub fn cancel_open(&mut self, tx: &mut rune::Tx) {
+        if let Some(opening) = self.opening.take() {
+            *self.route = opening.from;
+            let active = match &*self.route {
+                crate::Route::Session { id, server } if server == crate::servers::runtime::active(self) => Some(id.as_str()),
+                _ => None,
+            };
+            if let Some(pool) = &self.pages.pool {
+                pool.set_active(active);
+            }
+            let _ = self.show_draft();
+            session_view::jump::settle(self, tx);
+        }
+    }
+
+    pub fn begin_open(&mut self, id: &str, tx: &mut rune::Tx) {
+        self.close_picker(false);
+        crate::subagents::shells::set_open(self, false);
+        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        let from = self.opening.as_ref().filter(|o| !o.loading()).map_or_else(|| (*self.route).clone(), |o| o.from.clone());
+        *self.opening = Some(Opening::new(id, from, self.transcripts.contains_key(id), *self.clock));
+        self.open_now(id, tx);
+        self.open_page(id, tx);
+        self.poll_open(tx);
+        if self.opening.is_some() { tx.wake_after(HOLD); }
+    }
+
+    pub(crate) fn poll_open(&mut self, tx: &mut rune::Tx) -> bool {
+        let Some(opening) = &*self.opening else { return false };
+        if self.route != opening.from && self.route != crate::Route::here(opening.id.clone()) {
+            *self.opening = None;
+            return false;
+        }
+        let id = opening.id.clone();
+        let ready = opening.received() && self.transcripts.get(&id).is_some_and(|t| self.composer_ext.attach.transcript_ready(t));
+        if ready {
+            *self.opening = None;
+            // Mount the finished transcript at its end, or where it was read, without
+            // resetting input or focus.
+            session_view::jump::settle(self, tx);
+            self.land_place(&id, tx);
+            if let Some(page) = self.pages.pool.as_ref().and_then(|p| p.peek(&id)) { self.schedule_history(&page, tx); }
+            return true;
+        }
+        let expired = opening.expired(self.live(), *self.clock);
+        if expired && self.opening.as_mut().is_some_and(|o| o.step(OpenEvent::Expired)) {
+            session_view::jump::settle(self, tx);
+            return true;
+        }
+        false
+    }
+
+    /// The session on screen with its messages painted (not held, not loading), for traces.
+    pub fn painted_session(&self) -> Option<(&str, usize)> {
+        let crate::Route::Session { id, .. } = &*self.route else { return None };
+        if self.opening.is_some() { return None; }
+        Some((id, self.transcripts.get(id).map_or(0, |t| t.messages.len())))
+    }
+
+    pub fn loading_session(&self, id: &str) -> bool {
+        self.opening.as_ref().is_some_and(|o| o.id == id && o.loading())
+    }
+
+    /// The held transcript is read-only; the route and composer already belong to the target.
+    pub(crate) fn displayed_session<'a>(&'a self, id: &'a str) -> Option<&'a str> {
+        match self.opening.as_ref().filter(|o| o.id == id && !o.loading()) {
+            Some(o) => match &o.from { crate::Route::Session { id: from, .. } => Some(from), _ => None },
+            None => Some(id),
+        }
+    }
+
     /// A window that shows a session with no messages and nothing reading them (a window restored
     /// or imported whose open never ran) reads them now, as a click on its tab does. Its loading
     /// row then ends in the messages or a stated error with Retry, never in a spinner that lasts.
@@ -17,7 +171,24 @@ impl crate::App {
             self.launch.shown_read = None;
         }
         let crate::Route::Session { id, server } = &*self.route else { return false };
-        if *server != *crate::servers::runtime::active(self) || !self.live() || self.pages.pool.is_none() || self.opening.is_some() || self.transcripts.contains_key(id) || self.queue.starts.has(id) {
+        if *server != *crate::servers::runtime::active(self) {
+            return false;
+        }
+        if !self.transcripts.contains_key(id) {
+            let id = id.clone();
+            if self.pages.has_loaded(&id) {
+                let active_srv = crate::servers::runtime::active(self).clone();
+                crate::restore::clear_boot_preview(self, &active_srv, &id);
+            } else if crate::restore::hydrate_boot_preview(self, &id) {
+                if self.live() && self.pages.has_pool() {
+                    self.open_page(&id, tx);
+                }
+                session_view::jump::settle(self, tx);
+                return true;
+            }
+        }
+        let crate::Route::Session { id, .. } = &*self.route else { return false };
+        if !self.live() || self.pages.pool.is_none() || self.opening.is_some() || self.transcripts.contains_key(id) || self.queue.starts.has(id) {
             return false;
         }
         if self.launch.shown_read.as_deref() == Some(id.as_str()) {
@@ -46,20 +217,30 @@ impl crate::App {
         match read_of {
             super::bridge::ReadOf::Newest => {
                 let awaiting_open = self.opening.as_ref().is_some_and(|o| o.id == id && !o.received() && o.error().is_none());
-                let wanted_live = explicit_open && !crate::reconnect::down(self) && (self.route == crate::Route::here(id.clone()) || self.transcripts.contains_key(&id));
+                let is_active = self.route == crate::Route::here(id.clone()) || awaiting_open;
+                let wanted_live = explicit_open && !crate::reconnect::down(self) && (is_active || self.transcripts.contains_key(&id));
                 if (awaiting_open || wanted_live) && !self.queue.starts.has(&id)
                     && let Some(pages) = &self.pages.pool
                 {
-                    pages.request(self.page_key(&id), true);
+                    if is_active {
+                        pages.request(self.page_key(&id), true);
+                    } else {
+                        pages.request_resident(self.page_key(&id));
+                    }
                 }
                 false
             }
             super::bridge::ReadOf::Before(cursor) => {
                 if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(&cursor)) {
                     self.pages.remove_bridge(&id);
-                    let wanted_live = !crate::reconnect::down(self) && (self.route == crate::Route::here(id.clone()) || self.transcripts.contains_key(&id));
+                    let is_active = self.route == crate::Route::here(id.clone());
+                    let wanted_live = !crate::reconnect::down(self) && (is_active || self.transcripts.contains_key(&id));
                     if wanted_live && !self.queue.starts.has(&id) && let Some(pages) = &self.pages.pool {
-                        pages.request(self.page_key(&id), true);
+                        if is_active {
+                            pages.request(self.page_key(&id), true);
+                        } else {
+                            pages.request_resident(self.page_key(&id));
+                        }
                     }
                 }
                 self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx)

@@ -127,7 +127,7 @@ impl App {
             && tabs::session_uid_eq(server, active, id)
             && self.transcripts.contains_key(active)
             && self.pages.sync.live(active)
-            && !self.launch.cold_transcript.as_ref().is_some_and(|cold| cold.id == *active)
+            && !self.launch.cold_transcripts.contains_key(active)
         {
             return;
         }

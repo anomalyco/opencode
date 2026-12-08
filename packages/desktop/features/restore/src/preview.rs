@@ -25,6 +25,8 @@ use crate::{RestoreHost, RestoreRoute};
 const BYTES: usize = 48 * 1024;
 /// A place's preview: its turn and a few screens under it, not the whole way to the end.
 const PLACE_BYTES: usize = 12 * 1024;
+/// Maximum open session tabs stashed from the boot packet for synchronous Frame-0 tab switches.
+const MAX_BOOT_PREVIEWS: usize = 16;
 
 /// What each session's preview was last written (or read) from: its messages' stamp, and the
 /// turn the place it starts from stood in.
@@ -75,10 +77,31 @@ pub fn encode(messages: &[Message], turn: Option<usize>) -> Vec<u8> {
     preview::encode_suffix_within(&messages[start..], BYTES)
 }
 
-/// The boot packet's preview of the window's shown session, decoded into its transcript: the
-/// first frame draws it while the server connects.
+/// Retains `id`'s boot-packet preview bytes in memory before stage B drops the boot packet.
+pub(crate) fn stash_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
+    if id.is_empty() || host.has_transcript(id) || host.restore().boot_previews.len() >= MAX_BOOT_PREVIEWS {
+        return;
+    }
+    let key = (server.clone(), id.to_owned());
+    if host.restore().boot_previews.contains_key(&key) {
+        return;
+    }
+    if let Some((_, bytes)) = host.storage_boot_preview(server.as_str(), id) {
+        host.restore_mut().boot_previews.insert(key, bytes);
+    }
+}
+
+/// The boot packet's preview of `id`, decoded into its transcript so Frame 0 draws immediately.
 pub(crate) fn take_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) -> bool {
-    let Some((_, bytes)) = host.storage_boot_preview(server.as_str(), id) else { return false };
+    let key = (server.clone(), id.to_owned());
+    let stashed = if host.restore().boot_previews.contains_key(&key) {
+        host.restore_mut().boot_previews.remove(&key)
+    } else {
+        None
+    };
+    let Some(bytes) = stashed.or_else(|| host.storage_boot_preview(server.as_str(), id).map(|(_, b)| b)) else {
+        return false;
+    };
     let Some(messages) = preview::decode(&bytes) else { return false };
     if messages.is_empty() {
         return false;
@@ -88,6 +111,29 @@ pub(crate) fn take_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, 
     let msg_stamp = host.transcript(id).map(|t| stamp(&t.messages, host.transcript_version(id))).unwrap_or_default();
     host.restore_mut().previews.0.insert(id.to_owned(), (msg_stamp, None));
     true
+}
+
+/// Synchronously decodes any stashed boot preview for `id` on the active server so clicking an
+/// open tab paints Frame 0 without waiting on storage or HTTP.
+pub fn hydrate_boot_preview(host: &mut dyn RestoreHost, id: &str) -> bool {
+    if host.has_transcript(id) {
+        return false;
+    }
+    let server = host.active_server();
+    if !take_boot_preview(host, &server, id) {
+        return false;
+    }
+    let older = older(host, id);
+    host.set_cold_transcript(crate::ColdTranscript { id: id.to_owned(), older });
+    true
+}
+
+/// Drops any unconsumed boot preview for `(server, id)` once live server messages land.
+pub fn clear_boot_preview(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
+    let key = (server.clone(), id.to_owned());
+    if host.restore().boot_previews.contains_key(&key) {
+        host.restore_mut().boot_previews.remove(&key);
+    }
 }
 
 /// The turn the shown session's place stands in, when it's read up from its end.
@@ -187,8 +233,30 @@ enum CopyWork {
     Async(Vec<Message>),
 }
 
+fn flush_open_tab_previews(host: &mut dyn RestoreHost, skip_id: Option<&str>) {
+    let active_server = host.active_server();
+    for tab in host.tabs().into_iter().filter(|t| !t.is_draft && t.server == active_server && skip_id != Some(t.id.as_str())) {
+        let next = {
+            let Some(t) = host.transcript(&tab.id) else { continue };
+            if t.messages.is_empty() || host.is_cold_transcript(&tab.id) || host.has_pages_gap(&tab.id) {
+                continue;
+            }
+            let msg_stamp = stamp(&t.messages, host.transcript_version(&tab.id));
+            let turn = place_turn(host, &tab.id, &t.messages);
+            (host.restore().previews.0.get(&tab.id) != Some(&(msg_stamp, turn))).then_some((msg_stamp, turn))
+        };
+        if let Some((msg_stamp, turn)) = next {
+            write_preview(host, tab.server.as_str(), &tab.id, msg_stamp, turn);
+        }
+    }
+}
+
 pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
     crate::copies::flush_encoded(host);
+    if now {
+        let active = host.active_session_id().map(str::to_owned);
+        flush_open_tab_previews(host, active.as_deref());
+    }
     let (msg_stamp, turn, needs_preview, copy) = {
         let Some(id) = host.active_session_id() else { return };
         let Some(t) = host.transcript(id) else { return };
