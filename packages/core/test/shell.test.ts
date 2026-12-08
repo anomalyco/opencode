@@ -67,6 +67,20 @@ describe("shell", () => {
       ])
   })
 
+  // On Windows, `which("bash")` can find WSL's launcher, which doesn't forward the environment.
+  const bash = process.platform === "win32" ? ShellSelect.gitbash() : which("bash")
+  test.skipIf(!bash)("passes Git Bash commands through the environment", () => {
+    if (!bash) return
+    const gitbash = "C:\\Program Files\\Git\\bin\\bash.exe"
+    const command = `echo ${"x".repeat(9000)} | wc -c\nprintf '%s' "${"$"}{OPENCODE_SHELL_COMMAND-unset}"`
+    expect(ShellSelect.commandEnv("C:\\Windows\\System32\\bash.exe", command)).toEqual({})
+    expect(ShellSelect.commandEnv("/bin/bash", command)).toEqual({})
+    const result = Bun.spawnSync([bash, ...ShellSelect.args(gitbash, command)], {
+      env: { ...process.env, ...ShellSelect.commandEnv(gitbash, command) },
+    })
+    expect(result.stdout.toString().trim().split(/\s+/)).toEqual(["9001", "unset"])
+  })
+
   const zsh = which("zsh")
   test.skipIf(!zsh || process.platform === "win32")("passes an unmatched zsh glob through to the command", () => {
     if (!zsh) return

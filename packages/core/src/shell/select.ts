@@ -170,13 +170,32 @@ function info(file: string, options?: Options, bin?: string): Item {
   }
 }
 
+/** Holds the command for shells that read it from the environment; see `commandEnv`. */
+const COMMAND_VARIABLE = "OPENCODE_SHELL_COMMAND"
+
 export function args(file: string, command: string) {
   const n = name(file)
+  if (readsCommandFromEnv(file)) return ["-c", `eval "unset ${COMMAND_VARIABLE}; $${COMMAND_VARIABLE}"`]
   if (n === "cmd") return ["/c", command]
   if (ps(file)) return ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]
   // zsh aborts the whole line on an unmatched glob; pass it through literally as bash does.
   if (n === "zsh") return ["+o", "nomatch", "-c", command]
   return ["-c", command]
+}
+
+/** Environment the command needs alongside `args`: Git Bash on Windows reads the command from it. */
+export function commandEnv(file: string, command: string): Record<string, string> {
+  return readsCommandFromEnv(file) ? { [COMMAND_VARIABLE]: command } : {}
+}
+
+// Git for Windows' bash cuts a quoted argument at 8,186 characters and splits it at newlines, so a long or multi-line
+// `-c` command runs only partly and can still exit 0. WSL's bash launchers take argv as given.
+function readsCommandFromEnv(file: string) {
+  if (name(file) !== "bash") return false
+  // Resolved Windows shells are always full Windows paths.
+  const shell = FSUtil.windowsPath(file)
+  if (!/^[A-Za-z]:[\\/]|\\/.test(shell)) return false
+  return !/[\\/](?:system32|sysnative|windowsapps)[\\/]/i.test(shell)
 }
 
 // Resolve afresh so removing a shell does not leave terminals using a stale cached path.

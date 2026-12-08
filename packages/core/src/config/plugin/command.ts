@@ -201,6 +201,8 @@ function evaluateTemplate(
           .run(
             ChildProcess.make(shell, ShellSelect.args(shell, source), {
               cwd: services.location.directory,
+              env: ShellSelect.commandEnv(shell, source),
+              extendEnv: true,
               stdin: "ignore",
             }),
             { combineOutput: true },

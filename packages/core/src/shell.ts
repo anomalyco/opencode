@@ -944,9 +944,12 @@ const layer = () =>
         const baseInput: RunCreateInput = {
           info,
           args,
-          env: Object.fromEntries(
-            Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-          ),
+          env: {
+            ...Object.fromEntries(
+              Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+            ),
+            ...ShellSelect.commandEnv(invocation.shell, invocation.command),
+          },
           timeout: invocation.timeout,
           toolCall: input.toolCall,
           waited: input.waited === true,
