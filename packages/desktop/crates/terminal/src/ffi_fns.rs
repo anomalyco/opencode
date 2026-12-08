@@ -72,6 +72,15 @@ unsafe extern "C" {
         terminal: GhosttyTerminal,
         behavior: GhosttyTerminalScrollViewport,
     );
+    pub fn ghostty_terminal_compression_activity(
+        terminal: GhosttyTerminal,
+        out_activity: *mut u64,
+    ) -> GhosttyResult;
+    pub fn ghostty_terminal_compress(
+        terminal: GhosttyTerminal,
+        mode: c_int,
+        out_result: *mut c_int,
+    ) -> GhosttyResult;
     pub fn ghostty_terminal_grid_ref(
         terminal: GhosttyTerminal,
         point: GhosttyPoint,

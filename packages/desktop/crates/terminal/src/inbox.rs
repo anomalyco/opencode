@@ -109,20 +109,17 @@ impl SocketWait {
     pub(crate) async fn wait(&self, timeout: Option<std::time::Duration>) {
         use std::sync::atomic::Ordering;
         use std::task::Poll;
-        let mut timed = false;
+        let mut timer: Option<TimerGuard> = None;
         let expired = std::rc::Rc::new(std::cell::Cell::new(false));
         std::future::poll_fn(|cx| {
             if self.woken.swap(false, Ordering::AcqRel) || expired.get() {
                 return Poll::Ready(());
             }
             *self.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(cx.waker().clone());
-            if !timed && let Some(delay) = timeout {
-                timed = true;
-                let (expired, task) = (expired.clone(), cx.waker().clone());
-                set_timer(delay, move || {
-                    expired.set(true);
-                    task.wake();
-                });
+            if timer.is_none()
+                && let Some(delay) = timeout
+            {
+                timer = set_timer(delay, expired.clone(), cx.waker().clone());
             }
             Poll::Pending
         })
@@ -130,17 +127,44 @@ impl SocketWait {
     }
 }
 
-/// Runs `f` once `delay` has passed, from the page's timer (freed when it fires).
+/// Cancels a pending `setTimeout` and frees its closure when `SocketWait::wait` wakes early or drops.
 #[cfg(target_arch = "wasm32")]
-fn set_timer(delay: std::time::Duration, f: impl FnOnce() + 'static) {
-    use wasm_bindgen::JsCast;
-    let callback = wasm_bindgen::closure::Closure::once_into_js(f);
-    if let Some(window) = web_sys::window() {
-        window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                callback.unchecked_ref(),
-                delay.as_millis().min(i32::MAX as u128) as i32,
-            )
-            .ok();
+struct TimerGuard {
+    id: i32,
+    expired: std::rc::Rc<std::cell::Cell<bool>>,
+    _callback: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TimerGuard {
+    fn drop(&mut self) {
+        if !self.expired.get()
+            && let Some(window) = web_sys::window()
+        {
+            window.clear_timeout_with_handle(self.id);
+        }
     }
+}
+
+/// Schedules `task` to wake once `delay` has passed; returns a guard that cancels on drop.
+#[cfg(target_arch = "wasm32")]
+fn set_timer(
+    delay: std::time::Duration,
+    expired: std::rc::Rc<std::cell::Cell<bool>>,
+    task: std::task::Waker,
+) -> Option<TimerGuard> {
+    use wasm_bindgen::JsCast;
+    let fired = expired.clone();
+    let callback = wasm_bindgen::closure::Closure::once(move || {
+        fired.set(true);
+        task.wake();
+    });
+    let window = web_sys::window()?;
+    let id = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.as_ref().unchecked_ref(),
+            delay.as_millis().min(i32::MAX as u128) as i32,
+        )
+        .ok()?;
+    Some(TimerGuard { id, expired, _callback: callback })
 }

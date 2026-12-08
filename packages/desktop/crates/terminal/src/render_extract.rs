@@ -9,7 +9,8 @@ use crate::theme::Rgb;
 use crate::grapheme::Grapheme;
 use crate::types::*;
 
-const ROW_CACHE_CAP: usize = 512;
+/// Off-screen extracted rows cached while actively scrolling (4-10 viewports; trimmed on idle).
+const ROW_CACHE_CAP: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

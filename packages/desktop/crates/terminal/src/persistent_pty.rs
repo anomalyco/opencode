@@ -242,7 +242,7 @@ impl Worker<'_> {
     /// How long the worker may sleep: until its next publish or size is due.
     fn next_deadline(&self) -> Option<std::time::Duration> {
         let now = Instant::now();
-        [self.screen.publish.deadline(), self.sizing.deadline()].into_iter().flatten().min().map(|at| at.saturating_duration_since(now))
+        [self.screen.deadline(), self.sizing.deadline()].into_iter().flatten().min().map(|at| at.saturating_duration_since(now))
     }
 
     /// Takes every command, then the socket's output up to the coalescing budget; `more` says
@@ -272,7 +272,7 @@ impl Worker<'_> {
                 Ok(WorkerCmd::Show(reply)) => show.push(reply),
                 Ok(cmd) => {
                     let (mut input, mut resized) = (Vec::new(), None);
-                    if !apply_worker_cmd(cmd, &mut self.screen.core, self.shared, &mut input, &mut resized, &mut dirty) {
+                    if !apply_worker_cmd(cmd, self.screen, self.shared, &mut input, &mut resized, &mut dirty) {
                         return (Flow::End(None), false);
                     }
                     if !input.is_empty() {
@@ -363,6 +363,9 @@ impl Worker<'_> {
         }
         for reply in show {
             self.screen.show(self.shared, self.waker, reply);
+        }
+        if !more {
+            self.screen.tick_idle();
         }
         (Flow::Continue, more)
     }

@@ -4,6 +4,7 @@
 // C-FFI wrapper for `libghostty-vt.a`.
 #![allow(unsafe_code)]
 
+mod compress;
 mod connection;
 pub mod core;
 pub mod ffi;

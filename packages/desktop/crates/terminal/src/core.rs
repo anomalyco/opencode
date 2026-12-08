@@ -6,9 +6,34 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::Arc;
 
+use crate::compress::StepOutcome;
 use crate::ffi::{self, *};
 use crate::theme::TerminalTheme;
 use crate::types::*;
+
+/// Standard `libghostty-vt` page size (`Page.layout(std_capacity).total_size` = 392 KiB).
+const GHOSTTY_STD_PAGE_BYTES: usize = 392 * 1024;
+
+/// Computes `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` to retain ~`scrollback_lines` (official
+/// OpenCode: `scrollback: 10_000` in `packages/gui-plugins/src/terminal/terminal.tsx`) at the
+/// terminal's column width instead of a flat 2,048 B/line ceiling (~20 MiB even at 80-120 cols).
+///
+/// Ghostty packs each `Row` header and each `Cell` into 8 bytes (`src/terminal/page.zig`). Clamping
+/// width to `80..=240` avoids pruning history during narrow splits while capping extreme widths at
+/// ~20 MiB. Two standard pages of slack cover the active-boundary partial page and Ghostty's
+/// `page_size + item_size > max_bytes` pruning rule (`PageList.zig`).
+fn scrollback_max_bytes(scrollback_lines: usize, cols: u16, rows: u16) -> usize {
+    if scrollback_lines == 0 {
+        return 0;
+    }
+    let clamped_cols = usize::from(cols.clamp(80, 240));
+    let row_bytes = 8 + 8 * clamped_cols;
+    let total_rows = scrollback_lines.saturating_add(usize::from(rows.max(1)));
+    let grid_bytes = total_rows.saturating_mul(row_bytes);
+    grid_bytes
+        .saturating_add(grid_bytes / 24)
+        .saturating_add(GHOSTTY_STD_PAGE_BYTES * 2)
+}
 
 pub(crate) struct CallbackState {
     pub(crate) pty_writes: Vec<u8>,
@@ -152,6 +177,10 @@ pub struct VtCore {
     pub(crate) finding: bool,
     /// Finished commands, from the shell's OSC 133 marks (`marks.rs`).
     pub(crate) marks: crate::marks::Marks,
+    /// Configured scrollback target in physical lines (`TerminalConfig::scrollback_lines`).
+    scrollback_lines: usize,
+    /// Last `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES` value applied to `self.term`.
+    scrollback_max_bytes: usize,
     /// Bytes fed so far: a program's output, a restored screen, a clear.
     pub(crate) written: u64,
 }
@@ -223,6 +252,7 @@ impl VtCore {
             }
         }
 
+        let max_bytes = scrollback_max_bytes(scrollback_lines, cols, rows);
         let cb = Box::into_raw(Box::new(CallbackState {
             pty_writes: Vec::new(),
             bell_count: 0,
@@ -295,11 +325,12 @@ impl VtCore {
             );
             // Apply DECSCUSR 0 so the initial screen cursor picks up default Bar + blink immediately.
             ffi::ghostty_terminal_vt_write(term, b"\x1b[0 q".as_ptr(), 5);
-            // Scrollback is capped by bytes only: about 1 KB a 120-column line, so this keeps at
-            // least scrollback_lines up to ~240 columns. A line cap makes Ghostty free and zero
-            // a page each time the oldest one ages out, which was 59% of feeding plain output
+            // Scrollback is capped by bytes only (no line cap): a line cap makes Ghostty free and
+            // zero a page each time the oldest one ages out, which was 59% of feeding plain output
             // (69 MB/s against 306 MB/s with the byte cap alone); the byte cap reuses the page.
-            let max_bytes = scrollback_lines.saturating_mul(2048);
+            // Scaled to the terminal's column width instead of flat 2,048 B/line so 80-120 col
+            // panes retain ~10k lines (packages/gui-plugins/src/terminal/terminal.tsx) at 7-10 MiB
+            // rather than 20 MiB (20-30k lines).
             let _ = ffi::ghostty_terminal_set(
                 term,
                 GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
@@ -344,12 +375,14 @@ impl VtCore {
             has_selection: false,
             mutated_since_snapshot: true,
             selection_changed: false,
-            row_cache: HashMap::with_capacity(128),
-            row_lru: VecDeque::with_capacity(128),
+            row_cache: HashMap::new(),
+            row_lru: VecDeque::new(),
             last_viewport_rows: Vec::new(),
             search: std::ptr::null_mut(),
             finding: false,
             marks: Default::default(),
+            scrollback_lines,
+            scrollback_max_bytes: max_bytes,
             written: 0,
         };
         core.apply_theme_colors(&theme);
@@ -533,6 +566,13 @@ impl VtCore {
             cell_width: cw,
             cell_height: ch,
         };
+        let new_max = scrollback_max_bytes(self.scrollback_lines, cols, rows);
+        // Monotonic high-water: raise before reflow on widen, never lower on narrow so a transient
+        // split-pane drag cannot permanently prune soft-wrapped lines (idle LZ4 compression keeps
+        // cold pages shrunk regardless of width).
+        if new_max > self.scrollback_max_bytes {
+            self.apply_scrollback_max_bytes(new_max);
+        }
         // SAFETY: `self.term` is live, `&mut self` serializes terminal access, and no Rust
         // reference to `*self.cb` is live across this FFI call (the temporary `cb_mut()` borrow
         // above has ended), so synchronous callbacks may access `CallbackState` via `userdata`.
@@ -542,6 +582,69 @@ impl VtCore {
         self.mutated_since_snapshot = true;
         self.row_cache.clear();
         self.row_lru.clear();
+    }
+
+    fn apply_scrollback_max_bytes(&mut self, max_bytes: usize) {
+        self.scrollback_max_bytes = max_bytes;
+        // SAFETY: `self.term` was created in `VtCore::new` and is freed only in `Drop`;
+        // `&max_bytes` matches `size_t*` for `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES`.
+        unsafe {
+            let _ = ffi::ghostty_terminal_set(
+                self.term,
+                GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+                (&max_bytes as *const usize).cast(),
+            );
+        }
+    }
+
+    /// Opaque activity token bumped by `libghostty-vt` when scrollback compression work changes.
+    pub(crate) fn compression_activity(&self) -> u64 {
+        let mut activity = 0u64;
+        // SAFETY: `self.term` is live and `&mut activity` is a valid out-pointer for `uint64_t*`.
+        unsafe {
+            let _ = ffi::ghostty_terminal_compression_activity(self.term, &mut activity);
+        }
+        activity
+    }
+
+    /// Performs one bounded incremental LZ4 compression step on cold off-screen scrollback pages.
+    pub(crate) fn compress_incremental(&mut self) -> StepOutcome {
+        let mut res: c_int = GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
+        // SAFETY: `self.term` is live, `&mut self` serializes terminal access, and `&mut res`
+        // matches `GhosttyTerminalCompressionResult*` (`c_int*`).
+        let rc = unsafe {
+            ffi::ghostty_terminal_compress(
+                self.term,
+                GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL,
+                &mut res,
+            )
+        };
+        if rc != GHOSTTY_SUCCESS {
+            return StepOutcome::Unsupported;
+        }
+        match res {
+            GHOSTTY_TERMINAL_COMPRESSION_RESULT_PENDING => StepOutcome::Pending,
+            GHOSTTY_TERMINAL_COMPRESSION_RESULT_COMPLETE => StepOutcome::Complete,
+            _ => StepOutcome::Unsupported,
+        }
+    }
+
+    /// Whether off-screen `row_cache` currently holds cached rows or heap capacity.
+    pub(crate) fn has_cached_rows(&self) -> bool {
+        !self.row_cache.is_empty() || !self.row_lru.is_empty()
+    }
+
+    /// Releases off-screen cached `TerminalRow`s and shrinks backing tables while keeping
+    /// `last_viewport_rows` intact so tab switches and live redraws stay instant.
+    pub(crate) fn trim_row_cache(&mut self) {
+        if !self.row_cache.is_empty() || self.row_cache.capacity() > 0 {
+            self.row_cache.clear();
+            self.row_cache.shrink_to(0);
+        }
+        if !self.row_lru.is_empty() || self.row_lru.capacity() > 0 {
+            self.row_lru.clear();
+            self.row_lru.shrink_to(0);
+        }
     }
 
     pub fn scroll(&mut self, op: ScrollOp) {

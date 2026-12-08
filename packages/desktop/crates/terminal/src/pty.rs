@@ -3,7 +3,8 @@
 //!
 //! Every worker sleeps until it has something to do: a stream's worker on its channel, a
 //! persistent PTY's on its socket and channel together (`inbox.rs`). Neither wakes on a timer
-//! unless a program holds its frame (`?2026`) or a resize waits out its debounce.
+//! unless a program holds its frame (`?2026`), a resize waits out its debounce, or idle
+//! scrollback compression (`compress.rs`) is finishing a pass.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -15,6 +16,7 @@ use opencode_kit::client::Server;
 use parking_lot::Mutex;
 use rune::Waker;
 
+use crate::compress::{self, Compress};
 use crate::core::VtCore;
 use crate::inbox::{Inbox, SocketWait};
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,6 +27,7 @@ use crate::types::{
     GridPoint, KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent,
 };
 
+/// Matches official OpenCode's `persistedScrollbackRows` (`packages/gui-plugins/src/terminal/terminal.tsx`).
 pub const MAX_PERSIST_SCROLLBACK: usize = 2_000;
 /// The most output fed before the worker looks at its commands again.
 pub(crate) const COALESCE_BUDGET: Duration = Duration::from_millis(2);
@@ -52,6 +55,7 @@ impl Default for TerminalConfig {
             rows: 24,
             cell_w_px: 8,
             cell_h_px: 18,
+            // Matches official OpenCode's `scrollback: 10_000` (`packages/gui-plugins/src/terminal/terminal.tsx`).
             scrollback_lines: 10_000,
             theme: TerminalTheme::default(),
         }
@@ -489,6 +493,7 @@ pub(crate) fn build_core(
 pub(crate) struct Screen {
     pub(crate) core: VtCore,
     pub(crate) publish: Publish,
+    compress: Compress,
     /// Whether the emulator's own title changes name the tab; a session terminal's come from
     /// the server (`title_changed`).
     titles: bool,
@@ -496,7 +501,25 @@ pub(crate) struct Screen {
 
 impl Screen {
     pub(crate) fn new(core: VtCore, titles: bool) -> Screen {
-        Screen { core, publish: Publish::Current, titles }
+        let compress = Compress::new(core.compression_activity(), Instant::now());
+        Screen { core, publish: Publish::Current, compress, titles }
+    }
+
+    /// Earliest deadline owned by the screen (frame hold or idle scrollback compression).
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        [self.publish.deadline(), self.compress.deadline()].into_iter().flatten().min()
+    }
+
+    /// Advances the idle scrollback compression and off-screen `row_cache` trimming machine.
+    pub(crate) fn tick_idle(&mut self) {
+        compress::run(&mut self.compress, &mut self.core);
+    }
+
+    /// Re-arms idle compression after a formatter/selection read that may decompress pages without
+    /// advancing `libghostty-vt`'s activity token (`src/terminal/formatter.zig`).
+    pub(crate) fn note_history_read(&mut self) {
+        let (next, _) = self.compress.step(compress::Event::Decompressed { now: Instant::now() });
+        self.compress = next;
     }
 
     /// The emulator's events the UI hears (`titles` decides the title's).
@@ -601,12 +624,13 @@ fn find_frame_end(bytes: &[u8], end: &[u8]) -> Option<usize> {
 /// `out_bytes`, a resize to `resized`; `dirty` says the screen changed.
 pub(crate) fn apply_worker_cmd(
     cmd: WorkerCmd,
-    core: &mut VtCore,
+    screen: &mut Screen,
     shared: &SharedState,
     out_bytes: &mut Vec<u8>,
     resized: &mut Option<(u16, u16)>,
     dirty: &mut bool,
 ) -> bool {
+    let core = &mut screen.core;
     match cmd {
         WorkerCmd::WriteRaw(data) => out_bytes.extend_from_slice(&data),
         WorkerCmd::Key(key) => out_bytes.extend_from_slice(&core.encode_key(&key)),
@@ -616,12 +640,7 @@ pub(crate) fn apply_worker_cmd(
             core.scroll(op);
             *dirty = true;
         }
-        WorkerCmd::Resize {
-            cols,
-            rows,
-            cell_w_px,
-            cell_h_px,
-        } => {
+        WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px } => {
             core.resize(cols, rows, cell_w_px, cell_h_px);
             *resized = Some((cols.max(1), rows.max(1)));
             *dirty = true;
@@ -629,6 +648,7 @@ pub(crate) fn apply_worker_cmd(
         WorkerCmd::Select(op) => {
             core.select(op);
             *shared.selected_text.lock() = core.selected_text();
+            screen.note_history_read();
             *dirty = true;
         }
         WorkerCmd::SetTheme(theme) => {
@@ -638,9 +658,11 @@ pub(crate) fn apply_worker_cmd(
         }
         WorkerCmd::Persist(reply) => {
             let snap = shared.snapshot.lock().clone();
+            let buffer = core.serialize_vt_capped(MAX_PERSIST_SCROLLBACK);
+            screen.note_history_read();
             reply
                 .send(PersistedTerminal {
-                    buffer: core.serialize_vt_capped(MAX_PERSIST_SCROLLBACK),
+                    buffer,
                     cols: snap.cols,
                     rows: snap.rows,
                     scroll_y: snap.scrollbar.offset,
@@ -670,10 +692,13 @@ pub(crate) fn apply_worker_cmd(
             reply.send(core.hyperlink_at(col, row)).ok();
         }
         WorkerCmd::SelectionHtml(reply) => {
-            reply.send(core.selected_html()).ok();
+            let html = core.selected_html();
+            screen.note_history_read();
+            reply.send(html).ok();
         }
         WorkerCmd::ClearScrollback => {
             core.feed(b"\x1b[3J");
+            core.trim_row_cache();
             *dirty = true;
         }
         WorkerCmd::Interact | WorkerCmd::Break | WorkerCmd::Nudge | WorkerCmd::Show(_) => {}
@@ -695,11 +720,13 @@ fn run_stream_worker(
         return;
     };
     let mut screen = Screen::new(core, true);
+    let mut more = false;
 
     loop {
-        // Asleep until a command, output, or the end of a program's frame hold.
-        let first = match screen.publish.deadline() {
-            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+        // Asleep until a command, output, frame hold, or idle scrollback compression step.
+        let wait = if more { Some(Duration::ZERO) } else { screen.deadline().map(|at| at.saturating_duration_since(Instant::now())) };
+        let first = match wait {
+            Some(d) => match rx.recv_timeout(d) {
                 Ok(cmd) => Some(cmd),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -717,6 +744,7 @@ fn run_stream_worker(
         let burst = Instant::now();
         let mut fed = 0usize;
         let mut next = first;
+        more = false;
         while let Some(cmd) = next.take() {
             if let WorkerCmd::Output(chunk) = &cmd {
                 fed += chunk.len();
@@ -730,12 +758,13 @@ fn run_stream_worker(
                     dirty = true;
                 }
                 cmd => {
-                    if !apply_worker_cmd(cmd, &mut screen.core, &shared, &mut out_bytes, &mut resized, &mut dirty) {
+                    if !apply_worker_cmd(cmd, &mut screen, &shared, &mut out_bytes, &mut resized, &mut dirty) {
                         return;
                     }
                 }
             }
             if fed >= COALESCE_MAX_BYTES || burst.elapsed() >= COALESCE_BUDGET {
+                more = true;
                 break;
             }
             next = match rx.try_recv() {
@@ -758,6 +787,9 @@ fn run_stream_worker(
         }
         if let Some(reply) = show {
             screen.show(&shared, &waker, reply);
+        }
+        if !more {
+            screen.tick_idle();
         }
     }
 }
