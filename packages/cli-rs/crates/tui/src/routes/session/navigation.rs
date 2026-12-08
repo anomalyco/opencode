@@ -105,9 +105,11 @@ impl Inner {
         if !more {
             return;
         }
+        // Pages of `PAGE_SIZE` that drop the far pages past the mounted rows, as a scroll's do.
+        let keep = self.transcript.keep(tui);
         let load = match next {
-            true => tui.data.message_window(&session, Window::Newer, None),
-            false => tui.data.message_load_more(&session, LoadMore::default()).boxed().shared(),
+            true => tui.data.message_window(&session, Window::Newer, keep),
+            false => tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }).boxed().shared(),
         };
         tui.app.spawn(
             load,

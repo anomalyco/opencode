@@ -34,6 +34,9 @@ pub fn show(tui: &Tui, session: SessionID, on_move: OnMove) {
                 )))
             })
             .collect();
+        // The page of a prompt still loading when the Timeline closes moves nothing.
+        let (data, closed) = (tui.data.clone(), session.clone());
+        let on_close: Box<dyn FnOnce()> = Box::new(move || data.message_window_cancel(&closed));
         tui.dialogs.replace(
             move |cx| {
                 let mut props = SelectProps::new("Timeline", options.clone());
@@ -47,7 +50,7 @@ pub fn show(tui: &Tui, session: SessionID, on_move: OnMove) {
                 ))));
                 select::select(cx, props).0
             },
-            None,
+            Some(on_close),
             DialogOptions::new(DialogSize::Large).key(KEY),
         );
     });
@@ -79,8 +82,12 @@ fn open(tui: &Tui, session: SessionID, message: String, on_move: OnMove, jump: b
 /// not reach the newest.
 pub(crate) fn with_prompts(tui: &Tui, session: &SessionID, then: impl FnOnce(&Tui, Vec<Prompt>) + 'static) {
     let (loaded, cursor) = tui.data.read(|state| match history::reaches_tail(state, session) {
-        true => (prompts(state.messages(session)), state.older_messages(session).map(|cursor| Some(cursor.to_owned()))),
-        false => (Vec::new(), Some(None)),
+        true => {
+            let cursor = state.older_messages(session).map(|(cursor, asc)| Some((cursor.to_owned(), asc)));
+            (prompts(state.messages(session)), cursor)
+        }
+        // The prompts in the inbox come after every listed one, as their rows at the tail do.
+        false => (prompts(&history::pending_rows(state, session)), Some(None)),
     });
     let Some(cursor) = cursor else { return then(tui, loaded) };
     let (client, session) = (tui.data.client().clone(), session.clone());
@@ -98,7 +105,7 @@ pub(crate) fn with_prompts(tui: &Tui, session: &SessionID, then: impl FnOnce(&Tu
 pub(crate) async fn older_prompts(
     pages: &impl Pages,
     session: &SessionID,
-    cursor: Option<String>,
+    cursor: Option<(String, bool)>,
     loaded: Vec<Prompt>,
 ) -> Result<Vec<Prompt>, Error> {
     let mut older = Vec::new();

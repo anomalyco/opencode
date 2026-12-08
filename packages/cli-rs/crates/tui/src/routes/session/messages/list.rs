@@ -798,6 +798,11 @@ impl Transcript {
         self.0.grow(tui, down)
     }
 
+    /// The oldest and newest message of the mounted rows (see [`opencode_store::LoadMore::keep`]).
+    pub fn keep(&self, tui: &Tui) -> Option<Keep> {
+        self.0.keep(tui)
+    }
+
     pub fn to_tail(&self, tui: &Tui) {
         self.clear_resize_pin();
         self.0.show(tui, Start::Tail, None);
@@ -1787,8 +1792,11 @@ impl Inner {
     /// The background hint and the revert banner after the rows.
     fn trailing(&self, tui: &Tui, visible: &Visible<'_>, keys: &Keys) {
         self.background.update(visible.lookup.visible, keys.background.as_deref(), errors::now());
+        // Short of the tail, the loaded messages end before what a staged revert takes back: its banner would count none.
+        let detached = self.model.borrow().detached;
         let revert = visible
             .info
+            .filter(|_| !detached)
             .and_then(|info| info.revert.as_ref())
             .map(|revert| (revert.message_id.as_str(), revert.files.as_deref().unwrap_or_default()));
         let width = usize::from(self.model.borrow().content_width(tui));

@@ -419,6 +419,11 @@ impl State {
     /// True while the loaded messages stop short of the newest (a reader paged away from the tail): live events then
     /// change the loaded messages but add none, and [`crate::Data::message_latest`] reads the newest page again.
     pub fn has_newer_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> bool {
+        self.sessions.get(session.as_ref()).is_some_and(|session| session.newer.is_some() || session.reattaching)
+    }
+
+    /// The loaded messages stop short of the newest and no head read replaces them: live events add no rows.
+    pub(crate) fn beyond_tail(&self, session: &(impl AsRef<str> + ?Sized)) -> bool {
         self.sessions.get(session.as_ref()).is_some_and(|session| session.newer.is_some())
     }
 
@@ -460,7 +465,7 @@ impl State {
     pub(crate) fn insert_message(&mut self, session: &SessionID, item: SessionMessageInfo) {
         // A session the store found missing shows nothing, whatever arrives late (model O9). A new row is newer than
         // a window that stops short of the newest.
-        if self.is_missing(session) || !self.follows(session) || self.has_newer_messages(session) {
+        if self.is_missing(session) || !self.follows(session) || self.beyond_tail(session) {
             return;
         }
         let key = self.sessions.entry(session);
@@ -483,7 +488,8 @@ impl State {
             return;
         }
         let id = SessionMessageID(item.id().to_owned());
-        let beyond = self.has_newer_messages(session) && !self.outbox.contains(item.id());
+        // Not even this client's own submission: it would sit after the page the reader looks at.
+        let beyond = self.beyond_tail(session);
         let transcript = self.transcript_mut(session);
         if transcript.contains(&id.0) {
             transcript.upsert(item);
@@ -687,6 +693,7 @@ impl State {
         let paged = record.cursor.is_some() == next.is_some() && record.transcript.is_some();
         record.cursor = next;
         record.cursor_asc &= kept_cursor;
+        record.reattaching = false;
         let transcript = record.transcript.get_or_insert_default();
         // Like TS `reconcile`: the same IDs in the same order only update the changed messages.
         let same = paged
@@ -1119,7 +1126,7 @@ impl State {
     }
 
     /// `session.revert.committed`: drops messages at or after the boundary.
-    pub(crate) fn revert_messages(&mut self, session: &SessionID, to: &SessionMessageID) {
+    pub(crate) fn revert_messages(&mut self, session: &SessionID, to: &SessionMessageID, effects: &mut Vec<Effect>) {
         let Some(key) = self.sessions.key(session) else { return };
         let record = &mut self.sessions[key];
         let Some(transcript) = record.transcript.as_mut() else { return };
@@ -1127,6 +1134,16 @@ impl State {
         transcript.truncate(position);
         if let Anchor::Prefix(n) = &mut record.anchored {
             *n = (*n).min(position);
+        }
+        // Short of the tail, the newer cursor names a message the revert removed: what is left reaches the new tail,
+        // or nothing is left and the newest page replaces it.
+        if record.newer.is_some() {
+            record.anchored = Anchor::Prefix(position);
+            if position == 0 {
+                (record.anchored, record.cursor, record.cursor_asc) = (Anchor::None, None, false);
+            }
+            self.add_cuts(key, Vec::new());
+            self.follow_tail(key, effects);
         }
         self.touch_key(key, Touched::SHAPE);
     }
@@ -1535,6 +1552,8 @@ pub(crate) fn page_cuts(
 pub(crate) struct WindowRead {
     pub(crate) session: SessionID,
     pub(crate) incarnation: u64,
+    /// The session's `window_read` while this read is current.
+    pub(crate) token: u64,
     /// The newer cursor it reads from, and whether its pages list oldest first; `None` reads a page that replaces the
     /// loaded messages.
     pub(crate) cursor: Option<(String, bool)>,
@@ -1609,13 +1628,27 @@ impl State {
         window: &Window,
         keep: Option<Keep>,
     ) -> Option<WindowRead> {
-        let record = self.sessions.get(session)?;
         let cursor = match window {
-            Window::Newer => Some(record.newer.clone()?),
+            Window::Newer => Some(self.sessions.get(session)?.newer.clone()?),
             _ => None,
         };
+        let token = self.token();
+        let record = self.sessions.get_mut(session)?;
+        record.window_read = token;
         let around = matches!(window, Window::Around(_));
-        Some(WindowRead { session: session.clone(), incarnation: record.incarnation, cursor, around, keep })
+        Some(WindowRead { session: session.clone(), incarnation: record.incarnation, token, cursor, around, keep })
+    }
+
+    /// Whether the window read `token` of `session` is still current: `End`, a later window read or a cancel ends it.
+    pub(crate) fn window_current(&self, session: &SessionID, token: u64) -> bool {
+        self.sessions.get(session).is_some_and(|record| record.window_read == token)
+    }
+
+    /// Ends the window read of `session` in flight, if any: it publishes nothing.
+    pub(crate) fn cancel_window(&mut self, session: &SessionID) {
+        if let Some(record) = self.sessions.get_mut(session) {
+            record.window_read = 0;
+        }
     }
 
     /// Publishes a page `read` fetched, unless the window moved meanwhile. The first page replaces the loaded messages,
@@ -1630,11 +1663,12 @@ impl State {
     ) {
         let session = &read.session;
         let Some(key) = self.sessions.key(session) else { return };
-        let record = &self.sessions[key];
+        let record = &mut self.sessions[key];
         let moved = read.cursor.as_ref().is_some_and(|cursor| record.newer.as_ref() != Some(cursor));
-        if record.incarnation != read.incarnation || moved {
+        if record.incarnation != read.incarnation || record.window_read != read.token || moved {
             return;
         }
+        record.window_read = 0;
         let asc = !read.around && read.cursor.as_ref().is_none_or(|(_, asc)| *asc);
         let (older, newer) = (page.cursor.previous.flatten(), page.cursor.next.flatten());
         let (older, newer) = if asc { (older, newer) } else { (newer, older) };
@@ -1692,19 +1726,49 @@ impl State {
     }
 
     /// Returns a window that stops short of the tail to the newest page (`End`), from one head read that replaces it.
+    /// A window read still in flight (`Home`, the Timeline's page) ends too, so it cannot land after.
     pub(crate) fn reattach(&mut self, session: &SessionID, effects: &mut Vec<Effect>) {
-        let Some(key) = self.sessions.key(session).filter(|key| self.sessions[*key].newer.is_some()) else { return };
+        let Some(key) = self.sessions.key(session) else { return };
         let record = &mut self.sessions[key];
-        (record.anchored, record.cursor, record.cursor_asc) = (Anchor::None, None, false);
+        record.window_read = 0;
+        if record.newer.is_none() && !record.reattaching {
+            return;
+        }
+        (record.anchored, record.cursor, record.cursor_asc, record.reattaching) = (Anchor::None, None, false, true);
         record.cuts.clear();
         self.follow_tail(key, effects);
-        self.touch_key(key, Touched::SHAPE);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `End` ends a `Home` still in flight, and a revert that removes the page a window stops at returns it to the
+    /// tail, from a head read.
+    #[test]
+    fn end_and_a_revert_return_a_window_to_the_tail() {
+        let (mut state, session) = (State::default(), SessionID::from("ses_a"));
+        state.transcript_mut(&session).append(message("tail"));
+        let page = |ids: &mut dyn Iterator<Item = usize>| -> SessionMessagesResponse {
+            let data: Vec<_> = ids.map(|n| message(&format!("m{n:03}"))).collect();
+            SessionMessagesResponse {
+                data,
+                cursor: SessionMessagesResponseCursor { next: Some(Some("c".into())), previous: None },
+            }
+        };
+        let home = state.begin_window(&session, &Window::First, None).unwrap();
+        state.reattach(&session, &mut Vec::new());
+        state.complete_window(home, page(&mut (0..60)), &mut Vec::new());
+        assert!(state.message(&session, "tail").is_some() && !state.has_newer_messages(&session));
+        let home = state.begin_window(&session, &Window::First, None).unwrap();
+        state.complete_window(home, page(&mut (0..60)), &mut Vec::new());
+        assert!(state.beyond_tail(&session));
+        let mut effects = Vec::new();
+        state.revert_messages(&session, &SessionMessageID("m030".into()), &mut effects);
+        assert!(!state.beyond_tail(&session) && matches!(effects[..], [Effect::Messages(_)]));
+        assert_eq!(state.messages(&session).len(), 30);
+    }
 
     fn message(id: &str) -> SessionMessageInfo {
         serde_json::from_value(serde_json::json!({ "id": id, "type": "user", "text": "", "time": { "created": 1 } }))

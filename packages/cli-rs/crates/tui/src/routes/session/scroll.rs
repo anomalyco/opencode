@@ -444,8 +444,9 @@ impl Inner {
 
     pub(super) fn to_bottom(&self, tui: &Tui) {
         self.clear_navigation();
+        // A window short of the tail stays so until the newest page lands, and "Jump to latest" with it.
         if let Some(session) = self.transcript.session() {
-            drop(tui.data.message_latest(&session));
+            tui.app.spawn(tui.data.message_latest(&session), bind!(self.this, |inner, _, _| inner.update_away()));
         }
         self.transcript.to_tail(tui);
         self.away.set(false);

@@ -357,7 +357,7 @@ impl Data {
     /// `State::publish_head`.
     pub fn message_sync(&self, session: &SessionID) -> Task<()> {
         // A window that stops short of the tail stays where the reader paged to, until `message_latest`.
-        if self.read(|state| state.has_newer_messages(session)) {
+        if self.read(|state| state.beyond_tail(session)) {
             return futures_util::future::ready(Ok(())).boxed().shared();
         }
         self.sync(Read::Session(session.as_str(), SessionRead::Messages), State::begin_messages)
@@ -383,6 +383,10 @@ impl Data {
                 // The server lists no page around a message: read pages newest first, keeping only the one with it.
                 input = MessageListInput { limit: Some(200), order: None, ..input };
                 loop {
+                    let (session, token) = (read.session.clone(), read.token);
+                    if !remote.call(move |data| data.read(|state| state.window_current(&session, token))).await? {
+                        return Ok(());
+                    }
                     let page = remote.media().message_list(&input).await.map_err(Error::new)?;
                     if page.data.iter().any(|item| item.id() == id) {
                         return remote.call(move |data| data.complete(Completion::Window(read, page), |_| {})).await;
@@ -396,6 +400,11 @@ impl Data {
             let page = remote.media().message_list(&input).await.map_err(Error::new)?;
             remote.call(move |data| data.complete(Completion::Window(read, page), |_| {})).await
         })
+    }
+
+    /// Ends the window read of `session` in flight, if any (a Timeline closed before its page came).
+    pub fn message_window_cancel(&self, session: &SessionID) {
+        self.write(|state| state.cancel_window(session));
     }
 
     /// Returns the loaded messages of `session` to the tail (`End`) when they stop short of it, from one read of the

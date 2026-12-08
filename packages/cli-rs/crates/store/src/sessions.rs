@@ -77,6 +77,11 @@ pub(crate) struct Session {
     pub(crate) newer: Option<(String, bool)>,
     /// Where the transcript may be cut: the edges of the pages it holds.
     pub(crate) cuts: Vec<Cut>,
+    /// A head read replaces a window that stopped short of the tail (`End`): readers still see it as short of the
+    /// tail until the read publishes.
+    pub(crate) reattaching: bool,
+    /// The token of the window read in flight (`Home`, a newer page, the Timeline's page); 0 when none is current.
+    pub(crate) window_read: u64,
     /// How much of `transcript` is anchored to `cursor`.
     pub(crate) anchored: Anchor,
     /// An older-page load runs.
@@ -214,6 +219,8 @@ impl Session {
             cursor_asc: _,
             newer,
             cuts,
+            reattaching: _,
+            window_read: _,
             anchored,
             loading,
             pending,
@@ -443,11 +450,11 @@ impl State {
     }
 
     /// The cursor of the page before the loaded messages of `session`, while older ones remain and the loaded ones
-    /// reach the newest: a `session.message.list` from it, of any type, lists what the loaded messages leave out, newest
-    /// first.
-    pub fn older_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> Option<&str> {
+    /// reach the newest, and whether its pages list oldest first: a `session.message.list` from it, of any type, lists
+    /// what the loaded messages leave out, from `cursor.previous` on when oldest first, else from `cursor.next`.
+    pub fn older_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> Option<(&str, bool)> {
         let session = self.sessions.get(session.as_ref())?;
-        session.cursor.as_deref().filter(|_| !session.cursor_asc && session.newer.is_none())
+        session.cursor.as_deref().filter(|_| session.newer.is_none()).map(|cursor| (cursor, session.cursor_asc))
     }
 
     pub fn status(&self, id: &(impl AsRef<str> + ?Sized)) -> SessionStatus {
@@ -525,7 +532,7 @@ impl State {
         session.head_read = None;
         session.transcript = None;
         (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
-        session.cuts = Vec::new();
+        (session.cuts, session.reattaching, session.window_read) = (Vec::new(), false, 0);
         session.anchored = Anchor::None;
         session.loading = false;
         session.pending = Vec::new();
@@ -580,7 +587,7 @@ impl State {
         session.message_load = None;
         session.head_read = None;
         (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
-        session.cuts = Vec::new();
+        (session.cuts, session.reattaching, session.window_read) = (Vec::new(), false, 0);
         session.anchored = Anchor::None;
         session.loading = false;
         if let Some(transcript) = &mut session.transcript {
@@ -765,7 +772,7 @@ impl State {
         self.edit_info(id, |info| info.revert = None);
     }
 
-    pub(crate) fn on_revert_committed(&mut self, data: &SessionRevertCommittedData) {
+    pub(crate) fn on_revert_committed(&mut self, data: &SessionRevertCommittedData, effects: &mut Vec<Effect>) {
         let id = &data.session_id;
         self.on_revert_cleared(id);
         // The projector also deletes inbox items enqueued at or after the boundary, without a
@@ -774,7 +781,7 @@ impl State {
         self.sessions[key].pending.retain(|item| item.id() < data.to.as_str());
         self.touch_key(key, Touched::PENDING);
         self.end_transcript(key);
-        self.revert_messages(id, &data.to);
+        self.revert_messages(id, &data.to, effects);
     }
 
     pub(crate) fn on_execution_started(&mut self, id: &SessionID, effects: &mut Vec<Effect>) {

@@ -231,8 +231,8 @@ fn first_loads_the_history_and_jump_to_latest_returns() {
     let (x, y) = position(&screen, "Jump to latest");
     h.app.click(x as u16 + 2, y as u16);
     h.app.advance(Duration::from_millis(1));
-    let screen = h.wait_for("Answer 30 three.");
-    assert!(!screen.contains("Jump to latest"), "{screen}");
+    h.wait_for("Answer 30 three.");
+    h.wait_gone("Jump to latest");
 }
 
 #[test]
