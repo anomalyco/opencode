@@ -12,6 +12,8 @@ use crate::routes::session::history::{self, Pages};
 
 pub type OnMove = Rc<dyn Fn(&Tui, String)>;
 
+const KEY: &str = "timeline";
+
 /// A prompt as `(id, title, created)`; a title is the text on one line.
 pub(crate) type Prompt = (String, String, f64);
 
@@ -46,13 +48,14 @@ pub fn show(tui: &Tui, session: SessionID, on_move: OnMove) {
                 select::select(cx, props).0
             },
             None,
-            DialogOptions::new(DialogSize::Large),
+            DialogOptions::new(DialogSize::Large).key(KEY),
         );
     });
 }
 
 /// Shows the actions of prompt `message` once the store holds it. A prompt older than the loaded messages loads the
-/// older pages first, as `Home` does, and the transcript then jumps to it (`jump`), as moving onto it would have.
+/// older pages first, as `Home` does, and the transcript then jumps to it (`jump`), as moving onto it would have,
+/// unless the Timeline closed meanwhile.
 fn open(tui: &Tui, session: SessionID, message: String, on_move: OnMove, jump: bool) {
     let (loaded, more) =
         tui.data.read(|state| (state.message(&session, &message).is_some(), state.has_more_messages(&session)));
@@ -60,7 +63,8 @@ fn open(tui: &Tui, session: SessionID, message: String, on_move: OnMove, jump: b
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore { all: true, ..LoadMore::default() }),
             bind!(tui, |tui, _, result| match result {
-                Ok(()) => open(&tui, session, message, on_move, true),
+                Ok(()) if tui.dialogs.key().as_deref() == Some(KEY) => open(&tui, session, message, on_move, true),
+                Ok(()) => {}
                 Err(error) => tui.toasts.error(error.tui_message()),
             }),
         );

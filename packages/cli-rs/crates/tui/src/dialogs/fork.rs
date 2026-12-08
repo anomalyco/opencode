@@ -45,7 +45,8 @@ pub fn show(tui: &Tui, session: SessionID, message: Option<String>, on_move: OnM
     });
 }
 
-/// Open the fork with the selected prompt ready to edit. A prompt older than the loaded messages comes from the server.
+/// Open the fork with the selected prompt ready to edit. A prompt older than the loaded messages comes from the server
+/// first; when it can't, the fork fails as one the server refused does.
 fn fork(tui: &Tui, session: SessionID, message: Option<String>) {
     pending(tui);
     let loaded =
@@ -59,7 +60,7 @@ fn fork(tui: &Tui, session: SessionID, message: Option<String>) {
     tui.app.spawn(
         async move {
             let fetched = match get {
-                Some(get) => client.session_message_get(&get).await.ok(),
+                Some(get) => Some(client.session_message_get(&get).await?),
                 None => None,
             };
             client.session_fork(&input).await.map(|info| (info, fetched))
