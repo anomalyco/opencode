@@ -557,8 +557,9 @@ Point OpenCode at a Kong route that runs the [AI Proxy](https://developer.konghq
 Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves it, without `/chat/completions`. Run
 `/connect`, select Kong AI Gateway, and enter the route URL, your key and the header Kong's
 [key-auth](https://developer.konghq.com/plugins/key-auth/) plugin reads it from: `apikey` unless the route sets other
-`key_names`. You can also provide `KONG_API_KEY` and `KONG_BASE_URL` to the OpenCode server; that key goes in the
-`apikey` header.
+`key_names`. You can also provide `KONG_API_KEY` and `KONG_BASE_URL` to the OpenCode server. A key from
+`KONG_API_KEY` or `settings.apiKey` always goes in the `apikey` header; for a route with another key-auth header, use
+`/connect` or set that header in `headers`.
 
 Kong has no endpoint that lists models. When a route answers `GET <route>/models` with an OpenAI model list, as Kong's
 guides set up for clients that need one, OpenCode adds those models and refreshes them every 10 minutes. Otherwise list
