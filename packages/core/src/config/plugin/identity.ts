@@ -6,44 +6,37 @@ import { FetchHttpClient } from "effect/http"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
+import { Integration } from "../../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 
-// Registers each OpenID Connect identity as an integration with one OAuth method, so one sign-in in /connect covers
-// every provider and MCP server that names it. Command identities need no sign-in.
+// A provider that uses an OpenID Connect identity offers "Sign in with <identity>" first among its own sign-in
+// methods, under its own name. The credential is the identity's, so one sign-in connects every provider and MCP server
+// that uses it. Command identities need no sign-in. The identity has no entry of its own.
 export const Plugin = define({
   id: "opencode.config.identity",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const flags = yield* Flag.Service
+    const integrations = yield* Integration.Service
     const fetch = yield* FetchHttpClient.Fetch
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.integration.reload(), Identity.configured)
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, integrations.reload())
     yield* flags.changes().pipe(
       Stream.filter((changed) => changed.has("identities")),
-      Stream.runForEach(() => ctx.integration.reload()),
+      Stream.runForEach(() => integrations.reload()),
       Effect.forkScoped({ startImmediately: true }),
     )
-    yield* ctx.integration.transform((integrations) => {
+    yield* integrations.transform((editor) => {
       if (!flags.current().identities.enabled) return
-      for (const [id, identity] of Object.entries(Identity.configured(loaded.entries))) {
-        if (identity.type !== "oidc") continue
-        const integrationID = Identity.integrationID(id)
-        integrations.update(integrationID, (integration) => {
-          integration.name = identity.name
+      const identities = Identity.configured(loaded.entries)
+      for (const [providerID, provider] of Identity.providers(loaded.entries)) {
+        const identity = identities[provider.identity]
+        if (identity?.type !== "oidc") continue
+        const integrationID = Integration.ID.make(providerID)
+        editor.update(integrationID, (integration) => {
+          if (provider.name) integration.name = provider.name
         })
-        integrations.method.update({
-          integrationID,
-          method: { id: Identity.METHOD, type: "oauth", label: identity.name },
-          authorize: () =>
-            Effect.gen(function* () {
-              const { IdentityOidc } = yield* Effect.promise(() => import("../../identity/oidc.js"))
-              return yield* IdentityOidc.authorize({ id, identity, methodID: Identity.METHOD })
-            }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
-          // Refuses a credential issued for another issuer or client under this ID.
-          refresh: (credential) =>
-            Effect.gen(function* () {
-              const { IdentityOidc } = yield* Effect.promise(() => import("../../identity/oidc.js"))
-              return yield* IdentityOidc.refresh(identity, credential)
-            }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+        editor.method.update(Identity.signIn({ integrationID, id: provider.identity, identity, fetch }), {
+          first: true,
         })
       }
     })

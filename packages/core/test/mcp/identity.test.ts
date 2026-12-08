@@ -2,6 +2,8 @@ import { describe, expect } from "bun:test"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Effect, Layer } from "effect"
+import { ConfigIdentity } from "@opencode/schema/config/identity"
+import { identityProvider } from "../fixture/oidc"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
 import { DIRECTORIES, remote, until, world } from "./harness"
@@ -67,11 +69,9 @@ describe("MCP identities", () => {
       expect(yield* place.settled("jira")).toEqual({ status: "connected" })
       expect(seen.length).toBeGreaterThan(0)
       expect(seen.every((value) => value === "Bearer t1")).toBe(true)
-      // The server registers no OAuth integration of its own and points clients at the identity's.
+      // A command identity needs no sign-in, so the server registers none.
       expect(registered).toEqual([])
-      expect((yield* place.mcp.servers()).find((item) => item.name === "jira")?.integrationID).toBe(
-        Identity.integrationID("vault"),
-      )
+      expect((yield* place.mcp.servers()).find((item) => item.name === "jira")?.integrationID).toBeUndefined()
     }),
   )
 
@@ -187,7 +187,7 @@ describe("MCP identities", () => {
       const place = yield* (yield* world).open({ ...configuration(true), integration: integration(registered) })
       const server_ = () => place.mcp.servers().pipe(Effect.map((list) => list.find((item) => item.name === "jira")))
       expect(yield* place.settled("jira")).toEqual({ status: "connected" })
-      expect((yield* server_())?.integrationID).toBe(Identity.integrationID("vault"))
+      expect((yield* server_())?.integrationID).toBeUndefined()
       expect(registered).toEqual([])
 
       // Off: the server signs in with its own OAuth, which nobody has done.
@@ -199,7 +199,72 @@ describe("MCP identities", () => {
       // On again: back to the identity's token.
       yield* place.configure(configuration(true))
       const back = yield* until("the identity's sign-in", server_(), (item) => item?.status.status === "connected")
-      expect(back?.integrationID).toBe(Identity.integrationID("vault"))
+      expect(back?.integrationID).toBeUndefined()
+    }),
+  )
+
+  it.live("signs in through the identity's shared sign-in, offered alike by the server and a provider", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      const server = yield* serve({ era: "modern" })
+      server.intercept((request) =>
+        request.headers.get("authorization")?.startsWith("Bearer access-")
+          ? undefined
+          : new Response(null, { status: 401 }),
+      )
+      const identity = { type: "oidc", name: "Acme SSO", issuer: idp.issuer, client_id: "opencode" } as const
+      const place = yield* (yield* world).open({
+        flags,
+        integration: "real",
+        identities: { acme: identity },
+        servers: { jira: remote(server.url, { oauth: undefined, identity: "acme" }) },
+      })
+      expect(yield* place.settled("jira")).toMatchObject({ status: "needs_auth" })
+      const jira = (yield* place.mcp.servers()).find((item) => item.name === "jira")?.integrationID
+      if (!jira) throw new Error("Expected the server's integration")
+      const method = {
+        id: Integration.MethodID.make("identity:acme"),
+        type: "oauth" as const,
+        label: "Sign in with Acme SSO",
+      }
+      expect((yield* place.integrations.get(jira))?.methods).toEqual([method])
+
+      // A provider that uses the same identity offers the same sign-in.
+      const provider = Integration.ID.make("acme-ai")
+      yield* place.integrations.transform((editor) =>
+        editor.method.update(
+          Identity.signIn({ integrationID: provider, id: "acme", identity: new ConfigIdentity.Oidc(identity), fetch }),
+          { first: true },
+        ),
+      )
+      const attempt = yield* place.integrations.oauth.connect({ integrationID: provider, methodID: method.id })
+      yield* Effect.promise(() => fetch(attempt.url))
+      yield* until(
+        "the sign-in",
+        place.integrations.oauth.status({ integrationID: provider, attemptID: attempt.attemptID }),
+        (status) => status.status !== "pending",
+      )
+
+      // One sign-in through the provider connects the server too.
+      expect(yield* until("the server", place.status("jira"), (status) => status?.status === "connected")).toEqual({
+        status: "connected",
+      })
+      const shared = { type: "credential", label: "alice@acme.test · Acme SSO", experimental: { identity: "Acme SSO" } }
+      expect((yield* place.integrations.get(jira))?.connections).toMatchObject([shared])
+      expect((yield* place.integrations.get(provider))?.connections).toMatchObject([shared])
+
+      // Signing out through the server signs the provider out as well.
+      const [connection] = (yield* place.integrations.get(jira))?.connections ?? []
+      if (connection?.type !== "credential") throw new Error("Expected the shared sign-in")
+      yield* place.integrations.connection.remove(connection.id)
+      expect(yield* until("sign-out", place.status("jira"), (status) => status?.status === "needs_auth")).toMatchObject(
+        {
+          status: "needs_auth",
+          error: expect.stringContaining("Sign in to Acme SSO in /connect."),
+        },
+      )
+      expect((yield* place.integrations.get(provider))?.connections).toEqual([])
     }),
   )
 })

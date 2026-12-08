@@ -6940,6 +6940,8 @@ pub struct ConnectionCredentialInfo {
     pub method: ConnectionCredentialInfoMethod,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ConnectionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ProviderInfoExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

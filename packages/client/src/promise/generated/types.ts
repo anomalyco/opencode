@@ -990,6 +990,7 @@ export type ConnectionCredentialInfo = {
   label: string
   method: "key" | "oauth" | "external"
   status?: ConnectionStatus
+  experimental?: { identity?: string }
 }
 
 export type ConnectionEnvInfo = { type: "env"; name: string; status?: ConnectionStatus }

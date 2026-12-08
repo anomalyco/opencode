@@ -170,8 +170,8 @@ export interface Open extends Configuration {
   readonly permission?: Layer.Layer<Permission.Service>
   readonly directory?: string
   readonly flags?: string
-  /** Registers OAuth servers as integrations; a stub that accepts every registration by default. */
-  readonly integration?: Layer.Layer<Integration.Service>
+  /** Registers OAuth servers as integrations; a stub that accepts every registration by default, or the real one. */
+  readonly integration?: Layer.Layer<Integration.Service> | "real"
   /** Where local servers run; the host by default. */
   readonly environment?: Layer.Layer<Environment.Service>
   /** Wraps the Location's KV service, for ordering and failure probes. */
@@ -227,6 +227,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
         AppNodeBuilder.build(
           LayerNode.group([
             Mcp.node,
+            Integration.node,
             KV.node,
             Form.node,
             Skill.node,
@@ -262,7 +263,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
             ),
             Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory })))),
             Environment.node.replace(input.environment ?? hostEnvironmentLayer),
-            Integration.node.replace(input.integration ?? integration()),
+            ...(input.integration === "real" ? [] : [Integration.node.replace(input.integration ?? integration())]),
           ],
         ),
         scope,
@@ -282,6 +283,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
       return {
         directory,
         mcp,
+        integrations: Context.get(context, Integration.Service),
         kv: Context.get(context, KV.Service),
         forms: Context.get(context, Form.Service),
         skills: Context.get(context, Skill.Service),

@@ -9,6 +9,7 @@ import { Clock, Context, Duration, Effect, Layer, Option, Predicate, Schema } fr
 import { FetchHttpClient } from "effect/http"
 import { ChildProcess } from "effect/process"
 import { Config } from "./config.js"
+import { ConfigIntegration } from "./config/integration.js"
 import { Credential } from "./credential.js"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { Flag } from "./flag.js"
@@ -107,16 +108,75 @@ export const invalidated = (credential: Credential.OAuth): Credential.OAuth => (
 })
 
 const decodeClaims = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ exp: Schema.optional(Schema.Number) })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      exp: Schema.optional(Schema.Number),
+      email: Schema.optional(Schema.String),
+      preferred_username: Schema.optional(Schema.String),
+      name: Schema.optional(Schema.String),
+    }),
+  ),
 )
+const claims = (jwt: string) =>
+  Option.getOrUndefined(decodeClaims(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")))
 
 /** The `exp` claim of a JWT in milliseconds, or undefined for a token that isn't a JWT or has none. Not verified. */
 export const expiry = (jwt: string) => {
-  const exp = Option.getOrUndefined(
-    decodeClaims(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")),
-  )?.exp
+  const exp = claims(jwt)?.exp
   return exp === undefined ? undefined : exp * 1000
 }
+
+/**
+ * The sign-in a provider or MCP server that uses an `oidc` identity offers, as "Sign in with <name>". However many
+ * integrations offer it, the credential is stored once for the identity, so they connect and sign out together.
+ */
+export const signIn = (input: {
+  readonly integrationID: Integration.ID
+  readonly id: string
+  readonly identity: ConfigIdentity.Oidc
+  readonly fetch: typeof globalThis.fetch
+}): Integration.OAuthImplementation => {
+  const identity = input.identity
+  const oidc = Effect.promise(() => import("./identity/oidc.js"))
+  return {
+    integrationID: input.integrationID,
+    method: {
+      id: Integration.MethodID.make(`identity:${input.id}`),
+      type: "oauth",
+      label: `Sign in with ${identity.name}`,
+    },
+    identity: { integrationID: integrationID(input.id), name: identity.name },
+    authorize: () =>
+      oidc.pipe(
+        Effect.flatMap(({ IdentityOidc }) => IdentityOidc.authorize({ id: input.id, identity, methodID: METHOD })),
+        Effect.provideService(FetchHttpClient.Fetch, input.fetch),
+      ),
+    // Refuses a credential issued for another issuer or client under this ID.
+    refresh: (credential) =>
+      oidc.pipe(
+        Effect.flatMap(({ IdentityOidc }) => IdentityOidc.refresh(identity, credential)),
+        Effect.provideService(FetchHttpClient.Fetch, input.fetch),
+      ),
+    label: (credential) => {
+      const idToken = credential.metadata?.idToken
+      const person = typeof idToken === "string" ? claims(idToken) : undefined
+      const who = person?.email ?? person?.preferred_username ?? person?.name
+      return who ? `${who} · ${identity.name}` : identity.name
+    },
+  }
+}
+
+/** The providers config names an identity for, with the name config gives each; later documents win. */
+export const providers = (entries: readonly Entry[]) =>
+  new Map(
+    entries.flatMap((entry) =>
+      entry.type === "document" && !(entry instanceof ConfigIntegration.Document)
+        ? Object.entries(entry.info.providers ?? {}).flatMap(([id, provider]) =>
+            provider.identity ? [[id, { identity: provider.identity, name: provider.name }] as const] : [],
+          )
+        : [],
+    ),
+  )
 
 const layer = Layer.effect(
   Service,

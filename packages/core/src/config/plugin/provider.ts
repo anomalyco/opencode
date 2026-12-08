@@ -30,12 +30,13 @@ export const Plugin = define({
       Stream.runForEach(() => ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))),
       Effect.forkScoped({ startImmediately: true }),
     )
-    // A provider that names an identity sends that identity's token and has no integration of its own.
+    // A provider that names an identity sends that identity's token. Its sign-in is the identity's (see
+    // ConfigIdentityPlugin), so it gets no key method of its own, and no entry when it has no integration of its own.
     const identity = (item: ConfigProvider.Info) => (flags.current().identities.enabled ? item.identity : undefined)
     yield* ctx.integration.transform((integrations) => {
       for (const [id, provider] of configuredProviders(loaded.entries)) {
-        if (identity(provider)) continue
         const integrationID = id
+        if (identity(provider) && !integrations.get(integrationID)) continue
         if (!integrations.get(integrationID)) {
           integrations.method.update({
             integrationID,
