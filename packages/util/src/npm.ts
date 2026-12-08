@@ -69,11 +69,9 @@ export async function isInstallablePackage(pkg: string) {
 }
 
 /**
- * What `pkg` installs, spelled one way per source so it compares with anything else normalized here: a registry
- * package's name (for an alias, the real package's), a local source's absolute path, a hosted Git repository's
- * lowercase shortcut (`github:acme/plugin`), or another Git or URL source without credentials, `..` or host case
- * (`git+https://example.com/plugin.git`). A Git ref (`v1.2.0`, `semver:^1`) comes apart as `ref`. Undefined when npm
- * can't parse it.
+ * What `pkg` installs: a registry package's name (for an alias, the real package's), a local source's absolute path,
+ * or a Git or URL source as npm records it (`github:acme/plugin`, `git+https://…`), which no package name or path
+ * matches. Undefined when npm can't parse it.
  */
 export async function installs(pkg: string) {
   const { default: npa } = await import("npm-package-arg")
@@ -81,22 +79,10 @@ export async function installs(pkg: string) {
     const result = npa(pkg)
     // npm only aliases registry packages, as `name@npm:<spec>`.
     const spec = result.type === "alias" ? npa(result.rawSpec.slice("npm:".length)) : result
-    if (spec.registry) return spec.name ? { source: spec.name } : undefined
+    if (spec.registry) return spec.name ?? undefined
     // Arborist resolves a local spec against the working directory too, so this is the path it installs.
-    if (spec.type === "file" || spec.type === "directory")
-      return spec.fetchSpec ? { source: spec.fetchSpec } : undefined
-    if (!spec.saveSpec) return
-    const hash = spec.saveSpec.indexOf("#")
-    const ref = spec.type === "git" && hash >= 0 ? spec.saveSpec.slice(hash + 1) : undefined
-    if (spec.hosted)
-      return spec.hosted.user && spec.hosted.project
-        ? { source: `${spec.hosted.type}:${spec.hosted.user}/${spec.hosted.project}`.toLowerCase(), ref }
-        : undefined
-    if (!spec.fetchSpec) return
-    // An scp-style `git@host:path` becomes `ssh://host/path`.
-    const url = new URL(spec.fetchSpec.replace(/^(?:[^@/]+@)?([^:/]+):(?!\/)/, "ssh://$1/"))
-    const source = `${url.protocol}//${url.host.toLowerCase()}${url.pathname}${url.search}`
-    return { source: spec.type === "git" ? `git+${source}` : source, ref }
+    if (spec.type === "file" || spec.type === "directory") return spec.fetchSpec ?? undefined
+    return spec.saveSpec ?? undefined
   } catch {
     return
   }

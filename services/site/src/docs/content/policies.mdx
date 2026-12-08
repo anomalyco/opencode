@@ -200,16 +200,11 @@ delivers; its own policies keep applying either way.
 | `skill.use`  | A [skill](/skills) by its ID                                      |
 | `plugin.use` | A [plugin](/plugins) by unversioned package name or absolute path |
 
-A Git plugin is matched by its repository, however either side spells it:
-`https://github.com/acme/plugin`, `github:acme/plugin`, `acme/plugin` and
-`git@github.com:acme/plugin.git` all name the same plugin. A resource without a ref
-covers every ref, and one with a ref, such as `github:acme/plugin#v1.2.0`, covers only
-that ref. Wildcards are matched after that normalization, so
-`https://github.com/acme/*` covers every repository under `acme` and nothing else. A
-`file:` or other local plugin is matched by its absolute path, and an npm alias by the
-package it installs. A resource npm can't read as a plugin source, such as `@acme`, is
-logged as a warning; as an allow it matches nothing, and as a deny it matches by its
-text.
+A Git or URL plugin is matched by its full source as npm records it, such as
+`github:acme/plugin`, and a `file:` or other local plugin by its absolute path. Allow
+these by their exact source, since a wildcard over a URL is not a safe boundary. For
+example, a plugin listed as `https://github.com/acme/plugin` is allowed by
+`git+https://github.com/acme/plugin.git`. An npm alias is matched by the package it installs.
 
 ```jsonc
 {

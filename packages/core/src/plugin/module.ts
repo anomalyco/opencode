@@ -15,7 +15,6 @@ import type { Generation } from "../plugin.js"
 import { PluginPromise } from "./promise.js"
 import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
-import { Wildcard } from "../util/wildcard.js"
 import { Watcher } from "../filesystem/watcher.js"
 
 export const make = Effect.fn("PluginModule.make")(function* () {
@@ -25,7 +24,6 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const runPromise = yield* FiberSet.makeRuntimePromise()
   const changes = yield* PubSub.unbounded<void>()
   const watched = new Set<string>()
-  const warned = new Set<string>()
   const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
     if (watched.has(file)) return
     watched.add(file)
@@ -49,64 +47,21 @@ export const make = Effect.fn("PluginModule.make")(function* () {
       options?: { readonly install?: boolean },
     ) =>
       Effect.gen(function* () {
-        const policies = ManagedPolicy.statements(yield* config.entries()).filter(
-          (policy) => policy.action === "plugin.use",
-        )
-        const rules = yield* Effect.promise(() =>
-          Promise.all(policies.map(async (policy) => ({ ...policy, canonical: await canonical(policy.resource) }))),
-        )
-        for (const rule of rules.filter((rule) => !rule.canonical && !warned.has(rule.resource))) {
-          warned.add(rule.resource)
-          yield* Effect.logWarning("configuration normalization diagnostic", {
-            path: "$.policies",
-            kind: "invalid",
-            action: `npm can't parse plugin.use resource ${rule.resource}; as an allow it matches nothing, as a deny its text`,
-          })
-        }
+        const policies = ManagedPolicy.statements(yield* config.entries())
         const target = path.isAbsolute(operation.target)
-          ? { source: operation.target }
+          ? operation.target
           : yield* Effect.promise(() => Npm.installs(operation.target))
         // A spec npm can't parse names nothing a rule could match, so any plugin.use deny blocks it.
         const denied =
           target === undefined
-            ? rules.some((rule) => rule.effect === "deny")
-            : rules.findLast((rule) => matches(rule, target, operation.target))?.effect === "deny"
+            ? policies.some((policy) => policy.action === "plugin.use" && policy.effect === "deny")
+            : ManagedPolicy.decision(policies, "plugin.use", target) === "deny"
         if (denied) return { blocked: true as const }
         return yield* load(operation, sources, watch, options)
       }),
     changes: () => Stream.fromPubSub(changes),
   }
 })
-
-type Canonical = { readonly source: string; readonly ref?: string }
-
-const wildcard = "__wildcard__"
-
-// npm doesn't parse `*` everywhere a rule may put it (`https://github.com/acme/*`), so a placeholder stands in.
-async function canonical(resource: string) {
-  const swapped = await Npm.installs(resource.replaceAll("*", wildcard))
-  // A bare `*` only parses as itself.
-  if (!swapped) return Npm.installs(resource)
-  return { source: swapped.source.replaceAll(wildcard, "*"), ref: swapped.ref?.replaceAll(wildcard, "*") }
-}
-
-// Allows match only the canonical source, so a rule without a ref covers every ref and one with a ref only that ref.
-// Denies also match their text against the spec as written, its canonical source and its name cut at the last `@`.
-function matches(
-  rule: { readonly effect: string; readonly resource: string; readonly canonical?: Canonical },
-  target: Canonical,
-  spec: string,
-) {
-  const canonical =
-    rule.canonical !== undefined &&
-    Wildcard.match(target.source, rule.canonical.source) &&
-    (rule.canonical.ref === undefined || Wildcard.match(target.ref ?? "", rule.canonical.ref))
-  if (canonical || rule.effect === "allow") return canonical
-  const version = spec.lastIndexOf("@")
-  return [spec, target.source, version > 0 ? spec.slice(0, version) : spec].some((input) =>
-    Wildcard.match(input, rule.resource),
-  )
-}
 
 // A local plugin's directory (or legacy standalone file), where clients resolve its other parts.
 export function source(target: string, version?: string): Source {
