@@ -46,6 +46,7 @@ import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
 import { Image } from "./image.js"
+import { Mime } from "./mime.js"
 import { Permission } from "./permission.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -205,17 +206,24 @@ const layer = Layer.effect(
     type NormalizedItem = Tool.Content | "decode" | "size"
     const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
       const normalized = yield* Effect.forEach(content, (item): Effect.Effect<NormalizedItem> => {
-        if (item.type !== "file" || !item.mime.startsWith("image/")) return Effect.succeed(item)
+        if (item.type !== "file") return Effect.succeed(item)
+        const declared = Mime.essence(item.mime)
+        if (!declared.startsWith("image/")) return Effect.succeed(item)
         const base64 = /^data:[^,]*;base64,(.*)$/s.exec(item.uri)?.[1]
         if (base64 === undefined) return Effect.succeed(item)
-        const resource = item.name ?? `${item.mime} tool output`
-        return image.normalize(resource, { uri: resource, content: base64, encoding: "base64", mime: item.mime }).pipe(
+        if (!Mime.isValidBase64(base64)) return Effect.succeed("decode" as const)
+        const detected = Mime.detectMediaFromBase64(base64)
+        if (detected !== undefined && !detected.startsWith("image/")) return Effect.succeed("decode" as const)
+        const mime = detected ?? declared
+        const fallback = mime === item.mime ? item : { ...item, uri: `data:${mime};base64,${base64}`, mime }
+        const resource = item.name ?? `${mime} tool output`
+        return image.normalize(resource, { uri: resource, content: base64, encoding: "base64", mime }).pipe(
           Effect.map((result) => ({
             ...item,
             uri: `data:${result.mime};base64,${result.content}`,
             mime: result.mime,
           })),
-          Effect.catchTag("Image.ResizerUnavailableError", () => Effect.succeed(item)),
+          Effect.catchTag("Image.ResizerUnavailableError", () => Effect.succeed(fallback)),
           Effect.catchTag("Image.DecodeError", () => Effect.succeed("decode" as const)),
           Effect.catchTag("Image.SizeError", () => Effect.succeed("size" as const)),
         )
