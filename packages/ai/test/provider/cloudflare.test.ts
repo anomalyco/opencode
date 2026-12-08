@@ -252,13 +252,18 @@ describe("Cloudflare", () => {
     }),
   )
 
-  it.effect("replays tool-call-only assistant messages with empty content for models that reject null", () =>
+  it.effect("replays tool-call-only assistant messages with empty content", () =>
     Effect.gen(function* () {
-      const provider = CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "test-token" })
-      const content = (modelID: string) =>
+      const workers = CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "test-token" })
+      const gateway = CloudflareAIGateway.cloudflareAIGateway({
+        accountId: "test-account",
+        gatewayId: "test-gateway",
+        apiKey: "test-token",
+      })
+      const content = (model: ReturnType<typeof workers.model>) =>
         compileRequest(
           ai.request({
-            model: provider.model(modelID),
+            model,
             messages: [
               Message.user("Weather?"),
               Message.assistant([ToolCallPart.make({ id: "call_1", name: "weather", input: {} })]),
@@ -267,8 +272,9 @@ describe("Cloudflare", () => {
           }),
         ).pipe(Effect.map((prepared) => (prepared.body.messages as Array<{ content: unknown }>)[1]?.content))
 
-      expect(yield* content("@cf/openai/gpt-oss-120b")).toBe("")
-      expect(yield* content("@cf/zai-org/glm-5.3")).toBeNull()
+      expect(yield* content(workers.model("@cf/qwen/qwen3.8-27b"))).toBe("")
+      expect(yield* content(gateway.model("workers-ai/@cf/openai/gpt-oss-120b"))).toBe("")
+      expect(yield* content(gateway.model("xai/grok-4.6"))).toBeNull()
     }),
   )
 

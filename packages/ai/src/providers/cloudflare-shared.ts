@@ -43,16 +43,13 @@ export const runBaseURL = (input: AccountURL, provider: string, name: string): A
   return `${url.slice(0, -"/v1".length)}/run`
 }
 
-// These Workers AI models reject `content: null` on a replayed assistant message that only carries tool calls.
-const REQUIRE_ASSISTANT_CONTENT = new Set([
-  "@cf/ibm-granite/granite-4.0-h-micro",
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-  "@cf/openai/gpt-oss-120b",
-  "@cf/openai/gpt-oss-20b",
-])
+/**
+ * Workers AI validates assistant `content` as a string and rejects the `null` that OpenAI Chat sends on a replayed
+ * tool-call-only message. The AI Gateway routes Workers AI models under a `workers-ai/` prefix.
+ */
+export const workersAICompatibility = { requireAssistantContent: true }
 
-/** Workers AI chat compatibility by model ID, with or without the AI Gateway's `workers-ai/` prefix. */
-export const workersAICompatibility = (modelID: string) =>
-  REQUIRE_ASSISTANT_CONTENT.has(modelID.replace(/^workers-ai\//, "")) ? { requireAssistantContent: true } : {}
+export const gatewayCompatibility = (modelID: string) =>
+  modelID.startsWith("workers-ai/") ? workersAICompatibility : {}
 
 export * as CloudflareShared from "./cloudflare-shared.js"
