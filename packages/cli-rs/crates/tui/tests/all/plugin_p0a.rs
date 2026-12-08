@@ -214,8 +214,8 @@ fn a_hidden_composer_is_not_read_or_edited() {
     let form = serde_json::json!({ "id": "frm_1", "sessionID": "ses_a", "title": "Deploy settings", "fields": field });
     let permission = serde_json::json!({ "id": "per_1", "sessionID": "ses_a", "action": "shell", "resources": ["ls -la"], "save": [] });
     let rows = [
-        ("/api/session/ses_a/form", serde_json::json!({ "data": [form] }), "Deploy settings"),
-        ("/api/session/ses_a/permission", serde_json::json!({ "data": [permission] }), "ls -la"),
+        ("/api/form", support::list("/project", serde_json::json!([form])), "Deploy settings"),
+        ("/api/permission/request", support::list("/project", serde_json::json!([permission])), "ls -la"),
     ];
     for (path, value, shown) in rows {
         let setup = serving(session_route(), vec![(path, value)]);

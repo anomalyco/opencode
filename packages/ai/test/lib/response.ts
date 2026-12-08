@@ -1,3 +1,4 @@
+import { expect } from "bun:test"
 import { AI } from "../../src/effect.js"
 import { Effect, Stream } from "effect"
 import type { StreamOptions } from "../../src/route/client.js"
@@ -14,3 +15,9 @@ export const generateResponse = (request: LLMRequest, options?: StreamOptions) =
     if (response) return response
     return yield* Effect.die(new Error("The stream ended without a finish event"))
   })
+
+export const expectUsage = (response: LLMResponse) => {
+  expect(response.usage?.inputTokens).toBeGreaterThan(0)
+  expect(response.usage?.outputTokens).toBeGreaterThan(0)
+  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
+}

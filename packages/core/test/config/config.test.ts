@@ -1,7 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
-import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { Duration, Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
@@ -74,7 +74,7 @@ function testLayer(
     ),
   )
   const built = AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
-    Config.node.replace(Config.configured({ system: false, ...options })),
+    Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5), ...options })),
     Location.node.replace(locationLayer),
     Global.node.replace(Global.layerWith({ config: globalDirectory, home: path.join(globalDirectory, "home") })),
     Credential.node.replace(credentialNode),
@@ -259,6 +259,39 @@ describe("Config", () => {
     ),
   )
 
+  it.live("loads the project .opencode inside the global config directory when it is the location", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = AbsolutePath.make(path.join(tmp.path, "global"))
+        const project = AbsolutePath.make(path.join(global, ".opencode"))
+        return Effect.promise(async () => {
+          await fs.mkdir(project, { recursive: true })
+          await fs.mkdir(path.join(tmp.path, ".opencode"), { recursive: true })
+          await fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ shell: "global" }))
+          await fs.writeFile(path.join(project, "opencode.json"), JSON.stringify({ shell: "project" }))
+          // The global dir is also the server's base configuration, so its ancestors stay out.
+          await fs.writeFile(path.join(tmp.path, "opencode.json"), JSON.stringify({ shell: "ancestor" }))
+          await fs.writeFile(path.join(tmp.path, ".opencode", "opencode.json"), JSON.stringify({ shell: "ancestor" }))
+        }).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const entries = yield* config.entries()
+              expect(entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))).toEqual([
+                global,
+                project,
+              ])
+              expect(entries.flatMap((entry) => (entry.type === "document" ? [entry.info.shell] : []))).toEqual([
+                "global",
+                "project",
+              ])
+            }).pipe(Effect.provide(testLayer(global, global))),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("discovers the global config directory once when the project walk reaches it", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
@@ -362,17 +395,45 @@ describe("Config", () => {
   )
 
   test("resolves the system configuration directory per platform", () => {
-    expect(ConfigDiscovery.systemDirectory("darwin", {})).toBe(
-      AbsolutePath.make("/Library/Application Support/opencode"),
-    )
-    expect(ConfigDiscovery.systemDirectory("linux", {})).toBe(AbsolutePath.make("/etc/opencode"))
-    expect(ConfigDiscovery.systemDirectory("win32", { ProgramData: "D:\\ProgramData" })).toBe(
-      AbsolutePath.make(path.join("D:\\ProgramData", "opencode")),
-    )
-    expect(ConfigDiscovery.systemDirectory("win32", {})).toBe(
-      AbsolutePath.make(path.join("C:\\ProgramData", "opencode")),
-    )
+    expect(ConfigDiscovery.systemDirectory("darwin")).toBe(AbsolutePath.make("/Library/Application Support/opencode"))
+    expect(ConfigDiscovery.systemDirectory("linux")).toBe(AbsolutePath.make("/etc/opencode"))
   })
+
+  it.effect("resolves the Windows system directory from the Windows directory, never the environment", () =>
+    withEnv({ ProgramData: "D:\\Redirected", ALLUSERSPROFILE: "D:\\Redirected", SystemDrive: "D:" }, () =>
+      Effect.sync(() =>
+        expect(ConfigDiscovery.systemDirectory("win32", () => "E:\\WINDOWS")).toBe(
+          AbsolutePath.make("E:\\ProgramData\\opencode"),
+        ),
+      ),
+    ),
+  )
+
+  test("checks per-user managed preferences only for a name that is one path segment", () => {
+    const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
+    expect(ConfigDiscovery.preferencePaths("alex")).toEqual([
+      AbsolutePath.make("/Library/Managed Preferences/alex/ai.opencode.managed.plist"),
+      machine,
+    ])
+    for (const user of ["", ".", "..", "../../tmp/evil", "a/b", "a\0b"]) {
+      expect(ConfigDiscovery.preferencePaths(user)).toEqual([machine])
+    }
+  })
+
+  // Only macOS reads the account, from its user database. Bun reads $USER at launch, so a child process gets a forged one.
+  ;(process.platform === "darwin" ? test : test.skip)(
+    "reads the managed preferences account from the effective user, never $USER",
+    async () => {
+      const script = `const { ConfigHost } = await import("#config-host"); console.log(ConfigHost.userName())`
+      const forged = { ...process.env, USER: "../../tmp/evil", LOGNAME: "../../tmp/evil" }
+      expect(
+        await Bun.$`${process.execPath} -e ${script}`
+          .cwd(path.join(import.meta.dirname, "../.."))
+          .env(forged)
+          .text(),
+      ).toBe(await Bun.$`/usr/bin/id -un`.text())
+    },
+  )
 
   test("strips MDM payload metadata from managed preferences", () => {
     expect(
@@ -858,8 +919,8 @@ describe("Config", () => {
               path.join(global, "skills", "demo", "SKILL.md"),
               path.join(global, "opencode.json.bak"),
             ])
-            // Outlasts the 100 ms reload debounce; proving no reload needs a wait.
-            yield* Effect.sleep("250 millis")
+            // Outlasts the 5 ms reload debounce; proving no reload needs a wait.
+            yield* Effect.sleep("50 millis")
             expect(counter.reloads).toBe(before)
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
           }).pipe(
@@ -994,7 +1055,7 @@ describe("Config", () => {
           }).pipe(
             Effect.provide(
               AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
-                Config.node.replace(Config.configured({ system: false })),
+                Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5) })),
                 Location.node.replace(
                   Layer.succeed(
                     Location.Service,

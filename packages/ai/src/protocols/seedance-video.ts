@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
-import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 // One Ark API (`/contents/generations/tasks`) served by Volcengine Ark in China and BytePlus ModelArk elsewhere.
@@ -252,7 +252,7 @@ const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
             totalTokens: task.usage.total_tokens ?? undefined,
             video: ProviderShared.tokenFlow(undefined, task.usage.completion_tokens),
           }),
-    providerMetadata: {
+    native: {
       [context.model.provider]: {
         taskId: context.token,
         model: task.model ?? undefined,

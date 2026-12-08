@@ -1,3 +1,4 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
@@ -154,7 +155,7 @@ describe("Stream diagnostics", () => {
         id: "test",
         provider: "openai",
         api: {
-          ...model.api,
+          ...internal(model.api),
           transport: HttpTransport.httpJson({ framing: { id: "failure", frame: () => Stream.fail(failure) } }),
         },
       })

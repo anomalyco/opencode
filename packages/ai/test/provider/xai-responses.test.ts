@@ -6,7 +6,6 @@ import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import * as ProviderShared from "../../src/protocols/shared.js"
 import { XAIResponses } from "../../src/protocols/xai-responses.js"
-import { RequestExecutor } from "../../src/route/executor.js"
 import {
   WebSocketTransport,
   type ChannelCheckpoint,
@@ -14,7 +13,7 @@ import {
 } from "../../src/route/transport/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
-import { fixedResponse } from "../lib/http.js"
+import { fixedResponse, noHttp } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
@@ -131,7 +130,7 @@ describe("xAI Responses route", () => {
       expect(response.message.content.find((part) => part.type === "reasoning")).toMatchObject({
         type: "reasoning",
         text: "Considering.",
-        providerMetadata: { xai: { itemId: "reasoning_1", reasoningEncryptedContent: "opaque" } },
+        native: { xai: { itemId: "reasoning_1", reasoningEncryptedContent: "opaque" } },
       })
     }),
   )
@@ -167,7 +166,7 @@ describe("xAI Responses route", () => {
 
       expect(response.reasoning).toBe("Considering.")
       expect(response.message.content.find((part) => part.type === "reasoning")).toMatchObject({
-        providerMetadata: { xai: { itemId: "reasoning_1", reasoningEncryptedContent: "opaque" } },
+        native: { xai: { itemId: "reasoning_1", reasoningEncryptedContent: "opaque" } },
       })
     }),
   )
@@ -186,7 +185,7 @@ describe("xAI Responses route", () => {
                 name: "x_search",
                 result: { type: "json", value: item },
                 providerExecuted: true,
-                providerMetadata: { xai: { itemId: "x_search_1" } },
+                native: { xai: { itemId: "x_search_1" } },
               },
             ]),
           ],
@@ -214,7 +213,7 @@ describe("xAI Responses route", () => {
               name: item.type,
               result: { type: "json", value: item },
               providerExecuted: true,
-              providerMetadata: { xai: { itemId: item.id } },
+              native: { xai: { itemId: item.id } },
             }),
           ),
         }),
@@ -244,19 +243,7 @@ describe("xAI Responses route", () => {
       })
       const error = yield* ai
         .generate(ai.request({ model, prompt: "Hello" }), { webSocket })
-        .pipe(
-          Effect.provide(
-            AI.layer.pipe(
-              Layer.provide(
-                Layer.succeed(
-                  RequestExecutor.Service,
-                  RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
-                ),
-              ),
-            ),
-          ),
-          Effect.flip,
-        )
+        .pipe(Effect.provide(AI.layer.pipe(Layer.provide(noHttp))), Effect.flip)
 
       expect(error.reason._tag).toBe("ProviderInternal")
       expect(error.message).toContain("Argument not supported: instructions and previous_response_id together")
@@ -321,11 +308,11 @@ describe("xAI Responses route", () => {
         name: "x_search",
         input: { query: "news" },
         providerExecuted: true,
-        providerMetadata: { xai: { itemId: "x_search_1" } },
+        native: { xai: { itemId: "x_search_1" } },
       })
       expect(response.events.find((event) => event.type === "tool-result")).toMatchObject({
         result: { type: "json", value: item },
-        providerMetadata: { xai: { itemId: "x_search_1" } },
+        native: { xai: { itemId: "x_search_1" } },
       })
     }),
   )

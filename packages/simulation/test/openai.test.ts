@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Effect, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { HttpClientError } from "effect/http/HttpClientError"
@@ -15,7 +14,7 @@ test("encodes every simulated provider event as OpenAI SSE", async () => {
         { type: "finish", reason: "stop" },
       ),
   }
-  const url = new URL(OpenAIChat.DEFAULT_BASE_URL + OpenAIChat.PATH)
+  const url = new URL(SimulationOpenAI.DEFAULT_BASE_URL + SimulationOpenAI.PATH)
   const request = HttpClientRequest.post(url).pipe(HttpClientRequest.bodyJsonUnsafe({ model: "gpt-5" }))
   const matched = SimulationOpenAI.route(provider).match(request, url)
   if (!matched) throw new Error("The simulated OpenAI route did not match")
@@ -43,7 +42,7 @@ test("encodes provider-neutral partial tool input as OpenAI deltas", async () =>
         { type: "finish", reason: "tool-calls" },
       ),
   }
-  const url = new URL(OpenAIChat.DEFAULT_BASE_URL + OpenAIChat.PATH)
+  const url = new URL(SimulationOpenAI.DEFAULT_BASE_URL + SimulationOpenAI.PATH)
   const request = HttpClientRequest.post(url).pipe(HttpClientRequest.bodyJsonUnsafe({ model: "gpt-5" }))
   const matched = SimulationOpenAI.route(provider).match(request, url)
   if (!matched) throw new Error("The simulated OpenAI route did not match")
@@ -64,7 +63,7 @@ test("encodes provider-neutral partial tool input as OpenAI deltas", async () =>
 
 test("rejects malformed intercepted OpenAI JSON as an HTTP client error", async () => {
   const provider: SimulatedProvider.Interface = { stream: () => Stream.empty }
-  const url = new URL(OpenAIChat.DEFAULT_BASE_URL + OpenAIChat.PATH)
+  const url = new URL(SimulationOpenAI.DEFAULT_BASE_URL + SimulationOpenAI.PATH)
   const request = HttpClientRequest.post(url).pipe(HttpClientRequest.bodyText("{"))
   const matched = SimulationOpenAI.route(provider).match(request, url)
   if (!matched) throw new Error("The simulated OpenAI route did not match")

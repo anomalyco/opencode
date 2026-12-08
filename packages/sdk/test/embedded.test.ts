@@ -2,7 +2,7 @@ import fs from "fs/promises"
 import path from "path"
 import { expect } from "bun:test"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestAI, TestLLM } from "@opencode/ai/testing"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
@@ -508,7 +508,7 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
     const model = LanguageModel.make({
       id: "workspace-test",
       provider: "test",
-      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
     })
     const client = TestLLM.testLayer({
       fallback: TestLLM.text("ready", "answer"),
@@ -611,7 +611,7 @@ it.live(
         const model = LanguageModel.make({
           id: "workspace-tool-test",
           provider: "test",
-          api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
         })
         // The first tool-advertising request selects the shell tool; everything else
         // (including title generation, which carries no tools) answers with text.
@@ -825,7 +825,7 @@ it.live(
     }),
 )
 
-// One-shot `at` triggers take a minimum 1s relative delay on the host's live clock.
+// Only a positive relative delay is required; the host's loop wakes at the due time.
 it.live(
   "embedded host runs scheduled automations",
   () =>
@@ -836,7 +836,7 @@ it.live(
         const created = yield* opencode.experimental.automation.create({
           sessionID: session.id,
           name: "embedded-once",
-          trigger: { type: "at", at: "in 1 second" },
+          trigger: { type: "at", at: "in 150 millis" },
           action: { type: "code", code: "return { state: { ran: true } }" },
         })
         const completed = yield* loaded(

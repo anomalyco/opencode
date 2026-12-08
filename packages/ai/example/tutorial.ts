@@ -5,7 +5,6 @@ import { AI, ai, LanguageModel, Media, Message, ProviderID, ToolRuntime } from "
 import { tool } from "@opencode/ai/effect"
 import { Api } from "../src/api.js"
 import { Auth } from "../src/route/auth.js"
-import { RequestExecutor } from "../src/route/executor.js"
 import { Framing } from "../src/route/framing.js"
 import { Protocol } from "../src/route/protocol.js"
 import { openai } from "@opencode/ai/providers"
@@ -166,18 +165,13 @@ const generateDynamicObject = ai.generate({
 // A protocol is the provider-native API shape: common request -> body, response
 // frames -> common events. This fake one turns text prompts into a JSON body
 // and treats every SSE frame as output text.
-const FakeBody = Schema.Struct({
-  model: Schema.String,
-  input: Schema.String,
-})
-type FakeBody = Schema.Schema.Type<typeof FakeBody>
+type FakeBody = { readonly model: string; readonly input: string }
 
 const FakeProtocol = Protocol.make<FakeBody, string, string, void>({
   // Protocol ids are open strings, so external packages can define their own
   // protocols without changing this package.
   id: "fake-echo",
   body: {
-    schema: FakeBody,
     from: (request) =>
       Effect.succeed({
         model: request.model.id,
@@ -204,7 +198,7 @@ const FakeApi = Api.http({
   protocol: FakeProtocol,
   path: "/v1/echo",
   framing: Framing.sse,
-}).with({ baseURL: "https://fake.local", auth: Auth.passthrough })
+}).with({ baseURL: "https://fake.local", auth: Auth.none })
 
 // A provider is created from settings before model selection; model selectors
 // accept ids only.
@@ -216,10 +210,10 @@ const FakeEcho = {
   }),
 }
 
-// 7. Run the fake provider offline. `RequestExecutor.middleware` sees every HTTP
+// 7. Run the fake provider offline. `AI.middleware` sees every HTTP
 // request before it is sent; here it answers with two SSE frames instead of
 // calling the network.
-const fakeExecutor = RequestExecutor.middleware((request) =>
+const fakeClients = AI.middleware((request) =>
   Effect.succeed(
     HttpClientResponse.fromWeb(
       request,
@@ -239,7 +233,7 @@ const generateFake = Effect.gen(function* () {
 // `Media.write` persists them through the Effect `FileSystem`.
 const generateImage = Effect.gen(function* () {
   const response = yield* ai.image.generate({
-    model: provider.model("gpt-image-1-mini", { api: "openai-images" }),
+    model: provider.image("gpt-image-1-mini", { api: "openai-images" }),
     prompt: "A flat black circle centered on a plain white background.",
     aspect: "1:1",
     // Exact pixel sizes and output formats are provider options.
@@ -253,8 +247,8 @@ const generateImage = Effect.gen(function* () {
   yield* Media.write(response.images[0], "tutorial-image.jpg").pipe(Effect.provide(NodeFileSystem.layer))
 })
 
-// Provide every modality client and the HTTP request executor once with
-// `AI.fetchLayer`; `AI.layerWith(executor)` swaps the executor, as the
+// Provide every modality client and its HTTP client once with
+// `AI.fetchLayer`; `AI.middleware` hooks every request, as the
 // fake example does. One example runs at a time so the tutorial does not spend
 // tokens on every path.
 const examples: Record<string, Effect.Effect<void, unknown, AI.Services>> = {
@@ -273,4 +267,4 @@ const name = process.argv[2] ?? "tools"
 if (!Object.hasOwn(examples, name))
   throw new Error(`Unknown example ${name}; pick one of ${Object.keys(examples).join(", ")}`)
 
-Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? AI.layerWith(fakeExecutor) : AI.fetchLayer)))
+Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? fakeClients : AI.fetchLayer)))

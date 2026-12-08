@@ -2,6 +2,8 @@ import { Database } from "@opencode/core/database/database"
 import { V1Migration } from "@opencode/core/database/v1-migration"
 import { App } from "@opencode/core/app"
 import { CodeModeApi } from "@opencode/core/codemode/api"
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { fetchLayer, httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
@@ -64,6 +66,7 @@ import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
 import { ServerPairing } from "./pairing"
+import { RemoteAccess } from "./remote-access"
 import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
 import { sessionLocationLayer } from "./middleware/session-location"
@@ -74,6 +77,9 @@ import type { EmbeddedRoutesOptions, ServerOptions } from "./options"
 const applicationServiceNodes = [
   App.node,
   CodeModeApi.node,
+  ServerHandoff.node,
+  // Read by the persistent PTY handoff, which saves running Code Mode scripts before the server stops.
+  CodeModeSnapshotFile.node,
   Global.node,
   FSUtil.node,
   Database.node,
@@ -257,6 +263,7 @@ function makeRoutes(
         Layer.provide(auth),
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
+        Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
         Layer.provideMerge(services),
         // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
         Layer.provideMerge(

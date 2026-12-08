@@ -18,5 +18,12 @@ export default defineApp({
     },
     { path: `/api/session/${id}/inbox`, json: { data: [] } },
   ],
-  steps: [{ checkpoint: "session", until: "Done." }],
+  steps: [
+    {
+      checkpoint: "session",
+      until: "Done.",
+      // The plugin's line puts the footer a row higher than `tests/all/app.rs` masks it (Q01-quiet-chrome).
+      masks: [{ x: 0, y: 27, width: 100, height: 1, reason: "the footer differs by design (Q01-quiet-chrome)" }],
+    },
+  ],
 })

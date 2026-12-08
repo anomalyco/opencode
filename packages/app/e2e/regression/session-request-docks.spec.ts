@@ -358,6 +358,15 @@ test.describe("question dock keys", () => {
     await input.fill(
       "A wrapping answer with enough text to take several lines when the question dock becomes narrow. ".repeat(3),
     )
+    // Focusing the field shows the custom answer's mark, which narrows the field as it grows in; measure once it has.
+    await input.evaluate((el) =>
+      Promise.all(
+        el
+          .closest('[data-slot="question-footer"]')!
+          .getAnimations({ subtree: true })
+          .map((animation) => animation.finished),
+      ),
+    )
 
     const wide = await input.evaluate((el) => el.clientHeight)
 

@@ -5,15 +5,14 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { randomUUID } from "node:crypto"
 import { Effect, Exit, Schema, Stream } from "effect"
 import { Environment } from "../../environment/index.js"
-import { paginate } from "../../environment/files.js"
 import { FileAccess } from "../../file-access.js"
 import { FileWrite } from "../../file-write.js"
 import { Flag } from "../../flag.js"
 import { Machines } from "../../machine/machines.js"
 import { Permission } from "../../permission.js"
+import { Workspace } from "../../workspace.js"
 
 const ListOutput = Schema.Struct({ machines: Schema.Array(Machines.Info) })
-const COPY_CHUNK_BYTES = 4 * 1024 * 1024
 
 const FileInput = Schema.Struct({
   from: Schema.String.annotate({
@@ -84,7 +83,14 @@ export const Plugin = {
           output: { from: source.resource, to: target.resource },
           content: `${move ? "Moved" : "Copied"} ${source.resource} to ${target.resource}.`,
         }
-        if (source.machine && target.machine && source.machine !== target.machine) {
+        // Two paired workers transfer directly; a workspace sandbox is not a machine on this home, so a transfer with
+        // one streams through the server instead.
+        if (
+          source.machine !== undefined &&
+          target.machine !== undefined &&
+          !Workspace.isID(source.machine) &&
+          !Workspace.isID(target.machine)
+        ) {
           yield* machines.copy(
             { machine: source.machine, path: source.absolute },
             { machine: target.machine, path: target.absolute },
@@ -121,7 +127,8 @@ export const Plugin = {
         )
         if (targetKind === "directory")
           return yield* new ToolFailure({ message: `Destination ${target.resource} is a directory, not a file.` })
-        const chunks = paginate(undefined, COPY_CHUNK_BYTES, (offset, length) =>
+        const policy = machines.transferPolicy({ source: source.machine, target: target.machine })
+        const chunks = Environment.paginate(undefined, policy.chunkBytes, (offset, length) =>
           Effect.map(source.environment.files.read(source.absolute, { offset, length }), (result) => result.bytes),
         )
         if (target.environment.files.writeStream) {
@@ -132,8 +139,8 @@ export const Plugin = {
         const temporary = target.environment.path.join(directory, `.opencode-copy-${randomUUID()}.tmp`)
         let created = false
         let moved = false
-        yield* Effect.gen(function* () {
-          yield* Stream.runForEach(chunks, (bytes) =>
+        const writeChunk = (bytes: Uint8Array) =>
+          policy.gateWrite(
             Effect.uninterruptible(
               Effect.suspend(() => {
                 const write = created
@@ -144,6 +151,8 @@ export const Plugin = {
               }),
             ),
           )
+        yield* Effect.gen(function* () {
+          yield* Stream.runForEach(chunks, writeChunk)
           if (!created) {
             yield* Effect.uninterruptible(
               Effect.suspend(() => {

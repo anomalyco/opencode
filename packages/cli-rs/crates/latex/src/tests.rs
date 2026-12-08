@@ -125,7 +125,10 @@ fn markdown(app: &TestApp, theme: &Theme, streaming: bool) -> Markdown {
         let (render, theme, fences) = (render.clone(), theme.clone(), Fences::default());
         renderers.register(
             language.clone(),
-            Rc::new(move |block| fences.render(block, &theme, |fence| render(&Dark, &fence))),
+            Rc::new(move |block| {
+                let render = render.clone();
+                fences.render(block, &theme, move |fence| render(&Dark, fence))
+            }),
         );
     }
     for render in setup.inline_math() {
@@ -176,7 +179,7 @@ fn markdown_math_renders() {
         ("Energy is $E=mc^2$ here.", "Energy is E = mc² here."),
         ("Then \\(\\alpha \\le \\frac{1}{2}\\) holds.", "Then α ≤ 1/2 holds."),
         ("A root $\\sqrt{x+1}$, a sum $\\sum_{i=1}^n i$.", "A root √(x + 1), a sum ∑ⁿᵢ₌₁ i."),
-        ("Broken $\\frac{1}{x$ here.", "Broken \\frac{1}{x here."),
+        ("Broken $\\frac{1}{x$ here.", "Broken $\\frac{1}{x$ here."),
         ("cost \\$5 and $x^2$ now", "cost $5 and x² now"),
         ("Text $x \\$ y$ after", "Text x$y after"),
         ("an $open formula", "an $open formula"),
@@ -215,7 +218,8 @@ fn streaming_inline_math_shows_once_closed() {
         assert!(frame.contains("Energy E = mc² now"), "{frame}");
     }
     assert!(frames[4].contains("and $x^"), "{}", frames[4]);
-    assert!(frames[5].contains("and x^ too"), "{}", frames[5]);
+    // TeX that does not render keeps its delimiters, as in TS.
+    assert!(frames[5].contains("and $x^$ too"), "{}", frames[5]);
 }
 
 fn stream(chunks: &[&str], stop: bool) -> Vec<String> {
@@ -309,7 +313,10 @@ fn removed_streaming_fences_leave_nothing_kept() {
         let (render, theme, fences) = (render.clone(), theme.clone(), Fences::new(Some(gone.clone())));
         renderers.register(
             language.clone(),
-            Rc::new(move |block| fences.render(block, &theme, |fence| render(&Dark, &fence))),
+            Rc::new(move |block| {
+                let render = render.clone();
+                fences.render(block, &theme, move |fence| render(&Dark, fence))
+            }),
         );
     }
     let syntax = opencode_ui::code::syntax_theme(&theme);

@@ -12,8 +12,6 @@ export function PromptMetadataRow(props: {
   model: string
   provider: string
   variant?: string
-  /** The model's selected speed; unset at its standard speed. */
-  speed?: string
   /** What the workspace's limits leave for the model, once it is running low. */
   limit?: { readonly text: string; readonly danger: boolean }
   muted: boolean
@@ -36,7 +34,6 @@ export function PromptMetadataRow(props: {
       model: props.model,
       provider: props.provider,
       variant: props.variant,
-      speed: props.speed,
       limit: props.limit?.text,
     })
   })
@@ -99,18 +96,6 @@ export function PromptMetadataRow(props: {
                 </>
               )}
             </Show>
-            <Show when={layout().speed}>
-              {(speed) => (
-                <>
-                  <text flexShrink={0} fg={fade(theme.text.muted, props.modelAlpha)}>
-                    ·
-                  </text>
-                  <text flexShrink={0} fg={fade(props.muted ? theme.text.muted : theme.text.base, props.modelAlpha)}>
-                    {speed()}
-                  </text>
-                </>
-              )}
-            </Show>
             <Show when={layout().limit ? props.limit : undefined}>
               {(limit) => (
                 <text
@@ -140,7 +125,6 @@ type Layout = {
   model: string
   provider?: string
   variant?: string
-  speed?: string
   limit?: string
 }
 
@@ -152,13 +136,12 @@ function promptMetadataLayout(input: {
   model: string
   provider: string
   variant?: string
-  speed?: string
   limit?: string
 }) {
   const agent = input.terminalWidth < 44 ? undefined : input.agent
   const provider = input.terminalWidth < 44 ? "" : input.provider
   const limit = input.limit
-  const selection = { variant: input.variant, speed: input.speed, limit }
+  const selection = { variant: input.variant, limit }
   const candidates: Layout[] = [
     { agent, auto: input.auto, model: input.model, provider, ...selection },
     { agent, model: input.model, provider, ...selection },
@@ -168,7 +151,7 @@ function promptMetadataLayout(input: {
   if (fit) return fit
 
   const prefix = agent ? `${agent} · ` : ""
-  const suffix = `${input.variant ? ` · ${input.variant}` : ""}${input.speed ? ` · ${input.speed}` : ""}${limit ? `  ${limit}` : ""}`
+  const suffix = `${input.variant ? ` · ${input.variant}` : ""}${limit ? `  ${limit}` : ""}`
   return {
     agent,
     model: Locale.truncateWidth(
@@ -186,7 +169,6 @@ function text(input: Layout) {
     ...(input.model ? [...(input.agent ? ["·"] : []), input.model] : []),
     ...(input.provider ? [input.provider] : []),
     ...(input.variant ? ["·", input.variant] : []),
-    ...(input.speed ? ["·", input.speed] : []),
     ...(input.limit ? [` ${input.limit}`] : []),
   ].join(" ")
 }

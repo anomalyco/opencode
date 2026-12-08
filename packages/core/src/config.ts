@@ -84,6 +84,7 @@ export const Options = Schema.Struct({
   claude: Schema.optional(Schema.Boolean),
   file: Schema.optional(Schema.String),
   content: Schema.optional(Schema.String),
+  debounce: Schema.optional(Schema.DurationFromString),
 })
 export type Options = typeof Options.Type
 
@@ -279,7 +280,7 @@ export const layer = (options?: Options) =>
         references: Set<string>,
       ) {
         const result = yield* processes
-          .run(ChildProcess.make("plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
+          .run(ChildProcess.make("/usr/bin/plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
             timeout: "10 seconds",
           })
           .pipe(Effect.flatMap(AppProcess.requireSuccess), Effect.option)
@@ -479,7 +480,7 @@ export const layer = (options?: Options) =>
       // Subscribe eagerly so synchronous watch readiness isn't dropped.
       const pendingReloads = yield* PubSub.subscribe(reloads)
       yield* Stream.fromSubscription(pendingReloads).pipe(
-        Stream.debounce("100 millis"),
+        Stream.debounce(options?.debounce ?? "100 millis"),
         Stream.runForEach(() =>
           reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause }))),
         ),
@@ -614,8 +615,10 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
-  if (patch.agents?.title?.model === undefined) return withShell
-  return applyTitleModelPatch(withShell, patch.agents.title.model)
+  const withTitle =
+    patch.agents?.title?.model === undefined ? withShell : applyTitleModelPatch(withShell, patch.agents.title.model)
+  if (patch.experimental?.mcp_apps === undefined) return withTitle
+  return editConfigJson(withTitle, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
 }
 
 function applyTitleModelPatch(text: string, model: string | null) {

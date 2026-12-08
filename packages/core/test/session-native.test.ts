@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { CompactionPart, LanguageModel, Message, ToolCallPart, Media, TextPart } from "@opencode/ai/effect"
-import { OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { CompactionPart, Message, ToolCallPart, Media, TextPart } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers/openai"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { Database } from "@opencode/core/database/database"
@@ -35,22 +35,11 @@ const stored = (messages: ReadonlyArray<Message>) => ({ messages: JSON.parse(JSO
 const decode = (checkpoint: { readonly native: { readonly messages: unknown } }) =>
   Schema.decodeUnknownSync(SessionHistory.NativeWindow)(checkpoint.native.messages)
 
-const model = SessionRunnerModel.resolved(
-  LanguageModel.make({
-    id: "deployment",
-    provider: "openai",
-    api: OpenAIResponses.api.with({
-      baseURL: "https://api.openai.com/v1",
-      metadataKey: "openai",
-      options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
-    }),
-  }),
-  {
-    capabilities: { tools: true, input: ["text"], output: ["text"] },
-    cost: [],
-    limit: { context: 128_000, output: 4096 },
-  },
-)
+const model = SessionRunnerModel.resolved(openai().model("deployment"), {
+  capabilities: { tools: true, input: ["text"], output: ["text"] },
+  cost: [],
+  limit: { context: 128_000, output: 4096 },
+})
 const target = model.ref
 const replacement = [
   Message.user("retained request"),
@@ -80,7 +69,7 @@ test("reads pre-2.0.15 checkpoint media without rewriting the stored payload", a
       media: { source: { type: "base64", data: "AQID", mediaType: "image/png" } },
       filename: "attachment.png",
       cache: { type: "ephemeral" },
-      providerMetadata: { openai: { detail: "high" } },
+      native: { openai: { detail: "high" } },
     },
     { type: "media", media: { source: { type: "base64", data: "BAUG", mediaType: "image/jpeg" } } },
   ])
@@ -216,11 +205,11 @@ test("a native window round-trips tools, opaque checkpoints and binary media thr
     Message.make({
       role: "user",
       content: [{ type: "text", text: "attachment" }],
-      providerMetadata: { openai: { itemId: undefined, type: "message", status: undefined, phase: undefined } },
+      native: { openai: { itemId: undefined, type: "message", status: undefined, phase: undefined } },
     }),
   ])
   expect(decode({ native: optionalMetadata })[0]).toMatchObject({
-    providerMetadata: { openai: { type: "message" } },
+    native: { openai: { type: "message" } },
   })
   expect(() =>
     decode({

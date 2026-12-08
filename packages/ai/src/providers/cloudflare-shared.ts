@@ -43,4 +43,13 @@ export const runBaseURL = (input: AccountURL, provider: string, name: string): A
   return `${url.slice(0, -"/v1".length)}/run`
 }
 
+/**
+ * Workers AI validates assistant `content` as a string and rejects the `null` that OpenAI Chat sends on a replayed
+ * tool-call-only message. The AI Gateway routes Workers AI models under a `workers-ai/` prefix.
+ */
+export const workersAICompatibility = { requireAssistantContent: true }
+
+export const gatewayCompatibility = (modelID: string) =>
+  modelID.startsWith("workers-ai/") ? workersAICompatibility : {}
+
 export * as CloudflareShared from "./cloudflare-shared.js"

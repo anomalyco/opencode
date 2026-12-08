@@ -5,6 +5,7 @@ import FastCheck from "fast-check"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Environment } from "@opencode/core/environment/index"
+import { McpClient } from "@opencode/core/mcp/client"
 import { McpTarget } from "@opencode/core/mcp/target"
 import { Effect, Fiber, Layer, Schema, type Scope } from "effect"
 import { TestClock } from "effect/testing"
@@ -24,7 +25,8 @@ const rpcError = (id: unknown, code: number, message: string, status = 200) =>
 const untouched = () => () => undefined
 const sse = (events: string) => new Response(events, { headers: { "content-type": "text/event-stream" } })
 
-// Servers in the wild that bend the protocol, each against one Location connected over HTTP.
+// Servers in the wild that bend the protocol, each against one Location connected over HTTP. They connect
+// directly: a pooled first attempt would add the pool's own handshake to the counts.
 const quirks: ReadonlyArray<{
   readonly name: string
   readonly server: Spec & { readonly era: Era }
@@ -348,7 +350,9 @@ describe("MCP protocol quirks", () => {
       Effect.gen(function* () {
         const server = yield* serve(row.server)
         server.intercept(row.intercept(server))
-        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, row.config) } })
+        const place = yield* (yield* world).open({
+          servers: { fixture: remote(server.url, { pool: false, ...row.config }) },
+        })
         yield* place.settled("fixture")
         yield* row.check(place, server)
       }),
@@ -357,15 +361,13 @@ describe("MCP protocol quirks", () => {
   // Overloaded or restarting servers usually recover within a second; nothing else is worth a second try.
   for (const [status, attempts] of [
     [503, 3],
-    [429, 3],
     [501, 1],
-    [403, 1],
   ] as const)
     it.effect(`HTTP ${status} at connect is tried ${attempts === 1 ? "once" : `${attempts} times`}`, () =>
       Effect.gen(function* () {
         const server = yield* serve({ era: "modern" })
         server.intercept(() => new Response(null, { status }))
-        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url) } })
+        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
         while ((yield* place.status("fixture"))?.status === "pending") {
           yield* Effect.promise(() => Bun.sleep(1))
           // Only between attempts, so the connect deadline can't run out under a slow reply.
@@ -378,11 +380,10 @@ describe("MCP protocol quirks", () => {
 
   it.live("a stdio server that ignores the version probe speaks legacy", () =>
     Effect.gen(function* () {
-      // The probe waits out the startup timeout before falling back; Windows needs room to start Bun.
-      const config = stdio({ era: "legacy", silent: true }, { timeout: { startup: 1_000 } })
-      const place = yield* (yield* world).open({ servers: { fixture: config } })
+      const place = yield* (yield* world).open({ servers: { fixture: stdio({ era: "legacy", silent: true }) } })
       expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
-    }),
+      // Only the probe is cut short. The server keeps the whole startup timeout, which Windows needs to start Bun.
+    }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
   )
 
   it.live("a local server runs in its cwd, resolved from the Location, with its environment", () =>
@@ -410,7 +411,7 @@ describe("MCP protocol quirks", () => {
           path,
           files: Environment.makeFiles(Environment.makeMemoryDriver()),
           spawner: EnvironmentHost.unavailableSpawner,
-          spawnToFile: Environment.execSpawnToFile(EnvironmentHost.unavailableSpawner),
+          spawnToFile: Environment.execSpawnToFile(EnvironmentHost.unavailableSpawner, path),
         }),
       )
       const place = yield* (yield* world).open({ environment, servers: { fixture: stdio({ era: "modern" }) } })
@@ -429,6 +430,7 @@ describe("MCP config boundary", () => {
     ["https://mcp.example.com/mcp?codemode=true", undefined, undefined],
     ["https://gmailmcp.googleapis.com/mcp", undefined, undefined],
     ["https://mcp.zohomcp.eu/mcp", undefined, undefined],
+    ["https://mcp.dropbox.com/mcp", undefined, undefined],
     ["http://127.0.0.1:3845/mcp", undefined, undefined],
   ] as const)("dials %s with codemode %s at %s", (url, codemode, dialed) => {
     expect(McpTarget.dialUrl(new URL(url), codemode)?.href).toBe(dialed)

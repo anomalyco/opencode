@@ -42,14 +42,14 @@ const createCodeMode = (
   services?: Context.Context<CodeModeTool.Services>,
   api?: Context.Context<CodeModeTool.Api>,
 ) =>
-  CodeModeTool.create(
-    { tools },
-    { full: services !== undefined, agents: false },
-    (_, tool, input, context) => execute(tool, input, context),
+  CodeModeTool.create({
+    inventory: { tools },
+    mode: { full: services !== undefined, agents: false },
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
     permission,
     services,
     api,
-  )
+  })
 
 test("execute takes raw code as freeform text, and Code Mode calls freeform tools with a string", async () => {
   const input = Schema.Struct({ text: Schema.NonEmptyString })
@@ -147,12 +147,22 @@ test("with full_codemode, raw-text models set execute's timeout and background o
 test("with full_codemode, execute names Bun's file APIs instead of ruling out filesystem access", () => {
   const description = createCodeMode(new Map(), allowAll, codeModeServices(process.cwd())).description
   expect(description).toContain(
-    "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
+    "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
   )
   expect(description).not.toContain("direct filesystem access")
   expect(description.split("\n")[0]).toBe(
-    "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose their results.",
+    "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results.",
   )
+  // claude-agent serves tools over MCP, which cuts every description at 2048 characters.
+  const longest = CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: { full: true, agents: false, repl: true },
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
+    permission: allowAll,
+    services: codeModeServices(process.cwd()),
+  }).description
+  expect(longest).toContain("Persistent REPL")
+  expect(longest.length).toBeLessThanOrEqual(2048)
 })
 
 test("canonical execution distinguishes declared, model-only, and raw schema outputs", async () => {
@@ -788,13 +798,20 @@ describe("fetch permissions", () => {
     })
     const result = await Effect.runPromise(
       createCodeMode(new Map(), denied).execute(
-        { code: `try { await fetch("${server.url.origin}/redirect") } catch (e) { return e.message }` },
+        {
+          code: `const manual = await fetch("${server.url.origin}/redirect", { redirect: "manual" })
+          const error = await fetch("${server.url.origin}/redirect", { redirect: "error" }).catch((e) => e.name)
+          const denied = await fetch("${server.url.origin}/redirect").catch((e) => e.message)
+          return [manual.status, manual.redirected, manual.headers.get("location"), error, denied]`,
+        },
         context,
       ),
     )
 
-    expect(result.output.output).toContain("Permission denied")
-    expect(hits).toEqual(["GET /redirect"])
+    const [status, redirected, location, error, followed] = JSON.parse(result.output.output)
+    expect([status, redirected, location, error]).toEqual([302, false, `${server.url.origin}/blocked`, "TypeError"])
+    expect(followed).toContain("Permission denied")
+    expect(hits).toEqual(["GET /redirect", "GET /redirect", "GET /redirect"])
   })
 
   test("fetch matches rules without the fragment and rejects credentials in the URL", async () => {
@@ -1047,20 +1064,20 @@ test("executions share the prepared runtime of an inventory while keeping per-ca
     execute: (input) => Effect.succeed({ content: (input as { value: string }).value }),
   }
   const inventory = { tools: new Map([["echo", echo]]) }
-  const codeMode = CodeModeTool.create(
+  const codeMode = CodeModeTool.create({
     inventory,
-    CodeModeTool.plain,
-    (_, tool, input, context) => execute(tool, input, context),
-    allowAll,
-  )
+    mode: CodeModeTool.plain,
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
+    permission: allowAll,
+  })
   const run = (id: string) => {
     const progress: Array<Tool.Metadata> = []
-    return CodeModeTool.create(
+    return CodeModeTool.create({
       inventory,
-      CodeModeTool.plain,
-      (_, tool, input, context) => execute(tool, input, context),
-      allowAll,
-    )
+      mode: CodeModeTool.plain,
+      executeTool: (_, tool, input, context) => execute(tool, input, context),
+      permission: allowAll,
+    })
       .execute(
         { code: `return await tools.echo({ value: "${id}" })` },
         { ...context, id: Tool.CallID.make(id), progress: (update) => Effect.sync(() => progress.push(update)) },

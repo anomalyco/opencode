@@ -96,27 +96,27 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "reasoning-start",
           id: "rs_1:0",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
         { type: "reasoning-delta", id: "rs_1:0", text: "First" },
-        { type: "reasoning-end", id: "rs_1:0", providerMetadata: { "openai-compatible": { itemId: "rs_1" } } },
+        { type: "reasoning-end", id: "rs_1:0", native: { "openai-compatible": { itemId: "rs_1" } } },
         {
           type: "reasoning-start",
           id: "rs_1:1",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
         { type: "reasoning-delta", id: "rs_1:1", text: "Second" },
-        { type: "reasoning-end", id: "rs_1:1", providerMetadata: { "openai-compatible": { itemId: "rs_1" } } },
+        { type: "reasoning-end", id: "rs_1:1", native: { "openai-compatible": { itemId: "rs_1" } } },
         {
           type: "reasoning-start",
           id: "rs_1:2",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
         { type: "reasoning-delta", id: "rs_1:2", text: "Third" },
         {
           type: "reasoning-end",
           id: "rs_1:2",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
       ])
     }),
@@ -140,13 +140,13 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "reasoning-start",
           id: "rs_1",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
         {
           type: "reasoning-end",
           id: "rs_1",
           text: "Not streamed",
-          providerMetadata: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
       ])
     }),
@@ -175,32 +175,32 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "text-start",
           id: "msg_1",
-          providerMetadata: { "openai-compatible": { itemId: "msg_1", phase: "commentary" } },
+          native: { "openai-compatible": { itemId: "msg_1", phase: "commentary" } },
         },
         { type: "text-delta", id: "msg_1", text: "Checking" },
         {
           type: "text-end",
           id: "msg_1",
-          providerMetadata: { "openai-compatible": { itemId: "msg_1", phase: "commentary" } },
+          native: { "openai-compatible": { itemId: "msg_1", phase: "commentary" } },
         },
         {
           type: "text-start",
           id: "msg_2",
-          providerMetadata: { "openai-compatible": { itemId: "msg_2", phase: null } },
+          native: { "openai-compatible": { itemId: "msg_2", phase: null } },
         },
         { type: "text-delta", id: "msg_2", text: "Cannot help." },
         {
           type: "text-end",
           id: "msg_2",
-          providerMetadata: { "openai-compatible": { itemId: "msg_2", phase: "final_answer" } },
+          native: { "openai-compatible": { itemId: "msg_2", phase: "final_answer" } },
         },
         {
           type: "text-start",
           id: "msg_3",
-          providerMetadata: { "openai-compatible": { itemId: "msg_3", phase: null } },
+          native: { "openai-compatible": { itemId: "msg_3", phase: null } },
         },
         { type: "text-delta", id: "msg_3", text: "Done-only refusal." },
-        { type: "text-end", id: "msg_3", providerMetadata: { "openai-compatible": { itemId: "msg_3", phase: null } } },
+        { type: "text-end", id: "msg_3", native: { "openai-compatible": { itemId: "msg_3", phase: null } } },
       ])
     }),
   )
@@ -231,24 +231,24 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "text-start",
           id: "msg_text",
-          providerMetadata: { "openai-compatible": { itemId: "msg_text" } },
+          native: { "openai-compatible": { itemId: "msg_text" } },
         },
         {
           type: "text-end",
           id: "msg_text",
           text: "Done-only text.",
-          providerMetadata: { "openai-compatible": { itemId: "msg_text" } },
+          native: { "openai-compatible": { itemId: "msg_text" } },
         },
         {
           type: "text-start",
           id: "msg_refusal",
-          providerMetadata: { "openai-compatible": { itemId: "msg_refusal" } },
+          native: { "openai-compatible": { itemId: "msg_refusal" } },
         },
         {
           type: "text-end",
           id: "msg_refusal",
           text: "Done-only refusal.",
-          providerMetadata: { "openai-compatible": { itemId: "msg_refusal" } },
+          native: { "openai-compatible": { itemId: "msg_refusal" } },
         },
       ])
     }),
@@ -304,9 +304,9 @@ describe("Open Responses basic-item lifecycles", () => {
           response: { id: "resp_1", output: [{ type: "reasoning", id: "msg_879a68b589198b4c" }, terminal] },
         },
       )
-      const providerMetadata = { "openai-compatible": { itemId: "fc_828bee50dee1d029" } }
+      const native = { "openai-compatible": { itemId: "fc_828bee50dee1d029" } }
       expect(events.filter((event) => event.type.startsWith("tool-"))).toEqual([
-        { type: "tool-input-start", id: "call_bc1eb4b42e70ee53", name: "get_weather", providerMetadata },
+        { type: "tool-input-start", id: "call_bc1eb4b42e70ee53", name: "get_weather", native },
         {
           type: "tool-input-delta",
           id: "call_bc1eb4b42e70ee53",
@@ -314,13 +314,13 @@ describe("Open Responses basic-item lifecycles", () => {
           text: '{\n  "city": "Paris"\n}',
           input: { city: "Paris" },
         },
-        { type: "tool-input-end", id: "call_bc1eb4b42e70ee53", name: "get_weather", providerMetadata },
+        { type: "tool-input-end", id: "call_bc1eb4b42e70ee53", name: "get_weather", native },
         {
           type: "tool-call",
           id: "call_bc1eb4b42e70ee53",
           name: "get_weather",
           input: { city: "Paris" },
-          providerMetadata,
+          native,
         },
       ])
     }),
@@ -337,7 +337,7 @@ describe("Open Responses basic-item lifecycles", () => {
       )
       const call = events.find((event) => event.type === "tool-call")
       expect(call).toMatchObject({ id: "call_1", name: "lookup", input: { query: "weather" } })
-      expect(call?.providerMetadata?.["openai-compatible"]).toMatchObject({
+      expect(call?.native?.["openai-compatible"]).toMatchObject({
         itemId: expect.stringMatching(/^fc_[0-9a-f]{32}$/),
       })
     }),
@@ -353,17 +353,17 @@ describe("Open Responses basic-item lifecycles", () => {
         arguments: '{"query":"weather"}',
       }
       const events = yield* collect({ type: "response.output_item.done", item }, completed)
-      const providerMetadata = { "openai-compatible": { itemId: "fc_1" } }
+      const native = { "openai-compatible": { itemId: "fc_1" } }
       expect(events.filter((event) => event.type.startsWith("tool-"))).toEqual([
-        { type: "tool-input-start", id: "call_1", name: "lookup", namespace: undefined, providerMetadata },
-        { type: "tool-input-end", id: "call_1", name: "lookup", namespace: undefined, providerMetadata },
+        { type: "tool-input-start", id: "call_1", name: "lookup", namespace: undefined, native },
+        { type: "tool-input-end", id: "call_1", name: "lookup", namespace: undefined, native },
         {
           type: "tool-call",
           id: "call_1",
           name: "lookup",
           namespace: undefined,
           input: { query: "weather" },
-          providerMetadata,
+          native,
         },
       ])
       expect(events.filter((event) => event.type === "finish")).toEqual([
@@ -371,7 +371,7 @@ describe("Open Responses basic-item lifecycles", () => {
           type: "finish",
           reason: "tool-calls",
           raw: undefined,
-          providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
+          native: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])
     }),
@@ -405,7 +405,7 @@ describe("Open Responses basic-item lifecycles", () => {
           type: "tool-input-end",
           id: "call_1",
           name: "lookup",
-          providerMetadata: { "openai-compatible": { itemId: "fc_1" } },
+          native: { "openai-compatible": { itemId: "fc_1" } },
         },
         {
           type: "tool-call",
@@ -413,7 +413,7 @@ describe("Open Responses basic-item lifecycles", () => {
           name: "lookup",
           input: { query: "final" },
           providerExecuted: undefined,
-          providerMetadata: { "openai-compatible": { itemId: "fc_1" } },
+          native: { "openai-compatible": { itemId: "fc_1" } },
         },
         { type: "reasoning-end", id: "rs_1:0" },
       ])
@@ -440,7 +440,7 @@ describe("Open Responses basic-item lifecycles", () => {
         {
           type: "reasoning-end",
           id: ":0",
-          providerMetadata: { "openai-compatible": { itemId: "", reasoningEncryptedContent: "state" } },
+          native: { "openai-compatible": { itemId: "", reasoningEncryptedContent: "state" } },
         },
       ])
     }),
@@ -476,10 +476,10 @@ describe("Open Responses basic-item lifecycles", () => {
         completed,
       )
       // Generic terminal closure does not repeat the message's phase metadata.
-      const providerMetadata = { "openai-compatible": { itemId: "fc_1" } }
+      const native = { "openai-compatible": { itemId: "fc_1" } }
       expect(events.slice(3, -1)).toEqual([
-        { type: "tool-input-end", id: "call_1", name: "lookup", providerMetadata },
-        { type: "tool-call", id: "call_1", name: "lookup", input: {}, providerMetadata },
+        { type: "tool-input-end", id: "call_1", name: "lookup", native },
+        { type: "tool-call", id: "call_1", name: "lookup", input: {}, native },
         { type: "text-end", id: "msg_1" },
       ])
     }),
@@ -523,7 +523,7 @@ describe("Open Responses basic-item lifecycles", () => {
           type: "finish",
           reason: "length",
           raw: "max_output_tokens",
-          providerMetadata: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
+          native: { "openai-compatible": { responseId: "resp_1", serviceTier: undefined } },
         },
       ])
     }),

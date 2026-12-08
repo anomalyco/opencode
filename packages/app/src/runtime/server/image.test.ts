@@ -176,8 +176,8 @@ describe("readLocalImage", () => {
   })
 
   test("createMediaCache fetches media:<hash> refs from /api/experimental/media/:hash with auth and checks disposed before createObjectURL", async () => {
-    const hashA = "a".repeat(64)
-    const hashB = "b".repeat(64)
+    const hashA = "e".repeat(64)
+    const hashB = "f".repeat(64)
     const { api, requests } = setup(() => new Response(new Uint8Array([137, 80, 78, 71])))
     const cache = createMediaCache(() => api)
 

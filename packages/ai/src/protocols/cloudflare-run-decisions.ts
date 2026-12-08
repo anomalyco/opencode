@@ -36,7 +36,7 @@ export const protocol = DecisionRoute.protocol({
           SystemOne.toResponse(
             "answers" in output.value.result ? output.value.result : output.value.result.result,
             context.request,
-            context.providerMetadataKey,
+            context.metadataKey,
             output.invalid,
           ),
         ),

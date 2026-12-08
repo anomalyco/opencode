@@ -2,11 +2,12 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { AI, AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -65,6 +66,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
     deps: [
       Agent.node,
       CodeModeAgents.node,
+      CodeModeRepl.node,
       Config.node,
       Environment.node,
       FileAccess.node,
@@ -105,7 +107,7 @@ const modelLayer = Layer.succeed(
           LanguageModel.make({
             id: request.agent,
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -240,9 +242,7 @@ describe("agent()", () => {
         "structured_output",
       )
       // The registered plugin is what makes the parent get the guide.
-      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain(
-        "llm() in Code Mode",
-      )
+      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain("llm() in Code Mode")
       const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
       expect(session?.title).toBe("bug hunt")
       expect(session && CodeModeAgents.isClosedWorker(session.id, session.metadata)).toBe(true)
@@ -267,22 +267,37 @@ describe("agent()", () => {
     }),
   )
 
-  e2e.live("releases an orphaned agent() child on restart instead of reviving it", () =>
+  e2e.live("releases a durable agent() child on restart when no script resumes to wait on it", () =>
     Effect.gen(function* () {
       const h = yield* harness()
-      const childID = Session.ID.create()
+      // A durable child and an older marker written before durable agent() both have nobody left to resume them.
+      const durableID = Session.ID.create()
+      const legacyID = Session.ID.create()
       yield* h.sessions.create({
-        id: childID,
+        id: durableID,
         parentID: h.parent.id,
         title: "orphan",
         agent: Agent.ID.make("reviewer"),
-        metadata: { [CodeModeAgents.METADATA_KEY]: { childID, structured: false } },
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: durableID, structured: false, kind: "agent" } },
       })
-      yield* h.store.claim(childID)
-      expect(yield* h.store.listSuspended()).toContain(childID)
+      yield* h.sessions.create({
+        id: legacyID,
+        parentID: h.parent.id,
+        title: "legacy orphan",
+        agent: Agent.ID.make("reviewer"),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: legacyID, structured: false } },
+      })
+      yield* h.store.claim(durableID)
+      yield* h.store.claim(legacyID)
+      expect(yield* h.store.listSuspended()).toEqual(expect.arrayContaining([durableID, legacyID]))
 
       yield* h.restart.resumeSuspendedSessions
-      expect(yield* h.store.listSuspended()).not.toContain(childID)
+      expect(yield* h.store.listSuspended()).not.toContain(durableID)
+      expect(yield* h.store.listSuspended()).not.toContain(legacyID)
+      for (const id of [durableID, legacyID]) {
+        const session = yield* h.sessions.get(id)
+        expect(CodeModeAgents.isClosedWorker(id, session.metadata)).toBe(true)
+      }
       expect(yield* h.llm.requests()).toHaveLength(0)
     }),
   )
@@ -314,6 +329,23 @@ describe("agent()", () => {
         },
       )
       expect(JSON.parse(result)).toEqual({ bugs: ["off by one"] })
+    }),
+  )
+
+  e2e.live("fails with the reminder turn's error and the child session", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const message = yield* h.run(
+        `return await agent("Find bugs", { agent: "reviewer", schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } }).then(() => "no error", (error) => error.message)`,
+        {
+          reviewer: [
+            TestLLM.text("I forgot", "miss-1"),
+            TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+          ],
+        },
+      )
+      const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(message).toBe(`provider exploded (session ${child!.id})`)
     }),
   )
 
@@ -700,6 +732,7 @@ describe("agent.start() worker handles", () => {
       const closed = yield* h.sessions.get(workerID)
       expect(CodeModeAgents.sessionMarker(workerID, closed.metadata)).toEqual({
         childID: workerID,
+        kind: "worker",
         structured: false,
         closed: true,
       })

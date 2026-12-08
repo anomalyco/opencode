@@ -789,3 +789,29 @@ it.live("releases handshake permits when acceptWebSocket throws so upgrades neve
     expect(accepted).toHaveLength(1)
   }).pipe(Effect.scoped),
 )
+
+it.live("avoids redundant serializeAttachment(null) churn across multi-frame transfers", () =>
+  Effect.gen(function* () {
+    const home = yield* joined
+    const writes: Array<boolean> = []
+    const original = home.pair.socket.serializeAttachment
+    home.pair.socket.serializeAttachment = (value: unknown) => {
+      writes.push(value !== null)
+      original(value)
+    }
+
+    const files = (yield* home.first.machines.get(home.id)).files
+    const large = new Uint8Array(randomBytes(400_000))
+    yield* files.write("/multi", large)
+    expect((yield* files.read("/multi")).bytes).toEqual(large)
+    yield* until(Effect.sync(() => !home.first.link.keepingAwake()))
+
+    // 400 KiB is ~8+ frames each way (>16 frames total), yet null clears happen only on transitions (never twice in a row).
+    const nullWrites = writes.filter((present) => !present).length
+    expect(nullWrites).toBeLessThanOrEqual(4)
+    for (let i = 1; i < writes.length; i++) {
+      expect(writes[i - 1] === false && writes[i] === false).toBe(false)
+    }
+    expect(home.pair.socket.deserializeAttachment()).toMatchObject({ v: 1, machine: "gpu" })
+  }).pipe(Effect.scoped),
+)

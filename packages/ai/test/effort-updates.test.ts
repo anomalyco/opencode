@@ -1,3 +1,4 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ai, LanguageModel, Message, ToolCallPart } from "../src/effect.js"
@@ -14,7 +15,7 @@ import { OpenAI } from "../src/providers/openai.js"
 import { OpenRouter } from "../src/providers/openrouter.js"
 import { XAI } from "../src/providers/xai.js"
 import { ZAICodingPlan } from "../src/providers/zai-coding-plan.js"
-import { OpenAICompatibleResponses } from "../src/protocols/openai-compatible-responses.js"
+import { OpenResponses } from "../src/protocols/open-responses.js"
 import { applyEffortUpdates } from "../src/effort-updates.js"
 import { it, testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
@@ -157,7 +158,7 @@ describe("Anthropic Messages effort updates", () => {
           http: { headers: { "anthropic-beta": "existing-beta" } },
         })
         const compiled = yield* compileRequest(request)
-        const prepared = yield* prepareTransport(compiled.model.api, compiled.body, request)
+        const prepared = yield* prepareTransport(internal(compiled.model.api), compiled.body, request)
         const betas = prepared.request.headers["anthropic-beta"]!.split(",")
         expect(betas).toContain("existing-beta")
         expect(betas.includes("mid-conversation-output-config-2026-07-01")).toBe(expected)
@@ -595,7 +596,7 @@ describe("Open Responses effort updates", () => {
     LanguageModel.make({
       id: "gpt-6.2-sol",
       provider: "github-copilot",
-      api: OpenAICompatibleResponses.api.with({
+      api: OpenResponses.api.with({
         baseURL: "https://api.githubcopilot.test",
         auth: Auth.bearer("test"),
       }),
