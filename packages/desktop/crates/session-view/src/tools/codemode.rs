@@ -98,15 +98,16 @@ pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
     )
 }
 
-/// Collapsed activity summary server chip: borderless whisper-tint pill in proportional `UI` font
-/// with `p.text` ink and an `"MCP tool"` hover tooltip.
+/// Collapsed activity summary server chip: borderless whisper-tint `20 pt` pill in proportional
+/// `13/20` `UI` font (keeping `g/p/y` descenders clear across fractional scales, matching
+/// `pickers/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
 pub fn namespace_chip(p: &Pal, name: &str) -> El {
     micro_badge(
         p,
         format!("ns-{name}"),
         whisper_tint(p),
         p.border,
-        text(name.to_owned()).font(UI).color(p.text),
+        text(name.to_owned()).font(UI.lh(crate::activity::BADGE_H)).color(p.text),
     )
     .help(opencode_i18n::t!("rune.timeline.mcpTool"))
     .help_above()
@@ -376,7 +377,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         for (k, v) in &entries {
             let mut key_el = text((*k).clone()).w(key_w).font(CHIP_FONT).color(p.muted);
             let val_el = if let Some(items) = is_primitive_array(v) {
-                key_el = key_el.pt(1.0);
+                key_el = key_el.pt(2.0);
                 let mut pills = row().key("pills").flex_wrap().gap(4.0).grow(1.0).shrink().min_w(0.0);
                 for (idx, item) in items.iter().enumerate() {
                     let s = match item {

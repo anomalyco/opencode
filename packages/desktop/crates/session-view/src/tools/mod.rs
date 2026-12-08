@@ -41,7 +41,7 @@ pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files, shut_group};
 pub use execute::script_output_text;
-pub(crate) use lists::column_below;
+pub(crate) use lists::{column_below, column_min};
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
 

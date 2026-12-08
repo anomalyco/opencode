@@ -22,10 +22,11 @@ pub(super) fn view(p: &Pal, day: &str, f: &Fold<'_>, open: bool, rows: Vec<El>, 
     if done > 0 {
         let label = t!("rune.home.automation.done", count = done);
         let done_key = format!("{key}-done");
+        let done_ink = if p.dark { p.faint } else { p.muted };
         let done_el = if f.running > 0 {
-            odometer(done_key, label, done as f64, UI, p.faint)
+            odometer(done_key, label, done as f64, UI, done_ink)
         } else {
-            text(label).key(done_key).font(UI.features("\"tnum\"")).color(p.faint).transition(rune::Transition::none())
+            text(label).key(done_key).font(UI.features("\"tnum\"")).color(done_ink).transition(rune::Transition::none())
         };
         words = words.child(dot()).child(done_el);
     }

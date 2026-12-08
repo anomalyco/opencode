@@ -246,7 +246,10 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
     if a.get("tabular").is_none() || a.flag("tabular") {
         font = font.features("\"tnum\"");
     }
-    let color = a.color("color").unwrap_or(p(a).text);
+    let pal = p(a);
+    let color = a.color("color").unwrap_or(pal.text);
+    // Light-mode `faint` drops to ~3.1:1 on white (`A09`); lift metric digits to `muted` (>= 4.5:1).
+    let color = if !pal.dark && color == pal.faint { pal.muted } else { color };
     let animate = a.get("animate").is_none() || a.flag("animate");
     if !animate {
         return Ok(text(words).font(font).color(color));

@@ -29,13 +29,38 @@ use crate::style::UI;
 
 const CAR_FEATHER: f32 = 14.0;
 const TAIL_FEATHER: f32 = 16.0;
-/// Trailing linear fade when an activity summary exceeds the trigger width (1.5 em at 13 pt `UI`,
-/// matching `El::truncate_fade` and official's single-line truncation in
-/// `packages/session-ui/src/timeline-next/timeline-next.css:31-37`).
+/// Fallback trailing linear fade when even the single first item of a summary (e.g. a very long
+/// edited filename in a narrow split column) exceeds the trigger width (`1.5 em` at 13 pt `UI`).
 const OVERFLOW_FADE: f32 = 19.5;
 /// Room reserved to the right of `words` inside `turns::group`'s trigger row:
 /// `gap(4.0)` + arrow `ml(2.0)` + arrow `w(16.0)`.
 const TRIGGER_CHEVRON_W: f32 = 22.0;
+
+/// How a collapsed activity summary fits inside the trigger column before the disclosure chevron.
+/// Unlike official's raw CSS `text-overflow` / linear mask (`timeline-next.css:31-37`), which
+/// slices numbers and words in half (`Read 1 file, 9 sea`), overflowing summaries cap MCP chips
+/// with `[+N]` or stop cleanly at whole clause boundaries (` · +N`).
+enum TrackFit<'a> {
+    Full,
+    Fitted {
+        cars: Vec<CarSlice<'a>>,
+        tail: OverflowTail,
+        fade_single: bool,
+    },
+}
+
+struct CarSlice<'a> {
+    car: &'a Car,
+    chips: usize,
+    extra_chips: usize,
+    clauses: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverflowTail {
+    None,
+    Clauses(usize),
+}
 
 fn str_width_upper(s: &str) -> f32 {
     // Headroom above Inter 13 pt widest ASCII ('W' ≈ 12.77 pt) and wide symbols ('⟷' ≈ 22.71 pt).
@@ -72,56 +97,225 @@ fn track_width_upper(a: &activity::Activity) -> f32 {
     w
 }
 
-fn measure_track_width(a: &activity::Activity) -> f32 {
+fn measure_clause_width(c: &Clause) -> f32 {
+    let tnum = UI.features("\"tnum\"");
+    if c.count.is_some() {
+        let num_end = c.text.find(char::is_whitespace).unwrap_or(c.text.len());
+        let num_str = &c.text[..num_end];
+        if num_str.parse::<usize>().is_ok() {
+            let mut w = rune::text::measure(num_str, &[], tnum, None).0;
+            let rest = &c.text[num_end..];
+            if !rest.is_empty() {
+                w += rune::text::measure(rest, &[], UI, None).0;
+            }
+            return w;
+        }
+    }
+    rune::text::measure(&c.text, &[], UI, None).0
+}
+
+fn measure_slices_width(slices: &[CarSlice<'_>], comma_w: f32, dot_w: f32) -> f32 {
     let badge_pad = 2.0 * crate::activity::BADGE_PX;
-    let tnum = UI.features("'tnum' 1");
+    let chip_font = UI.lh(crate::activity::BADGE_H);
+    let more_font = chip_font.features("\"tnum\"");
     let measure = |s: &str, style| rune::text::measure(s, &[], style, None).0;
-    let comma_w = measure(", ", UI);
-    let len = a.cars.len();
-    let dot_w = if len > 1 { measure("\u{00b7}", UI) + 12.0 } else { 0.0 };
     let mut w = 0.0f32;
-    for (idx, car) in a.cars.iter().enumerate() {
-        if !car.verb.is_empty() {
-            w += measure(&car.verb, UI) + 6.0;
+    for (idx, s) in slices.iter().enumerate() {
+        if !s.car.verb.is_empty() {
+            w += measure(&s.car.verb, UI) + 6.0;
         }
-        for (i, ns) in car.chips.iter().enumerate() {
-            w += measure(ns, UI) + badge_pad + if i + 1 < car.chips.len() { 4.0 } else { 0.0 };
+        let pill_total = s.chips + usize::from(s.extra_chips > 0);
+        for (i, ns) in s.car.chips.iter().take(s.chips).enumerate() {
+            w += measure(ns, chip_font) + badge_pad + if i + 1 < pill_total { 4.0 } else { 0.0 };
         }
-        if !car.chips.is_empty() && !car.clauses.is_empty() {
+        if s.extra_chips > 0 {
+            w += measure(&format!("+{}", s.extra_chips), more_font) + badge_pad;
+        }
+        if pill_total > 0 && s.clauses > 0 {
             w += 1.0 + comma_w;
         }
-        for (ci, c) in car.clauses.iter().enumerate() {
+        for (ci, c) in s.car.clauses.iter().take(s.clauses).enumerate() {
             if ci > 0 {
                 w += comma_w;
             }
-            if c.count.is_some() {
-                let num_end = c.text.find(char::is_whitespace).unwrap_or(c.text.len());
-                let num_str = &c.text[..num_end];
-                if num_str.parse::<usize>().is_ok() {
-                    w += measure(num_str, tnum);
-                    let rest = &c.text[num_end..];
-                    if !rest.is_empty() {
-                        w += measure(rest, UI);
-                    }
-                    continue;
-                }
-            }
-            w += measure(&c.text, UI);
+            w += measure_clause_width(c);
         }
-        if idx + 1 < len {
+        if idx + 1 < slices.len() {
             w += dot_w;
         }
     }
     w
 }
 
-fn track_overflows<S: TimelineHost>(s: &S, session: &str, a: &activity::Activity) -> bool {
+fn fit_track<'a, S: TimelineHost>(s: &S, session: &str, a: &'a activity::Activity) -> TrackFit<'a> {
     let upper = track_width_upper(a);
-    if upper <= 0.5 || !crate::tools::column_below(s, session, upper - 0.5 + TRIGGER_CHEVRON_W) {
-        return false;
+    if upper <= 0.5 || !crate::tools::column_below(s, session, upper + TRIGGER_CHEVRON_W) {
+        return TrackFit::Full;
     }
-    let exact = measure_track_width(a);
-    exact > 0.5 && crate::tools::column_below(s, session, exact - 0.5 + TRIGGER_CHEVRON_W)
+    let measure = |txt: &str, style| rune::text::measure(txt, &[], style, None).0;
+    let comma_w = measure(", ", UI);
+    let dot_w = measure("\u{00b7}", UI) + 12.0;
+    let full_slices: Vec<CarSlice<'a>> = a
+        .cars
+        .iter()
+        .map(|car| CarSlice { car, chips: car.chips.len(), extra_chips: 0, clauses: car.clauses.len() })
+        .collect();
+    let exact = measure_slices_width(&full_slices, comma_w, dot_w);
+    if exact <= 0.5 || !crate::tools::column_below(s, session, exact + TRIGGER_CHEVRON_W) {
+        return TrackFit::Full;
+    }
+    let avail = (crate::tools::column_min(s, session, exact + TRIGGER_CHEVRON_W) - TRIGGER_CHEVRON_W).max(0.0);
+
+    let budget = (avail - 1.0).max(0.0);
+    // Step 1: if capping excess MCP namespace chips to 2 (or 1) plus `[+N]` lets every car and
+    // clause fit in full, preserve the complete train-car summary.
+    for cap in [2usize, 1usize] {
+        if a.cars.iter().any(|c| c.chips.len() > cap) {
+            let capped: Vec<CarSlice<'a>> = a
+                .cars
+                .iter()
+                .map(|car| {
+                    let chips = car.chips.len().min(cap);
+                    CarSlice { car, chips, extra_chips: car.chips.len() - chips, clauses: car.clauses.len() }
+                })
+                .collect();
+            if measure_slices_width(&capped, comma_w, dot_w) <= budget {
+                return TrackFit::Fitted { cars: capped, tail: OverflowTail::None, fade_single: false };
+            }
+        }
+    }
+
+    // Step 2: walk left-to-right across whole chips and clauses, stopping cleanly at the last
+    // boundary that fits. Multi-chip cars stay capped at 1 chip so narrowing across Step 1 ->
+    // Step 2 never re-expands collapsed chips (`[s1] [+K]` when clauses/cars after `car`'s chips
+    // are kept; folded into `[+N]` or ` · +N` when stopping at `s1` with 0 clauses kept).
+    let total_items: usize = a.cars.iter().map(|c| c.chips.len() + c.clauses.len()).sum();
+    if total_items == 0 {
+        return TrackFit::Full;
+    }
+    let badge_pad = 2.0 * crate::activity::BADGE_PX;
+    let chip_font = UI.lh(crate::activity::BADGE_H);
+    let more_chip_font = chip_font.features("\"tnum\"");
+    let tnum = UI.features("\"tnum\"");
+    let chip_w = |ns: &str| measure(ns, chip_font) + badge_pad;
+    let more_chip_w = |n: usize| measure(&format!("+{n}"), more_chip_font) + badge_pad;
+    let tail_more_w = |n: usize| dot_w + measure(&format!("+{n}"), tnum);
+
+    let mut slices: Vec<CarSlice<'a>> = Vec::with_capacity(a.cars.len());
+    let mut used_w = 0.0f32;
+    let mut accounted_items = 0usize;
+    let mut pending_extra = 0usize;
+    for car in &a.cars {
+        if car.chips.is_empty() && car.clauses.is_empty() {
+            continue;
+        }
+        let car_prefix_w = (if slices.is_empty() { 0.0 } else { dot_w })
+            + (if car.verb.is_empty() { 0.0 } else { measure(&car.verb, UI) + 6.0 });
+        let mut kept_chips = 0usize;
+        let mut car_extra_chips = 0usize;
+        let mut kept_clauses = 0usize;
+        let mut stopped = false;
+
+        if let Some(ns) = car.chips.first() {
+            let pin_w = if pending_extra > 0 { 4.0 + more_chip_w(pending_extra) } else { 0.0 };
+            let step_w = pin_w + car_prefix_w + chip_w(ns);
+            let next_accounted = accounted_items + pending_extra + 1;
+            let remaining = total_items - next_accounted;
+            let only_this_car_chips_left = remaining > 0 && remaining == car.chips.len() - 1;
+            let reserve_w = if remaining == 0 {
+                0.0
+            } else if only_this_car_chips_left {
+                4.0 + more_chip_w(remaining)
+            } else {
+                tail_more_w(remaining)
+            };
+            if accounted_items == 0 || used_w + step_w + reserve_w <= budget {
+                if pending_extra > 0
+                    && let Some(prev) = slices.last_mut()
+                {
+                    prev.extra_chips = pending_extra;
+                }
+                used_w += step_w;
+                accounted_items = next_accounted;
+                kept_chips = 1;
+                pending_extra = car.chips.len() - 1;
+            } else {
+                stopped = true;
+            }
+        }
+
+        if !stopped {
+            for c in &car.clauses {
+                let pin_w = if pending_extra > 0 { 4.0 + more_chip_w(pending_extra) } else { 0.0 };
+                let cw = measure_clause_width(c);
+                let step_w = pin_w
+                    + if kept_chips == 0 && kept_clauses == 0 {
+                        car_prefix_w + cw
+                    } else if kept_clauses == 0 {
+                        1.0 + comma_w + cw
+                    } else {
+                        comma_w + cw
+                    };
+                let next_accounted = accounted_items + pending_extra + 1;
+                let remaining = total_items - next_accounted;
+                let reserve_w = if remaining == 0 { 0.0 } else { tail_more_w(remaining) };
+                if accounted_items == 0 || used_w + step_w + reserve_w <= budget {
+                    if pending_extra > 0 {
+                        if kept_chips > 0 {
+                            car_extra_chips = pending_extra;
+                        } else if let Some(prev) = slices.last_mut() {
+                            prev.extra_chips = pending_extra;
+                        }
+                        pending_extra = 0;
+                    }
+                    used_w += step_w;
+                    accounted_items = next_accounted;
+                    kept_clauses += 1;
+                } else {
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+
+        if kept_chips > 0 || kept_clauses > 0 {
+            slices.push(CarSlice { car, chips: kept_chips, extra_chips: car_extra_chips, clauses: kept_clauses });
+        }
+        if stopped {
+            break;
+        }
+    }
+
+    let omitted = total_items.saturating_sub(accounted_items);
+    if omitted == 0 {
+        return if used_w <= avail {
+            TrackFit::Full
+        } else {
+            TrackFit::Fitted { cars: slices, tail: OverflowTail::None, fade_single: true }
+        };
+    }
+
+    let (tail, final_w) = if let Some(last) = slices.last_mut()
+        && last.clauses == 0
+        && last.car.clauses.is_empty()
+        && last.chips + omitted == last.car.chips.len()
+    {
+        last.extra_chips = omitted;
+        (OverflowTail::None, used_w + 4.0 + more_chip_w(omitted))
+    } else {
+        (OverflowTail::Clauses(omitted), used_w + tail_more_w(omitted))
+    };
+    TrackFit::Fitted { cars: slices, tail, fade_single: final_w > avail }
+}
+
+fn more_chip(p: &Pal, count: usize) -> El {
+    crate::activity::micro_badge(
+        p,
+        "chip-more",
+        crate::activity::whisper_tint(p),
+        p.border,
+        text(format!("+{count}")).font(UI.lh(crate::activity::BADGE_H).features("\"tnum\"")).color(p.muted),
+    )
 }
 
 const SEEN_GROUPS_CAP: usize = 512;
@@ -151,7 +345,7 @@ fn render_clause(p: &Pal, group_key: &str, c: &Clause, comma: bool, animate_tail
             // stay `PaintKeep`-reusable across idle frames.
             let num_key = format!("odo-{group_key}-{}", c.id);
             let num = if !animate {
-                text(num_str.to_owned()).key(num_key).font(UI.features("'tnum' 1")).color(p.text).transition(Transition::none())
+                text(num_str.to_owned()).key(num_key).font(UI.features("\"tnum\"")).color(p.text).transition(Transition::none())
             } else {
                 crate::odometer::odometer(num_key, num_str.to_owned(), count as f64, UI, p.text)
             };
@@ -194,15 +388,22 @@ fn render_clause(p: &Pal, group_key: &str, c: &Clause, comma: bool, animate_tail
             ..Effect::IDENTITY
         };
         r = r.transition(
-            Transition { insertion: wipe, removal: wipe, ..Transition::identity() }
-                .springs(SpringPair::new(SLIDE, SLIDE))
-                .hold_layout(),
+            Transition { insertion: wipe, ..Transition::identity() }
+                .springs(SpringPair::new(SLIDE, rune::Spring::NONE)),
         );
     }
     r
 }
 
-fn render_car(p: &Pal, group_key: &str, car: &Car, trailing_dot: bool, seen_before: bool, animate: bool) -> El {
+fn render_car(
+    p: &Pal,
+    group_key: &str,
+    slice: &CarSlice<'_>,
+    trailing_dot: bool,
+    seen_before: bool,
+    animate: bool,
+) -> El {
+    let car = slice.car;
     let mut r = row().key(format!("car-{}", car.id)).gap(0.0).center_y();
     if animate {
         r = r.animate_layout().animated_changes().motion(SLIDE);
@@ -211,19 +412,23 @@ fn render_car(p: &Pal, group_key: &str, car: &Car, trailing_dot: bool, seen_befo
     if !car.verb.is_empty() {
         r = r.child(text(car.verb.clone()).key("verb").pr(6.0).font(UI).color(p.muted));
     }
-    for (i, ns) in car.chips.iter().enumerate() {
+    let pill_total = slice.chips + usize::from(slice.extra_chips > 0);
+    for (i, ns) in car.chips.iter().take(slice.chips).enumerate() {
         r = r.child(
             row()
                 .key(format!("chip-{ns}"))
-                .pr(if i + 1 < car.chips.len() { 4.0 } else { 0.0 })
+                .pr(if i + 1 < pill_total { 4.0 } else { 0.0 })
                 .center_y()
                 .child(crate::tools::codemode::namespace_chip(p, ns)),
         );
     }
-    if !car.chips.is_empty() && !car.clauses.is_empty() {
+    if slice.extra_chips > 0 {
+        r = r.child(row().key("chip-more-wrap").center_y().child(more_chip(p, slice.extra_chips)));
+    }
+    if pill_total > 0 && slice.clauses > 0 {
         r = r.child(text(", ").key("chip-comma").pl(1.0).font(UI).color(p.muted));
     }
-    for (idx, c) in car.clauses.iter().enumerate() {
+    for (idx, c) in car.clauses.iter().take(slice.clauses).enumerate() {
         r = r.child(render_clause(p, group_key, c, idx > 0, seen_before && idx > 0, animate));
     }
     if trailing_dot {
@@ -239,9 +444,8 @@ fn render_car(p: &Pal, group_key: &str, car: &Car, trailing_dot: bool, seen_befo
             ..Effect::IDENTITY
         };
         r = r.transition(
-            Transition { insertion: wipe, removal: wipe, ..Transition::identity() }
-                .springs(SpringPair::new(SLIDE, SLIDE))
-                .hold_layout(),
+            Transition { insertion: wipe, ..Transition::identity() }
+                .springs(SpringPair::new(SLIDE, rune::Spring::NONE)),
         );
     }
     r
@@ -254,23 +458,45 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
     let animate = live && s.smooth_timeline();
     let seen_before = animate && SEEN_GROUPS.with_borrow_mut(|cache| cache.get_or_insert_with(seen_group_key(key), || ()).1);
 
-    let mut track = row().key("track").gap(0.0).center_y();
-    if animate {
-        track = track.animate_layout().animated_changes().motion(SLIDE);
-    }
-
-    let len = a.cars.len();
-    for (idx, car) in a.cars.iter().enumerate() {
-        track = track.child(render_car(p, key, car, idx + 1 < len, seen_before, animate));
-    }
-
     // Keep the single-line train-car strip bounded inside the trigger before the disclosure
     // chevron (`packages/session-ui/src/timeline-next/timeline-next.css:31-37`, `opencode#66821`).
     // Resolve overflow from the persistent column width (fast conservative upper bound, exact
     // `text::measure` only when near/over the edge) instead of per-row `layout_size_in` reads,
     // which started at `None` on every newly mounted row and forced `settle_layout_reads` to
     // discard Pass 1 and run a full second view/commit/text pass on every tab switch and scroll.
-    let overflows = track_overflows(s, session, a);
+    let fit = fit_track(s, session, a);
+
+    let mut track = row().key("track").gap(0.0).center_y();
+    if animate {
+        track = track.animate_layout().animated_changes().motion(SLIDE);
+    }
+
+    let fade_single = match &fit {
+        TrackFit::Full => {
+            let len = a.cars.len();
+            for (idx, car) in a.cars.iter().enumerate() {
+                let slice = CarSlice { car, chips: car.chips.len(), extra_chips: 0, clauses: car.clauses.len() };
+                track = track.child(render_car(p, key, &slice, idx + 1 < len, seen_before, animate));
+            }
+            false
+        }
+        TrackFit::Fitted { cars, tail, fade_single } => {
+            let len = cars.len();
+            for (idx, slice) in cars.iter().enumerate() {
+                track = track.child(render_car(p, key, slice, idx + 1 < len, seen_before, animate));
+            }
+            if let OverflowTail::Clauses(more) = *tail {
+                track = track.child(
+                    row()
+                        .key("more")
+                        .center_y()
+                        .child(text("\u{00b7}").key("dot").px(6.0).font(UI).color(p.muted))
+                        .child(text(format!("+{more}")).key("count").font(UI.features("\"tnum\"")).color(p.muted)),
+                );
+            }
+            *fade_single
+        }
+    };
 
     let words = row()
         .key("words")
@@ -279,7 +505,7 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, session: &str, key
         .shrink()
         .min_w(0.0)
         .child(track);
-    let words = if overflows {
+    let words = if fade_single {
         words.clip_fade_linear(0.0, 0.0, OVERFLOW_FADE, 0.0)
     } else {
         words
@@ -365,7 +591,7 @@ pub(super) fn used_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, l: &Label, 
     let count = |n: usize| {
         let count_key = format!("odo-{key}-count");
         if !animate {
-            text(n.to_string()).key(count_key).font(UI.features("'tnum' 1")).color(p.text).transition(Transition::none())
+            text(n.to_string()).key(count_key).font(UI.features("\"tnum\"")).color(p.text).transition(Transition::none())
         } else {
             crate::odometer::odometer(count_key, n.to_string(), n as f64, UI, p.text)
         }

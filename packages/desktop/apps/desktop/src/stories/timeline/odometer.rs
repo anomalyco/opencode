@@ -79,7 +79,7 @@ pub fn view(_: &App, p: &Pal) -> El {
         .fill(p.bg_base)
         .box_shadow(Pal::ring_out(p.ring))
         .child(place("Header context", odometer_end(format!("story-ctx-{sid}"), model::tokens_short(tokens), tokens as f64, UI_SMALL, p.muted)))
-        .child(place("Header cost", odometer_end(format!("story-cost-{sid}"), format!("${}.{:02}", cents / 100, cents % 100), cents as f64, UI_SMALL, p.faint)))
+        .child(place("Header cost", odometer_end(format!("story-cost-{sid}"), format!("${}.{:02}", cents / 100, cents % 100), cents as f64, UI_SMALL, if p.dark { p.faint } else { p.muted })))
         .child(place("Subagents capsule", odometer(format!("story-chip-{sid}"), format!("{agents} subagent{}", if agents == 1 { "" } else { "s" }), agents as f64, UI, p.text)))
         .child(place("Queue", odometer(format!("story-queue-{sid}"), format!("{queued} QUEUED"), queued as f64, TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05), p.muted)))
         .child(place("Question dock", odometer(format!("story-q-{sid}"), format!("{question} of 4 questions"), question as f64, TextStyle::new(13.0, 440.0).lh(20.0), p.muted)))

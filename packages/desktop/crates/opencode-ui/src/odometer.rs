@@ -32,5 +32,5 @@ fn build(label: RollingText, value: f64, font: TextStyle, color: Color) -> El {
         .font(font.features("\"tnum\""))
         .color(color)
         .spring(SPRING)
-        .build(crate::palette::kit(crate::palette::pal(true)))
+        .build(rune_theme_opencode::kit(true))
 }

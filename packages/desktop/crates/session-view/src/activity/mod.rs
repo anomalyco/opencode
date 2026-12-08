@@ -12,17 +12,17 @@ use rune::{Color, El, TextStyle, row, text};
 
 use crate::palette::Pal;
 
-pub const BADGE_H: f32 = 18.0;
+pub const BADGE_H: f32 = 20.0;
 pub const BADGE_PX: f32 = 5.0;
 pub const BADGE_RADIUS: f32 = 4.0;
 const TAG: TextStyle = TextStyle::new(11.0, 530.0).lh(16.0).tracking(0.04);
 
-/// Soft borderless ~5.5% dark / ~4.8% light whisper surface tint derived from `p.text`.
+/// Soft borderless ~5.8% dark / ~6.5% light whisper surface tint derived from `p.text`.
 pub fn whisper_tint(p: &Pal) -> Color {
-    p.text.alpha(if p.dark { 0.058 } else { 0.048 })
+    p.text.alpha(if p.dark { 0.058 } else { 0.065 })
 }
 
-/// Shared borderless whisper-tint timeline micro-badge (`18 pt` height, `5 pt` inline pad,
+/// Shared borderless whisper-tint timeline micro-badge (`20 pt` height, `5 pt` inline pad,
 /// `4 pt` radius), centered inside its `center_y()` row like `opencode_ui::keycap` and adding a
 /// high-contrast edge only when `p.forced`.
 pub fn micro_badge(p: &Pal, key: impl Into<String>, fill: Color, forced_ring: Color, child: El) -> El {
