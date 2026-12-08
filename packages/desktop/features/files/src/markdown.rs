@@ -256,7 +256,7 @@ pub fn rendered<H: FilesHost + 'static>(
     let shown = view.map_or_else(PropertiesShown::default, |v| v.properties);
     let body = memo(
         format!("md-body-{sid}-{path}"),
-        (doc.keys_rev, doc.rev, p.theme, p.generation, p.dark, opencode_i18n::locale().id(), find_ver, paths.map(|c| c.rev), shown),
+        (doc.keys_rev, doc.rev, p.theme, p.generation, p.dark, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), find_ver, paths.map(|c| c.rev), shown),
         || {
             let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
             let base = std::rc::Rc::new(opencode_kit::path::parent(path).to_owned());

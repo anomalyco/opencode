@@ -3,6 +3,7 @@ use opencode_kit::model::Message;
 use crate::{App, Route};
 
 pub(crate) fn open_scene(s: &mut App) {
+    opencode_ui::readability::reset_table_look();
     let id = s.fixture_run.fixture["open"].as_str().map(str::to_owned).or_else(|| s.sessions.first().map(|x| x.id.clone()));
     if let Some(id) = id {
         *s.route = Route::here(id.clone());

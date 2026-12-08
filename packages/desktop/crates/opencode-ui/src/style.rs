@@ -420,7 +420,7 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
     let k = crate::palette::kit(p);
     let readable = p.readable;
     let [h1, h2, h3, h4] = md_headings();
-    let mut md = MarkdownStyle::from_kit(k)
+    let md = MarkdownStyle::from_kit(k)
         .text(color)
         .muted(p.muted)
         .link(p.accent)
@@ -453,27 +453,12 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .list_markers_outside(true)
         .list_nested_indent(16.0, 28.0)
         .task_checkbox(13.0, 2.0, 12.0, Some(4.0), checkbox(p, true), checkbox_mark(p), checkbox(p, false), checkbox_border(p))
-        // A table is one flat `bg_base` card in a single 0.5 pt `border_muted` ring, with no inner
-        // body card or tray. The header band lifts 3 % toward the theme's text colour (2 % in light),
-        // and one hairline in the ring's colour runs under the header and between every row.
-        .table_frame(p.bg_base, p.border_muted, 0.5)
-        .table_rules(p.border_muted)
-        .table_header_fill(p.text.alpha(if p.dark { 0.03 } else { 0.02 }))
-        .table_header_pad(12.0, 8.0)
-        .table_cell_padding(12.0, 9.0)
-        // 18 pt lines leave a gap between inline-code pills when a cell wraps.
-        .table_font(TextStyle { weight: 440.0, tracking: -0.04, ..k.ty.ui_compact }.lh(18.0))
-        .table_tabular_figures(true)
-        .table_full_width(true)
-        .table_margin(16.0, 16.0)
-        .table_header_text(p.muted)
-        .table_header_weight(530.0)
-        .table_column_align(false)
         // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
-        // its bar hidden, a table with `scrollbar.css`'s thumb in a strip under its rows.
+        // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
         .text_width(width)
         .wide_fade(0.0)
-        .table_scroll_bar(p.border_muted, p.q.border_strong)
+        .table_scroll_bar(p.border_muted, p.q.border_strong);
+    let md = apply_table_look(md, p, k)
         .link_icons(14.0, 4.0)
         .code_block_font(CODE)
         .selection(p.timeline_selection)
@@ -494,6 +479,72 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
             .table_font(TextStyle::new(13.5, table_w).lh(20.5).tracking(0.03).features("'cv05' 1"))
     } else {
         md
+    }
+}
+
+/// Configures Markdown tables for the active [`crate::readability::TableLook`].
+///
+/// The default (`ConsoleV2`) keeps OpenCode's tactile `layer_01` Console tray
+/// (`packages/session-ui/src/components/markdown.css`) while removing the double parallel outer
+/// border (fill contrast defines the 3 pt bezel; one crisp 0.5 pt inner ring frames the concentric
+/// `bg_base` body card), keeping 18 pt wrapped leading, shrinking widest columns first, letting
+/// narrow tables hug their content, respecting column alignment, fading scrolling edges softly
+/// (`56 pt`), and leaving row hover off for read-only text.
+fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownStyle {
+    let body_font = TextStyle { weight: 440.0, tracking: -0.04, ..k.ty.ui_compact }.lh(18.0);
+    match crate::readability::table_look() {
+        crate::readability::TableLook::ConsoleV2 => {
+            // Under forced-colors (`p.forced`), `layer_01` and `bg_base` share the same window
+            // fill, so keep solid theme `border` rings to preserve contrast.
+            let (outer_ring, inner_ring, inner_drop) = if p.forced {
+                (p.border, p.border, Color::TRANSPARENT)
+            } else {
+                (
+                    if p.dark { Color::TRANSPARENT } else { p.text.alpha(0.04) },
+                    p.text.alpha(if p.dark { 0.13 } else { 0.11 }),
+                    Color::BLACK.alpha(if p.dark { 0.34 } else { 0.06 }),
+                )
+            };
+            let shadows = [
+                rune::Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: inner_drop, inset: false },
+                rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.5, color: inner_ring, inset: false },
+            ];
+            md.table_frame(p.layer1, outer_ring, 3.0)
+                // Concentric inside rune-kit's 6 pt frame radius (`6.0 - 3.0 = 3.0`).
+                .table_body(p.bg_base, 3.0, &shadows)
+                .table_rules(p.border_muted)
+                .table_header_text(p.muted)
+                .table_header_weight(520.0)
+                .table_header_pad(12.0, 7.0)
+                .table_cell_padding(12.0, 9.0)
+                .table_font(body_font)
+                .table_tabular_figures(true)
+                .table_shrink(rune_kit::TableShrink::WidestFirst)
+                .table_full_width(false)
+                .table_column_align(true)
+                .table_margin(16.0, 16.0)
+                .table_fade(56.0)
+                .table_row_hover(None)
+        }
+        crate::readability::TableLook::LegacyTray => md
+            .table_card(k)
+            .table_header_text(p.muted)
+            .table_header_weight(530.0)
+            .table_column_align(false)
+            .table_fade(0.0),
+        crate::readability::TableLook::Flat => md
+            .table_frame(p.bg_base, p.border_muted, 0.5)
+            .table_rules(p.border_muted)
+            .table_header_fill(p.text.alpha(if p.dark { 0.03 } else { 0.02 }))
+            .table_header_pad(12.0, 8.0)
+            .table_cell_padding(12.0, 9.0)
+            .table_font(body_font)
+            .table_tabular_figures(true)
+            .table_full_width(true)
+            .table_margin(16.0, 16.0)
+            .table_header_text(p.muted)
+            .table_header_weight(530.0)
+            .table_column_align(false),
     }
 }
 

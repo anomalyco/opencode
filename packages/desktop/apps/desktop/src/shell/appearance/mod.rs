@@ -99,7 +99,8 @@ fn apply_font_args(settings: &mut crate::settings::Settings) {
 
 /// `--color-theme <id>` paints a run in one of Desktop's themes (`themes::all`), `--scheme
 /// light|dark|system` in one of its modes; `--ui-font` and `--code-font` pick its fonts;
-/// `--text-renderer <name>` sets Text rendering (`text_rendering::TextRenderer::name`).
+/// `--text-renderer <name>` sets Text rendering (`text_rendering::TextRenderer::name`);
+/// `--table-look v2|legacy|flat` sets the Markdown table look.
 pub fn apply_args(app: &mut App) {
     let args = rune::extra_args();
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
@@ -111,6 +112,9 @@ pub fn apply_args(app: &mut App) {
     }
     if let Some(name) = value("--text-renderer") {
         app.settings.text_renderer = crate::text_rendering::TextRenderer::parse(Some(name));
+    }
+    if let Some(name) = value("--table-look") {
+        opencode_ui::readability::set_default_table_look(opencode_ui::readability::TableLook::parse(name));
     }
     apply_font_args(&mut app.settings);
 }

@@ -135,4 +135,5 @@ pub(crate) const ORDER: &[&str] = &[
     "Windows/Tab from another window",
     "Tabs/Snooze",
     "Prototypes/Readability",
+    "Prototypes/Tables",
 ];

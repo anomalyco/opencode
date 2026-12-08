@@ -2,4 +2,5 @@
 
 pub mod status_activity;
 pub mod readability;
+pub mod tables;
 pub mod timeline_real;

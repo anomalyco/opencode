@@ -41,6 +41,7 @@ pub mod sources_chip;
 pub mod story;
 pub mod style;
 pub mod subagent_card;
+mod table_fmt;
 pub mod timeline;
 pub mod title;
 pub mod tools;

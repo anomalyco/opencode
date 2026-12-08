@@ -309,7 +309,8 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     let full = std::rc::Rc::new(style.clone());
     let pal = *p;
     let rewritten = S::rewrite_markdown(src);
-    let md_src = rewritten.as_deref().unwrap_or(src);
+    let enhanced = crate::table_fmt::enhance_tables(rewritten.as_deref().unwrap_or(src), streaming);
+    let md_src = enhanced.text.as_ref();
     let has_session_refs = !chips.is_empty() || md_src.contains("session-raw:");
     let tips = chips.to_vec();
     let code_click = code_links.clone();
@@ -318,9 +319,20 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     let wrap_default = code_wrap.default;
     let wrap_scope = code_wrap.scope.clone();
     let overflow_frame = code_wrap.overflow_frame.clone();
+    let remapped_highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = if enhanced.is_edited() {
+        highlights
+            .into_iter()
+            .map(|h| {
+                let (ranges, hl) = h.into_ranges();
+                (ranges.into_iter().map(|r| enhanced.remap_range(r)).collect(), hl)
+            })
+            .collect()
+    } else {
+        highlights.into_iter().map(rune_kit::markdown::HighlightItem::into_ranges).collect()
+    };
     let mut md = Markdown::new(md_src)
         .style(style)
-        .highlights(highlights)
+        .highlights(remapped_highlights)
         .streaming(streaming)
         .selectable(true)
         .scroll_wide(true)
