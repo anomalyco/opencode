@@ -22,7 +22,6 @@ use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_ui::dialog::DialogKeymap;
 use opencode_ui::markdown::CodeBlockRenderers;
 
-use crate::dialogs::experiments::EXPERIMENTS;
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
 use crate::prelude::*;
@@ -1058,13 +1057,7 @@ impl abi::Read for Reader<'_> {
     }
 
     fn setting(&self, name: &str) -> Option<Value> {
-        // The experiments read as `experimental.<id>`, so the built-in footer follows `quiet-chrome`; no plugin sets them.
-        let experiment =
-            name.strip_prefix("experimental.").filter(|id| EXPERIMENTS.iter().any(|known| known.id == *id));
-        if let Some(id) = experiment {
-            return Some(Value::Bool(self.tui.settings.experiment(id)));
-        }
-        // The setting that shows the session's cost in the quiet footer. A constant, so the event-name scan
+        // The setting that shows the session's cost in the prompt footer. A constant, so the event-name scan
         // (`api-types/tests/event_names.rs`) does not read the comparison as an event.
         const FOOTER_COST: &str = "session.footer_cost";
         if name == FOOTER_COST {
