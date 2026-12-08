@@ -320,8 +320,6 @@ const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 // it, so a long write asks edit once per flush, with what that flush adds, not once per chunk. Bun's own sink writes
 // over the start of an existing file without truncating it; this one replaces the file. As in Bun, a missing parent
 // directory fails the flush.
-const DEFAULT_HIGH_WATER_MARK = 1024 * 1024
-
 const writer = (handle: Handle, options?: { readonly highWaterMark?: number }) => {
   supports("A file writer", options, ["highWaterMark"])
   const chunks: Array<Uint8Array> = []
@@ -346,9 +344,7 @@ const writer = (handle: Handle, options?: { readonly highWaterMark?: number }) =
       if (!bytes) throw new TypeError("A file writer takes a string or a Uint8Array.")
       chunks.push(bytes)
       buffered += bytes.byteLength
-      return buffered < (options?.highWaterMark ?? DEFAULT_HIGH_WATER_MARK)
-        ? bytes.byteLength
-        : Effect.as(flush(), bytes.byteLength)
+      return buffered < (options?.highWaterMark ?? Infinity) ? bytes.byteLength : Effect.as(flush(), bytes.byteLength)
     },
     flush,
     end: flush,

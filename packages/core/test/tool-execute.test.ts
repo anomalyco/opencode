@@ -254,10 +254,7 @@ test("permission settlements keep their reason through tool error wrappers", asy
     new Permission.CorrectedError({ feedback: "Use the docs site instead" }),
   ]
   for (const settlement of settlements) {
-    for (const failure of [
-      settlement,
-      new Tool.Error({ message: "Unable to load skill private", error: settlement }),
-    ]) {
+    for (const failure of [settlement, new Tool.Error({ message: "Unable to load skill private", error: settlement })]) {
       const tool: Info = {
         name: "settled",
         description: "Fails with a permission settlement",
@@ -410,31 +407,6 @@ describe("Bun", () => {
     expect((await fs.readdir(tmp.path)).toSorted()).toEqual(
       ["bytes.bin", "copy.txt", "deep", "log.txt", "notes.txt"].toSorted(),
     )
-  })
-
-  test("Bun.file writer auto-flushes at the 1 MiB default highWaterMark and honors explicit options", async () => {
-    await using tmp = await tmpdir()
-    expect(
-      await run(
-        tmp.path,
-        `const half = "x".repeat(512 * 1024)
-        const def = Bun.file("default.txt").writer()
-        def.write(half)
-        const beforeThreshold = await Bun.file("default.txt").exists()
-        def.write(half)
-        const afterThreshold = await Bun.file("default.txt").exists()
-        def.end()
-        const unbounded = Bun.file("unbounded.txt").writer({ highWaterMark: Infinity })
-        unbounded.write(half)
-        unbounded.write(half)
-        const beforeFlush = await Bun.file("unbounded.txt").exists()
-        unbounded.end()
-        const afterFlush = await Bun.file("unbounded.txt").exists()
-        return [beforeThreshold, afterThreshold, beforeFlush, afterFlush]`,
-      ),
-    ).toEqual([false, true, false, true])
-    expect(Bun.file(path.join(tmp.path, "default.txt")).size).toBe(1024 * 1024)
-    expect(Bun.file(path.join(tmp.path, "unbounded.txt")).size).toBe(1024 * 1024)
   })
 
   test("Bun.file, Bun.write and Bun.Glob show as read, write and glob calls", async () => {
