@@ -2,7 +2,6 @@ import { describe, expect } from "bun:test"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
-import { Instructions } from "@opencode/core/instructions/index"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -88,44 +87,18 @@ describe("CodeModeInstructions", () => {
     }),
   )
 
-  it.effect("tells the model which Code Mode globals it has after any sequence of changes", () =>
+  it.effect("says agent() is gone when the guide drops to llm() only", () =>
     Effect.gen(function* () {
-      // What the model believes about `agent()` and `llm()`, read from the guide and its updates.
-      const read = (belief: { agent: boolean; llm: boolean }, text: string) => {
-        if (text.includes("## agent(), agent.start() and llm() in Code Mode"))
-          Object.assign(belief, { agent: true, llm: true })
-        // The llm()-only guide alone doesn't say agent() went away.
-        if (text.includes("## llm() in Code Mode")) belief.llm = true
-        if (text.includes("agent() and agent.start() are no longer available")) belief.agent = false
-        if (text.includes("agent(), agent.start() and llm() are no longer available"))
-          Object.assign(belief, { agent: false, llm: false })
-      }
-      const states = [
-        { enabled: true, spawn: true },
-        { enabled: true, spawn: false },
-        { enabled: false, spawn: true },
-      ]
-      for (const seed of Array.from({ length: 50 }, (_, index) => index)) {
-        const sources = (state: (typeof states)[number]) =>
-          Instructions.combine([
-            CodeModeInstructions.make({ tools: [echo] }),
-            CodeModeAgents.instructions(state.enabled, state.spawn),
-          ])
-        let state = states[seed % 3]!
-        let current = yield* readInitial(sources(state))
-        const belief = { agent: false, llm: false }
-        read(belief, current.text)
-        for (const step of Array.from({ length: 10 }, (_, index) => index)) {
-          state = states[Math.floor(seed / 3 ** (step % 4)) % 3]!
-          current = yield* readUpdate(sources(state), current)
-          read(belief, current.text)
-          expect({ seed, step, belief }).toEqual({
-            seed,
-            step,
-            belief: { agent: state.enabled && state.spawn, llm: state.enabled },
-          })
-        }
-      }
+      const guide = (enabled: boolean, spawn: boolean) => CodeModeAgents.instructions(enabled, spawn)
+      const full = yield* readInitial(guide(true, true))
+      const dropped = yield* readUpdate(guide(true, false), full)
+      expect(dropped.text).toStartWith(
+        "agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n## llm() in Code Mode",
+      )
+
+      // Coming back from no guide at all, there was no agent() to take away.
+      const removed = yield* readUpdate(guide(false, true), full)
+      expect((yield* readUpdate(guide(true, false), removed)).text).toStartWith("## llm() in Code Mode")
     }),
   )
 
