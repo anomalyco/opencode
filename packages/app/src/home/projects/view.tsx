@@ -283,11 +283,13 @@ function HomeProjectsPanel(props: HomeProjectsViewProps) {
           }}
           onScroll={(event) => updateFades(event.currentTarget)}
         >
-          <Show when={props.dropdown && props.servers.length === 1}>
+          <Show when={props.servers.length === 1}>
             <HomeProjectNavButton
               type="button"
               class="mb-1"
+              classList={{ "max-w-[calc(100%-0.75rem)]": !props.dropdown }}
               data-selected={!props.selection.directory ? "" : undefined}
+              aria-current={!props.selection.directory ? "page" : undefined}
               onClick={() => props.onFocusServer(props.servers[0])}
             >
               <Icon name="folder" />
