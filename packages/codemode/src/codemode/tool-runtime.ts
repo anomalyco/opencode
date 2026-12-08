@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Formatter, Option, Schema } from "effect"
+import { Cause, Effect, Exit, Formatter, Schema } from "effect"
 import type { DiagnosticKind } from "./codemode.js"
 import { ToolError, toolError } from "./tool-error.js"
 import { Host, HostFailure, type Json, type Run } from "psychoscript/effect"
@@ -858,16 +858,12 @@ export const globals = <R>(
     effect.pipe(
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
-        // Search reports a wrong namespace or query with its own diagnostic and suggestions.
-        const failed = Cause.findErrorOption(cause)
         return Effect.fail(
-          Option.isSome(failed) && failed.value instanceof HostFailure
-            ? failed.value
-            : toolError(
-                Cause.prettyErrors(cause)
-                  .map((error) => (error.cause ? Formatter.format(error) : error.message || error.name))
-                  .join("\n"),
-              ),
+          toolError(
+            Cause.prettyErrors(cause)
+              .map((error) => (error.cause ? Formatter.format(error) : error.message || error.name))
+              .join("\n"),
+          ),
         )
       }),
     )
@@ -907,7 +903,10 @@ export const globals = <R>(
           beforeOnce(runState, key, hooks["tool.before"]),
           hooks["tool.after"],
           Effect.flatMap(
-            failure(Effect.suspend(() => run(input, { key, again, suspending: call.suspending, idempotent }))),
+            Effect.suspend(() => run(input, { key, again, suspending: call.suspending, idempotent })).pipe(
+              // The built-in search reports a wrong namespace or query with its own diagnostic and suggestions.
+              (ran) => (tool === searchTool ? ran : failure(ran)),
+            ),
             (raw) => output(name, tool, raw),
           ),
           call.suspending,
