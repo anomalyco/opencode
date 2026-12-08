@@ -1,6 +1,9 @@
+import path from "path"
+import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
 import { ptr } from "bun:ffi"
-import { descriptorTrust } from "@opencode/core/config/host.bun"
+import { descriptorTrust, managedTrust, windowsDirectory } from "@opencode/core/config/host.bun"
+import { tmpdir } from "../fixture/tmpdir"
 
 const SYSTEM = "S-1-5-18"
 const ADMINISTRATORS = "S-1-5-32-544"
@@ -102,5 +105,77 @@ describe("ConfigHost.descriptorTrust", () => {
     oversized[8 + 8 + 1] = 5
     for (const dacl of [overrun, undersized, truncated, oversized])
       expect(trust(SYSTEM, dacl)).toMatchObject({ level: "untrusted" })
+  })
+})
+
+// The real Windows calls. GitHub's Windows runner user is an elevated administrator, so it can make Administrators the
+// owner and replace the inherited ACLs of what it creates.
+describe.skipIf(process.platform !== "win32")("ConfigHost.managedTrust on Windows", () => {
+  const run = (...command: string[]) => {
+    const result = Bun.spawnSync(command)
+    if (result.exitCode !== 0) throw new Error(`${command.join(" ")}: ${result.stdout}${result.stderr}`)
+    return result.stdout.toString()
+  }
+  // Owned by Administrators, with only SYSTEM and Administrators full control plus `grants`. `inherit` is "(OI)(CI)" for
+  // a folder and "" for a file.
+  const secure = (target: string, inherit: string, ...grants: string[]) => {
+    run("icacls", target, "/setowner", `*${ADMINISTRATORS}`, "/Q")
+    run(
+      "icacls",
+      target,
+      "/inheritance:r",
+      "/grant",
+      `*${SYSTEM}:${inherit}(F)`,
+      `*${ADMINISTRATORS}:${inherit}(F)`,
+      ...grants.flatMap((grant) => ["/grant", grant]),
+      "/Q",
+    )
+  }
+
+  test("locks a folder and file only administrators can write to", async () => {
+    await using tmp = await tmpdir()
+    const folder = path.join(tmp.path, "opencode")
+    const file = path.join(folder, "opencode.json")
+    await fs.mkdir(folder)
+    secure(folder, "(OI)(CI)", `*${USERS}:(OI)(CI)(RX)`)
+    await fs.writeFile(file, "{}")
+    run("icacls", file, "/setowner", `*${ADMINISTRATORS}`, "/Q")
+    expect(managedTrust(folder)).toEqual({ level: "locked", owner: ADMINISTRATORS })
+    expect(managedTrust(file)).toEqual({ level: "locked", owner: ADMINISTRATORS })
+
+    run("icacls", file, "/grant", `*${USERS}:(M)`, "/Q")
+    expect(managedTrust(file).level).toBe("untrusted")
+  })
+
+  test("distrusts a file that gives a user full control, as a hardlink from their profile would", async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "opencode.json")
+    await fs.writeFile(file, "{}")
+    // whoami prints "domain\\user","S-1-5-21-…".
+    const self = run("whoami", "/user", "/fo", "csv", "/nh").trim().split(",").at(-1)!.replaceAll('"', "")
+    secure(file, "", `*${USERS}:(RX)`, `*${self}:(F)`)
+    expect(managedTrust(file)).toMatchObject({ level: "untrusted", owner: ADMINISTRATORS })
+  })
+
+  test("distrusts a junction", async () => {
+    await using tmp = await tmpdir()
+    const target = path.join(tmp.path, "target")
+    const link = path.join(tmp.path, "opencode")
+    await fs.mkdir(target)
+    secure(target, "(OI)(CI)", `*${USERS}:(OI)(CI)(RX)`)
+    run("cmd", "/c", "mklink", "/J", link, target)
+    expect(managedTrust(link)).toEqual({ level: "untrusted", reason: "a link (reparse point)" })
+  })
+
+  test("only owns a folder Users can add files and folders to, as ProgramData's are", async () => {
+    await using tmp = await tmpdir()
+    const folder = path.join(tmp.path, "opencode")
+    await fs.mkdir(folder)
+    secure(folder, "(OI)(CI)", `*${USERS}:(OI)(CI)(RX)`, `*${USERS}:(CI)(WD,AD)`)
+    expect(managedTrust(folder)).toMatchObject({ level: "owned", owner: ADMINISTRATORS })
+  })
+
+  test("reads the Windows directory from the kernel", () => {
+    expect(windowsDirectory()).toMatch(/\\windows$/i)
   })
 })
