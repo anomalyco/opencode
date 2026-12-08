@@ -44,7 +44,7 @@ type Reply = { readonly status: number; readonly body: unknown }
 const gateway = Effect.acquireRelease(
   Effect.sync(() => {
     const state = {
-      // Two to a page, so discovery has to follow `total`.
+      // Replaces the paged catalog when set.
       reply: undefined as Reply | undefined,
       headers: [] as Headers[],
       urls: [] as URL[],
@@ -57,6 +57,7 @@ const gateway = Effect.acquireRelease(
         state.headers.push(request.headers)
         if (url.pathname !== "/v1/models") return new Response(null, { status: 404 })
         if (state.reply) return Response.json(state.reply.body, { status: state.reply.status })
+        // Two to a page, so discovery has to follow `total`.
         const offset = Number(url.searchParams.get("offset") ?? 0)
         return Response.json({ object: "list", total: listed.length, data: listed.slice(offset, offset + 2) })
       },

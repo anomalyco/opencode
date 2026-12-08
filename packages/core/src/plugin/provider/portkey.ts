@@ -178,8 +178,8 @@ export const PortkeyPlugin = define({
       editor.method.update({ integrationID, method: { type: "env", names: keyEnv } })
     })
 
-    // The package sends the key as a bearer token, which Portkey reads only without its own header. A gateway that
-    // forwards `Authorization` to the model's provider still gets it, as Portkey's OpenAI SDK setup sends it too.
+    // The package sends the key as a bearer token, which Portkey reads only without `x-portkey-api-key`, so the key
+    // goes in both. `Authorization` stays for an open-source gateway, which forwards it to the model's provider.
     yield* ctx.session.hook(
       "http.request",
       (evt) =>
