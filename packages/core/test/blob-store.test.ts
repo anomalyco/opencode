@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { expect } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Exit, Stream } from "effect"
 import { BlobStore } from "@opencode/core/blob-store"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -208,3 +208,44 @@ it.effect("the upgrade gives files the old store wrote a row each, then names th
     }).pipe(Effect.provide(app(dir)))
   }),
 )
+
+// Creating a file symlink can require elevated privileges on Windows.
+describe.skipIf(process.platform === "win32")("blob hash upgrade", () => {
+  it.effect("the upgrade keeps a blob whose file can't be read for now, and hashes it on the next run", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+      const blobs = path.join(dir, "data", BlobStore.DIRECTORY)
+      const id = BlobStore.ID.create()
+      yield* Effect.promise(async () => {
+        await fs.mkdir(blobs, { recursive: true })
+        await fs.writeFile(path.join(blobs, id), png)
+      })
+      yield* Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const global = Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })
+        yield* db.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.run("DROP TABLE blob_v2")
+            yield* catalog.up(tx)
+          }).pipe(Effect.provide(global)),
+        )
+        // A file that is briefly unreadable, as when another process holds it: in place of the file, a path that fails
+        // with something other than a missing file.
+        yield* Effect.promise(() => fs.rename(path.join(blobs, id), path.join(dir, "held")))
+        yield* Effect.promise(() => fs.symlink(path.join(blobs, id), path.join(blobs, id)))
+        expect(
+          Exit.isFailure(yield* Effect.exit(db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global)))),
+        ).toBe(true)
+        yield* Effect.promise(async () => {
+          await fs.rm(path.join(blobs, id))
+          await fs.rename(path.join(dir, "held"), path.join(blobs, id))
+        })
+        yield* db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global))
+        yield* db.transaction((tx) => cleanup.up(tx)).pipe(Effect.provide(global))
+        const store = yield* BlobStore.Service
+        expect(yield* store.get(id)).toMatchObject({ id, mime: "image/png", bytes: 24 })
+        expect((yield* text(yield* store.content(id))).equals(Buffer.from(png))).toBe(true)
+      }).pipe(Effect.provide(app(dir)))
+    }),
+  )
+})

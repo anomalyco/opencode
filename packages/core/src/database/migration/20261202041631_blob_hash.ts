@@ -30,11 +30,17 @@ const migration: DatabaseMigration.Imperative = {
       `)
       const rows = yield* tx.all<{ id: string }>(sql`SELECT id FROM blob_v2`)
       const hashed = yield* Effect.forEach(rows, (row) =>
-        Effect.tryPromise(() => hashFile(path.join(directory, row.id))).pipe(
+        Effect.tryPromise({
+          try: () => hashFile(path.join(directory, row.id)),
+          catch: (error) => error as NodeJS.ErrnoException,
+        }).pipe(
           Effect.map((hash) => [{ id: row.id, hash }]),
-          // A row whose file is gone or unreadable could never be read, so it isn't carried over.
-          Effect.catchCause((cause) =>
-            Effect.logWarning("dropped a blob whose file could not be read", { id: row.id, cause }).pipe(Effect.as([])),
+          // A row whose file is gone could never be read, so it isn't carried over. Any other read error may be
+          // temporary (a lock, a full file table), so it fails the migration, which rolls back and runs again next start.
+          Effect.catchIf(
+            (error) => error.code === "ENOENT" || error.code === "EISDIR",
+            (error) =>
+              Effect.logWarning("dropped a blob whose file is missing", { id: row.id, error }).pipe(Effect.as([])),
           ),
         ),
       ).pipe(Effect.map((all) => all.flat()))
