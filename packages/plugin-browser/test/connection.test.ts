@@ -14,6 +14,7 @@ import { BrowserTunnelHost } from "../src/tunnel-host.js"
 type Rule = Permission.Rule
 type SessionRow = { id: string; agent: string; parentID?: string; permissions?: Rule[]; location: { directory: string } }
 type Control = { type: string; connectionID: string; requestID?: string }
+type ContextEvent = { sessionID: string; system: { type: "text"; text: string }[] }
 type AssertCall = { action: string; resources: readonly string[] }
 type ToolDefinition = { name: string; options?: { namespace?: string }; execute: (input: object, tool: Tool.Context) => Effect.Effect<unknown, Tool.Error> }
 
@@ -42,6 +43,7 @@ function plugin(input: {
   const storage = new Map(Object.entries(input.storage ?? {}))
   const hooks: ((event: PermissionEvaluation) => Effect.Effect<void>)[] = []
   const prompts: ((event: { sessionID: string }) => Effect.Effect<void>)[] = []
+  const contexts: ((event: ContextEvent) => Effect.Effect<void>)[] = []
   const tools: ToolDefinition[] = []
   const asserts: AssertCall[] = []
   const controls: Control[] = []
@@ -73,7 +75,8 @@ function plugin(input: {
 
           if (row) row.permissions = request.permissions
         }),
-      hook: (_name: "prompt", hook: (event: { sessionID: string }) => Effect.Effect<void>) => Effect.sync(() => void prompts.push(hook)),
+      hook: (name: "prompt" | "context", hook: ((event: { sessionID: string }) => Effect.Effect<void>) | ((event: ContextEvent) => Effect.Effect<void>)) =>
+        Effect.sync(() => void (name === "prompt" ? prompts : contexts).push(hook as never)),
     },
     storage: {
       scan: (request: { prefix: string }) =>
@@ -126,6 +129,12 @@ function plugin(input: {
     commands: () => controls.filter((control) => control.type === "command").length,
     evaluate: (event: PermissionEvaluation) => Effect.forEach(hooks, (hook) => hook(event), { discard: true }).pipe(Effect.as(event)),
     prompt: (sessionID: string) => Effect.forEach(prompts, (hook) => hook({ sessionID }), { discard: true }),
+    /** Runs the context hooks as one request would, returning the system parts they produced. */
+    request: (sessionID: string) => {
+      const event: ContextEvent = { sessionID, system: [] }
+
+      return Effect.forEach(contexts, (hook) => hook(event), { discard: true }).pipe(Effect.as(event.system))
+    },
     /** Attaches a desktop to `sessionID` and reports one open tab; interrupting the fiber detaches it. */
     attach: (sessionID: string, connectionID: string = crypto.randomUUID()) =>
       Effect.gen(function* () {
@@ -204,6 +213,23 @@ test("a browser call is refused when the session's rules cannot be read", async 
 
   expect(evaluated.effect).toBe("deny")
   expect(evaluated.message).toBe("Browser permissions could not be read; no action ran.")
+})
+
+// The tools and the skill are hidden without an attachment, so the request itself says why and what turns them on.
+test("an unattached session's request explains the hidden browser tools; an attached session's does not", async () => {
+  const fake = plugin({ directory: "/workspace", sessions: [session("ses_fixture", "/workspace")] })
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* BrowserConnection.make(fake.context)
+      const unattached = yield* fake.request("ses_fixture")
+      expect(unattached.map((part) => part.text).join("\n")).toContain("browser pane is attached")
+
+      const attached = yield* fake.attach("ses_fixture")
+      expect(yield* fake.request("ses_fixture")).toEqual([])
+      yield* Fiber.interrupt(attached)
+    }).pipe(Effect.scoped),
+  )
 })
 
 // The agent's rules from config and its definition, then the session's own rules without the grant, decide; the
