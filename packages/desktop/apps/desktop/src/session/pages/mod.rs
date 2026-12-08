@@ -7,9 +7,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc::{Receiver, Sender, chann
 use std::time::Duration;
 use rune::time::Instant;
 
-use opencode_kit::{client::Server, model::Message};
+use opencode_kit::{client::Server, model::{Message, WireMessagePage}};
 use rune::Waker;
-use serde_json::Value;
 
 const STILL_TRYING: &str = "OpenCode isn't answering. Still trying.";
 const ENTRIES: usize = 6;
@@ -258,7 +257,7 @@ pub struct FetchOpts {
 }
 
 type Shared = Arc<(Mutex<QueueState>, Condvar)>;
-pub type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<Value, opencode_kit::wire_error::WireError> + Send + Sync>;
+pub type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<WireMessagePage, opencode_kit::wire_error::WireError> + Send + Sync>;
 pub type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, opencode_kit::wire_error::WireError)>;
 pub type PageResult = (u64, PageOutcome);
 

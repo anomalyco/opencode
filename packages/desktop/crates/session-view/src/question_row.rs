@@ -4,7 +4,7 @@
 //! typed, everything wrapping. Dismissed, a quiet "Questions dismissed" at the right. Failed
 //! another way, the error. While the dock asks, nothing: the dock is the question.
 
-use opencode_kit::model::{ToolStatus, tool_error};
+use opencode_kit::model::{ToolPayload, ToolStatus};
 use rune::{El, col, row, text};
 use serde_json::Value;
 
@@ -31,14 +31,14 @@ pub fn answers(input: &Value, metadata: &Value) -> (Vec<String>, Option<Vec<Stri
 }
 
 /// The error a failed call shows, without its "Error: " prefix.
-fn error(status: &ToolStatus, metadata: &Value) -> Option<String> {
-    let e = tool_error(metadata).filter(|_| *status == ToolStatus::Error)?;
+fn error(status: &ToolStatus, payload: &ToolPayload) -> Option<String> {
+    let e = payload.summary().error.as_deref().filter(|_| *status == ToolStatus::Error)?;
     Some(e.replace("Error: ", "").trim().to_owned()).filter(|e| !e.is_empty())
 }
 
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, input: &Value, metadata: &Value) -> El {
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
     let key = format!("question-{id}");
-    match error(status, metadata) {
+    match error(status, payload) {
         Some(e) if e.contains("dismissed this question") => row()
             .key(key)
             .w_full()
@@ -47,15 +47,27 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, status: &T
             .justify_end()
             .child(text(opencode_i18n::t!("ui.messagePart.questions.dismissed")).key("dismissed").font(UI).color(p.faint)),
         // Failed another way: the tool error card every other tool's failure shows.
-        Some(_) => col().key(key).w_full().child(crate::tools::error::card(s, p, session, &crate::tools::Call { id, name: "question", status, input, metadata })),
-        None => answered(s, p, &key, input, metadata),
+        Some(_) => col().key(key).w_full().child(crate::tools::error::card(s, p, session, &crate::tools::Call::from_payload(id, "question", status, payload))),
+        None => answered(s, p, &key, payload),
     }
 }
 
-fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, input: &Value, metadata: &Value) -> El {
-    let (questions, answers) = answers(input, metadata);
+fn cached_answers(payload: &ToolPayload) -> std::rc::Rc<(Vec<String>, Option<Vec<String>>)> {
+    type Qa = std::rc::Rc<(Vec<String>, Option<Vec<String>>)>;
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<((u64, u64), Qa)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = (payload.summary().input.input_hash, payload.summary().metadata_hash);
+    crate::tools::fifo_cache(&CACHE, 16, |k| *k == key, || {
+        (key, std::rc::Rc::new(answers(&payload.input(), &payload.metadata())))
+    })
+}
+
+fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, payload: &ToolPayload) -> El {
+    let qa = cached_answers(payload);
+    let (questions, answers) = (&qa.0, &qa.1);
     let n = questions.len();
-    let subtitle = match (&answers, n) {
+    let subtitle = match (answers, n) {
         (_, 0) => String::new(),
         (Some(_), n) => opencode_i18n::t!("ui.question.subtitle.answered", count = n),
         (None, n) => format!("{n} {}", opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.common.question"), n as u64)),
@@ -91,13 +103,13 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, input: &Value, metadata:
     }
     let mut c = col().key(key.to_owned()).w_full().child(trigger);
     if let (true, Some(answers)) = (open || shutting, answers) {
-        let items = questions.into_iter().zip(answers).enumerate().map(|(i, (q, a))| {
+        let items = questions.iter().zip(answers).enumerate().map(|(i, (q, a))| {
             col()
                 .key(format!("qa-{i}"))
                 .w_full()
                 .gap(2.0)
-                .child(readable(p, text(q).key("q").font(UI.lh(20.0)).color(p.muted).wrap().w_full()))
-                .child(readable(p, text(a).key("a").font(UI.lh(20.0)).color(p.text).wrap_anywhere().w_full()))
+                .child(readable(p, text(q.clone()).key("q").font(UI.lh(20.0)).color(p.muted).wrap().w_full()))
+                .child(readable(p, text(a.clone()).key("a").font(UI.lh(20.0)).color(p.text).wrap_anywhere().w_full()))
         });
         // 8 under the header; 4 under the last answer, whose 20 pt line ends 2 under its words,
         // so the words end 6 over the row's foot as a closed header's do (`rhythm::block_edges`).

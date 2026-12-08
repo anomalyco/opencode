@@ -72,8 +72,9 @@ impl Activity {
 /// one reporting back.
 pub fn step_event(st: &Step) -> Option<Event> {
     if let Some(t) = st.tool_ref() {
-        return (rules::rule(t.name, t.input).layout == Layout::Event)
-            .then(|| events::tool_event(t.name, t.title, t.status, t.input, t.metadata))
+        let sum = t.summary();
+        return (rules::rule_summary(t.name, sum).layout == Layout::Event)
+            .then(|| events::tool_event_summary(t.name, t.title, t.status, sum))
             .flatten();
     }
     match st {
@@ -138,27 +139,23 @@ impl<'s> Counts<'s> {
         }
     }
 
-    fn record(
+    fn record_summary(
         &mut self,
         raw_name: &'s str,
-        input: &'s serde_json::Value,
-        metadata: &'s serde_json::Value,
+        summary: &'s opencode_kit::model::ToolSummary,
         rule: rules::Rule,
-        from_script: bool,
         script_steps: bool,
     ) {
         match rule.mode {
             Mode::Edit => {
                 self.has_edit = true;
-                if !from_script {
-                    let mut any = false;
-                    for p in metadata["files"].as_array().into_iter().flatten().filter_map(|f| f["file"].as_str()) {
-                        self.add_file(p);
-                        any = true;
-                    }
-                    if !any && let Some(p) = crate::tools::path(input) {
-                        self.add_file(p);
-                    }
+                let mut any = false;
+                for f in &summary.files {
+                    self.add_file(&f.file);
+                    any = true;
+                }
+                if !any && let Some(p) = summary.input.path() {
+                    self.add_file(p);
                 }
             }
             Mode::Run => {
@@ -170,7 +167,7 @@ impl<'s> Counts<'s> {
                 let name = rules::current_name(raw_name);
                 if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
                     self.model_calls += 1;
-                } else if !from_script && let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
+                } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
                     if self.seen_namespaces.insert(ns.to_owned()) {
                         self.direct_namespaces.push(ns.to_owned());
                     }
@@ -189,7 +186,7 @@ impl<'s> Counts<'s> {
         }
         match rule.name {
             "read" => {
-                if let Some(p) = crate::tools::path(input) {
+                if let Some(p) = summary.input.path() {
                     self.reads.insert(p);
                 }
             }
@@ -201,36 +198,45 @@ impl<'s> Counts<'s> {
         }
     }
 
-    /// Expands an `execute` script's `metadata.toolCalls` directly into `self`
-    /// (`stepFacts`, `packages/session-ui/src/timeline/facts.ts:307-350`, `opencode#66650`):
-    /// `Bun.write` -> `edit`, `Bun.file` -> `read`, other `Bun` calls count nothing, and
-    /// Code Mode's shell has no background. Returns true if at least one nested call was counted.
-    fn record_script_calls(&mut self, metadata: &'s serde_json::Value) -> bool {
-        static EMPTY: serde_json::Value = serde_json::Value::Null;
-        let Some(calls) = metadata["toolCalls"].as_array() else { return false };
-        let mut any = false;
-        for call in calls {
-            let Some(tool) = call["tool"].as_str() else { continue };
-            let Some(status) = call["status"].as_str() else { continue };
-            if !matches!(status, "running" | "completed" | "error") {
-                continue;
-            }
-            let input = call.get("input").filter(|v| v.is_object()).unwrap_or(&EMPTY);
-            let mapped = if tool == "Bun" {
-                match input["method"].as_str() {
-                    Some("write") => "edit",
-                    Some("file") => "read",
-                    _ => continue,
-                }
-            } else {
-                tool
-            };
-            // Code Mode's shell has no background (`facts.ts:343`), so evaluate rules with empty input.
-            let rule = rules::rule(mapped, &EMPTY);
-            self.record(mapped, input, &EMPTY, rule, true, true);
-            any = true;
+    /// Expands an `execute` script's pre-extracted `metadata.toolCalls` facts directly into `self`
+    /// (`stepFacts`, `packages/session-ui/src/timeline/facts.ts:307-350`, `opencode#66650`).
+    fn record_script_summary(&mut self, summary: &'s opencode_kit::model::ToolSummary) -> bool {
+        let Some(exec) = summary.execute.as_deref() else { return false };
+        let g = &exec.group;
+        if !g.any {
+            return false;
         }
-        any
+        if g.has_edit {
+            self.has_edit = true;
+        }
+        if g.has_explore {
+            self.has_explore = true;
+        }
+        if g.runs > 0 {
+            self.has_run = true;
+            self.runs += g.runs;
+        }
+        if g.model_calls > 0 {
+            self.has_tool = true;
+            self.model_calls += g.model_calls;
+        }
+        for r in &g.reads {
+            self.reads.insert(r.as_ref());
+        }
+        self.searches += g.searches;
+        self.web_searches += g.web_searches;
+        self.pages += g.pages;
+        self.skills += g.skills;
+        for tool in &g.tools {
+            self.has_tool = true;
+            let title = crate::turns::tool_title(tool);
+            if title == tool.as_ref() {
+                self.unknown_tool = true;
+            } else if self.seen_used.insert(title) {
+                self.used.push(title);
+            }
+        }
+        true
     }
 
     fn has_mode(&self, m: Mode) -> bool {
@@ -264,12 +270,13 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut non_fallback_calls = false;
     for st in steps {
         let Some(t) = st.tool_ref() else { continue };
-        let rule = rules::rule(t.name, t.input);
+        let sum = t.summary();
+        let rule = rules::rule_summary(t.name, sum);
         if rule.layout == Layout::Event {
             continue;
         }
         if script_steps && rule.name == "execute" {
-            if counts.record_script_calls(t.metadata) {
+            if counts.record_script_summary(sum) {
                 non_fallback_calls = true;
             } else {
                 // A stepless script counts as itself only when nothing else in its group counts,
@@ -280,7 +287,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
-        counts.record(t.name, t.input, t.metadata, rule, false, script_steps);
+        counts.record_summary(t.name, sum, rule, script_steps);
     }
     let (buckets, _) = events::summarize_shells(work);
     let launched: Vec<String> = buckets.iter().map(|b| events::launch_count(b.verb, b.count)).collect();
@@ -289,9 +296,9 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut other_script_files = false;
     for st in steps {
         if let &Step::Change { script, file, .. } = st
-            && let Some(p) = file["file"].as_str()
+            && !file.file.is_empty()
         {
-            counts.add_file(p);
+            counts.add_file(&file.file);
             if !fallback_scripts.contains(&script) {
                 other_script_files = true;
             }

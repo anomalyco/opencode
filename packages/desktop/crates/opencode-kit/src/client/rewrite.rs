@@ -44,7 +44,7 @@ impl Server {
     /// Whether the server holds prompt `id`: in the inbox, or delivered among the newest messages.
     fn holds_prompt(&self, session: &str, id: &str) -> bool {
         let listed = self.inbox_items(session).is_ok_and(|items| items.iter().any(|i| i["id"] == id));
-        listed || self.read_media_refs(&format!("/api/session/{session}/message?limit=20&order=desc")).is_ok_and(|v| list(&v).iter().any(|m| m["id"] == id))
+        listed || self.read_message_page(&format!("/api/session/{session}/message?limit=20&order=desc"), true, false).is_ok_and(|(p, _)| p.stubs.iter().any(|s| s.id == id))
     }
 
     /// Admits `body` under `id` (`data.session.prompt`).

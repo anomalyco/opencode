@@ -771,9 +771,9 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         && let (Route::Session { id, server: on }, Source::Live { server, .. }) = (&*s.route, &*s.source)
         && on == crate::servers::runtime::active(s)
         && !s.transcripts.contains_key(id)
-        && let Ok(v) = server.read(&format!("/api/session/{id}/message?limit={}&order=desc", session_pages::LATEST))
+        && let Ok((page, _)) = server.read_message_page(&format!("/api/session/{id}/message?limit={}&order=desc", session_pages::LATEST), true, false)
     {
-        s.transcripts.insert(id.clone(), Transcript { session: id.clone(), messages: opencode_kit::model::parse_messages(&v) });
+        s.transcripts.insert(id.clone(), Transcript { session: id.clone(), messages: page.messages });
     }
     // And what waits in its inbox: steers, and shells and subagents that came back.
     if inline

@@ -281,7 +281,7 @@ impl RowSpec {
                         TurnRowKind::Question => {
                             if let Some(at) = loc {
                                 let mi = *start + at.entry as usize;
-                                if let Some(Step::Tool { id, status, input, metadata, .. }) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) {
+                                if let Some(Step::Tool { id, status, payload, .. }) = at.step(&t.messages[*start..(mi + 1).min(t.messages.len())], script_diffs) {
                                     let expanded = s.expanded();
                                     let qstate = expanded.get_prefixed("question-", id);
                                     let open = qstate.is_none_or(|d| d == crate::disclosure::Disclosure::Open);
@@ -296,7 +296,7 @@ impl RowSpec {
                                         (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::stamp(s)),
                                     );
                                     return self.memo_row(p, shell, ver, || {
-                                        self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, input, metadata).pt(*pt))
+                                        self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, payload).pt(*pt))
                                     });
                                 }
                             }
@@ -749,9 +749,9 @@ impl RowSpec {
                     }
                     TurnRowKind::Question => {
                         if let Some(at) = loc
-                            && let Some(Step::Tool { id, status, input, metadata, .. }) = at.step(&t.messages[*start..end], script_diffs)
+                            && let Some(Step::Tool { id, status, payload, .. }) = at.step(&t.messages[*start..end], script_diffs)
                         {
-                            return self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, input, metadata).pt(*pt));
+                            return self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, payload).pt(*pt));
                         }
                     }
                     TurnRowKind::Thought { thinking } => {

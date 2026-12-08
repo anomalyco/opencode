@@ -699,21 +699,17 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
                     }
                 }
                 Part::Reasoning { text, started, completed } => (1u8, text.trim().is_empty(), started, completed).hash(h),
-                Part::Tool { id, name, status, input, metadata, files, .. } => {
-                    (2u8, id, name, std::mem::discriminant(status), crate::detail::failed(name, status, metadata), metadata["jobID"].as_str(), crate::images::shows(files)).hash(h);
-                    // Inner-call paths/inputs can change grouping without changing call count
-                    // or status. Only dirty messages reach this hash in the active span.
-                    crate::turns::codemode::hash_json(input, h);
-                    crate::turns::codemode::hash_json(metadata, h);
-                    // A script's flattened call structure and file changes place as steps of their own.
+                Part::Tool { id, name, status, payload, files, .. } => {
+                    let sum = payload.summary();
+                    (2u8, id, name, std::mem::discriminant(status), crate::detail::failed_summary(name, status, sum), sum.job_id.as_str(), crate::images::shows(files)).hash(h);
+                    (sum.input.input_hash, sum.metadata_hash).hash(h);
                     if name == "execute" {
-                        crate::turns::codemode::hash_execute_flattened_signature(id, status, metadata, script_diffs, execute_block, h);
+                        crate::turns::codemode::hash_execute_flattened_signature(id, status, payload, script_diffs, execute_block, h);
                     }
                     if script_diffs && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden {
-                        crate::activity::rules::script_changes(name, status, metadata).count().hash(h);
+                        crate::activity::rules::script_change_summaries(name, status, sum).count().hash(h);
                     }
-                    // How a call joins the calls beside it: a read's path, a skill's name.
-                    (crate::tools::path(input), metadata["loaded"].as_array().map(Vec::len), input["name"].as_str()).hash(h);
+                    (sum.input.path(), sum.loaded_len, sum.input.input_name.as_deref()).hash(h);
                 }
             }
         }

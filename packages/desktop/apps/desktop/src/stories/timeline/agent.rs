@@ -120,9 +120,8 @@ pub fn delegate(s: &mut App, tx: &mut Tx) {
         name: "subagent".into(),
         status: ToolStatus::Pending,
         title: String::new(),
-        input: json!({}),
         files: Vec::new(),
-        metadata: json!({}),
+        payload: opencode_kit::model::ToolPayload::new("subagent", json!({}), json!({})),
     };
     if let Some(a) = last_answer(s, &parent) {
         a.parts.push(call);
@@ -167,9 +166,8 @@ fn spawn_as(s: &mut App, tx: &mut Tx, titled: bool) {
         name: "subagent".into(),
         status: ToolStatus::Completed,
         title: title.into(),
-        input: json!({ "agent": agent, "description": title, "background": true }),
         files: Vec::new(),
-        metadata: json!({ "sessionID": id, "status": "running" }),
+        payload: opencode_kit::model::ToolPayload::new("subagent", json!({ "agent": agent, "description": title, "background": true }), json!({ "sessionID": id, "status": "running" })),
     };
     if let Some(a) = last_answer(s, &parent) {
         let pos = a.parts.iter().position(|p| matches!(p, Part::Tool { id, .. } if *id == call_id));
@@ -244,9 +242,8 @@ pub fn follow_up(s: &mut App, tx: &mut Tx) {
         name: "subagent".into(),
         status: ToolStatus::Completed,
         title: "Also cover the jitter cap".into(),
-        input: json!({ "agent": agent, "description": "Also cover the jitter cap", "sessionID": all[k] }),
         files: Vec::new(),
-        metadata: json!({ "sessionID": all[k], "status": "running" }),
+        payload: opencode_kit::model::ToolPayload::new("subagent", json!({ "agent": agent, "description": "Also cover the jitter cap", "sessionID": all[k] }), json!({ "sessionID": all[k], "status": "running" })),
     };
     if let Some(a) = last_answer(s, &parent) {
         a.parts.push(call);

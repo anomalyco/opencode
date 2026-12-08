@@ -3,7 +3,7 @@
 //! with the first three sites' tiles, opening the turn in the Sources plugin's tab through a
 //! link only that plugin takes. Off unless Knobs › Experiments › Sources is on.
 
-use opencode_kit::model::{Message, Part, ToolStatus, Transcript, tool_output};
+use opencode_kit::model::{Message, Part, ToolStatus, Transcript};
 use rune::{El, Shadow, Tx, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -48,7 +48,7 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
     for m in &t.messages[start + 1..end] {
         let Message::Assistant(a) = m else { continue };
         for part in &a.parts {
-            let Part::Tool { name, status, input, metadata, .. } = part else { continue };
+            let Part::Tool { name, status, payload, .. } = part else { continue };
             if matches!(status, ToolStatus::Pending) {
                 continue;
             }
@@ -56,7 +56,7 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
                 "websearch" => {
                     steps += 1;
                     if matches!(status, ToolStatus::Completed) {
-                        for url in results(tool_output(status, metadata).unwrap_or_default()) {
+                        for url in results(payload.output(status).unwrap_or_default()) {
                             if let Some(p) = page(url) {
                                 meet_page(p);
                             }
@@ -64,7 +64,7 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
                     }
                 }
                 "webfetch" => {
-                    let Some(url) = input["url"].as_str() else { continue };
+                    let Some(url) = payload.summary().input.url.as_deref() else { continue };
                     let Some(p) = page(url) else { continue };
                     steps += 1;
                     if !matches!(status, ToolStatus::Error) {
@@ -83,7 +83,7 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
 pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut impl std::hash::Hasher) {
     use std::hash::Hash as _;
     for part in &a.parts {
-        let Part::Tool { name, status, input, metadata, .. } = part else { continue };
+        let Part::Tool { name, status, payload, .. } = part else { continue };
         if matches!(status, ToolStatus::Pending) {
             continue;
         }
@@ -92,7 +92,7 @@ pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut
                 1u8.hash(h);
                 std::mem::discriminant(status).hash(h);
                 if matches!(status, ToolStatus::Completed) {
-                    for url in results(tool_output(status, metadata).unwrap_or_default()) {
+                    for url in results(payload.output(status).unwrap_or_default()) {
                         match page_parts(url) {
                             Some(parts) => {
                                 true.hash(h);
@@ -104,7 +104,7 @@ pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut
                 }
             }
             "webfetch" => {
-                if let Some(parts) = input["url"].as_str().and_then(page_parts) {
+                if let Some(parts) = payload.summary().input.url.as_deref().and_then(page_parts) {
                     2u8.hash(h);
                     matches!(status, ToolStatus::Error).hash(h);
                     hash_page_parts(parts, h);

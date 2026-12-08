@@ -3,7 +3,7 @@
 //! end held as Desktop's pinned timeline keeps it; S scrolls into the open group so its header sticks to the top;
 //! R replays open, scroll, then shut from the stuck header.
 
-use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+use opencode_kit::model::{Assistant, Message, Part, ToolPayload, ToolStatus};
 use rune::{Play, Tx};
 
 use crate::App;
@@ -39,9 +39,8 @@ pub fn add_long_group(s: &mut App, session: &str) {
                 name: name.into(),
                 status: ToolStatus::Completed,
                 title: format!("src/net/stream_{k:02}.rs"),
-                input: serde_json::Value::Null,
                 files: vec![],
-                metadata: serde_json::Value::Null,
+                payload: ToolPayload::new(name, serde_json::Value::Null, serde_json::Value::Null),
             }
         })
         .collect();
@@ -60,7 +59,8 @@ fn live_tool_part(k: usize, status: ToolStatus) -> Part {
         4 => ("execute", format!("Inspect layout pass {k:02}"), serde_json::json!({ "code": format!("await tools.read({{ path: \"src/step_{k:02}.rs\" }});") })),
         _ => ("skill", String::new(), serde_json::json!({ "name": format!("check-{k:02}") })),
     };
-    Part::Tool { id: format!("call_fold_{k:02}"), name: name.into(), status, title, input, files: vec![], metadata: serde_json::Value::Null }
+    let payload = ToolPayload::new(name, input, serde_json::Value::Null);
+    Part::Tool { id: format!("call_fold_{k:02}"), name: name.into(), status, title, files: vec![], payload }
 }
 
 /// Ends session `session` with an in-progress turn that has already run [`LIVE_TOOLS`] actions
@@ -202,9 +202,8 @@ fn tour_running(s: &mut App) {
         name: name.into(),
         status,
         title: String::new(),
-        input,
         files: vec![],
-        metadata,
+        payload: ToolPayload::new(name, input, metadata),
     };
     let parts = vec![
         tool("call_live_shell", "shell", ToolStatus::Running, serde_json::json!({ "command": "kiln test --all" }), serde_json::json!({ "output": "running 126 tests\ntest cache::tests::evicts_oldest ... ok\ntest graph::tests::cycles_are_errors ... ok\n" })),
@@ -224,10 +223,12 @@ fn long_command(s: &mut App) {
     for m in &mut t.messages {
         let Message::Assistant(a) = m else { continue };
         a.parts.update_each(|_, part| {
-            if let Part::Tool { id, input, .. } = part
+            if let Part::Tool { id, name, payload, .. } = part
                 && id == "call_shell_tour"
             {
+                let mut input = payload.input();
                 input["command"] = command.into();
+                *payload = ToolPayload::new(name, input, payload.metadata());
                 return true;
             }
             false
@@ -245,9 +246,8 @@ fn shell_link(s: &mut App) {
         name: "shell".into(),
         status: ToolStatus::Running,
         title: String::new(),
-        input: serde_json::json!({ "command": "kiln publish --notes" }),
         files: vec![],
-        metadata: serde_json::json!({ "output": "https://kiln.example.com/releases/2026.1.0\npublished kiln 2026.1.0, the notes are at the address above\n" }),
+        payload: ToolPayload::new("shell", serde_json::json!({ "command": "kiln publish --notes" }), serde_json::json!({ "output": "https://kiln.example.com/releases/2026.1.0\npublished kiln 2026.1.0, the notes are at the address above\n" })),
     };
     t.messages.push(Message::Assistant(Assistant { id: "msg_zztourlink".into(), parts: vec![part].into(), ..Default::default() }));
     s.running.insert(crate::stories::fixture_ids::TOUR.into());
@@ -271,18 +271,21 @@ fn codemode_scene(s: &mut App, full_codemode: bool, separate: bool) {
         name: "execute".into(),
         status: ToolStatus::Completed,
         title: String::new(),
-        input: serde_json::json!({ "code": "await tools.read({ path: \"src/main.rs\" });\nreturn \"ok\";" }),
         files: vec![],
-        metadata: serde_json::json!({
-            "toolCalls": [
-                { "tool": "read", "status": "completed", "input": { "path": "src/main.rs" } },
-                { "tool": "edit", "status": "completed", "input": { "path": "src/main.rs" } }
-            ],
-            "files": [
-                { "file": "src/main.rs", "status": "modified", "additions": 1, "deletions": 0, "patch": patch }
-            ],
-            "output": "updated src/main.rs\ndone"
-        }),
+        payload: ToolPayload::new(
+            "execute",
+            serde_json::json!({ "code": "await tools.read({ path: \"src/main.rs\" });\nreturn \"ok\";" }),
+            serde_json::json!({
+                "toolCalls": [
+                    { "tool": "read", "status": "completed", "input": { "path": "src/main.rs" } },
+                    { "tool": "edit", "status": "completed", "input": { "path": "src/main.rs" } }
+                ],
+                "files": [
+                    { "file": "src/main.rs", "status": "modified", "additions": 1, "deletions": 0, "patch": patch }
+                ],
+                "output": "updated src/main.rs\ndone"
+            }),
+        ),
     };
     let reply = Assistant {
         id: "msg_zzcodemode".into(),
@@ -313,16 +316,19 @@ fn codemode_bun_scene(s: &mut App) {
         name: "execute".into(),
         status: ToolStatus::Completed,
         title: String::new(),
-        input: serde_json::json!({ "code": "await Bun.file(\"Cargo.toml\").text();" }),
         files: vec![],
-        metadata: serde_json::json!({
-            "toolCalls": [
-                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "Cargo.toml" } },
-                { "tool": "Bun", "status": "completed", "input": { "method": "sleep" } },
-                { "tool": "grep", "status": "completed", "input": { "pattern": "session-view" } }
-            ],
-            "output": "done"
-        }),
+        payload: ToolPayload::new(
+            "execute",
+            serde_json::json!({ "code": "await Bun.file(\"Cargo.toml\").text();" }),
+            serde_json::json!({
+                "toolCalls": [
+                    { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "Cargo.toml" } },
+                    { "tool": "Bun", "status": "completed", "input": { "method": "sleep" } },
+                    { "tool": "grep", "status": "completed", "input": { "pattern": "session-view" } }
+                ],
+                "output": "done"
+            }),
+        ),
     };
     let reply = Assistant {
         id: "msg_zzcodemode_bun".into(),
@@ -350,18 +356,16 @@ fn long_summary_scene(s: &mut App) {
         name: "edit".into(),
         status: ToolStatus::Completed,
         title: String::new(),
-        input: serde_json::json!({ "filePath": path }),
         files: vec![],
-        metadata: serde_json::Value::Null,
+        payload: ToolPayload::new("edit", serde_json::json!({ "filePath": path }), serde_json::Value::Null),
     };
     let tool_part = |id: &str, name: &str| Part::Tool {
         id: id.into(),
         name: name.into(),
         status: ToolStatus::Completed,
         title: String::new(),
-        input: serde_json::Value::Null,
         files: vec![],
-        metadata: serde_json::Value::Null,
+        payload: ToolPayload::new(name, serde_json::Value::Null, serde_json::Value::Null),
     };
     let mut short_parts: Vec<Part> = (0..3).map(|i| edit_part(&format!("call_ls_a_{i}"), &format!("src/a_{i}.rs"))).collect();
     short_parts.extend((0..2).map(|i| tool_part(&format!("call_ls_ac_{i}"), "shell")));
@@ -429,7 +433,7 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
 ]);
 
 fn codemode_flattened_scene(s: &mut App) {
-    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    use opencode_kit::model::{Assistant, Message, Part, ToolPayload, ToolStatus};
     use serde_json::json;
     let sid = crate::stories::fixture_ids::TOUR;
     tour(s, None, &[]);
@@ -439,34 +443,37 @@ fn codemode_flattened_scene(s: &mut App) {
         name: "execute".into(),
         title: String::new(),
         status: ToolStatus::Error,
-        input: json!({ "code": "await search({ namespace: \"figma\" }); await tools.figma.get_frame({ id: \"1:2\" });" }),
         files: vec![],
-        metadata: json!({
-            "opencode-kit.error": "ReferenceError: frame is not defined",
-            "toolCalls": [
-                { "tool": "search", "status": "completed", "input": { "namespace": "figma" } },
-                {
-                    "tool": "figma.export_assets",
-                    "status": "completed",
-                    "input": {
-                        "id": "12:34",
-                        "configuration_options": "high-dpi",
-                        "tags": ["hero", "dark", "v2"],
-                        "payload": { "format": "png", "scale": 2, "transparent": true }
-                    }
-                },
-                {
-                    "tool": "browse.wait_for",
-                    "status": "completed",
-                    "input": { "tab": 905677, "selector": "form.usertext.cloneable", "timeout": 10000 }
-                },
-                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
-                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
-                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
-                { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
-                { "tool": "llm", "status": "completed", "input": { "label": "Summarize frame layout" } }
-            ]
-        }),
+        payload: ToolPayload::new(
+            "execute",
+            json!({ "code": "await search({ namespace: \"figma\" }); await tools.figma.get_frame({ id: \"1:2\" });" }),
+            json!({
+                "opencode-kit.error": "ReferenceError: frame is not defined",
+                "toolCalls": [
+                    { "tool": "search", "status": "completed", "input": { "namespace": "figma" } },
+                    {
+                        "tool": "figma.export_assets",
+                        "status": "completed",
+                        "input": {
+                            "id": "12:34",
+                            "configuration_options": "high-dpi",
+                            "tags": ["hero", "dark", "v2"],
+                            "payload": { "format": "png", "scale": 2, "transparent": true }
+                        }
+                    },
+                    {
+                        "tool": "browse.wait_for",
+                        "status": "completed",
+                        "input": { "tab": 905677, "selector": "form.usertext.cloneable", "timeout": 10000 }
+                    },
+                    { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
+                    { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
+                    { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
+                    { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
+                    { "tool": "llm", "status": "completed", "input": { "label": "Summarize frame layout" } }
+                ]
+            }),
+        ),
     };
     let fanout_calls: Vec<_> = (1..=12)
         .map(|i| json!({ "tool": "read", "status": "completed", "input": { "path": format!("src/file_{i}.rs") } }))
@@ -476,9 +483,8 @@ fn codemode_flattened_scene(s: &mut App) {
         name: "execute".into(),
         title: String::new(),
         status: ToolStatus::Completed,
-        input: json!({ "code": "for (const f of files) await tools.read({ path: f })" }),
         files: vec![],
-        metadata: json!({ "toolCalls": fanout_calls }),
+        payload: ToolPayload::new("execute", json!({ "code": "for (const f of files) await tools.read({ path: f })" }), json!({ "toolCalls": fanout_calls })),
     };
     t.messages = vec![
         Message::User { id: "msg_cm_u1".into(), text: "Inspect Figma frame and scan 12 files.".into() },
@@ -497,7 +503,7 @@ fn codemode_flattened_scene(s: &mut App) {
 /// aligned keys/pills/nested JSON, separate rounded script diff cards + consecutive 32 pt
 /// bordered counts cards (16 pt gap between every card), and open shell console (10x12 padding).
 fn codemode_script_cards_scene(s: &mut App) {
-    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    use opencode_kit::model::{Assistant, Message, Part, ToolPayload, ToolStatus};
     use serde_json::json;
     let sid = crate::stories::fixture_ids::TOUR;
     tour(s, None, &[]);
@@ -512,44 +518,47 @@ fn codemode_script_cards_scene(s: &mut App) {
         name: "execute".into(),
         title: String::new(),
         status: ToolStatus::Completed,
-        input: json!({ "code": "await tools.figma.export_assets(...); await updateFiles();" }),
         files: vec![],
-        metadata: json!({
-            "toolCalls": [
-                {
-                    "tool": "figma.export_assets",
-                    "status": "completed",
-                    "input": {
-                        "id": "12:34",
-                        "configuration_options": "high-dpi",
-                        "tags": ["hero", "dark", "v2"],
-                        "payload": { "format": "png", "scale": 2, "transparent": true }
+        payload: ToolPayload::new(
+            "execute",
+            json!({ "code": "await tools.figma.export_assets(...); await updateFiles();" }),
+            json!({
+                "toolCalls": [
+                    {
+                        "tool": "figma.export_assets",
+                        "status": "completed",
+                        "input": {
+                            "id": "12:34",
+                            "configuration_options": "high-dpi",
+                            "tags": ["hero", "dark", "v2"],
+                            "payload": { "format": "png", "scale": 2, "transparent": true }
+                        }
+                    },
+                    {
+                        "tool": "browse.wait_for",
+                        "status": "completed",
+                        "input": {
+                            "tab": 905677,
+                            "selector": "form.usertext.cloneable",
+                            "timeout": 10000
+                        }
+                    },
+                    {
+                        "tool": "shell",
+                        "status": "completed",
+                        "input": { "command": "bun test packages/session-ui" }
                     }
-                },
-                {
-                    "tool": "browse.wait_for",
-                    "status": "completed",
-                    "input": {
-                        "tab": 905677,
-                        "selector": "form.usertext.cloneable",
-                        "timeout": 10000
-                    }
-                },
-                {
-                    "tool": "shell",
-                    "status": "completed",
-                    "input": { "command": "bun test packages/session-ui" }
-                }
-            ],
-            "opencode-kit.output": "{\"updated\":5,\"ok\":true}",
-            "files": [
-                { "file": "src/config.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": patch_a },
-                { "file": "src/client.ts", "status": "modified", "additions": 1, "deletions": 1, "patch": patch_b },
-                { "file": "src/helper.ts", "status": "added", "additions": 2, "deletions": 0, "patch": patch_add },
-                { "file": "assets/banner.png", "status": "added", "additions": 0, "deletions": 0 },
-                { "file": "dist/bundle.min.js", "status": "modified", "additions": 420, "deletions": 18 }
-            ]
-        }),
+                ],
+                "opencode-kit.output": "{\"updated\":5,\"ok\":true}",
+                "files": [
+                    { "file": "src/config.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": patch_a },
+                    { "file": "src/client.ts", "status": "modified", "additions": 1, "deletions": 1, "patch": patch_b },
+                    { "file": "src/helper.ts", "status": "added", "additions": 2, "deletions": 0, "patch": patch_add },
+                    { "file": "assets/banner.png", "status": "added", "additions": 0, "deletions": 0 },
+                    { "file": "dist/bundle.min.js", "status": "modified", "additions": 420, "deletions": 18 }
+                ]
+            }),
+        ),
     };
     t.messages = vec![
         Message::User { id: "msg_cmsc_u1".into(), text: "Export assets and update config, client, banner, and bundle.".into() },
@@ -560,7 +569,7 @@ fn codemode_script_cards_scene(s: &mut App) {
 }
 
 fn codemode_waiting_shell_scene(s: &mut App) {
-    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    use opencode_kit::model::{Assistant, Message, Part, ToolPayload, ToolStatus};
     use serde_json::json;
     let sid = crate::stories::fixture_ids::TOUR;
     tour(s, None, &[]);
@@ -570,23 +579,21 @@ fn codemode_waiting_shell_scene(s: &mut App) {
         name: "execute".into(),
         title: String::new(),
         status: ToolStatus::Running,
-        input: json!({ "code": "await tools.shell({ command: \"bun test\" })" }),
         files: vec![],
-        metadata: json!({
+        payload: ToolPayload::new("execute", json!({ "code": "await tools.shell({ command: \"bun test\" })" }), json!({
             "toolCalls": [
                 { "tool": "read", "status": "completed", "input": { "path": "src/a.ts" } },
                 { "tool": "shell", "status": "running", "input": { "command": "bun test" } }
             ]
-        }),
+        })),
     };
     let trailing_read = Part::Tool {
         id: "call_cm_read_done".into(),
         name: "read".into(),
         title: String::new(),
         status: ToolStatus::Completed,
-        input: json!({ "path": "src/c.ts" }),
         files: vec![],
-        metadata: json!({}),
+        payload: ToolPayload::new("read", json!({ "path": "src/c.ts" }), json!({})),
     };
     t.messages = vec![
         Message::User { id: "msg_cmws_u1".into(), text: "Run the test suite via Code Mode.".into() },
@@ -601,7 +608,7 @@ fn codemode_waiting_shell_scene(s: &mut App) {
 /// `Grep`, MCP `Called`, deduplicated `edit` -> separate file diff card) with hover `</>`
 /// `ExecuteDetails` action buttons and 12 pt group spacing.
 fn codemode_flattened_experiment_scene(s: &mut App) {
-    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    use opencode_kit::model::{Assistant, Message, Part, ToolPayload, ToolStatus};
     use serde_json::json;
     let sid = crate::stories::fixture_ids::TOUR;
     tour(s, None, &[]);
@@ -614,28 +621,31 @@ fn codemode_flattened_experiment_scene(s: &mut App) {
         name: "execute".into(),
         title: String::new(),
         status: ToolStatus::Completed,
-        input: json!({
-            "code": "const cfg = await tools.read({ path: \"src/config.ts\" });\nawait tools.grep({ pattern: \"newCodeModeTimeline\" });\nawait tools.edit({ path: \"src/config.ts\", oldString: \"false\", newString: \"true\" });\nawait tools.linear.get_issue({ id: \"ENG-42\" });"
-        }),
         files: vec![],
-        metadata: json!({
-            "output": "ok",
-            "toolCalls": [
-                { "tool": "read", "status": "completed", "input": { "path": "src/config.ts" } },
-                { "tool": "grep", "status": "completed", "input": { "pattern": "newCodeModeTimeline" }, "metadata": { "matches": 3 } },
-                { "tool": "edit", "status": "completed", "input": { "path": "src/config.ts" } },
-                { "tool": "linear_get_issue", "status": "completed", "input": { "id": "ENG-42" } }
-            ],
-            "files": [
-                {
-                    "file": "src/config.ts",
-                    "status": "modified",
-                    "additions": 1,
-                    "deletions": 1,
-                    "patch": "@@ -1,3 +1,3 @@\n-export const flatten = false\n+export const flatten = true"
-                }
-            ]
-        }),
+        payload: ToolPayload::new(
+            "execute",
+            json!({
+                "code": "const cfg = await tools.read({ path: \"src/config.ts\" });\nawait tools.grep({ pattern: \"newCodeModeTimeline\" });\nawait tools.edit({ path: \"src/config.ts\", oldString: \"false\", newString: \"true\" });\nawait tools.linear.get_issue({ id: \"ENG-42\" });"
+            }),
+            json!({
+                "output": "ok",
+                "toolCalls": [
+                    { "tool": "read", "status": "completed", "input": { "path": "src/config.ts" } },
+                    { "tool": "grep", "status": "completed", "input": { "pattern": "newCodeModeTimeline" }, "metadata": { "matches": 3 } },
+                    { "tool": "edit", "status": "completed", "input": { "path": "src/config.ts" } },
+                    { "tool": "linear_get_issue", "status": "completed", "input": { "id": "ENG-42" } }
+                ],
+                "files": [
+                    {
+                        "file": "src/config.ts",
+                        "status": "modified",
+                        "additions": 1,
+                        "deletions": 1,
+                        "patch": "@@ -1,3 +1,3 @@\n-export const flatten = false\n+export const flatten = true"
+                    }
+                ]
+            }),
+        ),
     };
     t.messages = vec![
         Message::User { id: "msg_cmexp_u1".into(), text: "Enable the Code Mode timeline flag and check ENG-42.".into() },
@@ -656,25 +666,23 @@ fn execute_sheet_variant(s: &mut App, variant: usize) {
     for m in &mut t.messages {
         let Message::Assistant(a) = m else { continue };
         a.parts.update_each(|_, part| {
-            let Part::Tool { id, status, input, metadata, .. } = part else { return false };
+            let Part::Tool { id, name, status, payload, .. } = part else { return false };
             if id != "call_execute_tour" {
                 return false;
             }
-            match variant {
-                1 => {
-                    *status = ToolStatus::Completed;
-                    *input = json!({
-                        "code": "const res = await fetch(\"https://kiln.example.com/health\");\nreturn res.status;"
-                    });
-                    *metadata = json!({ "output": "200" });
-                }
-                2 => {
-                    *status = ToolStatus::Completed;
-                    *input = json!({
+            let (next_status, input, metadata) = match variant {
+                1 => (
+                    ToolStatus::Completed,
+                    json!({ "code": "const res = await fetch(\"https://kiln.example.com/health\");\nreturn res.status;" }),
+                    json!({ "output": "200" }),
+                ),
+                2 => (
+                    ToolStatus::Completed,
+                    json!({
                         "code": "const r = await tools.shell({ workdir: \"/workspace/kiln\", command: `curl -s -o /dev/null -w \"%{http_code}\\\\n\" https://kiln.example.com/health; curl -s -o /dev/null -w \"%{http_code}\\\\n\" https://kiln.example.com/v1/artifacts/latest` });\nreturn r.output;"
-                    });
-                    *metadata = json!({ "output": "200\n200" });
-                }
+                    }),
+                    json!({ "output": "200\n200" }),
+                ),
                 3 => {
                     let mut code_lines = vec![
                         "const env = await tools.read({ path: \"ci/toolchain.env\" });".to_owned(),
@@ -706,47 +714,30 @@ fn execute_sheet_variant(s: &mut App, variant: usize) {
                         "toolchain": "2026.1",
                         "ok": true,
                         "crates": [
-                            "kiln-core",
-                            "kiln-graph",
-                            "kiln-cache",
-                            "kiln-cli",
-                            "kiln-plugin-rust",
-                            "kiln-plugin-go",
-                            "kiln-plugin-swift",
-                            "kiln-plugin-node",
-                            "kiln-plugin-python",
-                            "kiln-plugin-zig"
+                            "kiln-core", "kiln-graph", "kiln-cache", "kiln-cli", "kiln-plugin-rust",
+                            "kiln-plugin-go", "kiln-plugin-swift", "kiln-plugin-node", "kiln-plugin-python", "kiln-plugin-zig"
                         ],
-                        "checks": {
-                            "arch": "ok",
-                            "dialogSize": "ok",
-                            "cursorAllow": "ok",
-                            "locales": 62
-                        }
+                        "checks": { "arch": "ok", "dialogSize": "ok", "cursorAllow": "ok", "locales": 62 }
                     }))
                     .unwrap_or_default();
-                    *status = ToolStatus::Completed;
-                    *input = json!({ "code": code_lines.join("\n") });
-                    *metadata = json!({ "output": out });
+                    (ToolStatus::Completed, json!({ "code": code_lines.join("\n") }), json!({ "output": out }))
                 }
-                4 => {
-                    *status = ToolStatus::Error;
-                    *input = json!({
-                        "code": "const manifest = JSON.parse(await Bun.file(\"ci/release-manifest.json\").text());\nreturn manifest.artifacts.map((a) => a.sha256);"
-                    });
-                    *metadata = json!({
+                4 => (
+                    ToolStatus::Error,
+                    json!({ "code": "const manifest = JSON.parse(await Bun.file(\"ci/release-manifest.json\").text());\nreturn manifest.artifacts.map((a) => a.sha256);" }),
+                    json!({
                         "error": true,
                         "output": "Error: ENOENT: no such file or directory, open 'ci/release-manifest.json'\n    at async <anonymous> (codemode.js:1:29)"
-                    });
-                }
-                _ => {
-                    *status = ToolStatus::Running;
-                    *input = json!({
-                        "code": "const check = await tools.shell({ command: \"./scripts/release.sh --verify-signatures\" });\nreturn { exitCode: check.exitCode, seconds: check.wallTimeSeconds };"
-                    });
-                    *metadata = json!({});
-                }
-            }
+                    }),
+                ),
+                _ => (
+                    ToolStatus::Running,
+                    json!({ "code": "const check = await tools.shell({ command: \"./scripts/release.sh --verify-signatures\" });\nreturn { exitCode: check.exitCode, seconds: check.wallTimeSeconds };" }),
+                    json!({}),
+                ),
+            };
+            *status = next_status;
+            *payload = ToolPayload::new(name, input, metadata);
             true
         });
     }

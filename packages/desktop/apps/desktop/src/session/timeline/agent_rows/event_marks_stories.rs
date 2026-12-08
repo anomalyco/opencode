@@ -25,7 +25,8 @@ fn text(t: &str) -> Part {
 }
 
 fn tool(k: usize, name: &str, status: ToolStatus, input: Value, metadata: Value) -> Part {
-    Part::Tool { id: format!("call_story_mark_{k:02}"), name: name.into(), status, title: String::new(), input, files: Vec::new(), metadata }
+    let payload = opencode_kit::model::ToolPayload::new(name, input, metadata);
+    Part::Tool { id: format!("call_story_mark_{k:02}"), name: name.into(), status, title: String::new(), files: Vec::new(), payload }
 }
 
 fn failed(message: &str, mut extra: Value) -> Value {

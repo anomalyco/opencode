@@ -93,7 +93,7 @@ base64 = "0.22"
 polling = "3.11"
 # Objects keep their keys in the order they arrive, as JavaScript's do: a tool's arguments list as
 # Desktop lists them.
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 ureq = { version = "3.4", default-features = false }
 url = "2"
 

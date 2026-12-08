@@ -4,10 +4,9 @@
 use std::sync::{Arc, PoisonError, mpsc::Sender};
 use std::time::Duration;
 
-use opencode_kit::model;
+use opencode_kit::model::WireMessagePage;
 use rune::Waker;
 use rune::time::Instant;
-use serde_json::Value;
 
 use super::{ENTRIES, Fetch, FetchOpts, Job, LaneHealthEvent, MEMORY_BYTES, Page, PageResult, QueueEvent, QueueState, Shared, bridge, now};
 
@@ -69,20 +68,11 @@ pub(super) fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &Waker, images: &rune::ImageCache, foreground: bool, job: Job) -> bool {
     {
-        let publish = |value: Value, mut read: crate::telemetry::Read, asked: usize| {
+        let publish = |wire: WireMessagePage, mut read: crate::telemetry::Read, asked: usize| {
             let parsing = Instant::now();
-            let stubs = crate::context_window::stubs(&value);
-            let cursor = value["cursor"]["next"].as_str().map(str::to_owned);
-            // Consume `value` by ownership so each message's JSON base64 strings free before the
-            // next message decodes, cutting peak RAM on screenshot-heavy pages.
-            let messages = if job.one {
-                let mut value = value;
-                let item = value.get_mut("data").map(Value::take).unwrap_or(Value::Null);
-                drop(value);
-                model::parse_message_owned(item).into_iter().collect()
-            } else {
-                model::parse_messages_owned(value)
-            };
+            let stubs = if job.one { Vec::new() } else { wire.stubs };
+            let cursor = wire.next_cursor;
+            let messages = wire.messages;
             let preparing = Instant::now();
             // Decode thumbnails eagerly only on explicit foreground opens, never on speculative
             // prefetches (`WARM` / hover) whose sessions may never be mounted.

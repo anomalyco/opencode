@@ -6,9 +6,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde_json::Value;
 
 use super::{
-    Assistant, Compaction, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolStatus, compaction,
-    keep_tool_error, keep_tool_output, keep_tool_ran, model_of, notice,
-    parse_attachments, replace_tool_metadata, s, set_user_created, strings, tool, tool_title,
+    Assistant, Compaction, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolPayload, ToolStatus,
+    compaction, model_of, notice, parse_attachments, s, set_user_created, strings, tool,
 };
 
 /// In a dropped stream's gapped steps (`Transcript::apply_caught`): a step not known yet when it
@@ -314,7 +313,7 @@ impl Transcript {
                 let shell_id = shell["id"].as_str().filter(|id| !id.is_empty())?;
                 let (at, failed, step) = self.messages.iter_mut().enumerate().rev().find_map(|(i, m)| match m {
                     Message::Note { failed, step, .. }
-                        if step.parts.iter().any(|p| matches!(p, Part::Tool { metadata, .. } if metadata["shellID"].as_str() == Some(shell_id))) =>
+                        if step.parts.iter().any(|p| matches!(p, Part::Tool { payload, .. } if payload.summary().shell_id.as_deref() == Some(shell_id))) =>
                     {
                         Some((i, failed, step))
                     }
@@ -324,17 +323,19 @@ impl Transcript {
                 *failed = status == "timeout" || (status == "exited" && shell["exit"].as_i64().is_some_and(|e| e != 0));
                 step.completed = Some(now);
                 step.parts.update_first(|part| {
-                    if let Part::Tool { status: tool_status, metadata, .. } = part {
+                    if let Part::Tool { status: tool_status, payload, .. } = part {
                         *tool_status = if status == "running" { ToolStatus::Running } else { ToolStatus::Completed };
-                        metadata["status"] = status.into();
-                        metadata["exit"] = shell["exit"].clone();
-                        metadata["truncated"] = d["output"]["truncated"].clone();
-                        if let Some(out) = d["output"]["output"].as_str() {
-                            metadata["output"] = out.into();
-                        }
-                        if status == "timeout" {
-                            metadata["timeout"] = true.into();
-                        }
+                        payload.update_metadata(|metadata| {
+                            metadata["status"] = status.into();
+                            metadata["exit"] = shell["exit"].clone();
+                            metadata["truncated"] = d["output"]["truncated"].clone();
+                            if let Some(out) = d["output"]["output"].as_str() {
+                                metadata["output"] = out.into();
+                            }
+                            if status == "timeout" {
+                                metadata["timeout"] = true.into();
+                            }
+                        });
                     }
                 });
                 Some(at)
@@ -536,36 +537,30 @@ impl Transcript {
             "session.tool.input.started" | "session.tool.called" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 let id = s(&d["id"]);
-                let input = d["input"].clone();
                 let found_idx = a.parts.iter().position(|p| matches!(p, Part::Tool { id: tid, .. } if *tid == id));
                 match found_idx {
                     Some(pi) => {
                         if ty == "session.tool.called" {
                             a.parts.update(pi, |part| {
-                                if let Part::Tool { name, status, title, input: inp, metadata, .. } = part {
+                                if let Part::Tool { name, status, title, payload, .. } = part {
                                     *status = ToolStatus::Running;
-                                    *title = tool_title(name, &input);
-                                    *inp = input;
                                     // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
-                                    keep_tool_ran(metadata, &serde_json::json!({ "ran": now }));
+                                    *title = payload.set_called(name, &d["input"], now);
                                 }
                             });
                         }
                     }
                     None => {
                         let name = s(&d["name"]);
-                        let mut metadata = Value::Null;
-                        if ty == "session.tool.called" {
-                            keep_tool_ran(&mut metadata, &serde_json::json!({ "ran": now }));
-                        }
+                        let ran = (ty == "session.tool.called").then_some(now);
+                        let (title, payload) = ToolPayload::from_values(&name, &d["input"], &Value::Null, None, None, ran);
                         a.push_part(Part::Tool {
                             id,
-                            title: tool_title(&name, &input),
+                            title,
                             name,
                             status: if ty == "session.tool.called" { ToolStatus::Running } else { ToolStatus::Pending },
-                            input,
                             files: Vec::new(),
-                            metadata,
+                            payload,
                         });
                     }
                 }
@@ -578,12 +573,12 @@ impl Transcript {
                     // Progress counts only while the call runs, as the official reducer takes it:
                     // a late report never rewrites a finished call (a completed script reading
                     // as backgrounded).
-                    if let Part::Tool { id: tid, metadata, status, .. } = p
+                    if let Part::Tool { id: tid, payload, status, .. } = p
                         && *tid == id
                         && *status == ToolStatus::Running
                         && d["metadata"].is_object()
                     {
-                        replace_tool_metadata(metadata, &d["metadata"]);
+                        payload.replace_metadata(&d["metadata"]);
                         return true;
                     }
                     false
@@ -594,17 +589,15 @@ impl Transcript {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 let id = s(&d["id"]);
                 a.parts.update_each(|_, p| {
-                    if let Part::Tool { id: tid, status, files, metadata, .. } = p
+                    if let Part::Tool { id: tid, status, files, payload, .. } = p
                         && *tid == id
                     {
                         *status = if ty == "session.tool.success" { ToolStatus::Completed } else { ToolStatus::Error };
-                        if d["metadata"].is_object() {
-                            replace_tool_metadata(metadata, &d["metadata"]);
-                        }
-                        if ty == "session.tool.failed" {
-                            keep_tool_error(metadata, &d["error"]);
-                        }
-                        keep_tool_output(metadata, &d["content"]);
+                        payload.finish_call(
+                            d["metadata"].is_object().then_some(&d["metadata"]),
+                            (ty == "session.tool.failed").then_some(&d["error"]),
+                            &d["content"],
+                        );
                         let got = parse_attachments(&d["content"]);
                         if !got.is_empty() {
                             *files = got;
@@ -712,8 +705,8 @@ fn part_eq(a: &Part, b: &Part) -> bool {
     match (a, b) {
         (Part::Text { text: x }, Part::Text { text: y }) => x == y,
         (Part::Reasoning { text: xt, started: xs, completed: xc }, Part::Reasoning { text: yt, started: ys, completed: yc }) => xt == yt && xs == ys && xc == yc,
-        (Part::Tool { id: xi, name: xn, status: xs, title: xt, input: xin, files: xf, metadata: xm }, Part::Tool { id: yi, name: yn, status: ys, title: yt, input: yin, files: yf, metadata: ym }) => {
-            xi == yi && xn == yn && xs == ys && xt == yt && xin == yin && xf == yf && xm == ym
+        (Part::Tool { id: xi, name: xn, status: xs, title: xt, files: xf, payload: xp }, Part::Tool { id: yi, name: yn, status: ys, title: yt, files: yf, payload: yp }) => {
+            xi == yi && xn == yn && xs == ys && xt == yt && xf == yf && xp == yp
         }
         _ => false,
     }

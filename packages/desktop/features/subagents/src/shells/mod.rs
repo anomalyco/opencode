@@ -207,17 +207,17 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
     let reply = host.transcript(id).and_then(|t| t.open_reply());
     let running = || {
         reply.into_iter().flat_map(|a| a.parts.iter()).filter_map(|p| match p {
-            Part::Tool { id, name, status: ToolStatus::Running, input, metadata, .. } => Some((id.as_str(), name.as_str(), input, metadata)),
+            Part::Tool { id, name, status: ToolStatus::Running, payload, .. } => Some((id.as_str(), name.as_str(), payload)),
             _ => None,
         })
     };
     let held: Vec<(Option<&str>, &str)> = running()
-        .filter(|(_, name, ..)| *name == "shell")
-        .map(|(_, _, input, metadata)| (metadata["shellID"].as_str(), input["command"].as_str().unwrap_or("")))
+        .filter(|(_, name, _)| *name == "shell")
+        .map(|(_, _, pl)| (pl.summary().shell_id.as_deref(), pl.summary().input.command.as_deref().unwrap_or("")))
         .collect();
     let scripts: Vec<(&str, i64, Vec<&str>)> = running()
-        .filter(|(_, name, ..)| *name == "execute")
-        .map(|(call, _, _, metadata)| (call, opencode_kit::model::tool_ran(metadata).unwrap_or(0), jobs::script_shell_commands(metadata)))
+        .filter(|(_, name, _)| *name == "execute")
+        .map(|(call, _, pl)| (call, pl.summary().ran.unwrap_or(0), jobs::script_shell_commands(pl)))
         .collect();
     // A shell whose call ended while it runs has a running job (`background.ts:196-199`,
     // anomalyco/opencode#66402): the script no longer holds it.
@@ -609,8 +609,8 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
             .filter_map(|(mi, m)| assistant_step(m).map(|a| (mi, a)))
             .flat_map(|(mi, a)| a.parts.iter().enumerate().map(move |(pi, p)| (mi, pi, p)))
             .filter_map(|(mi, pi, p)| match p {
-                Part::Tool { id, name, status, input, metadata, .. } if name == "shell" => {
-                    let call = session_view::tools::Call { id, name, status, input, metadata };
+                Part::Tool { id, name, status, payload, .. } if name == "shell" => {
+                    let call = session_view::tools::Call::from_payload(id, name, status, payload);
                     // A saved shell has nothing to follow, running or not.
                     session_view::tools::shell_follow(&call, |_| false).map(|_| (mi, pi))
                 }
@@ -622,8 +622,8 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
         calls
             .iter()
             .filter_map(|&(mi, pi)| match assistant_step(t.messages.get(mi)?)?.parts.get(pi)? {
-                Part::Tool { id, name, status, input, metadata, .. } => {
-                    let call = session_view::tools::Call { id, name, status, input, metadata };
+                Part::Tool { id, name, status, payload, .. } => {
+                    let call = session_view::tools::Call::from_payload(id, name, status, payload);
                     let (shell, live) = session_view::tools::shell_follow(&call, running)?;
                     host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
                 }

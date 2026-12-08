@@ -432,8 +432,8 @@ fn hash_child_transcript(cid: &str, ct: &Transcript, is_running: bool) -> u64 {
         let settle_text = !is_running || a.completed.is_some();
         for p in &a.parts {
             match p {
-                Part::Tool { id, name, status, input, .. } => {
-                    (0u8, id.as_str(), std::mem::discriminant(status), crate::agent_rows::step_of(name, input)).hash(&mut h);
+                Part::Tool { id, name, status, payload, .. } => {
+                    (0u8, id.as_str(), std::mem::discriminant(status), crate::agent_rows::step_of_summary(name, payload.summary())).hash(&mut h);
                 }
                 Part::Text { text } => {
                     (1u8, !text.trim().is_empty(), settle_text.then(|| first_line_trimmed(text))).hash(&mut h);

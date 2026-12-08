@@ -21,8 +21,7 @@ const SCRIPT_CHANGE_GAP: f32 = crate::timeline::rhythm::S;
 pub(super) fn file_step_is_card(st: &Step) -> bool {
     match st {
         Step::Change { .. } => true,
-        st if st.tool_ref().is_some() => call(st).is_some_and(|c| crate::tools::file_draws_card(&c)),
-        _ => false,
+        st => st.tool_ref().is_some_and(|t| t.summary().draws_card()),
     }
 }
 
@@ -194,7 +193,7 @@ pub fn block_row<S: TimelineHost>(
         Some(super::Block::Group { key, steps, at }) => group(s, p, session, key, steps, at, turn, live, fade, &placement.after_changes).pt(pt),
         Some(super::Block::Events { key, steps, .. }) => events(s, p, session, key, steps).pt(pt),
         Some(super::Block::Subagent { step, .. }) => subagent(s, p, session, step).pt(pt),
-        Some(super::Block::Question { id, status, input, metadata, .. }) => crate::question_row::view(s, p, session, id, status, input, metadata).pt(pt),
+        Some(super::Block::Question { id, status, payload, .. }) => crate::question_row::view(s, p, session, id, status, payload).pt(pt),
         Some(super::Block::Thought { steps, live: thinking, .. }) => thought_row(s, p, steps, live, *thinking, fade, pt),
         Some(super::Block::Calls { kind, steps, .. }) => {
             let after = *kind == Calls::One
@@ -304,8 +303,8 @@ fn file_runs<S: TimelineHost>(
         let n = steps[i..].iter().take_while(|st| script_change(st) == changes).count();
         let run = &steps[i..i + n];
         out = out.child(if changes {
-            let list: Vec<(&str, &str, usize, &serde_json::Value)> = run.iter().filter_map(|st| match st {
-                Step::Change { msg, script, index, file } => Some((*msg, *script, *index, *file)),
+            let list: Vec<(&str, &str, usize, &opencode_kit::model::ToolFileSummary, &opencode_kit::model::ToolPayload)> = run.iter().filter_map(|st| match st {
+                Step::Change { msg, script, index, file, payload } => Some((*msg, *script, *index, *file, *payload)),
                 _ => None,
             }).collect();
             crate::tools::script::changes(s, p, cx, &list, output_after).key(format!("run-{}", file_key(&run[0])))

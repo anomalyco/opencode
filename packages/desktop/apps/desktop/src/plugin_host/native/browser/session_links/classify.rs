@@ -489,10 +489,10 @@ pub(super) fn extract_message_links(m: &Message) -> Vec<(String, Option<String>)
             for part in &a.parts {
                 match part {
                     Part::Text { text } => out.extend(extract_text_links(text)),
-                    Part::Tool { status, input, .. }
+                    Part::Tool { status, payload, .. }
                         if !matches!(status, ToolStatus::Pending | ToolStatus::Error) =>
                     {
-                        if let Some(url) = input.get("url").and_then(serde_json::Value::as_str) {
+                        if let Some(url) = payload.summary().input.url.as_deref() {
                             out.push((url.to_owned(), None));
                         }
                     }

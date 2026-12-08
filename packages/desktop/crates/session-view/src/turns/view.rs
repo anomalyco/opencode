@@ -120,7 +120,7 @@ pub fn group<S: TimelineHost>(
     }
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
-    let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if crate::tools::script::is_card(file)));
+    let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if file.is_card()));
     let open_thought = (open || shutting) && has_open_thought(s, steps);
     if open || shutting {
         trigger = trigger.fill(p.bg_base).sticky_top(crate::style::sticky_top());
@@ -158,7 +158,8 @@ pub fn group<S: TimelineHost>(
         let rising_tail = tail_skip.is_some();
         let skip = tail_skip.map_or(0, |n| n.min(all_items.len().saturating_sub(1)));
         let items = std::rc::Rc::new(if skip > 0 { all_items[skip..].to_vec() } else { all_items });
-        let flat = s.full_codemode(session) && !s.flatten_code_mode();
+        let script_diffs = s.full_codemode(session);
+        let flat = script_diffs && !s.flatten_code_mode();
         let placement = super::script_output_for_steps(steps, flat);
         let mut after_refs: std::collections::HashSet<&str> = placement.after_changes.clone();
         after_refs.extend(extra_after.iter().copied());
@@ -215,7 +216,7 @@ pub fn group<S: TimelineHost>(
                 let (i, n) = items[j];
                 let (built, closing) = s.with_transcript(&session, |t| {
                     let messages = t.messages.get(span.clone())?;
-                    let steps: Vec<Step> = at.get(i..i + n)?.iter().map(|l| l.step(messages, flat)).collect::<Option<_>>()?;
+                    let steps: Vec<Step> = at.get(i..i + n)?.iter().map(|l| l.step(messages, script_diffs)).collect::<Option<_>>()?;
                     let cx = crate::tools::Ctx { session: &session, live, sticky: top + 28.0 + HEADER_PAD };
                     let step_fade = if matches!(steps.first(), Some(Step::Text { .. })) {
                         let text_live = live
@@ -483,7 +484,7 @@ fn step_item<S: TimelineHost>(
         }
         st if st.tool_ref().is_some() => {
             let Some(t) = st.tool_ref() else { return col() };
-            let c = crate::tools::Call { id: t.id, name: t.name, status: t.status, input: t.input, metadata: t.metadata };
+            let c = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
             let after_changes = after_ids.contains(t.id);
             col().key(format!("step-{}", t.id)).w_full().child(crate::tools::view_with(s, p, cx, &c, after_changes))
         }

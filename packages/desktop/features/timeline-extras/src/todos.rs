@@ -76,11 +76,11 @@ thread_local! {
 /// The plan in a transcript: the latest completed `todowrite` call's todos, among the messages
 /// a staged revert at `boundary` leaves.
 pub fn session_todos(t: &Transcript, boundary: Option<&str>) -> Vec<Todo> {
-    latest_plan(&t.messages[..t.visible_len(boundary)], 0).map_or_else(Vec::new, |(_, input)| parse(input))
+    latest_plan(&t.messages[..t.visible_len(boundary)], 0).map_or_else(Vec::new, |(_, input)| parse(&input))
 }
 
 /// The latest completed `todowrite` call among `messages[from..]`: its message and its input.
-fn latest_plan(messages: &[Message], from: usize) -> Option<(usize, &Value)> {
+fn latest_plan(messages: &[Message], from: usize) -> Option<(usize, Value)> {
     messages
         .iter()
         .enumerate()
@@ -92,7 +92,7 @@ fn latest_plan(messages: &[Message], from: usize) -> Option<(usize, &Value)> {
         })
         .flat_map(|(i, a)| a.parts.iter().rev().map(move |p| (i, p)))
         .find_map(|(i, p)| match p {
-            Part::Tool { name, status: ToolStatus::Completed, input, .. } if name == "todowrite" => Some((i, input)),
+            Part::Tool { name, status: ToolStatus::Completed, payload, .. } if name == "todowrite" => Some((i, payload.input())),
             _ => None,
         })
 }
@@ -159,7 +159,7 @@ fn shown_todos_rc(host: &dyn TodosHost, id: &str) -> Rc<[Todo]> {
             *ver = t_ver;
             match latest_plan(&t.messages[..t.visible_len(revert)], from) {
                 Some((pos, input)) => {
-                    *todos = Rc::from(parse(input));
+                    *todos = Rc::from(parse(&input));
                     *at = Some(pos);
                 }
                 None if from > 0 => {}
@@ -171,7 +171,7 @@ fn shown_todos_rc(host: &dyn TodosHost, id: &str) -> Rc<[Todo]> {
             return Rc::clone(todos);
         }
         let (todos, at): (Rc<[Todo]>, Option<usize>) = match latest_plan(&t.messages[..t.visible_len(revert)], 0) {
-            Some((at, input)) => (Rc::from(parse(input)), Some(at)),
+            Some((at, input)) => (Rc::from(parse(&input)), Some(at)),
             None => (empty_todos(), None),
         };
         *kept = Some(((id.to_owned(), t_ver, revert.map(str::to_owned)), Rc::clone(&todos), at));

@@ -197,7 +197,7 @@ enum Call {
 
 /// Matches `isWaitingShell` (`packages/session-ui/src/timeline-next/status.ts:10-16`, `opencode#67350`).
 fn is_waiting_shell(p: &Part) -> bool {
-    let Part::Tool { name, status, metadata, .. } = p else { return false };
+    let Part::Tool { name, status, payload, .. } = p else { return false };
     if !matches!(status, ToolStatus::Running | ToolStatus::Pending) {
         return false;
     }
@@ -206,23 +206,17 @@ fn is_waiting_shell(p: &Part) -> bool {
     }
     name == "execute"
         && *status == ToolStatus::Running
-        && metadata["toolCalls"]
-            .as_array()
-            .is_some_and(|calls| {
-                calls.iter().any(|item| {
-                    crate::turns::codemode::normalized_tool_name(item)
-                        .is_some_and(|(tool, st)| tool == "shell" && st == ToolStatus::Running)
-                })
-            })
+        && payload.summary().execute.as_deref().is_some_and(|e| e.has_running_shell)
 }
 
 fn running(p: &Part) -> Option<Call> {
-    let Part::Tool { name, status: ToolStatus::Running | ToolStatus::Pending, input, metadata, .. } = p else { return None };
+    let Part::Tool { name, status: ToolStatus::Running | ToolStatus::Pending, payload, .. } = p else { return None };
+    let sum = payload.summary();
     Some(match crate::activity::rules::current_name(name) {
         "shell" => Call::Shell,
-        "subagent" if input["background"].as_bool() == Some(true) => return None,
+        "subagent" if sum.input.input_background == Some(true) => return None,
         "subagent" => Call::Subagent,
-        "execute" if metadata["background"] == true => Call::Script,
+        "execute" if sum.meta_background == Some(true) => Call::Script,
         _ => Call::Other,
     })
 }

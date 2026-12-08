@@ -113,7 +113,7 @@ pub(super) fn group_tool_image_ids(steps: &[crate::turns::Step<'_>]) -> Vec<Stri
         if let Some(t) = st.tool_ref()
             && crate::images::shows(t.files)
         {
-            let call_id = t.metadata["sourceCallID"].as_str().filter(|s| !s.is_empty()).unwrap_or(t.id);
+            let call_id = t.summary().source_call_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(t.id);
             if !tools.iter().any(|existing: &String| existing == call_id) {
                 tools.push(call_id.to_owned());
             }

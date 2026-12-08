@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_kit::client::Request;
-use opencode_kit::model::{self, Message, Part, ToolStatus};
+use opencode_kit::model::{Message, Part, ToolStatus};
 use opencode_kit::servers::link::{Event, Link};
 use rune::Tx;
 
@@ -407,9 +407,9 @@ pub fn catch_up(s: &mut App) {
         for m in s.transcripts.get(id).map_or(&[][..], |t| &t.messages[..]) {
             let Message::Assistant(a) = m else { continue };
             for p in &a.parts {
-                if let Part::Tool { name, status: ToolStatus::Running | ToolStatus::Pending, input, metadata, .. } = p
+                if let Part::Tool { name, status: ToolStatus::Running | ToolStatus::Pending, payload, .. } = p
                     && matches!(name.as_str(), "task" | "subagent")
-                    && let Some(child) = model::subagent_session(input, metadata)
+                    && let Some(child) = payload.summary().subagent_session()
                 {
                     kids.push(child.to_owned());
                 }

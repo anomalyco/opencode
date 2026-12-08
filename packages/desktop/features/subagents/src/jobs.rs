@@ -126,14 +126,14 @@ fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScri
         let Message::Assistant(a) = m else { continue };
         let mi = from + offset;
         for p in &a.parts {
-            if let Part::Tool { name, status: ToolStatus::Completed, input, metadata, .. } = p
+            if let Part::Tool { name, status: ToolStatus::Completed, payload, .. } = p
                 && name == "execute"
-                && let Some(job) = metadata["jobID"].as_str()
+                && let Some(job) = payload.summary().job_id.as_str()
             {
                 out.push(CachedScriptCall {
                     mi,
                     job_id: job.to_owned(),
-                    label: first_line(input["code"].as_str()),
+                    label: payload.summary().input.code_first_line.as_deref().map(str::to_owned),
                 });
             }
         }
@@ -229,12 +229,11 @@ pub fn first_line(code: Option<&str>) -> Option<String> {
 
 /// Commands of running shells inside a foreground `execute` call's `metadata.toolCalls`
 /// (`executeShellCommands` in `requests/background.ts`).
-pub fn script_shell_commands(metadata: &Value) -> Vec<&str> {
-    metadata["toolCalls"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["tool"] == "shell" && c["status"] == "running")
-        .filter_map(|c| c["input"]["command"].as_str())
-        .collect()
+pub fn script_shell_commands(payload: &opencode_kit::model::ToolPayload) -> Vec<&str> {
+    payload
+        .summary()
+        .execute
+        .as_deref()
+        .map(|e| e.running_shell_commands.iter().map(AsRef::as_ref).collect())
+        .unwrap_or_default()
 }

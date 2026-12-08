@@ -14,17 +14,14 @@ use opencode_kit::model::ToolStatus;
 use rune::{El, TextStyle, Tx, col, el, row, text};
 use serde_json::Value;
 
-use super::lists::{loaded_item, read_args};
-use super::plain::one_line_prefix;
-use super::{Call, Ctx, Display, Press, Trigger, body, disclosure, field, file_name, path, still, trigger};
+use super::lists::{loaded_item, read_args_summary};
+use super::{Call, Ctx, Display, Press, Trigger, body, disclosure, file_name, still, trigger};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::activity::{BADGE_PX, micro_badge, whisper_tint};
 use crate::style::{HOVER_FADE, INSTANT, UI, arrow, readable};
-use crate::turns::codemode::{
-    CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, normalized_tool_name, repeat_count_of, script_runtime_error, split_tool_namespace,
-};
+use crate::turns::codemode::{script_runtime_error_payload, split_tool_namespace};
 
 const CHIP_FONT: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(16.0);
 const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0).mono().lh(11.0).features("\"tnum\", \"lnum\"");
@@ -134,13 +131,13 @@ fn called_chip(p: &Pal, name: &str) -> El {
 /// optional Failed badge + `</>` view-code button; never renders an inline Output row.
 pub fn script_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
-    let summary = script_summary(c.metadata, c.status);
-    let failed = script_runtime_error(c.status, c.metadata).is_some();
+    let sum = c.summary();
+    let summary = script_summary_from(sum, c.status);
+    let failed = script_runtime_error_payload(c.status, c.payload).is_some();
+    let has_code = sum.input.has_code;
     let tag = failed.then(|| (opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(), true));
-    let code = field(c.input, "code").map(str::trim_end).filter(|x| !x.is_empty());
-    let view_code = code
-        .filter(|_| *c.status != ToolStatus::Pending)
-        .map(|_| super::execute::view_code_button::<S>(p, cx.session, c.id).ml(4.0));
+    let view_code = (has_code && *c.status != ToolStatus::Pending)
+        .then(|| super::execute::view_code_button::<S>(p, cx.session, c.id).ml(4.0));
     let t = Trigger {
         title: opencode_i18n::t!("ui.timeline.script.title").into(),
         compact: true,
@@ -151,82 +148,45 @@ pub fn script_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     still(trigger(s, p, cx, c, d, t, Press::None, view_code))
 }
 
-fn script_summary(metadata: &Value, status: &ToolStatus) -> Option<String> {
-    if metadata.get("jobID").is_some_and(|v| !v.is_null())
-        || (*status == ToolStatus::Completed && metadata["background"].as_bool() == Some(true))
-    {
-        return Some(opencode_i18n::t!("ui.timeline.script.backgrounded").to_owned());
-    }
-    let raw = metadata["toolCalls"].as_array()?;
-    let total = raw.len();
-    if total == 0 {
+fn format_script_counts(sc: &opencode_kit::model::ExecuteScriptCounts) -> Option<String> {
+    if sc.total == 0 {
         return None;
     }
-    let (mut valid, mut reads, mut searches, mut commands, mut model_calls, mut subagents, mut edits) =
-        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
-    let mut namespaces: Vec<String> = Vec::new();
-    for item in raw {
-        let Some((tool, _)) = normalized_tool_name(item) else {
-            continue;
-        };
-        valid += 1;
-        match tool.as_ref() {
-            "read" => reads += 1,
-            "glob" | "grep" | "list" | CODEMODE_SEARCH_TOOL => searches += 1,
-            "shell" => commands += 1,
-            CODEMODE_LLM_TOOL => model_calls += 1,
-            "subagent" => subagents += 1,
-            "edit" | "write" | "patch" => edits += 1,
-            other => {
-                if let Some((ns, _)) = split_tool_namespace(other)
-                    && !namespaces.iter().any(|seen| seen == ns)
-                {
-                    namespaces.push(ns.to_owned());
-                }
-            }
-        }
-    }
-    if valid == 0 {
-        return Some(opencode_i18n::plural!("ui.tool.execute.calls", total));
+    if sc.valid == 0 {
+        return Some(opencode_i18n::plural!("ui.tool.execute.calls", sc.total));
     }
     let mut parts: Vec<String> = Vec::new();
-    if reads > 0 {
-        parts.push(opencode_i18n::plural!("ui.timeline.activity.reads", reads));
-    }
-    if searches > 0 {
-        parts.push(opencode_i18n::plural!("ui.timeline.activity.searches", searches));
-    }
-    if commands > 0 {
-        parts.push(opencode_i18n::plural!("ui.timeline.activity.commands", commands));
-    }
-    if model_calls > 0 {
-        parts.push(opencode_i18n::plural!("ui.timeline.activity.modelCalls", model_calls));
-    }
-    if subagents > 0 {
-        parts.push(opencode_i18n::plural!("ui.timeline.activity.subagents", subagents));
-    }
-    if edits > 0 {
-        parts.push(opencode_i18n::plural!("ui.timeline.activity.editedFiles", edits));
-    }
-    for ns in namespaces {
-        parts.push(ns);
-    }
+    if sc.reads > 0 { parts.push(opencode_i18n::plural!("ui.timeline.activity.reads", sc.reads)); }
+    if sc.searches > 0 { parts.push(opencode_i18n::plural!("ui.timeline.activity.searches", sc.searches)); }
+    if sc.commands > 0 { parts.push(opencode_i18n::plural!("ui.timeline.activity.commands", sc.commands)); }
+    if sc.model_calls > 0 { parts.push(opencode_i18n::plural!("ui.timeline.activity.modelCalls", sc.model_calls)); }
+    if sc.subagents > 0 { parts.push(opencode_i18n::plural!("ui.timeline.activity.subagents", sc.subagents)); }
+    if sc.edits > 0 { parts.push(opencode_i18n::plural!("ui.timeline.activity.editedFiles", sc.edits)); }
+    for ns in &sc.namespaces { parts.push(ns.to_string()); }
     if parts.is_empty() {
-        Some(opencode_i18n::plural!("ui.tool.execute.calls", total))
+        Some(opencode_i18n::plural!("ui.tool.execute.calls", sc.total))
     } else {
         Some(parts.join(", "))
     }
 }
 
-/// Minimum column width needed to keep `mcp_tool`'s inline preview on one line without expanding.
+fn script_summary_from(sum: &opencode_kit::model::ToolSummary, status: &ToolStatus) -> Option<String> {
+    if matches!(sum.job_id, opencode_kit::model::JobIdField::NonNull(_)) || (*status == ToolStatus::Completed && sum.meta_background == Some(true)) {
+        return Some(opencode_i18n::t!("ui.timeline.script.backgrounded").to_owned());
+    }
+    format_script_counts(&sum.execute.as_deref()?.script)
+}
+
+/// Minimum column width needed to keep `mcp_tool`'s inline preview on one line without expanding,
+/// evaluated directly from [`opencode_kit::model::ToolSummary`] without materializing `input`.
 /// Returns `None` when there are no args (never expands), `Some(INFINITY)` when args always
 /// expand (> 3 entries or long/multiline/nested values), or the exact overflow threshold.
-fn mcp_min_width(input: &Value, tool_name: &str, repeat: Option<u64>) -> Option<f32> {
-    let obj = input.as_object()?;
-    if obj.is_empty() {
+fn mcp_min_width(sum: &opencode_kit::model::ToolSummary, tool_name: &str, repeat: Option<u64>) -> Option<f32> {
+    let ci = sum.input.custom.as_deref()?;
+    if ci.arg_count == 0 {
         return None;
     }
-    if obj.len() > 3 || obj.values().any(|v| inline_value_preview(v).1) {
+    if ci.has_complex_arg {
         return Some(f32::INFINITY);
     }
     let called_w = rune::text::measure(opencode_i18n::t!("ui.timeline.codemode.called"), &[], UI, None).0;
@@ -241,13 +201,13 @@ fn mcp_min_width(input: &Value, tool_name: &str, repeat: Option<u64>) -> Option<
         rune::text::measure(&lbl, &[], BADGE_FONT, None).0 + pad + 6.0
     });
     let mut inline = String::from("(");
-    for (idx, (k, v)) in obj.iter().take(3).enumerate() {
+    for (idx, (k, preview)) in ci.mcp_args.iter().enumerate() {
         if idx > 0 {
             inline.push_str(", ");
         }
         inline.push_str(k);
         inline.push_str(": ");
-        inline.push_str(&inline_value_preview(v).0);
+        inline.push_str(preview);
     }
     inline.push(')');
     let args_w = rune::text::measure(&inline, &[], CHIP_FONT, None).0;
@@ -255,71 +215,20 @@ fn mcp_min_width(input: &Value, tool_name: &str, repeat: Option<u64>) -> Option<
     Some(called_w + chip_w + 6.0 + args_w + badge_w + 42.0)
 }
 
-/// Whether `mcp_tool` has args that warrant an expandable parameter card (`codemode-tools.tsx:130-143`):
-/// true when args exceed 3 entries, contain multiline/long/nested values, OR when the inline
-/// preview overflows `available_w` horizontally.
-pub fn mcp_expandable_in(input: &Value, tool_name: &str, repeat: Option<u64>, available_w: f32) -> bool {
-    mcp_min_width(input, tool_name, repeat).is_some_and(|need| need > available_w)
-}
-
-/// Like [`mcp_expandable_in`], comparing against session `session`'s timeline column via a boolean
-/// `layout_with` predicate so MCP tool rows skip 1 px drag invalidations.
-pub fn mcp_expandable<S: TimelineHost>(s: &S, session: &str, input: &Value, tool_name: &str, repeat: Option<u64>) -> bool {
-    match mcp_min_width(input, tool_name, repeat) {
+/// Whether `mcp_tool` has args that warrant an expandable parameter card (`codemode-tools.tsx:130-143`),
+/// evaluated directly from [`opencode_kit::model::ToolSummary`] against session `session`'s timeline
+/// column via a boolean `layout_with` predicate so MCP tool rows skip 1 px drag invalidations.
+pub fn mcp_expandable<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    sum: &opencode_kit::model::ToolSummary,
+    tool_name: &str,
+    repeat: Option<u64>,
+) -> bool {
+    match mcp_min_width(sum, tool_name, repeat) {
         None => false,
         Some(need) if !need.is_finite() => true,
         Some(need) => super::lists::column_below(s, session, need),
-    }
-}
-
-fn is_short_primitive(v: &Value) -> bool {
-    match v {
-        Value::Null | Value::Bool(_) | Value::Number(_) => true,
-        Value::String(s) => !s.contains('\n') && s.chars().count() <= 32,
-        _ => false,
-    }
-}
-
-fn inline_value_preview(value: &Value) -> (String, bool) {
-    match value {
-        Value::Null => ("null".into(), false),
-        Value::Bool(b) => (b.to_string(), false),
-        Value::Number(n) => (n.to_string(), false),
-        Value::String(s) => {
-            let (mut clipped, over) = one_line_prefix(s, 32);
-            if over {
-                clipped.pop();
-                clipped.push('\u{2026}');
-            }
-            let expand = over || s.contains('\n');
-            (serde_json::to_string(&clipped).unwrap_or(clipped), expand)
-        }
-        Value::Array(items) => {
-            if items.is_empty() {
-                return ("[]".into(), false);
-            }
-            if items.len() <= 3 && items.iter().all(is_short_primitive) {
-                let joined: Vec<String> = items
-                    .iter()
-                    .map(|v| match v {
-                        Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| s.clone()),
-                        other => other.to_string(),
-                    })
-                    .collect();
-                let s = joined.join(", ");
-                if s.len() <= 30 {
-                    return (format!("[{s}]"), false);
-                }
-            }
-            (format!("[\u{2026}{}]", items.len()), true)
-        }
-        Value::Object(map) => {
-            if map.is_empty() {
-                ("{}".into(), false)
-            } else {
-                ("{\u{2026}}".into(), true)
-            }
-        }
     }
 }
 
@@ -335,9 +244,11 @@ fn is_primitive_array(v: &Value) -> Option<&[Value]> {
 /// `Called <namespace.method> (k: v, …) [×N]`, expanding into a structured parameter card only
 /// when args overflow or contain nested values.
 pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let entries: Vec<(&String, &Value)> = c.input.as_object().map(|m| m.iter().collect()).unwrap_or_default();
-    let repeat = repeat_count_of(c.metadata);
-    let expandable = mcp_expandable(s, cx.session, c.input, c.name, repeat);
+    let sum = c.summary();
+    let ci = sum.input.custom.as_deref();
+    let arg_count = ci.map_or(0, |x| x.arg_count);
+    let repeat = sum.repeat_count;
+    let expandable = mcp_expandable(s, cx.session, sum, c.name, repeat);
     let d = Display::of(s, cx, c, expandable);
     let id = format!("tool-{}", c.id);
     let called = opencode_i18n::t!("ui.timeline.codemode.called");
@@ -350,13 +261,13 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     if split_tool_namespace(c.name).is_some() {
         words = words.child(called_chip(p, c.name));
     }
-    if !entries.is_empty() && !(expandable && d.open()) {
+    if let Some(ci) = ci.filter(|_| arg_count > 0 && !(expandable && d.open())) {
         // Build the entire `(k1: v1, k2: v2, ...)` preview as one styled text run so earlier
         // arguments stay intact and truncation/fade occurs only once at the far right edge
         // (`codemode-tools.tsx:161-177`, `timeline-next.css:760-769`).
         let mut buf = String::from("(");
         let mut spans: Vec<rune::Span> = vec![rune::Span::new(0, 1).color(p.faint)];
-        for (idx, (k, v)) in entries.iter().take(3).enumerate() {
+        for (idx, (k, preview)) in ci.mcp_args.iter().enumerate() {
             if idx > 0 {
                 let at = buf.len();
                 buf.push_str(", ");
@@ -368,10 +279,9 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             let colon_at = buf.len();
             buf.push_str(": ");
             spans.push(rune::Span::new(colon_at, buf.len()).color(p.faint));
-            let (preview, _) = inline_value_preview(v);
-            buf.push_str(&preview);
+            buf.push_str(preview);
         }
-        if entries.len() > 3 {
+        if arg_count > 3 {
             let at = buf.len();
             buf.push_str(", \u{2026}");
             spans.push(rune::Span::new(at, buf.len()).color(p.faint));
@@ -427,7 +337,9 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         return still(line);
     }
     disclosure(s, line, d, || {
-        let raw_json = serde_json::to_string_pretty(c.input).unwrap_or_else(|_| "{}".into());
+        let inp = c.payload.input();
+        let entries: Vec<(&String, &Value)> = inp.as_object().map(|m| m.iter().collect()).unwrap_or_default();
+        let raw_json = serde_json::to_string_pretty(&inp).unwrap_or_else(|_| "{}".into());
         let copy_id = format!("codemode-params-{}", c.id);
         let done = crate::copied::is_copied(s, &copy_id);
         let copy_label = if done { opencode_i18n::t!("ui.message.copied") } else { opencode_i18n::t!("ui.message.copy") };
@@ -536,9 +448,10 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 /// `Loaded <namespace> tools` when filtering by namespace, or `Searched tools <query>`.
 pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
-    let repeat = repeat_badge(p, repeat_count_of(c.metadata));
+    let repeat = repeat_badge(p, c.summary().repeat_count);
     let code_act = super::source_execute_code_action(s, p, cx.session, c);
-    if let Some(ns) = field(c.input, "namespace").map(str::trim).filter(|s| !s.is_empty()) {
+    let sum = c.summary();
+    if let Some(ns) = sum.namespace() {
         let marker = "__OPENCODE_LOADED_TOOLS__";
         let template = opencode_i18n::t!("ui.timeline.codemode.loadedTools", name = marker);
         let (before, after) = template.split_once(marker).unwrap_or(("Loaded", "tools"));
@@ -553,7 +466,7 @@ pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) 
         }
         return still(r);
     }
-    let query = field(c.input, "query").map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let query = sum.query().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let label = opencode_i18n::t!("ui.timeline.codemode.searchedTools");
     let title = if d.busy() {
         crate::working::shimmer(s, p, label, UI).key("title")
@@ -577,29 +490,10 @@ pub fn codemode_search_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) 
 /// Code Mode `llm()` row (`CodeModeLlmTool`, `codemode-tools.tsx:288-323`): `Model <subtitle> [×N]`.
 pub fn codemode_llm_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
-    let subtitle = field(c.input, "label")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| field(c.input, "model").map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
-        .or_else(|| {
-            field(c.input, "prompt").and_then(|pr| {
-                let line = pr.trim().lines().next().unwrap_or("").trim();
-                if line.is_empty() {
-                    return None;
-                }
-                if line.chars().count() > 100 {
-                    let prefix: String = line.chars().take(99).collect();
-                    Some(format!("{prefix}\u{2026}"))
-                } else {
-                    Some(line.to_owned())
-                }
-            })
-        });
     let t = Trigger {
         title: opencode_i18n::t!("ui.timeline.codemode.modelCall").into(),
         compact: true,
-        subtitle,
+        subtitle: c.summary().llm_subtitle().map(str::to_owned),
         ..Default::default()
     };
     still(trigger(s, p, cx, c, d, t, Press::None, None))
@@ -609,11 +503,12 @@ pub fn codemode_llm_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> 
 /// `codemode-tools.tsx:326-358`): `Read app.ts offset=1 limit=2 ×60`.
 pub fn repeated_read_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
+    let sum = c.summary();
     let t = Trigger {
         title: opencode_i18n::t!("ui.tool.read").into(),
         compact: true,
-        subtitle: path(c.input).map(|x| file_name(x).to_owned()),
-        args: read_args(c.input),
+        subtitle: sum.input.path().map(|x| file_name(x).to_owned()),
+        args: read_args_summary(sum),
         ..Default::default()
     };
     still(trigger(s, p, cx, c, d, t, Press::None, None))

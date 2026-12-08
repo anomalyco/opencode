@@ -3,7 +3,7 @@
 //! setting that places it), a mode (what the agent was doing, which names its group: Explored,
 //! Edited, Ran, Used) and a layout (a line of activity, a file, or work that runs on).
 
-use opencode_kit::model::ToolStatus;
+use opencode_kit::model::{ToolFileSummary, ToolStatus, ToolSummary};
 use serde_json::Value;
 
 use crate::detail::Category;
@@ -51,11 +51,16 @@ pub fn current_name(name: &str) -> &str {
     }
 }
 
-/// Call `name`'s rule (`toolRule`). A shell the agent started in the background reports back
-/// like a subagent, so it lays out as an event.
-pub fn rule(name: &str, input: &Value) -> Rule {
+pub fn rule_bg(name: &str, background: bool) -> Rule {
     let name = current_name(name);
-    let r = |name: &'static str, category, mode, layout| Rule { name, category, mode, layout, alone: false, hidden: false };
+    let r = |name: &'static str, category, mode, layout| Rule {
+        name,
+        category,
+        mode,
+        layout,
+        alone: false,
+        hidden: false,
+    };
     let explore = |n| r(n, Category::Tools, Mode::Explore, Layout::Line);
     let file = |n| r(n, Category::Edit, Mode::Edit, Layout::File);
     match name {
@@ -70,7 +75,7 @@ pub fn rule(name: &str, input: &Value) -> Rule {
         "edit" => file("edit"),
         "write" => file("write"),
         "patch" => file("patch"),
-        "shell" if input["background"] == true => r("shell", Category::Shell, Mode::Run, Layout::Event),
+        "shell" if background => r("shell", Category::Shell, Mode::Run, Layout::Event),
         "shell" => r("shell", Category::Shell, Mode::Run, Layout::Line),
         "execute" => r("execute", Category::Shell, Mode::Run, Layout::Line),
         "subagent" => r("subagent", Category::Subagents, Mode::Tool, Layout::Event),
@@ -80,57 +85,63 @@ pub fn rule(name: &str, input: &Value) -> Rule {
     }
 }
 
-/// Whether the user stopped a call, by stopping the turn or cancelling its command
-/// (`toolStopped`): the shell reports a cancelled command as "Command cancelled".
-pub fn stopped(status: &ToolStatus, metadata: &Value) -> bool {
-    if *status != ToolStatus::Error {
-        return false;
-    }
-    let message = opencode_kit::model::tool_error(metadata).unwrap_or("");
-    message == "Command cancelled" || crate::timeline::interrupted(message)
+/// Call `name`'s rule (`toolRule`). A shell the agent started in the background reports back
+/// like a subagent, so it lays out as an event.
+pub fn rule_summary(name: &str, summary: &ToolSummary) -> Rule {
+    rule_bg(name, summary.input.input_background == Some(true))
+}
+
+pub fn stopped_msg(status: &ToolStatus, message: Option<&str>) -> bool {
+    *status == ToolStatus::Error
+        && message.is_some_and(|m| m == "Command cancelled" || crate::timeline::interrupted(m))
+}
+
+/// Whether the user stopped a call, by stopping the turn or cancelling its command (`toolStopped`).
+pub fn stopped_summary(status: &ToolStatus, summary: &ToolSummary) -> bool {
+    stopped_msg(status, summary.error.as_deref())
 }
 
 /// The changes a script made to files, in order, one per change (`scriptChanges`,
 /// `session-ui/src/timeline/facts.ts`): its `metadata.files` while it runs and once it ends in the
-/// foreground, each with its offset in that array, which only grows, so it names the change for
-/// good. A script that failed or was stopped keeps the changes it made, which really happened;
-/// one moved to the background, or run as a job, has none. Until a script finishes, its
-/// `background` flag says only that it can move there. Entries that don't decode are dropped.
-pub fn script_changes<'a>(name: &str, status: &ToolStatus, metadata: &'a Value) -> impl Iterator<Item = (usize, &'a Value)> + 'a {
-    let shown = shows_changes(name, status, metadata);
-    metadata["files"].as_array().filter(|_| shown).into_iter().flatten().enumerate().filter(|(_, f)| decodes(f))
+/// foreground, each with its offset in that array.
+pub fn script_change_summaries<'a>(
+    name: &str,
+    status: &ToolStatus,
+    summary: &'a ToolSummary,
+) -> impl Iterator<Item = (usize, &'a ToolFileSummary)> + 'a {
+    let shown = shows_changes_summary(name, status, summary);
+    summary.files.iter().filter(move |f| shown && f.script_valid).map(|f| (f.raw_index, f))
 }
 
-/// The change at offset `raw` of a script's `metadata.files`, where [`script_changes`] lists it.
-pub fn script_change_at<'a>(name: &str, status: &ToolStatus, metadata: &'a Value, raw: usize) -> Option<&'a Value> {
-    metadata["files"].get(raw).filter(|f| shows_changes(name, status, metadata) && decodes(f))
+/// The change at offset `raw` of a script's `metadata.files`, where [`script_change_summaries`] lists it.
+pub fn script_change_summary_at<'a>(
+    name: &str,
+    status: &ToolStatus,
+    summary: &'a ToolSummary,
+    raw: usize,
+) -> Option<&'a ToolFileSummary> {
+    shows_changes_summary(name, status, summary)
+        .then(|| summary.files.iter().find(|f| f.raw_index == raw && f.script_valid))
+        .flatten()
 }
 
-fn shows_changes(name: &str, status: &ToolStatus, metadata: &Value) -> bool {
+pub fn shows_changes_summary(name: &str, status: &ToolStatus, summary: &ToolSummary) -> bool {
     name == "execute"
         && *status != ToolStatus::Pending
-        && metadata.get("jobID").is_none()
-        && !(*status == ToolStatus::Completed && metadata["background"] == true)
+        && matches!(summary.job_id, opencode_kit::model::JobIdField::Absent)
+        && !(*status == ToolStatus::Completed && summary.meta_background == Some(true))
 }
 
 /// A change's line count (`additions`, `deletions`) as a whole number: `1.0` is 1, and anything
 /// that isn't a count is 0.
 pub fn count(v: &Value) -> u64 {
-    v.as_u64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as u64)).unwrap_or(0)
-}
-
-/// `{file, additions?, deletions?, status?: added|deleted|modified, patch?}`, with a path.
-fn decodes(f: &Value) -> bool {
-    let Some(o) = f.as_object() else { return false };
-    let optional = |k: &str, ok: fn(&Value) -> bool| o.get(k).is_none_or(ok);
-    o.get("file").and_then(Value::as_str).is_some_and(|p| !p.is_empty())
-        && optional("additions", Value::is_number)
-        && optional("deletions", Value::is_number)
-        && optional("status", |v| matches!(v.as_str(), Some("added" | "deleted" | "modified")))
-        && optional("patch", Value::is_string)
+    v.as_u64()
+        .or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as u64))
+        .unwrap_or(0)
 }
 
 /// Whether a call failed (`toolFailed`): a call the user stopped did not.
-pub fn failed(name: &str, status: &ToolStatus, metadata: &Value) -> bool {
-    !stopped(status, metadata) && crate::detail::failed(current_name(name), status, metadata)
+pub fn failed_summary(name: &str, status: &ToolStatus, summary: &ToolSummary) -> bool {
+    !stopped_summary(status, summary)
+        && crate::detail::failed_summary(current_name(name), status, summary)
 }

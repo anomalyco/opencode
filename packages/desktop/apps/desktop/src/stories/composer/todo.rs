@@ -77,7 +77,7 @@ fn two_at_once(s: &mut App) {
 pub fn set_plan(s: &mut App, input: serde_json::Value) {
     let id = sid(s);
     let Some(t) = s.transcripts.get_mut(&id) else { return };
-    let call = Part::Tool { id: PART.into(), name: "todowrite".into(), status: ToolStatus::Completed, title: String::new(), input, files: Vec::new(), metadata: json!({}) };
+    let call = Part::Tool { id: PART.into(), name: "todowrite".into(), status: ToolStatus::Completed, title: String::new(), files: Vec::new(), payload: opencode_kit::model::ToolPayload::new("todowrite", input, json!({})) };
     for m in &mut t.messages {
         if let Message::Assistant(a) = m {
             a.parts.retain(|p| !matches!(p, Part::Tool { id, .. } if id == PART));

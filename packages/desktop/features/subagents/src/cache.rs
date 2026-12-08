@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use opencode_kit::model::{self, Message, Part};
+use opencode_kit::model::{Message, Part};
 
 use crate::{Running, SubagentsHost, ancestors, descends, jobs};
 
@@ -47,17 +47,17 @@ fn scan_subagent_calls(messages: &[Message], from: usize, out: &mut Vec<CachedSu
         let Message::Assistant(a) = m else { continue };
         let mi = from + offset;
         for p in &a.parts {
-            if let Part::Tool { name, title, input, metadata, .. } = p
+            if let Part::Tool { name, title, payload, .. } = p
                 && matches!(name.as_str(), "task" | "subagent")
-                && let Some(child) = model::subagent_session(input, metadata)
+                && let Some(child) = payload.summary().subagent_session()
             {
-                let agent = input["agent"].as_str().or(input["subagent_type"].as_str()).unwrap_or("");
+                let agent = payload.summary().agent_or_subagent_type();
                 out.push(CachedSubagentCall {
                     mi,
                     child: child.to_owned(),
                     title: title.clone(),
                     agent: agent.to_owned(),
-                    ran: model::tool_ran(metadata),
+                    ran: payload.summary().ran,
                 });
             }
         }

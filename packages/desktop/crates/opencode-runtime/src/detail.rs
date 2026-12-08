@@ -225,11 +225,11 @@ pub fn notice_folds(n: &opencode_kit::model::Notice, d: &Detail) -> bool {
 
 /// A failed call (`currentToolFailed`): an error, an execute whose nested calls failed, or a
 /// shell that exited non-zero or timed out. It shows even where its category is hidden.
-pub fn failed(name: &str, status: &ToolStatus, metadata: &serde_json::Value) -> bool {
+pub fn failed_summary(name: &str, status: &ToolStatus, summary: &opencode_kit::model::ToolSummary) -> bool {
     match (name, status) {
         (_, ToolStatus::Error) => true,
-        ("execute", _) => metadata["error"] == true || metadata["toolCalls"].as_array().is_some_and(|c| c.iter().any(|c| c["status"] == "error")),
-        ("shell", ToolStatus::Completed) => metadata["timeout"] == true || metadata["exit"].as_i64().is_some_and(|e| e != 0),
+        ("execute", _) => summary.meta_error == Some(true) || summary.execute_has_error_call(),
+        ("shell", ToolStatus::Completed) => summary.timeout || summary.exit.is_some_and(|e| e != 0),
         _ => false,
     }
 }

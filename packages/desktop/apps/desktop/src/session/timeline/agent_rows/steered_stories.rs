@@ -89,7 +89,7 @@ pub fn call(s: &mut App, tx: &mut Tx) {
     if k > 0 {
         input["sessionID"] = CHILD.into();
     }
-    let part = Part::Tool { id: id.clone(), name: "subagent".into(), status: ToolStatus::Completed, title: title.into(), input, files: Vec::new(), metadata: json!({ "sessionID": CHILD, "status": "running" }) };
+    let part = Part::Tool { id: id.clone(), name: "subagent".into(), status: ToolStatus::Completed, title: title.into(), files: Vec::new(), payload: opencode_kit::model::ToolPayload::new("subagent", input, json!({ "sessionID": CHILD, "status": "running" })) };
     if let Some(a) = last_answer(s, &parent) {
         if !said.is_empty() {
             a.parts.push(Part::Text { text: said.into() });

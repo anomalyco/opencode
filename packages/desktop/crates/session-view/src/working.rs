@@ -234,9 +234,9 @@ pub fn live_thoughts<'a>(messages: &'a [opencode_kit::model::Message], detail: &
                     ordinal = ordinal.saturating_sub(1);
                     found.push((&a.id, ordinal, text.as_str(), completed.is_none()));
                 }
-                Part::Tool { name, input, status, metadata, .. }
-                    if crate::activity::rules::rule(name, input).hidden
-                        || (crate::activity::rules::stopped(status, metadata) && input.as_object().is_none_or(|o| o.is_empty())) => {}
+                Part::Tool { name, status, payload, .. }
+                    if crate::activity::rules::rule_summary(name, payload.summary()).hidden
+                        || (crate::activity::rules::stopped_summary(status, payload.summary()) && payload.summary().input.empty_input) => {}
                 _ => break 'walk,
             }
         }

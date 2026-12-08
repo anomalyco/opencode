@@ -22,25 +22,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 use rune::time::Instant;
 
-use serde_json::Value;
+pub use opencode_kit::model::MessageStub as Stub;
+use opencode_kit::model::MessageStubKind as Kind;
 
 use crate::App;
-
-/// One server message as the window counts it.
-#[derive(Clone, Debug)]
-pub struct Stub {
-    id: String,
-    kind: Kind,
-    created: i64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Assistant,
-    /// A `user` or `shell` message: a turn's start (`leadingTurnNeedsParent`).
-    Prompt,
-    Other,
-}
 
 /// Oldest server message position `(time.created, id)` in `stubs`, matching server pagination
 /// order (`opencode_kit::model::parse_messages`).
@@ -50,19 +35,6 @@ pub(crate) fn oldest_position(stubs: &[Stub]) -> Option<(i64, String)> {
         .filter(|s| !s.id.is_empty())
         .min_by(|a, b| (a.created, a.id.as_str()).cmp(&(b.created, b.id.as_str())))
         .map(|s| (s.created, s.id.clone()))
-}
-
-/// A page's messages as stubs, in the page's order.
-pub fn stubs(page: &Value) -> Vec<Stub> {
-    page["data"].as_array().into_iter().flatten().map(|m| Stub {
-        id: m["id"].as_str().unwrap_or("").to_owned(),
-        kind: match m["type"].as_str() {
-            Some("assistant") => Kind::Assistant,
-            Some("user" | "shell") => Kind::Prompt,
-            _ => Kind::Other,
-        },
-        created: m["time"]["created"].as_i64().unwrap_or(0),
-    }).collect()
 }
 
 /// Desktop's window of one session.

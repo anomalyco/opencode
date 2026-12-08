@@ -627,8 +627,8 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
         let sessions = |server: &Server| server.get(SESSION_INDEX_PATH).map(|v| model::parse_sessions(&v));
         if let Err(e) = rune::task::serve("opencode-fetch", req_rx, move |r| {
                     let ok = match r {
-                        Request::Session(id) => match server.read_media_refs(&format!("/api/session/{id}/message?limit=80&order=desc")) {
-                            Ok(v) => send(Incoming::Messages { session: id, messages: model::parse_messages(&v) }),
+                        Request::Session(id) => match server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false) {
+                            Ok((page, _)) => send(Incoming::Messages { session: id, messages: page.messages }),
                             Err(e) => send(Incoming::Failed(e)),
                         },
                         Request::Sessions => match sessions(&server) {

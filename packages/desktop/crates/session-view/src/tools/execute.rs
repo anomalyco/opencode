@@ -3,13 +3,16 @@
 //! shared helpers for `ScriptTool` (`tools/codemode.rs`), `ExecuteDetails` (`tools/details.rs`),
 //! and script change output rows (`tools/script.rs`).
 
-use opencode_kit::model::ToolStatus;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use opencode_kit::model::{ToolPayload, ToolStatus};
 use rune::{El, Tx, col, el, icon, row, text};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::console::{capped, console};
 use super::plain::{linked, one_line_prefix, strip_ansi};
-use super::{Call, Ctx, Display, Fold, Press, Trigger, body, field, output, sub_key, trigger};
+use super::{Call, Ctx, Display, Fold, Press, Trigger, body, output, sub_key, trigger};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -19,13 +22,7 @@ use crate::style::{INSTANT, TOOL_CODE, UI, readable};
 /// = `(20 - 16) / 2 = 2 pt` (`timeline-next.css:74-77`, `opencode#67434`).
 const LINE_TRIM: f32 = 2.0;
 
-/// Borrowed counterpart of [`script_output_text`]: skips allocating when output has no ANSI
-/// escapes or `\r` line endings, avoiding multi-megabyte transient copies for collapsed rows.
-fn script_output_cow<'a>(c: &Call<'a>) -> std::borrow::Cow<'a, str> {
-    if has_error(c) {
-        return std::borrow::Cow::Borrowed("");
-    }
-    let raw = output(c);
+fn clean_script_output_cow(raw: &str) -> std::borrow::Cow<'_, str> {
     if raw.trim().is_empty() {
         return std::borrow::Cow::Borrowed("");
     }
@@ -47,6 +44,13 @@ fn script_output_cow<'a>(c: &Call<'a>) -> std::borrow::Cow<'a, str> {
     }
 }
 
+fn script_output_cow<'a>(c: &Call<'a>) -> std::borrow::Cow<'a, str> {
+    if has_error(c) {
+        return std::borrow::Cow::Borrowed("");
+    }
+    clean_script_output_cow(output(c))
+}
+
 /// What a script returned, shown as its Output row (`scriptOutputText`, `tool-renderer.tsx:1071`).
 /// A failure shows on its failing row instead.
 pub fn script_output_text(c: &Call) -> String {
@@ -55,7 +59,7 @@ pub fn script_output_text(c: &Call) -> String {
 
 /// Whether a flat `execute` block under `full_codemode` renders rows below its title line.
 pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
-    let any_calls = c.metadata["toolCalls"].as_array().is_some_and(|a| a.iter().any(|v| v["tool"].is_string()));
+    let any_calls = c.summary().execute.as_deref().is_some_and(|e| e.has_any_tool_str);
     let has_err = has_error(c);
     let has_out = !has_err && !after_changes && !script_output_cow(c).is_empty();
     any_calls || has_err || has_out
@@ -66,8 +70,7 @@ pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
 /// title locked open over flush-left calls in the UI sans face, with `Output` moving after the
 /// script's file changes when `after_changes` is true.
 pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes: bool) -> El {
-    let raw_calls = c.metadata["toolCalls"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    let any_calls = raw_calls.iter().any(|v| v["tool"].is_string());
+    let any_calls = c.summary().execute.as_deref().is_some_and(|e| e.has_any_tool_str);
     let error = error(c);
     let out = if error.is_some() || after_changes { std::borrow::Cow::Borrowed("") } else { script_output_cow(c) };
     let output_here = !out.is_empty();
@@ -75,41 +78,120 @@ pub fn execute<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes
     let mut d = Display::of(s, cx, c, opens);
     d.fold = if opens { Fold::Expanded } else { Fold::Collapsed };
     let t = Trigger { title: opencode_i18n::t!("ui.tool.execute").into(), compact: true, ..Default::default() };
-    let code = field(c.input, "code").map(str::trim_end).filter(|code| !code.is_empty());
-    let view_code = code.filter(|_| *c.status != ToolStatus::Pending).map(|_| view_code_button::<S>(p, cx.session, c.id).ml(4.0));
+    let has_code = c.summary().input.has_code;
+    let view_code = (has_code && *c.status != ToolStatus::Pending).then(|| view_code_button::<S>(p, cx.session, c.id).ml(4.0));
     let line = trigger(s, p, cx, c, d, t, Press::None, view_code);
     let root = col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(line);
     if !opens {
         return root;
     }
-    let (presses, limit) = shown_calls(s, c.id);
-    let total = if any_calls { raw_calls.iter().filter(|v| v["tool"].is_string()).count() } else { 0 };
-    let hidden = total.saturating_sub(limit);
-    let owner = error.as_ref().and_then(|_| {
-        raw_calls
-            .iter()
-            .rev()
-            .filter(|v| v["tool"].is_string())
-            .enumerate()
-            .find(|(_, v)| v["status"] == "error")
-            .map(|(from_end, _)| total - 1 - from_end)
-    });
     let mut list = col().key(calls_key(c.id)).w_full().gap(6.0).mb(-LINE_TRIM);
-    if hidden > 0 {
-        list = list.child(more_button::<S>(p, c.id, presses + 1, hidden));
-    }
-    for (n, call) in raw_calls.iter().filter(|v| v["tool"].is_string()).enumerate().skip(hidden) {
-        let err = if Some(n) == owner { error.as_deref() } else { None };
-        list = list.child(call_row(s, p, cx, c.id, n, Some(call), err));
-    }
-    if let (true, Some(e)) = (owner.is_none_or(|o| o < hidden), error.as_deref()) {
-        list = list.child(call_row(s, p, cx, c.id, total, None, Some(e)));
+    if any_calls {
+        let (presses, limit) = shown_calls(s, c.id);
+        let plan = flat_calls_plan(c.id, c.payload, limit);
+        let owner = error.as_ref().and_then(|_| plan.last_error);
+        if plan.hidden > 0 {
+            list = list.child(more_button::<S>(p, c.id, presses + 1, plan.hidden));
+        }
+        for (idx, fc) in plan.visible.iter().enumerate() {
+            let n = plan.hidden + idx;
+            let err = if Some(n) == owner { error.as_deref() } else { None };
+            list = list.child(call_row(s, p, cx, c, n, Some(fc), err));
+        }
+        if let (true, Some(e)) = (owner.is_none_or(|o| o < plan.hidden), error.as_deref()) {
+            list = list.child(call_row(s, p, cx, c, plan.total, None, Some(e)));
+        }
+    } else if let Some(e) = error.as_deref() {
+        list = list.child(call_row(s, p, cx, c, 0, None, Some(e)));
     }
     if output_here {
         list = list.child(output_row(s, p, cx.session, c.id, &out, true));
     }
     // Flat: 6 pt trigger bottom overhang + 2 pt = 8 pt `--execute-title-gap` (`timeline-next.css:503`).
     root.child(body(list, false, 2.0))
+}
+
+struct FlatCall {
+    tool: Box<str>,
+    running: bool,
+    failed: bool,
+    raw_input: Option<Box<str>>,
+    args_summary: Option<Box<str>>,
+}
+
+#[derive(Default)]
+struct FlatCallsPlan {
+    total: usize,
+    hidden: usize,
+    last_error: Option<usize>,
+    visible: Box<[FlatCall]>,
+}
+
+fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
+    #[derive(serde::Deserialize)]
+    struct Meta<'a> {
+        #[serde(borrow, default, rename = "toolCalls")]
+        tool_calls: Vec<&'a RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct RawCall<'a> {
+        #[serde(default)]
+        tool: Value,
+        #[serde(default)]
+        status: Value,
+        #[serde(borrow, default)]
+        input: Option<&'a RawValue>,
+    }
+    let Ok(meta) = serde_json::from_str::<Meta<'_>>(raw_meta) else {
+        return FlatCallsPlan::default();
+    };
+    let valid: Vec<_> = meta
+        .tool_calls
+        .into_iter()
+        .filter_map(|rv| {
+            let c = serde_json::from_str::<RawCall<'_>>(rv.get()).ok()?;
+            let Value::String(tool) = c.tool else { return None };
+            let status = match c.status {
+                Value::String(s) => Some(s),
+                _ => None,
+            };
+            Some((tool, status, c.input))
+        })
+        .collect();
+    let total = valid.len();
+    let hidden = total.saturating_sub(limit);
+    let last_error = valid.iter().rposition(|(_, st, _)| st.as_deref() == Some("error"));
+    let visible = valid
+        .into_iter()
+        .skip(hidden)
+        .map(|(tool, status, raw_in)| {
+            let input = raw_in.and_then(|rv| serde_json::from_str::<Value>(rv.get()).ok()).unwrap_or(Value::Null);
+            let has_entries = input.as_object().is_some_and(|e| !e.is_empty());
+            FlatCall {
+                tool: tool.into_boxed_str(),
+                running: status.as_deref() == Some("running"),
+                failed: status.as_deref() == Some("error"),
+                raw_input: has_entries.then(|| raw_in.map(|rv| Box::<str>::from(rv.get()))).flatten(),
+                args_summary: call_args_summary(&input).map(String::into_boxed_str),
+            }
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    FlatCallsPlan { total, hidden, last_error, visible }
+}
+
+fn flat_calls_plan(id: &str, payload: &ToolPayload, limit: usize) -> Rc<FlatCallsPlan> {
+    type PlanKey = (Box<str>, u64, usize);
+    thread_local! {
+        static CACHE: RefCell<Vec<(PlanKey, Rc<FlatCallsPlan>)>> = const { RefCell::new(Vec::new()) };
+    }
+    let hash = payload.summary().metadata_hash;
+    super::fifo_cache(
+        &CACHE,
+        8,
+        |(cid, h, lim)| *h == hash && *lim == limit && cid.as_ref() == id,
+        || ((id.into(), hash, limit), Rc::new(build_flat_calls_plan(payload.raw_metadata(), limit))),
+    )
 }
 
 /// How many of a script's latest calls show when it opens, and how many more each "+N more" adds.
@@ -124,7 +206,7 @@ pub fn shown_calls<S: TimelineHost>(s: &S, id: &str) -> (usize, usize) {
 
 /// Whether an `execute` call failed, without allocating or stripping ANSI.
 pub fn has_error(c: &Call) -> bool {
-    *c.status == ToolStatus::Error || c.metadata["error"] == Value::Bool(true)
+    *c.status == ToolStatus::Error || c.summary().meta_error == Some(true)
 }
 
 fn calls_key(id: &str) -> String {
@@ -155,9 +237,13 @@ fn more_button<S: TimelineHost>(p: &Pal, id: &str, press: usize, hidden: usize) 
 
 /// A runtime failure's message, without its "Error:" prefix; "Failed" when it says nothing.
 pub fn error(c: &Call) -> Option<String> {
-    let failed = *c.status == ToolStatus::Error || c.metadata["error"] == Value::Bool(true);
-    failed.then(|| {
-        let raw = opencode_kit::model::tool_error(c.metadata).filter(|e| !e.is_empty() && *c.status == ToolStatus::Error).unwrap_or(output(c));
+    has_error(c).then(|| {
+        let raw = c
+            .summary()
+            .error
+            .as_deref()
+            .filter(|e| !e.is_empty() && *c.status == ToolStatus::Error)
+            .unwrap_or(output(c));
         let text = strip_ansi(raw);
         let text = text.trim_start().strip_prefix("Error:").unwrap_or(&text).trim().to_owned();
         if text.is_empty() { opencode_i18n::t!("ui.toolErrorCard.failed").to_owned() } else { text }
@@ -169,8 +255,8 @@ pub fn error(c: &Call) -> Option<String> {
 /// a `.truncate_fade()` trigger line.
 const CALL_ARGS_MAX_CHARS: usize = 512;
 
-fn call_args_summary(call: &Value) -> Option<String> {
-    let obj = call["input"].as_object()?;
+fn call_args_summary(input: &Value) -> Option<String> {
+    let obj = input.as_object()?;
     let mut out = String::new();
     let mut used = 0usize;
     for (k, v) in obj {
@@ -211,19 +297,19 @@ fn chevron(p: &Pal, open: bool) -> El {
     icon(glyph, 12.0).color(p.icon_muted).group_color(p.text)
 }
 
-fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, id: &str, n: usize, call: Option<&Value>, error: Option<&str>) -> El {
-    let failed = call.is_none_or(|c| c["status"] == "error");
-    let entries = call.and_then(|c| c["input"].as_object());
-    let opens = entries.is_some_and(|e| !e.is_empty()) || error.is_some();
+fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: Option<&FlatCall>, error: Option<&str>) -> El {
+    let id = c.id;
+    let failed = call.is_none_or(|fc| fc.failed);
+    let raw_input = call.and_then(|fc| fc.raw_input.as_deref());
+    let opens = raw_input.is_some() || error.is_some();
     let k = sub_key(id, format!("call-{n}"));
     let open = opens && s.expanded().contains(&k);
     let warn_icon = || icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0);
     let mut line = row().key(format!("call-{n}")).w_full().gap(6.0).center_y();
-    if let Some(c) = call {
-        let name = c["tool"].as_str().unwrap_or("");
-        let running = c["status"] == "running";
+    if let Some(fc) = call {
+        let name = &*fc.tool;
         let name_font = UI.lh(20.0);
-        let shown = if running && cx.live {
+        let shown = if fc.running && cx.live {
             crate::working::shimmer(s, p, name, name_font)
         } else {
             text(name.to_owned()).font(name_font).color(p.text)
@@ -233,13 +319,15 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, id: &str, n: usize, call: 
     if failed {
         line = line.child(el().key("warn").w(14.0).center().child(warn_icon()));
     }
-    let summary = match call {
-        Some(c) => call_args_summary(c),
-        None => error.and_then(|e| e.lines().next()).map(str::to_owned),
-    };
-    if let Some(sum) = summary.filter(|_| !open) {
-        let args = text(sum).key("args").font(TOOL_CODE).color(if call.is_some() { p.muted } else { p.danger }).truncate_fade().shrink().min_w(0.0);
-        line = line.child(if opens && call.is_some() { args.group_color(p.text) } else { args });
+    if !open {
+        let summary = match call {
+            Some(fc) => fc.args_summary.as_deref().map(str::to_owned),
+            None => error.and_then(|e| e.lines().next()).map(str::to_owned),
+        };
+        if let Some(sum) = summary {
+            let args = text(sum).key("args").font(TOOL_CODE).color(if call.is_some() { p.muted } else { p.danger }).truncate_fade().shrink().min_w(0.0);
+            line = line.child(if opens && call.is_some() { args.group_color(p.text) } else { args });
+        }
     }
     if error.is_some() {
         line = line.child(chevron(p, open));
@@ -259,13 +347,18 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, id: &str, n: usize, call: 
     if !open {
         return item;
     }
-    if let Some(entries) = entries.filter(|e| !e.is_empty()) {
+    if let Some(raw_in) = raw_input
+        && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_in)
+        && !obj.is_empty()
+    {
         let mut list = col().key("input").w_full().gap(2.0).pl(13.0);
-        for (key, value) in entries {
-            let value = value.as_str().map_or_else(|| serde_json::to_string_pretty(value).unwrap_or_default(), str::to_owned);
+        for (key, val) in &obj {
+            let shown = val
+                .as_str()
+                .map_or_else(|| serde_json::to_string_pretty(val).unwrap_or_default(), str::to_owned);
             list = list.child(
                 row().w_full().gap(6.0).child(text(format!("{key}:")).font(TOOL_CODE).color(p.muted))
-                    .child(readable(p, text(value).font(TOOL_CODE).color(p.text).wrap_anywhere()).shrink().min_w(0.0)),
+                    .child(readable(p, text(shown).font(TOOL_CODE).color(p.text).wrap_anywhere()).shrink().min_w(0.0)),
             );
         }
         item = item.child(crate::disclosure::reveal(

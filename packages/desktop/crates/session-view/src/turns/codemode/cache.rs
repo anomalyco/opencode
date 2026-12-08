@@ -1,15 +1,11 @@
-//! Shared Code Mode normalization, keyed by call identity and semantic part revision.
-//! The revision includes every input read by flattening, not just status/call count: edits to
-//! an existing call, errors, files, images and reuse of an ID must all replace the result.
-//! Turn projection skips unchanged prefixes before reaching this cache.
+//! Shared Code Mode normalization, keyed by call identity and O(1) `ToolPayload` metadata hash.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kit::model::{Attachment, ToolStatus};
-use serde_json::Value;
+use opencode_kit::model::{Attachment, ToolPayload, ToolStatus};
 
 use super::SyntheticTool;
 
@@ -71,33 +67,28 @@ thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
 }
 
-/// Retain at most this many call/flag combinations and total estimated bytes so cloned
-/// `SyntheticTool` JSON trees and inline `Arc<[u8]>` image attachments stay strictly bounded.
+/// Retain at most this many call/flag combinations and total estimated bytes so cached
+/// `SyntheticTool` payloads and inline `Arc<[u8]>` image attachment handles stay strictly bounded.
 const KEPT: usize = 512;
 const MAX_BYTES: usize = 4 << 20;
 const MAX_ENTRY_BYTES: usize = 1 << 20;
 
-fn json_bytes(v: &Value) -> usize {
-    std::mem::size_of::<Value>() + match v {
-        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
-        Value::String(s) => s.capacity(),
-        Value::Array(a) => a.iter().map(json_bytes).sum::<usize>(),
-        Value::Object(m) => m.iter().map(|(k, v)| k.capacity() + 24 + json_bytes(v)).sum::<usize>(),
-    }
-}
-
 fn parts_weight(parts: &Parts) -> usize {
     let Some(list) = parts else { return 64 };
-    list.iter().map(|t| {
-        std::mem::size_of::<SyntheticTool>()
-            + t.id.capacity()
-            + t.name.capacity()
-            + json_bytes(&t.input)
-            + json_bytes(&t.metadata)
-            // `Attachment::bytes` is an `Arc<[u8]>` owned by the transcript's `Part::Tool`;
-            // count only the handle overhead so `> 1 MiB` screenshots stay cached.
-            + t.files.iter().map(|f| f.mime.capacity() + f.name.capacity() + std::mem::size_of::<std::sync::Arc<[u8]>>()).sum::<usize>()
-    }).sum()
+    list.iter().fold(0usize, |acc, t| {
+        // `Attachment::bytes` is an `Arc<[u8]>` owned by the transcript's `Part::Tool`;
+        // count only the handle overhead so `> 1 MiB` screenshots stay cached.
+        let files: usize = t
+            .files
+            .iter()
+            .map(|f| f.mime.capacity() + f.name.capacity() + std::mem::size_of::<std::sync::Arc<[u8]>>())
+            .sum();
+        acc.saturating_add(std::mem::size_of::<SyntheticTool>())
+            .saturating_add(t.id.capacity())
+            .saturating_add(t.name.capacity())
+            .saturating_add(t.payload.retained_bytes())
+            .saturating_add(files)
+    })
 }
 
 impl Cache {
@@ -112,17 +103,14 @@ impl Cache {
 }
 
 pub(in crate::turns) fn flatten(
-    id: &str, status: &ToolStatus, metadata: &Value, files: &[Attachment],
+    id: &str, status: &ToolStatus, payload: &ToolPayload, files: &[Attachment],
     script_diffs: bool, execute_block: bool,
 ) -> Parts {
     if execute_block || *status == ToolStatus::Pending { return None; }
-    let mut h = rustc_hash::FxHasher::default();
+    let mut h = std::hash::DefaultHasher::new();
     std::mem::discriminant(status).hash(&mut h);
-    hash_json(metadata, &mut h);
+    payload.summary().metadata_hash.hash(&mut h);
     for file in files {
-        // When `media` is `Some`, it is already a content hash; for inline bytes, cached
-        // `SyntheticTool` entries retain cloned `Arc<[u8]>` handles so allocation addresses
-        // cannot be reused (no ABA) while the cache entry stays alive.
         let inline = file.media.is_none().then(|| (file.bytes.as_ptr() as usize, file.bytes.len()));
         (&file.mime, &file.name, &file.media, inline).hash(&mut h);
     }
@@ -134,7 +122,7 @@ pub(in crate::turns) fn flatten(
         {
             return part.parts.clone();
         }
-        let parts = super::flatten_execute_parts(id, status, metadata, files, script_diffs, execute_block)
+        let parts = super::flatten_execute_parts(id, status, payload, files, script_diffs, execute_block)
             .map(|parts| parts.into_iter().map(Rc::new).collect::<Rc<[_]>>());
         let weight = parts_weight(&parts);
         if weight > MAX_ENTRY_BYTES {
@@ -167,32 +155,4 @@ pub(in crate::turns) fn flatten(
         }
         parts
     })
-}
-
-/// An allocation-free semantic revision. Object insertion order may cause a harmless cache
-/// miss after a refetch; unlike Value::hash, this never sorts/clones every object's keys.
-pub(crate) fn hash_json(value: &Value, h: &mut impl Hasher) {
-    std::mem::discriminant(value).hash(h);
-    match value {
-        Value::Null => {}
-        Value::Bool(v) => v.hash(h),
-        Value::Number(v) => {
-            if let Some(i) = v.as_i64() {
-                (0u8, i).hash(h);
-            } else if let Some(u) = v.as_u64() {
-                (1u8, u).hash(h);
-            } else if let Some(f) = v.as_f64() {
-                (2u8, f.to_bits()).hash(h);
-            }
-        }
-        Value::String(v) => v.hash(h),
-        Value::Array(v) => {
-            v.len().hash(h);
-            for v in v { hash_json(v, h); }
-        }
-        Value::Object(v) => {
-            v.len().hash(h);
-            for (key, v) in v { key.hash(h); hash_json(v, h); }
-        }
-    }
 }

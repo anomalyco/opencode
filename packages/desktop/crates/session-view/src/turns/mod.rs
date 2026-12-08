@@ -25,7 +25,7 @@ pub use codemode::{output_after_from_script, script_output_for_blocks, script_ou
 pub use labels::{Label, label};
 pub use view::{group, group_disclosure_key};
 
-use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolStatus};
+use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
 
 use crate::activity::{events, rules};
 use crate::detail::{Category, Detail, Placement};
@@ -50,20 +50,26 @@ pub struct ToolRef<'a> {
     pub title: &'a str,
     pub status: &'a ToolStatus,
     pub files: &'a [Attachment],
-    pub input: &'a serde_json::Value,
-    pub metadata: &'a serde_json::Value,
+    pub payload: &'a ToolPayload,
+}
+
+impl<'a> ToolRef<'a> {
+    #[inline]
+    pub fn summary(&self) -> &'a ToolSummary {
+        self.payload.summary()
+    }
 }
 
 /// One step inside a group, or on its own row.
 #[derive(Debug)]
 pub enum Step<'a> {
     Thought { msg: &'a str, index: usize, body: &'a str, took_ms: Option<i64>, started: i64 },
-    Tool { id: &'a str, name: &'a str, title: &'a str, status: &'a ToolStatus, files: &'a [Attachment], input: &'a serde_json::Value, metadata: &'a serde_json::Value },
+    Tool { id: &'a str, name: &'a str, title: &'a str, status: &'a ToolStatus, files: &'a [Attachment], payload: &'a ToolPayload },
     /// A synthetic tool call or script error flattened from a Code Mode `execute` part (`opencode#67341`).
     Synthetic(std::rc::Rc<codemode::SyntheticTool>),
     Notice(&'a Notice),
     Text { body: &'a str },
-    Change { msg: &'a str, script: &'a str, index: usize, file: &'a serde_json::Value },
+    Change { msg: &'a str, script: &'a str, index: usize, file: &'a ToolFileSummary, payload: &'a ToolPayload },
 }
 
 impl<'a> Step<'a> {
@@ -75,8 +81,8 @@ impl<'a> Step<'a> {
     /// Tool fields when `self` is either `Step::Tool` or `Step::Synthetic`.
     pub fn tool_ref(&self) -> Option<ToolRef<'_>> {
         match self {
-            Step::Tool { id, name, title, status, files, input, metadata } => Some(ToolRef { id, name, title, status, files, input, metadata }),
-            Step::Synthetic(s) => Some(ToolRef { id: &s.id, name: &s.name, title: "", status: &s.status, files: &s.files, input: &s.input, metadata: &s.metadata }),
+            Step::Tool { id, name, title, status, files, payload } => Some(ToolRef { id, name, title, status, files, payload }),
+            Step::Synthetic(s) => Some(ToolRef { id: &s.id, name: &s.name, title: "", status: &s.status, files: &s.files, payload: &s.payload }),
             _ => None,
         }
     }
@@ -130,16 +136,16 @@ impl Loc {
         Some(match (a.parts.get(self.part as usize)?, self.kind) {
             (Part::Text { text }, _) => Step::Text { body: text },
             (Part::Reasoning { text, started, completed }, LocKind::Thought(n)) => Step::thought(&a.id, n as usize, text, *started, *completed),
-            (Part::Tool { id, status, name, metadata, .. }, LocKind::Change(idx)) => {
-                Step::Change { msg: &a.id, script: id, index: idx as usize, file: rules::script_change_at(name, status, metadata, idx as usize)? }
+            (Part::Tool { id, status, name, payload, .. }, LocKind::Change(idx)) => {
+                Step::Change { msg: &a.id, script: id, index: idx as usize, file: rules::script_change_summary_at(name, status, payload.summary(), idx as usize)?, payload }
             }
-            (Part::Tool { id, status, metadata, files, .. }, LocKind::FlattenedCall(idx)) => {
-                Step::Synthetic(codemode::resolve_shared_part(id, status, metadata, files, Some(idx), script_diffs)?)
+            (Part::Tool { id, status, payload, files, .. }, LocKind::FlattenedCall(idx)) => {
+                Step::Synthetic(codemode::resolve_shared_part(id, status, payload, files, Some(idx), script_diffs)?)
             }
-            (Part::Tool { id, status, metadata, files, .. }, LocKind::FlattenedError) => {
-                Step::Synthetic(codemode::resolve_shared_part(id, status, metadata, files, None, script_diffs)?)
+            (Part::Tool { id, status, payload, files, .. }, LocKind::FlattenedError) => {
+                Step::Synthetic(codemode::resolve_shared_part(id, status, payload, files, None, script_diffs)?)
             }
-            (Part::Tool { id, name, title, status, input, files, metadata }, _) => Step::Tool { id, name, title, status, files, input, metadata },
+            (Part::Tool { id, name, title, status, files, payload }, _) => Step::Tool { id, name, title, status, files, payload },
             _ => return None,
         })
     }
@@ -158,7 +164,7 @@ pub enum Block<'a> {
     /// `subagent`, anomalyco/opencode#64017); `at` locates its step directly inside the turn.
     Subagent { key: String, step: Step<'a>, at: Loc },
     /// A question call, once answered, dismissed or failed (`question_row`).
-    Question { id: &'a str, status: &'a ToolStatus, input: &'a serde_json::Value, metadata: &'a serde_json::Value, at: Loc },
+    Question { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
     /// `thought`): Thinking separately, or (`live`) the row that stands at the end of a running
     /// turn in place of the status line (`TimelineRow.Thinking`): the thought the model is
@@ -237,7 +243,7 @@ pub fn ends_in_thought(messages: &[opencode_kit::model::Message], detail: &Detai
             match part {
                 Part::Text { text } if text.trim().is_empty() => {}
                 Part::Reasoning { .. } => return true,
-                Part::Tool { name, input, status, metadata, .. } if rules::rule(name, input).hidden || (rules::stopped(status, metadata) && input.as_object().is_none_or(|o| o.is_empty())) => {}
+                Part::Tool { name, status, payload, .. } if rules::rule_summary(name, payload.summary()).hidden || (rules::stopped_summary(status, payload.summary()) && payload.summary().input.empty_input) => {}
                 _ => return false,
             }
         }
@@ -442,43 +448,43 @@ pub fn fold_with_flags<'a>(
                         }
                     }
                 }
-                Part::Tool { id, name, title, status, input, files, metadata } => {
-                    if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, metadata, files, script_diffs, execute_block) {
+                Part::Tool { id, name, title, status, files, payload } => {
+                    if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, payload, files, script_diffs, execute_block) {
                         let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.iter().cloned().partition(|p| !p.id.ends_with(":error"));
                         for p in calls {
                             let loc_kind = p.id.rsplit(":call:").next().and_then(|s| s.parse::<u32>().ok()).map_or(LocKind::Direct, LocKind::FlattenedCall);
                             place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), loc_kind);
                         }
                         if script_diffs {
-                            place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, metadata));
+                            place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
                         }
                         for p in errors {
                             place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), LocKind::FlattenedError);
                         }
                         continue;
                     }
-                    let rule = rules::rule(name, input);
-                    let empty = input.as_object().is_none_or(|o| o.is_empty());
+                    let sum = payload.summary();
+                    let rule = rules::rule_summary(name, sum);
                     if rule.hidden {
                         continue;
                     }
-                    if rules::stopped(status, metadata) && empty {
+                    if rules::stopped_summary(status, sum) && sum.input.empty_input {
                         if script_diffs {
-                            place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, metadata));
+                            place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
                         }
                         continue;
                     }
                     if rule.alone {
                         if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
                             flush(&mut out, &mut group, &mut at, &mut key);
-                            out.push(Block::Question { id, status, input, metadata, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
+                            out.push(Block::Question { id, status, payload, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
                         }
                         continue;
                     }
-                    let step = Step::Tool { id, name, title, status, files, input, metadata };
+                    let step = Step::Tool { id, name, title, status, files, payload };
                     place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), step, LocKind::Direct);
                     if script_diffs {
-                        place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, metadata));
+                        place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
                     }
                 }
             }
@@ -510,12 +516,13 @@ fn place_tool<'a>(
     loc_kind: LocKind,
 ) {
     let Some(t) = step.tool_ref() else { return };
-    let rule = rules::rule(t.name, t.input);
+    let sum = t.summary();
+    let rule = rules::rule_summary(t.name, sum);
     if rule.hidden {
         return;
     }
     let id = t.id.to_owned();
-    let failed = rules::failed(t.name, t.status, t.metadata);
+    let failed = rules::failed_summary(t.name, t.status, sum);
     let placement = detail.placement(rule.category);
     let flush = |out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>| {
         let seeded = key.take();
@@ -577,14 +584,14 @@ fn place_changes<'a>(
     key: &mut Option<String>,
     detail: &Detail,
     (mi, pi): (usize, usize),
-    (msg, id, name, status, metadata): (&'a str, &'a str, &str, &ToolStatus, &'a serde_json::Value),
+    (msg, id, name, status, payload): (&'a str, &'a str, &str, &ToolStatus, &'a ToolPayload),
 ) {
     let placement = detail.placement(Category::Edit);
     if placement == Placement::Hidden {
         return;
     }
-    for (k, file) in rules::script_changes(name, status, metadata) {
-        let step = Step::Change { msg, script: id, index: k, file };
+    for (k, file) in rules::script_change_summaries(name, status, payload.summary()) {
+        let step = Step::Change { msg, script: id, index: k, file, payload };
         if placement == Placement::Grouped {
             if group.is_empty() {
                 *key = Some(format!("c-{msg}-{id}-f{k}"));
@@ -707,24 +714,26 @@ pub fn elapsed(ms: i64) -> String {
 
 fn call<'a>(st: &'a Step<'a>) -> Option<crate::tools::Call<'a>> {
     let t = st.tool_ref()?;
-    Some(crate::tools::Call { id: t.id, name: t.name, status: t.status, input: t.input, metadata: t.metadata })
+    Some(crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload))
 }
 
 /// Plain read sharing a line (`facts.ts:220-225`, `opencode#67341`): not failed, not image, no loaded instructions, not repeated.
 fn grouped_read(st: &Step) -> bool {
     let Some(t) = st.tool_ref().filter(|t| t.name == "read") else { return false };
-    let image = crate::images::shows(t.files) || crate::tools::path(t.input).is_some_and(|p| {
+    let sum = t.summary();
+    let image = crate::images::shows(t.files) || sum.input.path().is_some_and(|p| {
         let p = p.to_ascii_lowercase();
         [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp", ".ico"].iter().any(|e| p.ends_with(e))
     });
-    let loaded = t.metadata["loaded"].as_array().is_some_and(|a| a.iter().any(|v| v.is_string()));
-    *t.status != ToolStatus::Error && !image && !loaded && codemode::repeat_count_of(t.metadata).is_none()
+    *t.status != ToolStatus::Error && !image && sum.loaded.is_empty() && sum.repeat_count.is_none()
 }
-
 
 /// An edit, write or patch that didn't fail: it joins the file card of the steps beside it.
 fn file_tool(st: &Step) -> bool {
-    call(st).is_some_and(|c| crate::tools::is_file_tool(&c))
+    st.tool_ref().is_some_and(|t| {
+        *t.status != ToolStatus::Error
+            && matches!(t.name, "edit" | "multiedit" | "write" | "patch" | "apply_patch")
+    })
 }
 
 /// A change a script made, which shows with the files edited beside it.
@@ -738,14 +747,17 @@ fn file_like(st: &Step) -> bool {
 }
 
 fn named_skill(st: &Step) -> bool {
-    st.tool_ref().is_some_and(|t| t.name == "skill" && *t.status != ToolStatus::Error && codemode::repeat_count_of(t.metadata).is_none())
-        && call(st).is_some_and(|c| crate::tools::skill_name(&c).is_some())
+    st.tool_ref().is_some_and(|t| {
+        let sum = t.summary();
+        t.name == "skill"
+            && *t.status != ToolStatus::Error
+            && sum.repeat_count.is_none()
+            && sum.skill_name().is_some()
+    })
 }
 
 fn source_call_id<'a>(st: &'a Step<'a>) -> Option<&'a str> {
-    st.tool_ref()
-        .filter(|t| t.metadata["fromExecute"].as_bool() == Some(true))
-        .and_then(|t| t.metadata["sourceCallID"].as_str().filter(|s| !s.is_empty()))
+    st.tool_ref().and_then(|t| t.summary().source_call_id())
 }
 
 

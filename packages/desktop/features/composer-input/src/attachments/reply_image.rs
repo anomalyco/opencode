@@ -1,7 +1,7 @@
 //! Kit's captures of a reply's screenshots letterboxed in 4:3 boxes (t1378): a Read tool returns
 //! a tall and a wide screenshot as `media:` refs, then three (a bento block). `--scene reply-image`.
 
-use opencode_kit::model::{Assistant, Attachment, Message, Part, ToolStatus, Transcript};
+use opencode_kit::model::{Assistant, Attachment, Message, Part, ToolPayload, ToolStatus, Transcript};
 use serde_json::json;
 use session_view::images::MediaStore;
 
@@ -50,9 +50,8 @@ pub fn add_reply_image(transcript: &mut Transcript, media: &MediaStore) {
             name: "read".into(),
             title: "home-tab.png".into(),
             status: ToolStatus::Completed,
-            input: json!({}),
             files: vec![shot(TALL, "home-tab.png"), shot(WIDE, "cached-tests.png")],
-            metadata: json!(null),
+            payload: ToolPayload::new("read", json!({}), json!(null)),
         },
         Part::Text { text: "The Home tab is merged. This still uses demo data.".into() },
         Part::Tool {
@@ -60,9 +59,8 @@ pub fn add_reply_image(transcript: &mut Transcript, media: &MediaStore) {
             name: "read".into(),
             title: "phone.png".into(),
             status: ToolStatus::Completed,
-            input: json!({}),
             files: vec![shot(PHONE, "phone.png"), shot(WIDE, "cached-tests.png"), shot(TALL, "home-tab.png")],
-            metadata: json!(null),
+            payload: ToolPayload::new("read", json!({}), json!(null)),
         },
         Part::Text { text: "And on the phone, beside the desktop shots.".into() },
     ];

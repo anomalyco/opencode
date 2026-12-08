@@ -37,12 +37,10 @@ pub use console_extensions::{CONSOLE_URL, ConsoleMcp, ConsoleMcpLinks, ConsoleWo
 pub use inbox::{Delivery, Inbox, InboxChange, InboxItem, NoticeEffect, NoticeEvent, NoticeState, inbox_payload, parse_inbox_item, step_notice};
 pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobLoadPhase, JobStatus, JobTime, JobTracker, JobTrackerEffect, JobTrackerEvent, is_job_event, merge_job_list, parse_job, parse_job_updated, parse_jobs};
 pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
-pub use parse::{parse_message, parse_message_owned, parse_messages, parse_messages_owned, parse_projects, parse_session, parse_sessions};
-use parse::tool_title;
+pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
 pub use pending::{Field, FieldKind, FieldOption, Pending, parse_form, parse_permission};
 pub use plugin::{PluginFeatures, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugins, parse_skill, parse_skills, plugin_labels};
-pub use tool::{shell_message, tool_error, tool_error_metadata, tool_output, tool_ran};
-use tool::{keep_tool_error, keep_tool_output, keep_tool_output_owned, keep_tool_ran, replace_tool_metadata};
+pub use tool::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallSummary, CustomInputSummary, ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary, ToolFileSummary, ToolPayload, ToolSummary, current_tool_name, is_chainable_patch, normalize_codemode_tool_name, one_line_prefix, split_tool_namespace, tool_error_metadata};
 pub use transcript::{Transcript, UNSEEN};
 pub use crate::project::{LocationInfo, ProjectMeta, add_project_sandbox, parse_location, parse_managed_worktrees, parse_project, parse_worktrees, project_git, project_meta, project_sandboxes, project_sandboxes_version, set_project_sandboxes};
 pub use crate::quote::{CommentOrigin, FileComment, NoteComment, PromptComment, Quote, set_user_comments, user_comments};
@@ -267,7 +265,7 @@ impl SessionInfo {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolStatus {
     Pending,
     Running,
@@ -280,10 +278,8 @@ pub enum Part {
     Text { text: String },
     Reasoning { text: String, started: i64, completed: Option<i64> },
     /// `files`: what the tool returned besides text, such as the image a `read` loaded.
-    /// `metadata`: the tool's own state (a subagent call's `sessionID`).
-    /// A failed call keeps its error there too: see [`tool_error`]; and when it began running:
-    /// see [`tool_ran`].
-    Tool { id: String, name: String, status: ToolStatus, title: String, input: Value, files: Vec<Attachment>, metadata: Value },
+    /// `payload`: the tool's raw input, metadata, output, error, and pre-extracted [`ToolSummary`].
+    Tool { id: String, name: String, status: ToolStatus, title: String, files: Vec<Attachment>, payload: ToolPayload },
 }
 
 /// The child session a subagent call runs in, once the call names it.
@@ -343,7 +339,7 @@ pub enum Message {
     Assistant(Assistant),
     /// A shell command run from the composer (`!`): `text` reads `$ command`, `failed` when it
     /// timed out or exited non-zero, and `step` holds it as the `shell` call Desktop draws it as
-    /// (`SessionShellMessage`): its command, output and how it ended (see [`shell_message`]).
+    /// (`SessionShellMessage`): its command, output and how it ended (`summary.shell_message`).
     Note { id: String, text: String, failed: bool, step: Box<Assistant> },
     Compaction(Compaction),
     /// A switched agent or model, a move, updated instructions, a restart.
@@ -359,12 +355,16 @@ pub enum TextPhase {
 }
 
 impl TextPhase {
-    pub fn parse(v: &Value) -> Option<Self> {
-        match v.as_str()? {
+    pub(crate) fn from_str(s: &str) -> Option<Self> {
+        match s {
             "commentary" => Some(Self::Commentary),
             "final_answer" => Some(Self::FinalAnswer),
             _ => None,
         }
+    }
+
+    pub fn parse(v: &Value) -> Option<Self> {
+        v.as_str().and_then(Self::from_str)
     }
 }
 

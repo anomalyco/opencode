@@ -4,7 +4,7 @@
 
 use rune::{El, Tx, col, el, row, text};
 
-use super::{Call, directory, field, file_name, files_count, path};
+use super::{Call, directory, file_name, files_count};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -24,7 +24,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     let open = crate::disclosure::is_open(s, &k, default_open);
     // A fold springing shut keeps its body mounted under the row's clip until it lands.
     let shutting = !open && crate::disclosure::is_shutting(s, &k);
-    let raw = opencode_kit::model::tool_error(c.metadata).unwrap_or("");
+    let raw = c.summary().error.as_deref().unwrap_or("");
     let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim().to_owned();
     let id = format!("tool-{}", c.id);
     let title = name(c);
@@ -50,7 +50,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         let sub_el = readable(p, text(first).key("subtitle").font(sub_font).color(p.text).truncate_fade()).shrink().min_w(0.0);
         words = words.child(if shell { crate::style::align_baseline(sub_el, UI, sub_font) } else { sub_el });
     }
-    if let Some(badge) = super::codemode::repeat_badge(p, crate::turns::codemode::repeat_count_of(c.metadata)) {
+    if let Some(badge) = super::codemode::repeat_badge(p, c.summary().repeat_count) {
         words = words.child(badge);
     }
     words = words.child(crate::activity::tag(p, opencode_i18n::t!("ui.toolErrorCard.failed"), true).key("failed"));
@@ -135,7 +135,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
 /// line and the error's gist, the arrow, and the gaps between them. A card that lays out inside a
 /// row as wide as its content needs it, as its texts would otherwise give way to nothing.
 pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
-    let raw = opencode_kit::model::tool_error(c.metadata).unwrap_or("");
+    let raw = c.summary().error.as_deref().unwrap_or("");
     let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim();
     let shell = matches!(c.name, "shell" | "bash");
     let measure = |t: &str, style| rune::text::measure(t, &[], style, None).0;
@@ -145,7 +145,7 @@ pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
 
 /// The tool's name, as its trigger says it.
 fn name(c: &Call) -> String {
-    if c.name == "execute" && c.metadata["scriptError"].as_bool() == Some(true) {
+    if c.is_script_error() {
         return opencode_i18n::t!("ui.timeline.script.title").to_owned();
     }
     match c.name {
@@ -160,25 +160,27 @@ fn name(c: &Call) -> String {
 /// What the call was working on, as its own trigger's subtitle says it (`toolErrorSubtitle`),
 /// whole: the trigger shows its first line.
 fn subtitle<S: TimelineHost>(s: &S, session: &str, c: &Call) -> Option<String> {
+    let sum = c.summary();
+    fn non_empty(v: Option<&str>) -> Option<&str> { v.filter(|x| !x.is_empty()) }
     let text = match c.name {
-        "shell" | "bash" => field(c.input, "command").or_else(|| field(c.metadata, "command"))?.to_owned(),
-        "read" | "edit" | "multiedit" | "write" => file_name(path(c.input)?).to_owned(),
-        "list" | "glob" | "grep" => directory(s, session, path(c.input).unwrap_or(s.session_directory(session).unwrap_or("/")))?,
-        "webfetch" => field(c.input, "url")?.to_owned(),
-        "websearch" => field(c.input, "query")?.to_owned(),
-        "skill" => field(c.metadata, "name").or_else(|| field(c.input, "id")).or_else(|| field(c.input, "name"))?.to_owned(),
+        "shell" | "bash" => sum.command()?.to_owned(),
+        "read" | "edit" | "multiedit" | "write" => file_name(sum.input.path()?).to_owned(),
+        "list" | "glob" | "grep" => directory(s, session, sum.input.path().unwrap_or(s.session_directory(session).unwrap_or("/")))?,
+        "webfetch" => non_empty(sum.input.url.as_deref())?.to_owned(),
+        "websearch" => sum.query()?.to_owned(),
+        "skill" => super::lists::skill_name(c)?.to_owned(),
         "patch" | "apply_patch" => {
-            let n = c.metadata["files"].as_array().map_or(0, Vec::len);
+            let n = sum.files_len.unwrap_or(0);
             if n == 0 {
                 return None;
             }
             files_count(n)
         }
-        "question" => match c.input["questions"].as_array().map_or(0, Vec::len) {
+        "question" => match sum.input.questions_len.unwrap_or(0) {
             0 => return None,
             n => format!("{n} {}", opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.common.question"), n as u64)),
         },
-        "subagent" | "task" => field(c.input, "description")?.to_owned(),
+        "subagent" | "task" => non_empty(sum.input.description.as_deref())?.to_owned(),
         _ => return None,
     };
     Some(text).filter(|t| !t.is_empty())

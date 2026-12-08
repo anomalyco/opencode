@@ -8,7 +8,6 @@ use opencode_kit::client::{DEFAULT_SERVER, Incoming, Request, Server, Write};
 use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
 use opencode_kit::servers::ServerKey;
 use rune::{KeyEvent, TextEdit, Tx, Waker};
-use serde_json::Value;
 
 use crate::pickers::PickerHost as _;
 use crate::shell::app_state::{
@@ -340,7 +339,7 @@ impl App {
     }
 
     pub(crate) fn load_fixture(&mut self, src: &str) {
-        let v: Value = serde_json::from_str(src).unwrap_or_else(|e| panic!("fixture JSON: {e}"));
+        let (v, transcripts) = opencode_kit::model::parse_fixture_json(src).unwrap_or_else(|e| panic!("fixture JSON: {e}"));
         self.composer_ext.pickers.load(&v);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).load(&v);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.load_fixture(slash::commands(&v["commands"]));
@@ -348,11 +347,8 @@ impl App {
         *self.now_ms = *self.fixture_run.base_ms;
         *self.projects = opencode_kit::model::parse_projects(&v["projects"]);
         *self.sessions = opencode_kit::model::parse_sessions(&v["sessions"]);
-        if let Some(map) = v["messages"].as_object() {
-            for (id, list) in map {
-                let msgs = opencode_kit::model::parse_messages(&serde_json::json!({ "data": list }));
-                self.transcripts.insert(id.clone(), Transcript { session: id.clone(), messages: msgs });
-            }
+        for (id, messages) in transcripts {
+            self.transcripts.insert(id.clone(), Transcript { session: id, messages });
         }
         let ids: Vec<String> = v["tabs"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
         *self.tabs = ids.iter().map(|id| Tab::session(id.clone(), "", "")).collect();
