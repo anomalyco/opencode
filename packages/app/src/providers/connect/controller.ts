@@ -84,12 +84,15 @@ export function createProviderDialogController(options: {
     }
   }
 
+  const isClaude = (method: { type: string; id?: string } | undefined) =>
+    method?.type === "external" && method.id === CLAUDE_AGENT_METHOD
+
   // Claude Agent is the only external sign-in of the integration that offers it.
   const offersClaude = (id: string) =>
     !!integrations
       .list()
       .find((item) => item.id === id)
-      ?.methods.some((method) => method.type === "external" && method.id === CLAUDE_AGENT_METHOD)
+      ?.methods.some(isClaude)
 
   const providerName = createMemo(() => {
     const id = provider()
@@ -590,6 +593,20 @@ export function createProviderDialogController(options: {
     return id && accountsOf(id).claude ? serverAccounts(id)[0]?.status : undefined
   }
 
+  const checkClaude = () => {
+    const id = provider()
+
+    // Only earlier Claude Agent logins are replaced; API keys of the same provider stay.
+    if (!id) return
+
+    dispatch({
+      type: "claude.check",
+      replacing: serverAccounts(id)
+        .filter((account) => account.method === "external")
+        .map((account) => account.id),
+    })
+  }
+
   const initial = untrack(options.selected)
 
   if (initial)
@@ -644,22 +661,15 @@ export function createProviderDialogController(options: {
     },
     select: (id: string) =>
       dispatch({ type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) }),
-    input: (event: ProviderConnectEvent) => dispatch({ type: "connect.input", event }),
+    input: (event: ProviderConnectEvent) => {
+      // Picking Claude Agent connects right away, like the TUI.
+      if (event.type === "method.selected" && isClaude(view().connect?.methods[event.index])) return checkClaude()
+
+      dispatch({ type: "connect.input", event })
+    },
     rename: accountActions.rename,
     navigate: (target: ProviderBackTarget) => dispatch({ type: "navigate", target }),
-    checkClaude: () => {
-      const id = provider()
-
-      // Only earlier Claude Agent logins are replaced; API keys of the same provider stay.
-      if (!id) return
-
-      dispatch({
-        type: "claude.check",
-        replacing: serverAccounts(id)
-          .filter((account) => account.method === "external")
-          .map((account) => account.id),
-      })
-    },
+    checkClaude,
     // A connection that needs a fresh sign-in either has its own link or signs in again.
     chooseAccount: (account: ProviderAccount) => {
       if (account.status?.url) return void platform.openExternal(account.status.url)

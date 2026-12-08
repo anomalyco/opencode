@@ -1444,7 +1444,20 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
           </Match>
           <Match when={narrow("console-start")}>{(current) => <ConsoleStart body={current()} />}</Match>
           <Match when={narrow("console-key")}>{(current) => <ConsoleKeyView body={current()} />}</Match>
-          <Match when={narrow("claude")}>{(current) => <ClaudeAgentSetup body={current()} />}</Match>
+          <Match when={narrow("claude")}>
+            {(current) => (
+              <Show
+                when={current().setup}
+                fallback={
+                  <div class="px-2">
+                    <StatusRow>{language.t("provider.connect.claudeAgent.checking")}</StatusRow>
+                  </div>
+                }
+              >
+                <ClaudeAgentSetup body={current()} />
+              </Show>
+            )}
+          </Match>
           <Match when={narrow("accounts")}>{(current) => <AccountsView body={current()} />}</Match>
           <Match when={kind("busy")}>
             <div class="px-2">

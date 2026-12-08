@@ -147,20 +147,17 @@ function consoleWithoutModels() {
   )
 }
 
-const pickClaude: ProviderDialogEvent = { type: "connect.input", event: { type: "method.selected", index: 1 } }
-
-// Opens Anthropic from the list and picks Claude Agent from its sign-in methods, which shows the setup.
-// A connected Anthropic adds an account first.
-function claudeSetup(list = accounts(1)) {
+// Opens Anthropic from the list at its sign-in methods. A connected Anthropic adds an account first.
+function claudeMethods(list = accounts(1)) {
   const picked = replay([selected("anthropic", true, list)])
   const methods = replay([loaded(picked.state, [key, external])], picked.state)
 
-  if (list.count === 0) return replay([pickClaude], methods.state)
+  if (list.count === 0) return methods
 
-  return replay([{ type: "account.add" }, pickClaude], methods.state)
+  return replay([{ type: "account.add" }], methods.state)
 }
 
-// Runs a Claude Agent check until the server's check of `claude` is the only thing left.
+// Picks Claude Agent and runs its check until the server's check of `claude` is the only thing left.
 function claudeChecking(from: Run) {
   const started = replay([{ type: "claude.check", replacing: ["cred_1"] }], from.state)
   const start = connectEffect(started.effects, "start")
@@ -242,22 +239,22 @@ test("OpenCode starts on the account sign-in, and its API key step leads back to
 })
 
 test("Back from a Claude Agent check started from Add account returns to the methods, then the accounts", () => {
-  const setup = claudeSetup()
-  expect(selectProviderDialogView(setup.state).body.kind).toBe("claude")
-  expect(setup.effects).toEqual([])
+  const methods = claudeMethods()
+  expect(selectProviderDialogView(methods.state).body.kind).toBe("methods")
 
-  const started = replay([{ type: "claude.check", replacing: ["cred_1"] }], setup.state)
+  const started = replay([{ type: "claude.check", replacing: ["cred_1"] }], methods.state)
   const start = connectEffect(started.effects, "start")
   expect(start.method).toEqual(external)
+  expect(selectProviderDialogView(started.state).body).toMatchObject({ kind: "claude", setup: false, checking: true })
   expect(selectProviderDialogView(started.state).crumbs).toEqual([
     { kind: "root", target: "picker" },
     { kind: "provider", target: "methods" },
   ])
 
-  const methods = replay([goBack(started.state)], started.state)
-  expect(selectProviderDialogView(methods.state).body.kind).toBe("methods")
+  const again = replay([goBack(started.state)], started.state)
+  expect(selectProviderDialogView(again.state).body.kind).toBe("methods")
 
-  const back = replay([goBack(methods.state)], methods.state)
+  const back = replay([goBack(again.state)], again.state)
   expect(selectProviderDialogView(back.state).frame).toBe("accounts")
 
   // The server still saves the connection, so its late result only reloads the catalogs.
@@ -268,16 +265,16 @@ test("Back from a Claude Agent check started from Add account returns to the met
 
 test("a broken Claude Agent login opens its setup, and a broken API key still lists the accounts", () => {
   const claude = replay([selected("anthropic", true, accounts(1, true, true))])
-  expect(selectProviderDialogView(claude.state).body.kind).toBe("claude")
+  expect(selectProviderDialogView(claude.state).body).toMatchObject({ kind: "claude", setup: true })
 
   const apiKey = replay([selected("anthropic", true, accounts(1, true))])
   expect(selectProviderDialogView(apiKey.state).frame).toBe("accounts")
 })
 
 test("a Claude Agent check replaces the accounts it was started with", () => {
-  const checking = claudeChecking(claudeSetup())
+  const checking = claudeChecking(claudeMethods())
 
-  expect(selectProviderDialogView(checking.state).body).toMatchObject({ kind: "claude", checking: true })
+  expect(selectProviderDialogView(checking.state).body).toMatchObject({ kind: "claude", setup: false, checking: true })
   expect(checking.effects).toContainEqual({ type: "claude.replace", credentialIDs: ["cred_1"] })
   expect(checking.effects).toContainEqual(
     expect.objectContaining({ type: "claude.timer.start", check: claudeCheck(checking.state), timeoutMs: 65_000 }),
@@ -285,7 +282,7 @@ test("a Claude Agent check replaces the accounts it was started with", () => {
 })
 
 test("leaving a Claude Agent check ignores its late confirmation", () => {
-  const checking = claudeChecking(claudeSetup(none))
+  const checking = claudeChecking(claudeMethods(none))
   const confirming = replay([{ type: "claude.status.changed", hasProblem: false, hasModels: true }], checking.state)
   const check = claudeCheck(confirming.state)
   const session = provider(confirming.state).session
@@ -304,13 +301,18 @@ test("leaving a Claude Agent check ignores its late confirmation", () => {
 test("a new Claude Agent check ignores the confirmation of the one it replaced", () => {
   const confirming = replay(
     [{ type: "claude.status.changed", hasProblem: false, hasModels: true }],
-    claudeChecking(claudeSetup(none)).state,
+    claudeChecking(claudeMethods(none)).state,
   )
 
   const first = claudeCheck(confirming.state)
   const session = provider(confirming.state).session
+
+  // The check found a problem, so the setup shows, and it stays while the next check runs.
   const idle = replay([{ type: "claude.status.changed", hasProblem: true, hasModels: true }], confirming.state)
+  expect(selectProviderDialogView(idle.state).body).toMatchObject({ kind: "claude", setup: true, checking: false })
+
   const again = replay([{ type: "claude.check", replacing: [] }], idle.state)
+  expect(selectProviderDialogView(again.state).body).toMatchObject({ kind: "claude", setup: true, checking: true })
   expect(claudeCheck(again.state)).not.toBe(first)
 
   const late = replay(
@@ -322,12 +324,13 @@ test("a new Claude Agent check ignores the confirmation of the one it replaced",
 })
 
 test("a Claude Agent check that outlives its timeout still finishes", () => {
-  const checking = claudeChecking(claudeSetup(none))
+  const checking = claudeChecking(claudeMethods(none))
   const check = claudeCheck(checking.state)
   const session = provider(checking.state).session
   const timedOut = replay([{ type: "claude.timed-out", session, check }], checking.state)
   expect(selectProviderDialogView(timedOut.state).body).toMatchObject({
     kind: "claude",
+    setup: true,
     checking: false,
     timedOut: true,
   })

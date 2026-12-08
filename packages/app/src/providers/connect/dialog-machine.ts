@@ -13,7 +13,8 @@ import {
 // and connects with its own methods, the same as the TUI.
 export const CONSOLE_INTEGRATION = "opencode"
 
-// Claude Agent is a sign-in method of Anthropic. It shows its own setup instead of connecting right away.
+// Claude Agent is a sign-in method of Anthropic. Picking it connects right away; its setup shows when the check
+// of `claude` fails.
 export const CLAUDE_AGENT_METHOD = "claude-login"
 
 // The server allows 30 seconds for `claude` to start and 30 more to read each model's context size.
@@ -50,6 +51,8 @@ export type ProviderDialogStep =
   | {
       readonly kind: "claude"
       readonly returnTo: ProviderReturnTarget
+      /** False for the check that picking Claude Agent starts, which runs without the setup on screen. */
+      readonly setup: boolean
       readonly phase: ClaudeStepPhase
       readonly connect: ProviderConnectState
     }
@@ -261,16 +264,6 @@ export function transitionProviderDialog(
   if (event.type === "connect.input") {
     if (!("connect" in state.step)) return unchanged(state)
 
-    if (
-      state.step.kind === "connect" &&
-      event.event.type === "method.selected" &&
-      event.event.index === claudeMethodIndex(state.step.connect)
-    )
-      return unchanged({
-        ...state,
-        step: { kind: "claude", returnTo: state.step.returnTo, phase: { status: "idle" }, connect: state.step.connect },
-      })
-
     return connectTransition(state, state.step, transitionProviderConnect(state.step.connect, event.event))
   }
 
@@ -280,7 +273,25 @@ export function transitionProviderDialog(
 
   if (step.kind === "accounts") return account(state, step, event)
 
-  if (step.kind === "claude") return claude(state, step, event)
+  // Picking Claude Agent from the sign-in methods starts its check without showing the setup.
+  if (step.kind === "connect" && event.type === "claude.check") {
+    const next = {
+      kind: "claude",
+      returnTo: step.returnTo,
+      setup: false,
+      phase: { status: "idle" },
+      connect: step.connect,
+    } as const
+
+    return claude({ ...state, step: next }, next, event)
+  }
+
+  if (step.kind === "claude") {
+    // A check started from the setup keeps it on screen.
+    if (event.type === "claude.check") return claude(state, { ...step, setup: true }, event)
+
+    return claude(state, step, event)
+  }
 
   if (step.kind === "models") {
     if (event.type !== "model.confirmed") return unchanged(state)
@@ -354,7 +365,14 @@ export type ProviderDialogBody =
       readonly activeID: string | undefined
       readonly canAdd: boolean
     }
-  | { readonly kind: "claude"; readonly checking: boolean; readonly canCheck: boolean; readonly timedOut: boolean }
+  | {
+      readonly kind: "claude"
+      /** Whether the setup is on screen; otherwise only the running check is shown. */
+      readonly setup: boolean
+      readonly checking: boolean
+      readonly canCheck: boolean
+      readonly timedOut: boolean
+    }
   | { readonly kind: "no-models"; readonly refreshing: boolean }
   | { readonly kind: "console-sign-in"; readonly copy: "idle" | "copied" | "failed" }
   /** OpenCode's first screen: the account sign-in, with its API key as the way out. Values are method indexes. */
@@ -428,13 +446,13 @@ function selectBody(
   if (step.kind === "claude") {
     const phase = step.phase.status
 
+    const checking =
+      phase === "checking" || phase === "confirming" || connect.status === "starting" || connect.status === "refreshing"
+
     return {
       kind: "claude",
-      checking:
-        phase === "checking" ||
-        phase === "confirming" ||
-        connect.status === "starting" ||
-        connect.status === "refreshing",
+      setup: step.setup || !checking,
+      checking,
       canCheck: connect.status !== "loading",
       timedOut: phase === "timed-out",
     }
@@ -474,7 +492,7 @@ function fresh(
   returnTo: ProviderReturnTarget,
   connect: ProviderConnectState,
 ): ProviderDialogStep {
-  if (claudeBroken(accounts)) return { kind: "claude", returnTo, phase: { status: "idle" }, connect }
+  if (claudeBroken(accounts)) return { kind: "claude", returnTo, setup: true, phase: { status: "idle" }, connect }
 
   return { kind: "connect", returnTo, connect }
 }

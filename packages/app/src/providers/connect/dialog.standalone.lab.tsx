@@ -122,7 +122,7 @@ export const LoginMethods = {
   render: renderConnection("openai"),
 }
 
-/** Anthropic's sign-in methods: pick Claude Agent to see its setup. */
+/** Anthropic's sign-in methods: picking Claude Agent connects right away. */
 export const ClaudeAgentSetup = { render: renderConnection("anthropic", { integrations: anthropicWithClaude([]) }) }
 
 export const ClaudeAgentNotInstalled = {

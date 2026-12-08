@@ -2265,7 +2265,6 @@ test("providers: Back from a Claude Agent check started by Add account returns t
   await dialog.locator('[data-provider-id="anthropic"]').click()
   await dialog.getByRole("button", { name: "Add account", exact: true }).click()
   await dialog.getByRole("button", { name: "Claude Agent", exact: true }).click()
-  await dialog.getByRole("button", { name: "Check again", exact: true }).click()
   await held.arrived
   await expect(dialog.getByText("Checking Claude Code", { exact: true })).toBeVisible()
 
