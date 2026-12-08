@@ -227,6 +227,20 @@ impl Checkout {
         std::iter::once(self.slot.active.clone()).chain(self.slot.parked.iter().map(|(k, ..)| k.clone())).collect()
     }
 
+    /// Visits every parked server's `(store, pages, pickers)` without swapping or subscribing.
+    pub(crate) fn for_each_parked(
+        &self,
+        mut f: impl FnMut(&peer::Link, &crate::session_pages::State, &crate::pickers::PickerCatalog),
+    ) {
+        for (_, _, half) in &self.slot.parked {
+            f(
+                Tracked::untracked(&half.store).as_ref(),
+                Tracked::untracked(&half.pages),
+                Tracked::untracked(&half.pickers),
+            );
+        }
+    }
+
     /// Untracked version stamp of the active checkout key and every parked server's Home-visible
     /// data (`used` project IDs and `projects`/`sessions`/`recent_page` `Tracked` versions).
     pub(crate) fn home_data_stamp(&self) -> u64 {

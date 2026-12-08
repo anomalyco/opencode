@@ -28,6 +28,7 @@ use budget::{
     GLOBAL_REST_PIXEL_BUDGET, GLOBAL_REST_REF_BYTES_BUDGET, PARKED_PIXEL_BUDGET, PeerScope,
     Residency, ResidencyEffect, ResidencyEvent, StoreSlot, step_residency,
 };
+pub use budget::{MediaBytes, total_bytes};
 pub use cache::Media;
 use cache::{
     PIXEL_BUDGET, REF_BYTES_BUDGET, REST_PIXEL_BUDGET, REST_REF_BYTES_BUDGET, RefSlot,

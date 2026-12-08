@@ -183,6 +183,11 @@ impl TabDiagnostics {
         Self { scope, ..Self::default() }
     }
 
+    /// Approximate heap bytes retained by console messages, network requests, and stashed events.
+    pub fn estimated_bytes(&self) -> usize {
+        self.message_bytes.saturating_add(self.request_bytes).saturating_add(self.stashed_bytes)
+    }
+
     /// Releases all retained heap buffers while preserving `scope` and monotonic `seq` and folding
     /// evicted entry counts into `dropped_*` (used on Tier 3 hibernation so post-wake IDs never
     /// alias pre-hibernation IDs).

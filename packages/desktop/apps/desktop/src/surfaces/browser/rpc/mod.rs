@@ -696,6 +696,32 @@ pub(super) fn live_server_clone(app: &App) -> Option<Server> {
     }
 }
 
+impl BrowserRpcState {
+    /// Approximate `(captures, diagnostics)` heap bytes retained across all attached sessions.
+    pub(crate) fn estimated_bytes(&self) -> (usize, usize) {
+        let mut captures = 0usize;
+        let mut diagnostics = 0usize;
+        for att in self.sessions.values() {
+            for list in att.captures.values() {
+                for c in list {
+                    captures = captures
+                        .saturating_add(std::mem::size_of_val(c))
+                        .saturating_add(c.id.capacity())
+                        .saturating_add(c.name.capacity())
+                        .saturating_add(c.mime.capacity())
+                        .saturating_add(c.bytes.capacity())
+                        .saturating_add(c.resources.capacity().saturating_mul(std::mem::size_of::<String>()))
+                        .saturating_add(c.resources.iter().fold(0usize, |a, r| a.saturating_add(r.capacity())));
+                }
+            }
+            for diag in att.diagnostics.values() {
+                diagnostics = diagnostics.saturating_add(diag.estimated_bytes());
+            }
+        }
+        (captures, diagnostics)
+    }
+}
+
 fn session_directory(app: &App, sid: &str, fallback: &str) -> String {
     if let Some(info) = app.session(sid)
         && !info.directory.is_empty()

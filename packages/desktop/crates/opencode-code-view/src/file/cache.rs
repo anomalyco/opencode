@@ -22,9 +22,13 @@ impl CodeDocState {
 
     /// Approximate heap bytes held by cached 128-line syntax highlight chunks and map buckets.
     pub fn highlight_bytes(&self) -> usize {
-        let cache = self.chunks.borrow();
+        let Ok(cache) = self.chunks.try_borrow() else {
+            return 0;
+        };
         let entry_size = std::mem::size_of::<(u32, Arc<HighlightChunk>)>();
-        let chunks: usize = cache.values().map(|c| c.estimated_bytes()).sum();
+        let chunks = cache
+            .values()
+            .fold(0usize, |acc, c| acc.saturating_add(c.estimated_bytes()));
         chunks.saturating_add(cache.capacity().saturating_mul(entry_size))
     }
 

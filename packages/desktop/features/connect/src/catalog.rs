@@ -223,6 +223,56 @@ impl Catalogs {
         let _ = store_shared(&mut self.integrations, server, None, None, list);
     }
 
+    /// Approximate heap bytes across cached integrations and providers, deduplicating shared
+    /// `Arc<[T]>` slices across aliases and servers.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut total = 0usize;
+        for slots in self.integrations.values() {
+            for (k, e) in &slots.entries {
+                total = total.saturating_add(k.capacity());
+                if seen.insert(Arc::as_ptr(&e.list).cast::<()>() as usize) {
+                    total = total.saturating_add(e.list.len().saturating_mul(std::mem::size_of::<Integration>()));
+                    for item in e.list.iter() {
+                        total = total
+                            .saturating_add(item.id.capacity())
+                            .saturating_add(item.name.capacity())
+                            .saturating_add(item.source.as_ref().map_or(0, String::capacity));
+                        for m in &item.methods {
+                            total = total
+                                .saturating_add(std::mem::size_of_val(m))
+                                .saturating_add(m.id.as_ref().map_or(0, String::capacity))
+                                .saturating_add(m.label.as_ref().map_or(0, String::capacity))
+                                .saturating_add(m.form.capacity().saturating_mul(std::mem::size_of::<opencode_kit::integration::Field>()));
+                        }
+                        for c in &item.connections {
+                            total = total
+                                .saturating_add(std::mem::size_of_val(c))
+                                .saturating_add(c.id.capacity())
+                                .saturating_add(c.label.capacity())
+                                .saturating_add(c.method.capacity());
+                        }
+                    }
+                }
+            }
+        }
+        for slots in self.providers.values() {
+            for (k, e) in &slots.entries {
+                total = total.saturating_add(k.capacity());
+                if seen.insert(Arc::as_ptr(&e.list).cast::<()>() as usize) {
+                    total = total.saturating_add(e.list.len().saturating_mul(std::mem::size_of::<ProviderInfo>()));
+                    for p in e.list.iter() {
+                        total = total
+                            .saturating_add(p.id.capacity())
+                            .saturating_add(p.name.capacity())
+                            .saturating_add(p.integration.as_ref().map_or(0, String::capacity));
+                    }
+                }
+            }
+        }
+        total
+    }
+
     /// Drops cached integrations and providers for `server` at `dir` (or every slot of `server`
     /// when `dir` is `None`).
     pub fn invalidate(&mut self, server: &ServerKey, dir: Option<&str>) {

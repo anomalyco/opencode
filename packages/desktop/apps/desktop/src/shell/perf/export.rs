@@ -18,6 +18,9 @@ use rune_perf_monitor::{CaptureExport, ExportMeta};
 
 use crate::{App, Route};
 
+#[path = "breakdown.rs"]
+mod breakdown;
+
 use super::state::{CaptureLease, PerfState};
 use super::{PERF, WindowPerf, process};
 
@@ -221,7 +224,8 @@ pub fn start_export(app: &App, done: Completer) {
     let now_ms = *app.now_ms;
     let stem = filename_stem(now_ms);
     let meta = build_meta(app, slot);
-    let capture = capture_snapshot(slot, meta);
+    // `app.*` rows are sampled live at export time (even for frozen captures whose `rune.*` gauges stay frozen).
+    let capture = capture_snapshot(slot, meta).with_memory_breakdown(breakdown::collect(app));
 
     #[cfg(target_arch = "wasm32")]
     {

@@ -704,6 +704,10 @@ fn sweep_all(s: &mut App, full_rest: bool, input_waiting: bool) {
         s.kernel.slots.get(&crate::app::MATH).rest();
     }
     if full_rest {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Ok(mut h) = Tracked::untracked(&s.workspace_panes.browser).history.try_borrow_mut() && let Some(store) = h.as_mut() {
+            store.evict_index();
+        }
         if has_rest_hooks {
             scheduler.run_rest(s, &|id| acc.kept_ids.contains(id));
         }

@@ -343,6 +343,11 @@ impl Storage {
         self.inner.backend.close()
     }
 
+    /// Non-blocking approximate heap bytes held in the in-memory read cache (`0` if contended).
+    pub fn cache_estimated_bytes(&self) -> usize {
+        self.inner.cache.try_lock().map_or(0, |c| c.estimated_bytes())
+    }
+
     pub(crate) fn cache(&self) -> MutexGuard<'_, cache::Cache> {
         self.inner.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }

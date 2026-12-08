@@ -192,6 +192,14 @@ pub struct TurnDiffs {
 }
 
 impl TurnDiffs {
+    /// Sum of cached heap bytes across all `State::Ready` turn-diff entries.
+    pub fn estimated_bytes(&self) -> usize {
+        self.states.values().fold(0usize, |acc, st| match st {
+            State::Ready { bytes, .. } => acc.saturating_add(*bytes),
+            _ => acc,
+        })
+    }
+
     fn next_seq(&self) -> u64 {
         let next = self.seq.get().wrapping_add(1);
         self.seq.set(next);

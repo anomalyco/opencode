@@ -15,6 +15,11 @@ use crate::pickers::PickerHost as _;
 pub(crate) static CONNECT: Slot<Connect> = Slot::new();
 static CATALOGS: Slot<Catalogs> = Slot::new();
 
+/// Approximate heap bytes cached in this window's Connect `Catalogs` slot (untracked).
+pub(crate) fn catalogs_estimated_bytes(app: &App) -> usize {
+    app.kernel.slots.try_untracked(&CATALOGS).map_or(0, Catalogs::estimated_bytes)
+}
+
 impl ConnectHost for App {
     fn connect(&self) -> &Connect {
         self.kernel.slots.get(&CONNECT)

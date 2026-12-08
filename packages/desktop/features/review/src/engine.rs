@@ -782,3 +782,14 @@ pub fn sync_narrow_wrap(host: &mut dyn ReviewHost) {
 fn related_directory(a: &str, b: &str) -> bool {
     opencode_kit::path::contains(a, b) || opencode_kit::path::contains(b, a)
 }
+
+impl ReviewPane {
+    /// Approximate heap bytes retained by open session diffs and cached review snapshots.
+    pub fn estimated_bytes(&self) -> usize {
+        let sessions = self.sessions.values().fold(0usize, |a, sr| {
+            let listed = sr.listed.iter().fold(sr.listed.capacity().saturating_mul(std::mem::size_of::<String>()), |b, s| b.saturating_add(s.capacity()));
+            a.saturating_add(sr.diffs.estimated_bytes()).saturating_add(listed)
+        });
+        self.cache.values().fold(sessions, |a, c| a.saturating_add(c.bytes))
+    }
+}

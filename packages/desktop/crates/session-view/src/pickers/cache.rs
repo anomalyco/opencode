@@ -426,3 +426,100 @@ impl Pickers {
         cat.cache.active_models_providers = cat.cache.active_providers;
     }
 }
+
+fn model_heap_bytes(m: &Model) -> usize {
+    m.key
+        .capacity()
+        .saturating_add(m.id.capacity())
+        .saturating_add(m.provider.capacity())
+        .saturating_add(m.group.capacity())
+        .saturating_add(m.name.capacity())
+        .saturating_add(m.variants.capacity().saturating_mul(std::mem::size_of::<String>()))
+        .saturating_add(m.variants.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+        .saturating_add(m.inputs.capacity().saturating_mul(std::mem::size_of::<String>()))
+        .saturating_add(m.inputs.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+}
+
+fn str_map_bytes(map: &HashMap<String, String>) -> usize {
+    map.iter().fold(
+        map.capacity().saturating_mul(std::mem::size_of::<(String, String)>()),
+        |a, (k, v)| a.saturating_add(k.capacity()).saturating_add(v.capacity()),
+    )
+}
+
+fn model_ref_bytes(r: &ModelRef) -> usize {
+    r.id.capacity().saturating_add(r.provider.capacity()).saturating_add(r.variant.capacity())
+}
+
+fn providers_bytes(p: &ParsedProviders) -> usize {
+    str_map_bytes(&p.providers)
+        .saturating_add(p.provider_order.capacity().saturating_mul(std::mem::size_of::<String>()))
+        .saturating_add(p.provider_order.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+        .saturating_add(str_map_bytes(&p.provider_integrations))
+}
+
+fn models_bytes(m: &ParsedModels) -> usize {
+    m.models
+        .iter()
+        .fold(m.models.capacity().saturating_mul(std::mem::size_of::<Model>()), |a, x| {
+            a.saturating_add(model_heap_bytes(x))
+        })
+        .saturating_add(m.limits.capacity().saturating_mul(std::mem::size_of::<(String, u64)>()))
+        .saturating_add(m.limits.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+        .saturating_add(m.input_costs.capacity().saturating_mul(std::mem::size_of::<(String, f64)>()))
+        .saturating_add(m.input_costs.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+        .saturating_add(m.paid.capacity().saturating_mul(std::mem::size_of::<String>()))
+        .saturating_add(m.paid.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+}
+
+fn agents_bytes(ag: &ParsedAgents) -> usize {
+    ag.agents
+        .iter()
+        .fold(ag.agents.capacity().saturating_mul(std::mem::size_of::<String>()), |a, s| a.saturating_add(s.capacity()))
+        .saturating_add(ag.agent_models.capacity().saturating_mul(std::mem::size_of::<(String, ModelRef)>()))
+        .saturating_add(ag.agent_models.iter().fold(0usize, |a, (k, r)| a.saturating_add(k.capacity()).saturating_add(model_ref_bytes(r))))
+}
+
+impl super::PickerCatalog {
+    /// Approximate heap bytes owned by this server's active picker catalog and cached LRU slices,
+    /// deduplicating shared `Arc` entries across servers via `seen_ptrs`.
+    pub fn estimated_bytes(&self, seen_ptrs: &mut HashSet<usize>) -> usize {
+        let mut total = self
+            .models
+            .iter()
+            .fold(self.models.capacity().saturating_mul(std::mem::size_of::<Model>()), |a, m| {
+                a.saturating_add(model_heap_bytes(m))
+            })
+            .saturating_add(str_map_bytes(&self.providers))
+            .saturating_add(self.provider_order.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.provider_order.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+            .saturating_add(str_map_bytes(&self.provider_integrations))
+            .saturating_add(self.configured.as_ref().map_or(0, model_ref_bytes))
+            .saturating_add(self.limits.capacity().saturating_mul(std::mem::size_of::<(String, u64)>()))
+            .saturating_add(self.limits.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.input_costs.capacity().saturating_mul(std::mem::size_of::<(String, f64)>()))
+            .saturating_add(self.input_costs.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.paid.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.paid.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())))
+            .saturating_add(self.agents.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.agents.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+            .saturating_add(self.agent_models.capacity().saturating_mul(std::mem::size_of::<(String, ModelRef)>()))
+            .saturating_add(self.agent_models.iter().fold(0usize, |a, (k, r)| a.saturating_add(k.capacity()).saturating_add(model_ref_bytes(r))));
+        for e in &self.cache.providers.entries {
+            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
+                total = total.saturating_add(providers_bytes(&e.value));
+            }
+        }
+        for e in &self.cache.models.entries {
+            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
+                total = total.saturating_add(models_bytes(&e.value));
+            }
+        }
+        for e in &self.cache.agents.entries {
+            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
+                total = total.saturating_add(agents_bytes(&e.value));
+            }
+        }
+        total
+    }
+}

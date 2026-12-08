@@ -357,6 +357,31 @@ impl Link {
         }
     }
 
+    /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
+    pub(crate) fn peer_id(&self) -> Option<usize> {
+        self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize)
+    }
+
+    /// Reads this server's `sessions` and `transcripts` without swapping or subscribing when its
+    /// vault is at home (or local before joining a peer).
+    pub(crate) fn with_home_data<R>(
+        &self,
+        f: impl FnOnce(&[SessionInfo], &HashMap<String, Transcript>) -> R,
+    ) -> Option<R> {
+        match &self.peer {
+            Some(peer) => {
+                let vault = peer.vault.try_borrow().ok()?;
+                (vault.at == At::Home).then(|| {
+                    f(Tracked::untracked(&vault.data.sessions), Tracked::untracked(&vault.data.transcripts))
+                })
+            }
+            None => {
+                let local = self.local.try_borrow().ok()?;
+                Some(f(Tracked::untracked(&local.sessions), Tracked::untracked(&local.transcripts)))
+            }
+        }
+    }
+
     /// O(1) untracked version stamp of `sessions` and `running` for parked `browser_rpc` reconcile
     /// (omits `transcripts` so streaming deltas never invalidate the stamp).
     #[cfg(not(target_arch = "wasm32"))]

@@ -364,3 +364,24 @@ fn slim_capabilities(caps: &Value) -> Option<Value> {
     }
     Some(Value::Object(m))
 }
+
+impl crate::PickerReads {
+    /// Approximate heap bytes held across all live process-wide interned picker JSON payloads
+    /// (`0` if uninitialized or contended).
+    pub fn global_interned_bytes() -> usize {
+        let Some(lock) = GLOBAL_INTERN.get() else {
+            return 0;
+        };
+        let Ok(table) = lock.try_lock() else {
+            return 0;
+        };
+        table.values().fold(0usize, |acc, bucket| {
+            bucket.iter().fold(acc, |a, w| match w.upgrade() {
+                Some(entry) => a
+                    .saturating_add(std::mem::size_of::<InternedBytes>())
+                    .saturating_add(entry.bytes.len()),
+                None => a,
+            })
+        })
+    }
+}

@@ -190,3 +190,21 @@ pub(super) fn user_message_ids(ready: &VecDeque<ReadyEntry>) -> Vec<String> {
         })
         .collect()
 }
+
+impl super::State {
+    /// Non-blocking sum of un-adopted prefetched page bytes in `Pages::ready` (`0` if contended).
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let Some(pool) = &self.pool else {
+            return 0;
+        };
+        let Ok(guard) = pool.shared.0.try_lock() else {
+            return 0;
+        };
+        match &*guard {
+            super::QueueState::Running(q) => {
+                q.ready.iter().fold(0usize, |acc, e| acc.saturating_add(e.loaded_bytes()))
+            }
+            super::QueueState::Stopped => 0,
+        }
+    }
+}

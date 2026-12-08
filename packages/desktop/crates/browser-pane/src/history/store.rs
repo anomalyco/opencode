@@ -150,6 +150,14 @@ impl HistoryStore {
         step_index(&mut self.index, IndexEvent::Evict);
     }
 
+    /// Approximate heap bytes currently held by the loaded omnibox `PageIndex` (`0` when unloaded).
+    pub fn index_bytes(&self) -> usize {
+        match &self.index {
+            IndexState::Loaded { index, .. } => index.estimated_bytes(),
+            IndexState::Unloaded => 0,
+        }
+    }
+
     /// Loads the hot in-memory index (up to [`MAX_INDEX_PAGES`] most recent pages) ahead of the
     /// first search, refreshes its idle deadline, and prunes `history.sqlite` if above [`MAX_PAGES`].
     pub fn prepare(&mut self) {

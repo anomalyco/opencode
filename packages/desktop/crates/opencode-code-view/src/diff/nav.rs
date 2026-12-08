@@ -291,4 +291,43 @@ impl DiffDocState {
         }
         self.reveal_at_top(top as u32, tx);
     }
+
+    /// Approximate heap bytes retained by diff hunks, full-file texts, highlight chunks, and rows.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self.files.capacity().saturating_mul(std::mem::size_of::<rune_kit::diff::FileDiff>());
+        for f in &self.files {
+            total = total
+                .saturating_add(f.old_path.as_ref().map_or(0, String::capacity))
+                .saturating_add(f.new_path.as_ref().map_or(0, String::capacity));
+            if let Some(first) = f.hunks.first() {
+                total = total.saturating_add(f.hunks.capacity().saturating_mul(std::mem::size_of_val(first)));
+            }
+            for hk in &f.hunks {
+                total = total.saturating_add(hk.section.capacity());
+                for line in &hk.lines {
+                    total = total.saturating_add(std::mem::size_of_val(line)).saturating_add(line.text.capacity());
+                }
+            }
+        }
+        for (k, src) in &self.full_texts {
+            total = total
+                .saturating_add(k.capacity())
+                .saturating_add(src.text().len())
+                .saturating_add((src.len() as usize).saturating_mul(std::mem::size_of::<(u32, u32)>()));
+        }
+        if let Ok(chunks) = self.chunks.try_borrow() {
+            for c in chunks.values() {
+                total = total.saturating_add(c.estimated_bytes());
+            }
+            total = total.saturating_add(chunks.capacity().saturating_mul(std::mem::size_of::<((u32, Side, u32), std::sync::Arc<crate::HighlightChunk>)>()));
+        }
+        total = total
+            .saturating_add(self.rows.capacity().saturating_mul(std::mem::size_of::<DiffRow>()))
+            .saturating_add(self.keys.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.row_of.capacity().saturating_mul(std::mem::size_of::<((u32, Side, u32), u32)>()));
+        for k in &self.keys {
+            total = total.saturating_add(k.capacity());
+        }
+        total
+    }
 }

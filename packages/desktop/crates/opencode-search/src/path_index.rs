@@ -56,6 +56,14 @@ impl PathIndex {
         self.ends.is_empty()
     }
 
+    /// Approximate heap bytes owned by this packed path snapshot and its search arena.
+    pub fn estimated_bytes(&self) -> usize {
+        self.data
+            .len()
+            .saturating_add(self.ends.len().saturating_mul(std::mem::size_of::<usize>()))
+            .saturating_add(self.arena.allocated_bytes())
+    }
+
     pub fn query(&self, query: &str, limit: usize) -> Vec<String> {
         if query.is_empty() {
             return (0..self.ends.len().min(limit))
@@ -175,6 +183,11 @@ impl LivePaths {
             }
             | PathsState::Ready { generation, .. } => *generation,
         }
+    }
+
+    /// Approximate heap bytes owned by the currently retained [`PathIndex`] (`0` when empty).
+    pub fn estimated_bytes(&self) -> usize {
+        self.state.index().map_or(0, |i| i.estimated_bytes())
     }
 
     /// The paths matching `query` in the index built last; none before the first lands.

@@ -406,9 +406,13 @@ impl MdStore {
         self.trim_with_global(pixel_budget, bytes_budget, pin_src.as_ref(), global_pixel_budget, GLOBAL_MD_BYTES_BUDGET, true, pixel_scope);
     }
 
+    pub(super) fn measure_bytes(&self) -> (usize, usize) {
+        self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots))
+    }
+
     pub(super) fn drain_and_measure(&self) -> (usize, usize) {
         let _ = self.land_no_trim();
-        self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots))
+        self.measure_bytes()
     }
 
     /// Evicts up to `px_excess` pixels and (only when `Parked`) `byte_excess` encoded bytes.

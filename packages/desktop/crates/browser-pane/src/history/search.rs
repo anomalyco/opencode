@@ -359,6 +359,23 @@ impl PageIndex {
 
         pages.into_iter().map(|(p, _)| p).collect()
     }
+
+    /// Approximate heap bytes retained by the in-memory omnibox search index.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .entries
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Entry>())
+            .saturating_add(
+                self.slots
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<i64>() + std::mem::size_of::<usize>() + 1),
+            );
+        for e in &self.entries {
+            total = total.saturating_add(e.text.capacity()).saturating_add(e.host.capacity());
+        }
+        total
+    }
 }
 
 fn ranked_before(a: &Ranked, b: &Ranked) -> bool {
