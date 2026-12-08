@@ -468,7 +468,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       !!link.session &&
       !!model()?.available(link.session),
     open(link) {
-      if (link.session) model()?.openURL(link.session, link.href)
+      if (link.session) model()?.openLink(link.session, link.href)
     },
   })
 
