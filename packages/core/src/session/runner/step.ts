@@ -38,6 +38,7 @@ export type Outcome = Data.TaggedEnum<{
   RecoverFull: {}
   Compacted: {}
   RequireSignature: {}
+  RequireReasoning: {}
   OutputLimit: { readonly needsContinuation: boolean }
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
@@ -69,6 +70,8 @@ interface Input {
   readonly recoverOverflow: Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
+  /** Records that the route requires a reasoning field on every assistant message, so the retry sends empty ones. */
+  readonly recoverReasoning?: Effect.Effect<boolean>
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -254,16 +257,28 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          streamFailure.details.kind === "invalid-reasoning" &&
-          sendsEmptySignature(input.prepared.request, metadataKey) &&
-          (yield* restore(input.recoverSignature))
+          streamFailure.details.kind === "invalid-reasoning"
         ) {
-          yield* Effect.logWarning("provider rejected thinking with an empty signature; requiring signatures", {
-            sessionID: input.sessionID,
-            provider: input.model.ref.providerID,
-            model: input.model.ref.id,
-          })
-          return Outcome.RequireSignature()
+          if (sendsEmptySignature(input.prepared.request, metadataKey) && (yield* restore(input.recoverSignature))) {
+            yield* Effect.logWarning("provider rejected thinking with an empty signature; requiring signatures", {
+              sessionID: input.sessionID,
+              provider: input.model.ref.providerID,
+              model: input.model.ref.id,
+            })
+            return Outcome.RequireSignature()
+          }
+          if (
+            omitsReasoning(input.prepared.request) &&
+            input.recoverReasoning !== undefined &&
+            (yield* restore(input.recoverReasoning))
+          ) {
+            yield* Effect.logWarning("provider rejected assistant message without reasoning; requiring reasoning", {
+              sessionID: input.sessionID,
+              provider: input.model.ref.providerID,
+              model: input.model.ref.id,
+            })
+            return Outcome.RequireReasoning()
+          }
         }
         const contentFiltered =
           Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
@@ -414,6 +429,14 @@ const sendsEmptySignature = (request: LLMRequest, key: string) =>
       message.content.some(
         (part) => part.type === "reasoning" && part.text.trim() !== "" && part.native?.[key]?.signature === "",
       ),
+  )
+
+// OpenAI Chat omits the reasoning field on assistant messages without reasoning unless requireReasoning is active.
+const omitsReasoning = (request: LLMRequest) =>
+  request.model.compatibility?.requireReasoning === undefined &&
+  request.model.api.name === "chat-completions" &&
+  request.messages.some(
+    (message) => message.role === "assistant" && !message.content.some((part) => part.type === "reasoning"),
   )
 
 const isInterruptedStream = (failure: AIError) => {

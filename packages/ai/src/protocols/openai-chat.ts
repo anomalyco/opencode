@@ -604,12 +604,14 @@ const lowerMessages = Effect.fnUntraced(function* (
         : [{ role: "system", content: ProviderShared.joinText(request.system) }]
   const messages = [...system]
   const modelID = request.model.id.toLowerCase()
+  const reasoningSupported = request.model.capabilities?.reasoning?.supported !== false
   const requireReasoning =
     request.model.compatibility?.requireReasoning ??
-    (request.model.compatibility?.reasoningField !== undefined ||
-      request.model.provider === "deepseek" ||
-      ProviderShared.baseURL(request.model)?.toLowerCase().includes("deepseek.com") ||
-      modelID.includes("deepseek"))
+    (reasoningSupported &&
+      (request.model.compatibility?.reasoningField !== undefined ||
+        request.model.provider === "deepseek" ||
+        ProviderShared.baseURL(request.model)?.toLowerCase().includes("deepseek.com") ||
+        modelID.includes("deepseek")))
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const lowering = {

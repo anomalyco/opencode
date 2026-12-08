@@ -278,6 +278,7 @@ const layer = Layer.effect(
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let recoverSignature = true
+      let recoverReasoning = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
       while (true) {
@@ -376,6 +377,11 @@ const layer = Layer.effect(
               signatures.reject(loaded.model)
               return true
             }),
+            recoverReasoning: Effect.sync(() => {
+              if (!recoverReasoning) return false
+              signatures.requireReasoning(loaded.model)
+              return true
+            }),
           })
           .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
         retryAttempt = undefined
@@ -442,6 +448,9 @@ const layer = Layer.effect(
           }),
           RequireSignature: Effect.fnUntraced(function* () {
             recoverSignature = false
+          }),
+          RequireReasoning: Effect.fnUntraced(function* () {
+            recoverReasoning = false
           }),
           RecoverFull: Effect.fnUntraced(function* () {
             recoverContinuation = false
