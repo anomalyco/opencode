@@ -111,6 +111,10 @@ pub struct Usage {
 #[derive(Debug, Clone, Default)]
 pub struct TurnState {
     pub started: bool,
+    /// Inbox ids of enqueued synthetic subagent reports still pending delivery on this session.
+    pub reports: HashSet<String>,
+    /// The running fold was started by a report's delivery, not the turn's own prompt or command.
+    pub report_turn: bool,
     /// By session and tool call ID, in the order the tools started.
     pub tools: IndexMap<(SessionID, String), Tool>,
     pub retries: HashMap<String, Retry>,
@@ -186,6 +190,7 @@ pub enum Output<'a> {
     SessionUpdateTo {
         session: String,
         update: Update<'a>,
+        diff: Option<DiffSource>,
     },
     /// A `subagent_update` lifecycle notification delivered to a parent session.
     SubagentUpdate {
@@ -262,17 +267,21 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     match event {
         V2Event::SessionInboxEnqueued(enqueued) => {
             shell_noticed(state, &enqueued.data);
+            report_noticed(state, &enqueued.data, ctx);
             return Folded::default();
         }
         V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
         | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
             let inbox = data.inbox_id.as_str();
             state.shells.retain(|_, notice| notice.as_deref() != Some(inbox));
+            let report = state.reports.remove(inbox);
             if session_id == ctx.session_id
                 && matches!(event, V2Event::SessionInboxDelivered(_))
+                && !state.started
                 && ctx.start.as_ref().is_none_or(|start| inbox == start.id)
             {
                 state.started = true;
+                state.report_turn = report;
             }
             return Folded::default();
         }
@@ -299,6 +308,20 @@ fn shell_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
     let text = |key| item.payload.metadata.as_ref()?.get(key)?.as_str();
     let (Some(shell), Some(_)) = (text("shellID"), text("jobID")) else { return };
     state.shells.insert(shell.to_owned(), Some(data.inbox_id.0.clone()));
+}
+
+/// A subagent's completion report wakes the parent as a synthetic item. Its delivery may stream the report's
+/// turn, but it must never resolve a command turn, which carries no inbox id of its own to match.
+fn report_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData, ctx: &TurnContext) {
+    if data.session_id.as_str() != ctx.session_id {
+        return;
+    }
+    let SessionInboxItem::Synthetic(item) = &data.item else { return };
+    let source = || item.payload.metadata.as_ref()?.get("source")?.as_str();
+    if source() != Some("subagent") {
+        return;
+    }
+    state.reports.insert(data.inbox_id.0.clone());
 }
 
 /// `projectChild`: without the child capability, only the prompt turn that started a child shows its work.
@@ -655,6 +678,9 @@ fn session_of(event: &V2Event) -> Option<&str> {
 fn with_diff<'a>(output: Output<'a>, source: &DiffSource) -> Output<'a> {
     match output {
         Output::SessionUpdate { update, .. } => Output::SessionUpdate { update, diff: Some(source.clone()) },
+        Output::SessionUpdateTo { session, update, .. } => {
+            Output::SessionUpdateTo { session, update, diff: Some(source.clone()) }
+        }
         Output::ChildUpdate { update, .. } => Output::ChildUpdate { update, diff: Some(source.clone()) },
         other => other,
     }
@@ -675,7 +701,11 @@ fn tool_mut<'s>(tools: &'s mut IndexMap<(SessionID, String), Tool>, session_id: 
 fn route<'a>(ctx: &'a TurnContext, child: Option<&Arc<child::Session>>, mut update: Update<'a>) -> Vec<Output<'a>> {
     let Some(child) = child else { return vec![Output::SessionUpdate { update, diff: None }] };
     // Standard subagents: deliver the child's updates to the child's own session, unprefixed.
-    let to_child = ctx.subagents.then(|| Output::SessionUpdateTo { session: child.id.clone(), update: update.clone() });
+    let to_child = ctx.subagents.then(|| Output::SessionUpdateTo {
+        session: child.id.clone(),
+        update: update.clone(),
+        diff: None,
+    });
     child::project(&mut update, child);
     if ctx.child_updates {
         let mut outputs = child_status(ctx, child, child::Event::Update(update));

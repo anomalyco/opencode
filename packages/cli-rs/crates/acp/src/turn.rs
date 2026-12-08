@@ -279,6 +279,7 @@ impl Turns {
             state.children = inherited.children.clone();
             state.open_children = inherited.open_children.clone();
             state.shells = inherited.shells.clone();
+            state.reports = inherited.reports.clone();
         }
         let scope = self.scope.child_token();
         let (event_sender, events) = mpsc::unbounded_channel();
@@ -521,7 +522,7 @@ impl Turns {
         }
         // Children and background shells outlive a cancelled turn, so their asks and the turns they wake still
         // reach the client.
-        let next = Arc::new(Mutex::new(TurnState { started: false, ..state }));
+        let next = Arc::new(Mutex::new(TurnState { started: false, report_turn: false, ..state }));
         let (stop, ended) = (CancellationToken::new(), CancellationToken::new());
         let follower = Some((stop.clone(), ended.clone()));
         let background = Background { attached: Arc::downgrade(attached), state: next.clone(), follower };
@@ -623,6 +624,16 @@ impl Turns {
         loop {
             let (terminal, _) = self.advance(turn).await?;
             if let Some(terminal) = terminal {
+                // A report's parent turn closes its own fold; the command still queued behind it owns this
+                // turn's response, so wait for its delivery instead of resolving on the report.
+                if lock(&turn.state).report_turn {
+                    let mut state = lock(&turn.state);
+                    state.started = false;
+                    state.report_turn = false;
+                    state.step_error = None;
+                    state.execution_error = None;
+                    continue;
+                }
                 asks_settled(&turn.subscription).await;
                 return Ok(terminal);
             }
@@ -646,7 +657,10 @@ impl Turns {
                 permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
                 self.connection.session_update(&turn.ctx.session_id, &update)
             }
-            Output::SessionUpdateTo { session, update } => self.connection.session_update(&session, &update),
+            Output::SessionUpdateTo { session, mut update, diff } => {
+                permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
+                self.connection.session_update(&session, &update)
+            }
             Output::SubagentUpdate { session, update } => self.connection.session_update(&session, &update),
             Output::ChildUpdate { mut update, diff } => {
                 if let child::Event::Update(update) = &mut update.event {

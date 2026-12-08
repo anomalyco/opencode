@@ -2,8 +2,9 @@ use opencode_acp::translate::{self, Event, Output, StartKind, Terminal, TurnCont
 use serde_json::{Value, json};
 
 use crate::wire::{
-    assert_matches, background_shell, child_created, delivered, durable_event, failed, interrupted, shell_notice,
-    step_ended, succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
+    assert_matches, background_shell, child_created, delivered, durable_event, failed, file_diff, interrupted,
+    shell_notice, step_ended, subagent_report, succeeded, text_delta, tool_called, tool_failed, tool_progress,
+    tool_started, tool_succeeded, usage,
 };
 
 const ROOT: &str = "ses_root";
@@ -25,11 +26,24 @@ fn live(events: Vec<Value>) -> Vec<Value> {
     all
 }
 
+/// A command turn: no inbox id of its own, so any delivery may start its fold.
+fn command_ctx() -> TurnContext {
+    TurnContext {
+        session_id: ROOT.to_owned(),
+        cwd: "/workspace".to_owned(),
+        start: None,
+        child_updates: false,
+        subagents: false,
+        compaction: false,
+    }
+}
+
 struct Run {
     state: TurnState,
     updates: Vec<Value>,
     children: Vec<Value>,
     subagents: Vec<Value>,
+    to_child: Vec<Value>,
     terminal: Option<Terminal>,
 }
 
@@ -39,6 +53,7 @@ fn run(events: &[Value], ctx: &TurnContext) -> Run {
         updates: Vec::new(),
         children: Vec::new(),
         subagents: Vec::new(),
+        to_child: Vec::new(),
         terminal: None,
     };
     for (index, event) in events.iter().enumerate() {
@@ -53,6 +68,9 @@ fn run(events: &[Value], ctx: &TurnContext) -> Run {
                     result.subagents.push(json!({ "sessionId": session, "update": update }));
                 }
                 Output::ChildUpdate { update, .. } => result.children.push(json!(update)),
+                Output::SessionUpdateTo { session, update, diff } => {
+                    result.to_child.push(json!({ "session": session, "update": update, "diff": diff.is_some() }));
+                }
                 _ => {}
             }
         }
@@ -828,6 +846,51 @@ fn reports_child_lifecycle_as_standard_subagent_updates() {
         &json!(both_run.children),
         &json!([{ "childSessionId": "ses_child", "depth": 1, "type": "status", "status": "created" }]),
     );
+}
+
+/// A command turn records what started its fold: a report's delivery streams the report's parent turn but is
+/// reset before resolving (`consume`), a prompt delivery is the turn's own. Without the terminal event, which
+/// resets `started` itself for the next fold (`terminal`), so the flags here are the delivery gate's record.
+#[test]
+fn a_command_turn_records_whether_a_report_delivery_started_its_fold() {
+    let events = [
+        subagent_report(ROOT, "msg_report", "ses_child"),
+        delivered(ROOT, "msg_report"),
+        text_delta(ROOT, "msg_report_reply", "found", 0),
+    ];
+    let report = run(&events, &command_ctx());
+    assert!(report.state.started);
+    assert!(report.state.report_turn);
+    assert_eq!(report.updates.len(), 1);
+
+    let prompt = run(&[delivered(ROOT, "msg_input"), text_delta(ROOT, "msg_reply", "hi", 0)], &command_ctx());
+    assert!(prompt.state.started);
+    assert!(!prompt.state.report_turn);
+}
+
+/// A child's completed tool call is delivered only to the child session in the standard `subagents` path, and it
+/// carries the diff source the client turns into content, like the `child_updates` path does.
+#[test]
+fn a_child_tool_call_reaches_the_child_session_with_its_diff_source() {
+    let mut standard = ctx(false);
+    standard.subagents = true;
+    let result = run(
+        &live(vec![
+            child_created("ses_child", ROOT, "Edit"),
+            tool_started("ses_child", "call_edit", "edit"),
+            tool_succeeded(
+                "ses_child",
+                "call_edit",
+                json!({ "files": [file_diff("src/a.ts", "one\n", "two\n", "modified")] }),
+                "done",
+            ),
+        ]),
+        &standard,
+    );
+    assert!(result.updates.is_empty());
+    assert_eq!(result.to_child.len(), 2);
+    assert_eq!(result.to_child[0]["diff"], json!(false));
+    assert_eq!(result.to_child[1]["diff"], json!(true));
 }
 
 // Zed renders its subagent card from `_meta.subagent_session_info` on the delegation tool call, so the link

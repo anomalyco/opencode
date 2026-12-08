@@ -156,6 +156,24 @@ pub fn shell_notice(session_id: &str, inbox_id: &str, shell_id: &str, job: bool)
     )
 }
 
+/// A subagent's completion report: a synthetic item whose metadata names the source, queued on the parent.
+pub fn subagent_report(session_id: &str, inbox_id: &str, child_id: &str) -> Value {
+    durable_event(
+        "session.inbox.enqueued",
+        json!({
+            "sessionID": session_id, "inboxID": inbox_id,
+            "item": {
+                "type": "synthetic",
+                "payload": {
+                    "text": format!("<background-result kind=\"subagent\" sessionID=\"{child_id}\" state=\"completed\">"),
+                    "metadata": { "source": "subagent", "childID": child_id },
+                },
+                "delivery": "steer",
+            },
+        }),
+    )
+}
+
 pub fn tool_failed(session_id: &str, id: &str, input: Value) -> Value {
     let mut data = json!({ "sessionID": session_id, "assistantMessageID": "msg_tools", "id": id, "executed": true });
     if let (Some(data), Value::Object(input)) = (data.as_object_mut(), input) {
