@@ -891,7 +891,6 @@ export const dict = {
   "dialog.provider.connected": "បានភ្ជាប់",
   "dialog.provider.connections.count.one": "ការតភ្ជាប់ {{count}}",
   "dialog.provider.connections.count.other": "ការតភ្ជាប់ {{count}}",
-  "dialog.provider.claudeAgent.note": "ប្រើគម្រោង Claude របស់អ្នក ឬការចូល Claude Code ផ្សេងទៀត",
   "dialog.model.unavailable": "{{model}} (មិនអាចប្រើបាន)",
   "dialog.model.chatgptPlan": "កំពុងប្រើគម្រោង ChatGPT",
   "dialog.model.chatgptManageUsage": "គ្រប់គ្រងការប្រើប្រាស់",

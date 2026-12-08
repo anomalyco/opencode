@@ -916,7 +916,6 @@ export const dict = {
   "dialog.provider.connections.count.one": "{{count}} conexiune",
   "dialog.provider.connections.count.few": "{{count}} conexiuni",
   "dialog.provider.connections.count.other": "{{count}} de conexiuni",
-  "dialog.provider.claudeAgent.note": "Folosește abonamentul Claude sau altă autentificare Claude Code",
   "dialog.model.unavailable": "{{model}} (indisponibil)",
   "dialog.model.chatgptPlan": "Se folosește abonamentul ChatGPT",
   "dialog.model.chatgptManageUsage": "Gestionează utilizarea",

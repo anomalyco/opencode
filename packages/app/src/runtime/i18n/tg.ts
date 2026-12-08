@@ -908,7 +908,6 @@ export const dict = {
   "dialog.provider.connected": "Пайваст",
   "dialog.provider.connections.count.one": "{{count}} пайваст",
   "dialog.provider.connections.count.other": "{{count}} пайваст",
-  "dialog.provider.claudeAgent.note": "Нақшаи Claude ё воридшавии дигари Claude Code-ро истифода баред",
   "dialog.model.unavailable": "{{model}} (дастрас нест)",
   "dialog.model.chatgptPlan": "Бо нақшаи ChatGPT",
   "dialog.model.chatgptManageUsage": "Идораи истифода",

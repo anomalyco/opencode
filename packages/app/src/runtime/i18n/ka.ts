@@ -899,7 +899,6 @@ export const dict = {
   "dialog.provider.connected": "დაკავშირებულია",
   "dialog.provider.connections.count.one": "{{count}} კავშირი",
   "dialog.provider.connections.count.other": "{{count}} კავშირი",
-  "dialog.provider.claudeAgent.note": "გამოიყენეთ თქვენი Claude-ის გეგმა ან სხვა Claude Code ანგარიში",
   "dialog.model.unavailable": "{{model}} (მიუწვდომელია)",
   "dialog.model.chatgptPlan": "გამოიყენება ChatGPT-ის გეგმა",
   "dialog.model.chatgptManageUsage": "გამოყენების მართვა",

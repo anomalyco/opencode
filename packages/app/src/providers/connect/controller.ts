@@ -15,7 +15,7 @@ import { providerAccounts, type ProviderAccount } from "@/settings/providers/acc
 import { showToast } from "@/shell/notifications/toast"
 import { useTabs } from "@/shell/tabs/tabs"
 import {
-  CLAUDE_AGENT_INTEGRATION,
+  CLAUDE_AGENT_METHOD,
   CONSOLE_INTEGRATION,
   createProviderDialogState,
   selectProviderDialogView,
@@ -76,8 +76,20 @@ export function createProviderDialogController(options: {
   const accountsOf = (id: string): ProviderAccounts => {
     const list = serverAccounts(id)
 
-    return { count: list.length, activeID: list[0]?.id, problem: !!list[0]?.status }
+    return {
+      count: list.length,
+      activeID: list[0]?.id,
+      problem: !!list[0]?.status,
+      claude: offersClaude(id) && list[0]?.method === "external",
+    }
   }
+
+  // Claude Agent is the only external sign-in of the integration that offers it.
+  const offersClaude = (id: string) =>
+    !!integrations
+      .list()
+      .find((item) => item.id === id)
+      ?.methods.some((method) => method.type === "external" && method.id === CLAUDE_AGENT_METHOD)
 
   const providerName = createMemo(() => {
     const id = provider()
@@ -226,7 +238,7 @@ export function createProviderDialogController(options: {
             type: "claude.confirmed",
             session: effect.session,
             check: effect.check,
-            hasProblem: accountsOf(CLAUDE_AGENT_INTEGRATION).problem,
+            hasProblem: !!claudeProblem(),
             hasModels: hasModels(),
           }),
         )
@@ -572,8 +584,11 @@ export function createProviderDialogController(options: {
     return state.status === "provider" && state.step.kind === "claude" ? state.step.phase.status : undefined
   })
 
-  const claudeProblem = () =>
-    provider() === CLAUDE_AGENT_INTEGRATION ? serverAccounts(CLAUDE_AGENT_INTEGRATION)[0]?.status : undefined
+  const claudeProblem = () => {
+    const id = provider()
+
+    return id && accountsOf(id).claude ? serverAccounts(id)[0]?.status : undefined
+  }
 
   const initial = untrack(options.selected)
 
@@ -635,7 +650,15 @@ export function createProviderDialogController(options: {
     checkClaude: () => {
       const id = provider()
 
-      if (id) dispatch({ type: "claude.check", replacing: serverAccounts(id).map((account) => account.id) })
+      // Only earlier Claude Agent logins are replaced; API keys of the same provider stay.
+      if (!id) return
+
+      dispatch({
+        type: "claude.check",
+        replacing: serverAccounts(id)
+          .filter((account) => account.method === "external")
+          .map((account) => account.id),
+      })
     },
     // A connection that needs a fresh sign-in either has its own link or signs in again.
     chooseAccount: (account: ProviderAccount) => {

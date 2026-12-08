@@ -913,7 +913,6 @@ export const dict = {
   "dialog.provider.connected": "جڑیا ہویا",
   "dialog.provider.connections.count.one": "⁨{{count}}⁩ کنکشن",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ کنکشن",
-  "dialog.provider.claudeAgent.note": "اپنا Claude پلان یا کوئی ہور Claude Code لاگ ان ورتو",
   "dialog.model.unavailable": "⁨{{model}}⁩ (دستیاب نئیں)",
   "dialog.model.chatgptPlan": "ChatGPT پلان ورتیا جا رہیا اے",
   "dialog.model.chatgptManageUsage": "ورتوں سنبھالو",

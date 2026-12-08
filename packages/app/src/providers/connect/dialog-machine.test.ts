@@ -16,17 +16,18 @@ const key: ProviderConnectMethod = { type: "key", label: "API key" }
 
 const oauth: ProviderConnectMethod = { id: "device", type: "oauth", label: "Sign in" }
 
-const external: ProviderConnectMethod = { id: "claude-login", type: "external", label: "Claude Code login" }
+const external: ProviderConnectMethod = { id: "claude-login", type: "external", label: "Claude Agent" }
 
 // OpenCode's first screen for [oauth, key]: the account sign-in, with the API key as the way out.
 const CONSOLE_START = { kind: "console-start", signIn: 0, apiKey: 1 } as const
 
-const none: ProviderAccounts = { count: 0, activeID: undefined, problem: false }
+const none: ProviderAccounts = { count: 0, activeID: undefined, problem: false, claude: false }
 
-const accounts = (count: number, problem = false): ProviderAccounts => ({
+const accounts = (count: number, problem = false, claude = false): ProviderAccounts => ({
   count,
   activeID: count > 0 ? "cred_1" : undefined,
   problem,
+  claude,
 })
 
 const authorization = (attemptID: string): ProviderAuthorization => ({
@@ -146,11 +147,17 @@ function consoleWithoutModels() {
   )
 }
 
-// Opens a connected Claude Agent from the list and adds an account, which shows the setup.
-function claudeSetup(list = accounts(1)) {
-  const picked = replay([selected("claude-agent", true, list)])
+const pickClaude: ProviderDialogEvent = { type: "connect.input", event: { type: "method.selected", index: 1 } }
 
-  return replay([loaded(picked.state, [external]), { type: "account.add" }], picked.state)
+// Opens Anthropic from the list and picks Claude Agent from its sign-in methods, which shows the setup.
+// A connected Anthropic adds an account first.
+function claudeSetup(list = accounts(1)) {
+  const picked = replay([selected("anthropic", true, list)])
+  const methods = replay([loaded(picked.state, [key, external])], picked.state)
+
+  if (list.count === 0) return replay([pickClaude], methods.state)
+
+  return replay([{ type: "account.add" }, pickClaude], methods.state)
 }
 
 // Runs a Claude Agent check until the server's check of `claude` is the only thing left.
@@ -234,24 +241,37 @@ test("OpenCode starts on the account sign-in, and its API key step leads back to
   expect(selectProviderDialogView(signIn.state).body).toEqual({ kind: "busy" })
 })
 
-test("Back from a Claude Agent check started from Add account returns to the accounts", () => {
+test("Back from a Claude Agent check started from Add account returns to the methods, then the accounts", () => {
   const setup = claudeSetup()
   expect(selectProviderDialogView(setup.state).body.kind).toBe("claude")
+  expect(setup.effects).toEqual([])
 
   const started = replay([{ type: "claude.check", replacing: ["cred_1"] }], setup.state)
   const start = connectEffect(started.effects, "start")
+  expect(start.method).toEqual(external)
   expect(selectProviderDialogView(started.state).crumbs).toEqual([
     { kind: "root", target: "picker" },
-    { kind: "provider", target: "accounts" },
+    { kind: "provider", target: "methods" },
   ])
 
-  const back = replay([goBack(started.state)], started.state)
+  const methods = replay([goBack(started.state)], started.state)
+  expect(selectProviderDialogView(methods.state).body.kind).toBe("methods")
+
+  const back = replay([goBack(methods.state)], methods.state)
   expect(selectProviderDialogView(back.state).frame).toBe("accounts")
 
   // The server still saves the connection, so its late result only reloads the catalogs.
   const late = replay([result(back.state, { type: "external.saved", attempt: start.attempt })], back.state)
   expect(late.state).toBe(back.state)
   expect(types(late.effects)).toEqual(["connect.sync"])
+})
+
+test("a broken Claude Agent login opens its setup, and a broken API key still lists the accounts", () => {
+  const claude = replay([selected("anthropic", true, accounts(1, true, true))])
+  expect(selectProviderDialogView(claude.state).body.kind).toBe("claude")
+
+  const apiKey = replay([selected("anthropic", true, accounts(1, true))])
+  expect(selectProviderDialogView(apiKey.state).frame).toBe("accounts")
 })
 
 test("a Claude Agent check replaces the accounts it was started with", () => {
@@ -272,7 +292,7 @@ test("leaving a Claude Agent check ignores its late confirmation", () => {
   expect(confirming.effects).toContainEqual({ type: "claude.confirm", session, check })
 
   const back = replay([goBack(confirming.state)], confirming.state)
-  expect(back.state.status).toBe("picker")
+  expect(selectProviderDialogView(back.state).body.kind).toBe("methods")
   expect(back.effects).toContainEqual({ type: "claude.timer.stop" })
 
   const late = replay([{ type: "claude.confirmed", session, check, hasProblem: false, hasModels: true }], back.state)

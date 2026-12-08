@@ -908,7 +908,6 @@ export const dict = {
   "dialog.provider.connected": "接続済み",
   "dialog.provider.connections.count.one": "{{count}}件の接続",
   "dialog.provider.connections.count.other": "{{count}}件の接続",
-  "dialog.provider.claudeAgent.note": "Claudeプランまたは他のClaude Codeログインを使用",
   "dialog.model.unavailable": "{{model}}（利用不可）",
   "dialog.model.chatgptPlan": "ChatGPTプランを使用中",
   "dialog.model.chatgptManageUsage": "使用量を管理",

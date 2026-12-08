@@ -916,7 +916,6 @@ export const dict = {
   "dialog.provider.connected": "མཐུད་ཡོདཔ།",
   "dialog.provider.connections.count.one": "མཐུད་ལམ་ {{count}}",
   "dialog.provider.connections.count.other": "མཐུད་ལམ་ {{count}}",
-  "dialog.provider.claudeAgent.note": "ཁྱོད་ཀྱི་ Claude འཆར་གཞི་ ཡང་ན་ Claude Code ནང་བསྐྱོད་གཞན་ཅིག་ལག་ལེན་འཐབ།",
   "dialog.model.unavailable": "{{model}} (འཐོབ་མི་ཚུགས)",
   "dialog.model.chatgptPlan": "ChatGPT འཆར་གཞི་ལག་ལེན་འཐབ་དོ།",
   "dialog.model.chatgptManageUsage": "ལག་ལེན་འཛིན་སྐྱོང་།",

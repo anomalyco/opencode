@@ -916,7 +916,6 @@ export const dict = {
   "dialog.provider.connections.count.zero": "{{count}} savienojumu",
   "dialog.provider.connections.count.one": "{{count}} savienojums",
   "dialog.provider.connections.count.other": "{{count}} savienojumi",
-  "dialog.provider.claudeAgent.note": "Izmantojiet savu Claude plānu vai citu Claude Code pierakstīšanos",
   "dialog.model.unavailable": "{{model}} (nav pieejams)",
   "dialog.model.chatgptPlan": "Izmanto ChatGPT plānu",
   "dialog.model.chatgptManageUsage": "Pārvaldīt lietojumu",

@@ -946,7 +946,6 @@ export const dict = {
   "dialog.provider.connected": "เชื่อมต่อแล้ว",
   "dialog.provider.connections.count.one": "{{count}} การเชื่อมต่อ",
   "dialog.provider.connections.count.other": "{{count}} การเชื่อมต่อ",
-  "dialog.provider.claudeAgent.note": "ใช้แพ็กเกจ Claude ของคุณหรือการเข้าสู่ระบบ Claude Code อื่น",
   "dialog.model.unavailable": "{{model}} (ไม่พร้อมใช้งาน)",
   "dialog.model.chatgptPlan": "กำลังใช้แพ็กเกจ ChatGPT",
   "dialog.model.chatgptManageUsage": "จัดการการใช้งาน",

@@ -894,7 +894,6 @@ export const dict = {
   "dialog.provider.connected": "Birikdirildi",
   "dialog.provider.connections.count.one": "{{count}} birikme",
   "dialog.provider.connections.count.other": "{{count}} birikme",
-  "dialog.provider.claudeAgent.note": "Claude meýilnamaňyzy ýa-da başga Claude Code girişini ulanyň",
   "dialog.model.unavailable": "{{model}} (elýeterli däl)",
   "dialog.model.chatgptPlan": "ChatGPT meýilnamasy ulanylýar",
   "dialog.model.chatgptManageUsage": "Ulanylyşy dolandyryň",

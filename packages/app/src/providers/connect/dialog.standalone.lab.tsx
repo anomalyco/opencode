@@ -58,22 +58,29 @@ const REMOTE_SERVER: ServerConnection.Http = {
   http: { url: "http://devbox.local:4096" },
 }
 
-const claudeWithProblem = (message: string): IntegrationInfo[] => [
+// Anthropic with Claude Agent as its second sign-in method.
+const anthropicWithClaude = (connections: IntegrationInfo["connections"]): IntegrationInfo[] => [
   {
-    id: "claude-agent",
-    name: "Claude Agent",
-    methods: [{ type: "external", id: "claude-login", label: "Claude Code login (claude auth login)" }],
-    connections: [
-      {
-        type: "credential",
-        id: "cred_claude",
-        label: "Claude Code",
-        method: "external",
-        status: { status: "needs_auth", message, url: "https://code.claude.com/docs/en/setup" },
-      },
+    id: "anthropic",
+    name: "Anthropic",
+    methods: [
+      { type: "key", label: "API key" },
+      { type: "external", id: "claude-login", label: "Claude Agent (claude auth login)" },
     ],
+    connections,
   },
 ]
+
+const claudeWithProblem = (message: string) =>
+  anthropicWithClaude([
+    {
+      type: "credential",
+      id: "cred_claude",
+      label: "Claude Code",
+      method: "external",
+      status: { status: "needs_auth", message, url: "https://code.claude.com/docs/en/setup" },
+    },
+  ])
 
 export default {
   title: "App/Dialogs/Connect Provider",
@@ -115,16 +122,17 @@ export const LoginMethods = {
   render: renderConnection("openai"),
 }
 
-export const ClaudeAgentSetup = { render: renderConnection("claude-agent") }
+/** Anthropic's sign-in methods: pick Claude Agent to see its setup. */
+export const ClaudeAgentSetup = { render: renderConnection("anthropic", { integrations: anthropicWithClaude([]) }) }
 
 export const ClaudeAgentNotInstalled = {
-  render: renderConnection("claude-agent", {
+  render: renderConnection("anthropic", {
     integrations: claudeWithProblem("Claude Code is not installed. Install it, then run `claude auth login`."),
   }),
 }
 
 export const ClaudeAgentNotSignedIn = {
-  render: renderConnection("claude-agent", {
+  render: renderConnection("anthropic", {
     integrations: claudeWithProblem("Claude Code is not logged in. Run `claude auth login` in a terminal."),
   }),
 }

@@ -6,7 +6,6 @@ export const popularProviders = [
   "google-ai-plan",
   "openai",
   "anthropic",
-  "claude-agent",
   "github-copilot",
   "google",
   "openrouter",

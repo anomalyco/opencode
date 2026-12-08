@@ -935,7 +935,6 @@ export const dict = {
   "dialog.provider.connected": "已连接",
   "dialog.provider.connections.count.one": "{{count}} 个连接",
   "dialog.provider.connections.count.other": "{{count}} 个连接",
-  "dialog.provider.claudeAgent.note": "使用你的 Claude 订阅或其他 Claude Code 登录",
   "dialog.model.unavailable": "{{model}}（不可用）",
   "dialog.model.chatgptPlan": "正在使用 ChatGPT 订阅",
   "dialog.model.chatgptManageUsage": "管理用量",

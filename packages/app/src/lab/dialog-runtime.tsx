@@ -386,12 +386,6 @@ const fixtureIntegrations = [
     connections: [],
   },
   {
-    id: "claude-agent",
-    name: "Claude Agent",
-    methods: [{ type: "external", id: "claude-login", label: "Claude Code login (claude auth login)" }],
-    connections: [],
-  },
-  {
     id: "google",
     name: "Google",
     methods: [{ type: "key", label: "API key" }],

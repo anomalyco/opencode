@@ -869,7 +869,6 @@ export const dict = {
   "dialog.provider.connected": "ተገናኝቷል",
   "dialog.provider.connections.count.one": "{{count}} ግንኙነት",
   "dialog.provider.connections.count.other": "{{count}} ግንኙነቶች",
-  "dialog.provider.claudeAgent.note": "የClaude እቅድዎን ወይም ሌላ የClaude Code መግቢያ ይጠቀሙ",
   "dialog.model.unavailable": "{{model}} (አይገኝም)",
   "dialog.model.chatgptPlan": "የChatGPT እቅድ በመጠቀም ላይ",
   "dialog.model.chatgptManageUsage": "አጠቃቀምን አስተዳድር",

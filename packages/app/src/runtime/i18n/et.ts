@@ -892,7 +892,6 @@ export const dict = {
   "dialog.provider.connected": "Ühendatud",
   "dialog.provider.connections.count.one": "{{count}} ühendus",
   "dialog.provider.connections.count.other": "{{count}} ühendust",
-  "dialog.provider.claudeAgent.note": "Kasuta oma Claude'i paketti või muud Claude Code'i sisselogimist",
   "dialog.model.unavailable": "{{model}} (pole saadaval)",
   "dialog.model.chatgptPlan": "Kasutab ChatGPT paketti",
   "dialog.model.chatgptManageUsage": "Halda kasutust",

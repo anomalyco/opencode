@@ -13,7 +13,8 @@ import {
 // and connects with its own methods, the same as the TUI.
 export const CONSOLE_INTEGRATION = "opencode"
 
-export const CLAUDE_AGENT_INTEGRATION = "claude-agent"
+// Claude Agent is a sign-in method of Anthropic. It shows its own setup instead of connecting right away.
+export const CLAUDE_AGENT_METHOD = "claude-login"
 
 // The server allows 30 seconds for `claude` to start and 30 more to read each model's context size.
 export const CLAUDE_CHECK_TIMEOUT_MS = 65_000
@@ -65,6 +66,8 @@ export type ProviderAccounts = {
   readonly activeID: string | undefined
   /** The active account needs a fresh sign-in. For Claude Agent it is the latest check of `claude`. */
   readonly problem: boolean
+  /** The active account is a Claude Agent login. */
+  readonly claude: boolean
 }
 
 type DialogMeta = {
@@ -232,7 +235,7 @@ export function transitionProviderDialog(
         session,
         provider: event.provider,
         accounts: event.accounts,
-        step: entry(event.provider, event.fromPicker, event.accounts, start.state),
+        step: entry(event.fromPicker, event.accounts, start.state),
         closed: false,
       },
       effects: [
@@ -257,6 +260,16 @@ export function transitionProviderDialog(
 
   if (event.type === "connect.input") {
     if (!("connect" in state.step)) return unchanged(state)
+
+    if (
+      state.step.kind === "connect" &&
+      event.event.type === "method.selected" &&
+      event.event.index === claudeMethodIndex(state.step.connect)
+    )
+      return unchanged({
+        ...state,
+        step: { kind: "claude", returnTo: state.step.returnTo, phase: { status: "idle" }, connect: state.step.connect },
+      })
 
     return connectTransition(state, state.step, transitionProviderConnect(state.step.connect, event.event))
   }
@@ -302,9 +315,13 @@ export function providerBackTarget(state: ProviderDialogState): ProviderBackTarg
 
   if (step.kind === "no-models") return "methods"
 
-  if (step.kind === "claude") return step.returnTo === "accounts" && state.accounts.count > 0 ? "accounts" : picker
-
   const view = selectProviderConnectView(step.connect)
+
+  if (step.kind === "claude") {
+    if (view.methods.length > 1) return "methods"
+
+    return step.returnTo === "accounts" && state.accounts.count > 0 ? "accounts" : picker
+  }
 
   if (
     step.returnTo === "accounts" &&
@@ -444,24 +461,32 @@ function selectBody(
 }
 
 // The first step for a provider. A healthy connected provider picked from the list shows its accounts first.
-function entry(
-  provider: string,
-  fromPicker: boolean,
-  accounts: ProviderAccounts,
-  connect: ProviderConnectState,
-): ProviderDialogStep {
-  const claude = provider === CLAUDE_AGENT_INTEGRATION
-
-  if (fromPicker && accounts.count > 0 && !(claude && accounts.problem))
+function entry(fromPicker: boolean, accounts: ProviderAccounts, connect: ProviderConnectState): ProviderDialogStep {
+  if (fromPicker && accounts.count > 0 && !claudeBroken(accounts))
     return { kind: "accounts", action: { type: "idle" }, connect }
 
-  return fresh(provider, "picker", connect)
+  return fresh(accounts, "picker", connect)
 }
 
-function fresh(provider: string, returnTo: ProviderReturnTarget, connect: ProviderConnectState): ProviderDialogStep {
-  if (provider === CLAUDE_AGENT_INTEGRATION) return { kind: "claude", returnTo, phase: { status: "idle" }, connect }
+// A Claude Agent login that broke goes straight to its setup; anything else starts from the sign-in methods.
+function fresh(
+  accounts: ProviderAccounts,
+  returnTo: ProviderReturnTarget,
+  connect: ProviderConnectState,
+): ProviderDialogStep {
+  if (claudeBroken(accounts)) return { kind: "claude", returnTo, phase: { status: "idle" }, connect }
 
   return { kind: "connect", returnTo, connect }
+}
+
+function claudeBroken(accounts: ProviderAccounts) {
+  return accounts.claude && accounts.problem
+}
+
+function claudeMethodIndex(connect: ProviderConnectState) {
+  return selectProviderConnectView(connect).methods.findIndex(
+    (method) => method.type === "external" && method.id === CLAUDE_AGENT_METHOD,
+  )
 }
 
 function back(state: ProviderState): ProviderDialogTransition {
@@ -491,7 +516,8 @@ function synced(state: ProviderState, accounts: ProviderAccounts): ProviderDialo
   const same =
     state.accounts.count === accounts.count &&
     state.accounts.activeID === accounts.activeID &&
-    state.accounts.problem === accounts.problem
+    state.accounts.problem === accounts.problem &&
+    state.accounts.claude === accounts.claude
 
   if (same) return unchanged(state)
   const next = { ...state, accounts }
@@ -506,8 +532,7 @@ function synced(state: ProviderState, accounts: ProviderAccounts): ProviderDialo
 
 // Accounts that ran out, or a Claude Agent login that broke, leave the accounts list for the setup.
 function afterAccounts(state: ProviderState, step: Extract<ProviderDialogStep, { kind: "accounts" }>) {
-  if (state.accounts.count === 0 || (state.provider === CLAUDE_AGENT_INTEGRATION && state.accounts.problem))
-    return fresh(state.provider, "picker", step.connect)
+  if (state.accounts.count === 0 || claudeBroken(state.accounts)) return fresh(state.accounts, "picker", step.connect)
 
   return step
 }
@@ -594,13 +619,7 @@ function account(
 
   if (event.type !== "account.add") return unchanged(state)
 
-  // Like the TUI: a lone method starts directly, several show the method list. Claude Agent shows its setup first.
-  if (state.provider === CLAUDE_AGENT_INTEGRATION)
-    return unchanged({
-      ...state,
-      step: { kind: "claude", returnTo: "accounts", phase: { status: "idle" }, connect: step.connect },
-    })
-
+  // Like the TUI: a lone method starts directly, several show the method list.
   const methods = selectProviderConnectView(step.connect).methods
 
   if (methods.length === 0) return unchanged(state)
@@ -634,7 +653,11 @@ function claude(
 
     if (body.kind !== "claude" || body.checking || !body.canCheck) return unchanged(state)
     const check = state.attempt + 1
-    const result = transitionProviderConnect(step.connect, { type: "method.selected", index: 0 })
+
+    const result = transitionProviderConnect(step.connect, {
+      type: "method.selected",
+      index: claudeMethodIndex(step.connect),
+    })
 
     if (result.state === step.connect) return unchanged(state)
 

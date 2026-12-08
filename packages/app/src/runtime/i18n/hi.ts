@@ -904,7 +904,6 @@ export const dict = {
   "dialog.provider.connected": "कनेक्टेड",
   "dialog.provider.connections.count.one": "{{count}} कनेक्शन",
   "dialog.provider.connections.count.other": "{{count}} कनेक्शन",
-  "dialog.provider.claudeAgent.note": "अपने Claude प्लान या किसी अन्य Claude Code लॉगिन का उपयोग करें",
   "dialog.model.unavailable": "{{model}} (अनुपलब्ध)",
   "dialog.model.chatgptPlan": "ChatGPT प्लान का उपयोग हो रहा है",
   "dialog.model.chatgptManageUsage": "उपयोग प्रबंधित करें",

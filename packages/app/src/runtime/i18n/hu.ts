@@ -896,7 +896,6 @@ export const dict = {
   "dialog.provider.connected": "Csatlakoztatva",
   "dialog.provider.connections.count.one": "{{count}} kapcsolat",
   "dialog.provider.connections.count.other": "{{count}} kapcsolat",
-  "dialog.provider.claudeAgent.note": "Claude-előfizetés vagy más Claude Code-bejelentkezés használata",
   "dialog.model.unavailable": "{{model}} (nem érhető el)",
   "dialog.model.chatgptPlan": "ChatGPT-előfizetés használatban",
   "dialog.model.chatgptManageUsage": "Használat kezelése",

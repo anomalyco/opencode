@@ -956,7 +956,6 @@ export const dict = {
   "dialog.provider.connections.count.few": "{{count}} اتصالات",
   "dialog.provider.connections.count.many": "{{count}} اتصالًا",
   "dialog.provider.connections.count.other": "{{count}} اتصال",
-  "dialog.provider.claudeAgent.note": "استخدم خطة Claude أو تسجيل دخول آخر إلى Claude Code",
   "dialog.model.unavailable": "{{model}} (غير متاح)",
   "dialog.model.chatgptPlan": "يستخدم خطة ChatGPT",
   "dialog.model.chatgptManageUsage": "إدارة الاستخدام",

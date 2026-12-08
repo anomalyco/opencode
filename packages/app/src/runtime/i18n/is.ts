@@ -883,7 +883,6 @@ export const dict = {
   "dialog.provider.connected": "Tengt",
   "dialog.provider.connections.count.one": "{{count}} tenging",
   "dialog.provider.connections.count.other": "{{count}} tengingar",
-  "dialog.provider.claudeAgent.note": "Notaðu Claude-áskriftina þína eða aðra Claude Code-innskráningu",
   "dialog.model.unavailable": "{{model}} (ekki tiltækt)",
   "dialog.model.chatgptPlan": "Notar ChatGPT-áskrift",
   "dialog.model.chatgptManageUsage": "Stjórna notkun",

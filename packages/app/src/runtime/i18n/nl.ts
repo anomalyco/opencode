@@ -910,7 +910,6 @@ export const dict = {
   "dialog.provider.connected": "Verbonden",
   "dialog.provider.connections.count.one": "{{count}} verbinding",
   "dialog.provider.connections.count.other": "{{count}} verbindingen",
-  "dialog.provider.claudeAgent.note": "Gebruik je Claude-abonnement of een andere Claude Code-aanmelding",
   "dialog.model.unavailable": "{{model}} (niet beschikbaar)",
   "dialog.model.chatgptPlan": "ChatGPT-abonnement in gebruik",
   "dialog.model.chatgptManageUsage": "Gebruik beheren",

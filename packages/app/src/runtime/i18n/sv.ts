@@ -900,7 +900,6 @@ export const dict = {
   "dialog.provider.connected": "Ansluten",
   "dialog.provider.connections.count.one": "{{count}} anslutning",
   "dialog.provider.connections.count.other": "{{count}} anslutningar",
-  "dialog.provider.claudeAgent.note": "Använd din Claude-plan eller en annan Claude Code-inloggning",
   "dialog.model.unavailable": "{{model}} (inte tillgänglig)",
   "dialog.model.chatgptPlan": "Använder ChatGPT-plan",
   "dialog.model.chatgptManageUsage": "Hantera användning",

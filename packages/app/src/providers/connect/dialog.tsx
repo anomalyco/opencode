@@ -1371,7 +1371,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
               onClick={props.controller.checkClaude}
             >
               {language.t(
-                props.controller.accounts().length > 0
+                props.controller.accounts().some((account) => account.method === "external")
                   ? "provider.connect.claudeAgent.checkAgain"
                   : "provider.connect.claudeAgent.connect",
               )}

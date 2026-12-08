@@ -907,7 +907,6 @@ export const dict = {
   "dialog.provider.connected": "Đã kết nối",
   "dialog.provider.connections.count.one": "{{count}} kết nối",
   "dialog.provider.connections.count.other": "{{count}} kết nối",
-  "dialog.provider.claudeAgent.note": "Dùng gói Claude của bạn hoặc thông tin đăng nhập Claude Code khác",
   "dialog.model.unavailable": "{{model}} (không khả dụng)",
   "dialog.model.chatgptPlan": "Đang dùng gói ChatGPT",
   "dialog.model.chatgptManageUsage": "Quản lý mức sử dụng",

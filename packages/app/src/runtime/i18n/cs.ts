@@ -925,7 +925,6 @@ export const dict = {
   "dialog.provider.connections.count.few": "{{count}} připojení",
   "dialog.provider.connections.count.many": "{{count}} připojení",
   "dialog.provider.connections.count.other": "{{count}} připojení",
-  "dialog.provider.claudeAgent.note": "Použijte svůj plán Claude nebo jiné přihlášení do Claude Code",
   "dialog.model.unavailable": "{{model}} (nedostupné)",
   "dialog.model.chatgptPlan": "Používá se plán ChatGPT",
   "dialog.model.chatgptManageUsage": "Spravovat využití",

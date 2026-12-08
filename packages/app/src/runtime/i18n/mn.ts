@@ -903,7 +903,6 @@ export const dict = {
   "dialog.provider.connected": "Холбогдсон",
   "dialog.provider.connections.count.one": "{{count}} холболт",
   "dialog.provider.connections.count.other": "{{count}} холболт",
-  "dialog.provider.claudeAgent.note": "Өөрийн Claude багц эсвэл өөр Claude Code нэвтрэлтийг ашиглах",
   "dialog.model.unavailable": "{{model}} (боломжгүй)",
   "dialog.model.chatgptPlan": "ChatGPT багц ашиглаж байна",
   "dialog.model.chatgptManageUsage": "Хэрэглээг удирдах",

@@ -901,7 +901,6 @@ export const dict = {
   "dialog.provider.connected": "I lidhur",
   "dialog.provider.connections.count.one": "{{count}} lidhje",
   "dialog.provider.connections.count.other": "{{count}} lidhje",
-  "dialog.provider.claudeAgent.note": "Përdorni planin tuaj Claude ose një hyrje tjetër në Claude Code",
   "dialog.model.unavailable": "{{model}} (i padisponueshëm)",
   "dialog.model.chatgptPlan": "Po përdoret plani ChatGPT",
   "dialog.model.chatgptManageUsage": "Menaxho përdorimin",

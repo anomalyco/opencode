@@ -926,7 +926,6 @@ export const dict = {
   "dialog.provider.connected": "Verbunden",
   "dialog.provider.connections.count.one": "{{count}} Verbindung",
   "dialog.provider.connections.count.other": "{{count}} Verbindungen",
-  "dialog.provider.claudeAgent.note": "Ihr Claude-Abo oder eine andere Claude-Code-Anmeldung verwenden",
   "dialog.model.unavailable": "{{model}} (nicht verfügbar)",
   "dialog.model.chatgptPlan": "ChatGPT-Abo wird verwendet",
   "dialog.model.chatgptManageUsage": "Nutzung verwalten",

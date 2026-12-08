@@ -915,7 +915,6 @@ export const dict = {
   "dialog.provider.connections.count.few": "{{count}} ryšiai",
   "dialog.provider.connections.count.many": "{{count}} ryšio",
   "dialog.provider.connections.count.other": "{{count}} ryšių",
-  "dialog.provider.claudeAgent.note": "Naudokite savo Claude planą arba kitą Claude Code prisijungimą",
   "dialog.model.unavailable": "{{model}} (nepasiekiamas)",
   "dialog.model.chatgptPlan": "Naudojamas ChatGPT planas",
   "dialog.model.chatgptManageUsage": "Tvarkyti naudojimą",

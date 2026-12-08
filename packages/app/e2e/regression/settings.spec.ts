@@ -2244,29 +2244,35 @@ test("providers: Back from a pending sign-in cancels it and lets a backdrop clic
   await expect(dialog).toHaveCount(0)
 })
 
-test("providers: Back from a Claude Agent check started by Add account returns to its accounts", async ({ page }) => {
+test("providers: Back from a Claude Agent check started by Add account returns to Anthropic's methods, then its accounts", async ({
+  page,
+}) => {
   const { settings } = await open(page, {
     integrations: [
       {
-        id: "claude-agent",
-        name: "Claude Agent",
-        methods: [{ id: "claude-login", type: "external", label: "Claude Code login (claude auth login)" }],
+        id: "anthropic",
+        name: "Anthropic",
+        methods: [{ type: "key" }, { id: "claude-login", type: "external", label: "Claude Agent (claude auth login)" }],
         connections: [{ type: "credential", id: "cred_claude", label: "Claude Code", method: "external" }],
       },
     ],
   })
 
-  const held = await holdRoute(page, /\/api\/integration\/claude-agent\/connect\/external(\?|$)/, { method: "POST" })
+  const held = await holdRoute(page, /\/api\/integration\/anthropic\/connect\/external(\?|$)/, { method: "POST" })
   await settings.getByRole("tab", { name: "Providers", exact: true }).click()
   await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
   const dialog = page.getByRole("dialog")
-  await dialog.locator('[data-provider-id="claude-agent"]').click()
+  await dialog.locator('[data-provider-id="anthropic"]').click()
   await dialog.getByRole("button", { name: "Add account", exact: true }).click()
+  await dialog.getByRole("button", { name: "Claude Agent (claude auth login)", exact: true }).click()
   await dialog.getByRole("button", { name: "Check again", exact: true }).click()
   await held.arrived
   await expect(dialog.getByText("Checking Claude Code", { exact: true })).toBeVisible()
 
-  await dialog.getByRole("navigation").getByRole("button", { name: "Claude Agent", exact: true }).click()
+  const crumb = dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true })
+  await crumb.click()
+  await expect(dialog.getByRole("button", { name: "API key", exact: true })).toBeVisible()
+  await crumb.click()
   await expect(dialog.getByRole("radio", { name: "Claude Code", exact: true })).toBeVisible()
   held.release()
 })

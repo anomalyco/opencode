@@ -932,7 +932,6 @@ export const dict = {
   "dialog.provider.connections.count.one": "{{count}} conexão",
   "dialog.provider.connections.count.many": "{{count}} conexões",
   "dialog.provider.connections.count.other": "{{count}} conexões",
-  "dialog.provider.claudeAgent.note": "Use seu plano Claude ou outro login do Claude Code",
   "dialog.model.unavailable": "{{model}} (indisponível)",
   "dialog.model.chatgptPlan": "Usando o plano do ChatGPT",
   "dialog.model.chatgptManageUsage": "Gerenciar uso",

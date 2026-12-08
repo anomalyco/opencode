@@ -919,7 +919,6 @@ export const dict = {
   "dialog.provider.connected": "Συνδεδεμένο",
   "dialog.provider.connections.count.one": "{{count}} σύνδεση",
   "dialog.provider.connections.count.other": "{{count}} συνδέσεις",
-  "dialog.provider.claudeAgent.note": "Χρησιμοποιήστε το πρόγραμμα Claude σας ή άλλη σύνδεση Claude Code",
   "dialog.model.unavailable": "{{model}} (μη διαθέσιμο)",
   "dialog.model.chatgptPlan": "Χρήση προγράμματος ChatGPT",
   "dialog.model.chatgptManageUsage": "Διαχείριση χρήσης",

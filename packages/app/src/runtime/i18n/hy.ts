@@ -898,7 +898,6 @@ export const dict = {
   "dialog.provider.connected": "Միացված է",
   "dialog.provider.connections.count.one": "{{count}} միացում",
   "dialog.provider.connections.count.other": "{{count}} միացում",
-  "dialog.provider.claudeAgent.note": "Օգտագործեք ձեր Claude պլանը կամ Claude Code-ի այլ մուտք",
   "dialog.model.unavailable": "{{model}} (անհասանելի)",
   "dialog.model.chatgptPlan": "Օգտագործվում է ChatGPT պլանը",
   "dialog.model.chatgptManageUsage": "Կառավարել օգտագործումը",
