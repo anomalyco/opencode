@@ -566,8 +566,8 @@ pub(super) fn resolve_integration<'a>(
 // ---------------------------------------------------------------------------------------------------------------
 
 // Picker order under “Popular”.
-const PRIORITY: [&str; 8] =
-    ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
+const PRIORITY: [&str; 7] =
+    ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "github-copilot", "google"];
 
 fn login(context: &Context, args: &AuthLoginArgs) -> error::Result<()> {
     if args.target.is_none() {
@@ -1687,7 +1687,6 @@ mod tests {
         let choices = login_choices(&[
             integration("mistral", "Mistral", None, ""),
             integration("github-copilot", "GitHub Copilot", None, ""),
-            integration("claude-agent", "Claude Agent", None, ""),
             integration("anthropic", "Anthropic", None, ""),
             integration("google", "Google", None, ""),
             integration("openai", "OpenAI", None, ""),
@@ -1709,7 +1708,6 @@ mod tests {
                 ("google-ai-plan", "Popular", false),
                 ("openai", "Popular", false),
                 ("anthropic", "Popular", false),
-                ("claude-agent", "Popular", false),
                 ("github-copilot", "Popular", false),
                 ("google", "Popular", false),
                 ("mistral", "Services", false),

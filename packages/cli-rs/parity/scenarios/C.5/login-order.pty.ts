@@ -21,7 +21,6 @@ export default definePty({
       provider("mistral", "Mistral"),
       provider("google", "Google"),
       provider("github-copilot", "GitHub Copilot"),
-      provider("claude-agent", "Claude Agent"),
       provider("anthropic", "Anthropic"),
       provider("openai", "OpenAI"),
       provider("google-ai-plan", "Google AI Ultra plan"),

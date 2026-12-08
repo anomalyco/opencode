@@ -75,7 +75,6 @@ const POPULAR_PROVIDERS: &[&str] = &[
     "google-ai-plan",
     "openai",
     "anthropic",
-    "claude-agent",
     "github-copilot",
     "google",
     "openrouter",

@@ -62,12 +62,6 @@ const INTEGRATIONS = [
     connections: [credential("cred_ant", "personal", { status: "expired", message: "Expired" })],
   },
   {
-    id: "claude-agent",
-    name: "Claude Agent",
-    methods: [{ type: "key" }],
-    connections: [],
-  },
-  {
     id: "github-copilot",
     name: "GitHub Copilot",
     methods: [
@@ -226,7 +220,7 @@ await render(
   "E.17a/form",
   (frame) => listed(frame) || frame.includes("Deployment"),
   async (setup) => {
-    await down(setup, 4)
+    await down(setup, 3)
     setup.mockInput.pressEnter()
     await Bun.sleep(100)
   },
@@ -235,7 +229,7 @@ await render(
   "E.17a/oauth",
   (frame) => listed(frame) || frame.includes("Waiting for authorization"),
   async (setup) => {
-    await down(setup, 4)
+    await down(setup, 3)
     setup.mockInput.pressEnter()
     await Bun.sleep(100)
     setup.mockInput.pressEnter()
