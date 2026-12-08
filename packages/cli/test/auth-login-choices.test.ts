@@ -13,7 +13,6 @@ test("groups the CLI choices like /connect while keeping stable login IDs", () =
     loginChoices([
       integration({ id: "mistral", name: "Mistral" }),
       integration({ id: "github-copilot", name: "GitHub Copilot" }),
-      integration({ id: "claude-agent", name: "Claude Agent" }),
       integration({ id: "anthropic", name: "Anthropic" }),
       integration({ id: "openai", name: "OpenAI" }),
       integration({ id: "google-ai-plan", name: "Google AI Ultra plan" }),
@@ -35,7 +34,6 @@ test("groups the CLI choices like /connect while keeping stable login IDs", () =
     { value: "google-ai-plan", label: "Google AI Ultra plan", category: "Popular", connected: false },
     { value: "openai", label: "OpenAI", category: "Popular", connected: false },
     { value: "anthropic", label: "Anthropic", category: "Popular", connected: false },
-    { value: "claude-agent", label: "Claude Agent", category: "Popular", connected: false },
     { value: "github-copilot", label: "GitHub Copilot", category: "Popular", connected: false },
     { value: "mistral", label: "Mistral", category: "Services", connected: false },
   ])

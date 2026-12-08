@@ -52,9 +52,8 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
   "google-ai-plan": 2,
   openai: 3,
   anthropic: 4,
-  "claude-agent": 5,
-  "github-copilot": 6,
-  google: 7,
+  "github-copilot": 5,
+  google: 6,
 }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>

@@ -21,7 +21,6 @@ describe("integrationOptions", () => {
         integration({ id: "github-copilot", name: "GitHub Copilot" }),
         integration({ id: "openai", name: "OpenAI" }),
         integration({ id: "custom-z", name: "Zebra" }),
-        integration({ id: "claude-agent", name: "Claude Agent" }),
         integration({ id: "anthropic", name: "Anthropic" }),
         integration({ id: "opencode", name: "OpenCode Zen" }),
         integration({
@@ -35,7 +34,6 @@ describe("integrationOptions", () => {
       "opencode-go",
       "openai",
       "anthropic",
-      "claude-agent",
       "github-copilot",
       "mistral",
       "custom-z",
