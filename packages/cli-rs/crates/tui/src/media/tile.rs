@@ -451,7 +451,10 @@ impl TileInner {
                 tui.app.spawn(read, move |_, result| {
                     let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
                     let image = result.ok().and_then(|pixels| super::image(&tui, &pixels));
-                    *inner.picture.borrow_mut() = Some(image.map(|image| (image, target)).ok_or(()));
+                    // A tile that grew while it decoded reads it again, at its new size.
+                    let wanted = super::picture_pixels(&tui, inner.cells.get());
+                    let small = image.is_some() && (wanted.0 > target.0 || wanted.1 > target.1);
+                    *inner.picture.borrow_mut() = (!small).then(|| image.map(|image| (image, target)).ok_or(()));
                     inner.mode.set(None);
                     inner.refresh(&tui);
                 });

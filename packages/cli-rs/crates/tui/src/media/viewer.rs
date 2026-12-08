@@ -983,7 +983,9 @@ impl Viewer {
         let first = self.index.get().saturating_sub(fit / 2).min(count - fit);
         let width = card as u16;
         for index in first..first + fit {
-            let reused = kept.iter().position(|card| card.index == index && card.width == width);
+            let duration = tui.media.duration(&self.items[index]);
+            let reused =
+                kept.iter().position(|card| card.index == index && card.width == width && card.duration == duration);
             let card = match reused {
                 Some(at) => kept.swap_remove(at),
                 None => Card::new(tui, self, &self.items[index], index, width),
@@ -1168,6 +1170,8 @@ struct Card {
     width: u16,
     current: Cell<bool>,
     image: Option<ImageView>,
+    /// The video's duration it shows; a card built before the viewer knew it is built again.
+    duration: Option<Duration>,
 }
 
 impl Card {
@@ -1202,7 +1206,8 @@ impl Card {
             .selectable(false)
             .align_self(Align::Center);
         let root = View::new(&tui.app).width(width).shrink(0.0).column().child(&frame).child(&name);
-        let card = Rc::new(Self { root, frame, name, index, width, current: Cell::new(false), image });
+        let duration = tui.media.duration(item);
+        let card = Rc::new(Self { root, frame, name, index, width, current: Cell::new(false), image, duration });
         card.paint(tui, false);
         // Weak: the frame owns its handler, so a handle to the frame would keep the card and its picture alive.
         let weak = Rc::downgrade(&card);
