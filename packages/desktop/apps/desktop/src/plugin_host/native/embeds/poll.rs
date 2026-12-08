@@ -400,11 +400,20 @@ pub fn engine_version(app: &App) -> u64 {
 
 /// Version hash for `Dep::Embed(plugin, id)`.
 pub fn version(app: &App, plugin: &str, id: &str) -> u64 {
-    app.kernel
-        .slots
-        .get(&EMBEDS)
-        .get_owned(plugin, id)
-        .map_or(0, |e| e.phase.version_hash())
+    let Some(entry) = app.kernel.slots.get(&EMBEDS).get_owned(plugin, id) else {
+        return 0;
+    };
+    let base = entry.phase.version_hash();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(tab_id) = entry.phase.tab_id() {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        let key = format!("plugin-embed-{id}");
+        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        (base, host.surface_ime_stamp(&key, tab_id)).hash(&mut h);
+        return h.finish();
+    }
+    base
 }
 
 /// Whether `plugin` currently has any embed entries.

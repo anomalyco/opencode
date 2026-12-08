@@ -553,7 +553,7 @@ pub fn version(app: &App) -> u64 {
             t.rejected,
         )
             .hash(&mut h);
-        (browser.openers.is_unnamed(t.id), t.cursor as u8).hash(&mut h);
+        (browser.openers.is_unnamed(t.id), t.cursor as u8, browser.host.surface_ime_stamp("browser-surface", t.id)).hash(&mut h);
         t.preview.map(|p| p as u8).hash(&mut h);
         t.prompts.hash_state(&mut h);
         t.find.hash_state(&mut h);
@@ -567,6 +567,7 @@ pub fn version(app: &App) -> u64 {
         .focused_tab_id()
         .filter(|&id| !super::embeds::is_embed_tab(app, id))
         .hash(&mut h);
+    browser.host.popup_focused().hash(&mut h);
     browser.overlay.hash_state(&mut h);
     {
         let reviews = browser.active_app_reviews.borrow();
@@ -766,8 +767,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
 /// IME for the page that has the keyboard.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn ime(app: &mut App, ime: &Ime) -> bool {
-    let Some(id) = app.active_browser_tab_id() else { return false };
-    let blocked = !app.side_open()
+    let focused_id = app
+        .workspace_panes
+        .browser
+        .host
+        .focused_surface_tab_id("browser-surface")
+        .filter(|&id| !super::embeds::is_embed_tab(app, id));
+    let Some(id) = focused_id.or_else(|| app.active_browser_tab_id()) else { return false };
+    let blocked = !(app.side_open() || app.bottom_open())
         || app.composer.focused
         || super::super::field_focused(app)
         || app.browser_overlay_active(id)
@@ -777,5 +784,5 @@ pub fn ime(app: &mut App, ime: &Ime) -> bool {
             .host
             .tab(id)
             .is_some_and(|t| t.prompts.dialog.open().is_some() || t.prompts.auth.active().is_some());
-    !blocked && app.workspace_panes.browser.host.ime(ime)
+    !blocked && app.workspace_panes.browser.host.send_tab_ime(id, ime)
 }

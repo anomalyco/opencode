@@ -108,10 +108,17 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                 .map(|surface| {
                     // Canonical concentric `popover::MENU` floating surface (`inset 2 + row 4 = 6 pt`);
                     // the clip goes on the inner column so the outer floating shadow is never clipped.
+                    let popup_ime = s.workspace_panes.browser.host.popup_focused().then(|| {
+                        el().key("browser-ext-popup-ime")
+                            .absolute(0.0, 0.0)
+                            .size(2.0, 18.0)
+                            .a11y_hidden()
+                            .ime_cursor()
+                    });
                     let card = popover_surface::<App>(p, MENU, "browser-ext-popup-card", opencode_i18n::t!("settings.tab.extensions"))
                         .pin(Some(4.0), Some(8.0), None, None)
                         .padding(MENU.inset)
-                        .child(col().clip_rounded(MENU.row_radius).child(surface));
+                        .child(col().clip_rounded(MENU.row_radius).child(surface).children(popup_ime));
                     el().key("browser-ext-popup-backdrop")
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                         .on_press(|app: &mut App| {
