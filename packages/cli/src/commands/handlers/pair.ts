@@ -1,6 +1,7 @@
 import { cancel, confirm, isCancel, log } from "@clack/prompts"
 import { EOL } from "os"
 import { Effect, Option, Schedule } from "effect"
+import { Service } from "@opencode/client/effect/service"
 import { OpenCode } from "@opencode/client/promise"
 import { renderUnicodeCompact } from "@opencode/util/qr"
 import { Commands } from "../commands"
@@ -19,18 +20,18 @@ export default Runtime.handler(
       )
     if (input.remote && Option.isSome(input.url))
       return yield* Effect.fail(new Error("--remote cannot be combined with --url"))
-    const enable = input.remote && config.remote === undefined
-    // Without a terminal or --yes, an unaccepted first enable fails here without starting the service.
-    if (enable && !input.yes && !terminalPrompt.interactive() && !(yield* remoteConsent(config, input))) return
-    // Before the prompt and any change, so a policy that turns off remote access fails with its message.
-    const first = yield* ServiceConfig.pair()
-    if (enable) {
+    if (input.remote && config.remote === undefined) {
+      yield* ServiceConfig.assertRemoteAllowed()
       if (!(yield* remoteConsent(config, input))) return
-      // Changing the setting restarts the service, which drops the first code.
+      // Changing the setting restarts the service, and the ensure below starts it again with the tunnel.
       yield* ServiceConfig.set("remote", "true")
     }
-    const { endpoint, client, pairing } = enable ? yield* ServiceConfig.pair() : first
+    const endpoint = yield* Service.ensure(yield* ServiceConfig.options())
+    const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+    // Before waiting for the tunnel URL, so a deny policy fails immediately instead of timing out.
+    if (input.remote) yield* ServiceConfig.assertRemoteAllowed(client)
     const urls = yield* pairingURLs(client, input)
+    const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
     const links = urls.map((url) => new URL(`/auth/connect/${pairing.code}`, url).href)
     // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
     const remote = urls.filter((url) => !isLoopback(new URL(url).hostname))

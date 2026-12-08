@@ -157,13 +157,30 @@ export const options = Effect.fnUntraced(function* (input: { readonly checkVersi
   }
 })
 
-// Mints a pairing code from the running service, starting it if needed. The service knows the effective managed policy,
-// so a policy that turns off remote access fails here with its message, before the caller changes anything.
-export const pair = Effect.fn("cli.service-config.pair")(function* () {
-  const endpoint = yield* Service.ensure(yield* options())
-  const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
-  const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
-  return { endpoint, client, pairing }
+const matchesStar = /^\**[*?]\**$/
+
+// Read-only policy check against an already-running service (never starts one or mints a pairing code) so a deny
+// policy fails before the consent prompt, tunnel provisioning, restart, or saving remote=true.
+export const assertRemoteAllowed = Effect.fn("cli.service-config.assert-remote-allowed")(function* (
+  client?: ReturnType<typeof OpenCode.make>,
+) {
+  const target =
+    client ??
+    (yield* Service.discover({ file: yield* registrationFile() }).pipe(
+      Effect.map((endpoint) =>
+        endpoint ? OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }) : undefined,
+      ),
+    ))
+  if (target === undefined) return
+  const global = yield* Global.Service
+  const entries = yield* Effect.tryPromise(() => target.config.get({ location: { directory: global.config } }))
+  const policy = entries
+    .filter((entry) => entry.type === "document")
+    .toReversed()
+    .flatMap((entry) => entry.info.policies ?? [])
+    .findLast((item) => item.action === "experimental.server.pair" && matchesStar.test(item.resource))
+  if (policy?.effect === "deny")
+    return yield* Effect.fail(new Error("Blocked by configuration policy: remote access is turned off"))
 })
 
 export const read = Effect.fn("cli.service-config.read")(function* () {
