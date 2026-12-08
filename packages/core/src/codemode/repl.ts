@@ -1217,7 +1217,14 @@ export const make = Effect.gen(function* () {
 
             const outcome = formatOutcome(rawOutcome)
             finishedOutcome = outcome
-            if (!blobFailed && lock.epoch === active.entry.epoch) {
+            // Compile/parse failures stop in psychoscript's prepareCell before any JS executes or bindings change;
+            // runtime SyntaxErrors (e.g. JSON.parse, new RegExp) and UnsupportedSyntax carry other kinds and still persist.
+            const failedBeforeRun =
+              rawOutcome.ok === false &&
+              rawOutcome.error.kind === "ParseError" &&
+              rawOutcome.toolCalls.length === 0 &&
+              rawOutcome.logs === undefined
+            if (!blobFailed && !failedBeforeRun && lock.epoch === active.entry.epoch) {
               active.entry.dirty = true
               if (input.messageID !== undefined) active.entry.pendingMessageIDs.add(input.messageID)
             }
