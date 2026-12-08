@@ -13,6 +13,8 @@ struct Key {
     art: Art,
     px: u32,
     finish: Finish,
+    dark: bool,
+    forced: bool,
     bg: [u32; 4],
     border: [u32; 4],
 }
@@ -30,6 +32,7 @@ impl Icons {
         let p = project.into();
         let size = (PT * self.scale()).round().clamp(1.0, 256.0) as u32;
         let variant = chosen_color(p.color).unwrap_or(8);
+        let chosen = (variant < 8).then_some(variant);
         let image = self.found(&p);
         let (art, src) = match &image {
             None => (Art::Letter, None),
@@ -40,47 +43,62 @@ impl Icons {
         let mark = matches!(art, Art::Mark(_));
         let (bg, border) = if mark { (pal.tile, pal.ring) } else { pal.avatars[variant] };
         let finish = self.finish();
-        let key = Key { art, px: size, finish, bg: color(bg), border: color(border) };
+        let key = Key { art, px: size, finish, dark: pal.dark, forced: pal.forced, bg: color(bg), border: color(border) };
         let mut cache = self.unread.borrow_mut();
         if cache.0.len() >= 128 && !cache.0.contains_key(&key) { cache.0.clear(); cache.0.shrink_to(32); }
         let face = cache.0.entry(key).or_insert_with(|| {
             let pixels = Pixels::new();
-            // Every face starts as the letter tile's surface, so a logo's transparent margin
-            // shows the same squircle a letter sits on; under a logo it leaves the ring off,
-            // since the ring is drawn once, over the logo.
-            let mut rgba = if finish.lit() {
-                finish::body(pal, variant, finish, size)
-            } else if src.is_some() {
-                styles::desktop_body(pal, variant, PT, size)
-            } else { styles::draw(pal, "", variant, &Look::style(Style::Desktop), PT, size) };
-            if let Some(src) = src {
-                let side = if mark { (size as f32 * 0.75).round().max(1.0) as u32 } else { size };
-                let logo = Buf::from_rgba8(src).resize(side, side).to_rgba8();
-                let offset = (size - side) / 2;
-                let rgb = [bg.r, bg.g, bg.b].map(|c| pixels::enc(c) * 255.0);
-                let edge = [border.r, border.g, border.b].map(|c| pixels::enc(c) * 255.0);
-                for (i, dest) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    let (x, y) = (i as u32 % size, i as u32 / size);
-                    let (u, v) = ((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
-                    let inset = -styles::round_box(u - 0.5, v - 0.5, 0.5, styles::RADIUS) * PT;
-                    // Desktop's ring lies over the logo, as `Icons::picture` draws it; a lit
-                    // finish's light draws the edge instead.
-                    let ring = if finish.ringed() { ((0.5 - inset) * size as f32 / PT + 0.5).clamp(0.0, 1.0) * border.a } else { 0.0 };
-                    let sample = (x >= offset && y >= offset && x < offset + side && y < offset + side)
-                        .then(|| &logo[(((y-offset)*side+x-offset)*4) as usize..]);
-                    for k in 0..3 {
-                        let base = if mark { rgb[k] } else { f32::from(dest[k]) };
-                        let over = sample.map_or(base, |s| base + (f32::from(s[k])-base)*f32::from(s[3])/255.0);
-                        dest[k] = (over + (edge[k] - over) * ring).round() as u8;
+            let mut rgba = if finish == Finish::Dome {
+                let logo_buf = src.map(|s| {
+                    let side = if mark { (size as f32 * 0.75).round().max(1.0) as u32 } else { size };
+                    let adapted = keycap::adapt_monochrome(s, pal.dark)
+                        .and_then(|px| image::RgbaImage::from_raw(s.width(), s.height(), px));
+                    let buf = Buf::from_rgba8(adapted.as_ref().unwrap_or(s)).resize(side, side).to_rgba8();
+                    (buf, side, (size - side) / 2)
+                });
+                let logo_ref = logo_buf.as_ref().map(|(b, side, off)| (b.as_slice(), *side, *off));
+                keycap::unread_rgba(pal, chosen, logo_ref, mark, PT, size)
+            } else {
+                // Every face starts as the letter tile's surface, so a logo's transparent margin
+                // shows the same squircle a letter sits on; under a logo it leaves the ring off,
+                // since the ring is drawn once, over the logo.
+                let mut rgba = if finish.lit() {
+                    finish::body(pal, variant, finish, size)
+                } else if src.is_some() {
+                    styles::desktop_body(pal, variant, PT, size)
+                } else { styles::draw(pal, "", variant, &Look::style(Style::Desktop), PT, size) };
+                if let Some(src) = src {
+                    let side = if mark { (size as f32 * 0.75).round().max(1.0) as u32 } else { size };
+                    let logo = Buf::from_rgba8(src).resize(side, side).to_rgba8();
+                    let offset = (size - side) / 2;
+                    let rgb = [bg.r, bg.g, bg.b].map(|c| pixels::enc(c) * 255.0);
+                    let edge = [border.r, border.g, border.b].map(|c| pixels::enc(c) * 255.0);
+                    for (i, dest) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let (x, y) = (i as u32 % size, i as u32 / size);
+                        let (u, v) = ((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
+                        let inset = -styles::round_box(u - 0.5, v - 0.5, 0.5, styles::RADIUS) * PT;
+                        // Desktop's ring lies over the logo, as `Icons::picture` draws it; a lit
+                        // finish's light draws the edge instead.
+                        let ring = if finish.ringed() { ((0.5 - inset) * size as f32 / PT + 0.5).clamp(0.0, 1.0) * border.a } else { 0.0 };
+                        let sample = (x >= offset && y >= offset && x < offset + side && y < offset + side)
+                            .then(|| &logo[(((y-offset)*side+x-offset)*4) as usize..]);
+                        for k in 0..3 {
+                            let base = if mark { rgb[k] } else { f32::from(dest[k]) };
+                            let over = sample.map_or(base, |s| base + (f32::from(s[k])-base)*f32::from(s[3])/255.0);
+                            dest[k] = (over + (edge[k] - over) * ring).round() as u8;
+                        }
                     }
                 }
-            }
-            let light = finish.lit().then(|| finish::light(finish, src.is_some(), PT, size));
-            for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let light = finish.lit().then(|| finish::light(finish, src.is_some(), PT, size));
                 if let Some(light) = &light {
-                    let l = &light[i * 4..];
-                    for k in 0..3 { p[k] = ((u32::from(p[k])*(255-u32::from(l[3]))+u32::from(l[k])*u32::from(l[3])+127)/255) as u8; }
+                    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let l = &light[i * 4..];
+                        for k in 0..3 { p[k] = ((u32::from(p[k])*(255-u32::from(l[3]))+u32::from(l[k])*u32::from(l[3])+127)/255) as u8; }
+                    }
                 }
+                rgba
+            };
+            for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let dx = PT - (i as u32 % size) as f32 * PT / size as f32 - 0.5 * PT / size as f32;
                 let dy = (i as u32 / size) as f32 * PT / size as f32 + 0.5 * PT / size as f32;
                 p[3] = (f32::from(p[3]) * (dx.hypot(dy)-4.0).clamp(0.0, 1.0)).round() as u8;
@@ -95,7 +113,8 @@ impl Icons {
             let name = if p.name.is_empty() { opencode_kit::path::basename(p.directory) } else { p.name };
             let first = name.chars().next().or_else(|| p.id.chars().next());
             let letter = first.map_or_else(|| "?".into(), |c| c.to_uppercase().to_string());
-            tile = tile.center().child(text(letter).font(TextStyle::new(11.0, 530.0).lh(PT)).color(pal.fg));
+            let (weight, ink) = if finish == Finish::Dome { (560.0, keycap::letter_ink(pal, chosen)) } else { (530.0, pal.fg) };
+            tile = tile.center().child(text(letter).font(TextStyle::new(11.0, weight).lh(PT)).color(ink));
         }
         self.lift(pal, tile, PT)
     }

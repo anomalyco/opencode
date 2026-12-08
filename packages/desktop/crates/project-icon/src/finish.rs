@@ -12,25 +12,27 @@ use crate::styles::{RADIUS, lerp, round_box, smooth};
 /// How project icons catch the light.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Finish {
-    /// Desktop's tile: its sheen and half-point ring, no shadow.
+    /// Soft candy dome: whisper tile face, curved top glaze, fading 0.5 pt rim, soft light drop.
     #[default]
-    Flat,
+    Dome,
     /// A glossy band across the top third, a body deeper at the bottom, a drop shadow.
     Candy,
     /// OpenCode iOS's lit glass: a soft highlight from the top, a white edge fading down.
     Glass,
+    /// Desktop's flat tile: its sheen and half-point ring, no shadow.
+    Flat,
 }
 
 impl Finish {
-    pub const ALL: [Finish; 3] = [Finish::Candy, Finish::Glass, Finish::Flat];
-    pub const NAMES: [&str; 3] = ["Candy", "Glass", "Flat"];
+    pub const ALL: [Finish; 4] = [Finish::Dome, Finish::Candy, Finish::Glass, Finish::Flat];
+    pub const NAMES: [&str; 4] = ["Soft candy", "Candy", "Glass", "Flat"];
 
     pub fn name(self) -> &'static str {
-        Self::NAMES[Self::ALL.iter().position(|f| *f == self).unwrap_or(2)]
+        Self::NAMES[Self::ALL.iter().position(|f| *f == self).unwrap_or(0)]
     }
 
     pub(crate) fn lit(self) -> bool {
-        self != Finish::Flat
+        matches!(self, Finish::Candy | Finish::Glass)
     }
 
     /// Keeps Desktop's half-point ring in the avatar's border colour; lit tiles draw their edge.
@@ -88,7 +90,7 @@ pub(crate) fn light(finish: Finish, image: bool, size_pt: f32, px: u32) -> Vec<u
                 let e = if edge { 0.6 * (1.0 - 0.85 * v) } else { 0.0 };
                 [1.0, 1.0, 1.0, e + hl * (1.0 - e)]
             }
-            Finish::Flat => [1.0, 1.0, 1.0, 0.0],
+            Finish::Dome | Finish::Flat => [1.0, 1.0, 1.0, 0.0],
         }
     })
 }

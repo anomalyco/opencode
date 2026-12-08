@@ -16,6 +16,7 @@
 mod find;
 mod finish;
 mod funky;
+mod keycap;
 mod retro;
 mod sprites;
 mod pixels;
@@ -36,17 +37,24 @@ use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, el, text}
 use find::{Data, Key};
 use pixels::Buf;
 pub use finish::Finish;
+pub use keycap::shortcut;
 pub use styles::{Family, Look, Style};
 
 /// The theme colours icons are built from.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
+    /// System high-contrast / forced-colors theme active (`Pal::forced`).
+    pub forced: bool,
     /// Background and border of Desktop's avatar colours, in its order: orange, yellow, cyan,
     /// green, red, pink, blue, purple, gray (`avatar-bg-*`, `avatar-border-*`).
     pub avatars: [(Color, Color); 9],
     /// Letters and ink on an avatar colour (`avatar-fg`).
     pub fg: Color,
+    /// High-contrast primary ink (`p.text`) for neutral tiles under `forced`.
+    pub ink: Color,
+    /// Solid base fill (`p.bg_base`) for high-contrast keycaps under `forced`.
+    pub bg: Color,
     /// The neutral tile behind a transparent logo.
     pub tile: Color,
     /// The hairline around an image.
@@ -123,6 +131,14 @@ fn trim_found(found: &mut HashMap<String, Found>, incoming: &str) {
 /// Seed (empty for Desktop), dark, colour, pixels, look, finish, and whether its ring is left off.
 type MarkKey = (String, bool, usize, u32, (Style, i32, i32), Finish, bool);
 
+/// Content-addressed identity for theme-adapted monochrome icons (`Image::id()` BLAKE3 digest for
+/// rasters, precomputed byte digest for SVGs) so frames never hash pixel buffers.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum AdaptedKey {
+    Raster([u8; 32]),
+    Vector(u64),
+}
+
 #[derive(Default)]
 pub struct Icons {
     waker: Option<Waker>,
@@ -134,6 +150,7 @@ pub struct Icons {
     inner: RefCell<Option<Inner>>,
     marks: RefCell<HashMap<MarkKey, Image>>,
     lights: RefCell<HashMap<(Finish, bool, u32, u32), Image>>,
+    adapted: RefCell<HashMap<(AdaptedKey, bool), Option<Image>>>,
     vectors: RefCell<HashMap<(u64, u32), Image>>,
     unread: RefCell<unread::Tiles>,
 }
@@ -314,7 +331,7 @@ impl Icons {
         self.look.get()
     }
 
-    /// How images and letter tiles catch the light (default: Flat, Desktop's own).
+    /// How images and letter tiles catch the light (default: Soft candy dome).
     pub fn set_finish(&self, finish: Finish) {
         self.finish.set(finish);
     }
@@ -402,9 +419,9 @@ impl Icons {
         self.view_with_label(pal, project, size_pt, None, false)
     }
 
-    /// [`Self::view`] with an optional stacked shortcut label (`project-avatar.tsx` `label`,
-    /// `tab-nav.css` #63089): when `show_label` is true, the letter or image slides up and fades
-    /// out while `label` rises in over `160 ms ease-out`, on the same tile either way.
+    /// [`Self::view`] with an optional shortcut label (`project-avatar.tsx` `label`,
+    /// `tab-nav.css` #63089): when `show_label` is true, the tile snaps immediately to its
+    /// `1..=9` keycap and back on release.
     pub fn view_with_label<'a>(
         &self,
         pal: &Palette,
@@ -414,9 +431,9 @@ impl Icons {
         show_label: bool,
     ) -> El {
         let project = project.into();
-        let label = label.map(|text| Label::new(text, show_label, size_pt));
-        self.found_view(pal, &project, size_pt, label.as_ref())
-            .unwrap_or_else(|| self.mark_with_label(pal, project, size_pt, self.look(), label.as_ref()))
+        let held = label.filter(|_| show_label);
+        self.found_view(pal, &project, size_pt, held)
+            .unwrap_or_else(|| self.mark_with_label(pal, project, size_pt, self.look(), held))
     }
 
     /// What lies over a tile in the current finish: Desktop's inset ring in `ring`, or the light,
@@ -446,10 +463,13 @@ impl Icons {
         top.child(light)
     }
 
-    /// A finished tile: lit finishes cast a shadow.
+    /// A finished tile: soft candy dome casts a light-mode shadow; lit finishes cast theirs.
     fn lift(&self, pal: &Palette, tile: El, size_pt: f32) -> El {
-        let finish = self.finish();
-        if finish.lit() { finish::shadows(finish, tile, size_pt, pal.dark) } else { tile }
+        match self.finish() {
+            Finish::Dome => keycap::lift(pal, tile, size_pt),
+            finish if finish.lit() => finish::shadows(finish, tile, size_pt, pal.dark),
+            _ => tile,
+        }
     }
 
     /// The project's real icon at `size_pt` square, or None while there's none (no mark).
@@ -457,37 +477,76 @@ impl Icons {
         self.found_view(pal, &project.into(), size_pt, None)
     }
 
-    fn found_view(&self, pal: &Palette, project: &Project, size_pt: f32, label: Option<&Label>) -> Option<El> {
+    fn adapted_image(&self, id: AdaptedKey, src: &image::RgbaImage, dark: bool) -> Option<Image> {
+        let key = (id, dark);
+        if let Some(cached) = self.adapted.borrow().get(&key) {
+            return cached.clone();
+        }
+        let img = keycap::adapt_monochrome(src, dark).map(|rgba| {
+            let img = self.with(|inner| inner.cache.rgba(src.width(), src.height(), rgba));
+            if self.sync {
+                img.wait().ok();
+            }
+            img
+        });
+        insert_capped(&mut self.adapted.borrow_mut(), MAX_LIGHTS, key, img.clone());
+        img
+    }
+
+    fn found_view(&self, pal: &Palette, project: &Project, size_pt: f32, held: Option<&str>) -> Option<El> {
+        let shown = self.found(project)?;
+        if self.finish() == Finish::Dome {
+            if let Some(num) = held {
+                return Some(keycap::shortcut(pal, num, size_pt));
+            }
+            let body = match shown {
+                Shown::Tile(img, src) => {
+                    let use_img = self.adapted_image(AdaptedKey::Raster(img.id()), &src, pal.dark).unwrap_or(img);
+                    keycap::Body::Full(el().key("image").pixels_fit(use_img.pixels(), SurfaceFit::Fill))
+                }
+                Shown::Mark(img, src) => {
+                    let use_img = self.adapted_image(AdaptedKey::Raster(img.id()), &src, pal.dark).unwrap_or(img);
+                    keycap::Body::Mark(el().key("image").pixels_fit(use_img.pixels(), SurfaceFit::Fit))
+                }
+                Shown::Vector(bytes, hash, src) => {
+                    let use_img = self
+                        .adapted_image(AdaptedKey::Vector(hash), &src, pal.dark)
+                        .unwrap_or_else(|| self.vector(&bytes, hash, size_pt));
+                    keycap::Body::Full(el().key("image").pixels_fit(use_img.pixels(), SurfaceFit::Fill))
+                }
+            };
+            return Some(keycap::tile(pal, body, size_pt));
+        }
         let radius = size_pt * styles::RADIUS;
         let variant = chosen_color(project.color).unwrap_or(8);
-        Some(match self.found(project)? {
-            Shown::Tile(img, _) => self.picture(pal, &img, variant, size_pt, label),
+        Some(match shown {
+            Shown::Tile(img, _) => self.picture(pal, &img, variant, size_pt, held),
             Shown::Mark(img, _) => {
                 let inner = el().key("image").size(size_pt * 0.75, size_pt * 0.75).pixels_fit(img.pixels(), SurfaceFit::Fit);
                 let surface = el().size(size_pt, size_pt).radius(radius).fill(pal.tile);
                 // The neutral tile can be near white in light mode: the number brings its avatar
                 // colour, so it never sits white on white.
-                self.framed(pal, surface, inner, pal.ring, size_pt, label, Some(pal.avatars[variant].0))
+                self.framed(pal, surface, inner, pal.ring, size_pt, held, Some(pal.avatars[variant].0))
             }
-            Shown::Vector(bytes, hash, _) => self.picture(pal, &self.vector(&bytes, hash, size_pt), variant, size_pt, label),
+            Shown::Vector(bytes, hash, _) => self.picture(pal, &self.vector(&bytes, hash, size_pt), variant, size_pt, held),
         })
     }
 
     /// An image on the letter tile's own surface (`project-avatar.css`): the avatar colour, gray
     /// unless one is chosen, with its sheen, so a transparent logo sits on the same squircle as
     /// a letter, and the ring drawn once, over the image, so every icon keeps its edge.
-    fn picture(&self, pal: &Palette, img: &Image, variant: usize, size_pt: f32, label: Option<&Label>) -> El {
+    fn picture(&self, pal: &Palette, img: &Image, variant: usize, size_pt: f32, held: Option<&str>) -> El {
         let radius = size_pt * styles::RADIUS;
         let pic = el().key("image").size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Fill);
         let surface = self.face(pal, "", variant, Look::style(Style::Desktop), size_pt, true);
-        self.framed(pal, surface, pic, pal.avatars[variant].1, size_pt, label, None)
+        self.framed(pal, surface, pic, pal.avatars[variant].1, size_pt, held, None)
     }
 
-    /// `content` on `surface`, the shortcut label rising in its place when there is one (on
-    /// `label_bg`), and the finish (ring or light, and its shadow) over both.
+    /// `content` on `surface`, snapping to `held` when Mod is held (on `label_bg`), and the
+    /// finish (ring or light, and its shadow) over both.
     #[allow(clippy::too_many_arguments)]
-    fn framed(&self, pal: &Palette, surface: El, content: El, border: Color, size_pt: f32, label: Option<&Label>, label_bg: Option<Color>) -> El {
-        let tile = swap(pal, surface, vec![content], label, label_bg, size_pt);
+    fn framed(&self, pal: &Palette, surface: El, content: El, border: Color, size_pt: f32, held: Option<&str>, label_bg: Option<Color>) -> El {
+        let tile = swap(pal, surface, vec![content], held, label_bg, size_pt);
         self.lift(pal, tile.child(self.top(size_pt, true, border)), size_pt)
     }
 
@@ -537,10 +596,19 @@ impl Icons {
         self.mark_with_label(pal, project, size_pt, look, None)
     }
 
-    fn mark_with_label<'a>(&self, pal: &Palette, project: impl Into<Project<'a>>, size_pt: f32, look: Look, label: Option<&Label>) -> El {
+    fn mark_with_label<'a>(&self, pal: &Palette, project: impl Into<Project<'a>>, size_pt: f32, look: Look, held: Option<&str>) -> El {
         let project = project.into();
         let seed = if project.name.is_empty() { project.id } else { project.name };
         let chosen = chosen_color(project.color);
+        if look.style == Style::Desktop && self.finish() == Finish::Dome {
+            if let Some(num) = held {
+                return keycap::shortcut(pal, num, size_pt);
+            }
+            let folder = opencode_kit::path::basename(project.directory);
+            let first = (if project.name.is_empty() { folder } else { project.name }).chars().next().or_else(|| seed.chars().next());
+            let letter = first.map_or("?".into(), |c| c.to_uppercase().to_string());
+            return keycap::tile(pal, keycap::Body::Letter(letter, chosen.filter(|&v| v < 8)), size_pt);
+        }
         // Desktop shows gray unless a colour is chosen; the others pick one from the name.
         let variant = match look.style {
             Style::Desktop => chosen.unwrap_or(8),
@@ -548,7 +616,6 @@ impl Icons {
         };
         let tile = self.face(pal, seed, variant, look, size_pt, false);
         let lifted = look.style == Style::Desktop && self.finish().lit();
-        // What lies over the tile's art, and slides out under a shortcut label.
         let mut content = Vec::new();
         if look.style.lettered() {
             // Desktop: the first character of the name (an unnamed project's folder), upper-cased;
@@ -575,7 +642,7 @@ impl Icons {
         }
         // Art drawn into the tile itself stays put, so the number brings the avatar colour over it.
         let label_bg = (!look.style.lettered()).then(|| pal.avatars[variant].0);
-        let mut tile = swap(pal, tile, content, label, label_bg, size_pt);
+        let mut tile = swap(pal, tile, content, held, label_bg, size_pt);
         if lifted {
             // The light goes over the letter, as iOS's does.
             tile = tile.child(self.top(size_pt, false, Color::TRANSPARENT));
@@ -585,58 +652,17 @@ impl Icons {
     }
 }
 
-/// `content` centred on `tile`. With a label, the content slides out and the label in, both
-/// clipped to the squircle so no square corner shows mid-slide; the clip sits inside the tile,
-/// so a lit tile's drop shadows stay whole.
-fn swap(pal: &Palette, tile: El, content: Vec<El>, label: Option<&Label>, label_bg: Option<Color>, size_pt: f32) -> El {
-    let Some(l) = label else {
+/// `content` centred on `tile`, or `held` (`1..=9`) swapped immediately into its place while Mod is held.
+fn swap(pal: &Palette, tile: El, content: Vec<El>, held: Option<&str>, label_bg: Option<Color>, size_pt: f32) -> El {
+    let Some(num) = held else {
         return content.into_iter().fold(tile.center(), |t, c| t.child(c));
     };
-    let clip = el().absolute(0.0, 0.0).size(size_pt, size_pt).clip_rounded(size_pt * styles::RADIUS).center();
-    let clip = content.into_iter().fold(clip, |t, c| t.child(l.outgoing(c)));
-    tile.child(clip.child(l.incoming(pal, size_pt, label_bg)))
-}
-/// A tab's `1..9` shortcut (#63089), rising in over a tile's letter or image while Mod is held.
-struct Label<'a> {
-    text: &'a str,
-    shown: bool,
-    anim: rune::Anim,
-    font: TextStyle,
-}
-
-impl<'a> Label<'a> {
-    fn new(text: &'a str, shown: bool, size_pt: f32) -> Label<'a> {
-        let anim = rune::Anim::new(rune::Curve::tween(0.16, rune::Easing::EASE_OUT));
-        let font = TextStyle::new(size_pt * 11.0 / 16.0, 530.0).lh(size_pt).tracking(0.05).features("\"tnum\"");
-        Label { text, shown, anim, font }
+    let font = TextStyle::new(size_pt * 11.0 / 16.0, 600.0).lh(size_pt).features("\"tnum\"");
+    let mut layer = el().key("avatar-label").absolute(0.0, 0.0).size(size_pt, size_pt).center().a11y_hidden();
+    if let Some(bg) = label_bg {
+        layer = layer.fill(bg).radius(size_pt * styles::RADIUS);
     }
-
-    /// What the label replaces, sliding up and out while it shows.
-    fn outgoing(&self, content: El) -> El {
-        content
-            .opacity(if self.shown { 0.0 } else { 1.0 })
-            .offset(0.0, if self.shown { -6.0 } else { 0.0 })
-            .opacity_motion(self.anim)
-            .offset_motion(self.anim)
-    }
-
-    /// The number, rising in from below, on `bg` when the tile's own colour can't carry it.
-    fn incoming(&self, pal: &Palette, size_pt: f32, bg: Option<Color>) -> El {
-        let mut layer = el()
-            .key("avatar-label")
-            .absolute(0.0, 0.0)
-            .size(size_pt, size_pt)
-            .center()
-            .opacity(if self.shown { 1.0 } else { 0.0 })
-            .offset(0.0, if self.shown { 0.0 } else { 6.0 })
-            .opacity_motion(self.anim)
-            .offset_motion(self.anim)
-            .a11y_hidden();
-        if let Some(bg) = bg {
-            layer = layer.fill(bg).radius(size_pt * styles::RADIUS);
-        }
-        layer.child(text(self.text).font(self.font).color(pal.fg))
-    }
+    tile.child(layer.child(text(num).font(font).color(pal.fg)))
 }
 /// Records what the lookup found for `dir`; true when what its tile shows changed.
 fn settle(found: &Mutex<HashMap<String, Found>>, dir: &str, done: Option<(Key, Option<Shown>)>) -> bool {

@@ -158,9 +158,9 @@ fn classify_key(ev: &KeyEvent, tx: &Tx) -> KeyKind {
     if digit_phys || digit_key { KeyKind::Digit } else { KeyKind::Other }
 }
 
-/// Runs `effect`, true when it asks for a commit. A `Redraw` moves as `redraw` says: the
-/// numbers slide (160 ms) when Mod is pressed, released or held long enough, and land at once
-/// when the window goes. A key or paste that hides them leaves its own commit's motion alone.
+/// Runs `effect`, true when it asks for a commit. Holding or releasing Mod, or leaving the
+/// window, snaps the shortcut keycaps at once (`Tx::instant`); a key or paste that hides them
+/// leaves its own commit's motion alone.
 fn apply_effect(effect: Effect, tx: &mut Tx, redraw: impl FnOnce(&mut Tx)) -> bool {
     match effect {
         Effect::None => false,
@@ -206,7 +206,7 @@ pub(crate) fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool {
     if was_shown != phase.is_shown() {
         s.kernel.slots.touch(&TAB_HINTS);
     }
-    apply_effect(effect, tx, Tx::animated)
+    apply_effect(effect, tx, Tx::instant)
 }
 
 /// Called on key-down in shell, composer, and Home search. Zero cost while `Idle`.
@@ -276,5 +276,5 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if phase.is_shown() {
         s.kernel.slots.touch(&TAB_HINTS);
     }
-    apply_effect(effect, tx, Tx::animated)
+    apply_effect(effect, tx, Tx::instant)
 }

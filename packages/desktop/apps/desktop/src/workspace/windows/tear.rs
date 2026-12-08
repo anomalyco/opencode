@@ -28,6 +28,13 @@ pub enum Tear {
     Out(Out),
 }
 
+impl Tear {
+    /// Whether `(server, id)` (`draft = true` for a draft tab) is currently torn out in flight.
+    pub fn dragging(&self, server: &opencode_kit::servers::ServerKey, id: &str, draft: bool) -> bool {
+        matches!(self, Self::Out(out) if out.tab.is_draft() == draft && out.tab.is(server, id))
+    }
+}
+
 pub struct Out {
     tab: Tab,
     /// The new window's id and handle.

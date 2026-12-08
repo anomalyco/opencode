@@ -1,5 +1,5 @@
-//! Project icons (`project-icon`) in this app's palette: Desktop's image or letter tile,
-//! lit in the finish the Project icons knob picks.
+//! Project icons (`project-icon`) in this app's palette: soft candy dome tiles by default,
+//! or the finish the Project icons knob picks.
 
 use opencode_kit::model::Project;
 use project_icon::{Finish, Look, Palette, Style};
@@ -11,12 +11,13 @@ use crate::palette::Pal;
 
 mod stories;
 
-/// How project icons catch the light (`project_icon::Finish`), for Kit to pick one.
-/// Flat by default, Desktop's own tile (`project-avatar.css`); Candy and Glass stay a pick away.
-pub const FINISH: Knob = Knob::choice("Icon finish", &Finish::NAMES, 2).about("How project icons catch the light").hints(&[
+/// How project icons catch the light (`project_icon::Finish`). Soft candy dome by default;
+/// Candy, Glass and Flat stay a pick away.
+pub const FINISH: Knob = Knob::choice("Icon finish", &Finish::NAMES, 0).about("How project icons catch the light").hints(&[
+    "Whisper tile, curved top glaze, fading rim",
     "Glossy top band, deep body, shadow",
     "iOS's soft highlight and fading edge",
-    "Desktop's flat tile, as before",
+    "Desktop's flat tile and solid ring",
 ]);
 
 pub const GROUP: Group = Group::new("Project icons", "sidebar", &[FINISH]);
@@ -28,7 +29,16 @@ pub fn finish(s: &App) -> Finish {
 }
 
 pub fn palette(p: &Pal) -> Palette {
-    Palette { dark: p.dark, avatars: p.avatars, fg: p.avatar_fg, tile: p.layer3, ring: p.ring }
+    Palette {
+        dark: p.dark,
+        forced: p.forced,
+        avatars: p.avatars,
+        fg: p.avatar_fg,
+        ink: p.text,
+        bg: p.bg_base,
+        tile: p.layer3,
+        ring: if p.forced { p.q.border_strong } else { p.ring },
+    }
 }
 
 /// Before a frame: images and SVGs rasterize for the screen and zoom, in the knob's finish.
@@ -55,6 +65,11 @@ pub fn tab_badge(s: &App, p: &Pal, project: Option<&Project>, name: &str, shortc
         Some(x) => s.appearance_state.icons.view_with_label(&pal, x, 16.0, label.as_deref(), show_hints),
         None => s.appearance_state.icons.view_with_label(&pal, project_icon::Project::named(name), 16.0, label.as_deref(), show_hints),
     }
+}
+
+/// Crisp `1..=9` shortcut keycap for tabs without a project (such as unsent drafts) while Mod is held.
+pub fn shortcut_badge(p: &Pal, shortcut: usize) -> El {
+    project_icon::shortcut(&palette(p), &shortcut.to_string(), 16.0)
 }
 
 /// A session row's avatar (`SessionTabAvatarView`): the project's badge, the open-tab bar 6 before

@@ -233,6 +233,7 @@ pub(super) struct RecentTabRow<'a> {
     pub mark: Option<rune_kit::shell::TabItemStatus>,
     pub subtitle: Option<String>,
     pub editor: Option<El>,
+    pub dragging: bool,
     pub hide_avatar: bool,
     pub show_hints: bool,
 }
@@ -252,7 +253,7 @@ pub(super) fn recent_tab_row(
     let editing = row_data.editor.is_some();
     let two_line = row_data.subtitle.is_some();
     let h = if two_line { RECENT_TWO_LINE_H } else { RECENT_ROW_H };
-    let avatar = if row_data.hide_avatar {
+    let avatar = if row_data.hide_avatar && !(row_data.show_hints && row_data.shortcut.is_some()) {
         el().size(16.0, 16.0)
     } else {
         crate::icons::tab_badge(s, p, s.project_for_session(row_data.info), &row_data.info.title, row_data.shortcut, row_data.show_hints)
@@ -340,6 +341,10 @@ pub(super) fn recent_tab_row(
             None => r.description_static(""),
         }
     };
+    let renaming = editing || crate::view::tab_strip::is_renaming_tab(s, crate::servers::runtime::active(s), id, false);
+    if row_data.show_hints && row_data.shortcut.is_none() && !renaming && !row_data.dragging {
+        r = r.layer_opacity(0.38);
+    }
     // After the handlers, which would make it a button.
     r.role("tab")
 }
