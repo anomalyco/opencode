@@ -42,7 +42,7 @@ export function createAutomationsController() {
         const name = (id: string) => {
           const session = item.ctx.data.session.get(id)
 
-          return session ? sessionLabel(session) : undefined
+          return session ? sessionLabel(session, language) : undefined
         }
 
         return {

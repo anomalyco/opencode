@@ -183,7 +183,7 @@ function ProjectSessions(props: { target: ProjectBrowserTarget; back: () => void
         (session) =>
           scope.has(pathKey(session.location.directory)) &&
           (!needle ||
-            [sessionLabel(session), session.id, session.location.directory].some((value) =>
+            [sessionLabel(session, language), session.id, session.location.directory].some((value) =>
               value.toLowerCase().includes(needle),
             )),
       )
@@ -234,7 +234,7 @@ function ProjectSessions(props: { target: ProjectBrowserTarget; back: () => void
         {(session, row) => (
           <button type="button" class="command-palette-row" data-size="compact" disabled={unavailable()} {...row}>
             <SessionTabAvatarView project={project()} directory={session().location.directory} unread={false} />
-            <ResultLabel title={sessionLabel(session())} directory={session().location.directory} />
+            <ResultLabel title={sessionLabel(session(), language)} directory={session().location.directory} />
           </button>
         )}
       </SearchList>

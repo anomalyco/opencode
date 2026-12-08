@@ -448,6 +448,7 @@ export const dict = {
   "prompt.mode.shell": "Shell",
   "prompt.mode.normal": "Prompt",
   "session.child.backToParent": "Main session",
+  "session.child.untitled": "Child session",
   "session.child.status.running": "Running",
   "session.child.status.succeeded": "Done",
   "session.child.status.failed": "Failed",

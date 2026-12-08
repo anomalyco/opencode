@@ -614,7 +614,7 @@ function HomeSessionSearchResultRow(
     onHoverSession: (sessionID: string | undefined) => void
   },
 ) {
-  const title = createMemo(() => sessionLabel(props.record.session))
+  const title = createMemo(() => sessionLabel(props.record.session, props.language))
   const location = createMemo(() => props.location(props.record))
   const showProjectName = () => props.showProjectName && props.record.projectName
   const key = () => homeSessionSearchKey(props.record)
@@ -714,7 +714,7 @@ function HomeSessionRow(
     onHoverSession: (sessionID: string | undefined) => void
   },
 ) {
-  const title = createMemo(() => sessionLabel(props.record.session))
+  const title = createMemo(() => sessionLabel(props.record.session, props.language))
   const location = createMemo(() => props.location(props.record))
   const showProjectName = () => props.showProjectName && props.record.projectName
   const sessionID = () => props.record.session.id

@@ -392,7 +392,7 @@ export function SidebarInbox() {
 
                     void dialog.show(() => (
                       <RenameDialog
-                        title={sessionLabel(current.session)}
+                        title={sessionLabel(current.session, language)}
                         onRename={(title) => inbox.rename(current, title)}
                       />
                     ))
