@@ -15,6 +15,7 @@ const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 const input = { model: provider.model("gpt-4o-mini"), prompt: "Say hello." }
 console.log(await ai.text(input)) // just the answer's text
+// ai.text fails with an AIError (details.kind "output-limit" or "content-filter", details.partial) when the answer is cut off
 const response = await ai.generate(input) // { message, usage?, finish }
 console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
 // also Message.reasoning(response.message), Message.toolCalls(response.message)

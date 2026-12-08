@@ -143,6 +143,20 @@ export class TimeoutError extends Schema.TaggedError<TimeoutError>("AI.Error.Tim
   timeoutMs: Schema.optional(NonNegativeInt),
 }) {}
 
+/**
+ * The model stopped before finishing its answer, at its output limit or a content filter. Only `ai.text` fails with
+ * it, since its plain string cannot carry `finish.reason`. `partial` is the text that arrived; `raw` and `detail`
+ * are the provider's finish reason and explanation.
+ */
+export class AnswerCutOffError extends Schema.TaggedError<AnswerCutOffError>("AI.Error.AnswerCutOff")("AnswerCutOff", {
+  ...ReasonFields,
+  stop: Schema.Literals(["output-limit", "content-filter"]),
+  partial: Schema.String,
+  raw: Schema.optional(Schema.String),
+  detail: Schema.optional(Schema.String),
+  maxTokens: Schema.optional(Schema.Number),
+}) {}
+
 export const AIErrorReason = Schema.Union([
   InvalidRequestError,
   UnsupportedOperationError,
@@ -155,6 +169,7 @@ export const AIErrorReason = Schema.Union([
   InvalidProviderOutputError,
   UnknownProviderError,
   TimeoutError,
+  AnswerCutOffError,
 ]).pipe(Schema.toTaggedUnion("_tag"))
 export type AIErrorReason = Schema.Schema.Type<typeof AIErrorReason>
 
@@ -164,6 +179,16 @@ interface ProviderReport {
   readonly status?: number
   /** The provider's error code from the response body or `x-amzn-errortype`, such as `"model_not_found"`. */
   readonly code?: string
+}
+
+/** What `ai.text` received before the model stopped early. */
+interface CutOff {
+  /** The text that arrived before the model stopped. */
+  readonly partial: string
+  /** The provider's finish reason, such as `"max_tokens"`. */
+  readonly raw?: string
+  /** The provider's explanation, such as why a content filter stopped the answer. */
+  readonly detail?: string
 }
 
 interface RetryAfter {
@@ -180,7 +205,9 @@ interface RetryAfter {
  *   attachments than the provider allows.
  * - `invalid-reasoning`: the provider rejected reasoning state sent back to it, such as a thinking signature.
  * - `invalid-request`: the provider rejected the request as sent, such as an unknown model or a bad parameter.
- * - `auth`: missing, invalid or unauthorized credentials. `content-filter`: blocked by the provider's content policy.
+ * - `auth`: missing, invalid or unauthorized credentials. `content-filter`: blocked by the provider's content policy;
+ *   from `ai.text`, a filter stopped the answer partway and `partial` holds what arrived.
+ * - `output-limit`: `ai.text`'s answer hit the output token limit before finishing; `partial` holds what arrived.
  * - `provider`: the provider failed: a server error, an overload, malformed output or an unrecognized error.
  * - `timeout`: a request, response or caller-supplied deadline elapsed. `network`: the connection failed.
  * - `unsupported`: the model's route does not implement the operation; detected before any request.
@@ -194,7 +221,8 @@ export type AIErrorDetails =
   | ({ readonly kind: "invalid-reasoning" } & ProviderReport)
   | ({ readonly kind: "invalid-request"; readonly parameter?: string } & ProviderReport)
   | ({ readonly kind: "auth" } & ProviderReport)
-  | ({ readonly kind: "content-filter" } & ProviderReport)
+  | ({ readonly kind: "content-filter" } & ProviderReport & Partial<CutOff>)
+  | ({ readonly kind: "output-limit"; readonly maxTokens?: number } & CutOff)
   | ({ readonly kind: "provider" } & ProviderReport & RetryAfter)
   | { readonly kind: "timeout"; readonly timeoutMs?: number }
   | {
@@ -291,6 +319,11 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
         return { kind: "network", code: this.code }
       case "UnsupportedOperation":
         return { kind: "unsupported", operation: reason.operation }
+      case "AnswerCutOff": {
+        const cutOff = { partial: reason.partial, raw: reason.raw, detail: reason.detail }
+        if (reason.stop === "output-limit") return { kind: "output-limit", ...cutOff, maxTokens: reason.maxTokens }
+        return { kind: "content-filter", ...report, ...cutOff }
+      }
       default: {
         const exhaustive: never = reason
         return exhaustive
@@ -328,6 +361,7 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
       case "InvalidRequest":
       case "UnsupportedOperation":
       case "Timeout":
+      case "AnswerCutOff":
         return false
       default: {
         const exhaustive: never = this.reason
