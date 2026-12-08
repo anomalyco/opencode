@@ -184,8 +184,16 @@ impl Shells {
     }
 
     /// Whether the activity list or a shell's panel is currently open.
-    pub fn is_open(&self) -> bool {
-        self.activity.is_open()
+    pub fn is_open(&self) -> bool { self.activity.is_open() }
+    /// True when no shell timer is due and any future timer already has a valid wake armed.
+    pub fn timers_quiet(&self, now_ms: i64, now_clock: f64) -> bool {
+        let Some(next) = self.timers.iter().map(|(at, _)| *at).min() else { return true };
+        let wait_s = (next - now_ms) as f64 / 1000.0;
+        next > now_ms && self.timer_wake.get().is_some_and(|(ms, clk)| clk > now_clock + 1e-6 && clk - now_clock <= wait_s + 0.5 && ms <= next)
+    }
+    /// True when the active session's cached `Work` lists any running subagent, script, or shell.
+    pub fn has_running_work(&self) -> bool {
+        !self.work.shells.is_empty() || !self.work.scripts.is_empty() || !self.work.subagents.is_empty()
     }
 }
 

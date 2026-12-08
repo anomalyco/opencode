@@ -18,6 +18,15 @@ use session_view::palette::Pal;
 use crate::{App, Route};
 
 pub(crate) static SIDE: Slot<SideState> = Slot::new();
+
+/// Non-resize structural version of `SIDE`: advances on every non-resize `get_mut(&SIDE)`
+/// call and stays constant across pure width/height `step_resize_drag` frames.
+#[inline]
+pub(crate) fn structural_version(app: &App) -> (u32, u64) {
+    let slots = &app.kernel.slots;
+    (slots.cell_id(&SIDE), slots.version(&SIDE).wrapping_sub(slots.untracked(&SIDE).resize_only_bumps()))
+}
+
 #[derive(Clone, Copy)]
 enum PollSurfaces { Off, Empty, Ready((u32, u64), u64) }
 thread_local! {
@@ -166,6 +175,7 @@ impl PanelsHost for App {
         let panel_sid = active_sid.map(|id| self.panel_root(id));
         let plugins = Tracked::untracked(&self.plugins);
         let side_ver = (slots.cell_id(&SIDE), slots.version(&SIDE));
+        let side_struct = structural_version(self);
         let unlisted = matches!(*Tracked::untracked(&self.source), crate::Source::Live { .. })
             && active_sid.is_some_and(|id| self.session_directory(id).is_none_or(str::is_empty));
         let has_transient = !unlisted && panel_sid.and_then(|sid| slots.untracked(&SIDE).sessions.get(sid)).is_some_and(|st| {
@@ -176,7 +186,7 @@ impl PanelsHost for App {
         });
         if !has_transient {
             // Only `rekey_plugin` can run without transient stored tabs (or while unlisted).
-            (0u8, panel_sid, active_sid, unlisted, side_ver, Tracked::id(&self.plugins), Tracked::version(&self.plugins), crate::plugin_host::epoch()).hash(&mut h);
+            (0u8, panel_sid, active_sid, unlisted, side_struct, Tracked::id(&self.plugins), Tracked::version(&self.plugins), crate::plugin_host::epoch()).hash(&mut h);
             for (_, p) in plugins.listed() {
                 let c = p.half.contribs.borrow();
                 if !c.panels.is_empty() || c.menu_items.iter().any(|m| m.spec.menu == opencode_plugin_spec::MenuName::SessionPanel) {
@@ -215,7 +225,7 @@ impl PanelsHost for App {
         let pickers = self.composer_ext.pickers.catalog_untracked();
         (sv, opencode_i18n::I18N.locale(), crate::plugin_host::services::servers_version(self), crate::updater::revision_untracked(self), pickers.models.len(), pickers.limits.len(), pickers.paid.len()).hash(&mut h);
         [
-            side_ver, (Tracked::id(&self.workspace_panes.browser), Tracked::version(&self.workspace_panes.browser)),
+            side_struct, (Tracked::id(&self.workspace_panes.browser), Tracked::version(&self.workspace_panes.browser)),
             (slots.cell_id(&crate::files::FILES), slots.version(&crate::files::FILES)), (slots.cell_id(&crate::review::REVIEW), slots.version(&crate::review::REVIEW)),
             (slots.cell_id(&crate::line_comments::LINE_COMMENTS), slots.version(&crate::line_comments::LINE_COMMENTS)), (slots.cell_id(&crate::new_worktree::NEW_WORKTREE), slots.version(&crate::new_worktree::NEW_WORKTREE)),
             (Tracked::id(&self.diag.debug), Tracked::version(&self.diag.debug)), (Tracked::id(&self.sessions), Tracked::version(&self.sessions)),

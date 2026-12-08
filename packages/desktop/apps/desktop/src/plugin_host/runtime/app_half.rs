@@ -323,40 +323,61 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
     }
     POLLED.set(now);
     let updater_rev = crate::updater::revision_untracked(app);
+    let any_askpass = services::askpass::has_listeners();
+    let cur_closed_seq = services::app_meta::host_window_closed_seq();
+    let cur_removed_seq = services::app_meta::workspace_removed_seq();
     let changed = HALVES.with_borrow(|halves| {
         halves.iter().fold(false, |changed, a| {
             let before = a.half.epoch.get();
             let vm = a.script.vm_id().unwrap_or(0);
-            let prompts = services::askpass::drain(&a.half, vm)
-                .into_iter()
-                .filter_map(|(name, args)| Some((a.half.signals.borrow().get(&(vm, name))?.clone(), args)));
-            let (watches, watch_more) = services::workspace::drain(&a.half, vm);
-            let mut fired: Vec<_> = services::process::drain(&a.half, vm).into_iter().chain(watches).chain(prompts).collect();
+            let mut fired = if a.half.procs.has_pending() {
+                services::process::drain(&a.half, vm)
+            } else {
+                Vec::new()
+            };
+            let watch_more = if a.half.watchers.has_pending() {
+                let (watches, more) = services::workspace::drain(&a.half, vm);
+                fired.extend(watches);
+                more
+            } else {
+                false
+            };
+            if any_askpass {
+                for (name, args) in services::askpass::drain(&a.half, vm) {
+                    if let Some(sig) = a.half.signals.borrow().get(&(vm, name)).cloned() {
+                        fired.push((sig, args));
+                    }
+                }
+            }
             if a.updater_rev.get() != updater_rev {
                 a.updater_rev.set(updater_rev);
                 if let Some(sig) = a.half.signals.borrow().get(&(vm, "Updater.StateChanged".to_owned())).cloned() {
                     fired.push((sig, crate::updater::state_data(app)));
                 }
             }
-            let (closed_seq, closed_counts) = services::app_meta::host_window_closed_since(a.half.host_window_closed_seq.get());
-            a.half.host_window_closed_seq.set(closed_seq);
-            if !closed_counts.is_empty()
-                && let Some(sig) = a.half.signals.borrow().get(&(vm, "App.HostWindowClosed".to_owned())).cloned()
-            {
-                for remaining in closed_counts {
-                    fired.push((sig.clone(), Data::Integer(remaining as i64)));
+            if a.half.host_window_closed_seq.get() != cur_closed_seq {
+                let (closed_seq, closed_counts) = services::app_meta::host_window_closed_since(a.half.host_window_closed_seq.get());
+                a.half.host_window_closed_seq.set(closed_seq);
+                if !closed_counts.is_empty()
+                    && let Some(sig) = a.half.signals.borrow().get(&(vm, "App.HostWindowClosed".to_owned())).cloned()
+                {
+                    for remaining in closed_counts {
+                        fired.push((sig.clone(), Data::Integer(remaining as i64)));
+                    }
                 }
             }
-            let (rem_seq, removed_ws) = services::app_meta::workspace_removed_since(a.half.workspace_removed_seq.get());
-            a.half.workspace_removed_seq.set(rem_seq);
-            if !removed_ws.is_empty()
-                && let Some(sig) = a.half.signals.borrow().get(&(vm, "Workspace.Removed".to_owned())).cloned()
-            {
-                for (server, directory) in removed_ws {
-                    fired.push((
-                        sig.clone(),
-                        services::map([("server", Data::String(server)), ("directory", Data::String(directory))]),
-                    ));
+            if a.half.workspace_removed_seq.get() != cur_removed_seq {
+                let (rem_seq, removed_ws) = services::app_meta::workspace_removed_since(a.half.workspace_removed_seq.get());
+                a.half.workspace_removed_seq.set(rem_seq);
+                if !removed_ws.is_empty()
+                    && let Some(sig) = a.half.signals.borrow().get(&(vm, "Workspace.Removed".to_owned())).cloned()
+                {
+                    for (server, directory) in removed_ws {
+                        fired.push((
+                            sig.clone(),
+                            services::map([("server", Data::String(server)), ("directory", Data::String(directory))]),
+                        ));
+                    }
                 }
             }
             for (signal, args) in fired {
@@ -384,7 +405,11 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
                 }
             }
             let mut ws_ran = false;
-            let (ws_events, ws_more) = services::websocket::drain(&a.half, vm);
+            let (ws_events, ws_more) = if a.half.sockets.has_pending() {
+                services::websocket::drain(&a.half, vm)
+            } else {
+                (Vec::new(), false)
+            };
             for (signal, payload) in ws_events {
                 if let Some(fire) = a.half.fire.borrow().get(&vm).cloned() {
                     ws_ran |= cx::enter(app, || {

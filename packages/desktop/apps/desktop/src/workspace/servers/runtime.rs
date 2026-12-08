@@ -624,19 +624,20 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let mut changed = false;
     let parked_len = s.checkout.slot.parked.len();
+    let poll_bg = parked_len > 0 && crate::tick::should_poll_bg_servers(s, *s.clock, tx);
     for i in 0..parked_len {
         let Some(key) = s.checkout.slot.parked.get(i).map(|(k, ..)| k.clone()) else { break };
-        if s.checkout.state_untracked().boot == Boot::Ready
+        let waiting = s.checkout.state_untracked().boot == Boot::Ready
             && Tracked::untracked(&s.launch)
                 .phase(key.as_str())
-                .is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }))
-        {
+                .is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }));
+        if waiting {
             with_server(s, &key, |s| {
                 s.open_outbox();
                 crate::launch::start(s, tx);
             });
         }
-        if key != s.checkout.slot.active {
+        if (poll_bg || waiting) && key != s.checkout.slot.active {
             changed |= with_server_inner(s, &key, false, |s| background(s, &key, tx)).unwrap_or(false);
         }
     }

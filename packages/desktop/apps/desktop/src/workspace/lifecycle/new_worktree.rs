@@ -297,7 +297,8 @@ impl Feature<App> for WorkspaceToolsFeature {
             .register_slot(&crate::start_location::SERVER_DIRECTORIES)
             .register_slot(&crate::fulltext::FULLTEXT)
             .register_slot(&crate::home_search::HOME_SEARCH)
-            .register_slot(&crate::rune_mcp::RUNE_MCP);
+            .register_slot(&crate::rune_mcp::RUNE_MCP)
+            .register_slot(&crate::rune_mcp::RUNE_MCP_STAMP);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.location.select",

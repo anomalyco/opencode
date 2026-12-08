@@ -332,6 +332,10 @@ thread_local! {
 /// Answers the MCP calls whose tools ran past their time, and asks for a wake at the next
 /// deadline; true when one was answered.
 pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
+    if rune::Tracked::untracked(&app.plugins).mcp_calls.borrow().is_empty() {
+        MCP_WAKE.with(|c| if !matches!(c.get(), McpWake::Idle) { c.set(McpWake::Idle); });
+        return false;
+    }
     let now = rune::time::Instant::now();
     // Borrowed through `&App`: reaching the cell through `&mut` would mark the plugin host changed
     // on every poll, and stamps and views that read it would rerun every frame.

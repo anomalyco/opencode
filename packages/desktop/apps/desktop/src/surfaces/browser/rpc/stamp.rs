@@ -67,7 +67,7 @@ pub(super) fn step4_pre(app: &App) -> Step4Pre {
     Step4Pre {
         rpc_ver: app.kernel.slots.version(&BROWSER_RPC),
         browser_ver: Tracked::version(&app.workspace_panes.browser),
-        side_ver: app.kernel.slots.version(&crate::panels::SIDE),
+        side_ver: crate::panels::structural_version(app).1,
     }
 }
 
@@ -77,7 +77,7 @@ pub(super) fn step4_pre(app: &App) -> Step4Pre {
 pub(super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bool, had_tick_effects: bool) {
     let post_rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
     let settled = pre.browser_ver == Tracked::version(&app.workspace_panes.browser)
-        && pre.side_ver == app.kernel.slots.version(&crate::panels::SIDE);
+        && pre.side_ver == crate::panels::structural_version(app).1;
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
     if !mutated_state
         && !had_tick_effects
@@ -122,7 +122,7 @@ pub(super) fn tabs_sync_stamp(app: &App, rpc_ver: u64) -> TabsSyncStamp {
     TabsSyncStamp {
         rpc_ver,
         browser: cell(&app.workspace_panes.browser),
-        side_ver: app.kernel.slots.version(&crate::panels::SIDE),
+        side_ver: crate::panels::structural_version(app).1,
         checkout: cell(app.checkout.tracked()),
         tabs: cell(&app.tabs),
         route: cell(&app.route),

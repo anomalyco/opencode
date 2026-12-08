@@ -302,6 +302,9 @@ pub fn host_window_closed_seq() -> u64 {
 /// Returns `HostWindowClosed` remaining counts strictly newer than `after_seq`, plus new seq.
 pub fn host_window_closed_since(after_seq: u64) -> (u64, Vec<usize>) {
     CLOSED_EVENTS.with_borrow(|(seq, list)| {
+        if *seq <= after_seq {
+            return (*seq, Vec::new());
+        }
         let items = list.iter().filter(|(s, _)| *s > after_seq).map(|(_, n)| *n).collect();
         (*seq, items)
     })
@@ -330,6 +333,9 @@ pub fn workspace_removed_seq() -> u64 {
 /// Returns `Workspace.Removed` events strictly newer than `after_seq`, plus new seq.
 pub fn workspace_removed_since(after_seq: u64) -> (u64, Vec<(String, String)>) {
     REMOVED_EVENTS.with_borrow(|(seq, list)| {
+        if *seq <= after_seq {
+            return (*seq, Vec::new());
+        }
         let items = list
             .iter()
             .filter(|(s, _, _)| *s > after_seq)

@@ -492,7 +492,7 @@ impl RestoreHost for App {
     }
 
     fn side_stamp(&self) -> u64 { self.kernel.slots.version(&crate::panels::SIDE) }
-    fn side_resizing(&self) -> bool { self.kernel.slots.untracked(&crate::panels::SIDE).is_resizing() }
+    fn side_resizing(&self) -> bool { crate::tick::is_resize_dragging(self) }
     fn take_side_resize_only(&self, is_hot: &dyn Fn(&str) -> bool) -> Option<(u64, u64, bool)> {
         let (bumps, ok) = self.kernel.slots.untracked(&crate::panels::SIDE).take_resize_only(is_hot);
         Some((self.kernel.slots.version(&crate::panels::SIDE), bumps, ok))

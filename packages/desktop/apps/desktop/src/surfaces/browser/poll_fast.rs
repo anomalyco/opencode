@@ -126,7 +126,7 @@ pub(crate) fn vis_stamp(app: &App) -> BrowserVisStamp {
         | (u8::from(plugins.mcp_calls.borrow().is_empty()) << 3);
     BrowserVisStamp {
         browser: cell(&app.workspace_panes.browser),
-        side: slot(app, &crate::panels::SIDE),
+        side: crate::panels::structural_version(app),
         panel_surfaces_gen: browser.visibility.cache.panel_surfaces_gen.get(),
         route: cell(&app.route),
         tabs: cell(&app.tabs),
@@ -144,7 +144,7 @@ pub(crate) fn vis_stamp(app: &App) -> BrowserVisStamp {
 pub(crate) fn openers_stamp(app: &App) -> OpenersStamp {
     OpenersStamp {
         browser: cell(&app.workspace_panes.browser),
-        side: slot(app, &crate::panels::SIDE),
+        side: crate::panels::structural_version(app),
         route: cell(&app.route),
         tabs: cell(&app.tabs),
         sessions: cell(&app.sessions),
@@ -181,7 +181,7 @@ pub(crate) fn browser_version_stamp(app: &App, github_pr_gen: u64, browser_edito
         icons_sources_gen: browser.app_icons.sources.generation(),
         cookies_counted: browser.cookies.counted(),
         github_pr_gen,
-        side: slot(app, &crate::panels::SIDE),
+        side: crate::panels::structural_version(app),
         route: cell(&app.route),
         tabs: cell(&app.tabs),
         sessions: cell(&app.sessions),

@@ -117,6 +117,13 @@ impl SideState {
         self.chat_resize.dragging() || self.split_resize.dragging() || self.bottom_resize.dragging()
     }
 
+    /// Total single-borrow resize-only mutations recorded on this `SideState`.
+    /// Subtracting from `slots.version(&SIDE)` yields a structural version unchanged across pure resize drags.
+    #[inline]
+    pub fn resize_only_bumps(&self) -> u64 {
+        self.resize_only.bumps
+    }
+
     /// Returns `(resize_only_bumps, all_targets_hot)` and resets the accumulated target tracker
     /// via interior mutability (without bumping `SIDE`'s tracked version).
     pub fn take_resize_only(&self, is_hot: impl Fn(&str) -> bool) -> (u64, bool) {

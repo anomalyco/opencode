@@ -239,6 +239,12 @@ pub fn close(id: u64) {
     on_close(vm, id);
 }
 
+/// Fast check for whether any askpass listener is currently registered on this thread.
+#[inline]
+pub fn has_listeners() -> bool {
+    LISTENERS.with_borrow(|all| !all.is_empty())
+}
+
 /// The prompts that came and went for the listeners of `owner`'s VM `vm` since the last poll, as
 /// `(signal name, payload)`. Closed listeners are forgotten.
 pub fn drain(owner: &Rc<()>, vm: u64) -> Vec<(String, Data)> {
