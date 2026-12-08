@@ -49,11 +49,12 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { Agent } from "@opencode/core/agent"
 import { ID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
-import { daemonShells } from "./fixture/shell-daemon"
+import { daemonShells, until } from "./fixture/shell-daemon"
 import {
   Cause,
   Context,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -1253,7 +1254,13 @@ describe("SessionRestart background recovery", () => {
         undefined,
         { flagOverrides: "-full_codemode" },
       )
+      const locations = Context.get(context, LocationServiceMap.Service)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect(yield* locations.keys).toEqual([])
+
+      yield* locations.contextEffect(Location.Ref.make({ directory: AbsolutePath.make("/project") }))
+      // `Flag.enabled` on the built Location context is pure in-memory, so yielding drains the forked `onBoot` fiber.
+      for (let i = 0; i < 4; i++) yield* Effect.yieldNow
 
       const process = daemon.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
       expect(process?.lifecycle.status).toBe("running")
@@ -1263,7 +1270,7 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
-  it.live("settles a Code Mode shell for a finished script job in a session that is not suspended", () =>
+  it.live("settles a Code Mode shell for a finished script job once its cold Location boots", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
       const bus = yield* Bus.Service
@@ -1307,11 +1314,113 @@ describe("SessionRestart background recovery", () => {
         undefined,
         shell,
       )
+      const locations = Context.get(context, LocationServiceMap.Service)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
 
       const process = daemon.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
+      expect(yield* locations.keys).toEqual([])
+      expect(process && daemon.signals(process.id)).toEqual([])
+
+      yield* locations.contextEffect(Location.Ref.make({ directory: AbsolutePath.make("/project") }))
+      yield* until(
+        () =>
+          Boolean(process && daemon.signals(process.id).includes("SIGTERM")) &&
+          !("retain" in (process?.pipe?.metadata ?? {})),
+      )
       expect(process && daemon.signals(process.id)).toContain("SIGTERM")
       expect(process?.pipe?.metadata).not.toHaveProperty("retain")
+    }),
+  )
+
+  it.live("boots zero cold Locations across 20 suspended sessions without resumable work and settles shells on boot", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+
+      yield* database.db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+        .onConflictDoNothing()
+        .run()
+        .pipe(Effect.orDie)
+
+      const sessionIDs = Array.from({ length: 20 }, (_, i) => Session.ID.make(`ses_cold_sweep_${i}`))
+      yield* database.db
+        .insert(SessionTable)
+        .values(
+          sessionIDs.map((id, i) => ({
+            id,
+            project_id: Project.ID.global,
+            slug: id,
+            directory: `/cold-dir-${i % 10}`,
+            title: id,
+            version: "test",
+            time_suspended: Date.now(),
+            // Half are exhausted top-level claims; half are closed dead workers.
+            resume_attempts: i < 10 ? 10 : 0,
+            metadata:
+              i >= 10
+                ? { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false, closed: true } }
+                : undefined,
+          })),
+        )
+        .run()
+        .pipe(Effect.orDie)
+
+      const workerWithShell = sessionIDs[10]!
+      const execute = yield* seedToolCall(bus, workerWithShell, "call-cold-exec", "execute")
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        sessionID: workerWithShell,
+        assistantMessageID: execute.assistantMessageID,
+        id: execute.callID,
+        content: [{ type: "text", text: "done" }],
+        executed: false,
+      })
+
+      const daemon = yield* daemonShells()
+      const command = yield* daemon.withShell("/cold-dir-0", (shell) =>
+        shell.create({
+          shell: "/bin/sh",
+          command: "sleep 60",
+          cwd: "/tmp",
+          retain: true,
+          metadata: { sessionID: workerWithShell, callID: execute.callID },
+        }),
+      )
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/cold-dir-0")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        { maxAttempts: 10 },
+        undefined,
+        shell,
+      )
+      const locations = Context.get(context, LocationServiceMap.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      expect(yield* locations.keys).toEqual([])
+      expect(yield* store.listSuspended()).toEqual([])
+
+      const process = daemon.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
+      expect(process && daemon.signals(process.id)).toEqual([])
+
+      // Booting an unrelated cold directory leaves /cold-dir-0 cold and its shell untouched.
+      yield* locations.contextEffect(Location.Ref.make({ directory: AbsolutePath.make("/cold-dir-1") }))
+      for (let i = 0; i < 4; i++) yield* Effect.yieldNow
+      expect(process && daemon.signals(process.id)).toEqual([])
+
+      // Booting /cold-dir-0 drains the deferred dead-worker shell cleanup without booting the other 8 directories.
+      yield* locations.contextEffect(Location.Ref.make({ directory: AbsolutePath.make("/cold-dir-0") }))
+      yield* until(
+        () =>
+          Boolean(process && daemon.signals(process.id).includes("SIGTERM")) &&
+          !("retain" in (process?.pipe?.metadata ?? {})),
+      )
+      expect((yield* locations.keys).map((ref): string => ref.directory).sort()).toEqual(["/cold-dir-0", "/cold-dir-1"])
     }),
   )
 
@@ -2729,6 +2838,7 @@ function buildExecution(
             shell ? Layer.succeed(Shell.Service, shell) : Layer.empty,
             extra ?? Layer.empty,
           ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
+        { idleTimeToLive: Duration.infinity },
       ),
     )
     return yield* Layer.buildWithScope(
@@ -2751,8 +2861,10 @@ function buildExecution(
         ),
         Layer.provide(Layer.succeed(SessionInbox.Service, inbox)),
         // Do not reuse the outer harness's selector with its already-captured Location map.
-        Layer.provide(
-          AppNodeBuilder.build(Instance.node, [LocationServiceMap.node.replace(locations)]).pipe(Layer.fresh),
+        Layer.provideMerge(
+          AppNodeBuilder.build(LayerNode.group([Instance.node, LocationServiceMap.node]), [
+            LocationServiceMap.node.replace(locations),
+          ]).pipe(Layer.fresh),
         ),
       ),
       scope,

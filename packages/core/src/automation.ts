@@ -333,15 +333,17 @@ const layer = Layer.effect(
         Effect.provide(effect, locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })))
 
     // Config is per location, so an automation follows the config of the directory it runs in.
-    const settings = (directory: string) =>
-      Effect.gen(function* () {
-        const config = yield* Config.Service
-        const entries = yield* config.entries()
-        return {
-          enabled: Config.latest(entries, "automations") ?? true,
-          timezone: Config.latest(entries, "timezone"),
-        }
-      }).pipe(inDirectory(directory))
+    // Cold reads skip booting the full Location graph and avoid attaching filesystem watchers.
+    const settings = (directory: string) => {
+      const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })
+      const entries = locations.configEntries
+        ? locations.configEntries(ref)
+        : Config.Service.use((config) => config.entries()).pipe(Effect.provide(locations.get(ref)))
+      return Effect.map(entries, (items) => ({
+        enabled: Config.latest(items, "automations") ?? true,
+        timezone: Config.latest(items, "timezone"),
+      }))
+    }
 
     // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
     const visible = (directory: string) =>
@@ -1271,14 +1273,21 @@ const layer = Layer.effect(
         return info(row)
       }),
       list: Effect.fn("Automation.list")(function* (input) {
+        const checked = new Map<string, boolean>()
+        const checkVisible = (dir: string) => {
+          const key = LocationServiceMap.canonical({ directory: AbsolutePath.make(dir) }).directory
+          const cached = checked.get(key)
+          if (cached !== undefined) return Effect.succeed(cached)
+          return visible(key).pipe(Effect.tap((value) => Effect.sync(() => void checked.set(key, value))))
+        }
         if (input?.sessionID !== undefined) {
           const session = yield* sessions.get(input.sessionID)
-          if (!(yield* visible(session.location.directory))) return yield* new DisabledError()
+          if (!(yield* checkVisible(session.location.directory))) return yield* new DisabledError()
         }
         const directory = input?.directory
         if (directory !== undefined && !path.isAbsolute(directory))
           return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
-        if (directory !== undefined && !(yield* visible(directory))) return yield* new DisabledError()
+        if (directory !== undefined && !(yield* checkVisible(directory))) return yield* new DisabledError()
         // Reading ownership must not record a Project for a folder that was only asked about.
         const owner =
           directory === undefined
@@ -1300,10 +1309,7 @@ const layer = Layer.effect(
         const matching = rows.filter(
           (row) => directory === undefined || row.project_id === owner || row.directory === directory,
         )
-        const shown = new Set(
-          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
-        )
-        return matching.filter((row) => shown.has(row.directory)).map(info)
+        return (yield* Effect.filter(matching, (row) => checkVisible(row.directory))).map(info)
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
         return info(yield* findVisible(id, options?.projectID))

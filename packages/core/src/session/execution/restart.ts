@@ -1,9 +1,10 @@
 export * as SessionRestart from "./restart.js"
 
-import { Cause, Context, Effect, Exit, Layer, Option, Schema } from "effect"
+import { Cause, Context, Effect, Equal, Exit, FiberSet, Layer, Option, Schema, Semaphore } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { ID } from "@opencode/schema/shell"
 import { Agent } from "../../agent.js"
 import { BlobStore } from "../../blob-store.js"
@@ -15,6 +16,8 @@ import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
+import type { Location } from "../../location.js"
+import { LocationServiceMap } from "../../location-service-map.js"
 import { Permission } from "../../permission.js"
 import { Plugin } from "../../plugin.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -119,6 +122,7 @@ export const layer = (options?: Options) =>
       const jobs = yield* Job.Service
       const sessions = yield* Session.Service
       const instances = yield* Instance.Service
+      const locations = Option.getOrUndefined(yield* Effect.serviceOption(LocationServiceMap.Service))
       const snapshots = yield* CodeModeSnapshots.Service
       const repl = yield* CodeModeRepl.Service
       const db = (yield* Database.Service).db
@@ -482,6 +486,16 @@ export const layer = (options?: Options) =>
         runID: string,
         call?: CodeModeCall,
       ) {
+        // Without a saved snapshot on disk, a cold Location has no in-process fiber or durable tool state to cancel.
+        if (
+          session &&
+          instances.live &&
+          !(yield* instances.live(session)) &&
+          Option.isNone(yield* snapshots.read(runID))
+        ) {
+          yield* repl.dropResumed(sessionID, runID)
+          return
+        }
         // The cancel runs under the call's own ID when its part is known; otherwise under a fresh ID, since the saved
         // run records its own call inside the snapshot.
         const messageID = call?.messageID ?? SessionMessage.ID.create()
@@ -757,11 +771,7 @@ export const layer = (options?: Options) =>
           if (yield* fullCodemode(sessionID)) yield* shell.release(id).pipe(Effect.ignore)
         })
 
-      // Running commands a Code Mode script started record the execute call as `metadata.callID`. When that call will
-      // not resume — its session is a dead worker, this boot refused its job, or its part is no longer running — nobody
-      // waits on the command: stop it and release the retained shell. A running part whose job may still resume keeps
-      // it, and a plain shell call records its own ID rather than an execute call's, so it is left to shell recovery.
-      const settleCodeModeShells = Effect.fnUntraced(function* (input: {
+      type SettleCodeModeShellsInput = {
         readonly sessionID: SessionSchema.ID
         /** The session is a dead worker: none of its calls can resume. */
         readonly dead?: boolean
@@ -775,10 +785,46 @@ export const layer = (options?: Options) =>
          * will wait on it again, so its shells are stopped instead of spared.
          */
         readonly settled?: ReadonlySet<string>
-      }) {
-        if (!(yield* fullCodemode(input.sessionID))) return
-        const shell = yield* shellOf(input.sessionID)
-        if (!shell) return
+      }
+
+      const mergeSettleInput = (
+        previous: SettleCodeModeShellsInput,
+        next: SettleCodeModeShellsInput,
+      ): SettleCodeModeShellsInput => ({
+        sessionID: next.sessionID,
+        dead: previous.dead === true || next.dead === true,
+        // The latest recovery pass's protected call set is authoritative; `dead` overrides it.
+        protected: next.protected,
+        settled:
+          previous.settled || next.settled ? new Set([...(previous.settled ?? []), ...(next.settled ?? [])]) : undefined,
+      })
+
+      const hasExecuteCall = (sessionID: SessionSchema.ID) =>
+        db
+          .select({ one: sql<number>`1` })
+          .from(SessionPartTable)
+          .where(
+            and(
+              eq(SessionPartTable.session_id, sessionID),
+              eq(SessionPartTable.type, "tool"),
+              sql`json_extract(${SessionPartTable.data}, '$.name') = 'execute'`,
+            ),
+          )
+          .limit(1)
+          .get()
+          .pipe(
+            Effect.orDie,
+            Effect.map((row) => row !== undefined),
+          )
+
+      // Running commands a Code Mode script started record the execute call as `metadata.callID`. When that call will
+      // not resume — its session is a dead worker, this boot refused its job, or its part is no longer running — nobody
+      // waits on the command: stop it and release the retained shell. A running part whose job may still resume keeps
+      // it, and a plain shell call records its own ID rather than an execute call's, so it is left to shell recovery.
+      const settleCodeModeShellsWith = Effect.fnUntraced(function* (
+        shell: Shell.Interface,
+        input: SettleCodeModeShellsInput,
+      ) {
         const running = (yield* shell.list()).flatMap((info) =>
           Schema.is(Schema.String)(info.metadata.callID) && info.metadata.sessionID === input.sessionID
             ? [{ id: info.id, callID: info.metadata.callID }]
@@ -824,6 +870,117 @@ export const layer = (options?: Options) =>
             return stopAndReleaseShell(shell, item.id)
           },
           { discard: true },
+        )
+      })
+
+      const settleInCurrentLocation = (input: SettleCodeModeShellsInput) =>
+        Effect.gen(function* () {
+          if (!(yield* Flag.enabled("full_codemode"))) return
+          const shell = Option.getOrUndefined(yield* Effect.serviceOption(Shell.Service))
+          if (shell) yield* settleCodeModeShellsWith(shell, input)
+        })
+
+      type DeferredShellSettle = {
+        readonly lock: Semaphore.Semaphore
+        location: Location.Ref
+        input: SettleCodeModeShellsInput
+      }
+      const runFork = yield* FiberSet.makeRuntime().pipe(withoutParentSpan)
+      const deferredShells = new Map<SessionSchema.ID, DeferredShellSettle>()
+      let unwatchBoot: (() => void) | undefined
+      const clearBootWatch = () => {
+        if (deferredShells.size > 0 || !unwatchBoot) return
+        unwatchBoot()
+        unwatchBoot = undefined
+      }
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          deferredShells.clear()
+          clearBootWatch()
+        }),
+      )
+
+      const drainDeferredShells = (sessionID: SessionSchema.ID): Effect.Effect<void> =>
+        Effect.suspend(() => {
+          const entry = deferredShells.get(sessionID)
+          if (!locations || !entry) return Effect.void
+          return entry.lock.withPermits(1)(
+            Effect.gen(function* () {
+              while (deferredShells.get(sessionID) === entry) {
+                const location = entry.location
+                const target = entry.input
+                const settled = yield* Effect.scoped(
+                  Effect.gen(function* () {
+                    const context = (yield* locations.cachedContexts(location))[0]
+                    if (!context || !Equal.equals(entry.location, location)) return false
+                    yield* settleInCurrentLocation(target).pipe(Effect.provide(context))
+                    return true
+                  }),
+                )
+                if (!settled) {
+                  if (!Equal.equals(entry.location, location)) continue
+                  return
+                }
+                if (
+                  deferredShells.get(sessionID) === entry &&
+                  entry.input === target &&
+                  Equal.equals(entry.location, location)
+                ) {
+                  deferredShells.delete(sessionID)
+                  clearBootWatch()
+                  return
+                }
+              }
+            }),
+          )
+        })
+
+      const settleCodeModeShells = Effect.fnUntraced(function* (input: SettleCodeModeShellsInput) {
+        const session = yield* store.get(input.sessionID)
+        if (!session || !(yield* hasExecuteCall(input.sessionID))) return
+        const snapshot: SettleCodeModeShellsInput = {
+          sessionID: input.sessionID,
+          dead: input.dead,
+          protected: input.protected ? new Set(input.protected) : undefined,
+          settled: input.settled ? new Set(input.settled) : undefined,
+        }
+        // Defer cold Locations until any instance at that Location boots, and serialize with in-flight boot drains.
+        if (instances.live && locations?.onBoot) {
+          const location = LocationServiceMap.canonical(session.location)
+          const existing = deferredShells.get(input.sessionID)
+          if (existing) {
+            existing.location = location
+            existing.input = mergeSettleInput(existing.input, snapshot)
+          } else {
+            deferredShells.set(input.sessionID, { lock: Semaphore.makeUnsafe(1), location, input: snapshot })
+          }
+          unwatchBoot ??= locations.onBoot((ref) => {
+            const target = LocationServiceMap.canonical(ref)
+            const sessionIDs = [...deferredShells.entries()]
+              .filter(([, entry]) => Equal.equals(entry.location, target))
+              .map(([sessionID]) => sessionID)
+            if (sessionIDs.length === 0) return
+            runFork(
+              Effect.forEach(
+                sessionIDs,
+                (sessionID) =>
+                  drainDeferredShells(sessionID).pipe(
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.failCause(cause)
+                        : Effect.logWarning("failed to settle orphaned Code Mode shells", { sessionID, cause }),
+                    ),
+                  ),
+                { discard: true },
+              ),
+            )
+          })
+          if (yield* locations.has(location)) yield* drainDeferredShells(input.sessionID)
+          return
+        }
+        yield* settleInCurrentLocation(snapshot).pipe(
+          instances.provide(session),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.void),
         )
       })
 
@@ -1425,6 +1582,7 @@ export const node = makeGlobalNode({
     Job.node,
     Session.node,
     Instance.node,
+    LocationServiceMap.node,
     Database.node,
     Shell.daemonNode,
     CodeModeSnapshotFile.node,

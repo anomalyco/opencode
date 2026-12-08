@@ -18,7 +18,11 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Lo
 
 export const node = LayerNode.unbound(Service, tags.values.location)
 
-const layer = (ref: Ref) =>
+export interface BoundOptions {
+  readonly persist?: boolean
+}
+
+const layer = (ref: Ref, options?: BoundOptions) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
@@ -28,7 +32,8 @@ const layer = (ref: Ref) =>
       const local = ref.workspaceID === undefined && host.available
       // Location.node builds alongside FileSystem.node, so avoid creating or unarchiving
       // a Project row for a local path that FileSystem.node is about to reject.
-      const persist = ref.workspaceID !== undefined || (local && (yield* fs.isDir(ref.directory)))
+      const persist =
+        options?.persist !== false && (ref.workspaceID !== undefined || (local && (yield* fs.isDir(ref.directory))))
       const resolved = yield* project.resolve(ref.directory, { persist, local })
       return Service.of({
         directory: ref.directory,
@@ -42,9 +47,9 @@ const layer = (ref: Ref) =>
 // What every bound Location stands on, whatever its directory.
 export const dependencies = [EnvironmentHost.node, FSUtil.node, Project.node] as const
 
-export const boundNode = (ref: Ref) =>
+export const boundNode = (ref: Ref, options?: BoundOptions) =>
   makeLocationNode({
     service: Service,
-    layer: layer(ref),
+    layer: layer(ref, options),
     deps: dependencies,
   })

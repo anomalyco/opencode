@@ -1,11 +1,13 @@
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { LocationNotFoundError, InvalidRequestError } from "@opencode/protocol/errors"
-import { Effect, Layer, Schema } from "effect"
-import { HttpServerRequest } from "effect/http"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Effect, Layer, Option, Schema } from "effect"
+import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiMiddleware } from "effect/http-api"
 import { missingSession } from "./handlers/session-error"
 
@@ -76,10 +78,28 @@ export const layer = Layer.effect(
   LocationMiddleware,
   Effect.gen(function* () {
     const locations = yield* LocationServiceMap.Service
-    return LocationMiddleware.of((effect) =>
+    const fs = yield* FSUtil.Service
+    const host = yield* EnvironmentHost.Service
+    return LocationMiddleware.of((effect, options) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
-        return yield* effect.pipe(Effect.provide(locations.get(requestRef(request))), locationErrors)
+        const ref = LocationServiceMap.canonical(requestRef(request))
+        // Pending forms and permission requests live in memory, so an idle default Location has none.
+        if (options.endpoint.identifier === "form.list" || options.endpoint.identifier === "permission.request.list") {
+          return yield* Effect.scoped(
+            Effect.gen(function* () {
+              const cached = yield* locations.contextEffectOption(ref)
+              if (Option.isSome(cached)) return yield* effect.pipe(Effect.provide(cached.value))
+              if (ref.workspaceID === undefined && host.available) {
+                yield* FileSystem.verifyDirectory(fs, ref.directory).pipe(
+                  Effect.catchTag("FileSystem.DirectoryAccessDeniedError", Effect.die),
+                )
+              }
+              return HttpServerResponse.jsonUnsafe({ location: { directory: ref.directory }, data: [] })
+            }),
+          ).pipe(locationErrors)
+        }
+        return yield* effect.pipe(Effect.provide(locations.get(ref)), locationErrors)
       }),
     )
   }),

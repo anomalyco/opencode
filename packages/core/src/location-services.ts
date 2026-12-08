@@ -16,7 +16,9 @@ import {
 } from "effect"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
+import { EnvironmentHost } from "./environment/host.js"
 import { Instance } from "./instance/service.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
@@ -30,6 +32,10 @@ export type LocationServices = Instance.Services
 const HELD_WARNING_AFTER = "30 seconds"
 
 const loadInstance = lazy(() => import("./instance.js"))
+const loadColdConfig = lazy(async () => {
+  const [{ Config }, { FileSystem }] = await Promise.all([import("./config.js"), import("./filesystem.js")])
+  return { Config, FileSystem }
+})
 
 /** A cached instance: a Location's default one, or a private one a registered builder keyed within the Location. */
 interface Key {
@@ -268,6 +274,36 @@ export function buildLocationServiceMap(
               has: (ref, instance) => RcMap.has(inner.rcMap, key(ref, instance)),
             }
           }),
+        configEntries: (ref) => {
+          const target = LocationServiceMap.canonical(ref)
+          return Effect.suspend(() =>
+            reentrant()
+              ? Effect.die(reentrantError())
+              : Effect.scoped(
+                  Effect.gen(function* () {
+                    const cached = yield* inner.contextEffectOption(at(target))
+                    const modules = yield* Effect.promise(loadColdConfig)
+                    if (Option.isSome(cached))
+                      return yield* Context.get(cached.value, modules.Config.Service).entries()
+                    const resolved = yield* host
+                    const envHost = Context.getOrUndefined(resolved.context, EnvironmentHost.Service)
+                    const fs = Context.getOrUndefined(resolved.context, FSUtil.Service)
+                    if (target.workspaceID === undefined && envHost?.available && fs) {
+                      yield* modules.FileSystem.verifyDirectory(fs, target.directory).pipe(
+                        Effect.catchTag("FileSystem.DirectoryAccessDeniedError", Effect.die),
+                      )
+                    }
+                    const layer = LayerNode.compileChild(modules.Config.node, {
+                      host: resolved,
+                      replacements: [Location.node.replace(Location.boundNode(target, { persist: false }))],
+                    })
+                    return yield* Effect.flatMap(Layer.build(layer), (ctx) =>
+                      Context.get(ctx, modules.Config.Service).entries(),
+                    ).pipe(Effect.provideService(modules.Config.Watch, false))
+                  }),
+                ),
+          )
+        },
         onBoot: (listener) => {
           listeners.add(listener)
           return () => {

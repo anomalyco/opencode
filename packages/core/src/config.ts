@@ -90,6 +90,9 @@ export type Options = typeof Options.Type
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Config") {}
 
+/** Whether `Config.layer` attaches filesystem watches and background reload loops. */
+export const Watch = Context.Reference<boolean>("@opencode/Config/Watch", { defaultValue: () => true })
+
 export interface TestInterface extends Interface {
   /** Replaces the entries returned by subsequent entries() calls. */
   readonly setEntries: (entries: Entry[]) => Effect.Effect<void>
@@ -154,6 +157,7 @@ export const layer = (options?: Options) =>
       const processes = yield* AppProcess.Service
       const app = yield* App.Service
       const overrides = yield* FlagResolve.Overrides
+      const watch = yield* Watch
       const integrations = new Map<string, ConfigIntegration.Document>()
       // Integrations set their documents from outside this layer, so their reloads run with its services.
       const context = yield* Effect.context<FSUtil.Service | Global.Service | Location.Service>()
@@ -422,50 +426,19 @@ export const layer = (options?: Options) =>
             ...above,
           ],
           sources: effective,
-          isInput: yield* ConfigWatch.inputs(effective, references),
+          isInput: watch ? yield* ConfigWatch.inputs(effective, references) : () => false,
         }
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
       let { configs, isInput, sources, integrationResults } = yield* load(initial)
-      const updates = yield* PubSub.unbounded<Watcher.Update>()
-      const reloads = yield* PubSub.sliding<void>(1)
-      // Readiness rescans recover writes made before a watch attached.
-      const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
-      const watched = yield* FiberMap.make<string>()
-      const reconcile = Effect.fn("Config.reconcileWatches")(function* (sources: ConfigDiscovery.Sources) {
-        const plan = ConfigWatch.plan(sources)
-        for (const key of Array.from(watched, ([key]) => key)) {
-          if (!plan.has(key)) yield* FiberMap.remove(watched, key)
-        }
-        for (const [key, target] of plan) {
-          let real = target.path
-          const ready = Effect.gen(function* () {
-            real = yield* fs.resolve(target.path)
-            yield* requestReload
-          })
-          yield* watcher.subscribe(target, ready).pipe(
-            Effect.flatMap(
-              Stream.runForEach((update) =>
-                Effect.gen(function* () {
-                  yield* PubSub.publish(updates, update)
-                  if (isInput(update.path)) return yield* requestReload
-                  // Native watches can report the canonical path even after the root was deleted.
-                  if (real === target.path || !FSUtil.contains(real, update.path)) return
-                  if (isInput(path.join(target.path, path.relative(real, update.path)))) yield* requestReload
-                }),
-              ),
-            ),
-            FiberMap.run(watched, key, { onlyIfMissing: true, startImmediately: true }),
-          )
-        }
-      })
+      let reconcileWatches: ((sources: ConfigDiscovery.Sources) => Effect.Effect<void>) | undefined
 
       const reloadUnlocked = Effect.fn("Config.reload")(function* () {
         const next = yield* load(yield* ConfigDiscovery.discover(options))
         isInput = next.isInput
         integrationResults = next.integrationResults
-        yield* reconcile(next.sources)
+        if (reconcileWatches) yield* reconcileWatches(next.sources)
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
@@ -477,60 +450,103 @@ export const layer = (options?: Options) =>
 
       const reload = () => reloadLock.withPermit(reloadUnlocked())
 
-      // Subscribe eagerly so synchronous watch readiness isn't dropped.
-      const pendingReloads = yield* PubSub.subscribe(reloads)
-      yield* Stream.fromSubscription(pendingReloads).pipe(
-        Stream.debounce(options?.debounce ?? "100 millis"),
-        Stream.runForEach(() =>
-          reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause }))),
-        ),
-        Effect.forkScoped({ startImmediately: true }),
-      )
-      yield* bus.subscribe(Credential.Event.Switched).pipe(
-        Stream.filterEffect((event) =>
-          wellknown.entries().pipe(
-            Effect.map((entries) => entries.some((entry) => entry.integrationID === event.data.integrationID)),
-            Effect.orElseSucceed(() => false),
-          ),
-        ),
-        Stream.runForEach(() =>
-          reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload wellknown config", { cause }))),
-        ),
-        Effect.forkScoped({ startImmediately: true }),
-      )
-      const wellknownPolling = yield* FiberHandle.make<void, never>()
-      const wellknownLoop = Effect.gen(function* () {
-        while (wellknown.snapshot().length > 0) {
-          yield* Effect.sleep("10 minutes")
-          if (!wellknown.snapshot().length) return
-          yield* Effect.gen(function* () {
-            const changed = yield* wellknown
-              .refresh()
-              .pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("failed to refresh wellknown manifests", { error }).pipe(Effect.as(false)),
+      const updates = watch
+        ? yield* Effect.gen(function* () {
+            const pubsub = yield* PubSub.unbounded<Watcher.Update>()
+            const reloads = yield* PubSub.sliding<void>(1)
+            // Readiness rescans recover writes made before a watch attached.
+            const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
+            const watched = yield* FiberMap.make<string>()
+            const reconcile = Effect.fn("Config.reconcileWatches")(function* (nextSources: ConfigDiscovery.Sources) {
+              const plan = ConfigWatch.plan(nextSources)
+              for (const key of Array.from(watched, ([key]) => key)) {
+                if (!plan.has(key)) yield* FiberMap.remove(watched, key)
+              }
+              for (const [key, target] of plan) {
+                let real = target.path
+                const ready = Effect.gen(function* () {
+                  real = yield* fs.resolve(target.path)
+                  yield* requestReload
+                })
+                yield* watcher.subscribe(target, ready).pipe(
+                  Effect.flatMap(
+                    Stream.runForEach((update) =>
+                      Effect.gen(function* () {
+                        yield* PubSub.publish(pubsub, update)
+                        if (isInput(update.path)) return yield* requestReload
+                        // Native watches can report the canonical path even after the root was deleted.
+                        if (real === target.path || !FSUtil.contains(real, update.path)) return
+                        if (isInput(path.join(target.path, path.relative(real, update.path)))) yield* requestReload
+                      }),
+                    ),
+                  ),
+                  FiberMap.run(watched, key, { onlyIfMissing: true, startImmediately: true }),
+                )
+              }
+            })
+            reconcileWatches = reconcile
+
+            // Subscribe eagerly so synchronous watch readiness isn't dropped.
+            const pendingReloads = yield* PubSub.subscribe(reloads)
+            yield* Stream.fromSubscription(pendingReloads).pipe(
+              Stream.debounce(options?.debounce ?? "100 millis"),
+              Stream.runForEach(() =>
+                reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause }))),
+              ),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* bus.subscribe(Credential.Event.Switched).pipe(
+              Stream.filterEffect((event) =>
+                wellknown.entries().pipe(
+                  Effect.map((entries) => entries.some((entry) => entry.integrationID === event.data.integrationID)),
+                  Effect.orElseSucceed(() => false),
                 ),
-              )
-            if (!changed) yield* reload()
-          }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to refresh wellknown config", { cause })))
-        }
-      })
-      const syncWellknownPoll = Effect.suspend(() =>
-        wellknown.snapshot().length > 0
-          ? FiberHandle.run(wellknownPolling, wellknownLoop, { onlyIfMissing: true })
-          : FiberHandle.clear(wellknownPolling),
-      )
-      yield* bus.subscribe(WellKnown.Event.Updated).pipe(
-        Stream.runForEach(() =>
-          reload().pipe(
-            Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause })),
-            Effect.andThen(syncWellknownPoll),
-          ),
-        ),
-        Effect.forkScoped({ startImmediately: true }),
-      )
-      yield* syncWellknownPoll
-      yield* reloadLock.withPermit(reconcile(sources))
+              ),
+              Stream.runForEach(() =>
+                reload().pipe(
+                  Effect.catchCause((cause) => Effect.logError("failed to reload wellknown config", { cause })),
+                ),
+              ),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            const wellknownPolling = yield* FiberHandle.make<void, never>()
+            const wellknownLoop = Effect.gen(function* () {
+              while (wellknown.snapshot().length > 0) {
+                yield* Effect.sleep("10 minutes")
+                if (!wellknown.snapshot().length) return
+                yield* Effect.gen(function* () {
+                  const changed = yield* wellknown
+                    .refresh()
+                    .pipe(
+                      Effect.catch((error) =>
+                        Effect.logWarning("failed to refresh wellknown manifests", { error }).pipe(Effect.as(false)),
+                      ),
+                    )
+                  if (!changed) yield* reload()
+                }).pipe(
+                  Effect.catchCause((cause) => Effect.logWarning("failed to refresh wellknown config", { cause })),
+                )
+              }
+            })
+            const syncWellknownPoll = Effect.suspend(() =>
+              wellknown.snapshot().length > 0
+                ? FiberHandle.run(wellknownPolling, wellknownLoop, { onlyIfMissing: true })
+                : FiberHandle.clear(wellknownPolling),
+            )
+            yield* bus.subscribe(WellKnown.Event.Updated).pipe(
+              Stream.runForEach(() =>
+                reload().pipe(
+                  Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause })),
+                  Effect.andThen(syncWellknownPoll),
+                ),
+              ),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* syncWellknownPoll
+            yield* reloadLock.withPermit(reconcile(sources))
+            return pubsub
+          })
+        : undefined
 
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {
@@ -561,7 +577,7 @@ export const layer = (options?: Options) =>
             claude: Effect.filter(sources.claude, fs.isDir),
             agents: Effect.filter(sources.agents, fs.isDir),
           }),
-        changes: () => Stream.fromPubSub(updates),
+        changes: () => (updates ? Stream.fromPubSub(updates) : Stream.empty),
         update,
         integration: Effect.fn("Config.integration")(
           function* (integrationID, document) {
