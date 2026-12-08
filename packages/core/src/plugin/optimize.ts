@@ -10,7 +10,6 @@ import PROMPT_GPT from "./system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "./system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "./system-prompt/gpt-astra.txt"
 import PROMPT_META from "./system-prompt/meta.txt"
-import PROMPT_TRINITY from "./system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "./system-prompt/anthropic.txt"
 
 const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-astra-latest", "gpt-terra-latest"]
@@ -37,16 +36,13 @@ export const AnthropicPlugin = make(
   "append",
 )
 
-export const ArceePlugin = make("opencode.prompt.arcee", (model) =>
-  model.id.toLowerCase().includes("trinity") ? PROMPT_TRINITY : undefined,
-)
 export const MetaPlugin = make(
   "opencode.prompt.meta",
   (model) => (model.id.toLowerCase().includes("muse") ? PROMPT_META : undefined),
   "append",
 )
 
-export const Plugins = [OpenAIPlugin, AnthropicPlugin, ArceePlugin, MetaPlugin] as const
+export const Plugins = [OpenAIPlugin, AnthropicPlugin, MetaPlugin] as const
 
 /** Pure single-source-of-truth prompt transform matching the registered `make()` plugins above. */
 export function apply(base: string, modelID: string, toolNames: readonly string[]): string {
