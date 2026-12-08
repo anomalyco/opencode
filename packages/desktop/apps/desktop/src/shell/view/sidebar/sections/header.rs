@@ -17,8 +17,6 @@ const LABEL: TextStyle = TextStyle::new(11.5, 520.0).lh(16.0).tracking(0.12);
 const COUNT: TextStyle = TextStyle::new(11.5, 500.0).lh(16.0).features("\"tnum\"");
 /// The disclosure triangle's quarter turn.
 const TURN: Spring = Spring::new(0.2, 0.0);
-/// The triangle coming and going with the pointer.
-const SHOW: Spring = Spring::new(0.14, 0.0);
 /// The triangle's 12 pt box, centred on the header's start edge: its ink hangs in the gutter,
 /// 6 pt clear of the label.
 const HANG: f32 = 6.0;
@@ -88,7 +86,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize]) -> El 
     } else if collapsed {
         disclosure
     } else {
-        session_view::style::hover_reveal(disclosure).group_motion(SHOW, SHOW)
+        session_view::style::hover_reveal(disclosure).group_motion(INSTANT, INSTANT)
     };
     let label = text(section.name.clone())
         .key("name")

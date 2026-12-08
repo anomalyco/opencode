@@ -167,11 +167,13 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         Some(c) => crate::themes::set_active(crate::themes::contrast(&c)),
         None => crate::themes::set_active(&s.settings.theme),
     }
+    cx.reduced_motion(*s.appearance_state.reduced_motion);
     let dark = s.dark(cx);
     let p = pal(dark);
     let env_scale = cx.env().scale;
+    let instant = opencode_ui::style::INSTANT;
     let Some(cfg) = s.kernel.slots.try_get(&AUX_HOST).and_then(|slot| slot.config.as_ref()) else {
-        return el().w_full().h_full();
+        return el().w_full().h_full().hover_motion_within(instant, instant);
     };
     let mailbox_key = cfg.mailbox_key;
     let generation = cfg.generation;
@@ -197,6 +199,7 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
         .key(format!("plugin-aux-root-{mailbox_key}"))
         .w_full()
         .h_full()
+        .hover_motion_within(instant, instant)
         .on_layout_tx(move |aux: &mut App, [_, _, w, h], tx| {
             let changed = aux
                 .kernel
@@ -254,6 +257,7 @@ pub(super) struct SpawnParams {
     pub position: Option<(f64, f64)>,
     pub theme: String,
     pub scheme: crate::settings::Scheme,
+    pub reduced_motion: bool,
     pub generation: u64,
 }
 
@@ -323,6 +327,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
         position,
         theme,
         scheme,
+        reduced_motion,
         generation,
     } = params;
     let initial_title: &'static str = if title.is_empty() {
@@ -348,6 +353,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
             *app.window = crate::windows::Window::unsaved();
             app.settings.theme = init_theme;
             app.settings.scheme = scheme;
+            *app.appearance_state.reduced_motion = reduced_motion;
             app.kernel.slots.insert(
                 &AUX_HOST,
                 AuxHostSlot {

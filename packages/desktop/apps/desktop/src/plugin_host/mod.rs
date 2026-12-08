@@ -149,7 +149,7 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
         crate::files::view::tree_width_generation().hash(&mut h);
     }
     if include_titlebar_hover {
-        (&plugins.titlebar_hover, &plugins.titlebar_drops, &plugins.titlebar_focus, &plugins.titlebar_popovers, ui::titlebar_pill::overlay_owner(plugins)).hash(&mut h);
+        (&plugins.titlebar_hover, &plugins.titlebar_focus, &plugins.titlebar_popovers, ui::titlebar_pill::overlay_owner(plugins)).hash(&mut h);
     }
     let active_sid = app.active_session_id();
     let shown_sid = active_sid.and_then(|id| app.displayed_session(id));
@@ -365,8 +365,6 @@ pub struct PluginHost {
     pub dialog: Option<OpenDialog>,
     /// The titlebar item the pointer is over, whose pill opens to show its label.
     pub titlebar_hover: Option<&'static str>,
-    /// How many times each titlebar item's arrow has dropped in, which keys the arrow it shows.
-    pub titlebar_drops: BTreeMap<&'static str, u32>,
     /// The titlebar item holding keyboard focus; non-popover pills open to show their label.
     pub titlebar_focus: Option<String>,
     /// Titlebar item keys known to back a plugin popover (expanded by popover state, not focus).

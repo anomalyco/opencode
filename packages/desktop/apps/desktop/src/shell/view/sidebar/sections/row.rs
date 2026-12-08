@@ -160,7 +160,6 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
         .hover(if active || lifted || marked || is_editing { Color::TRANSPARENT } else { p.hover })
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
-        .motion(super::GLIDE)
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
             tx.live_only();
             s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
@@ -170,9 +169,9 @@ pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_
         .child(title)
         .children(tail);
     r = if lifted {
-        r.elevate(p.floating)
+        r.motion(super::GLIDE).elevate(p.floating)
     } else {
-        r.box_shadow(Pal::ring_in(if picked { selection_ring } else { Color::TRANSPARENT }))
+        r.motion(Spring::NONE).box_shadow(Pal::ring_in(if picked { selection_ring } else { Color::TRANSPARENT }))
     };
     if !is_editing {
         r = r

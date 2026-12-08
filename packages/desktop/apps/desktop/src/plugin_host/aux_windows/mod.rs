@@ -447,6 +447,7 @@ fn spawn_for_entry(
                 position: req.x.zip(req.y),
                 theme: app.settings.theme.clone(),
                 scheme: app.settings.scheme,
+                reduced_motion: *app.appearance_state.reduced_motion,
                 generation,
             });
             if let Some(entry) = app.kernel.slots.get_mut(&AUX_MANAGER).entries.get_mut(&key) {
@@ -574,6 +575,7 @@ fn render_entry(app: &mut App, plugin: &str, id: &str, force: bool) -> bool {
         p.generation,
         p.dark,
         app.settings.scheme,
+        *app.appearance_state.reduced_motion,
         surfaces::stamp_surface_deps(app, plugins, &reads),
         &title,
         focused,
@@ -625,9 +627,11 @@ fn render_entry(app: &mut App, plugin: &str, id: &str, force: bool) -> bool {
     if let Some(app_h) = app_handle {
         let theme = app.settings.theme.clone();
         let scheme = app.settings.scheme;
+        let reduced_motion = *app.appearance_state.reduced_motion;
         app_h.update(move |aux: &mut App, tx: &mut Tx| {
             aux.settings.theme = theme;
             aux.settings.scheme = scheme;
+            *aux.appearance_state.reduced_motion = reduced_motion;
             tx.set_color_scheme(scheme.color_scheme());
             if let Some(cfg) = aux.kernel.slots.try_get_mut(&AUX_HOST).and_then(|s| s.config.as_mut()) {
                 cfg.generation = generation;
@@ -753,12 +757,7 @@ pub fn close_all(app: &mut App) {
 /// Version hash for `Dep::AuxWindow(plugin, id)`.
 pub fn version(app: &App, plugin: &str, id: &str) -> u64 {
     let key = (Rc::<str>::from(plugin), id.to_owned());
-    app.kernel
-        .slots
-        .get(&AUX_MANAGER)
-        .entries
-        .get(&key)
-        .map_or(0, |e| e.phase.version_hash())
+    app.kernel.slots.get(&AUX_MANAGER).entries.get(&key).map_or(0, |e| e.phase.version_hash())
 }
 
 /// Version hash for `Dep::AuxWindows(plugin)` (`Windows:List`).

@@ -41,14 +41,12 @@ pub struct SectionsState {
 
 pub static SECTIONS: Slot<SectionsState> = Slot::new();
 
-/// What the rows and scroll viewport report without redrawing: laid-out rects, scroll viewport
-/// rect + offset for drag auto-scroll, and live modifiers (`home_modifiers`).
+/// What the rows and scroll viewport report without redrawing: laid-out rects and scroll viewport
+/// rect + offset for drag auto-scroll.
 pub struct Live {
     pub rects: RefCell<HashMap<String, [f32; 4]>>,
     pub scroll_rect: RuneLive<[f32; 4]>,
     pub scroll_pos: Rc<Cell<ScrollPos>>,
-    pub cmd: Cell<bool>,
-    pub shift: Cell<bool>,
 }
 
 impl Default for Live {
@@ -57,8 +55,6 @@ impl Default for Live {
             rects: RefCell::new(HashMap::new()),
             scroll_rect: RuneLive::new([0.0; 4]),
             scroll_pos: Rc::new(Cell::new(ScrollPos::default())),
-            cmd: Cell::new(false),
-            shift: Cell::new(false),
         }
     }
 }
@@ -109,7 +105,10 @@ impl Feature<App> for SidebarSectionsFeature {
             "escape.sidebar_sections",
             crate::overlays::escape_band::FALLBACK,
             |s| !state(s).selection.is_empty(),
-            |s, _, _| clear_selection(s),
+            |s, _, tx| {
+                tx.instant();
+                clear_selection(s);
+            },
         ));
     }
 }
@@ -211,18 +210,8 @@ pub(crate) fn update(s: &mut App, f: impl FnOnce(&mut Doc)) {
     save(s);
 }
 
-/// The live modifiers, from the window's modifier changes: written where no view reads them.
-pub fn modifiers(s: &App, mods: rune::Mods) {
-    let live = s.kernel.slots.untracked(&LIVE);
-    live.cmd.set(mods.cmd);
-    live.shift.set(mods.shift);
-}
-
-/// Resets held modifier flags and clears any non-idle drag or tear-out state when the window loses focus.
+/// Clears any non-idle drag or tear-out state when the window loses focus.
 pub fn window_left(s: &mut App, tx: &mut Tx) {
-    let live = s.kernel.slots.untracked(&LIVE);
-    live.cmd.set(false);
-    live.shift.set(false);
     crate::tabs::groups::cancel_tab_tear(s);
     if !s.kernel.slots.untracked(&SECTIONS).drag.is_idle() {
         let was_gesture = s.kernel.slots.untracked(&SECTIONS).drag.is_gesture();

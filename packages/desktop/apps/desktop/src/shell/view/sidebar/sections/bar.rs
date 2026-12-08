@@ -11,10 +11,6 @@ const BUTTON: TextStyle = TextStyle::new(12.0, 520.0).lh(16.0);
 /// The bar's height; its buttons stand 6 pt in from its edges all round.
 pub(super) const H: f32 = 36.0;
 const BUTTON_H: f32 = 24.0;
-/// The bar rises 8 pt as it fades in with the first pick and sinks as it goes.
-const RISE: f32 = 8.0;
-const IN: Spring = Spring::new(0.24, 0.0);
-const OUT: Spring = Spring::new(0.18, 0.0);
 
 pub(super) fn bar(s: &App, p: &Pal) -> El {
     let n = sec::state(s).selection.len();
@@ -58,7 +54,10 @@ pub(super) fn bar(s: &App, p: &Pal) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
-        .on_press(sec::clear_selection)
+        .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            sec::clear_selection(s);
+        })
         .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
     let mut b = row()
         .key("sections-bar")
@@ -75,7 +74,7 @@ pub(super) fn bar(s: &App, p: &Pal) -> El {
         .child(text(t!("rune.sections.selected", count = n)).key("count").font(COUNT).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate())
         .child(group)
         .child(clear)
-        .transition(rune::Transition::offset(0.0, RISE).combined(rune::Transition::opacity()).springs(rune::SpringPair::new(IN, OUT)))
+        .transition(rune::Transition::none())
         .raise();
     // Lit from above in dark, where a shadow alone is lost on the sidebar; a plain hairline in light.
     b = if p.dark { b.border_gradient(0.5, Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.06)) } else { b.box_shadow(Pal::ring_in(p.border)) };

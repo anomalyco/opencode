@@ -15,7 +15,7 @@ const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Multi-selected", 1), ("Na
 
 const KEYS: &[Trigger] = &[
     replay(open),
-    Trigger { key: 's', label: "Select two tabs", run: |s, _| pick(s) },
+    Trigger { key: 's', label: "Select two tabs", run: |s, play| { play.instant(); pick(s); } },
     Trigger { key: 'g', label: "Group the selection", run: |s, tx| {
         let uids = sec::state(s).selection.uids().to_vec();
         sec::create(s, &uids, tx);
@@ -156,7 +156,7 @@ fn carry(s: &mut App, play: &mut rune::Play<'_, App>, dy: Option<f32>) {
 }
 
 fn pick_one(s: &mut App, play: &mut rune::Play<'_, App>, i: usize) {
-    play.animated();
+    play.instant();
     let u = uid(s, i);
     sec::state_mut(s).selection.step(select::Event::Toggle(&u));
 }

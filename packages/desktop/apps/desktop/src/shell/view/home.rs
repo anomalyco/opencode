@@ -488,7 +488,6 @@ pub(super) fn hover_session(s: &mut App, id: &str, inside: bool, tx: &mut Tx) {
 pub(crate) fn home_modifiers(s: &mut App, mods: rune::Mods, tx: &mut Tx) {
     *s.kernel.slots.get_mut(&crate::attachments::SHIFT_HELD) = mods.shift;
     *s.kernel.slots.get_mut(&crate::attachments::ALT_HELD) = mods.alt && !mods.cmd && !mods.ctrl && !mods.shift;
-    crate::tabs::sections::modifiers(s, mods);
     // The quote comment editor shows its alternate send while Mod is held, and tab avatars show
     // 1..9 shortcut numbers after holding Mod alone for 400 ms (#63089).
     let quote = crate::quote::editor::modifiers(s, mods, tx);
@@ -556,36 +555,31 @@ impl Parts {
         if WEB {
             return Parts { avatar, labels, project: project_el, ring: busy.then(|| activity_ring(p).key("ring")) };
         }
-        // Shown while the row is hovered or Alt is held; it hides at once when the pointer moves to another row.
+        // Shown at once while the row is hovered or Alt is held.
         let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
-        let hovered = hs.hovered.as_deref();
-        let show = hs.alt_held || hovered == Some(ses.id.as_str());
-        let instant_hide = !hs.alt_held && hovered.is_some_and(|h| h != ses.id);
-        labels = labels.child(location(s, p, ses, labels_w, show, instant_hide));
+        let show = hs.alt_held || hs.hovered.as_deref() == Some(ses.id.as_str());
+        if show {
+            labels = labels.child(location(s, p, ses, labels_w));
+        }
         Parts { avatar, labels, project: project_el, ring: busy.then(|| activity_ring(p).key("ring")) }
     }
 }
 
 /// `HomeSessionLocation`: the worktree's folder and its branch, each after its icon, `gap-1.5`,
-/// at most 60% of the labels. It opens and fades in over 120 ms (iew.tsx:921-938), or hides at
-/// once (`instant_hide`).
-fn location(s: &App, p: &Pal, ses: &SessionInfo, labels_w: f32, show: bool, instant_hide: bool) -> El {
+/// at most 60% of the labels (`view.tsx:921-938`), appearing and hiding at once on hover or Alt-hold.
+fn location(s: &App, p: &Pal, ses: &SessionInfo, labels_w: f32) -> El {
     let folder = opencode_kit::path::basename(&ses.directory);
     let worktree = if folder.is_empty() { ses.directory.clone() } else { folder.to_owned() };
-    let fade = if instant_hide { rune::Anim::INSTANT } else { rune::Anim::new(Curve::tween(0.12, Easing::EASE_OUT)) };
     let mut l = row()
         .key("location")
-        .max_w(if show { labels_w * 0.6 } else { 0.0 })
-        .ml(if show { 0.0 } else { -6.0 })
-        .opacity(if show { 1.0 } else { 0.0 })
-        .opacity_motion(fade)
-        .motion(if instant_hide { Spring::NONE } else { Spring::new(0.12, 0.0) })
+        .max_w(labels_w * 0.6)
         .shrink()
         .min_w(0.0)
         .gap(6.0)
         .center_y()
         .clip_soft(0.0)
         .dir(rune::Direction::Ltr)
+        .transition(rune::Transition::none())
         .child(icon(&ic::OUTLINE_WORKTREE, 16.0).color(p.icon_muted))
         .child(text(worktree).font(HOME).color(p.muted).truncate().shrink().min_w(0.0));
     if let Some(branch) = s.sidebar_inbox.branches.get(crate::servers::runtime::active(s), &ses.directory) {

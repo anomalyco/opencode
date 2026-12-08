@@ -13,8 +13,6 @@ use crate::stories::{Story, Trigger, replay, stage};
 const SIDE: &str = "story-update-side";
 const TOP: &str = "story-update-top";
 
-const KNOBS: &[rune_knobs::Group] = &[titlebar_pill::GROUP];
-
 const VARIANTS: &[(&str, usize)] = &[("Ready", 0), ("Installing", 1)];
 
 const KEYS: &[Trigger] = &[
@@ -26,12 +24,12 @@ const KEYS: &[Trigger] = &[
 
 fn enter(s: &mut App, key: &'static str, play: &mut Play<App>) {
     leave(s, play);
-    titlebar_pill::hover(s, key, true, busy(s), play);
+    titlebar_pill::hover(s, key, true, play);
 }
 
 fn leave(s: &mut App, play: &mut Play<App>) {
     if let Some(key) = s.plugins.titlebar_hover {
-        titlebar_pill::hover(s, key, false, busy(s), play);
+        titlebar_pill::hover(s, key, false, play);
     }
 }
 
@@ -52,5 +50,5 @@ fn view(s: &App, p: &Pal) -> El {
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story { path: "Components/Update pill", scene: |s| stage(s, view), knobs: KNOBS, keys: KEYS, variants: VARIANTS },
+    Story { path: "Components/Update pill", scene: |s| stage(s, view), knobs: &[], keys: KEYS, variants: VARIANTS },
 ]);
