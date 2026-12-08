@@ -235,9 +235,9 @@ impl crate::Settings {
     }
 
     /// Experimental › Styled menus (`styledMenus`, macOS): draw themed `menu-v2` popups in-window
-    /// instead of native AppKit `NSMenu`s (off by default on macOS).
+    /// instead of native AppKit `NSMenu`s (on by default on macOS; `false` opts out).
     pub fn styled_menus(&self) -> bool {
-        self.styled_menus.unwrap_or(false)
+        self.styled_menus.unwrap_or(true)
     }
 
     /// Experimental › Snooze tabs: a tab's menu offers Snooze (off by default).

@@ -112,7 +112,7 @@ pub struct Settings {
     pub smooth_timeline: Option<bool>,
     /// High-readability timeline (`readability`, default false): calibrated contrast, prose measure, and tuned typography.
     pub readability: Option<bool>,
-    /// Experimental › Styled menus (`styledMenus`, macOS, default false): draw in-window `menu-v2`
+    /// Experimental › Styled menus (`styledMenus`, macOS, default true): draw in-window `menu-v2`
     /// popups instead of native `NSMenu`s.
     pub styled_menus: Option<bool>,
     /// Experimental › Snooze tabs (`snoozeTabs`, Rune's own, off by default): a tab's menu puts it
