@@ -11,13 +11,14 @@ export const ClaudeContextCapsPlugin = define({
   id: "opencode.provider.claude-context-caps",
   effect: Effect.fn(function* (ctx) {
     yield* ctx.model.transform((models) => {
-      for (const model of models.list()) {
-        if (!model.family?.startsWith("claude")) continue
-        models.update(model.providerID, model.id, (draft) => {
-          if (Math.min(draft.limit.input || draft.limit.context, draft.limit.context) <= input) return
-          draft.limit = { ...draft.limit, input, context: Math.min(draft.limit.context, input + draft.limit.output) }
-        })
-      }
+      for (const item of models.provider.list())
+        for (const model of item.models.values()) {
+          if (!model.family?.startsWith("claude")) continue
+          if (Math.min(model.limit.input || model.limit.context, model.limit.context) <= input) continue
+          models.update(item.provider.id, model.id, (draft) => {
+            draft.limit = { ...draft.limit, input, context: Math.min(draft.limit.context, input + draft.limit.output) }
+          })
+        }
     })
   }),
 } satisfies PluginInternal.InternalPlugin)
