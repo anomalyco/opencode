@@ -9,7 +9,6 @@ import { Money } from "@opencode/schema/money"
 import { Effect, Stream } from "effect"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
-import { Integration } from "../../integration.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
@@ -31,9 +30,8 @@ export const Plugin = define({
       Stream.runForEach(() => ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))),
       Effect.forkScoped({ startImmediately: true }),
     )
-    // A provider that names an identity signs in through the identity's integration and has none of its own.
-    const identity = (item: ConfigProvider.Info) =>
-      flags.current().identities.enabled && item.identity ? Integration.ID.make(item.identity) : undefined
+    // A provider that names an identity sends that identity's token and has no integration of its own.
+    const identity = (item: ConfigProvider.Info) => (flags.current().identities.enabled ? item.identity : undefined)
     yield* ctx.integration.transform((integrations) => {
       for (const [id, provider] of configuredProviders(loaded.entries)) {
         if (identity(provider)) continue
@@ -70,7 +68,12 @@ export const Plugin = define({
       const next: typeof sources.models = new Map()
       for (const [id, item] of configuredProviders(loaded.entries)) {
         const providerID = id
-        const { current, source, changed } = overlayProvider(providers, providerID, item, identity(item))
+        const { current, source, changed } = overlayProvider(providers, providerID, item)
+        const named = identity(item)
+        if (named)
+          providers.update(providerID, (provider) => {
+            provider.experimental = { ...provider.experimental, identity: named }
+          })
         const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
         for (const [id, config] of Object.entries(item.models ?? {})) {
           const base = source?.models.get(config.modelID ?? id) ?? source?.models.get(id)

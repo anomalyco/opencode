@@ -127,6 +127,12 @@ export const Info = Schema.Struct({
   /** Inherited by every model of this provider; model compatibility overrides individual fields. */
   compatibility: ProviderCompatibility.pipe(optional),
   ...Overlays,
+  experimental: Schema.Struct({
+    identity: Schema.String.pipe(optional).annotate({
+      description:
+        "Experimental: may change without compatibility guarantees. The configured identity whose token this provider sends, independent of integrationID.",
+    }),
+  }).pipe(optional),
 })
   .annotate({ identifier: "Provider.Info" })
   .pipe(

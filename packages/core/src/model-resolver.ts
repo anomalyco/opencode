@@ -530,10 +530,9 @@ export const layer = Layer.effect(
       // Read on every resolve, not when config loads, so each request carries the identity's current token.
       const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
         effect.pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
-      const token =
-        provider?.integrationID && (yield* identities.get(provider.integrationID))
-          ? yield* authorized(identities.token(provider.integrationID))
-          : undefined
+      // Only an identity the provider names explicitly is used; one it doesn't define fails rather than falling back.
+      const named = provider?.experimental?.identity
+      const token = named === undefined ? undefined : yield* authorized(identities.token(named))
       const connection =
         token === undefined
           ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
@@ -548,10 +547,11 @@ export const layer = Layer.effect(
           : {
               ...selectedVariant,
               headers: Identity.bearer(headers, token),
-              // The identity's token replaces any configured key. AI SDK packages require a key of their own.
+              // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
+              // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
               settings: {
                 ...(settings && Struct.omit(settings, ["apiKey", "authToken", "accessToken"])),
-                apiKey: Provider.isAISDK(selectedVariant.package) ? token : false,
+                apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
               },
             }
       return { provider, credential, runtimeInfo }
