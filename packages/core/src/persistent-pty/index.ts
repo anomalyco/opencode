@@ -2,7 +2,7 @@ export * as PersistentPty from "./index.js"
 
 import { stat } from "node:fs/promises"
 import path from "node:path"
-import { Context, Effect, FiberSet, Layer, Schema, Stream } from "effect"
+import { Context, type Duration, Effect, FiberSet, Layer, Schema, Stream } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   Added,
@@ -60,11 +60,13 @@ export type Attachment = {
 /** The daemon could not be reached or started; the request never ran. */
 export class UnavailableError extends Schema.TaggedError<UnavailableError>()("PersistentPty.UnavailableError", {
   message: Schema.String,
+  timedOut: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 /** The daemon rejected the request, or its reply was lost after it was sent, so it may have run. */
 export class RequestError extends Schema.TaggedError<RequestError>()("PersistentPty.RequestError", {
   message: Schema.String,
+  timedOut: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("PersistentPty.NotFoundError", {
@@ -177,7 +179,9 @@ export interface Interface {
   /** Kills the process if it still runs and forgets it; the output file is left alone. */
   readonly terminatePipe: (id: number) => Effect.Effect<void, UnavailableError | RequestError>
   /** Never starts the daemon; empty when none is running. */
-  readonly listPipes: () => Effect.Effect<PipeInfo[], UnavailableError | RequestError>
+  readonly listPipes: (options?: {
+    readonly timeout?: Duration.Input
+  }) => Effect.Effect<PipeInfo[], UnavailableError | RequestError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/PersistentPty") {}
@@ -469,8 +473,12 @@ const makeLayer = (options: Options = {}) =>
         pipeCommand({ op: "terminate", id }),
       )
 
-      const listPipes = Effect.fn("PersistentPty.listPipes")(function* () {
-        const response = yield* daemon.requestIfRunning({ op: "list", mode: "pipe" }).pipe(Effect.mapError(pipeError))
+      const listPipes = Effect.fn("PersistentPty.listPipes")(function* (options?: {
+        readonly timeout?: Duration.Input
+      }) {
+        const response = yield* daemon
+          .requestIfRunning({ op: "list", mode: "pipe" }, options?.timeout)
+          .pipe(Effect.mapError(pipeError))
         if (!response) return []
         if (response.type !== "processes") return yield* unexpectedPipe(response)
         return response.processes.map(toPipeInfo)
@@ -539,10 +547,12 @@ const unavailable = (error: unknown) =>
   new UnavailableError({ message: error instanceof Error ? error.message : String(error) })
 
 // Only a failure before the request was sent is safe to retry somewhere else.
-const pipeError = (error: DaemonError) =>
-  error.kind === "request" || error.kind === "response"
-    ? new RequestError({ message: error.message })
-    : new UnavailableError({ message: error.message })
+const pipeError = (error: DaemonError) => {
+  const fields = { message: error.message, ...(error.timedOut ? { timedOut: true } : {}) }
+  return error.kind === "request" || error.kind === "response"
+    ? new RequestError(fields)
+    : new UnavailableError(fields)
+}
 
 const unexpectedPipe = (response: WireResponse) =>
   Effect.fail(new RequestError({ message: `unexpected opencode-pty response: ${response.type}` }))

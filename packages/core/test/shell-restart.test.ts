@@ -4,6 +4,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import type { ChildProcess } from "effect/process"
+import { TestClock } from "effect/testing"
 import { AI, LanguageModel } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
@@ -30,7 +31,9 @@ import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { recordingEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
+import { until } from "./fixture/shell-daemon"
 import { tmpdirScoped } from "./fixture/tmpdir"
+import { settle } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 
@@ -118,11 +121,6 @@ const shellCall = (sessions: Session.Interface, sessionID: Session.ID) =>
         ),
       ),
     )
-
-const until = (check: () => boolean) =>
-  Effect.gen(function* () {
-    while (!check()) yield* Effect.sleep(5)
-  })
 
 describe("shell commands across a graceful restart", () => {
   for (const finished of [false, true])
@@ -272,4 +270,79 @@ describe("shell commands across a graceful restart", () => {
           yield* resumed.wait(session.id)
         }),
     )
+
+  it.effect("recovers a foreground shell call when the initial pipe listing times out while keeping Location boot non-blocking", () =>
+    Effect.gen(function* () {
+      const { daemon, llm, project, server } = yield* world
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((tool) => tool.name === "shell") && turns++ === 0
+          ? TestLLM.toolCall("call-retry-restart", "shell", { command: idleCommand })
+          : TestLLM.text("Done", "done"),
+      )
+
+      const first = yield* Scope.make()
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* sessions.create({
+        location: { directory: AbsolutePath.make(project) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+        Effect.provide(Context.get(one, LocationServiceMap.Service).get(session.location)),
+      )
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* until(() => daemon.processes.length === 1 && daemon.waiters(daemon.processes[0]!.id) > 0)
+      const command = daemon.processes[0]!
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+
+      // Wedge Attempt 1 under TestClock so Location boot proves non-blocking while Attempt 1 is frozen, then advance TestClock for Retry 1.
+      const lists = () => daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      daemon.holdList.count = 1
+
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* server(second)
+      const locations = Context.get(two, LocationServiceMap.Service)
+      // Location boot finishes while Attempt 1 is permanently parked on TestClock.
+      yield* Shell.Service.pipe(Effect.provide(locations.get(session.location)))
+      yield* until(() => lists() === before + 1)
+
+      const resuming = yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions.pipe(
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* settle
+      yield* TestClock.adjust("1500 millis")
+      yield* settle
+      yield* TestClock.adjust("500 millis")
+      yield* Fiber.join(resuming)
+      expect(lists()).toBe(before + 2)
+
+      const resumed = Context.get(two, Session.Service)
+      yield* until(() => turns >= 2)
+      const shellID = String(command.pipe?.metadata.id)
+      expect(yield* shellCall(resumed, session.id)).toMatchObject([
+        {
+          id: "call-retry-restart",
+          state: {
+            status: "completed",
+            content: [
+              {
+                type: "text",
+                text: expect.stringContaining(`Command moved to the background (shell ID: ${shellID})`),
+              },
+              { type: "text", text: expect.stringContaining("You will be notified automatically") },
+            ],
+          },
+        },
+      ])
+      yield* resumed.wait(session.id)
+      daemon.exit(command.id, 0)
+      yield* until(() => turns >= 3)
+      yield* resumed.wait(session.id)
+    }),
+  )
 })

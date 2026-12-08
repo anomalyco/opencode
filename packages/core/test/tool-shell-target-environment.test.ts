@@ -125,6 +125,8 @@ const run = (id: Environment.ID, workspaceID?: Workspace.ID) =>
             stop: () => Effect.void,
             remove: () => Effect.void,
             release: () => Effect.void,
+            recovered: Effect.void,
+            isRecovering: () => false,
           }),
         watch: () => Effect.void,
         handoffPrepared: () => false,

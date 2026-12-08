@@ -4,8 +4,10 @@ import { mkdir, writeFile } from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
 import { Effect, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import { makeDaemonTransport } from "../src/persistent-pty/daemon"
 import { frame, listen, pong, temporaryDirectory, terminal, writeRegistration } from "./fixture/persistent-pty-daemon"
+import { settle } from "./lib/clock"
 import { it } from "./lib/effect"
 
 it.live("rediscovers a same-protocol daemon after its registration rotates", () =>
@@ -262,6 +264,59 @@ it.live("starts fresh instead of failing when an inherited registration is gone 
       expect(yield* daemon.handoff).toBeNull()
       expect(yield* daemon.requestIfRunning({ op: "list" })).toBeUndefined()
     }
+  }),
+)
+
+it.effect("propagates pre-owner and post-dispatch timeouts on requestIfRunning instead of treating a hung daemon as stopped", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    let holdOwn = true
+    let owning = false
+    let listed = false
+    yield* listen(
+      socketPath,
+      (_socket, request) => {
+        if (request.op === "ping") return pong
+        listed = true
+        return new Promise(() => {})
+      },
+      {
+        own: () => {
+          owning = true
+          return holdOwn ? new Promise(() => {}) : { type: "owned" }
+        },
+      },
+    )
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+
+    // 1. Timeout during initial ownership claim (`kind: "connect"`) is surfaced, not swallowed as `undefined`.
+    const cold = yield* Effect.flip(daemon.requestIfRunning({ op: "list", mode: "pipe" }, "200 millis")).pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    while (!owning) yield* TestClock.withLive(Effect.sleep("5 millis"))
+    yield* settle
+    yield* TestClock.adjust("200 millis")
+    expect(yield* Fiber.join(cold)).toMatchObject({
+      kind: "connect",
+      message: "PTY ownership claim timed out",
+      timedOut: true,
+    })
+
+    // 2. Timeout after request dispatch (`kind: "response"`) also carries `timedOut: true`.
+    holdOwn = false
+    const warm = yield* Effect.flip(daemon.requestIfRunning({ op: "list", mode: "pipe" }, "200 millis")).pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    while (!listed) yield* TestClock.withLive(Effect.sleep("5 millis"))
+    yield* settle
+    yield* TestClock.adjust("200 millis")
+    expect(yield* Fiber.join(warm)).toMatchObject({
+      kind: "response",
+      message: "opencode-pty request timed out",
+      timedOut: true,
+    })
   }),
 )
 
