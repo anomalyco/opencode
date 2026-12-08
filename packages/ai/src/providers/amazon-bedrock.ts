@@ -5,6 +5,7 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { BedrockAuth, type Credentials } from "../protocols/utils/bedrock-auth.js"
 import { claudeVersion } from "../protocols/utils/claude-model.js"
+import { readNow } from "../api-internal.js"
 import { Provider } from "../provider.js"
 import { ProviderConfigurationError, ProviderID, mergeRequestOptions, type RequestOptions } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
@@ -33,7 +34,8 @@ const mantleMessages = {
 
 /**
  * Amazon Bedrock: Converse on `bedrock-runtime`, and Responses, Chat Completions and Anthropic Messages on Bedrock
- * Mantle. The region and `AWS_BEARER_TOKEN_BEDROCK` are read when a request is sent.
+ * Mantle. The region is read when the provider is made, and both the URL and SigV4 signing use it;
+ * `AWS_BEARER_TOKEN_BEDROCK` is read when a request is sent.
  */
 export const amazonBedrock = (
   input: Provider.Settings<BedrockConverse.OptionsInput> & {
@@ -58,8 +60,11 @@ export const amazonBedrock = (
     readonly topP?: number
   } = {},
 ) => {
-  const { apiKey, auth, baseURL, credentials, profile, region, topP, ...settings } = input
+  const { apiKey, auth, baseURL, credentials, profile, topP, ...settings } = input
   const mode = auth === "bearer" || auth === "sigv4" ? auth : undefined
+  // One region for the host and the signature, so a request is never signed for another region than it is sent to.
+  const configured = BedrockAuth.region({ region: input.region, credentials })
+  const region = Effect.isEffect(configured) ? readNow(configured) : configured
   const host = (name: string, url: (region: string) => string) =>
     Effect.gen(function* () {
       const fail = (message: string) =>
@@ -73,13 +78,11 @@ export const amazonBedrock = (
       )
         return yield* fail(`${name} bearer auth requires apiKey`)
       if (baseURL !== undefined && baseURL !== null) return baseURL
-      const scope = BedrockAuth.region({ region, credentials })
-      return url(Effect.isEffect(scope) ? yield* scope.pipe(Effect.orDie) : scope)
+      return url(region)
     })
-  // Settings that need no check and name their region keep a plain URL.
-  const plain = mode === undefined && (region ?? credentials?.region) !== undefined
+  // Settings that need no check keep a plain URL.
   const at = (name: string, url: (region: string) => string) =>
-    plain ? (baseURL ?? url(region ?? credentials!.region)) : host(name, url)
+    mode === undefined ? (baseURL ?? url(region)) : host(name, url)
   const converse = BedrockAuth.auth({ apiKey, credentials, profile, region }, { mode })
   const mantle = BedrockAuth.auth(
     { apiKey, credentials, profile, region },
