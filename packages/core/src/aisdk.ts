@@ -449,6 +449,8 @@ function gatewayProviderOptions(modelID: ID, settings: Readonly<Record<string, J
   return { gateway: model }
 }
 
+export const CLAUDE_AGENT_PACKAGE = "@opencode/claude-agent"
+
 function providerOptionKey(packageName: string | undefined, providerID: Provider.ID) {
   if (packageName === "@ai-sdk/google") return "google"
   if (packageName === "@ai-sdk/google-vertex") return "vertex"
@@ -461,7 +463,7 @@ function providerOptionKey(packageName: string | undefined, providerID: Provider
   if (packageName === "@openrouter/ai-sdk-provider") return "openrouter"
   if (packageName === "ai-gateway-provider") return "openaiCompatible"
   // Claude Agent runs as the Anthropic provider and reads its own options
-  if (packageName === "@opencode/claude-agent") return Provider.ID.claudeAgent
+  if (packageName === CLAUDE_AGENT_PACKAGE) return Provider.ID.claudeAgent
   if (packageName?.startsWith("@ai-sdk/")) return packageName.slice("@ai-sdk/".length)
   return providerID
 }

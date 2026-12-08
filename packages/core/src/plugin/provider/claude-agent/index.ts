@@ -66,7 +66,7 @@ export const make = (io: ClaudeIO.Interface, registry = ClaudeSessions.registry(
       yield* ClaudeAISDK.register(ctx, sessions)
       yield* ClaudeSessionHooks.register(ctx, login)
       yield* ClaudeInstructions.register(ctx, login)
-      yield* ClaudeWebSearchProvider.register(ctx, io)
+      yield* ClaudeWebSearchProvider.register(ctx, io, login)
     }),
   } satisfies PluginInternal.InternalPlugin)
 

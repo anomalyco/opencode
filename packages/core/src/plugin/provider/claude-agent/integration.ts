@@ -11,31 +11,18 @@ import { ClaudeProvider } from "./provider.js"
 
 export const METHOD_ID = "claude-login"
 
-type Connection = Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>>
-
 // Claude Agent is one of Anthropic's login methods, next to the API key. `source` is Anthropic's active connection
 // while that is the Claude Code login, and the plugin leaves Anthropic alone while it is not.
-export type Login = Effect.Success<ReturnType<typeof login>>
+export type Login = { source: Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>> }
 
-export const active = Effect.fn("ClaudeIntegration.active")(function* (ctx: Context) {
+export const login = Effect.fn("ClaudeIntegration.login")(function* (ctx: Context) {
+  return { source: yield* active(ctx) } satisfies Login
+})
+
+const active = Effect.fn("ClaudeIntegration.active")(function* (ctx: Context) {
   const stored = yield* storedCredential(ctx, ClaudeProvider.ID)
   if (stored.credential?.type !== "external" || stored.credential.methodID !== METHOD_ID) return undefined
   return stored.connection
-})
-
-export const login = Effect.fn("ClaudeIntegration.login")(function* (ctx: Context) {
-  const state: { source: Connection } = { source: yield* active(ctx) }
-  const load = Effect.fn("ClaudeIntegration.load")(function* () {
-    const previous = state.source
-    state.source = yield* active(ctx)
-    return !Equal.equals(previous, state.source)
-  })
-  return {
-    get source() {
-      return state.source
-    },
-    load,
-  }
 })
 
 // The login method only records that the user chose Claude Code. The login itself belongs to `claude`, and the plugin
@@ -67,12 +54,14 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
     Effect.forkScoped,
   )
 
-  // Check again when the user connects. opencode keeps a problem per connection, so a new connection starts with
-  // none, and the user may have just run `claude auth login`.
   yield* ProviderRefresh.onSwitch(
     ClaudeProvider.ID,
     Effect.gen(function* () {
-      if (yield* login.load()) yield* ctx.provider.reload()
+      const previous = login.source
+      login.source = yield* active(ctx)
+      if (!Equal.equals(previous, login.source)) yield* Effect.andThen(ctx.provider.reload(), ctx.websearch.reload())
+      // Check again when the user connects. opencode keeps a problem per connection, so a new connection starts with
+      // none, and the user may have just run `claude auth login`.
       if (login.source) yield* status.refresh()
     }),
   )
