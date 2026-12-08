@@ -7,7 +7,7 @@ use opencode_plugin::slot;
 use opencode_ui::tool_info::{Todo, TodoStatus, parse_todos, todo_marker};
 
 use super::sidebar_mcp::{section, unfolded};
-use super::{hidden, kept};
+use super::{hidden, kept, recent};
 use crate::prelude::*;
 
 pub fn plugin() -> abi::Plugin {
@@ -22,19 +22,17 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     setup.command(Command::new(FOLD), |host, _| {
         host.storage_merge("view", serde_json::Map::from_iter([("open".to_owned(), json!(!unfolded(host)))]));
     });
-    let last: RefCell<Option<Last>> = RefCell::default();
+    let last: RefCell<Vec<Last>> = RefCell::default();
     let surface = Surface::new("todo", Place::Slot(Placement::append(slot::SIDEBAR_CONTENT)), move |cx| {
         let Some(session) = cx.input.slot.as_ref().and_then(|slot| slot.session_id.as_deref()) else {
             return hidden(ROOT);
         };
         let changed = &cx.input.changed;
         let mut last = last.borrow_mut();
-        let fresh = changed.all || changed.local || last.as_ref().is_none_or(|last| last.session != session);
+        let fresh = changed.all || changed.local || last.first().is_none_or(|last| last.session != session);
         // A fresh read keeps the list it read at the tail, while the transcript is away from it.
-        let last = match &mut *last {
-            Some(last) if last.session == session => last,
-            last => last.insert(Last { session: session.to_owned(), boundary: None, input: None, source: None }),
-        };
+        let new = || Last { session: session.to_owned(), boundary: None, input: None, source: None };
+        let last = recent(&mut last, |last| last.session == session, new);
         if !last.update(cx.read, changed, fresh) && !fresh {
             return kept(ROOT);
         }
