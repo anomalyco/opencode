@@ -661,6 +661,7 @@ function modelInfo(
       output: modalities(model.modalities.output),
       temperature: model.capabilities.temperature,
     },
+    reasoning: model.capabilities.reasoning.supported ? model.capabilities.reasoning : undefined,
     variants: [...(input.variants ?? [])],
     time: { released: released(model.release_date) },
     cost: (input.cost ?? cost(model.cost)).map((item) => ({

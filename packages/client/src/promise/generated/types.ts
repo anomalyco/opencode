@@ -200,6 +200,10 @@ export type ModelMediaInput = "assets" | "state" | "root"
 
 export type ToolFreeformFormat = "text" | "regex" | "lark"
 
+export type ModelReasoning =
+  | { supported: false }
+  | { supported: true; toggle?: boolean; effort?: Array<string>; budget?: { min?: number; max?: number } }
+
 export type MoneyUSDPerMillionTokens = number
 
 export type GenerateTextResponse = { data: { text: string } }
@@ -447,10 +451,6 @@ export type McpProtocol = "legacy" | "auto" | "2026-07-28"
 export type ConfigCompactionPercent = string
 
 export type ConfigWorktree = { directory: string }
-
-export type ConfigModelReasoning =
-  | { supported: false }
-  | { supported: true; toggle?: boolean; effort?: Array<string>; budget?: { min?: number; max?: number } }
 
 export type ConfigShellOption = { path: string; name: string; acceptable: boolean }
 
@@ -800,6 +800,15 @@ export type ModelCapabilities = {
   input: Array<string>
   output: Array<string>
   temperature?: boolean
+}
+
+export type ConfigModelCapabilities = {
+  tools?: boolean
+  freeform?: Array<ToolFreeformFormat>
+  input?: Array<string>
+  output?: Array<string>
+  temperature?: boolean
+  reasoning?: ModelReasoning
 }
 
 export type ModelCost = {
@@ -1181,15 +1190,6 @@ export type VcsInfo = { provider?: string; branch: VcsBranch }
 export type WebSearchProvider = { id: WebSearchID; name: string }
 
 export type UsageLimitsGo = { rolling: UsageLimitsMeter; weekly: UsageLimitsMeter; monthly: UsageLimitsMeter }
-
-export type ConfigModelCapabilities = {
-  tools?: boolean
-  freeform?: Array<ToolFreeformFormat>
-  input?: Array<string>
-  output?: Array<string>
-  temperature?: boolean
-  reasoning?: ConfigModelReasoning
-}
 
 export type SessionMessageLocationSwitched = {
   id: SessionMessageID
@@ -2631,6 +2631,7 @@ export type ModelInfo = {
   headers?: { [x: string]: string }
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
+  reasoning?: ModelReasoning
   variants: Array<ModelVariant>
   time: { released: number }
   cost: Array<ModelCost>
