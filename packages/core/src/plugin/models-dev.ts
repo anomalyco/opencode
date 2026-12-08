@@ -3,7 +3,6 @@ import { Integration } from "@opencode/schema/integration"
 import { Provider } from "@opencode/schema/provider"
 import { Effect, Stream } from "effect"
 import { Bus } from "../bus.js"
-import { Flag } from "../flag.js"
 import { Model } from "../model.js"
 import { ModelsDev } from "../models-dev.js"
 
@@ -36,11 +35,7 @@ export const ModelsDevPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const modelsDev = yield* ModelsDev.Service
     const bus = yield* Bus.Service
-    const flags = yield* Flag.Service
-    const get = Effect.suspend(() => {
-      const current = flags.current()
-      return modelsDev.get(current.recommended_api.enabled, current.model_speeds.enabled)
-    })
+    const get = Effect.suspend(() => modelsDev.get())
     // Filtering and definition indexes are shared across Locations. Only Model materialization
     // makes mutable copies, after provider configuration and access have been resolved.
     const loaded = { data: snapshots(yield* get) }
@@ -78,11 +73,6 @@ export const ModelsDevPlugin = define({
       return ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))
     }
     yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
-      Stream.runForEach(() => get.pipe(Effect.flatMap(apply))),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    yield* flags.changes().pipe(
-      Stream.filter((keys) => keys.has("recommended_api") || keys.has("model_speeds")),
       Stream.runForEach(() => get.pipe(Effect.flatMap(apply))),
       Effect.forkScoped({ startImmediately: true }),
     )

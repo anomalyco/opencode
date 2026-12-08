@@ -965,7 +965,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode холбогдлоо",
   "provider.connect.console.noModels":
     "Таны бүртгэл холбогдсон ч энэ Console ажлын талбарт боломжтой загвар алга. Console дээр тохиргоог нь шалгаад шинэчилнэ үү.",
-  "provider.connect.console.modelsLoading": "Таны загварууд ачаалагдсаар байна. Дахин шалгахын тулд шинэчилнэ үү.",
   "provider.connect.console.refresh": "Загваруудыг шинэчлэх",
   "provider.connect.console.openingBrowser": "Хөтөч нээж байна",
   "provider.connect.remote.label": "{{server}} дээр",
@@ -1385,8 +1384,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Одоо {{account}}-ийг ашиглаж байна.",
   "settings.providers.account.removed.title": "{{account}}-ийг хаслаа",
   "settings.providers.account.removed.description": "{{provider}} энэ бүртгэлийг цаашид ашиглахгүй.",
-  "settings.providers.console.available.one": "{{count}} үйлчилгээ үзүүлэгч боломжтой",
-  "settings.providers.console.available.other": "{{count}} үйлчилгээ үзүүлэгч боломжтой",
   "settings.providers.tag.account": "Бүртгэл",
   "settings.models.enableAll": "Бүх загварыг идэвхжүүлэх",
   "settings.models.disableAll": "Бүх загварыг идэвхгүй болгох",

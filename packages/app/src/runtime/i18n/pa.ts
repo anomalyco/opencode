@@ -968,7 +968,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode جڑ گیا",
   "provider.connect.console.noModels":
     "تہاڈا اکاؤنٹ جڑ گیا اے، پر ایس Console ورک سپیس وچ کوئی ماڈل دستیاب نئیں۔ Console وچ ایہدا سیٹ اپ چیک کرو، فیر ریفریش کرو۔",
-  "provider.connect.console.modelsLoading": "تہاڈے ماڈل ہلے لوڈ ہو رہے نیں۔ فیر چیک کرن لئی ریفریش کرو۔",
   "provider.connect.console.refresh": "ماڈل ریفریش کرو",
   "provider.connect.console.openingBrowser": "براؤزر کھل رہیا اے",
   "provider.connect.remote.label": "⁨{{server}}⁩ تے",
@@ -1380,8 +1379,6 @@ export const dict = {
   "settings.providers.account.switched.description": "ہن ⁨{{account}}⁩ ورتیا جا رہیا اے۔",
   "settings.providers.account.removed.title": "⁨{{account}}⁩ ہٹا دتا گیا",
   "settings.providers.account.removed.description": "⁨{{provider}}⁩ ہن ایہہ اکاؤنٹ نئیں ورتے گا۔",
-  "settings.providers.console.available.one": "⁨{{count}}⁩ پرووائیڈر دستیاب",
-  "settings.providers.console.available.other": "⁨{{count}}⁩ پرووائیڈر دستیاب",
   "settings.providers.tag.account": "اکاؤنٹ",
   "settings.models.enableAll": "سارے ماڈل چالو کرو",
   "settings.models.disableAll": "سارے ماڈل بند کرو",

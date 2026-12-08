@@ -1,10 +1,9 @@
 import { Effect, Schema, SchemaGetter } from "effect"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { LLMEvent, Usage, type FinishReasonDetails, type LLMRequest } from "../schema/index.js"
-import { JsonObject, ProviderShared } from "./shared.js"
+import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
 
@@ -19,52 +18,24 @@ const Options = Schema.Struct({
     }),
   ),
 })
-export type ProviderOptionsInput = Schema.Schema.Type<typeof Options>
+export type NativeOptionsInput = Schema.Schema.Type<typeof Options>
 
-const Content = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("thinking"), thinking: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("image_url"), image_url: Schema.Struct({ url: Schema.String }) }),
-])
-const ToolCall = Schema.Struct({
-  id: Schema.String,
-  type: Schema.Literal("function"),
-  function: Schema.Struct({ name: Schema.String, arguments: Schema.String }),
-})
-const Message = Schema.Struct({
-  role: Schema.Literals(["system", "user", "assistant", "tool"]),
-  content: Schema.optional(Schema.Union([Schema.String, Schema.Array(Content)])),
-  tool_calls: Schema.optional(Schema.Array(ToolCall)),
-  tool_call_id: Schema.optional(Schema.String),
-  tool_plan: Schema.optional(Schema.String),
-})
-const Body = Schema.Struct({
-  model: Schema.String,
-  messages: Schema.Array(Message),
-  stream: Schema.Literal(true),
-  tools: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        type: Schema.Literal("function"),
-        function: Schema.Struct({
-          name: Schema.String,
-          description: Schema.optional(Schema.String),
-          parameters: JsonObject,
-        }),
-      }),
-    ),
-  ),
-  tool_choice: Schema.optional(Schema.Literals(["NONE", "REQUIRED"])),
-  thinking: Schema.optional(Schema.Struct({ type: Schema.String, token_budget: Schema.optional(Schema.Number) })),
-  max_tokens: Schema.optional(Schema.Number),
-  temperature: Schema.optional(Schema.Number),
-  p: Schema.optional(Schema.Number),
-  k: Schema.optional(Schema.Number),
-  seed: Schema.optional(Schema.Number),
-  stop_sequences: Schema.optional(Schema.Array(Schema.String)),
-  frequency_penalty: Schema.optional(Schema.Number),
-  presence_penalty: Schema.optional(Schema.Number),
-})
+type Content =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "thinking"; readonly thinking: string }
+  | { readonly type: "image_url"; readonly image_url: { readonly url: string } }
+type ToolCall = {
+  readonly id: string
+  readonly type: "function"
+  readonly function: { readonly name: string; readonly arguments: string }
+}
+type Message = {
+  readonly role: "system" | "user" | "assistant" | "tool"
+  readonly content?: string | ReadonlyArray<Content>
+  readonly tool_calls?: ReadonlyArray<ToolCall>
+  readonly tool_call_id?: string
+  readonly tool_plan?: string
+}
 const TokenCounts = Schema.Struct({
   input_tokens: Schema.optional(Schema.Number),
   output_tokens: Schema.optional(Schema.Number),
@@ -144,9 +115,9 @@ type State = {
 const TOOL_CHOICE = { auto: undefined, none: "NONE", required: "REQUIRED", tool: "REQUIRED" } as const
 
 const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
-  const messages: (typeof Message.Type)[] = request.system.length
+  const messages: Message[] = request.system.length
     ? [
         {
           role: "system",
@@ -172,8 +143,8 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
       }
       continue
     }
-    const content: (typeof Content.Type)[] = []
-    const calls: (typeof ToolCall.Type)[] = []
+    const content: Content[] = []
+    const calls: ToolCall[] = []
     const plans: string[] = []
     for (const part of message.content) {
       if (part.type === "text") {
@@ -181,7 +152,7 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
         continue
       }
       if (message.role === "assistant" && part.type === "reasoning") {
-        if (part.providerMetadata?.cohere?.toolPlan === true) plans.push(part.text)
+        if (part.native?.cohere?.toolPlan === true) plans.push(part.text)
         else content.push({ type: "thinking", thinking: part.text })
         continue
       }
@@ -246,20 +217,20 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
   }
 })
 
-const finishReason = (raw: string): FinishReasonDetails => {
+const finishDetails = (raw: string): FinishDetails => {
   switch (raw) {
     case "COMPLETE":
     case "STOP_SEQUENCE":
-      return { normalized: "stop", raw }
+      return { reason: "stop", raw }
     case "MAX_TOKENS":
-      return { normalized: "length", raw }
+      return { reason: "length", raw }
     case "TOOL_CALL":
-      return { normalized: "tool-calls", raw }
+      return { reason: "tool-calls", raw }
     case "ERROR":
     case "TIMEOUT":
-      return { normalized: "error", raw }
+      return { reason: "error", raw }
     default:
-      return { normalized: "unknown", raw }
+      return { reason: "unknown", raw }
   }
 }
 
@@ -271,15 +242,15 @@ const mapUsage = (usage: typeof NativeUsage.Type) =>
     cacheReadInputTokens: usage.cached_tokens,
     reasoningTokens: usage.tokens?.reasoning_tokens,
     totalTokens: ProviderShared.totalTokens(usage.tokens?.input_tokens, usage.tokens?.output_tokens, undefined),
-    providerMetadata: { cohere: usage },
+    native: { cohere: usage },
   })
 
 // Lifecycle deltas open blocks on demand and ends are no-ops for closed blocks, so content-start needs no handling.
 const step = Effect.fnUntraced(function* (state: State, event: Event) {
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   switch (event.type) {
     case "message-start":
-      return [{ ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }, events] as const
+      return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, events] as const
     case "content-delta": {
       const id = String(event.index)
       const content = event.delta.message.content
@@ -322,7 +293,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
       const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
       events.push(...pending.events)
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
-        reason: finishReason(event.delta.finish_reason),
+        ...finishDetails(event.delta.finish_reason),
         usage: event.delta.usage && mapUsage(event.delta.usage),
       })
       return [{ tools: pending.tools, lifecycle, finished: true }, events] as const
@@ -334,7 +305,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
 
 export const protocol = Protocol.make({
   id: ADAPTER,
-  body: { schema: Body, from: fromRequest },
+  body: { from: fromRequest },
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (): State => ({ lifecycle: Lifecycle.initial(), tools: ToolStream.empty(), finished: false }),
@@ -342,12 +313,14 @@ export const protocol = Protocol.make({
     terminal: (event) => event.type === "message-end",
   },
 })
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "cohere",
-  providerMetadataKey: "cohere",
+
+/** Cohere's native v2 Chat API. */
+export const api = Api.http({
+  name: "cohere-chat",
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path("/chat", { baseURL: DEFAULT_BASE_URL }),
+  path: "/chat",
   framing: Framing.sse,
 })
+
 export * as CohereChat from "./cohere-chat.js"

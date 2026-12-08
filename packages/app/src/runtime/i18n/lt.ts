@@ -976,7 +976,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode prijungtas",
   "provider.connect.console.noModels":
     "Paskyra prijungta, tačiau šioje Console darbo srityje nėra pasiekiamų modelių. Patikrinkite jos sąranką Console, tada atnaujinkite.",
-  "provider.connect.console.modelsLoading": "Modeliai dar įkeliami. Atnaujinkite, kad patikrintumėte dar kartą.",
   "provider.connect.console.refresh": "Atnaujinti modelius",
   "provider.connect.console.openingBrowser": "Atveriama naršyklė",
   "provider.connect.remote.label": "serveryje {{server}}",
@@ -1412,10 +1411,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Dabar naudojama {{account}}.",
   "settings.providers.account.removed.title": "{{account}} pašalinta",
   "settings.providers.account.removed.description": "{{provider}} nebenaudos šios paskyros.",
-  "settings.providers.console.available.one": "Pasiekiamas {{count}} teikėjas",
-  "settings.providers.console.available.few": "Pasiekiami {{count}} teikėjai",
-  "settings.providers.console.available.many": "Pasiekiama {{count}} teikėjo",
-  "settings.providers.console.available.other": "Pasiekiama {{count}} teikėjų",
   "settings.providers.tag.account": "Paskyra",
   "settings.models.enableAll": "Įjungti visus modelius",
   "settings.models.disableAll": "Išjungti visus modelius",

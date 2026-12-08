@@ -59,11 +59,13 @@ struct RowSettings {
     tps: bool,
     turn_tokens: Option<TurnTokens>,
     image_preview: bool,
+    /// The `rich_media` flag.
+    rich_media: bool,
     hide_thinking: bool,
 }
 
 impl RowSettings {
-    fn read(config: &Resolved) -> Self {
+    fn read(config: &Resolved, rich_media: bool) -> Self {
         let session = config.info.session.clone().unwrap_or_default();
         Self {
             conceal: session.markdown.unwrap_or(MarkdownMode::Rendered) == MarkdownMode::Rendered,
@@ -74,7 +76,8 @@ impl RowSettings {
                 .as_ref()
                 .and_then(|debug| debug.turn_tokens)
                 .filter(|tokens| *tokens != TurnTokens::Enabled(false)),
-            image_preview: session.image_preview.unwrap_or(false),
+            image_preview: crate::media::transcript_media(&config.info, rich_media),
+            rich_media,
             hide_thinking: session.thinking.unwrap_or(Visibility::Hide) == Visibility::Hide,
         }
     }
@@ -87,6 +90,8 @@ struct Inner {
     hint_row: View,
     background: background::Hint,
     revert: revert::Banner,
+    /// The open group's header over the first line, while the real one is above the view.
+    stuck: grouping::Stuck,
     limits: errors::LimitWatch,
     tui: Weak<Tui>,
     this: Weak<Inner>,
@@ -113,6 +118,8 @@ struct Hooks {
     settings: Option<Disposer>,
     /// The terminal resize handler, which pins the reader's row before the layout.
     resize: Option<HandlerId>,
+    /// The layout handler, which places the pinned group header.
+    layout: Option<HandlerId>,
     /// The plugin viewport.
     published: Option<opencode_plugin::behave::Publication>,
 }
@@ -122,7 +129,7 @@ impl Drop for Inner {
         let hooks = self.hooks.get_mut();
         if let Some(tui) = self.tui.upgrade() {
             dispose(&tui, hooks.layer.take());
-            if let Some(id) = hooks.resize.take() {
+            for id in [hooks.resize.take(), hooks.layout.take()].into_iter().flatten() {
                 tui.app.remove_handler(id);
             }
             let dropped = self.rows.get_mut().len() + self.find_pinned.get_mut().len();
@@ -167,6 +174,8 @@ struct Model {
     resize: Option<ResizePin>,
     /// Monotonic counter identifying the active [`ResizePin`] across `after_layout` callbacks.
     resize_gen: u64,
+    /// Counts the times a toggle stopped following, so only the latest one's release after layout follows again.
+    holds: u64,
     /// The height of the rows dropped since the last layout, and the frame number then. The content's rect still
     /// counts them, so a pin set before the next layout takes them off.
     dropped: Option<(u64, f32)>,
@@ -213,8 +222,10 @@ pub enum RowEvent {
     Switched(MessageKey),
     /// A claimed row whose top is at `top` on screen changed height by `grown`.
     Reflowed { top: f64, grown: f32 },
-    /// The reader opened or closed a group.
-    Toggled,
+    /// The reader opened or closed a group, whose header keeps its line if it is given.
+    Toggled(Option<grouping::GroupId>),
+    /// A top-level group's body was laid out, so the group's header and body have their places in this layout round.
+    Placed,
 }
 
 /// Where rows send their [`RowEvent`]s.
@@ -391,6 +402,7 @@ impl Transcript {
             // The rows are a plain column (no grow, auto margin, or percent height), so a frame lays out only the rows
             // that changed.
             .layout_mode(LayoutMode::List);
+        crate::media::Media::watch_scroll(tui, &scroll);
         let hint = Text::new(app, "Loading session history…").fg(theme.text.feedback.info.base).visible(false);
         let status = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&hint);
         let root = View::new(app).column().grow(1.0).basis(Length::Auto).min_height(0).child(&scroll).child(&status);
@@ -398,6 +410,9 @@ impl Transcript {
         let revert = revert::Banner::new(tui, &theme);
         scroll.add(background.root());
         scroll.add(revert.root());
+        // In the box's wrapper, which does not scroll: the wheel over it still reaches the box.
+        let stuck = grouping::Stuck::new(app, tui.live_theme());
+        scroll.wrapper_view().add(stuck.root());
         let inner = Rc::new_cyclic(|this| Inner {
             root,
             scroll,
@@ -405,6 +420,7 @@ impl Transcript {
             hint_row: status.clone(),
             background,
             revert,
+            stuck,
             limits: errors::LimitWatch::default(),
             tui: tui.weak(),
             this: this.clone(),
@@ -412,7 +428,10 @@ impl Transcript {
             claims: crate::plugins::host::tool_claims(tui),
             groups: grouping::Settings::new(&tui.settings.info()),
             toggles: Toggles::default(),
-            model: RefCell::new(Model { settings: RowSettings::read(&tui.config()), ..Model::default() }),
+            model: RefCell::new(Model {
+                settings: RowSettings::read(&tui.config(), tui.rich_media()),
+                ..Model::default()
+            }),
             look: RefCell::new(Look { paint: Rc::new(Paint::new(theme)), keys: (u64::MAX, Rc::default()) }),
             rows: RefCell::default(),
             find_pinned: RefCell::default(),
@@ -662,6 +681,7 @@ impl Transcript {
         self.0.hint.fg(paint.theme.text.feedback.info.base);
         self.0.background.restyle(&paint.theme);
         self.0.revert.restyle(&paint.theme);
+        self.0.stuck.restyle();
         self.0.each_row(tui, Row::restyle, false);
     }
 
@@ -771,6 +791,16 @@ impl Transcript {
 
     pub fn at_end(&self) -> bool {
         self.0.model.borrow().at_end()
+    }
+
+    /// Whether the first line shows an open group's header, which [`Self::collapse_group`] closes.
+    pub fn collapsible(&self) -> bool {
+        self.0.stuck.group().is_some()
+    }
+
+    /// Closes the open group the first line shows, as a click on that line does.
+    pub fn collapse_group(&self, tui: &Tui) {
+        self.0.unstick(tui);
     }
 
     /// Near the bottom of the mounted rows, mounts newer ones and drops the rows far above the view.
@@ -1009,13 +1039,98 @@ impl Inner {
                     self.scroll.scroll_by(0.0, f64::from(grown));
                 }
             }
-            RowEvent::Toggled => {
+            RowEvent::Toggled(held) => {
                 if let Some(session) = self.model.borrow().session.as_ref() {
                     tui.tabs.set_expanded_groups(&session.0, self.groups.expanded.borrow().clone());
                 }
+                if let Some(group) = held {
+                    self.keep_header(&tui, group);
+                }
                 self.render(&tui, |_| true);
             }
+            RowEvent::Placed => self.update_stuck(),
         }
+    }
+
+    /// Keeps a toggled group's header on its line through the render that opens or closes it (`scroll.anchor`): the
+    /// view stops following the bottom, so the body opens below the header, and the window stops following the tail,
+    /// whose start moves with the group's weight and would drop the rows above. Once that is laid out, a view left at
+    /// the bottom follows it again, as the anchor's release does. A group that ends the transcript, while the reader
+    /// follows the bottom, opens there instead, followed.
+    fn keep_header(&self, tui: &Tui, group: grouping::GroupId) {
+        let model = self.model.borrow();
+        let last = model.specs.iter().rfind(|spec| !matches!(spec, Spec::Footer(_) | Spec::TurnUsage { .. }));
+        let ending = last.is_some_and(|spec| spec.key() == RowKey::Group(group));
+        let (_, top) = self.scroll.scroll_position();
+        let bottom = f64::from((self.scroll.content_view().rect().height - self.scroll.rect().height).max(0.0));
+        if ending && top >= bottom.floor() && model.at_end() && !model.navigating {
+            return;
+        }
+        drop(model);
+        self.stop_following(tui);
+    }
+
+    /// Stops following the bottom and the tail until the next layout, after which a view at the bottom follows again.
+    fn stop_following(&self, tui: &Tui) {
+        let mut model = self.model.borrow_mut();
+        model.start = model.held();
+        model.holds += 1;
+        let hold = model.holds;
+        drop(model);
+        self.scroll.sticky(false);
+        crate::routes::session::scroll::after_layout(
+            &tui.app,
+            bind!(self.this, |inner| {
+                let Some(tui) = inner.tui.upgrade() else { return };
+                if inner.model.borrow().holds != hold {
+                    return;
+                }
+                Transcript(inner.clone()).follow(&tui, true);
+                if inner.model.borrow().start == Start::Tail && !inner.resizing() {
+                    inner.scroll.sticky(true);
+                }
+            }),
+        );
+    }
+
+    /// Shows the open group whose header is above the view and whose body reaches into it on the first line, or hides
+    /// the line. The rows are in order, so the walk stops at the first group row that starts in the view.
+    fn update_stuck(&self) {
+        let (_, top) = self.scroll.scroll_position();
+        let origin = self.scroll.content_view().rect().screen_y;
+        let rows = self.rows.borrow();
+        let model = self.model.borrow();
+        let groups = model.mounted.iter().filter(|key| matches!(key, RowKey::Group(_))).filter_map(|key| rows.get(key));
+        let mut stuck = None;
+        for row in groups {
+            if row.wrapper.rect().screen_y - origin > top {
+                break;
+            }
+            let Body::Group(view) = &row.body else { continue };
+            if let Some(open) = view.open().filter(|open| open.top - origin < top && open.end - origin > top) {
+                stuck = Some(open);
+                break;
+            }
+        }
+        let left = self.scroll.wrapper_view().rect().screen_x;
+        self.stuck.show(stuck.map(|open| {
+            let indent = open.x - left;
+            (open, indent)
+        }));
+    }
+
+    /// Closes the group the first line shows, with its header on that line: the view moves to the header before the
+    /// body goes, so it clamps only when too little follows the header to fill the view.
+    fn unstick(&self, tui: &Tui) {
+        let Some(group) = self.stuck.group() else { return };
+        let view = match self.rows.borrow().get(&RowKey::Group(group)).map(|row| &row.body) {
+            Some(Body::Group(view)) => view.clone(),
+            _ => return,
+        };
+        let Some(open) = view.open() else { return };
+        self.stop_following(tui);
+        self.scroll.scroll_to(0.0, open.top - self.scroll.content_view().rect().screen_y);
+        view.close();
     }
 
     /// The row `saveScrollAnchor` keeps and its distance below the view's top.
@@ -1173,7 +1288,7 @@ impl Inner {
     fn install(&self, tui: &Tui) {
         let weak = self.this.clone();
         let settings = tui.settings.subscribe(bind!(weak, |inner, tui| {
-            let view = RowSettings::read(&tui.config());
+            let view = RowSettings::read(&tui.config(), tui.rich_media());
             let before = std::mem::replace(&mut inner.model.borrow_mut().settings, view);
             let groups = inner.groups.read(&tui.settings.info());
             if before.hide_thinking != view.hide_thinking {
@@ -1245,9 +1360,25 @@ impl Inner {
                 inner.scroll.scroll_by(0.0, f64::from(grown));
             }
         }));
+        // The pinned header follows what the view shows: after a frame's layout changed (rows mounted, opened, closed or
+        // grown, the view followed new rows, the terminal resized), on a scroll below, and when a group's body is laid
+        // out (`RowEvent::Placed`). The first two can run in a layout round before a group that grew has its new place,
+        // and the round may end without another layout change, so the group's own resize places it too.
+        let layout = tui.app.on_layout_changed(bind!(self.this, |inner, _, _, _| inner.update_stuck()));
+        self.hooks.borrow_mut().layout = Some(layout);
+        let weak = self.this.clone();
+        self.stuck.root().on_click(bind!(weak, |inner, cx, _| {
+            if cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
+                return;
+            }
+            if let Some(tui) = inner.tui.upgrade() {
+                inner.unstick(&tui);
+            }
+        }));
         // Explicit user moves via scrollbar or box keys release any active resize anchor.
         let weak = self.this.clone();
         self.scroll.on_scroll(bind!(weak, |inner, _, event| {
+            inner.update_stuck();
             if matches!(event.cause, ScrollCause::Wheel | ScrollCause::Key | ScrollCause::Pointer) {
                 Transcript(inner).clear_resize_pin();
             }
@@ -1639,6 +1770,7 @@ impl Inner {
             keys,
             directory: info.map(|info| info.location.directory.as_str()),
             image_preview: view.image_preview,
+            rich_media: view.rich_media,
             session: visible.session,
             agents: catalogs.and_then(|data| data.agent.as_deref()).unwrap_or_default(),
             models: catalogs.and_then(|data| data.model.as_deref()).unwrap_or_default(),
@@ -2109,7 +2241,10 @@ pub struct Context<'a> {
     pub tps: bool,
     /// `debug.turn_tokens` is `verbose`.
     pub verbose_tokens: bool,
+    /// Whether the transcript shows images, and with rich media the files tools return (`useTranscriptMedia`).
     pub image_preview: bool,
+    /// The `rich_media` flag: images and videos show as media tiles.
+    pub rich_media: bool,
     pub directory: Option<&'a str>,
     pub mode: ThemeMode,
     pub width: u16,

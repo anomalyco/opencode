@@ -1,11 +1,10 @@
 export * as PermissionSaved from "./saved.js"
 
 import { eq } from "drizzle-orm"
-import { Cause, Context, DateTime, Effect, Layer, Schema } from "effect"
-import { isSqlError } from "effect/sql/SqlError"
-import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
+import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import type { Project } from "@opencode/schema/project"
 import { Database } from "../database/database.js"
+import { isUniqueViolation } from "../database/errors.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { PermissionTable } from "./sql.js"
 import { PermissionSaved } from "@opencode/schema/permission-saved"
@@ -115,16 +114,6 @@ const layer = Layer.effect(
     return Service.of({ list, add, update, remove })
   }),
 )
-
-// Durable Object SQLite throws a plain Error without SQLite codes, so its unique violation is only in the message.
-const isUniqueViolation = (error: EffectDrizzleQueryError) => {
-  const sql = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause
-  if (!isSqlError(sql)) return false
-  return (
-    sql.reason._tag === "UniqueViolation" ||
-    (sql.reason.cause instanceof Error && sql.reason.cause.message.includes("SQLITE_CONSTRAINT_UNIQUE"))
-  )
-}
 
 const info = (row: typeof PermissionTable.$inferSelect): Info => ({
   id: row.id,

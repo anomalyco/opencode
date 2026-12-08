@@ -1,5 +1,6 @@
 export * as SessionRunCoordinator from "./run-coordinator.js"
 
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
 import type { Promotable } from "./inbox.js"
 
@@ -11,8 +12,11 @@ export interface Coordinator<Key, E, Reason = never> {
   readonly draining: Effect.Effect<ReadonlySet<Key>>
   /** Checks ownership for one key, including cleanup and terminal settlement. */
   readonly isActive: (key: Key) => Effect.Effect<boolean>
-  /** Starts an execution while idle, or joins the active execution and returns its exit. */
-  readonly run: (key: Key) => Effect.Effect<void, E>
+  /**
+   * Starts an execution while idle, or joins the active execution and returns its exit.
+   * `continued` starts it inside an interrupted turn instead of at fresh work.
+   */
+  readonly run: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<void, E>
   /** Rings the doorbell: an idle key starts an execution; an active one drains again before settling. */
   readonly wake: (key: Key, scope?: Promotable) => Effect.Effect<void>
   /**
@@ -57,7 +61,7 @@ type Execution<E, Reason> = {
  * ```
  */
 export const make = <Key, E, Reason = never>(options: {
-  readonly drain: (key: Key, force: boolean, scope: Promotable) => Effect.Effect<void, E>
+  readonly drain: (key: Key, force: boolean, scope: Promotable, continued: boolean) => Effect.Effect<void, E>
   /** Runs once when a process-local busy period begins, before its first drain. */
   readonly started?: (key: Key) => Effect.Effect<void>
   /**
@@ -68,22 +72,27 @@ export const make = <Key, E, Reason = never>(options: {
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
-    const fork = yield* FiberSet.makeRuntime<never, void, never>()
+    const fork = yield* FiberSet.makeRuntime<never, void, never>().pipe(withoutParentSpan)
 
-    const loop = (key: Key, execution: Execution<E, Reason>, force: boolean): Effect.Effect<void, E> =>
-      Effect.suspend(() => options.drain(key, force, execution.scope)).pipe(
+    const loop = (
+      key: Key,
+      execution: Execution<E, Reason>,
+      force: boolean,
+      continued: boolean,
+    ): Effect.Effect<void, E> =>
+      Effect.suspend(() => options.drain(key, force, execution.scope, continued)).pipe(
         Effect.andThen(
           Effect.suspend(() => {
             if (execution.stopping || execution.pendingWake === undefined) return Effect.void
             execution.scope = execution.pendingWake
             execution.pendingWake = undefined
             // Trampoline so drains that complete synchronously cannot grow the stack.
-            return Effect.yieldNow.pipe(Effect.andThen(loop(key, execution, false)))
+            return Effect.yieldNow.pipe(Effect.andThen(loop(key, execution, false, false)))
           }),
         ),
       )
 
-    const start = (key: Key, force: boolean, scope: Promotable) => {
+    const start = (key: Key, force: boolean, scope: Promotable, continued = false) => {
       const execution: Execution<E, Reason> = {
         done: Deferred.makeUnsafe<void, E>(),
         scope,
@@ -96,7 +105,7 @@ export const make = <Key, E, Reason = never>(options: {
       execution.owner = fork(
         Effect.yieldNow.pipe(
           Effect.andThen(Effect.uninterruptible(options.started?.(key) ?? Effect.void)),
-          Effect.andThen(loop(key, execution, force)),
+          Effect.andThen(loop(key, execution, force, continued)),
           Effect.onExit((exit) =>
             Effect.sync(() => {
               execution.owner = undefined
@@ -120,16 +129,18 @@ export const make = <Key, E, Reason = never>(options: {
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
 
-    const run = (key: Key): Effect.Effect<void, E> =>
+    const run = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<void, E> =>
       Effect.suspend(() => {
         const execution = executions.get(key)
         if (execution !== undefined) {
-          // A stopping execution refuses joiners: wait out its cleanup, then run fresh.
-          if (execution.stopping)
-            return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key)))
+          // A stopping execution refuses joiners, and so does one whose drains already ended: its settled hook has
+          // decided and reported its outcome without this caller's work. Wait it out, then run fresh, joining the
+          // successor a late doorbell starts.
+          if (execution.stopping || execution.owner === undefined)
+            return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions)))
           return Deferred.await(execution.done)
         }
-        return Deferred.await(start(key, true, "input").done)
+        return Deferred.await(start(key, true, "input", runOptions?.continued).done)
       })
 
     const wake = (key: Key, scope: Promotable = "input") =>

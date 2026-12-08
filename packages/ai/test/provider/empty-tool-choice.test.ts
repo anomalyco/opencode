@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import { Auth } from "../../src/route/auth.js"
@@ -9,10 +9,12 @@ import { it } from "../lib/effect.js"
 
 const tool = { name: "lookup", description: "Look up a value", inputSchema: { type: "object", properties: {} } }
 
-for (const route of [OpenAIChat.route, OpenAIResponses.route]) {
-  const model = route
-    .with({ endpoint: { baseURL: "https://api.openai.test/v1" }, auth: Auth.bearer("test") })
-    .model({ id: "gpt-4.1-mini" })
+for (const api of [OpenAIChat.api, OpenAIResponses.api]) {
+  const model = LanguageModel.make({
+    id: "gpt-4.1-mini",
+    provider: "openai",
+    api: api.with({ baseURL: "https://api.openai.test/v1", auth: Auth.bearer("test") }),
+  })
 
   for (const choice of [
     { type: "auto" },
@@ -20,25 +22,36 @@ for (const route of [OpenAIChat.route, OpenAIResponses.route]) {
     { type: "required" },
     { type: "tool", name: "lookup" },
   ] as const) {
-    it.effect(`${route.id} omits ${choice.type} tool choice without active tools`, () =>
-      Effect.gen(function* () {
-        for (const messages of [
-          [Message.user("Say OK.")],
-          [
-            Message.user("Look up the value."),
-            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
-            Message.tool({ id: "call_1", name: "lookup", result: "OK", resultType: "text" }),
-          ],
-        ]) {
-          const prepared = yield* compileRequest(
-            ai.request({ model, messages, tools: [], toolChoice: choice, cache: "none" }),
-          )
-          expect(prepared.body.tool_choice).toBeUndefined()
-        }
-      }),
+    it.effect(
+      `${api.name} ${choice.type === "tool" ? "rejects" : "omits"} ${choice.type} tool choice without active tools`,
+      () =>
+        Effect.gen(function* () {
+          for (const messages of [
+            [Message.user("Say OK.")],
+            [
+              Message.user("Look up the value."),
+              Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+              Message.tool({ id: "call_1", name: "lookup", result: "OK", resultType: "text" }),
+            ],
+          ]) {
+            const compiled = compileRequest(
+              ai.request({ model, messages, tools: [], toolChoice: choice, cache: "none" }),
+            )
+            if (choice.type === "tool") {
+              // A forced name must be one of the request's tools.
+              const error = yield* compiled.pipe(Effect.flip)
+              expect(error.reason).toMatchObject({
+                _tag: "InvalidRequest",
+                message: 'Tool choice names "lookup", which is not one of the request\'s tools',
+              })
+              continue
+            }
+            expect((yield* compiled).body.tool_choice).toBeUndefined()
+          }
+        }),
     )
 
-    it.effect(`${route.id} preserves ${choice.type} tool choice with active tools`, () =>
+    it.effect(`${api.name} preserves ${choice.type} tool choice with active tools`, () =>
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
           ai.request({ model, prompt: "Look up the value.", tools: [tool], toolChoice: choice }),
@@ -46,7 +59,7 @@ for (const route of [OpenAIChat.route, OpenAIResponses.route]) {
         expect(prepared.body.tool_choice).toEqual(
           choice.type !== "tool"
             ? choice.type
-            : route.id === "openai-chat"
+            : api.name === "chat-completions"
               ? { type: "function", function: { name: "lookup" } }
               : { type: "function", name: "lookup" },
         )
@@ -57,9 +70,11 @@ for (const route of [OpenAIChat.route, OpenAIResponses.route]) {
 
 it.effect("OpenAI Responses omits allowed tool choice without tool definitions", () =>
   Effect.gen(function* () {
-    const model = OpenAIResponses.route
-      .with({ endpoint: { baseURL: "https://api.openai.test/v1" }, auth: Auth.bearer("test") })
-      .model({ id: "gpt-4.1-mini" })
+    const model = LanguageModel.make({
+      id: "gpt-4.1-mini",
+      provider: "openai",
+      api: OpenAIResponses.api.with({ baseURL: "https://api.openai.test/v1", auth: Auth.bearer("test") }),
+    })
     for (const tools of [[], [tool]]) {
       const prepared = yield* compileRequest(
         ai.request({
@@ -67,7 +82,7 @@ it.effect("OpenAI Responses omits allowed tool choice without tool definitions",
           prompt: "Look up the value.",
           tools,
           toolChoice: "required",
-          providerOptions: { allowedTools: { mode: "required", toolNames: ["lookup"] } },
+          native: { allowedTools: { mode: "required", toolNames: ["lookup"] } },
         }),
       )
       expect(prepared.body.tool_choice).toEqual(

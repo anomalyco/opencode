@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
-import { ConfigToolOutputPlugin } from "@opencode/core/config/plugin/tool-output"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ToolOutput } from "@opencode/core/tool-output"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigToolOutput } from "@opencode/schema/config/tool-output"
 import { Global } from "@opencode/util/global"
@@ -14,7 +14,7 @@ import { withTempDir } from "../fixture/tmpdir"
 import { it } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
 
-describe("ConfigToolOutputPlugin.Plugin", () => {
+describe("ConfigObservers.toolOutput", () => {
   it.live("applies limits and reloads changed config", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
@@ -28,7 +28,7 @@ describe("ConfigToolOutputPlugin.Plugin", () => {
             info: new Info({ tool_output: new ConfigToolOutput.Info({ max_lines: 1 }) }),
           }),
         ])
-        yield* ConfigToolOutputPlugin.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+        yield* ConfigObservers.toolOutput.effect(yield* PluginHost.make(plugins, "test"))
 
         expect((yield* output.truncate({ content: [{ type: "text", text: "one\ntwo" }] })).metadata?.truncated).toBe(
           true,

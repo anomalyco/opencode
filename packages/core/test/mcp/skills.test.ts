@@ -1,14 +1,20 @@
+import path from "node:path"
 import { describe, expect, test } from "bun:test"
 import { Mcp } from "@opencode/core/mcp/index"
 import type { McpClient } from "@opencode/core/mcp/client"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { McpSkillPlugin } from "@opencode/core/plugin/mcp-skill"
 import { Skill } from "@opencode/core/skill"
+import { Agent } from "@opencode/schema/agent"
 import { Effect, Layer } from "effect"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
-import { remote, until, world } from "./harness"
+import { remote, until, world, worldWith, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
+const deploy = Skill.ID.make("team:deploy")
+const listed = (place: Place) => place.skills.list().pipe(Effect.map((list) => list.map((skill) => skill.id)))
 
 describe("McpSkillPlugin.parseEntry", () => {
   const server = Mcp.ServerName.make("team")
@@ -91,7 +97,7 @@ describe("MCP skills", () => {
       }),
     )
 
-  it.live("resolve a skill the server confirms by URI, ask once per version, and refuse files that changed", () =>
+  it.live("resolve a skill the server confirms by URI, allow it by default, and refuse files that changed", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "modern", skills: true })
       const place = yield* (yield* world).open({ servers: { team: remote(server.url) } })
@@ -108,6 +114,20 @@ describe("MCP skills", () => {
 
       const approval = yield* place.skills.approval(deploy)
       expect(approval.resources).toEqual([deploy, expect.stringMatching(/^team:deploy@sha256:[0-9a-f]{64}$/)])
+      const defaults = Agent.Info.default(Agent.ID.make("build")).permissions
+      expect(PermissionPolicy.evaluateAll(PermissionPolicy.fromRules(defaults), "skill", approval.resources)).toBe(
+        "allow",
+      )
+      const askVersioned = PermissionPolicy.fromRules(defaults, [
+        { action: "skill", resource: "*@sha256:*", effect: "ask" },
+      ])
+      expect(PermissionPolicy.evaluateAll(askVersioned, "skill", approval.resources)).toBe("ask")
+      const saved = PermissionPolicy.fromRules(
+        approval.save.map((resource) => ({ action: "skill", resource, effect: "allow" as const })),
+      )
+      expect(
+        PermissionPolicy.evaluateAll(PermissionPolicy.fallback(askVersioned, saved), "skill", approval.resources),
+      ).toBe("allow")
 
       // Verified files are kept by digest, so loading again reads nothing.
       const reads = () => server.seen.methods.filter((method) => method === "resources/read").length
@@ -125,6 +145,49 @@ describe("MCP skills", () => {
         file: "scripts/run.sh",
         check: "digest",
       })
+    }),
+  )
+
+  it.live("stay listed while their server is down, and across a restart", () =>
+    Effect.gen(function* () {
+      const database = path.join((yield* tmpdirScoped()).path, "opencode.db")
+      const down = { value: false }
+      const server = yield* serve({ era: "legacy", skills: true })
+      server.intercept((request) =>
+        down.value && request.headers.get("mcp-session-id") === null ? new Response(null, { status: 501 }) : undefined,
+      )
+      const servers = { team: remote(server.url) }
+      const first = yield* (yield* worldWith({ database })).open({ servers })
+      yield* until("the skill", listed(first), (ids) => ids.includes(deploy))
+      const skills = yield* first.mcp.skills()
+
+      down.value = true
+      yield* server.restart()
+      yield* first.mcp.callTool({ server: "team", name: "echo" }).pipe(Effect.flip)
+      expect((yield* first.status("team"))?.status).toBe("failed")
+      expect(yield* first.mcp.skills()).toEqual(skills)
+      expect(yield* listed(first)).toContain(deploy)
+      yield* first.close
+
+      const second = yield* (yield* worldWith({ database })).open({ servers })
+      expect((yield* second.settled("team")).status).toBe("failed")
+      expect(yield* second.mcp.skills()).toEqual(skills)
+      yield* until("the saved skill", listed(second), (ids) => ids.includes(deploy))
+    }),
+  )
+
+  it.live("are replaced by a changed list on reconnect", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy", skills: true })
+      const place = yield* (yield* world).open({ servers: { team: remote(server.url) } })
+      yield* until("the skill", listed(place), (ids) => ids.includes(deploy))
+
+      yield* place.mcp.connect("team")
+      server.state.skills = [{ path: "release" }]
+      yield* place.mcp.connect("team")
+      const release = Skill.ID.make("team:release")
+      yield* until("the new skill", listed(place), (ids) => ids.includes(release) && !ids.includes(deploy))
+      expect((yield* place.mcp.skills()).map((skill) => skill.entry.frontmatter.name)).toEqual(["release"])
     }),
   )
 })

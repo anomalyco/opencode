@@ -201,6 +201,9 @@ pub(crate) fn define(scripts: &Rc<Scripts>, loaded: Rc<Loaded>) -> (Definition, 
                 rects: Cell::new((u64::MAX, 0)),
             });
             register(setup, &guest);
+            if let Some(error) = setup.take_error() {
+                return Err(error);
+            }
             scripts.guests.borrow_mut().insert(loaded.id.clone(), Rc::downgrade(&guest));
             scripts.registered(&loaded.id);
             for (key, request) in loaded.watches.take() {

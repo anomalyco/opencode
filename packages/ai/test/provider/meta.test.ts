@@ -1,8 +1,11 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient } from "../../src/effect.js"
-import { Meta } from "../../src/providers/index.js"
+import { ai, LanguageModel } from "../../src/effect.js"
+import { Auth } from "../../src/route/auth.js"
+import { Meta } from "../../src/providers/meta.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { MetaResponses } from "../../src/protocols/meta-responses.js"
@@ -10,23 +13,23 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 it.effect("Meta composes baseline protocols with provider-owned endpoints and defaults", () =>
   Effect.gen(function* () {
-    const meta = Meta.configure({ apiKey: "fixture" })
+    const meta = Meta.meta({ apiKey: "fixture" })
     const responses = meta.model("muse-spark-1.3")
-    const chat = meta.chat("muse-spark-1.3")
-    expect(responses.route.body).toBe(MetaResponses.protocol.body)
+    const chat = meta.model("muse-spark-1.3", { api: "chat-completions" })
+    expect(internal(responses.api).protocol.body).toBe(MetaResponses.protocol.body)
     expect(MetaResponses.protocol.stream.event).toBe(OpenResponses.protocol.stream.event)
-    expect(chat.route.body).toBe(OpenAIChat.protocol.body)
-    expect(meta.model).toBe(meta.responses)
+    expect(internal(chat.api).protocol.body).toBe(OpenAIChat.protocol.body)
     for (const model of [responses, chat]) {
       expect(model.provider).toBe("meta")
-      expect(model.route.providerMetadataKey).toBe("meta")
-      expect(model.route.endpoint.baseURL).toBe("https://api.meta.ai/v1")
+      expect(model.api.metadataKey).toBe("meta")
+      expect(model.api.baseURL).toBe("https://api.meta.ai/v1")
     }
-    expect(responses.route.endpoint.path).toBe("/responses")
-    expect(chat.route.endpoint.path).toBe("/chat/completions")
+    expect(internal(responses.api).path).toBe("/responses")
+    expect(internal(chat.api).path).toBe("/chat/completions")
     const compiled = yield* compileRequest(ai.request({ model: responses, prompt: "Hello" }))
     expect(compiled.protocol).toBe("meta-responses")
     expect(compiled.body).toMatchObject({ store: false, include: ["reasoning.encrypted_content"] })
@@ -37,9 +40,9 @@ it.effect("Meta composes baseline protocols with provider-owned endpoints and de
 it.effect("Meta Responses stays on HTTP when a WebSocket executor is supplied", () =>
   Effect.gen(function* () {
     for (const baseURL of ["https://api.meta.ai/v1", "https://gateway.example/v1"]) {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          model: Meta.configure({ apiKey: "fixture", baseURL }).responses("muse-spark-1.3"),
+          model: Meta.meta({ apiKey: "fixture", baseURL }).model("muse-spark-1.3"),
           prompt: "Hello",
         }),
         { webSocket: { execute: () => Effect.die("Meta must not execute WebSocket requests") } },
@@ -74,14 +77,16 @@ it.effect("Meta Responses stays on HTTP when a WebSocket executor is supplied", 
         ),
       )
       expect(response.text).toBe("Hello")
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }
   }),
 )
 
 it.effect("Meta package selectors preserve overrides and Chat token policy on custom endpoints", () =>
   Effect.gen(function* () {
-    for (const select of [Meta.model, Meta.chatModel]) {
+    const chatModel = (id: string, settings: Meta.Settings) =>
+      Meta.meta(settings).model(id, { api: "chat-completions" })
+    for (const select of [Meta.model, chatModel]) {
       const model = select("future-model", {
         apiKey: "fixture",
         baseURL: "https://gateway.example/v1",
@@ -89,15 +94,15 @@ it.effect("Meta package selectors preserve overrides and Chat token policy on cu
         body: { custom: "value" },
         reasoningEffort: "future-effort",
       })
-      expect(model.route.endpoint.baseURL).toBe("https://gateway.example/v1")
-      expect(model.options?.headers).toEqual({ "x-client": "test" })
+      expect(model.api.baseURL).toBe("https://gateway.example/v1")
+      expect(model.options?.http?.headers).toEqual({ "x-client": "test" })
       expect(model.options?.http?.body).toEqual({ custom: "value" })
       const compiled = yield* compileRequest(
         ai.request({
           model,
           prompt: "Hello",
           maxTokens: 64,
-          providerOptions: { store: true, include: [] },
+          native: { store: true, include: [] },
         }),
       )
       if (select === Meta.model) {
@@ -108,7 +113,7 @@ it.effect("Meta package selectors preserve overrides and Chat token policy on cu
         })
         expect(compiled.body.include).toBeUndefined()
       }
-      if (select === Meta.chatModel) {
+      if (select === chatModel) {
         expect(compiled.body).toMatchObject({ max_completion_tokens: 64, reasoning_effort: "future-effort" })
         expect(compiled.body.max_tokens).toBeUndefined()
         expect(compiled.body.store).toBeUndefined()
@@ -119,14 +124,21 @@ it.effect("Meta package selectors preserve overrides and Chat token policy on cu
 
 it.effect("Meta resolves environment credentials and accepts explicit auth overrides", () =>
   Effect.gen(function* () {
-    for (const api of ["responses", "chat"] as const) {
+    for (const api of ["responses", "chat-completions"] as const) {
+      const build = (settings?: Meta.Settings) => Meta.meta(settings).model("muse-spark-1.3", { api })
       for (const scenario of [
-        { provider: Meta.configure(), authorization: "Bearer environment-key" },
-        { provider: Meta.configure({ apiKey: "explicit-key" }), authorization: "Bearer explicit-key" },
-        { provider: Meta.configure({ auth: Auth.none }), authorization: undefined },
+        { model: () => build(), authorization: "Bearer environment-key" },
+        { model: () => build({ apiKey: "explicit-key" }), authorization: "Bearer explicit-key" },
+        {
+          model: () => {
+            const model = build()
+            return LanguageModel.update(model, { api: model.api.with({ auth: Auth.none }) })
+          },
+          authorization: undefined,
+        },
       ]) {
-        const model = scenario.provider[api]("muse-spark-1.3")
-        const headers = yield* model.route.auth.apply({
+        const model = scenario.model()
+        const headers = yield* resolve(internal(model.api).auth, model.auth).apply({
           request: ai.request({ model, prompt: "Hello" }),
           method: "POST",
           url: "https://api.meta.ai/v1/responses",

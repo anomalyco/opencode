@@ -70,6 +70,8 @@ impl Client {
     endpoint!(" `GET /api/experimental/session/:sessionID/export` (`export`)", experimental_session_export, experimental_session_export_call, data, ExperimentalSessionExportOutput, input: ExperimentalSessionExportInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/skill` (`skill`)", experimental_session_skill, experimental_session_skill_call, empty, (), input: ExperimentalSessionSkillInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/wait` (`wait`)", experimental_session_wait, experimental_session_wait_call, empty, (), input: ExperimentalSessionWaitInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/context/usage` (`contextUsage`)", experimental_session_context_usage, experimental_session_context_usage_call, data, ExperimentalSessionContextUsageOutput, input: ExperimentalSessionContextUsageInput);
+    endpoint!(" `GET /api/experimental/session/:sessionID/context/raw` (`contextRaw`)", experimental_session_context_raw, experimental_session_context_raw_call, data, ExperimentalSessionContextRawOutput, input: ExperimentalSessionContextRawInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/instructions/entries` (`instructions.entry.list`)", experimental_session_instructions_entry_list, experimental_session_instructions_entry_list_call, data, ExperimentalSessionInstructionsEntryListOutput, input: ExperimentalSessionInstructionsEntryListInput);
     endpoint!(" `PUT /api/experimental/session/:sessionID/instructions/entries/:key` (`instructions.entry.put`)", experimental_session_instructions_entry_put, experimental_session_instructions_entry_put_call, empty, (), input: ExperimentalSessionInstructionsEntryPutInput);
     endpoint!(" `DELETE /api/experimental/session/:sessionID/instructions/entries/:key` (`instructions.entry.remove`)", experimental_session_instructions_entry_remove, experimental_session_instructions_entry_remove_call, empty, (), input: ExperimentalSessionInstructionsEntryRemoveInput);
@@ -167,7 +169,12 @@ impl Client {
     endpoint!(" `DELETE /api/experimental/persistent-pty/:ptyID` (`persistentPty.remove`)", experimental_persistent_pty_remove, experimental_persistent_pty_remove_call, empty, (), input: ExperimentalPersistentPtyRemoveInput);
     endpoint!(" `POST /api/experimental/persistent-pty/:ptyID/connect-token` (`persistentPty.connectToken`)", experimental_persistent_pty_connect_token, experimental_persistent_pty_connect_token_call, data, ExperimentalPersistentPtyConnectTokenOutput, input: ExperimentalPersistentPtyConnectTokenInput);
     endpoint!(" `GET /api/experimental/media/:hash` (`media.get`)", experimental_media_get, experimental_media_get_call, binary, bytes::Bytes, input: ExperimentalMediaGetInput);
-    endpoint!(" `GET /api/experimental/blob/:id` (`blob.get`)", experimental_blob_get, experimental_blob_get_call, binary, bytes::Bytes, input: ExperimentalBlobGetInput);
+    endpoint!(" `GET /api/experimental/blob` (`blob.list`)", experimental_blob_list, experimental_blob_list_call, json, ExperimentalBlobListOutput, input: ExperimentalBlobListInput);
+    endpoint!(" `POST /api/experimental/blob` (`blob.create`)", experimental_blob_create, experimental_blob_create_call, data, ExperimentalBlobCreateOutput, input: ExperimentalBlobCreateInput);
+    endpoint!(" `GET /api/experimental/blob/:blobID` (`blob.get`)", experimental_blob_get, experimental_blob_get_call, data, ExperimentalBlobGetOutput, input: ExperimentalBlobGetInput);
+    endpoint!(" `GET /api/experimental/blob/:blobID/content` (`blob.content`)", experimental_blob_content, experimental_blob_content_call, binary, bytes::Bytes, input: ExperimentalBlobContentInput);
+    endpoint!(" `PATCH /api/experimental/blob/:blobID` (`blob.update`)", experimental_blob_update, experimental_blob_update_call, data, ExperimentalBlobUpdateOutput, input: ExperimentalBlobUpdateInput);
+    endpoint!(" `DELETE /api/experimental/blob/:blobID` (`blob.remove`)", experimental_blob_remove, experimental_blob_remove_call, empty, (), input: ExperimentalBlobRemoveInput);
     endpoint!(
         " `GET /api/experimental/browser/tunnel` (`browser.tunnel`)",
         experimental_browser_tunnel,
@@ -180,6 +187,7 @@ impl Client {
     endpoint!(" `GET /api/experimental/automation/:automationID` (`automation.get`)", experimental_automation_get, experimental_automation_get_call, data, ExperimentalAutomationGetOutput, input: ExperimentalAutomationGetInput);
     endpoint!(" `POST /api/experimental/automation/:automationID/pause` (`automation.pause`)", experimental_automation_pause, experimental_automation_pause_call, data, ExperimentalAutomationPauseOutput, input: ExperimentalAutomationPauseInput);
     endpoint!(" `POST /api/experimental/automation/:automationID/resume` (`automation.resume`)", experimental_automation_resume, experimental_automation_resume_call, data, ExperimentalAutomationResumeOutput, input: ExperimentalAutomationResumeInput);
+    endpoint!(" `POST /api/experimental/automation/:automationID/run` (`automation.run`)", experimental_automation_run, experimental_automation_run_call, data, ExperimentalAutomationRunOutput, input: ExperimentalAutomationRunInput);
     endpoint!(" `DELETE /api/experimental/automation/:automationID` (`automation.delete`)", experimental_automation_delete, experimental_automation_delete_call, empty, (), input: ExperimentalAutomationDeleteInput);
     endpoint!(" `GET /api/experimental/artifacts/providers` (`artifacts.providers`)", experimental_artifacts_providers, experimental_artifacts_providers_call, json, ExperimentalArtifactsProvidersOutput, input: ExperimentalArtifactsProvidersInput);
     endpoint!(" `GET /api/experimental/artifacts` (`artifacts.list`)", experimental_artifacts_list, experimental_artifacts_list_call, json, ExperimentalArtifactsListOutput, input: ExperimentalArtifactsListInput);
@@ -199,6 +207,10 @@ impl Client {
     );
     endpoint!(" `POST /api/experimental/machine` (`machine.add`)", experimental_machine_add, experimental_machine_add_call, data, ExperimentalMachineAddOutput, input: ExperimentalMachineAddInput);
     endpoint!(" `DELETE /api/experimental/machine/:name` (`machine.remove`)", experimental_machine_remove, experimental_machine_remove_call, empty, (), input: ExperimentalMachineRemoveInput);
+    endpoint!(" `POST /api/experimental/machine/:name/update` (`machine.update`)", experimental_machine_update, experimental_machine_update_call, data, ExperimentalMachineUpdateOutput, input: ExperimentalMachineUpdateInput);
+    endpoint!(" `POST /api/experimental/machine/file/ticket` (`machine.file.ticket`)", experimental_machine_file_ticket, experimental_machine_file_ticket_call, data, ExperimentalMachineFileTicketOutput, input: ExperimentalMachineFileTicketInput);
+    endpoint!(" `GET /api/experimental/machine/file/read` (`machine.file.read`)", experimental_machine_file_read, experimental_machine_file_read_call, binary, bytes::Bytes, input: ExperimentalMachineFileReadInput);
+    endpoint!(" `GET /api/experimental/machine/file/list` (`machine.file.list`)", experimental_machine_file_list, experimental_machine_file_list_call, data, ExperimentalMachineFileListOutput, input: ExperimentalMachineFileListInput);
     endpoint!(
         " `GET /api/experimental/push` (`push.get`)",
         experimental_push_get,

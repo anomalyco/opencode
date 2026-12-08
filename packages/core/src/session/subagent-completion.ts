@@ -98,5 +98,5 @@ export const deliver = Effect.fnUntraced(function* <E>(
       origin: { type: "session", sessionID: recovery.childSessionID } satisfies MessageOrigin.Session,
     },
   })
-  if (input.notificationID) yield* jobs.completeBackground(input.notificationID)
+  if (input.notificationID) yield* jobs.completeBackground(input.notificationID, recovery.parentSessionID)
 })

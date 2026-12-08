@@ -81,7 +81,7 @@ export type HomeProjectsViewProps = {
   onHideProject: (server: ServerConnection.Any, project: LocalProject) => void
   onOpenSettings: () => void
   onOpenHelp: () => void
-  /** Opens Automations; surfaces without it (stories) leave the entry out. */
+  /** Opens Automations; surfaces without it (pages) leave the entry out. */
   automations?: HomeAutomationsEntry
   /** With `dropdown`, opens the panel from a compact picker at the end of Home's search field. */
   scope?: boolean
@@ -409,7 +409,7 @@ export function HomeUtilityNav(props: {
           class="text-v2-text-text-faint [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted"
           onClick={() => props.automations?.open()}
         >
-          <Icon name="clock" size="small" />
+          <Icon name="clock" />
           <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t("automations.title")}</span>
         </HomeProjectNavButton>
       </Show>

@@ -90,6 +90,31 @@ fn a_keybinds_write_rebinds_and_disables_commands_at_once() {
     assert!(!tui.dialogs.is_open(), "f7 still opened the sessions");
 }
 
+/// `keymap.test.tsx`'s "applies input binding edits to the focused textarea", and a key a live layer shares with it.
+#[test]
+fn a_keybinds_write_rebinds_the_focused_prompt() {
+    let app = TestApp::new(100, 30);
+    let tui = support::mount_empty(&app, Info::default(), None);
+    let prompt = tui.textarea.borrow().clone().unwrap();
+    prompt.set_text("aaa\nbbbccc");
+    let press = |key: &str| {
+        prompt.set_cursor_offset(7);
+        app.press(key);
+        prompt.cursor_offset()
+    };
+    assert_eq!(press("home"), 0);
+    settings::update(&tui, set(&["keybinds"], json!({ "input.line.home": "home", "input.buffer.end": "ctrl+end" })));
+    assert_eq!(press("home"), 4);
+    assert_eq!(press("ctrl+end"), 10);
+    settings::update(&tui, set(&["keybinds"], json!({ "input.buffer.end": "f7", "session.list": "f7" })));
+    assert_eq!(press("f7"), 7);
+    assert!(tui.dialogs.is_open(), "the prompt took f7 from the sessions");
+    tui.dialogs.clear();
+    settings::update(&tui, set(&["keybinds"], json!({})));
+    assert_eq!(press("home"), 0);
+    assert_eq!(prompt.text(), "aaa\nbbbccc");
+}
+
 #[test]
 fn closed_settings_dialogs_drop_their_config_listeners() {
     let app = TestApp::new(100, 30);

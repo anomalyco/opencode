@@ -170,6 +170,7 @@ literals!(DiffView { Auto = "auto", Split = "split", Unified = "unified" });
 literals!(TerminalCopy { Manual = "manual", Select = "select" });
 literals!(PromptPaste { Compact = "compact", Full = "full" });
 literals!(Sidebar { Auto = "auto", Hide = "hide" });
+literals!(ContextRing { Quarters = "quarters", Slices = "slices", Pixels = "pixels" });
 literals!(SubmitScroll { Bottom = "bottom", Keep = "keep" });
 literals!(Visibility { Show = "show", Hide = "hide" });
 literals!(Grouping { Auto = "auto", None = "none" });
@@ -213,7 +214,7 @@ section!(AttentionSounds {
 section!(Attention { notifications: bool, sound: bool, volume: Volume, sound_pack: String, sounds: AttentionSounds });
 section!(Diffs { source: DiffSource, wrap: DiffWrap, tree: bool, single: bool, fullscreen: bool, view: DiffView });
 section!(Terminal { title: bool, copy: TerminalCopy });
-section!(Prompt { editor: bool, paste: PromptPaste, image_preview: bool });
+section!(Prompt { editor: bool, paste: PromptPaste, image_preview: bool, hints: bool });
 section!(Session {
     sidebar: Sidebar,
     scrollbar: bool,
@@ -226,6 +227,8 @@ section!(Session {
     markdown: Markdown,
     new_location: NewLocation,
     permissions: Permissions,
+    footer_cost: bool,
+    context_ring: ContextRing,
 });
 section!(Tabs { mode: TabsMode, enabled: bool, scope: TabsScope, layout: TabsLayout, indicators: TabsIndicators });
 section!(Mini {

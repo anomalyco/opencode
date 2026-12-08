@@ -400,7 +400,7 @@ impl LimitWatch {
                 continue;
             };
             let free = error.r#type == "provider.free-limit";
-            if !(free || error.r#type == "provider.go-limit")
+            if !(free || error.r#type == "provider.go-limit" || error.r#type == "provider.go-access")
                 || !self.live.borrow().contains(assistant.id.as_str())
                 || !self.handled.borrow_mut().insert(assistant.id.0.clone())
             {

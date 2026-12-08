@@ -986,8 +986,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode connectat",
   "provider.connect.console.noModels":
     "El compte està connectat, però aquest espai de treball de Console no té cap model disponible. Reviseu-ne la configuració a Console i actualitzeu.",
-  "provider.connect.console.modelsLoading":
-    "Els models encara s'estan carregant. Actualitzeu per tornar-ho a comprovar.",
   "provider.connect.console.refresh": "Actualitza els models",
   "provider.connect.console.openingBrowser": "S'està obrint el navegador",
   "provider.connect.remote.label": "a {{server}}",
@@ -1407,8 +1405,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Ara s'utilitza {{account}}.",
   "settings.providers.account.removed.title": "S'ha eliminat {{account}}",
   "settings.providers.account.removed.description": "{{provider}} ja no utilitzarà aquest compte.",
-  "settings.providers.console.available.one": "{{count}} proveïdor disponible",
-  "settings.providers.console.available.other": "{{count}} proveïdors disponibles",
   "settings.providers.tag.account": "Compte",
   "settings.models.enableAll": "Activa tots els models",
   "settings.models.disableAll": "Desactiva tots els models",
@@ -1517,7 +1513,6 @@ export const dict = {
   "sidebar.inbox.elapsed.hours.many": "{{count}} h",
   "sidebar.inbox.elapsed.days.many": "{{count}} d",
   "settings.about.notices.crates.count.many": "{{count}} crates",
-  "settings.providers.console.available.many": "{{count}} proveïdors disponibles",
   "lab.failed.many": "No s'han pogut carregar {{count}} pàgines de Lab",
   "usage.budget.modelsMore.many": "{{first}}, {{second}} i {{count}} més",
 }

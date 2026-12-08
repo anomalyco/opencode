@@ -235,8 +235,11 @@ impl Pulse {
     /// A pulse as `<tab_pulse>` mounts it: OpenTUI's Solid reconciler constructs the renderable with defaults
     /// and applies `enabled` and the inputs through their setters, so a tab that is already busy flashes and
     /// a glow ignites. Without this, the flash of a new session's tab waits for the turn to end.
+    ///
+    /// Unlike there, a prompt counted before the mount is not a new one: the count stays, so an idle tab does not
+    /// flash each time the rail reopens or the strip shows again (`parity/deviations/W01-tab-pulse-remount.md`).
     pub fn mount(enabled: bool, input: Input) -> Self {
-        let mut pulse = Self::new(true, Input::default());
+        let mut pulse = Self::new(true, Input { prompt_pulse: input.prompt_pulse, ..Input::default() });
         pulse.set_enabled(enabled);
         pulse.set(input);
         pulse
@@ -468,6 +471,15 @@ mod tests {
             paint(&Pulse::new(false, Input { glow: true, ..busy }), &colors(), None, 10)
         );
         assert!(Pulse::mount(true, Input { glow: true, ..Input::default() }).glow.animating(), "a glow ignites");
+    }
+
+    #[test]
+    fn a_prompt_counted_before_mount_does_not_flash() {
+        let prompted = Input { prompt_pulse: 3, ..Input::default() };
+        let mut pulse = Pulse::mount(true, prompted);
+        assert_eq!(pulse.flash.clock, None, "an earlier prompt flashed at mount");
+        pulse.set(Input { prompt_pulse: 4, ..prompted });
+        assert_eq!(pulse.flash.clock, Some(0.0), "a new prompt does not flash");
     }
 
     #[test]

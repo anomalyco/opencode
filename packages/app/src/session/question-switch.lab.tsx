@@ -1,6 +1,13 @@
-import { activeQuestionRequest, questionPendingDocument } from "@opencode/session-ui/storybook"
+import {
+  activeQuestionRequest,
+  editThenTestDocument,
+  questionPendingDocument,
+  recoveryDocument,
+  requestHistoryDocument,
+} from "@opencode/session-ui/lab"
 import type { FormInfo } from "@opencode/client/promise"
-import { SessionPreview } from "./story-model"
+import { Show } from "solid-js"
+import { SessionPreview } from "./lab-model"
 import { SessionQuestionDockClassic } from "./requests/session-question-dock-classic"
 
 export default {
@@ -12,7 +19,7 @@ export default {
     docs: {
       description: {
         component:
-          "The question dock in its classic form and in the New question UI experiment, which answers from the composer.",
+          "The question dock: the New question UI, which answers from the composer and is on by default, and the classic dock, which Settings › Experimental › New question UI switches back to.",
       },
     },
   },
@@ -77,6 +84,7 @@ const composerAnswerRequest = {
         { value: "unread", label: "Files I haven’t reviewed yet" },
         { value: "commented", label: "Files with unresolved comments" },
       ],
+      custom: true,
     },
     {
       key: "empty",
@@ -94,8 +102,8 @@ export const ComposerAnswer = {
   parameters: {
     docs: {
       description: {
-        story:
-          "Focus stays in the composer: ↑ and ↓ highlight an answer, Space or its number marks it, and typing writes a custom answer. Answering or dismissing restores the chat draft. Use Reset to try again.",
+        page:
+          "Focus stays in the composer: ↑ and ↓ highlight an answer, Space or its number marks it, and typing writes a custom answer. Clicking the question's header folds the question to its header, and the chevron beside × unfolds it. Answering or dismissing restores the chat draft. Use Reset to try again.",
       },
     },
   },
@@ -119,6 +127,153 @@ export const ComposerAnswer = {
         />
       )}
     />
+  ),
+}
+
+// A required answer, fixed answers with a minimum, and an optional typed one, as the server checks them.
+const composerChecksRequest = {
+  ...activeQuestionRequest,
+  id: "form_session_checks",
+  fields: [
+    {
+      key: "layout",
+      type: "string",
+      title: "Layout",
+      description: "Which layout should the session use?",
+      required: true,
+      options: [
+        { value: "focused", label: "Focused" },
+        { value: "wide", label: "Wide" },
+      ],
+      custom: true,
+    },
+    {
+      key: "panels",
+      type: "multiselect",
+      title: "Panels",
+      description: "Which panels should stay open?",
+      required: true,
+      minItems: 2,
+      options: [
+        { value: "files", label: "Changed files" },
+        { value: "terminal", label: "Terminal" },
+        { value: "tasks", label: "Background tasks" },
+      ],
+    },
+    {
+      key: "notes",
+      type: "string",
+      title: "Notes",
+      description: "Anything else?",
+    },
+  ],
+} satisfies FormInfo
+
+export const ComposerChecks = {
+  name: "New question UI, required and fixed answers",
+  render: () => (
+    <SessionPreview
+      title="Add the Session review panel"
+      description="opencode · question composer"
+      document={questionPendingDocument}
+      draft="Keep the review panel compact on smaller screens."
+      composerPreview={(finish) => (
+        <SessionQuestionDockClassic
+          request={composerChecksRequest}
+          composer
+          respond={(action) =>
+            finish(
+              action.type === "reply"
+                ? `Answered locally: ${JSON.stringify(action.answer)}`
+                : "Dismissed the question locally",
+            )
+          }
+        />
+      )}
+    />
+  ),
+}
+
+// A long conversation before the question, so there is something to read while it is folded.
+const foldDocument = {
+  ...questionPendingDocument,
+  messages: [
+    ...editThenTestDocument.messages,
+    ...recoveryDocument.messages,
+    ...requestHistoryDocument.messages,
+    ...questionPendingDocument.messages,
+  ],
+}
+
+const foldQuestions = {
+  short: "Which Session layout should I implement?",
+  long: "The review panel can either sit beside the conversation, which keeps both visible on wide screens but squeezes the transcript on a laptop, or replace the transcript while it is open, which gives the diff the whole width but hides what the agent said about it. Which layout should I implement for the Session review panel?",
+  markdown: `## Review panel layout
+
+Two layouts work with the current timeline:
+
+- **Beside the conversation**: both stay visible; the transcript narrows to about 60% on a 1440px screen.
+- **Over the conversation**: the diff gets the full width; \`Esc\` returns to the transcript.
+
+The first matches [the files panel](https://example.com/files). The second is closer to how the classic review dialog worked, and is simpler to build because it reuses the dialog's keyboard handling.
+
+Which layout should I implement?`,
+}
+
+// Clicking the question's header folds it to the header and back, to read the conversation behind it. Folded, it stays
+// pending and still blocks a new prompt.
+export const ComposerFold = {
+  name: "New question UI, fold",
+  globals: { theme: "dark" },
+  parameters: {
+    docs: {
+      description: {
+        page:
+          "Click the question's header to fold it to the header, and click it again, or the chevron beside ×, to unfold it. Hovering the header tints it; with a single question its chevron also shows on hover, and Tab reaches it as a button. The dashes and × keep their own clicks, and folded, a dash switches the question the header shows. Switching questions animates the card's height. Folded, the question still blocks a new prompt.",
+      },
+    },
+  },
+  args: { question: "short", series: true },
+  argTypes: {
+    series: { name: "Several questions", control: "boolean", table: { category: "Question" } },
+    question: {
+      name: "Question",
+      control: { type: "select", labels: { short: "Short", long: "Long sentence", markdown: "Several paragraphs" } },
+      options: Object.keys(foldQuestions),
+      table: { category: "Question" },
+    },
+  },
+  render: (args: { question: keyof typeof foldQuestions; series: boolean }) => (
+    <Show when={`${args.question}:${args.series}`} keyed>
+      {(_key) => (
+        <SessionPreview
+          title="Add the Session review panel"
+          description="opencode · question composer"
+          document={foldDocument}
+          draft="Keep the review panel compact on smaller screens."
+          composerPreview={(finish) => (
+            <SessionQuestionDockClassic
+              request={{
+                ...composerAnswerRequest,
+                id: "form_fold",
+                fields: [
+                  { ...composerAnswerRequest.fields[0], description: foldQuestions[args.question] },
+                  ...(args.series ? composerAnswerRequest.fields.slice(1) : []),
+                ],
+              }}
+              composer
+              respond={(action) =>
+                finish(
+                  action.type === "reply"
+                    ? `Answered locally: ${JSON.stringify(action.answer)}`
+                    : "Dismissed the question locally",
+                )
+              }
+            />
+          )}
+        />
+      )}
+    </Show>
   ),
 }
 
