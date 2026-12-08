@@ -38,7 +38,10 @@ const BACKGROUND_ROUNDS = 100
 const REMINDER_PROMPT = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
 
 const schemaMissError = (sessionID: SessionSchema.ID) =>
-  `The agent finished without returning a result that matches the schema (session ${sessionID}).`
+  new CodeModeAgents.CallError({
+    message: `The agent finished without returning a result that matches the schema (session ${sessionID}).`,
+    limit: false,
+  })
 
 const assistantCallError = (sessionID: SessionSchema.ID, error: { readonly message: string; readonly type: string }) =>
   new CodeModeAgents.CallError({ message: `${error.message} (session ${sessionID})`, limit: isLimit(error.type) })
@@ -307,7 +310,7 @@ export const Plugin = {
           // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
           const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
           if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT)
-            return yield* failed(new CodeModeAgents.CallError({ message: schemaMissError(childID), limit: false }))
+            return yield* failed(schemaMissError(childID))
           yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
@@ -317,7 +320,7 @@ export const Plugin = {
             if (lastReminder?.error !== undefined) return yield* failed(assistantCallError(childID, lastReminder.error))
             return yield* Effect.fail(reminder.failure)
           }
-          return yield* failed(new CodeModeAgents.CallError({ message: schemaMissError(childID), limit: false }))
+          return yield* failed(schemaMissError(childID))
         })
       // Close and tear down the child on success or terminal failure, never when interrupted (e.g. program.suspend()).
       // Real aborts run cancelAgent below.
@@ -425,7 +428,7 @@ export const Plugin = {
                 // One reminder: a model that answered in text usually calls the tool when told.
                 yield* drainTurn(REMINDER_PROMPT)
                 const second = yield* recordedOutput(child.id, output, askAfterID)
-                if (second === undefined) return yield* fail(schemaMissError(child.id))
+                if (second === undefined) return yield* schemaMissError(child.id)
                 return second.value
               }).pipe(
                 Effect.ensuring(
