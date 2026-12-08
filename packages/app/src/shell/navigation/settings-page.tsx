@@ -14,7 +14,8 @@ import "@/settings/general/interface-mode.css"
 import {
   AUTO_ARCHIVES,
   DEFAULT_CUSTOM_LAYOUT,
-  GROUP_BYS,
+  effectiveGroupBy,
+  groupBysFor,
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
@@ -22,6 +23,7 @@ import {
   TAB_POSITIONS,
 } from "./model"
 import { NavigationLayoutDialog } from "./layout-editor"
+import { useNavigationServerCount } from "./source"
 import { toggleRowAction } from "./row-actions"
 
 /**
@@ -34,6 +36,8 @@ export function NavigationSettingsSection() {
   const settings = useSettings()
 
   const navigation = () => settings.navigation.get()
+
+  const servers = useNavigationServerCount()
 
   const dialog = useDialog()
 
@@ -75,8 +79,8 @@ export function NavigationSettingsSection() {
             >
               <Select
                 data-action="settings-navigation-group-by"
-                options={[...GROUP_BYS]}
-                current={navigation().groupBy}
+                options={groupBysFor(servers())}
+                current={effectiveGroupBy(navigation().groupBy, servers())}
                 label={(value) => language.t(`navigation.setting.groupBy.${value}`)}
                 onSelect={(value) => value && settings.navigation.set({ groupBy: value })}
                 placement="bottom-end"

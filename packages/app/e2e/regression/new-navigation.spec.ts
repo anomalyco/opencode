@@ -18,7 +18,9 @@ const dated = [
 ]
 
 // The fixtures' sessions are older than the default Last 7 days, so these show every session.
-const sessionsMode = (navigation: { rowActions?: string[]; archived?: boolean; rowDetails?: string } = {}) => ({
+const sessionsMode = (
+  navigation: { rowActions?: string[]; archived?: boolean; rowDetails?: string; groupBy?: string } = {},
+) => ({
   settings: {
     appearance: { tabLayout: "vertical" },
     navigation: { enabled: true, seeded: true, mode: "sessions", show: "all", ...navigation },
@@ -147,6 +149,27 @@ test("Detailed rows show the branch of a folder whose sessions were never opened
   await expectSessionTitle(page, a.title)
   const row = page.locator('[data-component="navigation-list"] [data-slot="navigation-row"]', { hasText: other.title })
   await expect(row.getByText("other-branch", { exact: true })).toBeVisible()
+})
+
+test("Group by Server with one server shows a flat list and drops Server from Group by", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "NavOneServer",
+    sessions: dated,
+    seed: sessionsMode({ groupBy: "server" }),
+  })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  const list = page.locator('[data-component="navigation-list"]')
+  await expect(list.locator('[data-slot="navigation-row"]')).toHaveCount(3)
+  await expect(list.locator('[data-section^="server:"]')).toHaveCount(0)
+  await expect(list.locator('[data-slot="navigation-section-header"]')).toHaveCount(0)
+
+  await list.locator('[data-action="navigation-view"]').click()
+  const groupBy = page.locator('[data-action="navigation-view-groupBy"]')
+  await expect(groupBy).toContainText("Don't group")
+  await groupBy.click()
+  await expect(page.getByRole("menuitemradio", { name: "Project", exact: true })).toBeVisible()
+  await expect(page.getByRole("menuitemradio", { name: "Server", exact: true })).toHaveCount(0)
 })
 
 test("archiving from the row action selects the next row and lists the session under Archived", async ({ page }) => {
