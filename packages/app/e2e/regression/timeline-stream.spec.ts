@@ -1588,6 +1588,28 @@ test.describe("compaction", () => {
     await expect(compaction).toContainText("Automatic details.")
   })
 
+  for (const reason of ["manual", "auto"] as const) {
+    test(`hides Working in the New timeline while a ${reason} compaction runs`, async ({ page }) => {
+      const timeline = await setupTimeline(page, {
+        settings: { newTimeline: true },
+        sessionMessages: [user, completed],
+        sessionStatus: { [sessionID]: { type: "busy" } },
+      })
+
+      const working = page.locator('[data-component="session-working"]')
+      await expect(working).toBeVisible()
+
+      await timeline.send(compactionStarted({ sessionID, reason, recent: "" }))
+      const compaction = page.locator('[data-component="session-compaction-message"]')
+      await expect(compaction).toBeVisible()
+      await expect(working).toHaveCount(0)
+
+      await timeline.send(compactionEnded({ sessionID, reason, text: "## Checkpoint\n\nDetails.", recent: "" }))
+      await expect(compaction.locator('[data-component="text-shimmer"][data-active="true"]')).toHaveCount(0)
+      await expect(working).toBeVisible()
+    })
+  }
+
   const outcomes = {
     failed: {
       reason: "auto",
