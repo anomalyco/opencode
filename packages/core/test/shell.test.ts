@@ -71,11 +71,15 @@ describe("shell", () => {
   const bash = process.platform === "win32" ? ShellSelect.gitbash() : which("bash")
   test.skipIf(!bash)("passes Git Bash commands through the environment", () => {
     if (!bash) return
-    const gitbash = "C:\\Program Files\\Git\\bin\\bash.exe"
+    // Off Windows, a Windows path stands for a remote host's shell, judged by its path alone.
+    const gitbash = process.platform === "win32" ? bash : "C:\\Program Files\\Git\\bin\\bash.exe"
     const command = `echo ${"x".repeat(9000)} | wc -c\nprintf '%s' "${"$"}{OPENCODE_SHELL_COMMAND-unset}"`
     expect(ShellSelect.commandEnv("C:\\Windows\\System32\\bash.exe", command)).toEqual({})
     expect(ShellSelect.commandEnv("/bin/bash", command)).toEqual({})
-    const result = Bun.spawnSync([bash, ...ShellSelect.args(gitbash, command)], {
+    const args = ShellSelect.args(gitbash, command)
+    // A `"` on the Windows command line is mis-split under MSYS=noglob and drops the command.
+    expect(args.join(" ")).not.toContain('"')
+    const result = Bun.spawnSync([bash, ...args], {
       env: { ...process.env, ...ShellSelect.commandEnv(gitbash, command) },
     })
     expect(result.stdout.toString().trim().split(/\s+/)).toEqual(["9001", "unset"])
