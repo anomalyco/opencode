@@ -369,6 +369,8 @@ import type {
   VcsBranchListOutput,
   VcsDiffInput,
   VcsDiffOutput,
+  ExperimentalVcsGraphInput,
+  ExperimentalVcsGraphOutput,
   DebugHeapDumpInput,
   DebugHeapDumpOutput,
   DebugLocationListOutput,
@@ -2334,6 +2336,15 @@ const adaptGroupVcs = (raw: RawClient["server.vcs"]) => ({
   diff: EndpointVcsDiff(raw),
 })
 
+const EndpointExperimentalVcsGraph = (raw: RawClient["server.vcs"]) => (input?: ExperimentalVcsGraphInput) =>
+  preserveEffect<ExperimentalVcsGraphOutput>()(
+    raw["experimental.vcs.graph"]({
+      query: { location: input?.["location"], skip: input?.["skip"], limit: input?.["limit"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupExperimentalVcs = (raw: RawClient["server.vcs"]) => ({ graph: EndpointExperimentalVcsGraph(raw) })
+
 const EndpointDebugHeapDump = (raw: RawClient["server.debug"]) => (input?: DebugHeapDumpInput) =>
   preserveEffect<DebugHeapDumpOutput>()(
     raw["debug.heapDump"]({ query: { directory: input?.["directory"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2434,6 +2445,7 @@ const adaptClient = (raw: RawClient) => {
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),
+      vcs: adaptGroupExperimentalVcs(raw["server.vcs"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),

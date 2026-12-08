@@ -1,0 +1,66 @@
+/* Load more appends older commits above the focused button; without this the browser's scroll anchoring shifts the
+   viewport to the bottom of the list instead of leaving it on the commits the user was reading. */
+[data-slot="session-git-graph"] [data-scrollable] {
+  overflow-anchor: none;
+}
+
+[data-slot="session-git-graph"] .git-graph-lane {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[data-slot="session-git-graph"] .git-graph-node {
+  fill: currentColor;
+  stroke: var(--v2-background-bg-base);
+  stroke-width: 1.5;
+}
+
+[data-slot="session-git-graph"] .git-graph-ref {
+  max-width: 12rem;
+  overflow: hidden;
+  border: 1px solid var(--v2-border-border-base);
+  border-radius: 4px;
+  padding: 0 4px;
+  color: var(--v2-text-text-base);
+  font-size: 10px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-slot="session-git-graph"] .git-graph-ref[data-kind="head"] {
+  border-color: var(--v2-blue-500);
+  color: var(--v2-text-text-accent);
+}
+
+[data-slot="session-git-graph"] .git-graph-ref[data-kind="tag"] {
+  border-color: var(--v2-yellow-500);
+}
+
+[data-slot="session-git-graph"] .git-graph-color-0 {
+  color: var(--v2-blue-500);
+}
+[data-slot="session-git-graph"] .git-graph-color-1 {
+  color: var(--v2-purple-500);
+}
+[data-slot="session-git-graph"] .git-graph-color-2 {
+  color: var(--v2-green-500);
+}
+[data-slot="session-git-graph"] .git-graph-color-3 {
+  color: var(--v2-orange-500);
+}
+[data-slot="session-git-graph"] .git-graph-color-4 {
+  color: var(--v2-cyan-500);
+}
+[data-slot="session-git-graph"] .git-graph-color-5 {
+  color: var(--v2-pink-500);
+}
+[data-slot="session-git-graph"] .git-graph-color-6 {
+  color: var(--v2-yellow-500);
+}
+[data-slot="session-git-graph"] .git-graph-color-7 {
+  color: var(--v2-red-500);
+}

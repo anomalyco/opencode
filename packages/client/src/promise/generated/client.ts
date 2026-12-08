@@ -373,6 +373,8 @@ import type {
   VcsBranchListOutput,
   VcsDiffInput,
   VcsDiffOutput,
+  ExperimentalVcsGraphInput,
+  ExperimentalVcsGraphOutput,
   DebugHeapDumpInput,
   DebugHeapDumpOutput,
   DebugLocationListOutput,
@@ -2255,6 +2257,20 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      vcs: {
+        graph: (input?: ExperimentalVcsGraphInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalVcsGraphOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/vcs/graph`,
+              query: { location: input?.["location"], skip: input?.["skip"], limit: input?.["limit"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
             },
             requestOptions,
           ),

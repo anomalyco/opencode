@@ -3,7 +3,7 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { Effect, Layer, Schedule } from "effect"
-import { initGit } from "../../core/test/fixture/git"
+import { initGit, initRepo } from "../../core/test/fixture/git"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
@@ -331,6 +331,43 @@ it.live("maps a failing base provider to HTTP 503 instead of null metadata", () 
       message: "VCS provider could not resolve a review base",
     })
   }),
+)
+
+it.live(
+  "serves the commit graph with parents, refs and messages",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-graph-")))
+      yield* Effect.promise(() => initRepo(tmp.path))
+      yield* Effect.promise(() => $`git commit --allow-empty -m second`.cwd(tmp.path).quiet())
+      const server = yield* serveRoutes({
+        // Flags default on for local and dev builds only.
+        app: { channel: "dev" },
+        database: { path: ":memory:" },
+        config: {
+          directory: path.join(tmp.path, "config"),
+          project: false,
+          content: JSON.stringify({ experimental: { vcs_graph: true } }),
+        },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      // The commit graph is served by the location's Vcs plugin, which the server never waits for.
+      yield* server.pluginsLoaded(tmp.path)
+      const url = new URL("/api/experimental/vcs/graph", "http://opencode.local")
+      url.searchParams.set("location[directory]", tmp.path)
+      url.searchParams.set("limit", "10")
+      const response = yield* Effect.promise(() => server.fetch(url))
+      expect(response.status).toBe(200)
+      const body = yield* Effect.promise(() => response.json())
+      expect(body.data.commits.map((commit: { subject: string }) => commit.subject)).toEqual(["second", "root"])
+      expect(body.data.commits[0].parents).toHaveLength(1)
+      expect(body.data.commits[0].refs).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "HEAD", kind: "head" })]),
+      )
+      expect(body.data.hasMore).toBe(false)
+      expect(typeof body.data.defaultBranch).toBe("string")
+    }),
 )
 
 function isRecord(value: unknown): value is Record<string, unknown> {

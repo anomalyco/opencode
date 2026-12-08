@@ -39,3 +39,33 @@ export const FileStatus = Schema.Struct({
   status: Schema.Literals(["added", "deleted", "modified"]),
 }).annotate({ identifier: "Vcs.FileStatus" })
 export interface FileStatus extends Schema.Schema.Type<typeof FileStatus> {}
+
+/** A ref a commit carries, such as the checked-out branch, a remote branch or a tag. */
+export const GraphRef = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(["branch", "remote", "tag", "head"]),
+}).annotate({ identifier: "Vcs.GraphRef" })
+export interface GraphRef extends Schema.Schema.Type<typeof GraphRef> {}
+
+/** One commit in a location's history, with its parent hashes for the client to lay out. */
+export const GraphCommit = Schema.Struct({
+  hash: Schema.String,
+  parents: Schema.Array(Schema.String),
+  refs: Schema.Array(GraphRef),
+  subject: Schema.String,
+  /** The message after the subject line; omitted when the commit has none. */
+  body: optional(Schema.String),
+  authorName: Schema.NullOr(Schema.String),
+  /** The author time in Unix milliseconds; null because Git allows commits before 1970. */
+  authoredAtMs: Schema.NullOr(Schema.Finite),
+}).annotate({ identifier: "Vcs.GraphCommit" })
+export interface GraphCommit extends Schema.Schema.Type<typeof GraphCommit> {}
+
+/** A page of history, newest first. `hasMore` is true when older commits remain. */
+export const GraphPage = Schema.Struct({
+  commits: Schema.Array(GraphCommit),
+  hasMore: Schema.Boolean,
+  /** The repository's default branch when it can be determined; clients draw its lane in the primary colour. */
+  defaultBranch: optional(Schema.String),
+}).annotate({ identifier: "Vcs.GraphPage" })
+export interface GraphPage extends Schema.Schema.Type<typeof GraphPage> {}
