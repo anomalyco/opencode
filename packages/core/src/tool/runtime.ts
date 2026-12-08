@@ -1,5 +1,4 @@
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
-import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
@@ -240,6 +239,16 @@ const inputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema =
   if (!Schema.isSchema(schema)) return schema
   return cached(inputJsonSchemas, schema, () => emptyInputJsonSchema(schema) ?? toJsonSchema(schema))
 }
+
+// Effect emits `{ not: { type: "null" } }` for an empty struct; providers need tool parameters to describe an object.
+const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
+  const { not, ...rest } = Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
+  if (!isRecord(not) || not.type !== "null" || Object.keys(not).length !== 1) return undefined
+  if (!Object.keys(rest).every((key) => annotationKeywords.has(key))) return undefined
+  return { ...rest, type: "object", properties: {}, additionalProperties: false }
+}
+
+const annotationKeywords = new Set(["title", "description", "default", "examples", "readOnly", "writeOnly"])
 
 const outputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema => {
   if (isStandardSchema(schema)) return cached(outputJsonSchemas, schema, () => standardJsonSchema(schema, "output"))

@@ -56,7 +56,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
               path: "/",
               httpOnly: true,
               sameSite: "lax",
-              maxAge: Duration.seconds(ServerAuth.SESSION_TTL_SECONDS),
+              maxAge: Duration.seconds(ServerAuth.SESSION_COOKIE_SECONDS),
             }),
           )
         }),

@@ -4,7 +4,7 @@ import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
-import { AI } from "./ai.js"
+import { AIService } from "./ai-service.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -132,21 +132,21 @@ const requestEffect = (input: ImageRequestInput) => parseRequest(() => request(i
 export function generate<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
   options?: AwaitOptions,
-): Effect.Effect<ImageResponse, AIError, AI.Service>
+): Effect.Effect<ImageResponse, AIError, AIService>
 export function generate(input: ImageRequestInput, options?: AwaitOptions) {
   return requestEffect(input).pipe(
-    Effect.flatMap((request) => AI.Service.use((ai) => ai.image.generate(request, options))),
+    Effect.flatMap((request) => AIService.use((ai) => ai.image.generate(request, options))),
   )
 }
 
 export function stream<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
   options?: AwaitOptions,
-): Stream.Stream<ImageEvent, AIError, AI.Service>
+): Stream.Stream<ImageEvent, AIError, AIService>
 export function stream(input: ImageRequestInput, options?: AwaitOptions) {
   return Stream.unwrap(
     requestEffect(input).pipe(
-      Effect.flatMap((request) => AI.Service.useSync((ai) => ai.image.stream(request, options))),
+      Effect.flatMap((request) => AIService.useSync((ai) => ai.image.stream(request, options))),
     ),
   )
 }
@@ -154,9 +154,9 @@ export function stream(input: ImageRequestInput, options?: AwaitOptions) {
 /** Submit a generation and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
 export function start<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
-): Effect.Effect<ImageJob, AIError, AI.Service>
+): Effect.Effect<ImageJob, AIError, AIService>
 export function start(input: ImageRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.image.start(request))))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.image.start(request))))
 }
 
 /** One status read for a job ID. */
@@ -164,18 +164,18 @@ export const status = (
   model: ImageModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<ImageStatus, AIError, AI.Service> => AI.Service.use((ai) => ai.image.status(model, id, options))
+): Effect.Effect<ImageStatus, AIError, AIService> => AIService.use((ai) => ai.image.status(model, id, options))
 
 /** The finished result; fails while the job is still running, or with the provider's reason when it failed. */
 export const result = (
   model: ImageModel,
   id: string,
   options?: JobOptions,
-): Effect.Effect<ImageResponse, AIError, AI.Service> => AI.Service.use((ai) => ai.image.result(model, id, options))
+): Effect.Effect<ImageResponse, AIError, AIService> => AIService.use((ai) => ai.image.result(model, id, options))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: ImageModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.image.cancel(model, id, options))
+export const cancel = (model: ImageModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AIService> =>
+  AIService.use((ai) => ai.image.cancel(model, id, options))
 
 export const Image = {
   request,

@@ -818,7 +818,7 @@ describe("experimental.artifacts service and tools", () => {
           asserted.some(
             (input) =>
               input.action === "external_directory" &&
-              input.resources.some((resource) => resource.startsWith(elsewhere)),
+              input.resources.some((resource) => resource.startsWith(elsewhere.replaceAll("\\", "/"))),
           ),
         ).toBe(true)
 

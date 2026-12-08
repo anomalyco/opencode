@@ -56,22 +56,47 @@ pub enum Rendered {
 /// Renders `source` for a terminal `width` columns wide.
 pub fn render(source: &str, width: u16, palette: &Palette) -> Rendered {
     let Some(kind) = detect(source) else { return Rendered::Code };
-    let max_width = LAYOUT_MAX_WIDTH.min(i32::from(width).max(1));
+    let max_width = layout_width(width);
     let error = match prepare(kind, source, palette, max_width) {
         Ok(diagram) => return Rendered::Diagram(diagram),
         Err(Failure::Unrenderable) => return Rendered::Code,
         Err(Failure::Syntax(error)) => error,
     };
+    let prefix = before_error(source, &error)
+        .and_then(|prefix| prepare(kind, &prefix, palette, max_width).ok())
+        .filter(|diagram| diagram.height() > 0);
+    Rendered::Syntax { kind, prefix }
+}
+
+/// The width [`render`] lays a diagram out in at `width` columns: two widths that give the same draw the same rows.
+pub(crate) fn layout_width(width: u16) -> i32 {
+    LAYOUT_MAX_WIDTH.min(i32::from(width).max(1))
+}
+
+/// Whether [`render`] draws `source`, from parsing alone: no layout and no canvas. A diagram too large to draw, or a
+/// streamed prefix that draws no rows, still counts as drawn.
+pub fn draws(source: &str) -> bool {
+    let Some(kind) = detect(source) else { return false };
+    let Err(error) = parse(kind, source) else { return true };
+    before_error(source, &error).is_some_and(|prefix| parse(kind, &prefix).is_ok())
+}
+
+/// The lines before a syntax error past the header when only blank lines follow it: a fence still streaming in.
+fn before_error(source: &str, error: &SyntaxError) -> Option<String> {
     let lines: Vec<&str> = source.split('\n').collect();
     let trailing = lines.iter().skip(error.line).any(|line| !crate::core::text::js_trim(line).is_empty());
-    let prefix = if error.line <= 2 || trailing {
-        None
-    } else {
-        prepare(kind, &lines[..error.line - 1].join("\n"), palette, max_width)
-            .ok()
-            .filter(|diagram| diagram.height() > 0)
-    };
-    Rendered::Syntax { kind, prefix }
+    (error.line > 2 && !trailing).then(|| lines[..error.line - 1].join("\n"))
+}
+
+fn parse(kind: Kind, source: &str) -> Result<(), SyntaxError> {
+    match kind {
+        Kind::Flowchart => flowchart::parser::parse(source).map(drop),
+        Kind::Sequence => sequence::parser::parse(source).map(drop),
+        Kind::Gantt => gantt::parse(source).map(drop),
+        Kind::GitGraph => gitgraph::parse(source).map(drop),
+        Kind::State => state::parser::parse(source).map(drop),
+        Kind::Timeline => timeline::parse(source).map(drop),
+    }
 }
 
 fn prepare(kind: Kind, source: &str, palette: &Palette, max_width: i32) -> Result<Diagram, Failure> {

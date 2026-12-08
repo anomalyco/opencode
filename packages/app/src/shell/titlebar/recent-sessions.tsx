@@ -125,7 +125,12 @@ export function RecentSessions(
     DEFAULT_RECENT_VIEW,
   )
 
-  const arrangement = (): RecentView => (input.organize ? arrangementState : DEFAULT_RECENT_VIEW)
+  // Server grouping with one server reads as no grouping; the saved choice returns with a second server.
+  const arrangement = (): RecentView => {
+    const current = input.organize ? arrangementState : DEFAULT_RECENT_VIEW
+
+    return current.groupBy === "server" && servers.visible.length < 2 ? { ...current, groupBy: "none" } : current
+  }
 
   const [pages, setPages] = createStore<Record<string, RecentPageState>>({})
 
@@ -1092,6 +1097,7 @@ export function RecentSessions(
                       menu={
                         <RecentViewMenu
                           view={arrangement()}
+                          servers={servers.visible.length}
                           onChange={(next) => setArrangement((current) => ({ ...current, ...next }))}
                           onViewAll={() => input.organize?.viewAll()}
                         />

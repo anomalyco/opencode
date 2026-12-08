@@ -144,15 +144,15 @@ export function promptServer(url: string | undefined) {
   return (url && URL.parse(url)?.origin) || ""
 }
 
-// History and the stash never keep a video's bytes. A video keeps its local file as a `file://` uri, and one without a
-// file gets one under `state` now, so an entry written right after a restore has it too. Sending reads it again. A
+// History and the stash never keep an image's or a video's bytes. One keeps its local file as a `file://` uri, and one
+// without a file gets one under `state` now, so an entry written right after a restore has it too. Sending reads it again. A
 // server's own file keeps the server it came from, `server` unless it was recalled from another.
 export function persistablePrompt(prompt: PromptInfo, state: string, server: string): PromptInfo {
   return {
     ...prompt,
     files: prompt.files?.map((file) => {
       if (isServerFile(file)) return { ...file, server: file.server ?? server }
-      const video = /^data:(video\/[^;,]+);base64,/.exec(file.uri)
+      const video = /^data:((?:video|image)\/[^;,]+);base64,/.exec(file.uri)
       const local =
         video && (file.path ?? writeVideo(promptMediaDirectory(state), file.uri.slice(video[0].length), video[1]!))
       return local ? { ...file, uri: pathToFileURL(local).href, path: local } : file
@@ -165,7 +165,7 @@ function isServerFile(file: PromptFile) {
   return file.uri.startsWith("file:") && !file.path && !file.mention?.text.startsWith("@")
 }
 
-// Named for its content, written once. A video that cannot be written keeps its bytes rather than being dropped.
+// Named for its content, written once. A file that cannot be written keeps its bytes rather than being dropped.
 function writeVideo(directory: string, base64: string, mime: string) {
   const bytes = Buffer.from(base64, "base64")
   const file = path.join(directory, Bun.SHA256.hash(bytes, "hex") + keptVideoExtension(mime))
