@@ -3,7 +3,8 @@ export * as WebSocketPool from "./websocket-pool.js"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, Semaphore, Stream, Tracer } from "effect"
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
-import { AIError, AIErrorReason, TransportError, type HttpContext } from "../../schema/index.js"
+import { AIError, AIErrorReason, TransportError, timeoutConfig } from "../../schema/index.js"
+import type { HttpContext, LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
   ChannelObservation,
@@ -23,7 +24,6 @@ export interface Channel {
   readonly send: (frame: string) => Effect.Effect<void, AIError>
   readonly receive: Stream.Stream<string, AIError>
   readonly close: Effect.Effect<void>
-  /** The upgrade response, when the connector has it. */
   readonly http?: HttpContext
 }
 
@@ -60,17 +60,18 @@ export interface Settings {
   readonly connector?: Connector
   /** Milliseconds; 15 seconds by default. */
   readonly connectTimeout?: number
-  /** Milliseconds without a frame before a call fails; 30 minutes by default, `false` for none. */
-  readonly idleTimeout?: number | false
   /** Milliseconds before a socket is replaced; defaults to the provider's (55 minutes). */
   readonly rotateAfter?: number
   readonly fallback?: Fallback
   readonly onEvent?: (event: Event) => Effect.Effect<void>
   /** Its result selects the socket, so changed headers open a new one. */
-  readonly onHandshake?: (input: Handshake & { readonly session: string }) => Effect.Effect<Handshake>
-  readonly onSend?: (input: { readonly session: string; readonly frame: string }) => Effect.Effect<string>
-  readonly onReceive?: (input: { readonly session: string; readonly frame: string }) => Effect.Effect<string>
+  readonly onHandshake?: (input: Handshake & Served) => Effect.Effect<Handshake>
+  readonly onSend?: (input: Served & { readonly frame: string }) => Effect.Effect<string>
+  readonly onReceive?: (input: Served & { readonly frame: string }) => Effect.Effect<string>
 }
+
+/** A hook's session, and the request with its model's options merged (set by every built-in API). */
+export type Served = { readonly session: string; readonly request?: LLMRequest }
 
 /** A call's WebSocket option: the session whose socket carries it. */
 export interface Options {
@@ -265,6 +266,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     const selected = settings.onHandshake
       ? yield* settings.onHandshake({
           session: owner.session,
+          request: input.request,
           url: input.connect.url,
           headers: { ...input.connect.headers },
         })
@@ -274,14 +276,13 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       : input
     const handshake = { url: exchange.connect.url, headers: { ...exchange.connect.headers } }
     const affinity = `${handshake.url}:${JSON.stringify(Object.entries(handshake.headers).sort(([a], [b]) => a.localeCompare(b)))}`
-    const now = yield* Clock.currentTimeMillis
     const current = owner.socket
     const rotateAfter = settings.rotateAfter ?? exchange.connect.rotateAfterMs ?? 55 * 60 * 1000
     const rotation = !current
       ? undefined
       : current.affinity !== affinity
         ? "affinity"
-        : now - current.openedAt >= rotateAfter
+        : (yield* Clock.currentTimeMillis) - current.openedAt >= rotateAfter
           ? "age"
           : undefined
     if (current && rotation) {
@@ -332,7 +333,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     if (create.mode === "full") socket.checkpoint = undefined
     const message = settings.onSend
       ? yield* settings
-          .onSend({ session: owner.session, frame: create.message })
+          .onSend({ session: owner.session, request: exchange.request, frame: create.message })
           .pipe(Effect.onInterrupt(() => closeSocket(owner, socket)))
       : create.message
     yield* Effect.logDebug("session websocket sending", {
@@ -371,9 +372,8 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
 
     let terminal: ChannelObservation | undefined
     const token = {}
-    // Reasoning models can stream nothing for several minutes while still working.
-    const idleTimeout = settings.idleTimeout ?? 30 * 60 * 1000
-    const receive = settings.onReceive
+    // The request's chunk timeout; reasoning models can stream nothing for several minutes while still working.
+    const idleTimeout = timeoutConfig(exchange.request?.http?.timeout).chunk ?? 30 * 60 * 1000
     const frames = Stream.fromQueue(active.queue).pipe(
       Stream.timeoutOrElse({
         duration: idleTimeout === false ? Duration.infinity : idleTimeout,
@@ -388,7 +388,10 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             }),
           ),
       }),
-      Stream.mapEffect((frame) => (receive ? receive({ session: owner.session, frame }) : Effect.succeed(frame))),
+      Stream.mapEffect(
+        (frame) =>
+          settings.onReceive?.({ session: owner.session, request: exchange.request, frame }) ?? Effect.succeed(frame),
+      ),
       Stream.mapEffect((frame) => exchange.driver.observe(create, frame)),
       Stream.tap((observation) =>
         Effect.sync(() => {

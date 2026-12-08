@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Queue, Stream } from "effect"
+import { Effect, Fiber, Queue, Stream } from "effect"
 import { Headers } from "effect/http"
 import { TestClock } from "effect/testing"
-import { AIError, Message, TransportError, WebSocket } from "../src/effect.js"
+import { ai, AIError, Message, TransportError, WebSocket } from "../src/effect.js"
 import { AI, WebSocket as PromiseWebSocket } from "../src/index.js"
 import { OpenAI } from "../src/providers/openai.js"
 import type { ChannelObservation, WebSocketChannelExchange } from "../src/route/transport/index.js"
 import { WebSocketPool } from "../src/route/transport/websocket-pool.js"
 import { it } from "./lib/effect.js"
+
+const model = OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex")
 
 // Answers each frame with `completed:<frame>` and records what each socket sent.
 const sockets = () => {
@@ -157,6 +159,24 @@ describe("WebSocket pool", () => {
     }),
   )
 
+  it.effect("times out a call after the request's chunk timeout", () =>
+    Effect.gen(function* () {
+      const pool = yield* WebSocket.pool({
+        connector: {
+          connect: () => Effect.succeed({ send: () => Effect.void, receive: Stream.never, close: Effect.void }),
+        },
+      })
+      const request = ai.request({ model, prompt: "hi", http: { timeout: { chunk: 100 } } })
+      const fiber = yield* run(pool, "a", { ...exchange("first"), request }).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust(100)
+      const error = yield* Fiber.join(fiber)
+      expect(error.reason._tag === "Transport" && error.reason.code).toBe("idle-timeout")
+    }),
+  )
+
   it.effect("closes one session, all of them, and everything when its scope closes", () =>
     Effect.gen(function* () {
       const fixture = sockets()
@@ -208,9 +228,12 @@ describe("WebSocket calls", () => {
         }
       },
     }
-    const pool = PromiseWebSocket.pool({ connector })
+    const served: unknown[] = []
+    const pool = PromiseWebSocket.pool({
+      connector,
+      onSend: ({ session, request, frame }) => (served.push([session, request?.model.id]), frame),
+    })
     const client = AI.make({ fetch: () => Promise.reject(new Error("unexpected HTTP")), webSocket: pool })
-    const model = OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex")
     const first = await client.generate({ model, prompt: "hello" }, { webSocket: { session: "chat" } })
     const messages = [Message.user("hello"), first.message, Message.user("more")]
     expect(Message.text((await client.generate({ model, messages }, { webSocket: { session: "chat" } })).message)).toBe(
@@ -221,6 +244,10 @@ describe("WebSocket calls", () => {
       ["response.create", "resp_1"],
     ])
     expect(sent[1]?.input).toEqual([{ type: "message", role: "user", content: [{ type: "input_text", text: "more" }] }])
+    expect(served).toEqual([
+      ["chat", "gpt-5.3-codex"],
+      ["chat", "gpt-5.3-codex"],
+    ])
     await pool.closeAll()
     await client.dispose()
   })

@@ -1676,7 +1676,6 @@ await client.generate({ model, messages }, { webSocket: { session: "chat-123" } 
 
 // 2. A pool you create, configure and close
 const pool = WebSocket.pool({
-  idleTimeout: 10 * 60_000,
   rotateAfter: 50 * 60_000,
   fallback: "sticky",
   onEvent: (event) => console.log(event.type, event.session, event.attributes),
@@ -1701,9 +1700,9 @@ const custom = AI.make({
 
 A pool keeps one socket per session and runs one call per session at a time. It replaces a socket before the next send once it reaches `rotateAfter` (55 minutes by default, under OpenAI's 60-minute limit) or when the handshake URL or headers change. A continuation lives on its socket: after a rotation, a rejected continuation or a provider error, the next call sends the full request on a new socket.
 
-When a socket fails to open, or doesn't open within `connectTimeout` (15 seconds), the call uses HTTP. With `fallback: "sticky"`, the default, the session then stays on HTTP until `pool.close(session)`, as it does after 5 consecutive calls lost to the socket or a frame over the server's size limit. `"request"` falls back for that call only, and `"never"` fails the call. `idleTimeout` (30 minutes) fails a call that receives no frame for that long.
+When a socket fails to open, or doesn't open within `connectTimeout` (15 seconds), the call uses HTTP. With `fallback: "sticky"`, the default, the session then stays on HTTP until `pool.close(session)`, as it does after 5 consecutive calls lost to the socket or a frame over the server's size limit. `"request"` falls back for that call only, and `"never"` fails the call. A call that receives no frame for the request's chunk timeout (`http.timeout.chunk`, 30 minutes when unset) fails.
 
-A call only names its session; the pool's settings configure everything else. `onHandshake` returns the URL and headers to connect with, and its result selects the socket. `onSend` and `onReceive` return the frame to send or decode. `onEvent` reports `connect`, `connect_failure`, `reuse`, `rotation`, `reconnect`, `send`, `terminal`, `rejection`, `cancellation`, `ambiguous_delivery`, `protocol_failure`, `fallback` and `close`.
+A call only names its session; the pool's settings configure everything else. Each hook gets the `session` and the `request` it serves, with its model's options merged. `onHandshake` returns the URL and headers to connect with, and its result selects the socket. `onSend` and `onReceive` return the frame to send or decode. `onEvent` reports `connect`, `connect_failure`, `reuse`, `rotation`, `reconnect`, `send`, `terminal`, `rejection`, `cancellation`, `ambiguous_delivery`, `protocol_failure`, `fallback` and `close`.
 
 A channel is `{ send(frame), receive, close() }`: `receive` is an `AsyncIterable<string>` of text frames that ends or throws when the socket closes. Throw an `AIError` with a `TransportError` to choose how a failure is classified, such as a `1009` close code.
 
