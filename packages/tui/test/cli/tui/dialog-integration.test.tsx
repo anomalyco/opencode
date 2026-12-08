@@ -164,19 +164,37 @@ test("requires delete confirmation and preserves the account manager when anothe
   }
 })
 
-test("says that removing an identity's shared sign-in signs out everywhere", async () => {
-  const fixture = await renderIntegration(undefined, undefined, [
-    {
-      type: "credential",
-      method: "oauth",
-      id: "cred_acme",
-      label: "alice@acme.test · Acme SSO",
-      experimental: { identity: "Acme SSO" },
-    },
-  ])
+const acme: Account = {
+  type: "credential",
+  method: "oauth",
+  id: "cred_acme",
+  label: "alice@acme.test · Acme SSO",
+  experimental: { identity: "Acme SSO" },
+}
+
+test("offers neither another account nor a rename for an identity's sign-in", async () => {
+  const fixture = await renderIntegration(undefined, undefined, [acme])
 
   try {
-    fixture.app.mockInput.pressArrow("down")
+    const frame = fixture.app.captureCharFrame()
+    expect(frame).not.toContain("Add account")
+    expect(frame).toContain("alice@acme.test · Acme SSO")
+    expect(frame).toContain("delete")
+    expect(frame).not.toContain("rename")
+
+    fixture.app.mockInput.pressKey("r", { ctrl: true })
+    await fixture.app.renderOnce()
+    expect(fixture.app.captureCharFrame()).not.toContain("Rename account")
+    expect(fixture.requests).toEqual([])
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
+test("says that removing an identity's shared sign-in signs out everywhere", async () => {
+  const fixture = await renderIntegration(undefined, undefined, [acme])
+
+  try {
     fixture.app.mockInput.pressKey("d", { ctrl: true })
     await fixture.app.waitForFrame((frame) => frame.includes("again to sign out of Acme SSO"))
     expect(fixture.requests).toEqual([])
@@ -524,8 +542,10 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
   )
 
   app.renderer.start()
+  // An identity's sign-in leaves nothing to add.
+  const adds = !accounts.some((account) => account.experimental?.identity)
   await app.waitForFrame(
-    (frame) => frame.includes("Add account") && accounts.every((account) => frame.includes(account.label)),
+    (frame) => frame.includes("Add account") === adds && accounts.every((account) => frame.includes(account.label)),
   )
   await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
 
