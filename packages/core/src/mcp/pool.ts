@@ -119,10 +119,10 @@ export const key = (input: RemoteKey | LocalKey) => {
               redirect_uri: oauth?.redirect_uri ?? null,
               auth_server_metadata_url: oauth?.auth_server_metadata_url ?? null,
             } satisfies Record<keyof Mcp.OAuthConfig, Schema.Json>),
-      identity: input.config.identity ?? null,
       // A remote server's URL gains ?codemode=false unless Code Mode is off.
       codemode: input.config.codemode !== false,
-    } satisfies Record<keyof Mcp.RemoteConfig | "credential", Schema.Json>)
+      // Servers that use an identity are never pooled, so the key leaves it out and stays as it was.
+    } satisfies Record<Exclude<keyof Mcp.RemoteConfig, "identity"> | "credential", Schema.Json>)
   }
   // Only Locations on this host share local servers, so the execution plane is always the host.
   return canonicalJson({

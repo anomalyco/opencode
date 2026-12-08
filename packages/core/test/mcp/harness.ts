@@ -1,8 +1,10 @@
 import path from "node:path"
 import { Document, Event, Info } from "@opencode/schema/config"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { ConfigIdentity } from "@opencode/schema/config/identity"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
@@ -81,6 +83,7 @@ export const DIRECTORIES = [import.meta.dir, path.join(import.meta.dir, "fixture
 )
 
 const decodeIdentities = Schema.decodeUnknownSync(Schema.Record(Schema.String, ConfigIdentity.Info))
+const decodeExperimental = Schema.decodeUnknownSync(ConfigExperimental.Info)
 
 export const remote = (url: string, fields: Partial<ConfigMCP.Remote> = {}) =>
   new ConfigMCP.Remote({ type: "remote", url, oauth: false, ...fields })
@@ -156,6 +159,8 @@ export interface Configuration {
   /** Any other setting, which no MCP server depends on. */
   readonly username?: string
   readonly identities?: Record<string, unknown>
+  /** Flags set in config, which `configure` can change, as `experimental.<key>`. */
+  readonly experimental?: Record<string, boolean>
 }
 
 export interface Open extends Configuration {
@@ -214,6 +219,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
             policies: [...(configuration.policies ?? [])],
             mcp: new ConfigMCP.Info({ timeout: configuration.timeout, servers: configuration.servers ?? {} }),
             identities: configuration.identities && decodeIdentities(configuration.identities),
+            experimental: configuration.experimental && decodeExperimental(configuration.experimental),
           }),
         })
       const config = yield* Layer.build(Config.testLayer([document(input)]))
@@ -241,8 +247,19 @@ const makeWorld = (options?: { readonly database?: string }) =>
             Credential.node.replace(Layer.succeed(Credential.Service, credentials)),
             McpPool.node.replace(Layer.succeed(McpPool.Service, pool)),
             Config.node.replace(Layer.succeed(Config.Service, Context.get(config, Config.Service))),
-            // The flag fixture also provides its config, which the identities services read.
-            Flag.node.replace(Flag.testLayer([document(input)], { overrides: input.flags ?? "mcp_skills" })),
+            // Flags follow the config, so `configure` can turn one on or off.
+            Flag.node.replace(
+              Flag.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    App.layer(),
+                    Layer.succeed(Bus.Service, bus),
+                    Layer.succeed(Config.Service, Context.get(config, Config.Service)),
+                    Layer.succeed(Flag.Overrides, input.flags ?? "mcp_skills"),
+                  ),
+                ),
+              ),
+            ),
             Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory })))),
             Environment.node.replace(input.environment ?? hostEnvironmentLayer),
             Integration.node.replace(input.integration ?? integration()),
