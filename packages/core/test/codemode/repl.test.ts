@@ -1379,7 +1379,9 @@ describe("CodeModeRepl", () => {
           const [blob] = yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
           fx.repl.forget(sid)
 
-          fx.setFailSql((q) => (q.includes("codemode_repl_blob") ? new Error("SQLITE_BUSY") : undefined))
+          fx.setFailSql((q) =>
+            /^select\b.*from\s+"codemode_repl_blob"(?:\s|$)/i.test(q) ? new Error("SQLITE_BUSY") : undefined,
+          )
           const failed = yield* fx
             .run(sid, "read_fail", "keep", { runtime: eagerRestoreRt(blob!.hash) })
             .pipe(Effect.exit)
