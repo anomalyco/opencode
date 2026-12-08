@@ -213,8 +213,10 @@ impl SessionReview {
         let (mode, revision, no_git, cacheable, skip_unchanged_cache) = target;
         let (branch_current, branch_default) = branches;
         let (diff_mode, expand_mode, wrap) = view;
-        let within_budget = cacheable && meta_lines(&prepared.meta) <= REVIEW_CACHE_MAX_LINES;
+        let lines_ok = cacheable && meta_lines(&prepared.meta) <= REVIEW_CACHE_MAX_LINES;
         if self.matches_prepared(&prepared, mode, no_git, (&branch_current, &branch_default), view) {
+            let bytes = if lines_ok { diff_bytes(self.diffs.files()) } else { usize::MAX };
+            let within_budget = lines_ok && bytes <= REVIEW_CACHE_MAX_BYTES;
             let load_focus = self.load.landed(mode, revision, no_git);
             let focus = self.pending_focus.take().or(load_focus);
             let cache = (within_budget && !skip_unchanged_cache).then(|| CachedReview {
@@ -222,7 +224,7 @@ impl SessionReview {
                 meta: std::mem::take(&mut prepared.meta),
                 listed: std::mem::take(&mut prepared.listed),
                 folders: std::mem::take(&mut prepared.folders),
-                count: prepared.count, no_git, branch_current, branch_default, seq: 0,
+                count: prepared.count, bytes, no_git, branch_current, branch_default, seq: 0,
             });
             drop_off_ui(prepared);
             return AppliedPrepared { changed: false, within_budget, reopen: Vec::new(), cache, focus };
@@ -237,7 +239,9 @@ impl SessionReview {
         next_diffs.set_mode(diff_mode);
         next_diffs.set_expand_mode(expand_mode);
         next_diffs.keep_keys_rev(&self.diffs);
-        let folders_list = prepared.folders.clone();
+        let bytes = if lines_ok { diff_bytes(next_diffs.files()) } else { usize::MAX };
+        let within_budget = lines_ok && bytes <= REVIEW_CACHE_MAX_BYTES;
+        let folders_list = if within_budget { prepared.folders.clone() } else { Vec::new() };
         let old_folders = std::mem::replace(
             &mut self.folders,
             prepared.folders.into_iter().map(|p| (p, folders::Listing::default())).collect(),
@@ -258,11 +262,7 @@ impl SessionReview {
                 meta: self.meta.clone(),
                 listed: self.listed.clone(),
                 folders: folders_list,
-                count: prepared.count,
-                no_git,
-                branch_current,
-                branch_default,
-                seq: 0,
+                count: prepared.count, bytes, no_git, branch_current, branch_default, seq: 0,
             })
         } else {
             if !prepared.cache_files.is_empty() {
@@ -356,15 +356,20 @@ impl SessionReview {
         wrap: bool,
     ) {
         let prev = self.active_path.take();
-        self.meta = meta;
-        self.tree = build_change_tree(&self.meta, &collapsed_folders(&self.tree));
+        let old_meta = std::mem::replace(&mut self.meta, meta);
+        let next_tree = build_change_tree(&self.meta, &collapsed_folders(&self.tree));
+        let old_tree = std::mem::replace(&mut self.tree, next_tree);
         self.add_folder_nodes();
         self.diffs.set_mode(diff_mode);
         self.diffs.set_files(files);
-        self.narrow.refresh(self.diffs.files());
+        let next_narrow = mobile::NarrowReview::from_paths(&self.narrow.open_paths(), self.diffs.files());
+        let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
         self.narrow.set_wrap(wrap);
         self.diffs.set_expand_mode(expand_mode);
-        self.listed = listed;
+        let old_listed = std::mem::replace(&mut self.listed, listed);
+        if !old_meta.is_empty() || !old_listed.is_empty() || !old_narrow.open_diffs().is_empty() {
+            drop_off_ui((old_meta, old_listed, old_tree, old_narrow.into_prepared()));
+        }
         let next = prev
             .filter(|p| self.tree.get(p).is_some_and(|n| !n.dir))
             .or_else(|| self.listed.first().cloned());
@@ -497,6 +502,7 @@ pub struct CachedReview {
     pub listed: Vec<String>,
     pub folders: Vec<String>,
     pub count: usize,
+    pub bytes: usize,
     pub no_git: bool,
     pub branch_current: Option<String>,
     pub branch_default: Option<String>,
@@ -504,14 +510,26 @@ pub struct CachedReview {
 }
 
 const REVIEW_CACHE_CAP: usize = 4;
-/// Total changed lines kept across `ReviewPane.cache` snapshots; oversized diffs bypass the
-/// duplicate cache so large repos never hold two full `Vec<SentFileDiff>` copies in RAM.
+/// Total changed lines / hunk bytes kept across `ReviewPane.cache` snapshots so neither large
+/// repos nor 2-line minified/SVG/base64 diffs hold two full `Vec<SentFileDiff>` copies in RAM.
 const REVIEW_CACHE_MAX_LINES: usize = 20_000;
+const REVIEW_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum cached `/api/vcs` records kept hot while active across worktrees and servers.
+pub(crate) const VCS_CACHE_CAP: usize = 64;
 /// Resident `SessionReview` entries kept hot; older inactive sessions drop off the UI thread.
 const REVIEW_SESSIONS_CAP: usize = 4;
 
 fn meta_lines(meta: &[ReviewFileMeta]) -> usize {
     meta.iter().fold(0usize, |acc, m| acc.saturating_add(m.additions as usize).saturating_add(m.deletions as usize))
+}
+
+fn diff_bytes(files: &[FileDiff]) -> usize {
+    files.iter().fold(0usize, |acc, f| {
+        let h = f.hunks.iter().fold(0usize, |a, hk| {
+            hk.lines.iter().fold(a.saturating_add(hk.section.len()), |b, l| b.saturating_add(l.text.len()))
+        });
+        acc.saturating_add(h).saturating_add(f.old_path.as_ref().map_or(0, String::len)).saturating_add(f.new_path.as_ref().map_or(0, String::len))
+    })
 }
 
 pub struct ReviewPane {
@@ -614,12 +632,16 @@ impl ReviewPane {
     }
 
     pub(crate) fn store_cache(&mut self, key: ReviewCacheKey, mut entry: CachedReview) {
-        if meta_lines(&entry.meta) > REVIEW_CACHE_MAX_LINES { drop_off_ui(entry); return; }
+        if meta_lines(&entry.meta) > REVIEW_CACHE_MAX_LINES || entry.bytes > REVIEW_CACHE_MAX_BYTES {
+            drop_off_ui(entry);
+            return;
+        }
         self.cache_seq += 1;
         entry.seq = self.cache_seq;
         if let Some(replaced) = self.cache.insert(key, entry) { drop_off_ui(replaced); }
         while self.cache.len() > REVIEW_CACHE_CAP
             || self.cache.values().map(|v| meta_lines(&v.meta)).sum::<usize>() > REVIEW_CACHE_MAX_LINES
+            || self.cache.values().map(|v| v.bytes).sum::<usize>() > REVIEW_CACHE_MAX_BYTES
         {
             let Some(oldest) = self.cache.iter().min_by_key(|(_, v)| v.seq).map(|(k, _)| k.clone()) else { break };
             if let Some(evicted) = self.cache.remove(&oldest) { drop_off_ui(evicted); }

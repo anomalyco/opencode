@@ -556,6 +556,29 @@ fn scroll_slot(key: &str, sid: &str) -> String {
     format!("{key}\0{sid}")
 }
 
+/// Drops scroll/width entries for closed sessions when memory reclamation runs.
+pub(crate) fn retain_tree_state(keep: &impl Fn(&str) -> bool) {
+    let retain_key = |slot: &String| slot.rsplit_once('\0').is_none_or(|(_, sid)| keep(sid));
+    TREE_SCROLLS.with_borrow_mut(|m| {
+        m.retain(|k, _| retain_key(k));
+        if m.len().saturating_mul(4) < m.capacity() && m.capacity() > 16 {
+            m.shrink_to(m.len().saturating_mul(2));
+        }
+    });
+    TREE_VIEWPORT_W.with_borrow_mut(|m| {
+        m.retain(|k, _| retain_key(k));
+        if m.len().saturating_mul(4) < m.capacity() && m.capacity() > 16 {
+            m.shrink_to(m.len().saturating_mul(2));
+        }
+    });
+    TREE_WIDTHS.with_borrow_mut(|m| {
+        m.retain(|k, _| retain_key(k));
+        if m.len().saturating_mul(4) < m.capacity() && m.capacity() > 16 {
+            m.shrink_to(m.len().saturating_mul(2));
+        }
+    });
+}
+
 /// Pages session `sid`'s tree scroller `key` by `pages` as Chromium pages an `overflow: auto` box
 /// (Desktop's Pierre tree): 0.875 of its height per page, cut to whole points (Blink
 /// `ScrollableArea::PageStep` with `MinFractionToStepWhenPaging`; measured on Desktop: 534 of a

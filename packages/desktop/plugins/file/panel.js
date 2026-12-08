@@ -194,7 +194,6 @@ panel.wide = function (env, view, props) {
     const id = props.instance || panel.OPEN;
     const path = panel.path(id);
     const launcher = path === null;
-    const tree = env.Workspace.OpenTree(props.directory);
     const bar = env.Layout.PanelSidebar();
     const opened = bar.opened || launcher;
     const atEnd = bar.side === "end";
@@ -230,7 +229,7 @@ panel.wide = function (env, view, props) {
     }
     const maxW = Math.min(480, Math.max(200, props.width * 0.6));
     return ui.panelSidebar({ id: "files", maxWidth: maxW, locked: launcher }, [
-        opened ? sidebar(env, view, props, tree, path, bar.side) : ui.col({}, []),
+        opened ? sidebar(env, view, props, env.Workspace.OpenTree(props.directory), path, bar.side) : ui.col({}, []),
         ui.col({ key: "files-main", w: "full", h: "full" }, main),
     ]);
 };

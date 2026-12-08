@@ -107,6 +107,14 @@ struct Layout {
 }
 
 impl Stage {
+    pub(crate) fn has_any(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
+    pub(crate) fn clear_all(&mut self) {
+        *self.0.get_mut() = None;
+    }
+
     pub(crate) fn clear(&mut self, doc: &CodeDocState) {
         if self.0.get_mut().as_ref().is_some_and(|c| c.rev == doc.keys_rev) {
             *self.0.get_mut() = None;

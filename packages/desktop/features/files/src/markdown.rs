@@ -100,6 +100,15 @@ pub struct MdView {
     pub properties: PropertiesShown,
 }
 
+impl MdView {
+    /// Clears stale rendered-find hits on file reload while preserving `mode` and `properties`.
+    pub(crate) fn clear_find(&mut self) {
+        self.applied.clear();
+        self.matches.clear();
+        self.active = 0;
+    }
+}
+
 fn ext(path: &str) -> Option<String> {
     let name = opencode_kit::path::basename(path);
     match name.rsplit_once('.') {
@@ -392,6 +401,29 @@ pub fn toggle_rendered(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut
         .step(PreviewModeEvent::Toggle { currently_preview });
     if next && let Some(d) = ws.docs.get_mut(path) {
         d.set_selection(None);
+    }
+    if super::image::is_svg(path) {
+        if next {
+            let need_bytes = (!ws.images.contains_key(path))
+                .then(|| ws.docs.get(path).filter(|d| d.content().is_text()))
+                .flatten()
+                .map(|d| std::sync::Arc::<[u8]>::from(d.text().as_bytes()));
+            if let Some(bytes) = need_bytes {
+                let len = bytes.len() as u64;
+                let pane = host.files_mut();
+                let cache = pane.image_cache();
+                let seq = pane.next_image_seq();
+                let img = super::image::FileImage::from_handle(cache.load(bytes), len, true, seq);
+                if let Some(ws) = pane.sessions.get_mut(sid) {
+                    ws.install_image(path.to_owned(), img);
+                }
+            }
+        } else if ws.images.get(path).is_some_and(|i| {
+            !i.has_error() && (i.is_pending() || i.decoded_bytes() > super::image::BG_IMAGE_PIXEL_BUDGET)
+        }) {
+            ws.evict_image(path);
+            host.files_mut().maybe_drop_image_cache();
+        }
     }
 }
 

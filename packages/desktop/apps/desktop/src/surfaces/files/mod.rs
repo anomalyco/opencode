@@ -215,6 +215,80 @@ impl FilesHost for App {
         App::active_file_tab(self)
     }
 
+    fn visible_file_tabs(&self) -> Vec<(String, String)> {
+        let Some(view_sid) = self.active_session_id() else {
+            return Vec::new();
+        };
+        let panel_sid = self.panel_root(view_sid);
+        let side = self.kernel.slots.get(&crate::panels::SIDE);
+        let Some(st) = side.sessions.get(panel_sid) else {
+            return Vec::new();
+        };
+        let tabs = &st.tab_state.tabs;
+        let is_concrete_file = |k: &str| k.strip_prefix("file:").and_then(data::file_tab_path);
+        if !tabs.all.iter().any(|k| is_concrete_file(k).is_some()) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let push_key = |out: &mut Vec<(String, String)>, key: &str| {
+            if let Some(path) = is_concrete_file(key)
+                && !out.iter().any(|(_, p)| p == &path)
+            {
+                out.push((view_sid.to_owned(), path));
+            }
+        };
+        if self.narrow() {
+            if self.narrow_view().starts_with("file") {
+                let browsing = self
+                    .kernel
+                    .slots
+                    .get(&FILES)
+                    .sessions
+                    .get(view_sid)
+                    .is_some_and(|w| w.narrow == crate::files::narrow::NarrowFiles::Browse);
+                if !browsing {
+                    let selected = tabs
+                        .active
+                        .as_deref()
+                        .filter(|k| is_concrete_file(k).is_some() && tabs.all.iter().any(|t| t == k))
+                        .or_else(|| tabs.all.iter().map(String::as_str).find(|k| is_concrete_file(k).is_some()));
+                    if let Some(key) = selected {
+                        push_key(&mut out, key);
+                    }
+                }
+            }
+            return out;
+        }
+        let pane_tab = |pane: SessionPane| {
+            crate::panels::tabs::session_pane_tab(tabs, pane)
+                .filter(|k| tabs.all.iter().any(|t| t == k))
+                .or_else(|| {
+                    (pane != SessionPane::Side).then(|| {
+                        tabs.all
+                            .iter()
+                            .map(String::as_str)
+                            .find(|k| crate::panels::tabs::session_tab_pane(tabs, k) == pane)
+                    })?
+                })
+        };
+        if self.side_open() || self.fixture_run.stage.is_some() {
+            if let Some((sid, Some(path))) = self.active_file_tab() {
+                out.push((sid, path));
+            }
+            for pane in [SessionPane::Side, SessionPane::Split] {
+                if let Some(key) = pane_tab(pane) {
+                    push_key(&mut out, key);
+                }
+            }
+        }
+        if self.bottom_open()
+            && let Some(key) = pane_tab(SessionPane::Bottom)
+        {
+            push_key(&mut out, key);
+        }
+        out
+    }
+
     fn files_tree_shown_session(&self) -> Option<String> {
         if self.narrow() {
             if !self.narrow_view().starts_with("file") {

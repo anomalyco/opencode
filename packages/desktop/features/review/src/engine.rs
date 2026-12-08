@@ -148,7 +148,7 @@ fn ask_known(host: &mut dyn ReviewHost) {
             // Read again, with its saved source, when a page next shows it.
             let review = host.review_mut();
             review.waiting.remove(&sid);
-            review.sessions.remove(&sid);
+            if let Some(old) = review.sessions.remove(&sid) { old.drop_heavy_off_ui(); }
         }
     }
 }
@@ -437,7 +437,14 @@ fn apply_fetched_vcs(host: &mut dyn ReviewHost, server_base: String, dkey: Strin
     };
     {
         let review = host.review_mut();
-        review.vcs_cache.insert((server_base.clone(), dkey.clone()), cached.clone());
+        let vcs_key = (server_base.clone(), dkey.clone());
+        if review.vcs_cache.len() >= crate::VCS_CACHE_CAP
+            && !review.vcs_cache.contains_key(&vcs_key)
+            && let Some(evict) = review.vcs_cache.keys().next().cloned()
+        {
+            review.vcs_cache.remove(&evict);
+        }
+        review.vcs_cache.insert(vcs_key, cached.clone());
         for (k, entry) in &mut review.cache {
             if let ReviewCacheKey::Vcs { server_base: b, directory: d, .. } = k
                 && b == &server_base

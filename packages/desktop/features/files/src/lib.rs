@@ -28,7 +28,7 @@ pub mod view;
 pub mod viewer;
 pub mod watch;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_code_view::CodeDocState;
@@ -88,6 +88,11 @@ pub struct SessionFiles {
     pub code_paths: HashMap<String, code_paths::CodePaths>,
     /// Picture files (and SVGs) as decoded images, with their zoom.
     pub images: HashMap<String, image::FileImage>,
+    /// Evicted background picture metadata (0 decoded pixel bytes), mutually exclusive with `images`.
+    pub(crate) evicted_images: HashMap<String, image::EvictedImage>,
+    /// Paths opened as concrete `file:` side-panel tabs so `prune_closed_tabs` never evicts
+    /// documents created directly by third-party plugins via `Workspace.OpenDocument`.
+    pub(crate) tab_opened: HashSet<String>,
     /// Video files, each with its player and controls.
     pub videos: HashMap<String, video::FileVideo>,
     /// Root workspace directory listing lifecycle (`packages/app/src/workspaces/files/tree-machine.ts`).
@@ -399,6 +404,8 @@ impl Default for SessionFiles {
             diagram: Default::default(),
             code_paths: HashMap::new(),
             images: HashMap::new(),
+            evicted_images: HashMap::new(),
+            tab_opened: HashSet::new(),
             videos: HashMap::new(),
             tree_load: TreeLoad::Idle,
             tree_refresh: TreeRefresh::Idle,
@@ -414,11 +421,14 @@ impl SessionFiles {
     pub fn invalidate_document(&mut self, path: &str) {
         self.close_preview(path);
         self.docs.remove(path);
+        self.code_paths.remove(path);
         if let Some(previous) = self.tables.remove(path) {
             self.table_find.forget(&previous);
+            opencode_code_view::drop_off_ui(previous);
         }
         if let Some(previous) = self.html.remove(path) {
             self.html_find.forget(&previous);
+            opencode_code_view::drop_off_ui(previous);
         }
         self.md.remove(path);
     }
@@ -472,15 +482,29 @@ impl SessionFiles {
         }
     }
 
-    /// Releases all buffers (code, decoded images, video players, tables, HTML) when a file side
-    /// tab is closed.
+    /// Releases all buffers (code, decoded images, video players, tables, HTML, code-path checks,
+    /// pending jumps/link opens) when a file side tab closes or a preview tab is displaced.
     pub fn close_file(&mut self, path: &str) {
         self.close_preview(path);
-        self.tables.remove(path);
-        self.html.remove(path);
-        self.images.remove(path);
+        if let Some(t) = self.tables.remove(path) { opencode_code_view::drop_off_ui(t); }
+        if let Some(h) = self.html.remove(path) { opencode_code_view::drop_off_ui(h); }
+        self.remove_image(path);
+        self.tab_opened.remove(path);
         self.videos.remove(path);
+        self.code_paths.remove(path);
+        self.pending_jump.remove(path);
+        self.link_opens.remove(path);
         self.docs.remove(path);
+        shrink_if_empty(&mut self.images);
+        shrink_if_empty(&mut self.evicted_images);
+        shrink_if_empty(&mut self.tables);
+        shrink_if_empty(&mut self.html);
+        shrink_if_empty(&mut self.videos);
+        shrink_if_empty(&mut self.code_paths);
+        shrink_if_empty(&mut self.md);
+        if self.tab_opened.is_empty() && self.tab_opened.capacity() > 8 {
+            self.tab_opened.shrink_to_fit();
+        }
     }
 
     pub(crate) fn shown_diagram(&self, path: &str) -> Option<std::rc::Rc<mermaid::Diagram>> {
@@ -572,8 +596,14 @@ pub struct FilesPane {
     pub(crate) auth_videos: video::AuthVideoDownloads,
     /// The server watches the open files hold (`watch`).
     pub watches: watch::Watches,
-    /// The file tab shown last, so a tab that comes to show arms its watch again.
+    /// The active file tab last transitioned to (settled immediately, even for unwatched paths).
     pub(crate) shown: Option<(String, String)>,
+    /// The active file tab whose server file watch was last settled.
+    pub(crate) shown_watched: Option<(String, String)>,
+    /// Last observed `side_open()` state so collapsing the side panel on a non-file tab trims RAM.
+    pub(crate) shown_side_open: bool,
+    /// Last observed set of concrete visible `file:` tabs across `Side`, `Split`, `Bottom`, narrow.
+    pub(crate) shown_visible: Vec<(String, String)>,
     /// The session on screen last, so one that comes to show reads what changed meanwhile.
     pub(crate) shown_session: Option<String>,
     /// The session whose workspace file tree was visible last, so reopening or switching back
@@ -585,13 +615,25 @@ pub struct FilesPane {
         std::sync::mpsc::Receiver<DirBatch>,
     ),
     pub(crate) find_fetch: Latest<(String, String, Vec<String>)>,
-    /// Decodes picture files, once one opens.
-    images: Option<rune::ImageCache>,
+    /// Shared image decoder cache, created lazily and cleared once zero live images remain.
+    pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
+    /// Monotonic MRU counter assigned to `FileImage::last_used`.
+    pub(crate) image_seq: u64,
+    /// Non-tab plugin `ui.codeView` images pinned while the side panel stays open.
+    pub(crate) mounted_image_pins: Vec<(String, String)>,
+    /// Evicted images rendered by a live pane and queued for reload on the next `poll_files`.
+    pub(crate) pending_mounted_images: std::cell::RefCell<Vec<(String, String)>>,
     pub(crate) waker: Option<Waker>,
     /// The zoom a picture's stage acts on while no picture is open.
     pub spare_zoom: rune_kit::StageZoom,
     /// The open picture's stage, as last laid out.
     pub stage_size: std::rc::Rc<std::cell::Cell<[f32; 2]>>,
+}
+
+fn shrink_if_empty<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+    if map.is_empty() && map.capacity() > 8 {
+        map.shrink_to_fit();
+    }
 }
 
 impl Default for FilesPane {
@@ -608,11 +650,17 @@ impl Default for FilesPane {
             auth_videos: Default::default(),
             watches: Default::default(),
             shown: None,
+            shown_watched: None,
+            shown_side_open: false,
+            shown_visible: Vec::new(),
             shown_session: None,
             shown_tree: None,
             dir_results: std::sync::mpsc::channel(),
             find_fetch: Latest::default().debounce(Duration::from_millis(100)),
             images: None,
+            image_seq: 0,
+            mounted_image_pins: Vec::new(),
+            pending_mounted_images: Default::default(),
             waker: None,
             spare_zoom: rune_kit::StageZoom::default(),
             stage_size: Default::default(),
@@ -626,6 +674,7 @@ impl FilesPane {
     }
 
     pub fn retain_reply_links(&self, keep: impl Fn(&str) -> bool) {
+        view::retain_tree_state(&keep);
         self.replies.retain(keep);
     }
 
@@ -679,11 +728,5 @@ impl FilesPane {
         self.reads.set_waker(waker.clone());
         self.find_fetch.set_waker(waker.clone());
         self.waker = Some(waker);
-    }
-
-    /// `bytes` decoding on the image cache's workers.
-    pub(crate) fn picture(&mut self, bytes: Vec<u8>, svg: bool) -> image::FileImage {
-        let waker = self.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}));
-        image::FileImage::new(self.images.get_or_insert_with(|| rune::ImageCache::new(waker)), bytes, svg)
     }
 }
