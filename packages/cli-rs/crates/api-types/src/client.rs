@@ -1074,6 +1074,37 @@ pub fn experimental_mcp_disconnect(input: &ExperimentalMcpDisconnectInput) -> Ca
     call
 }
 
+/// `POST /api/experimental/mcp/:server/app/resource` (`app.resource`)
+pub fn experimental_mcp_app_resource(
+    input: &ExperimentalMcpAppResourceInput,
+) -> Call<ExperimentalMcpAppResourceOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/mcp/{}/app/resource", call.param(&input.server));
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("sessionID", &input.session_id);
+    call.field("uri", &input.uri);
+    call
+}
+
+/// `POST /api/experimental/mcp/:server/app/call` (`app.call`)
+pub fn experimental_mcp_app_call(input: &ExperimentalMcpAppCallInput) -> Call<ExperimentalMcpAppCallOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/mcp/{}/app/call", call.param(&input.server));
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("sessionID", &input.session_id);
+    call.field("name", &input.name);
+    if let Some(value) = &input.arguments {
+        call.field("arguments", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/client-mcp/token` (`client.token`)
 pub fn experimental_mcp_client_token(
     input: &ExperimentalMcpClientTokenInput,
@@ -2956,6 +2987,25 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_mcp_disconnect(&ExperimentalMcpDisconnectInput {
                 server: field(input, "server")?,
                 location: field(input, "location")?,
+            })
+            .cast())
+        })()),
+        "experimental.mcp.app.resource" => Some((|| {
+            Ok(experimental_mcp_app_resource(&ExperimentalMcpAppResourceInput {
+                server: field(input, "server")?,
+                location: field(input, "location")?,
+                session_id: field(input, "sessionID")?,
+                uri: field(input, "uri")?,
+            })
+            .cast())
+        })()),
+        "experimental.mcp.app.call" => Some((|| {
+            Ok(experimental_mcp_app_call(&ExperimentalMcpAppCallInput {
+                server: field(input, "server")?,
+                location: field(input, "location")?,
+                session_id: field(input, "sessionID")?,
+                name: field(input, "name")?,
+                arguments: field(input, "arguments")?,
             })
             .cast())
         })()),
