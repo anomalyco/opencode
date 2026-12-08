@@ -488,7 +488,7 @@ function SectionView(props: {
               label={text()}
               leading={leading()}
               count={
-                ["status", "pinned", "group", "server"].includes(props.section.heading?.type ?? "")
+                ["status", "pinned", "group", "server", "project"].includes(props.section.heading?.type ?? "")
                   ? undefined
                   : props.section.total
               }
