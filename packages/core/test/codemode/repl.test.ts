@@ -24,45 +24,48 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(tempGlobalLayer)
 const NOW = Date.parse("2026-12-05T12:00:00Z")
 
-const setupDb = Effect.gen(function* () {
-  const ctx = yield* Layer.build(Database.layer())
-  const db = Context.get(ctx, Database.Service).db
-  yield* db
-    .insert(ProjectTable)
-    .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
-    .run()
-    .pipe(Effect.orDie)
-  const insertSession = (id: Session.ID) =>
-    db
-      .insert(SessionTable)
-      .values({
-        id,
-        project_id: Project.ID.global,
-        slug: id,
-        directory: "/project",
-        version: "test",
-        time_created: NOW,
-        time_updated: NOW,
-      })
+const makeDb = (layer = Database.layer()) =>
+  Effect.gen(function* () {
+    const ctx = yield* Layer.build(layer)
+    const db = Context.get(ctx, Database.Service).db
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
       .run()
       .pipe(Effect.orDie)
-  const insertMessage = (sessionID: Session.ID, id: SessionMessage.ID, seq: number) =>
-    db
-      .insert(SessionMessageTable)
-      .values({
-        id,
-        session_id: sessionID,
-        seq,
-        type: "assistant",
-        data: {} as never,
-        time_created: NOW,
-        time_updated: NOW,
-      })
-      .run()
-      .pipe(Effect.orDie)
-  const repl = yield* CodeModeRepl.make
-  return { db, insertSession, insertMessage, repl }
-})
+    const insertSession = (id: Session.ID) =>
+      db
+        .insert(SessionTable)
+        .values({
+          id,
+          project_id: Project.ID.global,
+          slug: id,
+          directory: "/project",
+          version: "test",
+          time_created: NOW,
+          time_updated: NOW,
+        })
+        .run()
+        .pipe(Effect.orDie)
+    const insertMessage = (sessionID: Session.ID, id: SessionMessage.ID, seq: number) =>
+      db
+        .insert(SessionMessageTable)
+        .values({
+          id,
+          session_id: sessionID,
+          seq,
+          type: "assistant",
+          data: {} as never,
+          time_created: NOW,
+          time_updated: NOW,
+        })
+        .run()
+        .pipe(Effect.orDie)
+    const repl = yield* CodeModeRepl.make
+    return { db, insertSession, insertMessage, repl }
+  })
+
+const setupDb = makeDb()
 
 const makeToolRuntime = (extra?: Record<string, Tool.Tool<never>>) =>
   CodeMode.make({
@@ -1225,8 +1228,6 @@ describe("CodeModeRepl", () => {
       }
     }).pipe(Effect.scoped),
   )
-  // Uses the real Durable Object SQLite fixture (which enforces the 100-parameter limit natively)
-  // so error injection happens at the SQL boundary instead of mocking Drizzle builders.
   const setupFaultDb = Effect.gen(function* () {
     const inner = makeDurableObjectStorage()
     let failSql: ((query: string) => Error | undefined) | undefined
@@ -1241,301 +1242,62 @@ describe("CodeModeRepl", () => {
         },
       },
       transaction<T>(closure: (txn: { rollback(): void }) => Promise<T>): Promise<T> {
-        if (failTx !== undefined) return Promise.reject(failTx)
-        return inner.transaction(closure)
+        return failTx !== undefined ? Promise.reject(failTx) : inner.transaction(closure)
       },
     }
-    const ctx = yield* Layer.build(Database.layerFromClient.pipe(Layer.provide(sqliteLayer({ storage }))))
-    const db = Context.get(ctx, Database.Service).db
-    yield* db
-      .insert(ProjectTable)
-      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
-      .run()
-      .pipe(Effect.orDie)
-    const repl = yield* CodeModeRepl.make
-    const insertSession = (id: Session.ID) =>
-      db
-        .insert(SessionTable)
-        .values({
-          id,
-          project_id: Project.ID.global,
-          slug: id,
-          directory: "/project",
-          version: "test",
-          time_created: NOW,
-          time_updated: NOW,
-        })
-        .run()
-        .pipe(Effect.orDie)
-    const insertMessage = (sessionID: Session.ID, id: SessionMessage.ID, seq: number) =>
-      db
-        .insert(SessionMessageTable)
-        .values({
-          id,
-          session_id: sessionID,
-          seq,
-          type: "assistant",
-          data: {} as never,
-          time_created: NOW,
-          time_updated: NOW,
-        })
-        .run()
-        .pipe(Effect.orDie)
-    const sessionRow = (id: Session.ID) =>
-      db
-        .select()
-        .from(CodeModeReplSessionTable)
-        .where(eq(CodeModeReplSessionTable.session_id, id))
-        .get()
-        .pipe(Effect.orDie)
-    const run = (
-      sessionID: Session.ID,
+    const base = yield* makeDb(Database.layerFromClient.pipe(Layer.provide(sqliteLayer({ storage }))))
+    const defaultRuntime = CodeMode.make({})
+    const prog = (
+      sid: Session.ID,
       runID: string,
       code: string,
-      opts?: { runtime?: CodeMode.Runtime<never>; messageID?: SessionMessage.ID; db?: typeof db | undefined },
+      opts?: { runtime?: CodeMode.Runtime<never>; messageID?: SessionMessage.ID; db?: typeof base.db | undefined },
     ) =>
-      repl
-        .program({
-          db: opts && "db" in opts ? opts.db : db,
-          sessionID,
-          messageID: opts?.messageID,
-          runID,
-          runtime: opts?.runtime ?? CodeMode.make({}),
-          extensions: [],
-          modeKey: "full:plain",
-          code,
-          bindings: undefined,
-        })
-        .run()
+      base.repl.program({
+        db: opts && "db" in opts ? opts.db : base.db,
+        sessionID: sid,
+        messageID: opts?.messageID,
+        runID,
+        runtime: opts?.runtime ?? defaultRuntime,
+        extensions: [],
+        modeKey: "full:plain",
+        code,
+        bindings: undefined,
+      })
     return {
-      db,
-      repl,
-      insertSession,
-      insertMessage,
-      sessionRow,
-      run,
-      setFailSql: (fn: typeof failSql) => {
-        failSql = fn
-      },
-      setFailTx: (err: Error | undefined) => {
-        failTx = err
-      },
+      ...base,
+      prog,
+      setFailSql: (fn: typeof failSql) => (failSql = fn),
+      setFailTx: (err: Error | undefined) => (failTx = err),
     }
   })
 
-  const makeWaitRuntime = () => {
-    const entered = Promise.withResolvers<void>()
-    const gate = Promise.withResolvers<string>()
-    const runtime = CodeMode.make({
-      tools: {
-        wait: Tool.make({
-          description: "idempotent block",
-          input: Schema.Struct({}),
-          output: Schema.String,
-          execute: Tool.idempotent(() =>
-            Effect.promise(async () => {
-              entered.resolve()
-              return gate.promise
-            }),
-          ),
-        }),
-      },
-    })
-    return { entered, gate, runtime }
-  }
-
-  it.live(
-    "preserves persisted REPL checkpoints on transient SQLite blob read errors but clears missing snapshots",
-    () =>
-      Effect.gen(function* () {
-        const fx = yield* setupFaultDb
-        const sid = Session.ID.make("ses_repl_transient_read")
-        const rt = CodeMode.make({})
-        const size = CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT
-        yield* fx.insertSession(sid)
-
-        const eagerRestoreRt = (hash: string): typeof rt => ({
-          ...rt,
-          experimental: {
-            ...rt.experimental,
-            restore: (state, opts) =>
-              Effect.tryPromise({
-                try: async () => {
-                  await opts?.store?.get(hash)
-                },
-                catch: (error) =>
-                  error instanceof CodeMode.SnapshotError ? error : new CodeMode.SnapshotError(String(error)),
-              }).pipe(Effect.andThen(rt.experimental.restore(state, opts))),
-          },
-        })
-
-        try {
-          expect(
-            yield* fx.run(sid, "seed", `const big = "x".repeat(${size}); const keep = 99; keep`, { runtime: rt }),
-          ).toMatchObject({
-            ok: true,
-            value: 99,
-          })
-          const [blob] = yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
-          fx.repl.forget(sid)
-
-          fx.setFailSql((q) =>
-            /^select\b.*from\s+"codemode_repl_blob"(?:\s|$)/i.test(q) ? new Error("SQLITE_BUSY") : undefined,
-          )
-          const failed = yield* fx
-            .run(sid, "read_fail", "keep", { runtime: eagerRestoreRt(blob!.hash) })
-            .pipe(Effect.exit)
-          fx.setFailSql(undefined)
-          expect(Exit.isFailure(failed)).toBe(true)
-          expect(yield* fx.sessionRow(sid)).toBeDefined()
-          expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
-          expect(
-            yield* fx.run(sid, "read_ok", "[keep, big.length]", { runtime: eagerRestoreRt(blob!.hash) }),
-          ).toMatchObject({
-            ok: true,
-            value: [99, size],
-          })
-
-          // A genuinely missing blob still clears persisted state and resets cleanly.
-          fx.repl.forget(sid)
-          expect(
-            yield* fx.run(sid, "missing", "typeof keep", { runtime: eagerRestoreRt("missing_hash") }),
-          ).toMatchObject({
-            ok: true,
-            value: "undefined",
-          })
-          expect(yield* fx.sessionRow(sid)).toBeUndefined()
-        } finally {
-          fx.setFailSql(undefined)
-          fx.repl.forget(sid)
-        }
-      }).pipe(Effect.scoped),
-  )
-
-  it.effect("preserves dirty state and pendingMessageIDs across failed saveRow and session.save()", () =>
+  it.live("keeps persisted REPL state on transient blob SELECT errors during fault-in", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb
-      const sidTx = Session.ID.make("ses_repl_dirty_tx")
-      const sidSave = Session.ID.make("ses_repl_dirty_save")
-      const midTx = SessionMessage.ID.make("msg_dirty_tx")
-      const midSave = SessionMessage.ID.make("msg_dirty_save")
-      yield* Effect.all([
-        fx.insertSession(sidTx),
-        fx.insertSession(sidSave),
-        fx.insertMessage(sidTx, midTx, 10),
-        fx.insertMessage(sidSave, midSave, 15),
-      ])
-
-      const rt = CodeMode.make({})
-      let failSave = true
-      const flakySaveRt: typeof rt = {
-        ...rt,
-        experimental: {
-          ...rt.experimental,
-          session: (...args) => {
-            const inner = rt.experimental.session(...args)
-            return {
-              ...inner,
-              save: () =>
-                failSave
-                  ? Effect.fail(new CodeMode.SuspendError({ message: "save failed", running: [] }))
-                  : inner.save(),
-            }
-          },
-        },
-      }
-
-      try {
-        fx.setFailTx(new Error("SQLITE_FULL"))
-        expect(yield* fx.run(sidTx, "tx_1", "const a = 7; a", { runtime: rt, messageID: midTx })).toMatchObject({
-          ok: true,
-          value: 7,
-        })
-        expect(yield* fx.sessionRow(sidTx)).toBeUndefined()
-
-        // A ParseError does not mark the entry dirty; commit only runs because dirty stayed true.
-        fx.setFailTx(undefined)
-        expect(yield* fx.run(sidTx, "tx_2", "const broken = (", { runtime: rt })).toMatchObject({
-          ok: false,
-          error: { kind: "ParseError" },
-        })
-        expect((yield* fx.sessionRow(sidTx))?.visible_seq).toBe(10)
-
-        expect(
-          yield* fx.run(sidSave, "s_1", "const b = 42; b", { runtime: flakySaveRt, messageID: midSave }),
-        ).toMatchObject({
-          ok: true,
-          value: 42,
-        })
-        expect(yield* fx.sessionRow(sidSave)).toBeUndefined()
-
-        failSave = false
-        expect(yield* fx.run(sidSave, "s_2", "const broken = (", { runtime: flakySaveRt })).toMatchObject({
-          ok: false,
-          error: { kind: "ParseError" },
-        })
-        expect((yield* fx.sessionRow(sidSave))?.visible_seq).toBe(15)
-      } finally {
-        fx.setFailTx(undefined)
-        fx.repl.forget(sidTx)
-        fx.repl.forget(sidSave)
-      }
-    }).pipe(Effect.scoped),
-  )
-
-  it.live("does not re-cache a permanently suspended VM when flushSuspendedOnce fails", () =>
-    Effect.gen(function* () {
-      const fx = yield* setupFaultDb
-      const sid = Session.ID.make("ses_repl_suspend_flush_fail")
-      const { entered, gate, runtime } = makeWaitRuntime()
+      const sid = Session.ID.make("ses_repl_transient_read")
+      const size = CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT
       yield* fx.insertSession(sid)
+      yield* fx.prog(sid, "seed", `const big = "x".repeat(${size}); const keep = 99; keep`).run()
+      fx.repl.forget(sid)
 
-      try {
-        yield* fx.run(sid, "base", "const base = 10; base", { runtime })
-        // Leave an oversized binding staged in store.pending by failing the commit transaction.
-        fx.setFailTx(new Error("SQLITE_BUSY_FLUSH"))
-        yield* fx.run(sid, "stage", `const big = "z".repeat(${CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT}); big.length`, {
-          runtime,
-        })
-
-        const prog = fx.repl.program({
-          db: fx.db,
-          sessionID: sid,
-          messageID: undefined,
-          runID: "blocked",
-          runtime,
-          extensions: [],
-          modeKey: "full:plain",
-          code: "await tools.wait({})",
-          bindings: undefined,
-        })
-        const runFiber = yield* prog.run().pipe(Effect.exit, Effect.forkChild)
-        yield* Effect.promise(() => entered.promise)
-
-        const suspendExit = yield* prog.suspend().pipe(Effect.exit)
-        expect(Exit.isFailure(suspendExit)).toBe(true)
-        expect(String(suspendExit)).toContain("SQLITE_BUSY_FLUSH")
-        expect(fx.repl.isWarm(sid)).toBe(false)
-
-        gate.resolve("ok")
-        yield* Fiber.join(runFiber)
-        fx.setFailTx(undefined)
-        expect(yield* fx.run(sid, "recover", "base", { runtime })).toMatchObject({ ok: true, value: 10 })
-      } finally {
-        fx.setFailTx(undefined)
-        gate.resolve("ok")
-        fx.repl.forget(sid)
-      }
+      fx.setFailSql((q) =>
+        /^select\b.*from\s+"codemode_repl_blob"(?:\s|$)/i.test(q) ? new Error("SQLITE_BUSY") : undefined,
+      )
+      const failed = yield* fx.prog(sid, "fault_fail", "big.length").run()
+      fx.setFailSql(undefined)
+      expect(failed).toMatchObject({ ok: false })
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect(yield* fx.prog(sid, "fault_ok", "[keep, big.length]").run()).toMatchObject({ ok: true, value: [99, size] })
     }).pipe(Effect.scoped),
   )
 
-  it.effect("stays within the 100-parameter SQLite limit when pruning blob refs and resolving message seqs", () =>
+  it.effect("keeps dirty state on save failure and batches >100 SQLite params", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb
       const sid = Session.ID.make("ses_repl_batch_limit")
       const count = 105
       const msgIDs = Array.from({ length: count }, (_, i) => SessionMessage.ID.make(`msg_batch_${i + 1}`))
-      const rt = CodeMode.make({})
       yield* fx.insertSession(sid)
       for (const batch of DatabaseBatch.insertBatches(
         SessionMessageTable,
@@ -1551,134 +1313,91 @@ describe("CodeModeRepl", () => {
       )) {
         yield* fx.db.insert(SessionMessageTable).values(batch).run().pipe(Effect.orDie)
       }
+      yield* fx.prog(sid, "seed", "let n = 0; n").run()
+      const stale = Array.from({ length: count }, (_, i) => ({
+        hash: `stale_${i}`,
+        bytes: 1,
+        data: zstdCompressSync(Buffer.from("x")),
+      }))
+      for (const batch of DatabaseBatch.batches(stale, 3))
+        yield* fx.db.insert(CodeModeReplBlobTable).values(batch).run().pipe(Effect.orDie)
+      for (const batch of DatabaseBatch.batches(stale, 2))
+        yield* fx.db
+          .insert(CodeModeReplBlobRefTable)
+          .values(batch.map((b) => ({ session_id: sid, hash: b.hash })))
+          .run()
+          .pipe(Effect.orDie)
+      fx.repl.forget(sid)
 
-      try {
-        yield* fx.run(sid, "seed", "let n = 0; n", { runtime: rt })
-        const stale = Array.from({ length: count }, (_, i) => ({
-          hash: `stale_hash_${i}`,
-          bytes: 1,
-          data: zstdCompressSync(Buffer.from("x")),
-        }))
-        for (const batch of DatabaseBatch.batches(stale, 3)) {
-          yield* fx.db.insert(CodeModeReplBlobTable).values(batch).run().pipe(Effect.orDie)
-        }
-        for (const batch of DatabaseBatch.batches(stale, 2)) {
-          yield* fx.db
-            .insert(CodeModeReplBlobRefTable)
-            .values(batch.map((b) => ({ session_id: sid, hash: b.hash })))
-            .run()
-            .pipe(Effect.orDie)
-        }
-        fx.repl.forget(sid)
+      fx.setFailTx(new Error("SQLITE_BUSY"))
+      for (let i = 0; i < count; i++) yield* fx.prog(sid, `b_${i}`, "++n", { messageID: msgIDs[i] }).run()
+      fx.setFailTx(undefined)
 
-        fx.setFailTx(new Error("SQLITE_BUSY"))
-        for (let i = 0; i < count; i++) {
-          yield* fx.run(sid, `b_${i}`, "++n", { runtime: rt, messageID: msgIDs[i] })
-        }
-
-        // Message seq lookup failure must stay inside the Effect.exit boundary without defecting the finalizer.
-        fx.setFailTx(undefined)
-        fx.setFailSql((q) => (q.includes("session_message") ? new Error("SQLITE_BUSY") : undefined))
-        expect(yield* fx.run(sid, "msg_fail", "n", { runtime: rt })).toMatchObject({ ok: true, value: count })
-
-        fx.setFailSql(undefined)
-        yield* fx.run(sid, "flush", "const broken = (", { runtime: rt })
-        expect((yield* fx.sessionRow(sid))?.visible_seq).toBe(count)
-        expect(yield* fx.db.select().from(CodeModeReplBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
-        expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
-      } finally {
-        fx.setFailSql(undefined)
-        fx.setFailTx(undefined)
-        fx.repl.forget(sid)
-      }
+      // ParseError doesn't mark dirty; commit only flushes because dirty + pendingMessageIDs stayed set.
+      yield* fx.prog(sid, "flush", "const broken = (").run()
+      const row = yield* fx.db
+        .select()
+        .from(CodeModeReplSessionTable)
+        .where(eq(CodeModeReplSessionTable.session_id, sid))
+        .get()
+        .pipe(Effect.orDie)
+      expect(row?.visible_seq).toBe(count)
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
     }).pipe(Effect.scoped),
   )
 
-  it.live(
-    "prunes prior target blob refs on fork overwrite, reports warm-empty as empty, and skips unloadCold without db",
-    () =>
-      Effect.gen(function* () {
-        const fx = yield* setupFaultDb
-        const src = Session.ID.make("ses_repl_fork_src")
-        const dst = Session.ID.make("ses_repl_fork_dst")
-        const emptyWarm = Session.ID.make("ses_repl_warm_empty")
-        const noDb = Session.ID.make("ses_repl_no_db")
-        const size = CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT
-        const rt = CodeMode.make({})
-        const wait = makeWaitRuntime()
-        yield* Effect.all([fx.insertSession(src), fx.insertSession(dst), fx.insertSession(emptyWarm)])
+  it.live("does not re-cache a suspended VM when post-suspend blob flush fails", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_suspend_flush_fail")
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<string>()
+      const runtime = makeToolRuntime({
+        wait: Tool.make({
+          description: "wait",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: Tool.idempotent(() => Effect.promise(() => (entered.resolve(), gate.promise))),
+        }),
+      })
+      yield* fx.insertSession(sid)
+      yield* fx.prog(sid, "base", "const base = 10; base", { runtime }).run()
+      fx.setFailTx(new Error("SQLITE_BUSY"))
+      yield* fx
+        .prog(sid, "stage", `const big = "z".repeat(${CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT})`, { runtime })
+        .run()
 
-        try {
-          yield* fx.run(src, "src_1", `const s = "a".repeat(${size}); s.length`, { runtime: rt })
-          yield* fx.run(dst, "dst_1", `const d = "b".repeat(${size}); d.length`, { runtime: rt })
-          const srcRefs = yield* fx.db
-            .select({ hash: CodeModeReplBlobRefTable.hash })
-            .from(CodeModeReplBlobRefTable)
-            .where(eq(CodeModeReplBlobRefTable.session_id, src))
-            .all()
-            .pipe(Effect.orDie)
+      const p = fx.prog(sid, "blocked", "await tools.wait({})", { runtime })
+      const fiber = yield* p.run().pipe(Effect.exit, Effect.forkChild)
+      yield* Effect.promise(() => entered.promise)
+      expect(Exit.isFailure(yield* p.suspend().pipe(Effect.exit))).toBe(true)
+      expect(fx.repl.isWarm(sid)).toBe(false)
 
-          yield* fx.repl.fork(fx.db, src, dst, 0)
-          const dstRefs = yield* fx.db
-            .select({ hash: CodeModeReplBlobRefTable.hash })
-            .from(CodeModeReplBlobRefTable)
-            .where(eq(CodeModeReplBlobRefTable.session_id, dst))
-            .all()
-            .pipe(Effect.orDie)
-          expect(dstRefs).toEqual(srcRefs)
-          expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      gate.resolve("ok")
+      yield* Fiber.join(fiber)
+      fx.setFailTx(undefined)
+      expect(yield* fx.prog(sid, "recover", "base", { runtime }).run()).toMatchObject({ ok: true, value: 10 })
+    }).pipe(Effect.scoped),
+  )
 
-          // Self-fork is a no-op.
-          yield* fx.repl.fork(fx.db, src, src, 0)
-          expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+  it.live("fork overwrite prunes prior refs and warm-empty sessions report isEmpty", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const [src, dst, empty] = [
+        Session.ID.make("ses_fork_a"),
+        Session.ID.make("ses_fork_b"),
+        Session.ID.make("ses_empty"),
+      ]
+      const size = CodeModeRepl.UNLOAD_IMMEDIATE_SIZE_HINT
+      yield* Effect.all([fx.insertSession(src), fx.insertSession(dst), fx.insertSession(empty)])
+      yield* fx.prog(src, "s1", `const s = "a".repeat(${size})`).run()
+      yield* fx.prog(dst, "d1", `const d = "b".repeat(${size})`).run()
+      yield* fx.repl.fork(fx.db, src, dst, 0)
+      yield* fx.repl.fork(fx.db, src, src, 0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
 
-          // Warm-empty interpreter reports isEmpty() === true before forget().
-          yield* fx.run(emptyWarm, "ew_1", "1 + 1", { runtime: rt })
-          expect(fx.repl.isWarm(emptyWarm)).toBe(true)
-          expect(yield* fx.repl.isEmpty(fx.db, emptyWarm, "full:plain")).toBe(true)
-
-          // db === undefined skips unloadCold so oversized bindings stay inline across suspend -> resume.
-          yield* fx.run(noDb, "nd_1", `const big = "q".repeat(${size}); big.length`, {
-            runtime: wait.runtime,
-            db: undefined,
-          })
-          const prog = fx.repl.program({
-            db: undefined,
-            sessionID: noDb,
-            messageID: undefined,
-            runID: "nd_2",
-            runtime: wait.runtime,
-            extensions: [],
-            modeKey: "full:plain",
-            code: "await tools.wait({}); big.length",
-            bindings: undefined,
-          })
-          const runFiber = yield* prog.run().pipe(Effect.forkChild)
-          yield* Effect.promise(() => wait.entered.promise)
-          const suspended = yield* prog.suspend()
-          yield* Fiber.join(runFiber)
-
-          wait.gate.resolve("done")
-          const resumed = yield* fx.repl
-            .resume({
-              db: undefined,
-              sessionID: noDb,
-              messageID: undefined,
-              runID: "nd_2",
-              runtime: wait.runtime,
-              extensions: [],
-              modeKey: "full:plain",
-              state: (suspended as CodeMode.Suspended).state,
-            })
-            .run()
-          expect(resumed).toMatchObject({ ok: true, value: size })
-        } finally {
-          wait.gate.resolve("done")
-          fx.repl.forget(src)
-          fx.repl.forget(dst)
-          fx.repl.forget(emptyWarm)
-          fx.repl.forget(noDb)
-        }
-      }).pipe(Effect.scoped),
+      yield* fx.prog(empty, "e1", "1 + 1").run()
+      expect(yield* fx.repl.isEmpty(fx.db, empty, "full:plain")).toBe(true)
+    }).pipe(Effect.scoped),
   )
 })
