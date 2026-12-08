@@ -149,10 +149,11 @@ fn keep_panel_answer(key: &crate::plugin_host::panels::AnswerKey, plugins: &[cra
 pub struct PluginHostFeature;
 
 impl PluginHostFeature {
-    /// Runs one bounded incremental `Session::gc_step()` on a single running PsychoScript VM for
-    /// the active 30-second sweep, keeping full stop-the-world collection strictly on `App::on_rest`.
-    pub(crate) fn step_active_gc(s: &mut App) -> bool {
-        memory::collect_garbage_one(s)
+    /// Runs the staggered, time-budgeted active 30-second PsychoScript GC sweep across running
+    /// window and app halves (skipped when `input_waiting` is true), shrinking warmed/settled VMs
+    /// via `Script::collect_garbage()` and advancing remaining dirty VMs with `Session::gc_step()`.
+    pub(crate) fn step_active_gc(s: &mut App, input_waiting: bool) -> bool {
+        memory::collect_garbage_active(s, input_waiting)
     }
 
     /// Inserts every distinct session ID referenced by plugin caches into `out` so quiet 30 s
@@ -205,7 +206,7 @@ impl PluginHostFeature {
     /// (`full_rest == false`) and full idle rest (`full_rest == true`). Only `full_rest` trims
     /// source-keyed plugin images or wipes `> 256` `slot:session.message.*` surface entries;
     /// full all-VM JS GC, VM dormancy, and `session_sweep` clearing remain in `plugin_host.rest`
-    /// (active sweeps step one VM per tick via `Self::step_active_gc`). Returns `true` when any
+    /// (active sweeps stagger shrinking GC and step dirty VMs via `Self::step_active_gc`). Returns `true` when any
     /// memo, resource, or surface entry was evicted.
     pub(crate) fn prune_caches(s: &mut App, keep: &dyn Fn(&str) -> bool, full_rest: bool) -> bool {
         if !s.popup.is_open() {

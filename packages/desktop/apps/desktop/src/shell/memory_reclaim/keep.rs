@@ -11,6 +11,10 @@ use crate::{App, Route, files, windows};
 
 /// Borrowed per-server liveness predicate that avoids rebuilding `Catalog` or cloning
 /// unreferenced subagent session IDs during periodic 30 s sweeps.
+///
+/// `memory_reclaim` intentionally keeps open non-draft tabs out of closed-tab eviction (preserving
+/// tab UI, files, and review state so switching stays fast; background transcript hibernation and
+/// packing are owned separately by `tab_hibernate.rs`).
 pub(super) struct ServerKeep<'a> {
     shown: HashSet<&'a str>,
     starts: &'a crate::new_session::Starts,
@@ -124,4 +128,229 @@ pub(super) fn stale_slot_keys(s: &App, kept: &HashSet<String>) -> (Vec<String>, 
     let files_gone = s.kernel.slots.try_untracked(&files::FILES)
         .map_or_else(Vec::new, |f| f.sessions.keys().filter(|id| !kept.contains(*id)).cloned().collect());
     (review_gone, files_gone)
+}
+
+/// Active 30 s sweeps before running a periodic `USER_FILES` grace pass even when no transcript
+/// key disappeared (120 s), reclaiming attachments left behind by LRU-evicted hover prefetches or
+/// message trims.
+const PERIODIC_USER_RETAIN_SWEEPS: u8 = 4;
+
+/// Minimum `App::clock` elapsed seconds between marking an unreferenced `USER_FILES` entry
+/// `GraceOnce` and evicting it on a confirming active sweep (so 5 s fast-drop sweeps cannot
+/// shorten the 30 s in-flight background page-worker grace window).
+const GRACE_MIN_SECS: f64 = 25.0;
+
+fn with_live_user_messages<R>(s: &App, f: impl FnOnce(&HashSet<&str>) -> R) -> R {
+    let active_server = crate::servers::runtime::active(s).clone();
+    let cached = Tracked::untracked(&s.pages).user_message_ids();
+    let parked = crate::servers::runtime::parked_user_message_ids(s);
+    let other_cached = windows::other_windows_cached_user_messages(&Tracked::untracked(&s.window).id);
+    let other_peer_msgs = crate::servers::runtime::other_peer_user_message_ids(&active_server);
+    let inboxes = Tracked::untracked(&s.inboxes);
+    let inbox_ids: Vec<&str> = inboxes.values().flat_map(|i| i.items.iter().map(|it| it.id.as_str())).collect();
+    let messages: HashSet<&str> = Tracked::untracked(&s.transcripts)
+        .values()
+        .flat_map(|t| t.messages.iter())
+        .filter_map(|m| match m {
+            opencode_kit::model::Message::User { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .chain(cached.iter().map(String::as_str))
+        .chain(parked.iter().map(String::as_str))
+        .chain(other_cached.iter().map(String::as_str))
+        .chain(other_peer_msgs.iter().map(String::as_str))
+        .chain(inbox_ids)
+        .collect();
+    f(&messages)
+}
+
+/// Immediately prunes process-global user-message metadata (`USER_FILES`, creation times,
+/// mentions, comments, inbox payloads) to IDs still held across transcripts, pages, peers, and
+/// active inboxes (`App::on_rest` and `on_tab_closed`).
+pub(super) fn retain_global_user_messages(s: &App) {
+    with_live_user_messages(s, |messages| {
+        opencode_kit::model::retain_user_messages(&|id| messages.contains(id));
+    });
+}
+
+/// Two-sweep grace retention for `USER_FILES` during active 30 s sweeps (single-window only):
+/// returns `true` when at least one entry remains in `GraceOnce` awaiting its confirming sweep.
+/// Skips collecting message IDs when `USER_FILES` is empty.
+fn retain_global_user_files_grace(s: &App) -> bool {
+    if !opencode_kit::model::has_user_files() {
+        return false;
+    }
+    with_live_user_messages(s, |messages| {
+        opencode_kit::model::retain_user_files_grace(&|id| messages.contains(id))
+    })
+}
+
+/// Pushes FNV-1a fingerprints of every transcript key on `srv` not present in `gone` in O(N + M).
+pub(super) fn push_surviving_hashes(
+    srv: &ServerKey,
+    transcripts: &HashMap<String, opencode_kit::model::Transcript>,
+    gone: &[String],
+    out: &mut Vec<u64>,
+) {
+    if gone.is_empty() {
+        out.extend(transcripts.keys().map(|id| hash_transcript_key(srv, id)));
+        return;
+    }
+    let gone_set: HashSet<&str> = gone.iter().map(String::as_str).collect();
+    for id in transcripts.keys() {
+        if !gone_set.contains(id.as_str()) {
+            out.push(hash_transcript_key(srv, id));
+        }
+    }
+}
+
+/// Deterministic 64-bit FNV-1a fingerprint for one `(server, session_id)` resident transcript key.
+pub(super) fn hash_transcript_key(srv: &ServerKey, id: &str) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mix = |mut h: u64, bytes: &[u8]| {
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(PRIME);
+        }
+        h
+    };
+    let h = mix(OFFSET, srv.as_str().as_bytes());
+    mix((h ^ 0xff).wrapping_mul(PRIME), id.as_bytes())
+}
+
+/// Explicit state machine scheduling global `USER_FILES` retention so attachments (`Arc<[Attachment]>`,
+/// up to 20 MiB each) orphaned by `tab_hibernate` or prefetched-page eviction are reclaimed on
+/// active 30 s sweeps via a two-sweep grace window (`>= 25 s`) without racing background page
+/// workers (`session-prefetch`, history reads, `> 16 MiB` pages in flight) or sibling windows'
+/// offline local transcripts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) enum UserRetainState {
+    #[default]
+    Unprimed,
+    /// Retained against `seen` (sorted deduplicated `(server, session_id)` hashes).
+    Clean { seen: Vec<u64>, quiet_sweeps: u8 },
+    /// At least one `USER_FILES` entry entered `GraceOnce` at `since`; confirm eviction on the
+    /// next safe active sweep once `GRACE_MIN_SECS` has elapsed.
+    Gracing { seen: Vec<u64>, since: f64 },
+    /// A transcript disappeared or periodic check came due while unsafe; retry when safe.
+    Pending,
+}
+
+pub(super) enum UserRetainEvent {
+    Sweep { current: Vec<u64>, removed_any: bool, full_rest: bool, safe: bool, now: f64 },
+    /// Outcome of [`retain_global_user_files_grace`] for the sweep that just ran.
+    GraceDone { has_graced: bool, now: f64 },
+    /// `on_tab_closed` already ran immediate `retain_global_user_messages` after dropping `dropped`.
+    ExternalRetained { dropped: Vec<u64> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UserRetainAction {
+    None,
+    FullRetain,
+    GraceRetain,
+}
+
+/// Steps the per-window `UserRetainState` machine and executes immediate (`full_rest`) or
+/// two-sweep grace (`USER_FILES`, single-window active sweep) retention.
+pub(super) fn run_user_retain(
+    s: &mut App,
+    current: Vec<u64>,
+    removed_any: bool,
+    full_rest: bool,
+    other_unreported: bool,
+    input_waiting: bool,
+) {
+    let now = *s.clock;
+    let safe = !other_unreported && (full_rest || (!s.any_other_live_window() && !input_waiting));
+    let ev = UserRetainEvent::Sweep { current, removed_any, full_rest, safe, now };
+    match step_user_retain(&mut s.kernel.slots.get_or_default(&super::SWEEP).user_retain, ev) {
+        UserRetainAction::None => {}
+        UserRetainAction::FullRetain => retain_global_user_messages(s),
+        UserRetainAction::GraceRetain => {
+            let has_graced = retain_global_user_files_grace(s);
+            let _ = step_user_retain(
+                &mut s.kernel.slots.get_or_default(&super::SWEEP).user_retain,
+                UserRetainEvent::GraceDone { has_graced, now },
+            );
+        }
+    }
+}
+
+pub(super) fn step_user_retain(state: &mut UserRetainState, event: UserRetainEvent) -> UserRetainAction {
+    match event {
+        UserRetainEvent::ExternalRetained { dropped } => {
+            let mut seen = match std::mem::take(state) {
+                UserRetainState::Unprimed | UserRetainState::Pending => {
+                    *state = UserRetainState::Unprimed;
+                    return UserRetainAction::None;
+                }
+                UserRetainState::Clean { seen, .. } | UserRetainState::Gracing { seen, .. } => seen,
+            };
+            seen.retain(|h| !dropped.contains(h));
+            *state = UserRetainState::Clean { seen, quiet_sweeps: 0 };
+            UserRetainAction::None
+        }
+        UserRetainEvent::GraceDone { has_graced, now } => {
+            if let UserRetainState::Clean { seen, .. } | UserRetainState::Gracing { seen, .. } =
+                std::mem::take(state)
+            {
+                *state = if has_graced {
+                    UserRetainState::Gracing { seen, since: now }
+                } else {
+                    UserRetainState::Clean { seen, quiet_sweeps: 0 }
+                };
+            }
+            UserRetainAction::None
+        }
+        UserRetainEvent::Sweep { mut current, removed_any, full_rest, safe, now } => {
+            current.sort_unstable();
+            current.dedup();
+            let prev = std::mem::take(state);
+            if full_rest {
+                if safe {
+                    *state = UserRetainState::Clean { seen: current, quiet_sweeps: 0 };
+                    return UserRetainAction::FullRetain;
+                }
+                *state = UserRetainState::Pending;
+                return UserRetainAction::None;
+            }
+            match prev {
+                UserRetainState::Gracing { since, .. } => {
+                    if now - since >= GRACE_MIN_SECS - 1e-6 && safe {
+                        *state = UserRetainState::Clean { seen: current, quiet_sweeps: 0 };
+                        UserRetainAction::GraceRetain
+                    } else {
+                        *state = UserRetainState::Gracing { seen: current, since };
+                        UserRetainAction::None
+                    }
+                }
+                UserRetainState::Unprimed | UserRetainState::Pending => {
+                    if safe {
+                        *state = UserRetainState::Clean { seen: current, quiet_sweeps: 0 };
+                        UserRetainAction::GraceRetain
+                    } else {
+                        *state = UserRetainState::Pending;
+                        UserRetainAction::None
+                    }
+                }
+                UserRetainState::Clean { seen, quiet_sweeps } => {
+                    let dropped = removed_any || seen.iter().any(|h| current.binary_search(h).is_err());
+                    let elapsed = quiet_sweeps.saturating_add(1);
+                    if dropped || elapsed >= PERIODIC_USER_RETAIN_SWEEPS {
+                        if safe {
+                            *state = UserRetainState::Clean { seen: current, quiet_sweeps: 0 };
+                            UserRetainAction::GraceRetain
+                        } else {
+                            *state = UserRetainState::Pending;
+                            UserRetainAction::None
+                        }
+                    } else {
+                        *state = UserRetainState::Clean { seen: current, quiet_sweeps: elapsed };
+                        UserRetainAction::None
+                    }
+                }
+            }
+        }
+    }
 }

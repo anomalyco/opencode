@@ -122,10 +122,19 @@ impl Diagrams {
         self.open.as_ref().filter(|o| body.contains(&*o.seen.source)).map(|o| o.id)
     }
 
+    /// Whether `seen` holds at least one non-open diagram snapshot that [`Self::rest`] would drop.
+    pub fn has_restable(&self) -> bool {
+        let open_kept = self.open.as_ref().is_some_and(|o| self.seen.contains_key(&o.id));
+        self.seen.len() > usize::from(open_kept)
+    }
+
     /// Releases cached diagram snapshots; visible cards re-register on the next view pass.
     pub fn rest(&mut self) {
         let open_id = self.open.as_ref().map(|o| o.id);
         self.seen.retain(|id, _| open_id == Some(*id));
+        if self.seen.capacity() > self.seen.len().saturating_mul(2).max(8) {
+            self.seen.shrink_to_fit();
+        }
     }
 }
 
