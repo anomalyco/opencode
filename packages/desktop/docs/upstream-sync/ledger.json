@@ -2,26 +2,26 @@
   "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "d5ff934e425ffb9e077ef0067916322ee729000e",
+  "upstream_head": "9be296bac52689c125eacf1c709a4e8e30c78508",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "346daf4bf0",
-  "post_1114_commit_count": 1581,
-  "post_1114_in_ledger": 507,
-  "post_1114_skipped": 1074,
+  "rune_desktop_head": "fefe9be7a1",
+  "post_1114_commit_count": 1588,
+  "post_1114_in_ledger": 508,
+  "post_1114_skipped": 1080,
   "post_1114_skipped_breakdown": {
     "test-only": 76,
     "ci-bench-deps": 50,
-    "docs-site-data": 153,
+    "docs-site-data": 154,
     "tui-only": 53,
     "cli-acp-only": 108,
-    "server-core-ai-codemode-internal": 634
+    "server-core-ai-codemode-internal": 639
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 528,
+  "total_ledger_rows": 529,
   "status_counts": {
     "have it": 383,
-    "not applicable": 143,
+    "not applicable": 144,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -13999,6 +13999,31 @@
         "apps/desktop/src/dialogs/settings/mod.rs"
       ],
       "status_evidence": "Ported in #2754 (346daf4bf0): Home project Close and SettingsHost::hide_project both delegate to App::close_project on the active server; Rune's Settings overlay rides over the live Route updated by App::close_tab so leaving Settings never reopens a closed tab.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-508",
+      "window": "post-1120",
+      "pr": 69139,
+      "sha": "9be296bac5",
+      "title": "refactor(app): break server runtime/current import cycle",
+      "merged": "2026-12-08",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/server/current-context.tsx",
+        "packages/app/src/runtime/server/current.tsx",
+        "packages/app/src/runtime/server/client.tsx",
+        "packages/app/src/shell/notifications/notification.tsx"
+      ],
+      "summary": "Extracts SolidJS serverContext / useServer / useData into current-context.tsx to break an ESM import cycle between runtime/server/current.tsx and runtime/server/runtime.tsx.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Pure TypeScript/SolidJS ESM circular-import split with zero runtime or UI behavior change.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
