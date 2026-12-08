@@ -681,6 +681,7 @@ export type TabStripLeading = {
 
 export function TitlebarTabStrip(props: {
   orientation?: "horizontal" | "vertical"
+  mobileDrawer?: boolean
   highlightActive?: boolean
   tabs: Tab[]
   /** Groups the rendered tabs. Tabs in no section stay open but are not shown. Top tabs show no headers or footers. */
@@ -943,7 +944,8 @@ export function TitlebarTabStrip(props: {
     const group = section ? `tab:${section.key}` : undefined
     const menuExtra = props.tabContextMenu ? () => props.tabContextMenu!(tab) : undefined
     let ref!: HTMLDivElement
-    const visibleIndex = () => visibleTabs().findIndex((item) => tabKey(item) === id)
+    // A metadata refresh must not reset dnd-kit's provisional index during a drag.
+    const visibleIndex = createMemo(() => visibleTabs().findIndex((item) => tabKey(item) === id))
 
     const others = () => visibleTabs().filter((item) => tabKey(item) !== id)
 
@@ -1159,10 +1161,14 @@ export function TitlebarTabStrip(props: {
           <DragDropProvider
             sensors={[
               PointerSensor.configure({
-                activationConstraints: (event) =>
-                  event.pointerType === "touch"
-                    ? [new PointerActivationConstraints.Distance({ value: 8 })]
-                    : [new PointerActivationConstraints.Distance({ value: 4 })],
+                activationConstraints: (event) => {
+                  if (event.pointerType !== "touch") return [new PointerActivationConstraints.Distance({ value: 4 })]
+
+                  // Use dnd-kit's touch defaults in the drawer so an early swipe reaches the native scroller.
+                  if (props.mobileDrawer) return [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
+
+                  return [new PointerActivationConstraints.Distance({ value: 8 })]
+                },
                 preventActivation: (event) =>
                   event.target instanceof Element &&
                   !!event.target.closest(
