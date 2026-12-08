@@ -119,43 +119,41 @@ export const readAhead = <E>(
   options: StreamOptions | undefined,
   read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
   inFlight = Infinity,
-  chunkBytes?: number | (() => number),
-): Stream.Stream<Uint8Array, E> => {
-  const start = Math.max(0, options?.offset ?? 0)
-  const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
-  if (end <= start) return Stream.empty
-  let largest = REMOTE_CHUNK_BYTES
-  while (largest > 1 && largest * READS_AHEAD > inFlight) largest /= 2
-  const cap = () => {
-    if (chunkBytes === undefined) return largest
-    return Math.min(largest, typeof chunkBytes === "function" ? chunkBytes() : chunkBytes)
-  }
-  const first = Math.min(FIRST_CHUNK_BYTES, cap(), end - start)
-  const rest = function* () {
-    let offset = start + first
-    let size = Math.min(FIRST_CHUNK_BYTES * 2, largest)
-    while (offset < end) {
-      const length = Math.min(size, cap(), end - offset)
-      yield { offset, length }
-      offset += length
-      size = Math.min(size * 2, largest)
+  chunkBytes: number | (() => number) = REMOTE_CHUNK_BYTES,
+): Stream.Stream<Uint8Array, E> =>
+  Stream.suspend(() => {
+    const start = Math.max(0, options?.offset ?? 0)
+    const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
+    if (end <= start) return Stream.empty
+    let largest = REMOTE_CHUNK_BYTES
+    while (largest > 1 && largest * READS_AHEAD > inFlight) largest /= 2
+    const cap = () => Math.min(largest, typeof chunkBytes === "function" ? chunkBytes() : chunkBytes)
+    const first = Math.min(FIRST_CHUNK_BYTES, cap(), end - start)
+    const rest = function* () {
+      let offset = start + first
+      let size = Math.min(FIRST_CHUNK_BYTES * 2, largest)
+      while (offset < end) {
+        const length = Math.min(size, cap(), end - offset)
+        yield { offset, length }
+        offset += length
+        size = Math.min(size * 2, largest)
+      }
     }
-  }
-  const reads = (ranges: Iterable<{ offset: number; length: number }>, concurrency: number) =>
-    Stream.fromIterable(ranges, { chunkSize: 1 }).pipe(
-      Stream.mapEffect(
-        (range) =>
-          Effect.map(read(range.offset, range.length), (bytes) => ({ bytes, short: bytes.length < range.length })),
-        { concurrency },
-      ),
+    const reads = (ranges: Iterable<{ offset: number; length: number }>, concurrency: number) =>
+      Stream.fromIterable(ranges, { chunkSize: 1 }).pipe(
+        Stream.mapEffect(
+          (range) =>
+            Effect.map(read(range.offset, range.length), (bytes) => ({ bytes, short: bytes.length < range.length })),
+          { concurrency },
+        ),
+      )
+    return reads([{ offset: start, length: first }], 1).pipe(
+      Stream.concat(reads(rest(), READS_AHEAD)),
+      Stream.takeUntil((chunk) => chunk.short),
+      Stream.map((chunk) => chunk.bytes),
+      Stream.filter((bytes) => bytes.length > 0),
     )
-  return reads([{ offset: start, length: first }], 1).pipe(
-    Stream.concat(reads(rest(), READS_AHEAD)),
-    Stream.takeUntil((chunk) => chunk.short),
-    Stream.map((chunk) => chunk.bytes),
-    Stream.filter((bytes) => bytes.length > 0),
-  )
-}
+  })
 
 /** Streams a file using the backend's native handle stream when available, or chunked `read` pagination otherwise. */
 export const stream = (

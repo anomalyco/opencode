@@ -540,13 +540,12 @@ const layer = Layer.effect(
         const gate =
           (id: Environment.ID | undefined, gates: Record<RelayMode, Semaphore.Semaphore | undefined>) =>
           <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-            Effect.suspend(() => {
-              const relayed = id !== undefined && isRelayed(id)
-              if (relayPolicy(relayed, relayMode).permits === undefined) return effect
-              const semaphore = gates[relayMode]
-              if (!semaphore) return effect
-              return semaphore.withPermits(1)(effect).pipe(Effect.tap(() => Effect.yieldNow))
-            })
+            id === undefined
+              ? effect
+              : Effect.suspend(() => {
+                  const semaphore = isRelayed(id) ? gates[relayMode] : undefined
+                  return semaphore ? semaphore.withPermits(1)(effect).pipe(Effect.tap(() => Effect.yieldNow)) : effect
+                })
         const relayed = () => [input.source, input.target].some((id) => id !== undefined && isRelayed(id))
         return {
           relayed,

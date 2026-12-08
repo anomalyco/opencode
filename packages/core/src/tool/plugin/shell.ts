@@ -7,7 +7,7 @@ import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import { Tool } from "@opencode/schema/tool"
 import path from "path"
-import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, Stream, Struct } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Option, PlatformError, Schema, Stream, Struct } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -16,6 +16,7 @@ import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
+import { Machine } from "../../machine/index.js"
 import { Permission } from "../../permission.js"
 import { RipgrepBinary } from "../../ripgrep/binary.js"
 import { NonNegativeInt } from "../../schema.js"
@@ -351,27 +352,26 @@ export const Plugin = {
     const flags = yield* Flag.Service
     const ripgrep = yield* RipgrepBinary.Service
 
-    class WorkdirError extends Error {}
-
     const isPairedMachine = (target: FileAccess.Target) =>
       target.machine !== undefined && !Workspace.isID(target.machine)
 
     const validateWorkdir = (target: FileAccess.Target) =>
-      Effect.gen(function* () {
-        const workdir = yield* Environment.typeFollowing(target.environment.files, target.absolute).pipe(
-          Effect.catchTag("Environment.NotFound", () =>
-            Effect.fail(
-              new WorkdirError(
-                target.machine === undefined
-                  ? `Working directory does not exist: ${target.absolute}`
-                  : `Working directory does not exist on ${target.machine}: ${target.absolute}`,
-              ),
+      Environment.typeFollowing(target.environment.files, target.absolute).pipe(
+        Effect.catchTag("Environment.NotFound", () =>
+          Effect.fail(
+            new Error(
+              target.machine === undefined
+                ? `Working directory does not exist: ${target.absolute}`
+                : `Working directory does not exist on ${target.machine}: ${target.absolute}`,
             ),
           ),
-        )
-        if (workdir !== "directory")
-          return yield* Effect.fail(new WorkdirError(`Working directory is not a directory: ${target.absolute}`))
-      })
+        ),
+        Effect.flatMap((workdir) =>
+          workdir === "directory"
+            ? Effect.void
+            : Effect.fail(new Error(`Working directory is not a directory: ${target.absolute}`)),
+        ),
+      )
 
     const prepare = Effect.fn("ShellTool.prepare")(function* (
       invocation: ShellCreateBefore,
@@ -584,14 +584,18 @@ export const Plugin = {
                   if (timeoutBackgrounds) invocation.timeout = 0
                 }),
             ).pipe(
-              Effect.catch((error) => {
-                if (preparedTarget.value === undefined || !isPairedMachine(preparedTarget.value))
+              Effect.catchTag("AppProcessError", (error) => {
+                const remote = preparedTarget.value
+                const cause = PlatformError.isPlatformError(error.cause) ? error.cause.reason.cause : error.cause
+                if (
+                  remote === undefined ||
+                  !isPairedMachine(remote) ||
+                  cause instanceof Machine.NotSent ||
+                  cause instanceof Machine.Unknown
+                )
                   return Effect.fail(error)
-                return restore(Effect.raceFirst(validateWorkdir(preparedTarget.value), stoppedBeforeStart)).pipe(
-                  Effect.catchIf(
-                    (workdirError) => !(workdirError instanceof WorkdirError),
-                    () => Effect.fail(error),
-                  ),
+                return restore(Effect.raceFirst(validateWorkdir(remote), stoppedBeforeStart)).pipe(
+                  Effect.catchTag("Environment.Failed", () => Effect.fail(error)),
                   Effect.andThen(Effect.fail(error)),
                 )
               }),

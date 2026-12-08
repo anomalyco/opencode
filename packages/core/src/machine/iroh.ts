@@ -184,13 +184,9 @@ export const carrier = (stream: BiStream, drop: () => void): Link.Carrier => {
         if (read.length === 0) return yield* new Link.Closed()
         if (held.length - end < read.length) {
           const needed = Math.max(length, end - offset + read.length)
-          if (held.length >= needed) {
-            held.copyWithin(0, offset, end)
-          } else {
-            const next = new Uint8Array(needed)
-            next.set(held.subarray(offset, end))
-            held = next
-          }
+          const next = held.length >= needed ? held : new Uint8Array(needed)
+          next.set(held.subarray(offset, end))
+          held = next
           end -= offset
           offset = 0
         }

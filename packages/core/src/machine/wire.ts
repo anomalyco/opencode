@@ -1,27 +1,28 @@
 import { UpdateMode, UpdateState, Version } from "@opencode/schema/machine"
 import { base64ToBytes, bytesToBase64 } from "@opencode/util/base64"
-import { Effect, Schema, SchemaIssue, SchemaTransformation } from "effect"
+import { Effect, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { FileType } from "../environment/files.js"
 
 // Messages between the home and a machine's worker. Bytes decode to `Uint8Array` and encode to base64, so the JSON
 // form of a message is `Schema.encodeSync(ToWorker)(message)` and `Schema.decodeUnknownSync(FromWorker)(json)` reads it.
 // Uses native base64 codecs (~25x faster than Effect's character-by-character JS loop on multi-MiB chunks).
 const Bytes = Schema.String.pipe(
-  Schema.decodeTo(
-    Schema.Uint8Array,
-    SchemaTransformation.transformEffect({
-      decode: (input) =>
-        Effect.try({
+  Schema.decodeTo(Schema.Uint8Array, {
+    decode: SchemaGetter.transformEffect((input, options) =>
+      Effect.fromResult(
+        Result.try({
           try: () => base64ToBytes(input),
           catch: (error) =>
             new SchemaIssue.InvalidValue(
               { message: error instanceof Error ? error.message : "Invalid base64 string" },
               input,
+              options,
             ),
         }),
-      encode: (bytes: Uint8Array<ArrayBufferLike>) => Effect.succeed(bytesToBase64(bytes)),
-    }),
-  ),
+      ),
+    ),
+    encode: SchemaGetter.transform(bytesToBase64),
+  }),
 )
 
 /** Names a process between the home and the worker. The home makes it when it starts the process. */
