@@ -21,7 +21,7 @@ pub struct Previews {
 }
 
 /// Files, height, and option used by the preview cache.
-type Shown = (Vec<(Option<String>, Option<String>, usize)>, u16, bool);
+type Shown = (Vec<(Option<String>, Option<String>, u64)>, u16, bool);
 
 impl Previews {
     pub fn new(app: &App) -> Self {
@@ -258,20 +258,29 @@ pub fn has_images(prompt: &Inner) -> bool {
     })
 }
 
-/// What the previews depend on, without copying the URIs, which hold whole images: each file's label,
-/// name, and URI length.
-fn fingerprint(prompt: &Value) -> Vec<(Option<String>, Option<String>, usize)> {
+/// What the previews depend on, without copying the URIs, which hold whole images: each file's label, name, and a
+/// hash of its path and its URI's length and ends. Kept files' URIs differ only in their content hash.
+fn fingerprint(prompt: &Value) -> Vec<(Option<String>, Option<String>, u64)> {
+    use std::hash::{Hash, Hasher};
     prompt["files"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .map(|file| {
-            (
-                file["mention"]["text"].as_str().map(str::to_owned),
-                file["name"].as_str().map(str::to_owned),
-                file["uri"].as_str().map_or(0, str::len),
-            )
+            (file["mention"]["text"].as_str().map(str::to_owned), file["name"].as_str().map(str::to_owned), {
+                let uri = file["uri"].as_str().unwrap_or_default().as_bytes();
+                let mut hasher = std::hash::DefaultHasher::new();
+                let ends = (&uri[..uri.len().min(512)], &uri[uri.len().saturating_sub(512)..]);
+                (file["path"].as_str(), uri.len(), ends).hash(&mut hasher);
+                hasher.finish()
+            })
         })
         .collect()
+}
+
+#[test]
+fn kept_files_of_the_same_length_differ() {
+    let kept = |hash| serde_json::json!({ "files": [{ "uri": format!("file:///s/prompt-media/{hash}.png") }] });
+    assert_ne!(fingerprint(&kept("aa")), fingerprint(&kept("bb")));
 }

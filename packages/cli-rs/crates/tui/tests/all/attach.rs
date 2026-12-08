@@ -494,6 +494,25 @@ fn ts_stash(state: &Path, text: &str) {
 }
 
 #[test]
+fn a_kept_file_read_after_its_prompt_left_is_dropped() {
+    let home = opencode_util::temp::TempDir::new().unwrap();
+    let file = home.path().join("state/prompt-media/big.png");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // Large enough that its read lands after the next key.
+    std::fs::write(&file, vec![0u8; 16 << 20]).unwrap();
+    let uri = url::Url::from_file_path(&file).unwrap().to_string();
+    let entry = json!({ "text": "kept", "pasted": [], "files": [{ "uri": uri, "path": file }] });
+    std::fs::write(home.path().join("state/prompt-history.jsonl"), format!("{entry}\n")).unwrap();
+    let setup = Setup::with(home, Info::default(), false);
+    assert!(setup.app.wait_until(WAIT, || {
+        setup.app.press("up");
+        setup.app.text().contains("kept")
+    }));
+    setup.dispatch("prompt.clear");
+    setup.app.wait_until(Duration::from_millis(500), || false);
+}
+
+#[test]
 fn a_stash_another_tui_made_survives_pop() {
     let setup = Setup::new();
     setup.app.type_text("mine");

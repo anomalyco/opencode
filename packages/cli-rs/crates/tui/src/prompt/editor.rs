@@ -268,6 +268,10 @@ pub struct Inner {
     pub(crate) mode: Cell<Mode>,
     pub(crate) placeholder: Cell<usize>,
     pub(crate) prompt: RefCell<Value>,
+    /// Counts restores and resets, so kept files read again for an earlier draft are not put in this one.
+    restores: Cell<u64>,
+    /// While kept files are read again: the restore they belong to, and a submit that waits for them.
+    pub(crate) kept: RefCell<Option<(u64, Option<SessionInboxDelivery>)>>,
     interrupt: Cell<u32>,
     interrupt_timer: Cell<Option<TimerId>>,
     pub(crate) submitting: Cell<bool>,
@@ -489,6 +493,8 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         mode: Cell::new(Mode::Normal),
         placeholder: Cell::new(rand::random::<u32>() as usize),
         prompt: RefCell::new(empty_prompt()),
+        restores: Cell::new(0),
+        kept: RefCell::new(None),
         interrupt: Cell::new(0),
         interrupt_timer: Cell::new(None),
         submitting: Cell::new(false),
@@ -588,38 +594,53 @@ impl Inner {
         };
         self.textarea.set_text(&text);
         *self.prompt.borrow_mut() = prompt;
+        self.restores.set(self.restores.get() + 1);
         parts::restore(self);
         self.set_mode(mode);
         self.parts_changed();
         self.read_kept();
     }
 
-    /// Reads again, on a worker, the files history or the stash kept as local paths, so sending has their bytes; a
-    /// file that cannot be read is left out when the prompt is sent.
+    /// Reads again, on a worker, the files history or the stash kept as local paths, so sending has their bytes, and
+    /// restarts the grace window of the kept media (`keepPromptMedia`). A submit meanwhile waits for them; a file that
+    /// cannot be read is left out when the prompt is sent.
     fn read_kept(&self) {
         let prompt = self.prompt.borrow().clone();
-        let kept = prompt["files"].as_array().is_some_and(|files| {
-            files.iter().any(|file| {
-                file["uri"].as_str().is_some_and(|uri| uri.starts_with("file:")) && file["path"].is_string()
-            })
-        });
-        if !kept {
+        let files = prompt["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if !files.iter().any(|file| file["path"].is_string()) {
+            self.kept.take();
             return;
         }
-        let weak = self.this.clone();
-        self.app.spawn(
-            async move { tokio::task::spawn_blocking(move || super::media::read_kept(&prompt)).await.unwrap_or_default() },
-            move |_, read| {
-                let Some(inner) = weak.upgrade() else { return };
-                let mut prompt = inner.prompt.borrow_mut();
-                for (index, uri, data) in read {
-                    let file = &mut prompt["files"][index];
-                    if file["uri"].as_str() == Some(uri.as_str()) {
-                        file["uri"] = Value::String(data);
-                    }
+        let kept = files.iter().any(|file| file["uri"].as_str().is_some_and(|uri| uri.starts_with("file:")));
+        let restore = self.restores.get();
+        *self.kept.borrow_mut() = kept.then_some((restore, None));
+        let (weak, state) = (self.this.clone(), self.tui.upgrade().and_then(|tui| tui.state_dir()));
+        let read = move || {
+            if let Some(state) = state {
+                super::media::keep(&prompt, &state);
+            }
+            if kept { super::media::read_kept(&prompt) } else { Vec::new() }
+        };
+        self.app.spawn(async move { tokio::task::spawn_blocking(read).await.unwrap_or_default() }, move |_, read| {
+            let Some(inner) = weak.upgrade().filter(|inner| inner.restores.get() == restore) else { return };
+            let waiting = inner.kept.take().and_then(|(_, waiting)| waiting);
+            let mut prompt = inner.prompt.borrow_mut();
+            let mut changed = false;
+            for (index, uri, data) in read {
+                let file = prompt.get_mut("files").and_then(Value::as_array_mut).and_then(|files| files.get_mut(index));
+                if let Some(file) = file.filter(|file| file["uri"].as_str() == Some(uri.as_str())) {
+                    file["uri"] = Value::String(data);
+                    changed = true;
                 }
-            },
-        );
+            }
+            drop(prompt);
+            if changed {
+                inner.parts_changed();
+            }
+            if let Some(delivery) = waiting {
+                super::submit::submit(&inner, delivery);
+            }
+        });
     }
 
     pub(crate) fn set_text(&self, text: &str) {
@@ -645,6 +666,8 @@ impl Inner {
         }
         self.history.reset();
         *self.prompt.borrow_mut() = empty_prompt();
+        self.restores.set(self.restores.get() + 1);
+        self.kept.take();
         self.parts.clear();
         self.textarea.set_text("");
         self.parts_changed();

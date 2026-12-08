@@ -153,8 +153,12 @@ export function persistablePrompt(prompt: PromptInfo, state: string, server: str
     files: prompt.files?.map((file) => {
       if (isServerFile(file)) return { ...file, server: file.server ?? server }
       const video = /^data:((?:video|image)\/[^;,]+);base64,/.exec(file.uri)
+      if (!video) return file
+      // A kept file pruned since the bytes were read back is written again from them.
+      const gone = file.path && path.dirname(file.path) === promptMediaDirectory(state) && !existsSync(file.path)
       const local =
-        video && (file.path ?? writeVideo(promptMediaDirectory(state), file.uri.slice(video[0].length), video[1]!))
+        (gone ? undefined : file.path) ??
+        writeVideo(promptMediaDirectory(state), file.uri.slice(video[0].length), video[1]!)
       return local ? { ...file, uri: pathToFileURL(local).href, path: local } : file
     }),
   }
@@ -171,7 +175,10 @@ function writeVideo(directory: string, base64: string, mime: string) {
   const file = path.join(directory, Bun.SHA256.hash(bytes, "hex") + keptVideoExtension(mime))
   const temporary = `${file}.${crypto.randomUUID()}.tmp`
   try {
-    if (existsSync(file)) return file
+    if (existsSync(file)) {
+      touch(file)
+      return file
+    }
     mkdirSync(directory, { recursive: true })
     writeFileSync(temporary, bytes)
     renameSync(temporary, file)

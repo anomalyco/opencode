@@ -23,6 +23,7 @@ pub fn prompt_server(url: &url::Url) -> String {
 /// from, `server` unless it was recalled from another. Writes the media files; run it off the UI thread.
 pub fn persistable(prompt: &Value, state: &Path, server: &str) -> Value {
     let mut prompt = prompt.clone();
+    let directory = prompt_media_directory(state);
     let Some(files) = prompt.get_mut("files").and_then(Value::as_array_mut) else { return prompt };
     for file in files.iter_mut() {
         if server_file(file) == Some(true) {
@@ -33,10 +34,12 @@ pub fn persistable(prompt: &Value, state: &Path, server: &str) -> Value {
         }
         let Some(uri) = file.get("uri").and_then(Value::as_str) else { continue };
         let Some((mime, base64)) = media_data(uri) else { continue };
+        // A kept file pruned since the bytes were read back is written again from them.
+        let gone = |path: &str| Path::new(path).parent() == Some(directory.as_path()) && !Path::new(path).exists();
         let local = match file.get("path") {
-            Some(Value::String(path)) => Some(path.clone()),
-            Some(path) if !path.is_null() => continue,
-            _ => write_media(&prompt_media_directory(state), base64, mime),
+            Some(Value::String(path)) if !gone(path) => Some(path.clone()),
+            Some(Value::String(_) | Value::Null) | None => write_media(&directory, base64, mime),
+            Some(_) => continue,
         };
         let Some(local) = local.filter(|local| !local.is_empty()) else { continue };
         let Ok(url) = url::Url::from_file_path(&local) else { continue };
@@ -86,6 +89,7 @@ fn write_media(directory: &Path, base64: &str, mime: &str) -> Option<String> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(base64.trim()).ok()?;
     let file = directory.join(format!("{}{}", opencode_util::hash::sha256_hex(&bytes), kept_video_extension(mime)));
     if file.exists() {
+        touch(&file);
         return Some(file.to_string_lossy().into_owned());
     }
     let temporary = directory.join(format!("{}.{}.tmp", file.file_name()?.to_string_lossy(), opencode_local::id::v4()));
@@ -97,6 +101,22 @@ fn write_media(directory: &Path, base64: &str, mime: &str) -> Option<String> {
         return None;
     }
     Some(file.to_string_lossy().into_owned())
+}
+
+/// `keepPromptMedia`: restarts the grace window of each kept file `prompt` names, for a prompt put back in the
+/// composer: the entry it came from may have been the last to name them.
+pub fn keep(prompt: &Value, state: &Path) {
+    let directory = prompt_media_directory(state);
+    let files = prompt["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+    for path in files.iter().filter_map(|file| file["path"].as_str()).map(Path::new) {
+        if path.parent() == Some(directory.as_path()) {
+            touch(path);
+        }
+    }
+}
+
+fn touch(path: &Path) {
+    let _ = fs::File::options().write(true).open(path).and_then(|file| file.set_modified(std::time::SystemTime::now()));
 }
 
 /// Long enough for a draft in another window to reach history or the stash. Reusing a kept video restarts it.
