@@ -303,22 +303,40 @@ impl ComposerHost for App {
         for path in files {
             let before_inline = self.composer_ext.attach.files.len();
             let before_paths = self.composer_ext.attach.paths.len();
-            let is_image = crate::attachments::native_mime(path).is_some_and(|m| m.starts_with("image/"));
+            let is_image_ext = crate::attachments::native_mime(path).is_some_and(|m| m.starts_with("image/"));
             let path_str = path.to_string_lossy().into_owned();
-            let existing_path_key = self
+            let normalized: std::path::PathBuf = path.components().collect();
+            let norm_str = normalized.to_string_lossy();
+            let existing_dir = self
                 .composer_ext
                 .attach
                 .paths
                 .iter()
-                .find(|p| p.path == path_str)
+                .any(|p| (p.path == path_str || p.path == norm_str.as_ref()) && p.mime == opencode_kit::prompt::DIRECTORY_MIME);
+            let existing_image_path_key = self
+                .composer_ext
+                .attach
+                .paths
+                .iter()
+                .find(|p| p.path == path_str && p.mime.starts_with("image/"))
                 .map(|p| opencode_kit::prompt::path_attachment_key(&p.path));
             self.attach_path(path);
-            let added_key = if self.composer_ext.attach.files.len() > before_inline {
-                self.composer_ext.attach.files.last().map(opencode_kit::prompt::inline_attachment_key)
+            let added_image_key = if self.composer_ext.attach.files.len() > before_inline {
+                self.composer_ext
+                    .attach
+                    .files
+                    .last()
+                    .filter(|f| f.mime.starts_with("image/"))
+                    .map(opencode_kit::prompt::inline_attachment_key)
             } else if self.composer_ext.attach.paths.len() > before_paths {
-                self.composer_ext.attach.paths.last().map(|p| opencode_kit::prompt::path_attachment_key(&p.path))
-            } else if is_image {
-                existing_path_key.or_else(|| {
+                self.composer_ext
+                    .attach
+                    .paths
+                    .last()
+                    .filter(|p| p.mime.starts_with("image/"))
+                    .map(|p| opencode_kit::prompt::path_attachment_key(&p.path))
+            } else if is_image_ext && !existing_dir {
+                existing_image_path_key.or_else(|| {
                     let name = crate::attachments::name_of(path);
                     self.composer_ext
                         .attach
@@ -331,8 +349,7 @@ impl ComposerHost for App {
                 None
             };
             if normal
-                && is_image
-                && let Some(key) = added_key
+                && let Some(key) = added_image_key
             {
                 let pairs = composer_attachment_pairs(self);
                 let labels = crate::mentions::attachment_mention_labels(&pairs, &self.composer);

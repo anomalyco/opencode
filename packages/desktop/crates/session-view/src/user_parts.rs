@@ -73,6 +73,7 @@ pub fn composer_pill_style(
 ) -> impl Fn(&str) -> PillStyle + 'static {
     use opencode_kit::mention::has_image_ext;
     use opencode_kit::prompt::{inline_attachment_key, path_attachment_key};
+    let mut dirs = std::collections::HashSet::new();
     let mut images = std::collections::HashSet::new();
     for f in inline {
         if f.mime.starts_with("image/") || has_image_ext(&f.name) {
@@ -80,12 +81,15 @@ pub fn composer_pill_style(
         }
     }
     for f in paths {
-        if f.mime.starts_with("image/") || has_image_ext(&f.name) || has_image_ext(&f.path) {
+        if f.mime == opencode_kit::prompt::DIRECTORY_MIME {
+            dirs.insert(path_attachment_key(&f.path));
+        } else if f.mime.starts_with("image/") || has_image_ext(&f.name) || has_image_ext(&f.path) {
             images.insert(path_attachment_key(&f.path));
         }
     }
     for (r, id) in edit.pills() {
         if let Some(key) = id.strip_prefix("attachment:")
+            && !dirs.contains(key)
             && edit.text.get(r).is_some_and(has_image_ext)
         {
             images.insert(key.to_owned());
@@ -93,10 +97,10 @@ pub fn composer_pill_style(
     }
     let p = *p;
     move |id: &str| {
-        let kind = if id.strip_prefix("attachment:").is_some_and(|k| images.contains(k)) {
-            Some(MentionKind::Image)
-        } else {
-            mention_kind_of(id)
+        let kind = match id.strip_prefix("attachment:") {
+            Some(k) if dirs.contains(k) => Some(MentionKind::Directory),
+            Some(k) if images.contains(k) => Some(MentionKind::Image),
+            _ => mention_kind_of(id),
         };
         kind.map_or_else(PillStyle::new, |k| mention_style(&p, k))
     }

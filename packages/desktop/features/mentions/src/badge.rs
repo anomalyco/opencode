@@ -21,19 +21,39 @@ pub fn echo<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)]) -> Vec<UserM
     echo_with(text, pills, |_| false)
 }
 
+pub(crate) fn attached_kind(mime: &str) -> Option<MentionKind> {
+    if mime == opencode_kit::prompt::DIRECTORY_MIME {
+        Some(MentionKind::Directory)
+    } else if mime.starts_with("image/") {
+        Some(MentionKind::Image)
+    } else {
+        None
+    }
+}
+
 /// Like [`echo`], resolving `attachment:<key>` pills whose mime is `image/*` via `is_image`.
 pub fn echo_with<S: AsRef<str>>(
     text: &str,
     pills: &[(Range<usize>, S)],
     is_image: impl Fn(&str) -> bool,
 ) -> Vec<UserMention> {
+    echo_resolved(text, pills, |id| is_image(id).then_some(MentionKind::Image))
+}
+
+fn echo_resolved<S: AsRef<str>>(
+    text: &str,
+    pills: &[(Range<usize>, S)],
+    resolve: impl Fn(&str) -> Option<MentionKind>,
+) -> Vec<UserMention> {
     let (lead, _, pills) = super::wire::inside_trimmed(text, pills);
     pills
         .filter_map(|(r, id)| {
             let id = id.as_ref();
             let mut kind = kind_for(id, &text[r.clone()])?;
-            if kind == MentionKind::File && id.strip_prefix("attachment:").is_some_and(&is_image) {
-                kind = MentionKind::Image;
+            if let Some(att_id) = id.strip_prefix("attachment:")
+                && let Some(resolved) = resolve(att_id)
+            {
+                kind = resolved;
             }
             Some(UserMention { range: r.start - lead..r.end - lead, kind })
         })
@@ -56,8 +76,8 @@ pub fn echo_mentions(host: &dyn MentionsHost, id: &str) {
     } else {
         Vec::new()
     };
-    let marks = echo_with(&composer.text, &pills, |att_id| {
-        attached.iter().any(|a| a.id == att_id && a.mime.starts_with("image/"))
+    let marks = echo_resolved(&composer.text, &pills, |att_id| {
+        attached.iter().find(|a| a.id == att_id).and_then(|a| attached_kind(&a.mime))
     });
     mention::set_user_mentions(id, marks);
 }

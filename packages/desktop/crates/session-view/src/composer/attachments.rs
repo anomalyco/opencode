@@ -337,7 +337,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         let dimmed = active_att.is_some() && !active;
         let remove = remove_button(p, &f.name, 160.0, move |s: &mut S| s.composer_remove_path_attachment(&gone));
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
-        let mut body = card(p, &f.name, type_label(&f.name)).help(f.path.clone()).help_above();
+        let mut body = path_card(p, f).help(f.path.clone()).help_above();
         if alt_held {
             let mk = att_key.clone();
             body = body.preserve_focus_on_press(true).on_press_tx(move |s: &mut S, tx: &mut Tx| {
@@ -428,6 +428,39 @@ pub fn remove_button<S: 'static>(
             on(s);
         })
         .child(icon(&ic::XMARK_SMALL, 12.0).color(p.icon_contrast))
+}
+
+/// Card for a path-referenced attachment: directories (`application/x-directory`) render a
+/// folder glyph beside the localized `Folder` subtitle; files use [`card`] with [`type_label`].
+pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
+    if r.mime != opencode_kit::prompt::DIRECTORY_MIME {
+        return card(p, &r.name, type_label(&r.name));
+    }
+    let subtitle = row()
+        .key("subtitle")
+        .w_full()
+        .min_h(16.0)
+        .gap(4.0)
+        .center_y()
+        .child(icon(&ic::FOLDER, 12.0).color(p.muted))
+        .child(
+            text(opencode_i18n::t!("deepLink.open.folder").to_owned())
+                .font(CARD_SUBTITLE)
+                .color(p.muted)
+                .truncate_fade()
+                .shrink()
+                .min_w(0.0),
+        );
+    col()
+        .key("card")
+        .w(160.0)
+        .padding(8.0)
+        .gap(6.0)
+        .radius(6.0)
+        .fill(p.hover)
+        .box_shadow(Pal::ring_in(p.border))
+        .child(text(r.name.clone()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
+        .child(subtitle)
 }
 
 /// `AttachmentCard` (`attachment-card.css`): 160 wide, 8 in, its title over its subtitle 6

@@ -41,7 +41,11 @@ pub struct Prompt {
     pub model: Option<model::ModelRef>,
 }
 
-/// A file attached by its path on the server (`PromptAttachmentReference`).
+/// MIME type used by OpenCode for directory mentions and path-referenced folders
+/// (`opencode#68426`).
+pub const DIRECTORY_MIME: &str = "application/x-directory";
+
+/// A file or directory attached by its path on the server (`PromptAttachmentReference`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PathAttachment {
     pub name: String,

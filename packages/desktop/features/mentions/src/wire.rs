@@ -69,6 +69,16 @@ pub fn wire_with<S: AsRef<str>>(
     skill_name: impl Fn(&str) -> String,
     is_image: impl Fn(&str) -> bool,
 ) -> Wire {
+    wire_resolved(text, pills, directory, skill_name, |id| is_image(id).then_some(MentionKind::Image))
+}
+
+fn wire_resolved<S: AsRef<str>>(
+    text: &str,
+    pills: &[(Range<usize>, S)],
+    directory: &str,
+    skill_name: impl Fn(&str) -> String,
+    resolve_attachment: impl Fn(&str) -> Option<MentionKind>,
+) -> Wire {
     let trimmed = text.trim();
     let (lead, end, pills) = inside_trimmed(text, pills);
     let mut pills: Vec<_> = pills.collect();
@@ -94,8 +104,10 @@ pub fn wire_with<S: AsRef<str>>(
         if kind != "session"
             && let Some(mut k) = super::badge::kind_for(id, shown)
         {
-            if k == MentionKind::File && kind == "attachment" && is_image(value) {
-                k = MentionKind::Image;
+            if kind == "attachment"
+                && let Some(resolved) = resolve_attachment(value)
+            {
+                k = resolved;
             }
             out.marks.push(UserMention { range: at_byte..out.text.len(), kind: k });
         }
@@ -151,11 +163,11 @@ pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
     } else {
         Vec::new()
     };
-    wire_with(
+    wire_resolved(
         &composer.text,
         &pills,
         &directory,
         |id| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
-        |att_id| attached.iter().any(|a| a.id == att_id && a.mime.starts_with("image/")),
+        |att_id| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),
     )
 }
