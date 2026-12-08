@@ -126,7 +126,7 @@ Every result comes back in OpenAI's Images format, whichever provider ran it, wi
 }
 ```
 
-- Image batches generate from a prompt only. Image edits (`image`, `images`, `mask`), `stream`, `partial_images`, and
+- Image batches generate from a prompt only. Image edits (`image`, `images`, `mask`), `partial_images`, and
   `response_format: "url"` return `400`. Use the [Inference API](/console/api/inference#endpoints) for those.
 - Gemini models make one image per request: send `n: 1`, or leave it out, and add a request for each image. `size` sets
   the aspect ratio and resolution (`1024x1024` is 1:1 at 1K, `1536x1024` is 3:2 at 2K), and OpenAI-only fields such as
