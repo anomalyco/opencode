@@ -710,7 +710,10 @@ export const layer = Layer.effect(
         const error = toSessionError(cause)
         const tooLarge = cause.details.kind === "payload-too-large"
 
-        if (tooLarge && (request === prepared.request || request === shrink.history)) {
+        if (
+          (tooLarge || cause.details.kind === "media-limit") &&
+          (request === prepared.request || request === shrink.history)
+        ) {
           asText = true
           continue
         }
