@@ -436,6 +436,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn touch_project(&mut self, id: &str) {
         let _ = id;
     }
+    fn hide_project(&mut self, id: &str, tx: &mut Tx) {
+        let _ = (id, tx);
+    }
     fn project_has_unread(&self, project: &Project) -> bool {
         let _ = project;
         false

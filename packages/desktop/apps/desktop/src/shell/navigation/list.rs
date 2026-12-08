@@ -10,6 +10,7 @@ use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::{plural, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::popup::{self, Item, Menu};
 use rune::{Color, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
 
@@ -544,6 +545,21 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         let gid = g.id.clone();
         hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
             groups::open_group_options(s, &gid, press.into(), tx);
+        });
+    } else if let SectionHeading::Project { project_id: Some(pid), .. } = heading {
+        let pid = pid.clone();
+        let server = crate::servers::runtime::active(s).clone();
+        hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
+            let menu = Menu::new(t!("common.moreOptions"))
+                .item(Item::new("edit", t!("dialog.project.edit.title")))
+                .separator()
+                .item(Item::new("close", t!("common.close")));
+            let (srv, id) = (server.clone(), pid.clone());
+            popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| match picked {
+                Some("edit") => s.open_project_settings(&srv, &id, tx),
+                Some("close") => s.close_project(&srv, &id, tx),
+                _ => {}
+            });
         });
     }
     hdr

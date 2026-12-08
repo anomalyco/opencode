@@ -422,6 +422,10 @@ impl SettingsHost for App {
         App::touch_project(self, id);
     }
 
+    fn hide_project(&mut self, id: &str, tx: &mut Tx) {
+        App::hide_project(self, id, tx);
+    }
+
     fn project_has_unread(&self, project: &Project) -> bool {
         App::project_has_unread(self, project)
     }

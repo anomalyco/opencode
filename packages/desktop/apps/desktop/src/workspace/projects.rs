@@ -432,13 +432,56 @@ impl App {
         other_projects(self)
     }
 
+    pub fn is_project_closed(&self, id: &str) -> bool {
+        is_project_closed(self, id)
+    }
+
     pub fn hide_project(&mut self, id: &str, tx: &mut Tx) {
         let removed_dir = self.project(id).map(|p| p.directory.clone());
         let server = crate::plugin_host::services::session::server_id(crate::servers::runtime::active(self));
         hide_project(self, id, tx);
+        rune::Tracked::touch(&self.projects);
         if let Some(dir) = removed_dir {
             crate::plugin_host::workspace_removed(&server, &dir);
         }
+    }
+
+    /// Closes every open tab belonging to project `id` on `server` and hides the project from this
+    /// client until it is used again (`closeProject`, `project-sessions.ts`, `opencode#69108`).
+    pub fn close_project(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
+        let Some(proj_dir) = crate::servers::runtime::with_server(self, server, |s| s.project(id).map(|p| p.directory.clone())).flatten() else {
+            return;
+        };
+        let target_key = opencode_servers::home::same_directory_key(&proj_dir);
+        let matching_uids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.server == *server)
+            .filter(|t| {
+                let face = crate::view::tab_strip::face(self, t);
+                face.project.is_some_and(|p| p.id == id || opencode_servers::home::same_directory_key(&p.directory) == target_key)
+                    || opencode_servers::home::same_directory_key(&t.directory) == target_key
+            })
+            .map(|t| t.uid())
+            .collect();
+        for uid in matching_uids {
+            self.close_tab(&uid, tx);
+        }
+        crate::servers::runtime::with_server(self, server, |s| s.hide_project(id, tx));
+    }
+
+    /// Opens Settings directly to project `id` on `server` (`opencode#69108`).
+    pub fn open_project_settings(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
+        let Some(dir) = crate::servers::runtime::with_server(self, server, |s| s.project(id).map(|p| p.directory.clone())).flatten() else {
+            return;
+        };
+        if *server != *crate::servers::runtime::active(self) {
+            crate::servers::runtime::switch(self, server);
+        }
+        self.open_settings_page(
+            crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
+            tx,
+        );
     }
 
     pub fn toggle_home_project(&mut self, id: &str, tx: &mut Tx) {

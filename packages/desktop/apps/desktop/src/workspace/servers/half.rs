@@ -60,6 +60,7 @@ pub struct Half {
     pub(super) jobs: crate::jobs::ServerJobs,
     pub(super) request_reads: Tracked<crate::session_status::RequestReads>,
     pub(super) used: Tracked<Vec<String>>,
+    pub(super) closed: Tracked<Vec<String>>,
     /// The server's models, providers and agents (the pickers' catalog).
     pub(super) pickers: Tracked<crate::pickers::PickerCatalog>,
     /// Its folders' git branches (the inbox's, the new-session page's).
@@ -85,6 +86,7 @@ impl Half {
         s.jobs.swap_server(&mut self.jobs);
         swap_tracked(&mut self.request_reads, &mut s.request_reads);
         swap_tracked(&mut self.used, &mut s.project_state.used);
+        swap_tracked(&mut self.closed, &mut s.project_state.closed);
         swap_tracked(&mut self.branches, &mut s.sidebar_inbox.branches);
         swap_tracked(&mut self.pickers, &mut s.composer_ext.pickers.catalog);
     }
@@ -104,6 +106,7 @@ impl Half {
         Tracked::untracked(&self.store).touch_server_data();
         Tracked::touch(&self.request_reads);
         Tracked::touch(&self.used);
+        Tracked::touch(&self.closed);
         Tracked::touch(&self.pickers);
         Tracked::touch(&self.branches);
     }

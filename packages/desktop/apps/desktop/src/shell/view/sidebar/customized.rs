@@ -72,12 +72,17 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
             continue;
         }
         let project = s.project_for_session(info);
+        let active = !s.settings_open() && *s.route == Route::here(info.id.clone());
+        // A closed project's recent sessions stay out of the list until used again (`opencode#69108`).
+        if project.is_some_and(|p| s.is_project_closed(&p.id)) && !active {
+            continue;
+        }
         rows.push(Row {
             key,
             server: here.as_str().to_owned(),
             project: project.map(|p| p.id.clone()),
             open: false,
-            active: !s.settings_open() && *s.route == Route::here(info.id.clone()),
+            active,
             parent: info.parent.as_deref().map(|p| super::state::key(here.as_str(), p)),
             status: m::status_of(s.tab_status(&info.id)),
             updated: s.recent_page.active_ms(info),
@@ -384,12 +389,14 @@ impl Ctx<'_, '_> {
             (_, Some(proj)) => (proj.name.clone(), Lead::Project(proj)),
             _ => (t!("sidebar.view.other").to_owned(), Lead::Other),
         };
-        // A group's server, or the first of its rows' servers, takes its new sessions.
-        let new_session = project.map(|proj| {
+        // A group's server, or the first of its rows' servers, takes its new sessions and actions.
+        let owner_server = project.map(|_| {
             let server = g.server.clone().or_else(|| g.rows.first().map(|&i| self.rows[i].server.clone())).unwrap_or_else(|| crate::servers::runtime::active(s).as_str().to_owned());
-            (proj.directory.clone(), opencode_kit::servers::ServerKey::new(&server))
+            opencode_kit::servers::ServerKey::new(&server)
         });
-        group_header(s, self.p, &g.key, label, lead, section, first, g.collapsed, g.open, new_session)
+        let new_session = project.zip(owner_server.clone()).map(|(proj, srv)| (proj.directory.clone(), srv));
+        let project_menu = project.zip(owner_server).map(|(proj, srv)| (proj.id.clone(), srv));
+        group_header(s, self.p, &g.key, label, lead, section, first, g.collapsed, g.open, new_session, project_menu)
     }
 
     /// The sessions under each open tab in the section: its subagents (`tabFooter`), after them.

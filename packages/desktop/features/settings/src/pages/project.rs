@@ -315,15 +315,18 @@ pub fn options<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Projec
 }
 
 fn build_options_menu(s: &dyn SettingsHost, used: bool, unread: bool, row_menu: bool) -> Menu {
-    Menu::new(t!("rune.settings.project.menu"))
+    let mut menu = Menu::new(t!("rune.settings.project.menu"))
         .align(rune::Align::End)
         .gap(4.0)
         .items((!used).then(|| Item::new("add", t!("home.project.add"))))
         .items(row_menu.then(|| Item::new("edit", t!("common.edit"))))
         .items(row_menu.then(|| Item::new("rename", t!("common.rename"))))
         .item(Item::new("reveal", s.reveal_label()))
-        .items(used.then(|| Item::new("clear", t!("sidebar.project.clearNotifications")).enabled(unread)))
-        .hug()
+        .items(used.then(|| Item::new("clear", t!("sidebar.project.clearNotifications")).enabled(unread)));
+    if used {
+        menu = menu.separator().item(Item::new("close", t!("common.close")));
+    }
+    menu.hug()
 }
 
 fn handle_option_pick(s: &mut dyn SettingsHost, picked: Option<&str>, dir: &str, id: &str, tx: &mut Tx) {
@@ -364,6 +367,7 @@ fn handle_option_pick(s: &mut dyn SettingsHost, picked: Option<&str>, dir: &str,
                 s.clear_project_notifications(&x, tx);
             }
         }
+        Some("close") => s.hide_project(id, tx),
         _ => {}
     }
 }

@@ -119,6 +119,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         Route::Session { server, id } if *server == here => Some(id.as_str()),
         _ => None,
     };
+    let current_root_id = open_here_id.map(|id| s.root_of(id));
     let projects_stamp: ProjectStamp = (
         (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
         (
@@ -211,6 +212,12 @@ pub fn collect_input(s: &App) -> ViewInput {
             && c.raw_project == info.project
             && c.raw_dir == info.directory
         {
+            // A closed project's sessions stay out of the list until used again, except the one on screen (`opencode#69108`).
+            if c.nav.project_id.as_deref().is_some_and(|pid| s.is_project_closed(pid))
+                && current_root_id != Some(info.id.as_str())
+            {
+                continue;
+            }
             if c.nav.title == info.title
                 && c.nav.parent_id == info.parent
                 && c.nav.branch == branch
@@ -258,6 +265,11 @@ pub fn collect_input(s: &App) -> ViewInput {
         let project_id = project
             .map(|p| p.id.clone())
             .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| info.project.clone()));
+        if project_id.as_deref().is_some_and(|pid| s.is_project_closed(pid))
+            && current_root_id != Some(info.id.as_str())
+        {
+            continue;
+        }
         let project_name = project
             .map(|p| p.name.clone())
             .unwrap_or_else(|| path::basename(&info.directory).to_owned());
