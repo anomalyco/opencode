@@ -39,10 +39,13 @@ pub(super) const PREPARE_PIXEL_BUDGET: usize = 8 << 20;
 pub const PIXEL_BUDGET: usize = 24 << 20;
 /// Tighter decoded pixel budget kept when resting (current-frame tiles remain pinned).
 pub const REST_PIXEL_BUDGET: usize = 8 << 20;
-/// Maximum encoded `media:` ref bytes kept in `MediaStore` while active or on mounted-tab rest
-/// (preserves full-resolution bytes for lightbox opens after idle rest without refetching).
+/// Maximum encoded `media:` ref bytes kept in `MediaStore` while active.
+/// `refs` holds only server-backed `media:<hash>` blobs (inline/`data:` attachments live in
+/// `Attachment.bytes` and are never evicted here).
 pub const REF_BYTES_BUDGET: usize = 24 << 20;
-/// Tighter encoded `media:` ref bytes kept when a server has zero open tabs (`rest_pixels`).
+/// Tighter encoded `media:` ref bytes kept at idle rest (`rest`, with current-frame and open
+/// lightbox entries pinned) and on 0-tab/parked servers (`rest_pixels`). Offscreen entries
+/// refetch on demand via `Media::get` / `full_load` when scrolled back or opened in lightbox.
 pub const REST_REF_BYTES_BUDGET: usize = 6 << 20;
 /// Cap on auxiliary metadata caches (`ref_sizes`, `shas`, and failed `Media.state` records).
 pub const MAX_META_ENTRIES: usize = 256;
@@ -420,9 +423,11 @@ impl Media {
     /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
     /// when a row scrolled away or a tab switched before the HTTP fetch completed), bounds stale
     /// `Fetched::Failed` entries to `MAX_META_ENTRIES`, and shrinks excess bucket capacity.
-    pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>) {
+    pub(super) fn prune_orphaned_ready(&self, refs: &HashMap<String, RefSlot>, pin: Option<&str>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.retain(|hash, v| !matches!(v, Fetched::Ready(_)) || refs.contains_key(hash));
+        state.retain(|hash, v| {
+            !matches!(v, Fetched::Ready(_)) || pin == Some(hash.as_str()) || refs.contains_key(hash)
+        });
         let failed = state.values().filter(|v| matches!(v, Fetched::Failed(_))).count();
         if failed > MAX_META_ENTRIES {
             state.retain(|_, v| !matches!(v, Fetched::Failed(_)));

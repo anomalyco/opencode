@@ -2,7 +2,8 @@
 //! history import matching upstream `UP-106` (`#65073`, `packages/gui-plugins/src/browser/history/`
 //! and `profile/history.ts`).
 //!
-//! - Stores at most `MAX_PAGES` (`50_000`) `http(s)` web pages in `history.sqlite` with
+//! - Stores at most `MAX_PAGES` (`50_000`) `http(s)` web pages in `history.sqlite` (keeping at
+//!   most `MAX_INDEX_PAGES` hot rows indexed in RAM and unloading the index after idle TTL) with
 //!   `PRAGMA secure_delete = ON` so cleared history leaves zero remnants in free pages.
 //! - Never records `file://`, `workspace://`, `artifact://`, `oc-preview://`, `about:`, `data:`,
 //!   extension pages, credentialed URLs, or private/isolated preview contexts.
@@ -16,5 +17,5 @@ pub mod search;
 pub mod store;
 
 pub use import::{ImportEngine, read_profile_history, read_profile_history_in, sweep_stale_import_dirs};
-pub use page::{FoundPage, MAX_PAGES, MAX_TITLE_LENGTH, MAX_URL_LENGTH, PageVisit, bare, page_key, page_title, web_page};
+pub use page::{FoundPage, MAX_INDEX_PAGES, MAX_PAGES, MAX_TITLE_LENGTH, MAX_URL_LENGTH, PageVisit, bare, page_key, page_title, web_page};
 pub use store::HistoryStore;

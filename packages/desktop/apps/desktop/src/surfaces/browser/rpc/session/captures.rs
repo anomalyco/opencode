@@ -7,8 +7,18 @@ use opencode_kit::servers::ServerKey;
 use super::SessionAttachment;
 
 /// Maximum combined desktop-owned capture bytes across all sessions before oldest idle-session
-/// captures are evicted (64 MiB). Active-family and busy sessions are never evicted.
-pub(in super::super) const MAX_GLOBAL_IDLE_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
+/// captures are evicted (16 MiB). Active-family and busy sessions are never evicted.
+pub(in super::super) const MAX_GLOBAL_IDLE_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Whether `att` holds at least one capture and has no active commands or recordings blocking
+/// idle capture eviction (shared by [`prune_idle_captures`] and `stamp::step4_quiet`).
+pub(in super::super) fn is_idle_evictable(att: &SessionAttachment) -> bool {
+    att.active_commands.is_empty()
+        && att.trace_recording.is_none()
+        && att.cpu_started.is_empty()
+        && att.heap_chunks.is_empty()
+        && att.captures.values().any(|v| !v.is_empty())
+}
 
 /// Enforces [`MAX_GLOBAL_IDLE_CAPTURE_BYTES`] across all sessions by evicting the oldest
 /// captures from idle sessions (sorted by oldest `last_activity`). Never evicts from any
@@ -31,14 +41,7 @@ pub(in super::super) fn prune_idle_captures(
     while total > MAX_GLOBAL_IDLE_CAPTURE_BYTES {
         let victim_key = sessions
             .iter()
-            .filter(|((srv, sid), att)| {
-                att.active_commands.is_empty()
-                    && att.trace_recording.is_none()
-                    && att.cpu_started.is_empty()
-                    && att.heap_chunks.is_empty()
-                    && att.captures.values().any(|v| !v.is_empty())
-                    && !is_protected(srv, sid)
-            })
+            .filter(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid))
             .min_by_key(|(_, att)| att.last_activity)
             .map(|(k, _)| k.clone());
         let Some(key) = victim_key else {
@@ -47,15 +50,33 @@ pub(in super::super) fn prune_idle_captures(
         let Some(att) = sessions.get_mut(&key) else {
             break;
         };
-        let Some(evicted) = evict_oldest_capture(att) else {
+        let Some(evicted) = evict_oldest_capture_except(att, None) else {
             break;
         };
+        if att.captures.is_empty() {
+            att.captures.shrink_to_fit();
+            att.capture_lru.clear();
+            att.capture_lru.shrink_to_fit();
+        }
         total = total.saturating_sub(evicted);
     }
 }
 
-fn evict_oldest_capture(att: &mut SessionAttachment) -> Option<usize> {
-    while let Some((tid, cid)) = att.capture_lru.pop_front() {
+/// Evicts the oldest capture tracked in `att.capture_lru` (falling back to the lowest tab id for
+/// untracked entries), never evicting `except` (so `record_capture` never self-evicts its new file).
+pub(super) fn evict_oldest_capture_except(
+    att: &mut SessionAttachment,
+    except: Option<(u64, &str)>,
+) -> Option<usize> {
+    let is_kept = |tid: u64, cid: &str| except.is_some_and(|(kt, kid)| kt == tid && kid == cid);
+    let mut idx = 0;
+    while idx < att.capture_lru.len() {
+        let (tid, cid) = &att.capture_lru[idx];
+        if is_kept(*tid, cid) {
+            idx += 1;
+            continue;
+        }
+        let (tid, cid) = att.capture_lru.remove(idx)?;
         if let Some(list) = att.captures.get_mut(&tid)
             && let Some(pos) = list.iter().position(|c| c.id == cid)
         {
@@ -66,17 +87,19 @@ fn evict_oldest_capture(att: &mut SessionAttachment) -> Option<usize> {
             return Some(removed.bytes.len());
         }
     }
-    let fallback_tid = att
+    let fallback = att
         .captures
         .iter()
-        .filter(|(_, v)| !v.is_empty())
-        .min_by_key(|&(&tid, _)| tid)
-        .map(|(&tid, _)| tid);
-    if let Some(tid) = fallback_tid
+        .filter_map(|(&tid, list)| {
+            list.iter()
+                .position(|c| !is_kept(tid, &c.id))
+                .map(|pos| (tid, pos))
+        })
+        .min_by_key(|&(tid, _)| tid);
+    if let Some((tid, pos)) = fallback
         && let Some(list) = att.captures.get_mut(&tid)
-        && !list.is_empty()
     {
-        let removed = list.remove(0);
+        let removed = list.remove(pos);
         if list.is_empty() {
             att.captures.remove(&tid);
         }

@@ -13,18 +13,20 @@ use std::sync::{Arc, Mutex};
 use rune::{Image, ImageCache, Pixels, Waker};
 
 use super::FullLoad;
-use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_REST_PIXEL_BUDGET, PeerScope, Residency};
+use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, GLOBAL_MD_REST_PIXEL_BUDGET, PeerScope, Residency};
 use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, dimensions, display_scale, is_recent_frame, live_weight, load_thumb, md_effective_pt, scaled_weight, shrink_map};
 
 /// Maximum decoded CPU pixel bytes kept in `MdStore` (recent-frame images are always pinned).
 pub(super) const MD_PIXEL_BUDGET: usize = 16 << 20;
 /// Tighter decoded pixel budget kept when resting (recent-frame images remain pinned).
 pub(super) const MD_REST_PIXEL_BUDGET: usize = 8 << 20;
-/// Maximum encoded bytes kept in `MdStore` across `Decoding` and `Held` slots while active or
-/// on mounted-tab rest (prevents refetch loops on large GIFs/images and keeps lightbox full-res).
+/// Maximum encoded bytes kept in `MdStore` across `Decoding` and `Held` slots while active.
+/// Every `Source` is either `File` or public HTTP(S) `Web` (`image_source` rejects `data:` URIs),
+/// so evicted offscreen bytes cleanly refetch on scroll-back or lightbox `full_load`.
 pub(super) const MD_BYTES_BUDGET: usize = 24 << 20;
-/// Tighter encoded bytes kept in `MdStore` when a server has zero open tabs (`MdStore::rest`).
-const MD_REST_BYTES_BUDGET: usize = 6 << 20;
+/// Tighter encoded bytes kept in `MdStore` at idle rest (`trim_rest`, keeping recent-frame and
+/// open lightbox entries pinned) and on 0-tab/parked servers (`MdStore::rest`).
+pub(super) const MD_REST_BYTES_BUDGET: usize = 6 << 20;
 /// Cap on cached `Slot::Failed` records (e.g. dead favicons / missing paths).
 const MD_MAX_FAILED_ENTRIES: usize = 256;
 /// Maximum simultaneous markdown image fetch+decode worker tasks (bounds peak RAM).
@@ -61,11 +63,11 @@ fn source_mime(source: &Source) -> &'static str {
 enum Slot {
     Fetching,
     /// The decoding/decoded scaled picture and its encoded bytes (kept intact so lightbox/copy/drag
-    /// always work; current-frame entries are protected from eviction).
-    Decoding { image: Image, bytes: Arc<[u8]>, size: Option<[u32; 2]>, weight: usize, last_used: u64, last_frame: u64 },
+    /// always work; current-frame and mounted-element `live` tokens protect against eviction).
+    Decoding { image: Image, bytes: Arc<[u8]>, size: Option<[u32; 2]>, weight: usize, last_used: u64, last_frame: u64, live: Arc<()> },
     /// Its encoded bytes only: let go of its decoded CPU pixels (`rest` / LRU).
     /// The next ask decodes them again, with no fetch.
-    Held { bytes: Arc<[u8]>, size: Option<[u32; 2]>, last_used: u64 },
+    Held { bytes: Arc<[u8]>, size: Option<[u32; 2]>, last_used: u64, live: Arc<()> },
     Failed(String),
 }
 
@@ -301,6 +303,15 @@ impl MdStore {
         }
     }
 
+    /// Returns a retention token cloned into a rendered/memoized image element so active rest
+    /// never drops encoded Copy/Save/Reveal/drag bytes while that row stays mounted.
+    pub(super) fn retain_pin(&self, directory: Option<&str>, src: &str) -> Option<Arc<()>> {
+        match self.slots.borrow().get(&image_source(directory, src)?)? {
+            Slot::Decoding { live, .. } | Slot::Held { live, .. } => Some(live.clone()),
+            Slot::Fetching | Slot::Failed(_) => None,
+        }
+    }
+
     /// Markdown image `src`'s encoded bytes, once they've landed.
     pub fn bytes(&self, directory: Option<&str>, src: &str) -> Option<Arc<[u8]>> {
         match self.slots.borrow().get(&image_source(directory, src)?)? {
@@ -348,16 +359,16 @@ impl MdStore {
                 return Some(image.clone());
             }
             Some(Slot::Fetching | Slot::Failed(_)) => return None,
-            Some(Slot::Held { bytes, size, .. }) => Some((bytes.clone(), *size)),
+            Some(Slot::Held { bytes, size, live, .. }) => Some((bytes.clone(), *size, live.clone())),
             None => None,
         };
-        if let Some((bytes, size)) = held {
+        if let Some((bytes, size, live)) = held {
             let scale = display_scale();
             let eff_pt = md_effective_pt(size, max_pt);
             let cache = self.cache()?;
             let (image, max_px) = load_thumb(&cache, bytes.clone(), source_mime(&source), size, eff_pt, scale);
             let weight = scaled_weight(size, max_px);
-            self.slots.borrow_mut().insert(source.clone(), Slot::Decoding { image: image.clone(), bytes, size, weight, last_used: now, last_frame: cur_frame });
+            self.slots.borrow_mut().insert(source.clone(), Slot::Decoding { image: image.clone(), bytes, size, weight, last_used: now, last_frame: cur_frame, live });
             self.trim_with_global(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, Some(&source), GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_BYTES_BUDGET, true, PeerScope::ParkedThenActive);
             return Some(image);
         }
@@ -374,17 +385,25 @@ impl MdStore {
     pub fn rest(&self) {
         let _ = self.land_no_trim();
         for slot in self.slots.borrow_mut().values_mut() {
-            if let Slot::Decoding { image, bytes, size, last_used, .. } = slot {
+            if let Slot::Decoding { image, bytes, size, last_used, live, .. } = slot {
                 let sz = (*size).or_else(|| image.size());
-                *slot = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used };
+                *slot = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, live: live.clone() };
             }
         }
-        self.trim_with_global(0, MD_REST_BYTES_BUDGET, None, GLOBAL_MD_REST_PIXEL_BUDGET, GLOBAL_MD_BYTES_BUDGET, false, PeerScope::ParkedOnly);
+        self.trim_with_global(0, MD_REST_BYTES_BUDGET, None, GLOBAL_MD_REST_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, false, PeerScope::ParkedOnly);
         shrink_map(&mut self.slots.borrow_mut(), 0);
     }
 
-    pub(super) fn trim(&self, pixel_budget: usize, bytes_budget: usize, global_pixel_budget: usize, pixel_scope: PeerScope) {
-        self.trim_with_global(pixel_budget, bytes_budget, None, global_pixel_budget, GLOBAL_MD_BYTES_BUDGET, true, pixel_scope);
+    /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings while preserving
+    /// recent-frame entries, mounted memoized rows (`live`), and any open lightbox image (`pin`).
+    pub(super) fn trim_rest(&self, pin: Option<(Option<&str>, &str)>) {
+        let pin_src = pin.and_then(|(dir, src)| image_source(dir, src));
+        self.trim_with_global(MD_REST_PIXEL_BUDGET, MD_REST_BYTES_BUDGET, pin_src.as_ref(), GLOBAL_MD_REST_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, true, PeerScope::ParkedOnly);
+    }
+
+    pub(super) fn trim(&self, pixel_budget: usize, bytes_budget: usize, global_pixel_budget: usize, pin: Option<(Option<&str>, &str)>, pixel_scope: PeerScope) {
+        let pin_src = pin.and_then(|(dir, src)| image_source(dir, src));
+        self.trim_with_global(pixel_budget, bytes_budget, pin_src.as_ref(), global_pixel_budget, GLOBAL_MD_BYTES_BUDGET, true, pixel_scope);
     }
 
     pub(super) fn drain_and_measure(&self) -> (usize, usize) {
@@ -411,7 +430,7 @@ impl MdStore {
         let cur_frame = protect_frame.then(|| self.protect_frame()).flatten();
         let floor = if parked { 0 } else { 16 };
         let (self_px, self_bytes, mut dropped) = trim_slots(&mut self.slots.borrow_mut(), pixel_budget, bytes_budget, pin, cur_frame, floor);
-        let (px_ex, byte_ex) = budget::markdown_excess(self.id, self_px, self_bytes, global_px, global_bytes);
+        let (px_ex, byte_ex) = budget::markdown_excess(self.id, self_px, self_bytes, global_px, global_bytes, pixel_scope);
         if px_ex > 0 || byte_ex > 0 {
             if parked {
                 // Parked caller yields its own warm entries first, then only other Parked peers.
@@ -447,7 +466,7 @@ impl MdStore {
         let mut last = None;
         for (source, read) in fetched {
             let slot = match read {
-                Ok(l) => Slot::Decoding { image: l.image, bytes: l.bytes, size: l.size, weight: l.weight, last_used: now, last_frame: cur_frame },
+                Ok(l) => Slot::Decoding { image: l.image, bytes: l.bytes, size: l.size, weight: l.weight, last_used: now, last_frame: cur_frame, live: Arc::new(()) },
                 Err(reason) => Slot::Failed(reason),
             };
             last = Some(source.clone());
@@ -604,20 +623,28 @@ fn trim_slots(
             .map(|(k, _)| k);
         let Some(k) = oldest else { break };
         if let Some(slot) = slots.get_mut(&k)
-            && let Slot::Decoding { image, bytes, size, weight, last_used, .. } = slot
+            && let Slot::Decoding { image, bytes, size, weight, last_used, live, .. } = slot
         {
             pixels = pixels.saturating_sub(live_weight(image, *weight));
             let sz = (*size).or_else(|| image.size());
-            *slot = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used };
+            *slot = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, live: live.clone() };
         }
     }
+    let protect_live = cur_frame.is_some();
     while bytes_total > bytes_budget {
         let oldest = slots
             .iter()
             .filter(|(k, _)| pin != Some(*k))
             .filter_map(|(k, s)| match s {
-                Slot::Held { last_used, .. } => Some((k.clone(), false, *last_used)),
-                Slot::Decoding { last_used, last_frame, .. } if !is_recent_frame(*last_frame, cur_frame) => Some((k.clone(), true, *last_used)),
+                Slot::Held { last_used, live, .. } if !(protect_live && Arc::strong_count(live) > 1) => {
+                    Some((k.clone(), false, *last_used))
+                }
+                Slot::Decoding { last_used, last_frame, live, .. }
+                    if !is_recent_frame(*last_frame, cur_frame)
+                        && !(protect_live && Arc::strong_count(live) > 1) =>
+                {
+                    Some((k.clone(), true, *last_used))
+                }
                 _ => None,
             })
             .min_by_key(|(_, active, t)| (*active, *t))

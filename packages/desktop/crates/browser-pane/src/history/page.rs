@@ -3,6 +3,9 @@
 
 /// Maximum pages kept in `history.sqlite` and imported in one pass.
 pub const MAX_PAGES: usize = 50_000;
+/// Maximum hot pages kept in the in-memory omnibox `PageIndex` (~2 MiB vs ~10-15 MiB at 50k).
+/// Older rows stay persisted in `history.sqlite` and are streamed on search when present.
+pub const MAX_INDEX_PAGES: usize = 10_000;
 /// Longer URLs are skipped from history & autocomplete.
 pub const MAX_URL_LENGTH: usize = 2_048;
 /// Stored titles are trimmed and capped at 200 UTF-8 characters.
@@ -49,10 +52,8 @@ pub fn web_page(url: &str) -> Option<(String, String)> {
     }
     let rest = if let Some(r) = url.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &url[7..]) {
         r
-    } else if let Some(r) = url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &url[8..]) {
-        r
     } else {
-        return None;
+        url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &url[8..])?
     };
     if rest.chars().any(|c| c == ' ' || is_forbidden_control_or_bidi(c)) {
         return None;

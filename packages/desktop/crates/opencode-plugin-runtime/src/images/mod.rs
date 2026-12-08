@@ -18,8 +18,10 @@ use load::{Load, LoadEffect, LoadEvent, Source};
 const MAX_READERS: usize = 4;
 /// Maximum source-keyed plugin images kept across rest (favicons, web/data URLs).
 const MAX_SOURCE_ENTRIES: usize = 128;
-/// Maximum decoded pixel bytes kept for source-keyed plugin images across rest.
-const MAX_SOURCE_PIXELS: usize = 32 << 20;
+/// Maximum decoded pixel bytes kept for source-keyed plugin images while active (64 MiB).
+const MAX_ACTIVE_SOURCE_PIXELS: usize = 64 << 20;
+/// Maximum decoded pixel bytes kept for source-keyed plugin images across rest (16 MiB).
+const MAX_REST_SOURCE_PIXELS: usize = 16 << 20;
 /// Maximum width or height of a plugin RGBA surface (matches Rune's atlas limit).
 const MAX_SURFACE_SIDE: u32 = 8192;
 /// Maximum width or height for direct un-mipped `Pixels::set` streaming; larger surfaces fall back
@@ -27,16 +29,16 @@ const MAX_SURFACE_SIDE: u32 = 8192;
 const MAX_DIRECT_SURFACE_SIDE: u32 = 4096;
 /// Maximum downscale side for `Images:Load` / `Images:LoadWorkspace` `maxSize` option.
 const MAX_SCALED_SIDE: u32 = 4096;
-/// Maximum byte size of a single RGBA surface (64 MiB: 4K RGBA is ~33 MiB).
+/// Maximum byte size of a single RGBA surface (64 MiB: fits 4K DCI 33.75 MiB, 5K Studio 56.25 MiB, and 4096² direct).
 const MAX_SURFACE_BYTES: usize = 64 << 20;
 /// Maximum live RGBA surfaces held concurrently by one plugin.
 const MAX_PLUGIN_SURFACES: usize = 64;
-/// Maximum combined RGBA surface bytes held concurrently by one plugin (128 MiB).
-const MAX_PLUGIN_SURFACE_BYTES: usize = 128 << 20;
+/// Maximum combined RGBA surface bytes held concurrently by one plugin (64 MiB: one 5K Studio or two 4K UHD frames).
+const MAX_PLUGIN_SURFACE_BYTES: usize = 64 << 20;
 /// Maximum VM-scoped encoded images (e.g. `Embeds:CaptureAsync` screenshots) kept per plugin.
 const MAX_PLUGIN_VM_IMAGES: usize = 32;
-/// Maximum combined encoded/decoded bytes for VM-scoped images per plugin (128 MiB).
-const MAX_PLUGIN_VM_IMAGE_BYTES: usize = 128 << 20;
+/// Maximum combined encoded/decoded bytes for VM-scoped images per plugin (64 MiB: fits 5K captures, -50% from 128 MiB).
+const MAX_PLUGIN_VM_IMAGE_BYTES: usize = 64 << 20;
 
 type ReadPool = Arc<Mutex<(VecDeque<(u32, Source, Option<u32>)>, usize)>>;
 
@@ -383,7 +385,7 @@ impl Images {
         if let Err(why) = sent {
             self.step(id, LoadEvent::Fetched(Err(why.into())));
         }
-        self.trim_sources(MAX_SOURCE_ENTRIES * 2, MAX_SOURCE_PIXELS * 2, Some(id));
+        self.trim_sources(MAX_SOURCE_ENTRIES * 2, MAX_ACTIVE_SOURCE_PIXELS, Some(id));
         id
     }
 
@@ -467,9 +469,16 @@ impl Images {
         true
     }
 
-    /// Evicts oldest source-keyed plugin images (favicons, web/data URLs) above rest limits.
+    /// Evicts oldest source-keyed plugin images (favicons, web/data URLs) above rest limits
+    /// and releases excess hash-table capacity.
     pub fn rest(&mut self) {
-        self.trim_sources(MAX_SOURCE_ENTRIES, MAX_SOURCE_PIXELS, None);
+        self.trim_sources(MAX_SOURCE_ENTRIES, MAX_REST_SOURCE_PIXELS, None);
+        if self.map.capacity() > self.map.len().saturating_mul(2).saturating_add(16) {
+            self.map.shrink_to(self.map.len().max(16));
+        }
+        if self.by_source.capacity() > self.by_source.len().saturating_mul(2).saturating_add(16) {
+            self.by_source.shrink_to(self.by_source.len().max(16));
+        }
     }
 
     fn trim_sources(&mut self, max_entries: usize, max_pixels: usize, pin: Option<u32>) {

@@ -163,22 +163,83 @@ pub struct PageIndex {
     slots: HashMap<i64, usize>,
 }
 
+fn make_entry(id: i64, page: &PageVisit) -> Entry {
+    let bare_lower = bare(&page.url).to_lowercase();
+    let host_end = bare_lower.find(['/', '?', '#']).unwrap_or(bare_lower.len());
+    let host = bare_lower[..host_end].to_owned();
+    Entry {
+        id,
+        text: search_text(&page.url, &page.title),
+        host,
+        frequency: frequency(page.visits, page.typed),
+        visited: page.visited,
+    }
+}
+
+fn score_entry(
+    query: &Query,
+    track_hosts: bool,
+    limit: usize,
+    now_ms: i64,
+    entry: &Entry,
+    sums: &mut HashMap<String, HostSum>,
+    top: &mut Vec<Ranked>,
+) {
+    let quality = match_quality(query, &entry.text);
+    if quality == MISS {
+        return;
+    }
+    let score = entry.frequency * recency(entry.visited, now_ms);
+    if track_hosts && completes(query, &entry.text) {
+        if let Some(h) = sums.get_mut(entry.host.as_str()) {
+            h.score += score;
+            if score > h.best {
+                h.page = entry.id;
+                h.best = score;
+            }
+        } else {
+            sums.insert(
+                entry.host.clone(),
+                HostSum { host: entry.host.clone(), score, page: entry.id, best: score },
+            );
+        }
+    }
+    let cand = Ranked { id: entry.id, quality, score, visited: entry.visited };
+    if top.len() == limit && !ranked_before(&cand, &top[limit - 1]) {
+        return;
+    }
+    let pos = top.iter().position(|other| ranked_before(&cand, other)).unwrap_or(top.len());
+    top.insert(pos, cand);
+    if top.len() > limit {
+        top.pop();
+    }
+}
+
 impl PageIndex {
     pub fn size(&self) -> usize {
         self.entries.len()
     }
 
+    pub fn contains(&self, id: i64) -> bool {
+        self.slots.contains_key(&id)
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.entries.shrink_to_fit();
+        self.slots.shrink_to_fit();
+    }
+
+    /// Evicts least-frecency / oldest entries from the in-memory index down to `keep` and shrinks
+    /// excess capacity (does not affect `history.sqlite`).
+    pub fn trim_to(&mut self, keep: usize, now_ms: i64) {
+        for id in self.least(keep, now_ms) {
+            self.remove(id);
+        }
+        self.shrink_to_fit();
+    }
+
     pub fn set(&mut self, id: i64, page: &PageVisit) {
-        let bare_lower = bare(&page.url).to_lowercase();
-        let host_end = bare_lower.find(['/', '?', '#']).unwrap_or(bare_lower.len());
-        let host = bare_lower[..host_end].to_owned();
-        let entry = Entry {
-            id,
-            text: search_text(&page.url, &page.title),
-            host,
-            frequency: frequency(page.visits, page.typed),
-            visited: page.visited,
-        };
+        let entry = make_entry(id, page);
         if let Some(&slot) = self.slots.get(&id) {
             self.entries[slot] = entry;
         } else {
@@ -200,6 +261,7 @@ impl PageIndex {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.slots.clear();
+        self.shrink_to_fit();
     }
 
     /// Returns IDs of the least-frecency / oldest pages to prune down to `keep`.
@@ -223,10 +285,29 @@ impl PageIndex {
         text: &str,
         limit: usize,
         now_ms: i64,
+        shown: FShown,
+        front: FFront,
+    ) -> Vec<FoundPage>
+    where
+        FShown: FnMut(i64) -> Option<(String, String)>,
+        FFront: FnMut(&str) -> Option<(String, String)>,
+    {
+        self.find_pages_with_cold(text, limit, now_ms, |_, _| {}, shown, front)
+    }
+
+    /// Like [`Self::find_pages`], streaming additional cold SQLite rows (not present in `self`)
+    /// through the same frecency/host-prefix ranker without keeping all 50k rows resident in RAM.
+    pub(crate) fn find_pages_with_cold<FCold, FShown, FFront>(
+        &self,
+        text: &str,
+        limit: usize,
+        now_ms: i64,
+        mut visit_cold: FCold,
         mut shown: FShown,
         mut front: FFront,
     ) -> Vec<FoundPage>
     where
+        FCold: FnMut(&Query, &mut dyn FnMut(i64, &PageVisit)),
         FShown: FnMut(i64) -> Option<(String, String)>,
         FFront: FnMut(&str) -> Option<(String, String)>,
     {
@@ -237,41 +318,18 @@ impl PageIndex {
             return Vec::new();
         };
         let track_hosts = query.words.len() == 1 && !query.words[0].contains(['/', '?', '#']);
-        let mut sums: HashMap<&str, HostSum> = HashMap::new();
+        let mut sums: HashMap<String, HostSum> = HashMap::new();
         let mut top: Vec<Ranked> = Vec::with_capacity(limit + 1);
 
         for entry in &self.entries {
-            let quality = match_quality(&query, &entry.text);
-            if quality == MISS {
-                continue;
-            }
-            let score = entry.frequency * recency(entry.visited, now_ms);
-            if track_hosts && completes(&query, &entry.text) {
-                sums.entry(entry.host.as_str())
-                    .and_modify(|h| {
-                        h.score += score;
-                        if score > h.best {
-                            h.page = entry.id;
-                            h.best = score;
-                        }
-                    })
-                    .or_insert_with(|| HostSum {
-                        host: entry.host.clone(),
-                        score,
-                        page: entry.id,
-                        best: score,
-                    });
-            }
-            let cand = Ranked { id: entry.id, quality, score, visited: entry.visited };
-            if top.len() == limit && !ranked_before(&cand, &top[limit - 1]) {
-                continue;
-            }
-            let pos = top.iter().position(|other| ranked_before(&cand, other)).unwrap_or(top.len());
-            top.insert(pos, cand);
-            if top.len() > limit {
-                top.pop();
-            }
+            score_entry(&query, track_hosts, limit, now_ms, entry, &mut sums, &mut top);
         }
+        visit_cold(&query, &mut |id, page| {
+            if !self.slots.contains_key(&id) {
+                let entry = make_entry(id, page);
+                score_entry(&query, track_hosts, limit, now_ms, &entry, &mut sums, &mut top);
+            }
+        });
 
         let mut pages: Vec<(FoundPage, u8)> = top
             .into_iter()

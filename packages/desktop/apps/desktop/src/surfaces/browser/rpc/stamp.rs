@@ -8,8 +8,8 @@ use super::workers::connected_bases_version;
 use super::{BROWSER_RPC, BrowserRpcState};
 use crate::App;
 
-/// Matches `session::captures::MAX_GLOBAL_IDLE_CAPTURE_BYTES`.
-const MAX_IDLE_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
+use super::reconcile::session_running_on;
+use super::session::{MAX_GLOBAL_IDLE_CAPTURE_BYTES, is_idle_evictable};
 
 #[inline]
 fn cell<T>(t: &Tracked<T>) -> (u32, u64) {
@@ -160,10 +160,25 @@ pub(super) fn step4_quiet(app: &App, st: &BrowserRpcState, now: Instant, tabs_st
         for list in att.captures.values() {
             for c in list {
                 capture_bytes = capture_bytes.saturating_add(c.bytes.len());
-                if capture_bytes > MAX_IDLE_CAPTURE_BYTES {
-                    return None;
-                }
             }
+        }
+    }
+    if capture_bytes > MAX_GLOBAL_IDLE_CAPTURE_BYTES {
+        let active_server = crate::servers::runtime::active(app);
+        let active_root = app.active_session_id().map(|sid| app.panel_root(sid));
+        let any_evictable = st.sessions.iter().any(|((srv, sid), att)| {
+            if !is_idle_evictable(att) {
+                return false;
+            }
+            let protected = if srv == active_server {
+                active_root == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
+            } else {
+                session_running_on(app, srv, sid)
+            };
+            !protected
+        });
+        if any_evictable {
+            return None;
         }
     }
     if let Some(hold_wake) = st.holds.quiet_wake(app, &st.sessions, now)? {
