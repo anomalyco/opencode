@@ -540,6 +540,43 @@ it.live("blocks a denied package installed under an alias", () =>
   }),
 )
 
+const github = [
+  { action: "plugin.use" as const, resource: "*", effect: "deny" as const },
+  { action: "plugin.use" as const, resource: "https://github.com/acme/plugin", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "https://github.com/tools/*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "github:acme/pinned#v1.2.0", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "@acme*", effect: "allow" as const },
+]
+
+for (const [policies, target, result] of [
+  [github, "git+https://github.com/ACME/plugin.git", { pending: true }],
+  [github, "acme/plugin", { pending: true }],
+  [github, "git@github.com:acme/plugin.git", { pending: true }],
+  [github, "git+ssh://git@github.com/acme/plugin.git#v2", { pending: true }],
+  [github, "github:acme/pinned#v1.2.0", { pending: true }],
+  [github, "github:acme/pinned#main", { blocked: true }],
+  [github, "github:acme/pinned", { blocked: true }],
+  [github, "git@github.com:tools/lint.git", { pending: true }],
+  [github, "https://github.com/tools-evil/lint", { blocked: true }],
+  [github, "git+https://evil.example/github.com/tools/lint.git", { blocked: true }],
+  [github, "@acme/plugin", { blocked: true }],
+  [
+    [{ action: "plugin.use", resource: "https://github.com/acme/plugin", effect: "deny" }],
+    "git+https://github.com/acme/plugin.git#v1",
+    { blocked: true },
+  ],
+  [[{ action: "plugin.use", resource: "@acme*", effect: "deny" }], "@acme/plugin", { blocked: true }],
+] as const) {
+  const rules = policies === github ? "the GitHub allowlist" : `deny ${policies[0].resource}`
+  it.live(`${"blocked" in result ? "blocks" : "allows"} ${target} under ${rules}`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy([...policies])
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual(result)
+    }),
+  )
+}
+
 for (const target of ["policy-fixture@1.2.3", "@scope/policy-fixture@1.2.3"]) {
   it.live(`blocks versioned package ${target} before npm resolution or installation`, () =>
     Effect.gen(function* () {
