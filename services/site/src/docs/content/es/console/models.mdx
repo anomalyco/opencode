@@ -76,7 +76,6 @@ traduce. Consulta las [URL base](/console/harnesses#base-urls) para el conjunto 
 | Claude Sonnet 5.5           | claude-sonnet-5-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 5             | claude-sonnet-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 4.6           | claude-sonnet-4-6           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
-| Claude Sonnet 4.5           | claude-sonnet-4-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 5.5            | claude-haiku-5-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 4.5            | claude-haiku-4-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Gemini 4 Neon               | gemini-4-neon               | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon`                          | `@ai-sdk/google`            |
@@ -100,6 +99,7 @@ traduce. Consulta las [URL base](/console/harnesses#base-urls) para el conjunto 
 | Qwen3.8 Flash               | qwen3.8-flash               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -133,6 +133,7 @@ traduce. Consulta las [URL base](/console/harnesses#base-urls) para el conjunto 
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -294,6 +295,7 @@ Console cobra por uso. Los precios se indican **por 1M de tokens**, salvo cuando
 | Modelo                              | Entrada         | Salida            | Lectura en caché   | Escritura en caché |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------------ |
 | Big Pickle                          | Gratis          | Gratis            | Gratis             | -                  |
+| Tinsel Alpha Free                   | Gratis          | Gratis            | Gratis             | -                  |
 | Tidepool Alpha Free                 | Gratis          | Gratis            | Gratis             | -                  |
 | Seaglass Alpha Free                 | Gratis          | Gratis            | Gratis             | -                  |
 | Iceman Free                         | Gratis          | Gratis            | Gratis             | -                  |
@@ -324,6 +326,7 @@ Console cobra por uso. Los precios se indican **por 1M de tokens**, salvo cuando
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20              |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625             |
 | Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25              |
+| DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -                  |
 | DeepSeek V4.1 Flash (60% de descuento) | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48 | ~~$0.006~~ $0.0024 | -                |
 | DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -                  |
 | Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00             |
@@ -338,8 +341,6 @@ Console cobra por uso. Los precios se indican **por 1M de tokens**, salvo cuando
 | Claude Sonnet 5.5                   | $2.00           | $10.00            | $0.10              | $2.50              |
 | Claude Sonnet 5                     | $2.00           | $10.00            | $0.20              | $2.50              |
 | Claude Sonnet 4.6                   | $3.00           | $15.00            | $0.30              | $3.75              |
-| Claude Sonnet 4.5 (≤ 200K tokens)   | $3.00           | $15.00            | $0.30              | $3.75              |
-| Claude Sonnet 4.5 (> 200K tokens)   | $6.00           | $22.50            | $0.60              | $7.50              |
 | Claude Haiku 5.5 (≤ 100K tokens)    | $0.10           | $0.50             | $0.01              | $0.125             |
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625             |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25              |
@@ -406,6 +407,8 @@ Console cobra por uso. Los precios se indican **por 1M de tokens**, salvo cuando
 
 **Gemini 3.8 Flash, Gemini 3.7 Flash y Gemini 3.6 Flash:** el descuento del 50% se aplica hasta el 31 de diciembre de 2026.
 
+**DeepSeek V4.1 Flash Ultra Fast:** esta versión ultrarrápida es temporal y solo está disponible por tiempo limitado.
+
 Puede que veas [modelos de bajo costo](/models), como Haiku, Nano o Flash, en tu historial de uso. OpenCode usa estos
 modelos para generar los títulos de las sesiones.
 
@@ -447,6 +450,7 @@ Los modelos de embedding solo cobran por tokens de entrada. Los precios son **po
 - Nemotron 3.5 Lightning Free está disponible en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
 - Nemotron 3.5 Super VL Free está disponible en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
 - Big Pickle es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
+- Tinsel Alpha Free es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo. Solo está disponible en ciertas regiones.
 - Tidepool Alpha Free es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
 - Seaglass Alpha Free es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
 - Iceman Free es un modelo stealth que es gratis en OpenCode por tiempo limitado. El equipo aprovecha este tiempo para recopilar comentarios y mejorar el modelo.
@@ -468,6 +472,7 @@ los [presupuestos](/console/budgets) limitan el gasto mensual del espacio de tra
 
 | Modelo                  | Fecha de declaración en desuso |
 | ----------------------- | ------------------------ |
+| Claude Sonnet 4.5       | 7 de diciembre de 2026   |
 | Kimi K2.7 Code          | 1 de diciembre de 2026   |
 | LongCat-2.0             | 22 de noviembre de 2026  |
 | GLM 5.2                 | 19 de noviembre de 2026  |
@@ -499,6 +504,7 @@ los [presupuestos](/console/budgets) limitan el gasto mensual del espacio de tra
 Todos nuestros modelos están alojados en Estados Unidos y la UE. Nuestros proveedores siguen una política de retención cero y no usan tus datos para entrenar modelos, con las siguientes excepciones:
 
 - Big Pickle: durante su periodo gratis, los datos recopilados pueden usarse para mejorar el modelo.
+- Tinsel Alpha Free: Los datos no se usan para entrenar modelos. Los datos se conservan durante 30 días.
 - Tidepool Alpha Free: durante su periodo gratis, los datos recopilados se conservan y se usan para mejorar el modelo.
 - Seaglass Alpha Free: durante su periodo gratis, los datos recopilados se conservan y se usan para mejorar el modelo.
 - Iceman Free: durante su periodo gratis, los datos recopilados se conservan y se usan para mejorar el modelo.

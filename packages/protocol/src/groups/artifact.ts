@@ -71,7 +71,7 @@ export const ArtifactEndpoints = [
     params,
     query: LocationQuery,
     success: Location.response(Artifact.Content),
-    error: itemErrors,
+    error: [ProviderNotFoundError, ...itemErrors],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("get", "Read artifact", "Read an artifact's metadata and file contents.")),
@@ -80,7 +80,7 @@ export const ArtifactEndpoints = [
     query: LocationQuery,
     payload: Artifact.UpdateInput,
     success: Location.response(Artifact.Info),
-    error: [InvalidRequestError, SessionNotFoundError, ...itemErrors],
+    error: [InvalidRequestError, ProviderNotFoundError, SessionNotFoundError, ...itemErrors],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("update", "Update artifact", "Replace an artifact's files at the same ID and URL.")),
@@ -88,7 +88,7 @@ export const ArtifactEndpoints = [
     params,
     query: LocationQuery,
     success: HttpApiSchema.NoContent,
-    error: itemErrors,
+    error: [ProviderNotFoundError, ...itemErrors],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("delete", "Delete artifact", "Remove an artifact and its stored files.")),

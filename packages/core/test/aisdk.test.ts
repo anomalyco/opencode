@@ -20,7 +20,7 @@ import {
   TransportError,
   UnknownProviderError,
 } from "@opencode/ai/effect"
-import { Api, RequestExecutor } from "@opencode/ai/internal"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { compileRequest } from "@opencode/ai/testing"
 import { expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
@@ -149,7 +149,7 @@ it.effect("uses canonical names and metadata without merging connection cache pa
 
     const resolved = yield* aisdk.model(input)
     expect(resolved).toMatchObject({ id: "api-model", provider: "openai" })
-    expect(Api.record(resolved.api).metadataKey).toBe("openai")
+    expect(resolved.api.metadataKey).toBe("openai")
     const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
     expect(prepared.body.providerOptions).toEqual({ openai: { reasoningEffort: "high" } })
   }),
@@ -431,11 +431,11 @@ it.effect("closes the open AI SDK reasoning part when the next one starts", () =
     )
 
     expect(events.filter((event) => event.type.startsWith("reasoning-"))).toEqual([
-      { type: "reasoning-start", id: "rs_1:0", providerMetadata: { gateway: { generationId: "gen_1" } } },
+      { type: "reasoning-start", id: "rs_1:0", native: { gateway: { generationId: "gen_1" } } },
       { type: "reasoning-end", id: "rs_1:0" },
-      { type: "reasoning-start", id: "rs_1:1", providerMetadata: undefined },
-      { type: "reasoning-delta", id: "rs_1:1", text: "Second summary", providerMetadata: undefined },
-      { type: "reasoning-end", id: "rs_1:1", providerMetadata: { gateway: { encrypted: "final" } } },
+      { type: "reasoning-start", id: "rs_1:1", native: undefined },
+      { type: "reasoning-delta", id: "rs_1:1", text: "Second summary", native: undefined },
+      { type: "reasoning-end", id: "rs_1:1", native: { gateway: { encrypted: "final" } } },
     ])
   }),
 )
@@ -501,22 +501,22 @@ it.effect("projects replay metadata onto AI SDK prompt parts", () =>
     })
 
     const resolved = yield* aisdk.model(model("@ai-sdk/anthropic"))
-    expect(Api.record(resolved.api).metadataKey).toBe("anthropic")
+    expect(resolved.api.metadataKey).toBe("anthropic")
     const prepared = yield* compileRequest(
       ai.request({
         model: resolved,
         messages: [
           Message.assistant([
-            { type: "text", text: "Answer", providerMetadata: { anthropic: { cacheControl: { type: "ephemeral" } } } },
+            { type: "text", text: "Answer", native: { anthropic: { cacheControl: { type: "ephemeral" } } } },
             { type: "text", text: " without metadata" },
-            { type: "reasoning", text: "Think", providerMetadata: { anthropic: { signature: "signed" } } },
+            { type: "reasoning", text: "Think", native: { anthropic: { signature: "signed" } } },
             {
               type: "tool-call",
               id: "hosted",
               name: "web_search",
               input: { query: "Effect" },
               providerExecuted: true,
-              providerMetadata: { anthropic: { blockType: "server_tool_use" } },
+              native: { anthropic: { blockType: "server_tool_use" } },
             },
           ]),
         ],

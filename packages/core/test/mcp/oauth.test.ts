@@ -9,7 +9,8 @@ import { Integration } from "@opencode/core/integration"
 import { McpClient } from "@opencode/core/mcp/client"
 import { McpOAuth } from "@opencode/core/mcp/oauth"
 import { McpTarget } from "@opencode/core/mcp/target"
-import { absurd, Cause, Effect, Exit, ManagedRuntime, Result, type Scope } from "effect"
+import { absurd, Cause, Effect, Exit, Layer, Logger, ManagedRuntime, Result, type Scope } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
@@ -736,8 +737,8 @@ const refreshes: ReadonlyArray<{
       server.state.token = { _tag: "Unavailable" }
       const failed = failure(await connect(await saved.provider(), server.url))
       expect(failed).toBeInstanceOf(McpClient.ConnectError)
-      expect(failed instanceof McpClient.ConnectError && [failed.answered, failed.message]).toEqual([
-        false,
+      expect(failed instanceof McpClient.ConnectError && [failed.refusal, failed.message]).toEqual([
+        undefined,
         "Could not refresh the OAuth token: HTTP 503 (temporarily_unavailable)",
       ])
       expect((await saved.stored())?.access).toBe("a1")
@@ -764,7 +765,7 @@ const refreshes: ReadonlyArray<{
       closed.stop(true)
       server.state.tokenEndpoint = `${closed.url.origin}/token`
       const failed = failure(await connect(await saved.provider(), server.url))
-      expect(failed instanceof McpClient.ConnectError && failed.answered).toBe(false)
+      expect(failed instanceof McpClient.ConnectError && failed.refusal).toBe(undefined)
       expect((await saved.stored())?.access).toBe("a1")
       server.state.tokenEndpoint = undefined
       expect(Exit.isSuccess(await connect(await saved.provider(), server.url))).toBe(true)
@@ -962,5 +963,37 @@ describe("MCP OAuth across processes", () => {
       UnauthorizedError,
     )
     expect(endpoint.sent).toEqual([])
+  })
+})
+
+describe("loggedFetch", () => {
+  test("logs a warning and returns a rejected promise when injected fetch throws synchronously", async () => {
+    const warnings: unknown[] = []
+    const failure = new Error("sync boom")
+    const throwingFetch: typeof fetch = Object.assign(
+      () => {
+        throw failure
+      },
+      { preconnect: () => {} },
+    )
+    const request = await Effect.runPromise(
+      McpOAuth.loggedFetch({ server: "demo" }).pipe(
+        Effect.provide(
+          Layer.merge(
+            Layer.succeed(FetchHttpClient.Fetch, throwingFetch),
+            Logger.layer([
+              Logger.make((entry) => {
+                if (entry.logLevel === "Warn") warnings.push(entry.message)
+              }),
+            ]),
+          ),
+        ),
+      ),
+    )
+
+    const pending = request("https://example.com/mcp")
+    expect(pending).toBeInstanceOf(Promise)
+    await expect(pending).rejects.toBe(failure)
+    expect(warnings.some((message) => Array.isArray(message) && message.includes("mcp http request failed"))).toBe(true)
   })
 })

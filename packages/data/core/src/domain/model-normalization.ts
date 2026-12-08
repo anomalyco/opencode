@@ -29,6 +29,7 @@ export const STEALTH_MODELS = new Set([
   "pulse-alpha",
   "seaglass-alpha",
   "tidepool-alpha",
+  "tinsel-alpha",
   "union-alpha",
 ])
 export const FREE_MODELS = new Set(["gpt-5-nano", "grok-code", "big-pickle"])
@@ -48,6 +49,7 @@ export const MODEL_NAME_ALIASES: Record<string, string> = {
   "opencode/hungerg": "step-5",
   "opencode-go/hy4-flash": "hy4-flash",
   "opencode/hy4-flash": "hy4-flash",
+  "opencode/tinsel-alpha": "tinsel-alpha",
   "opencode-go/union-alpha": "union-alpha",
   "opencode/union-alpha": "union-alpha",
   "ox-alpha": "glm-5.3-flash",

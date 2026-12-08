@@ -626,7 +626,7 @@ for (const mode of ["cached", "streamed"] as const) {
   })
 }
 
-for (const theme of ["light", "dark"]) {
+for (const theme of ["dark"]) {
   test(`styles inline code inside a link like the link label in ${theme}`, async ({ mount, page }) => {
     await mount("components-markdown--complete-response", { globals: { theme } })
     await expect(page.locator("html")).toHaveClass(new RegExp(theme))

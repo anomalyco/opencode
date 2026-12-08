@@ -22,7 +22,8 @@
   "/api/reference": {"status":200,"body":{"location":{"directory":"/project"},"data":[]}},
   "/api/skill": {"status":200,"body":{"location":{"directory":"/project"},"data":[]}},
   "/api/shell": {"status":200,"body":{"location":{"directory":"/project"},"data":[{"id":"sh_1","status":"running","command":"ls","cwd":"/project","shell":"bash","file":"/tmp/sh_1","metadata":{"sessionID":"ses_a"},"time":{"started":13}}]}},
-  "/api/form": {"status":200,"body":{"location":{"directory":"/project"},"data":[]}},
+  "/api/form": {"status":200,"body":{"location":{"directory":"/project"},"data":[{"id":"frm_1","sessionID":"ses_a","title":"Ask","fields":[{"key":"x","type":"string"}]}]}},
+  "/api/permission/request": {"status":200,"body":{"location":{"directory":"/project"},"data":[{"id":"per_1","sessionID":"ses_a","action":"bash","resources":[]}]}},
   "/api/websearch/provider": {"status":200,"body":{"location":{"directory":"/project"},"data":[]}},
   "/api/experimental/usage/limits": {"status":200,"body":{"location":{"directory":"/project"},"data":null}}
  },
@@ -30,7 +31,13 @@
   {"case":"server.connected@loaded","field":"requests","deviation":"D01a-store-core.md"},
   {"case":"session.model.selected#no-previous@loaded","field":"messages.ses_a","deviation":"O89-model-switch-previous.md"},
   {"case":"session.text.started@loaded","field":"messages.ses_a","deviation":"O5-text-started-replay.md"},
-  {"case":"session.reasoning.started@loaded","field":"messages.ses_a","deviation":"O5-text-started-replay.md"}
+  {"case":"session.reasoning.started@loaded","field":"messages.ses_a","deviation":"O5-text-started-replay.md"},
+  {"case":"permission.asked@empty","field":"family.ses_a","deviation":"O93-asks-by-location.md"},
+  {"case":"permission.asked@empty","field":"requests","deviation":"O93-asks-by-location.md"},
+  {"case":"permission.asked@empty","field":"sessions.ses_a","deviation":"O93-asks-by-location.md"},
+  {"case":"form.created@empty","field":"family.ses_a","deviation":"O93-asks-by-location.md"},
+  {"case":"form.created@empty","field":"requests","deviation":"O93-asks-by-location.md"},
+  {"case":"form.created@empty","field":"sessions.ses_a","deviation":"O93-asks-by-location.md"}
  ],
  "cases": [
   {"name":"location.shutdown","state":"empty","event":{"id":"evt_9001","created":1001,"type":"location.shutdown","data":{},"location":{"directory":"/project"}},"expected":{"sessions":{},"missing":[],"family":{"ses_a":[],"ses_b":[]},"status":{"ses_a":"idle","ses_b":"idle"},"messages":{"ses_a":[],"ses_b":[]},"more":{"ses_a":false,"ses_b":false},"pending":{"ses_a":[],"ses_b":[]},"permissions":{},"forms":{},"projects":{},"location":{"shell":[]},"requests":[]}},

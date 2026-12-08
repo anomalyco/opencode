@@ -76,7 +76,6 @@ Console. Полный набор см. в разделе [Базовые URL](/c
 | Claude Sonnet 5.5           | claude-sonnet-5-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 5             | claude-sonnet-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 4.6           | claude-sonnet-4-6           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
-| Claude Sonnet 4.5           | claude-sonnet-4-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 5.5            | claude-haiku-5-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 4.5            | claude-haiku-4-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Gemini 4 Neon               | gemini-4-neon               | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon`                          | `@ai-sdk/google`            |
@@ -100,6 +99,7 @@ Console. Полный набор см. в разделе [Базовые URL](/c
 | Qwen3.8 Flash               | qwen3.8-flash               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -133,6 +133,7 @@ Console. Полный набор см. в разделе [Базовые URL](/c
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -295,6 +296,7 @@ Console использует оплату по факту. Ниже цены **�
 | Модель                              | Вход            | Выход             | Чтение кэша        | Запись кэша  |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Бесплатно       | Бесплатно         | Бесплатно          | -            |
+| Tinsel Alpha Free                   | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Tidepool Alpha Free                 | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Seaglass Alpha Free                 | Бесплатно       | Бесплатно         | Бесплатно          | -            |
 | Iceman Free                         | Бесплатно       | Бесплатно         | Бесплатно          | -            |
@@ -325,6 +327,7 @@ Console использует оплату по факту. Ниже цены **�
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
 | Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25        |
+| DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
 | DeepSeek V4.1 Flash (60% off)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
 | DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -            |
 | Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00       |
@@ -339,8 +342,6 @@ Console использует оплату по факту. Ниже цены **�
 | Claude Sonnet 5.5                   | $2.00           | $10.00            | $0.10              | $2.50        |
 | Claude Sonnet 5                     | $2.00           | $10.00            | $0.20              | $2.50        |
 | Claude Sonnet 4.6                   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (≤ 200K tokens)   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (> 200K tokens)   | $6.00           | $22.50            | $0.60              | $7.50        |
 | Claude Haiku 5.5 (≤ 100K tokens)    | $0.10           | $0.50             | $0.01              | $0.125       |
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
@@ -407,6 +408,8 @@ Console использует оплату по факту. Ниже цены **�
 
 **Gemini 3.8 Flash, Gemini 3.7 Flash и Gemini 3.6 Flash:** скидка 50% действует до 31 декабря 2026 года.
 
+**DeepSeek V4.1 Flash Ultra Fast:** эта сверхбыстрая версия временная и доступна только ограниченное время.
+
 В истории использования могут появляться [недорогие модели](/models), такие как Haiku, Nano или Flash. OpenCode использует их
 для генерации заголовков сессий.
 
@@ -448,6 +451,7 @@ Console использует оплату по факту. Ниже цены **�
 - Nemotron 3.5 Lightning Free доступна в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Nemotron 3.5 Super VL Free доступна в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Big Pickle — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
+- Tinsel Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели. Доступна только в некоторых регионах.
 - Tidepool Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Seaglass Alpha Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
 - Iceman Free — скрытая модель, бесплатная в OpenCode ограниченное время. Команда использует это время для сбора отзывов и улучшения модели.
@@ -469,6 +473,7 @@ Console использует оплату по факту. Ниже цены **�
 
 | Модель                  | Устарела с        |
 | ----------------------- | ----------------- |
+| Claude Sonnet 4.5       | 7 декабря 2026 г. |
 | Kimi K2.7 Code          | 1 декабря 2026 г. |
 | LongCat-2.0             | 22 ноября 2026 г. |
 | GLM 5.2                 | 19 ноября 2026 г. |
@@ -500,6 +505,7 @@ Console использует оплату по факту. Ниже цены **�
 Все наши модели размещены в США и ЕС. Наши провайдеры придерживаются политики нулевого хранения и не используют ваши данные для обучения моделей, за следующими исключениями:
 
 - Big Pickle: в течение бесплатного периода собранные данные могут использоваться для улучшения модели.
+- Tinsel Alpha Free: Данные не используются для обучения моделей. Данные хранятся 30 дней.
 - Tidepool Alpha Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.
 - Seaglass Alpha Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.
 - Iceman Free: в течение бесплатного периода собранные данные сохраняются и используются для улучшения модели.

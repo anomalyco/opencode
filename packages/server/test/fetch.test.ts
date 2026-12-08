@@ -9,6 +9,7 @@ import { Effect, Schedule, Schema } from "effect"
 import { Session } from "@opencode/schema/session"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { CallbackBindRetryDelay } from "@opencode/core/plugin/provider/openai"
 import { ServerFetch } from "../src/fetch"
 
 const options = {
@@ -170,7 +171,9 @@ function occupy(port: number, cancel = false) {
 // reach the network.
 const isolated = Effect.gen(function* () {
   const config = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-openai-oauth-")))
-  return yield* ServerFetch.make({ ...options, config: { ...options.config, directory: config.path } })
+  return yield* ServerFetch.make({ ...options, config: { ...options.config, directory: config.path } }).pipe(
+    Effect.provideService(CallbackBindRetryDelay, 5),
+  )
 })
 
 const connectOpenAI = (handler: Handler) =>

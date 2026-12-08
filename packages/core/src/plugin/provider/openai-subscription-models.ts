@@ -6,7 +6,6 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { ModelsDev } from "../../models-dev.js"
@@ -30,9 +29,7 @@ export const track = Effect.fnUntraced(function* (
 ) {
   const modelsDev = yield* ModelsDev.Service
   const bus = yield* Bus.Service
-  const flags = yield* Flag.Service
-  // Same catalog view as the models.dev plugin, so both read one cached copy.
-  const read = Effect.suspend(() => modelsDev.get(flags.current().model_speeds.enabled)).pipe(
+  const read = Effect.suspend(() => modelsDev.get()).pipe(
     Effect.map((data) => {
       const ids = data.find((provider) => provider.info.id === Provider.ID.openai)?.subscriptions?.[list]
       // An empty list is treated as missing, so a bad catalog edit can't hide every model.
@@ -48,11 +45,6 @@ export const track = Effect.fnUntraced(function* (
     }),
   )
   yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
-    Stream.runForEach(() => update),
-    Effect.forkScoped({ startImmediately: true }),
-  )
-  yield* flags.changes().pipe(
-    Stream.filter((keys) => keys.has("model_speeds")),
     Stream.runForEach(() => update),
     Effect.forkScoped({ startImmediately: true }),
   )

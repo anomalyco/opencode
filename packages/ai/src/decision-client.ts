@@ -1,16 +1,19 @@
+import { internal } from "./api-internal.js"
 import { Effect } from "effect"
 import type {
   DecisionAnswer,
   DecisionModel,
   DecisionOptions,
+  DecisionPart,
   DecisionQuestion,
   DecisionQuestions,
   DecisionRequest,
+  DecisionResponse,
   DecisionResponseFor,
 } from "./decision.js"
-import { routeOf } from "./media-model.js"
-import type { RequestExecutor } from "./route/executor.js"
-import { AIError, InvalidProviderOutputError } from "./schema/index.js"
+import { jsonRouteOf } from "./media-model.js"
+import { RequestExecutor } from "./route/executor.js"
+import { AIError, InvalidProviderOutputError, mergeTransport } from "./schema/index.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -22,8 +25,16 @@ export interface Interface {
 
 export const make = (execute: Execute): Interface => ({
   generate: Effect.fnUntraced(function* (request) {
-    const route = routeOf(request.model)
-    const response = yield* route.generate(request, execute)
+    const route = jsonRouteOf<DecisionRequest, DecisionResponse>(request, internal(request.model.api))
+    const input = internal(request.model.api).protocol.inlineMedia
+      ? yield* Effect.forEach(request.input, (part) =>
+          materialize(
+            part,
+            RequestExecutor.withTimeout(execute, mergeTransport(request.model.transport, request).http?.timeout),
+          ),
+        )
+      : request.input
+    const response = yield* route.generate(input === request.input ? request : { ...request, input }, execute)
     if (answersMatch(request.questions, response.answers))
       return response as DecisionResponseFor<typeof request.questions>
     return yield* new AIError({
@@ -35,6 +46,14 @@ export const make = (execute: Execute): Interface => ({
     })
   }),
 })
+
+const materialize = (part: DecisionPart, execute: Execute) =>
+  part.type === "media" && part.media.source.type === "url"
+    ? part.media.materialize().pipe(
+        Effect.provideService(RequestExecutor.Service, { execute }),
+        Effect.map((media) => ({ ...part, media })),
+      )
+    : Effect.succeed(part)
 
 /** Host bugs (a missing or extra answer, an option that wasn't offered, a score off the scale) fail the whole call. */
 const answersMatch = (questions: ReadonlyArray<DecisionQuestion>, answers: ReadonlyArray<DecisionAnswer>) =>

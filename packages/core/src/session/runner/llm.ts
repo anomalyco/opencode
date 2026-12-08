@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
@@ -13,6 +14,7 @@ import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
+import { CodeModeRepl } from "../../codemode/repl.js"
 import { SessionContext } from "../context.js"
 import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
@@ -26,6 +28,7 @@ import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
+import { MediaLimit } from "../media-limit.js"
 import { ThinkingSignature } from "../thinking-signature.js"
 import { toSessionError } from "../to-session-error.js"
 import { DrainResult, reach, Service, type Interface, type Position } from "./index.js"
@@ -40,6 +43,8 @@ import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
+
+const MAX_MEDIA_RECOVERIES = 4
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -65,6 +70,9 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
+    const handoff = yield* ServerHandoff.Service
+    const repl = yield* CodeModeRepl.Service
+    const mediaLimits = yield* MediaLimit.Service
     const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
@@ -151,7 +159,7 @@ const layer = Layer.effect(
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
                     const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model.ref)
-                    return yield* compaction.compact({
+                    const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
                       context: {
@@ -163,6 +171,8 @@ const layer = Layer.effect(
                         messages: history.messages,
                       },
                     })
+                    if (result.status === "completed") mediaLimits.clearSession(sessionID)
+                    return result
                   }).pipe(
                     Effect.catch((error) =>
                       bus.publish(SessionEvent.Compaction.Failed, {
@@ -217,7 +227,7 @@ const layer = Layer.effect(
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
-                  return { _tag: "Ready" as const, context: yield* context.load(selected) }
+                  return { _tag: "Ready" as const, context: yield* loadContext(selected) }
                 }),
               )
               if (ready) return ready
@@ -245,6 +255,22 @@ const layer = Layer.effect(
       return selected
     })
 
+    const loadContext = Effect.fn("SessionRunner.loadContext")(function* (selected: SessionContext.Selection) {
+      const loaded = yield* context.load(selected)
+      if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
+        if (yield* repl.isEmpty(db, selected.session.id, selected.replModeKey)) {
+          yield* bus.publish(SessionEvent.Synthetic, {
+            sessionID: selected.session.id,
+            text: CodeModeRepl.EMPTY_NOTICE,
+            description: "Code Mode REPL reset",
+            metadata: { notice: CodeModeRepl.NOTICE_KIND },
+          })
+          return yield* context.load(selected)
+        }
+      }
+      return loaded
+    })
+
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
@@ -257,17 +283,23 @@ const layer = Layer.effect(
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
+      let mediaRecoveries = MAX_MEDIA_RECOVERIES
       let recoverSignature = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
-        const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
+        const loaded =
+          initial ??
+          (yield* prepareContext(sessionID).pipe(
+            Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+          ))
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
+          mediaLimits.clearSession(sessionID)
           assistantMessageID = SessionMessage.ID.create()
           continue
         }
@@ -317,7 +349,8 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
-            handoffPrepared: pty.handoffPrepared,
+            // Flag off sees exactly the daemon ticket, as on dev.
+            handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,
@@ -346,6 +379,18 @@ const layer = Layer.effect(
                     .pipe(Effect.map((result) => result.status === "completed"))
                 : Effect.succeed(false),
             ),
+            recoverMedia: (failure, request) =>
+              Effect.sync(() => {
+                if (mediaRecoveries <= 0) return false
+                const media = SessionModelRequest.measureMedia(request.messages)
+                if (failure.details.kind === "media-limit") {
+                  const detail = [failure.message, failure.reason.body]
+                    .filter((v): v is string => Boolean(v))
+                    .join("\n")
+                  return mediaLimits.recordCountFailure(sessionID, loaded.model, detail, media.counts)
+                }
+                return mediaLimits.recordPayloadFailure(sessionID, loaded.model, media.bytes)
+              }),
             recoverSignature: Effect.sync(() => {
               if (!recoverSignature) return false
               signatures.reject(loaded.model)
@@ -413,7 +458,11 @@ const layer = Layer.effect(
           }),
           Compacted: Effect.fnUntraced(function* () {
             recoverOverflow = false
+            mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()
+          }),
+          TrimMedia: Effect.fnUntraced(function* () {
+            mediaRecoveries--
           }),
           RequireSignature: Effect.fnUntraced(function* () {
             recoverSignature = false
@@ -507,9 +556,12 @@ export const node = makeLocationNode({
     PluginHooks.node,
     Job.node,
     SessionTitle.node,
+    MediaLimit.node,
     ThinkingSignature.node,
     Snapshot.node,
     PersistentPty.node,
+    ServerHandoff.node,
+    CodeModeRepl.node,
     ToolOutput.node,
     Database.node,
   ],

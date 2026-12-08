@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -69,6 +70,35 @@ describe("CodeModeInstructions", () => {
       expect(yield* readUpdate(CodeModeInstructions.make(), initialized)).toMatchObject({
         text: "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
       })
+    }),
+  )
+
+  it.effect("reports an existing tool's listing once it becomes pinned", () =>
+    Effect.gen(function* () {
+      const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [echo] }))
+      expect(initialized.text).toContain("- notes (1 tool, none shown)")
+
+      const pinned = yield* readUpdate(CodeModeInstructions.make({ tools: [{ ...echo, pinned: true }] }), initialized)
+      expect(pinned.text).toBe(
+        "The Code Mode tool catalog has changed.\n\n" +
+          "Changed tool listings supersede the previously listed ones:\n" +
+          `  - ${echo.signature} // ${echo.description}`,
+      )
+    }),
+  )
+
+  it.effect("says agent() is gone when the guide drops to llm() only", () =>
+    Effect.gen(function* () {
+      const guide = (enabled: boolean, spawn: boolean) => CodeModeAgents.instructions(enabled, spawn)
+      const full = yield* readInitial(guide(true, true))
+      const dropped = yield* readUpdate(guide(true, false), full)
+      expect(dropped.text).toStartWith(
+        "agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n## llm() in Code Mode",
+      )
+
+      // Coming back from no guide at all, there was no agent() to take away.
+      const removed = yield* readUpdate(guide(false, true), full)
+      expect((yield* readUpdate(guide(true, false), removed)).text).toStartWith("## llm() in Code Mode")
     }),
   )
 

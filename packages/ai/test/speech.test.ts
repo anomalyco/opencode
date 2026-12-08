@@ -26,21 +26,21 @@ const collect = <E, R>(stream: Stream.Stream<SpeechEvent, E, R>) =>
     Effect.map((events) => Array.from(events)),
   )
 
-const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-4o-mini-tts", {
+const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).speech("gpt-4o-mini-tts", {
   api: "openai-speech",
 })
-const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).model(
+const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).speech(
   "eleven_flash_v2_5",
   { api: "elevenlabs-speech" },
 )
-const cartesia = Cartesia.cartesia({ apiKey: "test", baseURL: "https://cartesia.test" }).model("sonic-3", {
+const cartesia = Cartesia.cartesia({ apiKey: "test", baseURL: "https://cartesia.test" }).speech("sonic-3", {
   api: "cartesia-speech",
 })
 const googleProvider = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" })
-const google = googleProvider.model("gemini-2.5-flash-preview-tts", { api: "google-speech" })
-const google38 = googleProvider.model("gemini-3.8-flash-tts", { api: "google-speech" })
-const google38Lite = googleProvider.model("gemini-3.8-flash-lite-tts", { api: "google-speech" })
-const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).model("aura-2-thalia-en", {
+const google = googleProvider.speech("gemini-2.5-flash-preview-tts", { api: "google-speech" })
+const google38 = googleProvider.speech("gemini-3.8-flash-tts", { api: "google-speech" })
+const google38Lite = googleProvider.speech("gemini-3.8-flash-lite-tts", { api: "google-speech" })
+const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).speech("aura-2-thalia-en", {
   api: "deepgram-speech",
 })
 const voice = "JBFqnCBsd6RMkjVDRZzb"
@@ -255,7 +255,7 @@ describe("Speech", () => {
 
       expect(truncated.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(yield* partial.audio.bytes()).toEqual(Uint8Array.from([1, 2]))
-      expect(partial.providerMetadata?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
+      expect(partial.native?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
       expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: withheld })
     }),
   )

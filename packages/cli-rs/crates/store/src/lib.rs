@@ -1,5 +1,6 @@
 //! Shared client data store.
 
+pub mod asks;
 pub mod changes;
 pub mod connection;
 mod core;

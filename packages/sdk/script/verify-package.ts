@@ -102,6 +102,7 @@ try {
     Bun.write(
       join(consumer, "worker.js"),
       `import { bodyDigest } from "@opencode/core/models-dev"
+import { EnvironmentDriver, WorkspaceProvider } from "@opencode/sdk/environment"
 import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
 
 export class OpenCodeDO {
@@ -135,6 +136,9 @@ export class OpenCodeDO {
   }
 
   async fetch() {
+    if (typeof WorkspaceProvider.define !== "function" || typeof EnvironmentDriver.memory !== "function") {
+      throw new Error("Packed @opencode/sdk/environment exports missing")
+    }
     if (bodyDigest("packed-workerd") !== "5fc174bf63e8dd108ebb6c53d85e7bbc4525b2f4c1c43280364cdbfd9b37aaf5") {
       throw new Error("Packed workerd SHA-256 mismatch")
     }
@@ -211,6 +215,17 @@ for (const module of modules) {
   const api = module.OpenCode ?? module.OpenCodeWorkerd
   if (typeof api?.create !== "function") throw new Error("Packed SDK entrypoint is missing create()")
 }
+
+const envModules = await Promise.all([
+  import("@opencode/sdk/environment"),
+  import("@opencode/sdk/environment/effect"),
+])
+
+for (const module of envModules) {
+  if (typeof module.WorkspaceProvider?.define !== "function" || typeof module.EnvironmentDriver?.memory !== "function") {
+    throw new Error("Packed SDK environment entrypoint is missing WorkspaceProvider.define or EnvironmentDriver.memory")
+  }
+}
 `,
     ),
   ])
@@ -245,6 +260,32 @@ for (const module of modules) {
     ...Array.from(bundled.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g), (match) => match[1]),
   ].filter((specifier) => specifier === "bun" || specifier.startsWith("bun:"))
   if (leaked.length > 0) throw new Error(`Packed workerd bundle statically imports Bun builtins: ${leaked.join(", ")}`)
+
+  // Verify @opencode/sdk/environment public declarations never leak @opencode/core/* imports.
+  const sdkDist = join(root, "packages", "sdk", "dist")
+  const queue = [join(sdkDist, "environment", "index.d.ts")]
+  const seenDts = new Set<string>()
+  while (queue.length > 0) {
+    const file = queue.pop()
+    if (!file || seenDts.has(file)) continue
+    seenDts.add(file)
+    const dts = await Bun.file(file).text()
+    if (dts.includes("@opencode/core")) {
+      throw new Error(`Public @opencode/sdk/environment declaration leaks @opencode/core: ${file}`)
+    }
+    for (const match of dts.matchAll(/(?:from\s+|import\()["'](\.\.?\/[^"']+)["']/g)) {
+      const base = join(file, "..", match[1])
+      const direct = `${base}.d.ts`
+      const indexed = join(base, "index.d.ts")
+      if (await Bun.file(direct).exists()) {
+        queue.push(direct)
+      } else if (await Bun.file(indexed).exists()) {
+        queue.push(indexed)
+      } else {
+        throw new Error(`Unresolved relative declaration reference "${match[1]}" in ${file}`)
+      }
+    }
+  }
 
   // Boot in workerd to catch eager Node initializers; lazy createRequire calls
   // in native-only code are valid and must not fail a bundle-wide text check.

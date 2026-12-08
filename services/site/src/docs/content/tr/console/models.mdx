@@ -74,7 +74,6 @@ Her model kendi API'siyle listelenir. Console istekleri uygun biçime dönüşt�
 | Claude Sonnet 5.5           | claude-sonnet-5-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 5             | claude-sonnet-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 4.6           | claude-sonnet-4-6           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
-| Claude Sonnet 4.5           | claude-sonnet-4-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 5.5            | claude-haiku-5-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 4.5            | claude-haiku-4-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Gemini 4 Neon               | gemini-4-neon               | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon`                          | `@ai-sdk/google`            |
@@ -98,6 +97,7 @@ Her model kendi API'siyle listelenir. Console istekleri uygun biçime dönüşt�
 | Qwen3.8 Flash               | qwen3.8-flash               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -131,6 +131,7 @@ Her model kendi API'siyle listelenir. Console istekleri uygun biçime dönüşt�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -301,6 +302,7 @@ belirtildiği yerde görsel başına fiyatlandırılır.
 | Model                               | Girdi           | Çıktı             | Önbellek okuma     | Önbellek yazma |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
+| Tinsel Alpha Free                   | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
 | Tidepool Alpha Free                 | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
 | Seaglass Alpha Free                 | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
 | Iceman Free                         | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
@@ -331,6 +333,7 @@ belirtildiği yerde görsel başına fiyatlandırılır.
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
 | Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25        |
+| DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
 | DeepSeek V4.1 Flash (60% off)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
 | DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -            |
 | Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00       |
@@ -345,8 +348,6 @@ belirtildiği yerde görsel başına fiyatlandırılır.
 | Claude Sonnet 5.5                   | $2.00           | $10.00            | $0.10              | $2.50        |
 | Claude Sonnet 5                     | $2.00           | $10.00            | $0.20              | $2.50        |
 | Claude Sonnet 4.6                   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (≤ 200K tokens)   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (> 200K tokens)   | $6.00           | $22.50            | $0.60              | $7.50        |
 | Claude Haiku 5.5 (≤ 100K tokens)    | $0.10           | $0.50             | $0.01              | $0.125       |
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
@@ -413,6 +414,8 @@ belirtildiği yerde görsel başına fiyatlandırılır.
 
 **Gemini 3.8 Flash, Gemini 3.7 Flash ve Gemini 3.6 Flash:** %50 indirim 31 Aralık 2026'ya kadar geçerlidir.
 
+**DeepSeek V4.1 Flash Ultra Fast:** Bu ultra hızlı sürüm geçicidir ve yalnızca sınırlı bir süre için kullanılabilir.
+
 Kullanım geçmişinizde Haiku, Nano veya Flash gibi [düşük maliyetli modeller](/models) görebilirsiniz. OpenCode bu
 modelleri oturum başlıkları oluşturmak için kullanır.
 
@@ -454,6 +457,7 @@ Gömme modelleri yalnızca girdi token'ları için ücretlendirir. Fiyatlar **1M
 - Nemotron 3.5 Lightning Free, OpenCode'da sınırlı bir süre kullanılabilir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Nemotron 3.5 Super VL Free, OpenCode'da sınırlı bir süre kullanılabilir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Big Pickle, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
+- Tinsel Alpha Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor. Yalnızca belirli bölgelerde kullanılabilir.
 - Tidepool Alpha Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Seaglass Alpha Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Iceman Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
@@ -475,6 +479,7 @@ OpenCode'da ücretsiz modelleri gizlemek için `OPENCODE_DISABLE_FREE_MODELS=1` 
 
 | Model                   | Kullanımdan kaldırma tarihi |
 | ----------------------- | ----------------- |
+| Claude Sonnet 4.5       | 7 Aralık 2026 |
 | Kimi K2.7 Code          | 1 Aralık 2026 |
 | LongCat-2.0             | 22 Kasım 2026 |
 | GLM 5.2                 | 19 Kasım 2026 |
@@ -506,6 +511,7 @@ OpenCode'da ücretsiz modelleri gizlemek için `OPENCODE_DISABLE_FREE_MODELS=1` 
 Tüm modellerimiz ABD ve AB'de barındırılır. Aşağıdaki istisnalar dışında sağlayıcılarımız verilerinizi saklamaz veya model eğitiminde kullanmaz:
 
 - Big Pickle: Ücretsiz döneminde toplanan veriler modeli iyileştirmek için kullanılabilir.
+- Tinsel Alpha Free: Veriler model eğitimi için kullanılmaz. Veriler 30 gün saklanır.
 - Tidepool Alpha Free: Ücretsiz döneminde toplanan veriler saklanır ve modeli iyileştirmek için kullanılır.
 - Seaglass Alpha Free: Ücretsiz döneminde toplanan veriler saklanır ve modeli iyileştirmek için kullanılır.
 - Iceman Free: Ücretsiz döneminde toplanan veriler saklanır ve modeli iyileştirmek için kullanılır.

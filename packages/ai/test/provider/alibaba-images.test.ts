@@ -20,7 +20,7 @@ describe("Alibaba Images", () => {
           workspaceID: "llm-fixture",
           apiKey: "test",
           headers: { "x-default": "yes" },
-        }).model("wan2.7-image-pro", { api: "alibaba-images" }),
+        }).image("wan2.7-image-pro", { api: "alibaba-images" }),
         prompt: "Put the clock from image 1 into image 2",
         images: [Media.url("https://example.test/clock.png"), Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         n: 2,
@@ -39,7 +39,7 @@ describe("Alibaba Images", () => {
         { type: "url", url: "https://oss.example/first.png", expiresAt: 24 * 60 * 60 * 1000 },
         { type: "url", url: "https://oss.example/second.png", expiresAt: 24 * 60 * 60 * 1000 },
       ])
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         alibaba: { requestID: "request-1", usage: { image_count: 2, size: "1024*768" } },
       })
     }).pipe(
@@ -120,7 +120,7 @@ describe("Alibaba Images", () => {
       ])
         yield* ai.image
           .generate({
-            model: Alibaba.alibaba({ ...config, apiKey: "test" }).model("qwen-image-2.0", { api: "alibaba-images" }),
+            model: Alibaba.alibaba({ ...config, apiKey: "test" }).image("qwen-image-2.0", { api: "alibaba-images" }),
             prompt: "test",
           })
           .pipe(Effect.provide(layer))
@@ -135,7 +135,7 @@ describe("Alibaba Images", () => {
 
   it.effect("rejects provider refs and unsupported common fields before sending", () =>
     Effect.gen(function* () {
-      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen-image-2.0", {
+      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0", {
         api: "alibaba-images",
       })
       const layer = AI.layer.pipe(Layer.provide(fixedResponse(result, json)))
@@ -158,7 +158,7 @@ describe("Alibaba Images", () => {
 
   it.effect("rejects invalid response structures", () =>
     Effect.gen(function* () {
-      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen-image-2.0", {
+      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0", {
         api: "alibaba-images",
       })
       const payloads = [
@@ -182,7 +182,7 @@ describe("Alibaba Images", () => {
     Effect.gen(function* () {
       const error = yield* ai.image
         .generate({
-          model: Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen-image-2.0", {
+          model: Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0", {
             api: "alibaba-images",
           }),
           prompt: "test",

@@ -1,7 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
-import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { Duration, Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
@@ -74,7 +74,7 @@ function testLayer(
     ),
   )
   const built = AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
-    Config.node.replace(Config.configured({ system: false, ...options })),
+    Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5), ...options })),
     Location.node.replace(locationLayer),
     Global.node.replace(Global.layerWith({ config: globalDirectory, home: path.join(globalDirectory, "home") })),
     Credential.node.replace(credentialNode),
@@ -891,8 +891,8 @@ describe("Config", () => {
               path.join(global, "skills", "demo", "SKILL.md"),
               path.join(global, "opencode.json.bak"),
             ])
-            // Outlasts the 100 ms reload debounce; proving no reload needs a wait.
-            yield* Effect.sleep("250 millis")
+            // Outlasts the 5 ms reload debounce; proving no reload needs a wait.
+            yield* Effect.sleep("50 millis")
             expect(counter.reloads).toBe(before)
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
           }).pipe(
@@ -1027,7 +1027,7 @@ describe("Config", () => {
           }).pipe(
             Effect.provide(
               AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
-                Config.node.replace(Config.configured({ system: false })),
+                Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5) })),
                 Location.node.replace(
                   Layer.succeed(
                     Location.Service,

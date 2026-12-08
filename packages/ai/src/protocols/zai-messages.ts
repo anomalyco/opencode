@@ -11,10 +11,6 @@ const Options = Schema.Struct({
   thinking: Schema.optional(Schema.Struct({ type: ProviderShared.knownString<"enabled" | "adaptive" | "disabled">() })),
 })
 export type OptionsInput = typeof Options.Type
-const Body = Schema.Struct({
-  ...AnthropicMessages.AnthropicMessagesBody.fields,
-  thinking: Options.fields.thinking,
-})
 
 const fromRequest = Effect.fn("ZAIMessages.fromRequest")(function* (request: LLMRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
@@ -28,7 +24,7 @@ const fromRequest = Effect.fn("ZAIMessages.fromRequest")(function* (request: LLM
 
 export const protocol = Protocol.make({
   id: "zai-messages",
-  body: { schema: Body, from: fromRequest },
+  body: { from: fromRequest },
   stream: AnthropicMessages.protocol.stream,
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
   toolUpdates: AnthropicMessages.protocol.toolUpdates,

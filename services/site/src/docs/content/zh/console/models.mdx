@@ -72,7 +72,6 @@ OpenCode 控制台提供一份经过 OpenCode 团队测试和验证的模型列�
 | Claude Sonnet 5.5           | claude-sonnet-5-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 5             | claude-sonnet-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 4.6           | claude-sonnet-4-6           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
-| Claude Sonnet 4.5           | claude-sonnet-4-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 5.5            | claude-haiku-5-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 4.5            | claude-haiku-4-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Gemini 4 Neon               | gemini-4-neon               | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon`                          | `@ai-sdk/google`            |
@@ -96,6 +95,7 @@ OpenCode 控制台提供一份经过 OpenCode 团队测试和验证的模型列�
 | Qwen3.8 Flash               | qwen3.8-flash               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -129,6 +129,7 @@ OpenCode 控制台提供一份经过 OpenCode 团队测试和验证的模型列�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -281,6 +282,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | 模型                               | 输入           | 输出            | 缓存读取        | 缓存写入 |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | 免费            | 免费              | 免费               | -            |
+| Tinsel Alpha Free                   | 免费            | 免费              | 免费               | -            |
 | Tidepool Alpha Free                 | 免费            | 免费              | 免费               | -            |
 | Seaglass Alpha Free                 | 免费            | 免费              | 免费               | -            |
 | Iceman Free                         | 免费            | 免费              | 免费               | -            |
@@ -311,6 +313,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
 | Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25        |
+| DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
 | DeepSeek V4.1 Flash (60% off)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
 | DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -            |
 | Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00       |
@@ -325,8 +328,6 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Claude Sonnet 5.5                   | $2.00           | $10.00            | $0.10              | $2.50        |
 | Claude Sonnet 5                     | $2.00           | $10.00            | $0.20              | $2.50        |
 | Claude Sonnet 4.6                   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (≤ 200K tokens)   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (> 200K tokens)   | $6.00           | $22.50            | $0.60              | $7.50        |
 | Claude Haiku 5.5 (≤ 100K tokens)    | $0.10           | $0.50             | $0.01              | $0.125       |
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
@@ -393,6 +394,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 **Gemini 3.8 Flash、Gemini 3.7 Flash 和 Gemini 3.6 Flash：** 50% 折扣有效期至 2026 年 12 月 31 日。
 
+**DeepSeek V4.1 Flash Ultra Fast：** 此超快版本为临时提供，仅限时可用。
+
 你可能会在用量历史中看到 [低成本模型](/models)，例如 Haiku、Nano 或 Flash。OpenCode 使用这些模型生成会话标题。
 
 <Callout>
@@ -433,6 +436,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Nemotron 3.5 Lightning Free 限时在 OpenCode 上提供。团队会利用这段时间收集反馈并改进模型。
 - Nemotron 3.5 Super VL Free 限时在 OpenCode 上提供。团队会利用这段时间收集反馈并改进模型。
 - Big Pickle 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
+- Tinsel Alpha Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。仅在部分地区可用。
 - Tidepool Alpha Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
 - Seaglass Alpha Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
 - Iceman Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
@@ -453,6 +457,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 | 模型                   | 弃用日期  |
 | ----------------------- | ----------------- |
+| Claude Sonnet 4.5       | 2026 年 12 月 7 日  |
 | Kimi K2.7 Code          | 2026 年 12 月 1 日  |
 | LongCat-2.0             | 2026 年 11 月 22 日 |
 | GLM 5.2                 | 2026 年 11 月 19 日 |
@@ -484,6 +489,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 我们的所有模型都托管在美国和欧盟。我们的提供商遵循零留存政策，不使用你的数据训练模型，以下情况除外：
 
 - Big Pickle：在免费期间，收集的数据可能会用于改进模型。
+- Tinsel Alpha Free：数据不会用于模型训练。数据保留 30 天。
 - Tidepool Alpha Free：在免费期间，收集的数据会被保留并用于改进模型。
 - Seaglass Alpha Free：在免费期间，收集的数据会被保留并用于改进模型。
 - Iceman Free：在免费期间，收集的数据会被保留并用于改进模型。

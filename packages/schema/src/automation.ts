@@ -68,10 +68,15 @@ export type Trigger = typeof Trigger.Type
 /** Declares a variant field absent, so `{ session, subagent }` fails instead of silently dropping one. */
 const absent = Schema.optionalKey(Schema.Never)
 
+/** A model written "providerID/modelID", or "providerID/modelID#variant" to include a variant. */
+const model = Schema.String.check(Schema.isPattern(/^[^/#]+\/[^#]+(?:#[^#]+)?$/u)).annotate({
+  description: 'A model written "providerID/modelID", or "providerID/modelID#variant" to include a variant.',
+})
+
 /** Where a prompt action goes: an existing Session, or a new child of the creating Session with an agent on every run. */
 export const Target = Schema.Union([
-  Schema.Struct({ session: SessionID, subagent: absent }),
-  Schema.Struct({ subagent: Agent.ID, session: absent }),
+  Schema.Struct({ session: SessionID, subagent: absent, model: absent }),
+  Schema.Struct({ subagent: Agent.ID, session: absent, model: model.pipe(optional) }),
 ]).annotate({ identifier: "Automation.Target" })
 export type Target = typeof Target.Type
 
@@ -92,7 +97,7 @@ export const CodeResult = Schema.Struct({
   done: Schema.Boolean.pipe(optional),
   send: Schema.Struct({
     prompt: Schema.String.check(Schema.isPattern(/\S/)),
-    to: Schema.Struct({ subagent: Agent.ID.check(Schema.isPattern(/\S/)) }).pipe(optional),
+    to: Schema.Struct({ subagent: Agent.ID.check(Schema.isPattern(/\S/)), model: model.pipe(optional) }).pipe(optional),
   }).pipe(optional),
 }).annotate({ identifier: "Automation.CodeResult" })
 export interface CodeResult extends Schema.Schema.Type<typeof CodeResult> {}
@@ -147,6 +152,8 @@ export const Info = Schema.Struct({
   lastRunAt: DateTimeUtcFromMillis.pipe(optional),
   lastOutcome: Outcome.pipe(optional),
   lastOutput: Schema.String.pipe(optional),
+  /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
+  running: Schema.Boolean.pipe(optional),
   state: Schema.Json.pipe(optional),
   time: Schema.Struct({ created: DateTimeUtcFromMillis, updated: DateTimeUtcFromMillis }),
 }).annotate({ identifier: "Automation.Info" })
@@ -159,7 +166,7 @@ export const PromptActionInput = Schema.Struct({
   }),
   to: Target.pipe(optional).annotate({
     description:
-      'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>" } to start a new child of the creating Session with that agent each run. Defaults to the creating Session.',
+      'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent\'s and creating Session\'s). Defaults to the creating Session.',
   }),
 }).annotate({ identifier: "Automation.PromptActionInput" })
 export interface PromptActionInput extends Schema.Schema.Type<typeof PromptActionInput> {}
@@ -174,7 +181,7 @@ export const CodeActionInput = Schema.Struct({
       "Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs.",
       "Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema.",
       "Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs.",
-      "Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent } } } starts a permitted child that does not report back. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done.",
+      'Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model "providerID/modelID" (or "providerID/modelID#variant") picks the child\'s model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done.',
       'Example code string: if (runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } }',
     ].join(" "),
   }),

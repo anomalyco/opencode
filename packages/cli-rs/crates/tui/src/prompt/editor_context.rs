@@ -447,13 +447,11 @@ pub fn insert_mention(prompt: &crate::prompt::editor::Inner, tui: &Tui, mention:
     use crate::prompt::autocomplete::{parse, parts};
     let base = prompt.location(tui).directory;
     let path = parse::mention_path(Flavor::NATIVE, &base, &mention.file_path);
-    let end = (mention.line_end > mention.line_start).then_some(mention.line_end);
     let mut uri = parse::file_url(Flavor::NATIVE, &absolute(&mention.file_path).to_string_lossy());
-    uri.push_str(&format!("?start={}", mention.line_start));
+    uri.push_str(&format!("?start={}&end={}", mention.line_start, mention.line_end));
     let mut name = format!("{path}#{}", mention.line_start);
-    if let Some(end) = end {
-        uri.push_str(&format!("&end={end}"));
-        name.push_str(&format!("-{end}"));
+    if mention.line_end != mention.line_start {
+        name.push_str(&format!("-{}", mention.line_end));
     }
     let cursor = prompt.textarea.cursor_offset();
     let start = prompt.autocomplete.get().map_or(cursor, |complete| complete.mention_start(cursor));
