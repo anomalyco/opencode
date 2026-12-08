@@ -322,6 +322,8 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     }));
     let (view, select) = select::select(cx, props);
     *handle.borrow_mut() = Some(select);
+    // `on_move` holds `handle`; closing takes the select out, which ends the cycle.
+    cx.on_close(opentui::keymap::Disposer::new(move || drop(handle.take())));
     view
 }
 

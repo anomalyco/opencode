@@ -195,6 +195,21 @@ fn a_connection_reads_the_catalogs_again_after_the_server_answered_before_its_pr
     assert_eq!(reads, 2, "{:?}", fixture.seen());
 }
 
+/// Closing frees each dialog's select, which its own handlers reach only while it is open.
+#[test]
+fn closing_the_model_and_usage_dialogs_frees_their_rows() {
+    let (kit, marker) = (kit(90, 60), Rc::new(()));
+    model::show(&kit.local, None);
+    kit.wait_for("Claude Haiku");
+    support::mark_at(&kit.app, "Claude Haiku", 3, &marker);
+    // Usage replaces the picker, then closes.
+    usage::show(&kit.local);
+    kit.wait_for("$0.50 left");
+    support::mark_at(&kit.app, "$0.50 left", 3, &marker);
+    kit.local.dialogs.clear();
+    assert!(kit.app.wait_until(WAIT, || Rc::strong_count(&marker) == 1), "a closed dialog kept its rows");
+}
+
 #[test]
 fn agent_and_variant_dialogs_match_typescript() {
     let kit = kit(90, 34);
