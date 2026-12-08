@@ -14,6 +14,11 @@ use super::store::{self, Forward, Mail, Store};
 use super::{AfterCheck, Event, Log, Phase, Retry, SendFailedHost, Sent, State, machine};
 
 impl Log {
+    /// Session IDs referenced by any entry currently retained in this outbox log.
+    pub fn session_ids(&self) -> impl Iterator<Item = &str> {
+        self.sent.iter().map(|s| s.session.as_str())
+    }
+
     /// Another window's outbox of the same server, joining this one (`windows::peer`): prompts
     /// this copy doesn't hold yet come in.
     pub fn absorb(&mut self, from: Log) {

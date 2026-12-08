@@ -129,8 +129,8 @@ fn session_json(x: &SessionInfo) -> Value {
     if let Some(message) = &x.revert {
         v["revert"] = json!({ "messageID": message });
     }
-    if !x.metadata.is_null() {
-        v["metadata"] = x.metadata.clone();
+    if !x.metadata.is_empty() {
+        v["metadata"] = x.metadata.to_value();
     }
     v
 }

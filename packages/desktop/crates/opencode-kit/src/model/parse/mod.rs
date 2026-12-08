@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use super::{
     Assistant, BrowserGrant, Compaction, Message, ModelRef, Part, Project, Retry, SessionInfo,
-    StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, model_of, notice,
-    parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created,
+    SessionMetadata, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, model_of,
+    notice, parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created,
     set_user_files, shrink_string_slack, strings, tool,
 };
 
@@ -37,7 +37,7 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         outcome: p["outcome"].as_str().map(str::to_owned),
         revert: p["revert"]["messageID"].as_str().map(str::to_owned),
         archived: p["time"]["archived"].as_i64(),
-        metadata: p["metadata"].clone(),
+        metadata: SessionMetadata::from_ref(&p["metadata"]),
         browser: BrowserGrant::of(&p["permissions"]),
     }
 }

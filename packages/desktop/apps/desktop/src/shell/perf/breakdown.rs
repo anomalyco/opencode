@@ -303,6 +303,7 @@ fn session_heap_bytes(s: &SessionInfo) -> usize {
         .saturating_add(s.agent.capacity())
         .saturating_add(s.outcome.as_ref().map_or(0, String::capacity))
         .saturating_add(s.revert.as_ref().map_or(0, String::capacity))
+        .saturating_add(if s.metadata.is_empty() { 0 } else { size_of::<Value>() })
         .saturating_add(json_value_bytes(&s.metadata))
 }
 

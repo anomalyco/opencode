@@ -220,10 +220,64 @@ pub struct SessionInfo {
     /// When it was archived (`time.archived`).
     pub archived: Option<i64>,
     /// The session's `metadata`, which the server copies onto every child it starts.
-    pub metadata: Value,
+    pub metadata: SessionMetadata,
     /// Whether a desktop holds the session's browser.
     pub browser: BrowserGrant,
 }
+
+/// Boxed optional JSON metadata for [`SessionInfo`].
+///
+/// Normalizes `Value::Null` and empty objects (`{}`) to `None`, shrinking `SessionInfo` inline
+/// by 64 B on 64-bit targets (unboxed `serde_json::Value` with `preserve_order` is 72 B) and
+/// avoiding an `IndexMap` heap allocation on sessions with no metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionMetadata(Option<Box<Value>>);
+
+impl SessionMetadata {
+    /// Wraps `value`, storing `None` for `Value::Null` and empty objects (`{}`).
+    pub fn from_value(value: Value) -> Self {
+        if Self::is_empty_value(&value) { Self(None) } else { Self(Some(Box::new(value))) }
+    }
+
+    /// Clones `value` only when it is neither `Value::Null` nor an empty object (`{}`).
+    pub fn from_ref(value: &Value) -> Self {
+        if Self::is_empty_value(value) { Self(None) } else { Self(Some(Box::new(value.clone()))) }
+    }
+
+    fn is_empty_value(value: &Value) -> bool {
+        matches!(value, Value::Null) || value.as_object().is_some_and(serde_json::Map::is_empty)
+    }
+
+    /// Borrows the stored JSON value, or a static `Value::Null` when absent.
+    pub fn as_value(&self) -> &Value {
+        static NULL: Value = Value::Null;
+        self.0.as_deref().unwrap_or(&NULL)
+    }
+
+    /// Materializes an owned `Value` (`Value::Null` when absent).
+    pub fn to_value(&self) -> Value {
+        self.0.as_deref().cloned().unwrap_or(Value::Null)
+    }
+
+    /// True when no metadata is stored (`Null` or empty `{}`).
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl std::ops::Deref for SessionMetadata {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        self.as_value()
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<SessionMetadata>() == 8);
+    assert!(size_of::<SessionInfo>() <= 368);
+};
 
 /// Whether a desktop holds a session's browser: the server writes a grant into the session's
 /// `permissions` (`browser` `*` `allow`) while a desktop is attached to it and revokes it when
@@ -253,7 +307,7 @@ impl SessionInfo {
     /// `metadata.seerProject`: the project session this one is, or was started under, and when
     /// it was marked.
     pub fn seer_project(&self) -> Option<(&str, i64)> {
-        let m = &self.metadata["seerProject"];
+        let m = &self.metadata.0.as_deref()?["seerProject"];
         Some((m["id"].as_str()?, m["since"].as_i64()?))
     }
 

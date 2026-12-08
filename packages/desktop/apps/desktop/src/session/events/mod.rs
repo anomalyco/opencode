@@ -720,7 +720,7 @@ impl App {
             model: opencode_kit::model::ModelRef::parse(&data["model"]),
             agent: data["agent"].as_str().unwrap_or("").to_owned(),
             created,
-            metadata: data["metadata"].clone(),
+            metadata: opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]),
             browser: opencode_kit::model::BrowserGrant::of(&data["permissions"]),
             ..Default::default()
         });
@@ -738,14 +738,19 @@ impl App {
             if self.session(sid).is_none() { self.fetch_info(sid); return false; }
             return true;
         }
-        let Some(i) = self.sessions.iter_mut().find(|i| i.id == sid) else { return false };
+        let Some(i) = self.sessions.iter_mut().find(|i| i.id == sid) else {
+            if ty == "session.archived" && !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) {
+                crate::inbox_model::reset_archived(self);
+            }
+            return false;
+        };
         match ty {
             "session.archived" => {
                 i.archived = Some(data["eventCreated"].as_i64().unwrap_or(*self.now_ms));
                 let info = i.clone();
                 self.inbox_file(info);
             }
-            "session.metadata.updated" => i.metadata = data["metadata"].clone(),
+            "session.metadata.updated" => i.metadata = opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]),
             _ => return false,
         }
         true
