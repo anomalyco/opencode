@@ -2,29 +2,29 @@
   "generated_at": "2026-12-09",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "383873d1b2f0f0d93e9efd69e047176ce7f79867",
+  "upstream_head": "769bf6bef91fc554cabf0766f09725f19bbbe44a",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "8d4e6fbc7e",
-  "post_1114_commit_count": 1609,
-  "post_1114_in_ledger": 510,
-  "post_1114_skipped": 1099,
+  "rune_desktop_head": "4687880138",
+  "post_1114_commit_count": 1622,
+  "post_1114_in_ledger": 511,
+  "post_1114_skipped": 1111,
   "post_1114_skipped_breakdown": {
-    "test-only": 77,
+    "test-only": 78,
     "ci-bench-deps": 50,
-    "docs-site-data": 154,
+    "docs-site-data": 155,
     "tui-only": 54,
-    "cli-acp-only": 116,
-    "server-core-ai-codemode-internal": 648
+    "cli-acp-only": 119,
+    "server-core-ai-codemode-internal": 655
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 531,
+  "total_ledger_rows": 532,
   "status_counts": {
     "have it": 383,
     "not applicable": 145,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -14094,6 +14094,38 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-511",
+      "window": "post-1120",
+      "pr": 69209,
+      "sha": "769bf6bef9",
+      "title": "feat(app): add an MCP Apps switch to experimental settings",
+      "merged": "2026-12-08",
+      "packages": [
+        "app",
+        "core",
+        "schema",
+        "protocol",
+        "client",
+        "cli-rs"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/settings/experimental/experimental.tsx",
+        "packages/app/src/settings/experimental/mcp-apps.ts",
+        "packages/app/src/settings/search-catalog.ts",
+        "packages/core/src/config.ts",
+        "packages/schema/src/config.ts"
+      ],
+      "summary": "Adds an MCP Apps toggle under Settings > Experimental that writes experimental.mcp_apps via PATCH /api/experimental/config, reloads the server location, and warns if OPENCODE_FLAGS or project config overrides it.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [],
+      "status_evidence": "Blocked on UP-509 (#68890 MCP Apps inline renderer): exposing a Settings > Experimental MCP Apps toggle before Rune desktop can render MCP Apps would be a misleading no-op switch; should ship alongside UP-509 in the BROWSER-UI workstream.",
+      "depends_on": "UP-509 (#68890 MCP Apps)",
+      "risks": "none",
+      "workstream": "BROWSER-UI"
     }
   ],
   "browser_security_review": {
