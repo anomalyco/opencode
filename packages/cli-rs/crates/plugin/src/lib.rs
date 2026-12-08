@@ -1993,8 +1993,9 @@ thread_local! {
     static TICKING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` as a timer's reply when `ticking`: what it calls closes its frame with no paint ([`close_idle`]).
-pub(crate) fn ticking<R>(ticking: bool, f: impl FnOnce() -> R) -> R {
+/// Runs `f` as a timer's reply when `ticking`: what it calls closes its frame with no paint ([`close_idle`]). The
+/// host runs a store batch so too: a batch that changes nothing on screen paints nothing.
+pub fn ticking<R>(ticking: bool, f: impl FnOnce() -> R) -> R {
     let outer = TICKING.replace(ticking || TICKING.get());
     let result = f();
     TICKING.set(outer);

@@ -280,7 +280,7 @@ export const layer = (options?: Options) =>
         references: Set<string>,
       ) {
         const result = yield* processes
-          .run(ChildProcess.make("plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
+          .run(ChildProcess.make("/usr/bin/plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
             timeout: "10 seconds",
           })
           .pipe(Effect.flatMap(AppProcess.requireSuccess), Effect.option)

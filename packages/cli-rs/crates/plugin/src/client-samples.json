@@ -85,6 +85,8 @@
 "experimental.mcp.remove":{"server":"s0","location":{"directory":"s3"}},
 "experimental.mcp.connect":{"server":"s0","location":{"directory":"s3"}},
 "experimental.mcp.disconnect":{"server":"s0","location":{"directory":"s3"}},
+"experimental.mcp.app.resource":{"server":"s0","location":{"directory":"s3"},"sessionID":"s0","uri":"s0"},
+"experimental.mcp.app.call":{"server":"s0","location":{"directory":"s3"},"sessionID":"s0","name":"s0","arguments":{"key":"any"}},
 "experimental.mcp.client.token":{"location":{"directory":"s3"},"name":"s0","x-opencode-ticket":"s1"},
 "credential.list":{},
 "credential.create":{"id":"s0","integrationID":"s0","label":"s0","value":{"type":"oauth","methodID":"s2","refresh":"s2","access":"s2","expires":2,"metadata":{"key":"any"}},"activate":true},

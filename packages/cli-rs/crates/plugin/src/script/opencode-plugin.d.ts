@@ -1466,9 +1466,9 @@ declare module "opencode:plugin" {
       mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
-      google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
       rich_media?: boolean
+      mcp_apps?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -2467,6 +2467,13 @@ declare module "opencode:plugin" {
 
   export type MachineVersion = string
 
+  export type McpAppCallResult = {
+    isError: boolean
+    content: Array<Record<string, unknown>>
+    structuredContent?: unknown
+    _meta?: Record<string, unknown>
+  }
+
   export type McpLocalConfigEncoded = {
     type: "local"
     command: string[]
@@ -2522,6 +2529,26 @@ declare module "opencode:plugin" {
   export type McpResourceCatalog = {
     resources: McpResource[]
     templates: McpResourceTemplate[]
+  }
+
+  export type McpResourceContent = {
+    server: string
+    uri: string
+    contents: McpResourceContentPart[]
+  }
+
+  export type McpResourceContentPart = {
+    type: "text"
+    uri: string
+    text: string
+    mimeType?: string
+    _meta?: Record<string, unknown>
+  } | {
+    type: "blob"
+    uri: string
+    blob: string
+    mimeType?: string
+    _meta?: Record<string, unknown>
   }
 
   export type McpResourceTemplate = {
@@ -5009,6 +5036,27 @@ declare module "opencode:plugin" {
           location?: { directory?: string }
           config: McpLocalConfigEncoded | McpRemoteConfigEncoded
         }) => Promise<void>
+        app: {
+          call: (input: {
+            server: string
+            location?: { directory?: string }
+            sessionID: SessionID & unknown
+            name: unknown
+            arguments?: Record<string, unknown> | null
+          }) => Promise<{
+            location: LocationPublicRef
+            data: McpAppCallResult
+          }>
+          resource: (input: {
+            server: string
+            location?: { directory?: string }
+            sessionID: SessionID & unknown
+            uri: string
+          }) => Promise<{
+            location: LocationPublicRef
+            data: McpResourceContent
+          }>
+        }
         client: {
           token: (input: {
             location?: { directory?: string }
