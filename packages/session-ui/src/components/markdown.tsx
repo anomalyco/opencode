@@ -70,7 +70,7 @@ import {
 } from "../context/markdown"
 import { createMarkdownImages, mediaMentionPath } from "./markdown-image"
 import { mediaExperiment } from "../media/experiment"
-import { useTurnNamedMedia } from "../media/turn-named"
+import { useTurnShownMedia } from "../media/turn-shown"
 import { createImagePreview } from "./image-preview"
 import { createDiagramPreview } from "./diagram-preview"
 import { setupFragmentLinks } from "./markdown-fragment-links"
@@ -714,7 +714,7 @@ function markInlineCode(
     if (kind === "url") code.dataset.inlineCodeKind = kind
 
     // The host looks for the file itself, so media shows whether or not the path as written passes the link check.
-    const media = live || code.closest("a") ? undefined : mediaMentionPath(text)
+    const media = live || code.closest("a") ? undefined : mediaMentionPath(text, kind)
 
     if (media) code.dataset.localMedia = media
 
@@ -1169,7 +1169,7 @@ export function Markdown(
   let fragmentLinkCleanup: (() => void) | undefined
   let readImage: ReadMarkdownImage | undefined
   let images: ReturnType<typeof createMarkdownImages> | undefined
-  const shownMedia = useTurnNamedMedia()
+  const shownMedia = useTurnShownMedia()
 
   createEffect(() => {
     const container = root()
@@ -1194,7 +1194,11 @@ export function Markdown(
       gap: mediaExperiment.gap,
       loneHeight: mediaExperiment.loneHeight,
       skip: shownMedia?.tools(),
-      labels: { show: i18n.t("ui.markdownMedia.show"), hide: i18n.t("ui.markdownMedia.hide") },
+      scope: local.cacheKey,
+      labels: {
+        toggle: (files) => i18n.t("ui.markdownMedia.toggle", { files }),
+        more: (count) => i18n.t("ui.markdownMedia.more", { count }),
+      },
     })
 
     const codeBlocks = markdown?.codeBlocks

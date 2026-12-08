@@ -2,7 +2,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
 import { getFilename } from "@opencode/util/path"
-import { createMemo, Index, Match, onMount, Show, Switch } from "solid-js"
+import { createEffect, createMemo, Index, Match, on, onMount, Show, Switch } from "solid-js"
 import { showImagePreview } from "../components/image-preview"
 import { useData } from "../context"
 import { createAttachmentMedia } from "../message/attachment-media"
@@ -10,7 +10,7 @@ import { resolveToolImageTarget } from "../message/attachment-media-machine"
 import type { currentToolImages } from "../message/current-tool-state"
 import { sameMediaFile } from "../components/markdown-image"
 import { mediaExperiment } from "../media/experiment"
-import { useTurnNamedMedia } from "../media/turn-named"
+import { useTurnShownMedia } from "../media/turn-shown"
 
 export type ToolImage = ReturnType<typeof currentToolImages>[number]
 
@@ -19,16 +19,25 @@ export type ToolImage = ReturnType<typeof currentToolImages>[number]
  * open or not, so what the agent looked at stays in view.
  */
 export function ToolResultImages(props: { images: readonly ToolImage[]; onContentRendered?: () => void }) {
-  const named = useTurnNamedMedia()
+  const shown = useTurnShownMedia()
 
   // An image a reply of the turn names shows there, larger, so its thumbnail here would be a second copy.
   const images = createMemo(() => {
-    const files = named?.named() ?? []
+    const files = shown?.named() ?? []
 
     if (files.length === 0) return props.images
 
     return props.images.filter((image) => !image.name || !files.some((file) => sameMediaFile(file, image.name ?? "")))
   })
+
+  // A later reply can take a tile away or make one larger, so the row is measured again when either happens.
+  createEffect(
+    on(
+      () => [images(), shown?.promoted()],
+      () => props.onContentRendered?.(),
+      { defer: true },
+    ),
+  )
 
   return (
     <Show when={images().length > 0}>
@@ -38,7 +47,7 @@ export function ToolResultImages(props: { images: readonly ToolImage[]; onConten
 }
 
 function Strip(props: { images: readonly ToolImage[]; onContentRendered?: () => void }) {
-  // Tiles have a fixed size, so the strip is as tall when it mounts as once its images load.
+  // Tiles are sized before their images load, so the strip is as tall when it mounts as once they have.
   onMount(() => props.onContentRendered?.())
 
   return (
@@ -49,7 +58,7 @@ function Strip(props: { images: readonly ToolImage[]; onContentRendered?: () => 
 }
 
 function Tile(props: { image: ToolImage }) {
-  const shown = useTurnNamedMedia()
+  const shown = useTurnShownMedia()
   const data = useData()
 
   // Every tile is large, or only the ones a reply of the turn names: those are the results, the rest are checks.

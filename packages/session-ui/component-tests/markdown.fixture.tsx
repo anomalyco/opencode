@@ -110,7 +110,9 @@ export async function mountMarkdown(options: {
                 cacheKey={options.cached ? "markdown-test" : undefined}
                 deferUntilReady
               />
-              <Show when={options.turnMedia}>{(paths) => <TurnMediaGallery paths={paths()} />}</Show>
+              <Show when={options.turnMedia}>
+                {(paths) => <TurnMediaGallery media={{ id: "fixture", paths: paths(), folders: new Map() }} />}
+              </Show>
             </Show>
           </MarkdownProvider>
         </I18nProvider>

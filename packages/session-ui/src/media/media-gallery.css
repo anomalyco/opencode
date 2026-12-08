@@ -24,18 +24,39 @@
     cursor: zoom-in;
   }
 
-  /* How many more files a cut gallery has, over its last tile */
+  /* How many more files a cut gallery has, over its last tile; it opens the gallery to all of them */
   [data-slot="markdown-gallery-more"] {
     position: absolute;
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: 0;
+    border: none;
     border-radius: 4px;
     background: rgb(0 0 0 / 0.55);
     color: #fff;
+    font: inherit;
     font-size: 1.5rem;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
+    cursor: pointer;
+
+    &:hover {
+      background: rgb(0 0 0 / 0.45);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: -2px;
+    }
+  }
+
+  /* The bento's width, watched without the height its layout sets */
+  [data-slot="markdown-gallery-width"] {
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    height: 0;
     pointer-events: none;
   }
 
@@ -62,9 +83,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1rem;
-  height: 1rem;
-  margin-inline-start: 0.25rem;
+  /* 24px to hit, with the margin keeping the line as tall as before */
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-block: -0.25rem;
+  margin-inline-start: 0.125rem;
   padding: 0;
   border: none;
   border-radius: 3px;

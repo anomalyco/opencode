@@ -55,7 +55,10 @@ export function SessionUIProvider(
     // The media experiment also looks for a file where agents commonly mean.
     const lookup = mediaExperiment.enabled && mediaExperiment.lookup
 
-    return (path, signal) => readLocalImage(serverSDK.api, dir, path, signal, { lookup })
+    // A file that is not there yet is read again on the next mount, not retried on a timer.
+    const missingIsEmpty = mediaExperiment.enabled
+
+    return (path, signal) => readLocalImage(serverSDK.api, dir, path, signal, { lookup, missingIsEmpty })
   })
 
   const href = (sessionID: string) => sessionHref(props.server, sessionID)

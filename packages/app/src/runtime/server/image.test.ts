@@ -349,6 +349,35 @@ describe("readLocalImage", () => {
     expect(requests[1].url.pathname).toBe("/api/fs/read/~/Desktop/shot.png")
   })
 
+  test("reads a file found nowhere as nothing when asked, and each place once", async () => {
+    // oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the JSON error body the server sends
+    const { api, requests } = setup(() =>
+      Response.json({ _tag: "FileNotFoundError", path: "demo.mp4", message: "File not found" }, { status: 404 }),
+    )
+    // oxlint-enable anti-slop-effect/no-manual-tagged-construction
+
+    const signal = new AbortController().signal
+    const options = { lookup: true, missingIsEmpty: true }
+
+    // Inside the project, the path as written and the path under the project are one file.
+    expect(await readLocalImage(api, "/work/app", "/work/app/out/demo.mp4", signal, options)).toBeUndefined()
+    expect(
+      requests.map((request) => [
+        request.url.searchParams.get("location[directory]"),
+        decodeURIComponent(request.url.pathname.slice("/api/fs/read/".length)),
+      ]),
+    ).toEqual([
+      ["/work/app/out/", "demo.mp4"],
+      ["/work/app", "work/app/out/demo.mp4"],
+    ])
+
+    // Other failures still reject, so they are retried.
+    const failing = setup(() => new Response("down", { status: 500 }))
+    await expect(readLocalImage(failing.api, "/work/app", "out/demo.mp4", signal, options)).rejects.toMatchObject({
+      reason: "UnexpectedStatus",
+    })
+  })
+
   test("reports the error of the path as written when no place has the file", async () => {
     // oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the JSON error bodies the server sends
     const { api, requests } = setup(() =>

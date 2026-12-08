@@ -17,6 +17,8 @@ const placement = motionTuning.choice<MediaPlacement>("media.placement", {
   label: "Placement",
   group: "Experiments",
   subsection: "Media",
+  // The feature's description too, so its page says where it is switched on while the knobs are hidden.
+  description: "Images, video and audio a reply names. Switched on in Settings > Experimental",
   when: enabled,
   value: "line",
   labels: { line: "Under its line", reply: "End of the reply" },

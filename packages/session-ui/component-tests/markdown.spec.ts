@@ -6,6 +6,26 @@ const png = Buffer.from(
   "base64",
 )
 
+// A tenth of a second of 8 kHz silence: audio the browser can decode, as a gallery only keeps files that load.
+const wav = (() => {
+  const samples = 800
+  const header = Buffer.alloc(44)
+  header.write("RIFF", 0)
+  header.writeUInt32LE(36 + samples, 4)
+  header.write("WAVEfmt ", 8)
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(1, 22)
+  header.writeUInt32LE(8000, 24)
+  header.writeUInt32LE(8000, 28)
+  header.writeUInt16LE(1, 32)
+  header.writeUInt16LE(8, 34)
+  header.write("data", 36)
+  header.writeUInt32LE(samples, 40)
+
+  return Buffer.concat([header, Buffer.alloc(samples, 128)])
+})()
+
 const fixture = sourceURL(new URL("./markdown.fixture.tsx", import.meta.url))
 
 test.beforeEach(async ({ mount }) => {
@@ -1435,6 +1455,8 @@ for (const streaming of [false, true]) {
 
         if (url.pathname.endsWith("tall.svg")) return route.fulfill({ body: svg(600, 800) })
 
+        if (url.pathname.endsWith(".mp3")) return route.fulfill({ contentType: "application/octet-stream", body: wav })
+
         await route.fulfill({ contentType: "application/octet-stream", body: png })
       })
       await page.evaluate(
@@ -1482,10 +1504,8 @@ for (const streaming of [false, true]) {
       // The audio player sits under the pictures of its line.
       await expect(galleries.nth(0).locator("audio")).toHaveAttribute("data-markdown-embed", "out/voice.mp3")
       await expect(galleries.nth(0).locator("audio")).toHaveAttribute("controls", "")
-      // A video that cannot be decoded has no shape, so it takes no tile.
-      await expect(galleries.nth(1).locator("video")).toHaveAttribute("src", /^blob:/)
-      await expect(galleries.nth(1).locator("video")).not.toHaveAttribute("data-placed")
-      await expect(galleries.nth(1).locator("video")).toBeHidden()
+      // A video that cannot be decoded leaves its gallery, so it takes no tile and leaves no gap.
+      await expect(galleries.nth(1).locator("video")).toHaveCount(0)
 
       // One picture stands alone; two share the width without overlapping or leaving the gallery.
       const bento = galleries.nth(0).locator('[data-slot="markdown-gallery-bento"]')
@@ -1536,6 +1556,8 @@ const mediaRoute = (page: Page, requests: string[]) =>
     if (url.pathname.endsWith("wide.svg")) return route.fulfill({ body: svg(1600, 900) })
 
     if (url.pathname.endsWith("tall.svg")) return route.fulfill({ body: svg(600, 800) })
+
+    if (url.pathname.endsWith(".mp3")) return route.fulfill({ contentType: "application/octet-stream", body: wav })
 
     await route.fulfill({ contentType: "application/octet-stream", body: png })
   })
@@ -1635,9 +1657,17 @@ test(
     await expect(turn.locator("audio")).toHaveAttribute("data-markdown-embed", "out/voice.mp3")
     await expect(harness.locator('[data-component="markdown"] [data-markdown-gallery]')).toHaveCount(0)
     expect(requests.toSorted()).toEqual(["out/shot.png", "out/tall.svg", "out/voice.mp3", "out/wide.svg"])
-    await turn.getByRole("button", { name: "wide.svg", exact: true }).click()
+    // The last tile is under "+N", so the first one opens the preview.
+    await turn.getByRole("button", { name: "tall.svg", exact: true }).click()
     await expect(page.getByRole("dialog")).toBeVisible()
-    await expect(page.getByRole("dialog")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("dialog")).toBeHidden()
+
+    // "+N" opens the gallery to the files past its limit.
+    await turn.getByRole("button", { name: "Show 1 more" }).click()
+    await expect
+      .poll(() => placedFiles(turn.locator("[data-markdown-gallery]")))
+      .toEqual([["out/tall.svg", "out/wide.svg", "out/shot.png"]])
   },
 )
 

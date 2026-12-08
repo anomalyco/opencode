@@ -4,9 +4,10 @@ import { createImagePreview } from "../components/image-preview"
 import { createMarkdownImages } from "../components/markdown-image"
 import { useMarkdown } from "../context/markdown"
 import { mediaExperiment } from "./experiment"
+import type { TurnMediaFiles } from "./turn-media"
 
 /** The media a finished turn named, in one gallery under its last reply. */
-export function TurnMediaGallery(props: { paths: readonly string[] }) {
+export function TurnMediaGallery(props: { media: TurnMediaFiles }) {
   const markdown = useMarkdown()
   const i18n = useI18n()
   const preview = createImagePreview()
@@ -32,9 +33,13 @@ export function TurnMediaGallery(props: { paths: readonly string[] }) {
       limit: mediaExperiment.limit,
       gap: mediaExperiment.gap,
       loneHeight: mediaExperiment.loneHeight,
-      labels: { show: i18n.t("ui.markdownMedia.show"), hide: i18n.t("ui.markdownMedia.hide") },
+      scope: `turn:${props.media.id}`,
+      labels: {
+        toggle: (files) => i18n.t("ui.markdownMedia.toggle", { files }),
+        more: (count) => i18n.t("ui.markdownMedia.more", { count }),
+      },
     })
-    current.show(host, props.paths)
+    current.show(host, props.media.paths, props.media.folders)
   })
 
   return <div ref={host} data-component="turn-media" data-media-host="" />

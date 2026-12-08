@@ -31,8 +31,8 @@ import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { mediaExperiment } from "../media/experiment"
-import { turnMedia, turnToolMedia } from "../media/turn-media"
-import { TurnNamedMediaProvider } from "../media/turn-named"
+import { turnMedia, turnMediaFolders, turnToolMedia } from "../media/turn-media"
+import { createTurnShownMedia, TurnShownMediaProvider } from "../media/turn-shown"
 import { TimelineSeparator } from "../components/timeline-separator"
 import {
   SessionAssistantContent,
@@ -86,8 +86,6 @@ import {
 } from "./steer-arrival-machine"
 
 const emptyAssistantMessages: SessionMessageAssistant[] = []
-
-const emptyNamedMedia: readonly string[] = []
 
 // Past this many files, the rest of a turn's changes wait behind "Show all".
 const turnDiffFileLimit = 5
@@ -678,10 +676,12 @@ export function createSessionTimelineRowRenderer(input: {
       const files = turnMedia(
         replies,
         mediaExperiment.dedupe !== "off" && item?.type === "text" ? item.text : "",
-        mediaExperiment.dedupe === "tools" ? turnToolMedia(replies) : emptyNamedMedia,
+        mediaExperiment.dedupe === "tools" ? turnToolMedia(replies, toolShows) : [],
       )
 
-      return files.length > 0 ? files : undefined
+      if (files.length === 0) return undefined
+
+      return { id: row().userMessageID, paths: files, folders: turnMediaFolders(replies) }
     })
 
     const turnTokensPerSecond = createMemo(() => {
@@ -1587,6 +1587,10 @@ export function createSessionTimelineRowRenderer(input: {
     scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode")),
   )
 
+  // Whether a tool call's row is on screen, so the images under it count as shown.
+  const toolShows = (content: SessionMessageAssistant["content"][number]) =>
+    !input.timelineDetail || placeContent(content, input.timelineDetail(), "current").placement !== "hidden"
+
   const scriptPlacement: ScriptOutputPlacement = {
     afterChanges: (partID) => scriptOutput().afterChanges.has(partID),
     outputAfter: (fileID) => scriptOutput().outputAfter.get(fileID),
@@ -1597,28 +1601,16 @@ export function createSessionTimelineRowRenderer(input: {
       input.projection.assistantMessagesByParent().get(props.row().userMessageID) ?? emptyAssistantMessages
 
     // A file a tool call shows and a reply names stays with one of the two.
-    const shown = {
-      named: createMemo(() =>
-        mediaExperiment.enabled && mediaExperiment.dedupe === "reply" ? turnMedia(replies()) : emptyNamedMedia,
-      ),
-      tools: createMemo(() =>
-        mediaExperiment.enabled && mediaExperiment.dedupe === "tools" ? turnToolMedia(replies()) : emptyNamedMedia,
-      ),
-      promoted: createMemo(() =>
-        mediaExperiment.enabled && mediaExperiment.dedupe === "tools" && mediaExperiment.strip === "named"
-          ? turnMedia(replies())
-          : emptyNamedMedia,
-      ),
-    }
+    const shown = createTurnShownMedia(replies, toolShows)
 
     return (
-      <TurnNamedMediaProvider value={shown}>
+      <TurnShownMediaProvider value={shown}>
         <ScriptOutputProvider value={scriptPlacement}>
           <Show when={TimelineRow.key(props.row())} keyed>
             {(_key) => render(props.row, props.onSizeChange)}
           </Show>
         </ScriptOutputProvider>
-      </TurnNamedMediaProvider>
+      </TurnShownMediaProvider>
     )
   }
 

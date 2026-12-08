@@ -95,6 +95,7 @@ test.each([
   ["/private/var/T/opencode", undefined],
   ["out/", undefined],
   ["/my folder/", undefined],
+  ["//host/share/", undefined],
 ])("the folder %s names is %s", (code, folder) => {
   expect(mediaFolderPath(code)).toBe(folder)
 })
@@ -114,7 +115,7 @@ test("finds the media a Markdown source names, each once, outside fenced code", 
 })
 
 describe("createMarkdownImages", () => {
-  const labels = { show: "Show media", hide: "Hide media" }
+  const labels = { toggle: (files: string) => `Media for ${files}`, more: (count: number) => `Show ${count} more` }
   // Happy DOM's fetch cannot read `blob:` URLs; Bun's can, and fails once the URL is revoked.
   const nativeFetch = fetch
 
@@ -169,7 +170,10 @@ describe("createMarkdownImages", () => {
       async (path) => {
         reads.push(path)
 
-        return path === "out/missing.mp4" ? undefined : new Blob(["media"], { type: "video/mp4" })
+        // As the app's reader does, a missing file rejects.
+        if (path === "out/missing.mp4") throw new Error("File not found")
+
+        return new Blob(["media"], { type: "video/mp4" })
       },
       () => embedded.push(root.querySelectorAll("[data-markdown-embed]").length),
     )
@@ -286,6 +290,109 @@ describe("createMarkdownImages", () => {
     expect(
       Array.from(root.querySelectorAll<HTMLElement>("[data-markdown-embed]"), (embed) => embed.dataset.markdownEmbed),
     ).toEqual(["one.png", "two.png"])
+    images.dispose()
+  })
+
+  // Happy DOM loads no media, so a test gives an image its size and fires its load as a browser would.
+  const load = (image: HTMLImageElement, width = 400, height = 300) => {
+    Object.defineProperty(image, "naturalWidth", { value: width })
+    Object.defineProperty(image, "naturalHeight", { value: height })
+    image.dispatchEvent(new Event("load"))
+  }
+
+  const mention = (path: string) => `<code data-local-media="${path}">${path}</code>`
+
+  test("keeps a fold for its own reply, through a remount, and stops what was playing", async () => {
+    const mount = async (scope: string) => {
+      const images = createMarkdownImages(async () => new Blob(["audio"], { type: "audio/mpeg" }))
+      images.configure({ placement: "line", limit: Infinity, gap: 4, loneHeight: 360, labels, scope })
+      const root = document.createElement("div")
+      root.innerHTML = `<div data-markdown-block><p>${mention("out/voice.mp3")}</p></div>`
+      document.body.append(root)
+      images.update(root)
+      await settle()
+
+      return {
+        images,
+        toggle: root.querySelector<HTMLButtonElement>('[data-slot="markdown-gallery-toggle"]')!,
+        gallery: root.querySelector<HTMLElement>("[data-markdown-gallery]")!,
+      }
+    }
+
+    document.body.replaceChildren()
+    const first = await mount("msg_fold:0")
+    expect(first.toggle.getAttribute("aria-label")).toBe("Media for voice.mp3")
+    expect(first.toggle.getAttribute("aria-controls")).toBe(first.gallery.id)
+
+    const audio = first.gallery.querySelector("audio")!
+    const pause = jest.spyOn(audio, "pause").mockImplementation(() => {})
+    first.toggle.click()
+    expect(first.gallery.hidden).toBe(true)
+    expect(pause).toHaveBeenCalled()
+
+    // The same reply mounted again stays folded; another reply naming the same file does not.
+    const again = await mount("msg_fold:0")
+    const other = await mount("msg_other:0")
+    expect(again.gallery.hidden).toBe(true)
+    expect(again.toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(other.gallery.hidden).toBe(false)
+
+    first.toggle.click()
+    ;[first, again, other].forEach((mounted) => mounted.images.dispose())
+  })
+
+  test("waits for a file's shape before it shows, opens past its limit from +N, and drops a file it cannot show", async () => {
+    const images = createMarkdownImages(async () => new Blob(["png"], { type: "image/png" }))
+    images.configure({ placement: "line", limit: 1, gap: 4, loneHeight: 360, labels })
+    const root = document.createElement("div")
+    root.innerHTML = `<div data-markdown-block><p>${mention("a.png")} ${mention("b.png")} ${mention("c.png")}</p></div>`
+    document.body.replaceChildren(root)
+
+    images.update(root)
+    await settle()
+    const gallery = root.querySelector<HTMLElement>("[data-markdown-gallery]")!
+    const embed = (path: string) => root.querySelector<HTMLImageElement>(`img[data-markdown-embed="${path}"]`)!
+
+    Object.defineProperty(gallery.querySelector('[data-slot="markdown-gallery-bento"]'), "clientWidth", { value: 600 })
+
+    // Read but not yet decoded: nothing shows, not even the fold button.
+    expect(gallery.hidden).toBe(true)
+    expect(root.querySelector('[data-slot="markdown-gallery-toggle"]')).toBeNull()
+
+    load(embed("a.png"))
+    load(embed("b.png"))
+    expect(gallery.hidden).toBe(false)
+    expect(root.querySelector('[data-slot="markdown-gallery-toggle"]')).not.toBeNull()
+
+    const more = root.querySelector<HTMLButtonElement>('[data-slot="markdown-gallery-more"]')!
+    expect(more.getAttribute("aria-label")).toBe("Show 1 more")
+    expect(embed("b.png").hasAttribute("data-placed")).toBe(false)
+    more.click()
+    expect(embed("b.png").hasAttribute("data-placed")).toBe(true)
+    expect(root.querySelector('[data-slot="markdown-gallery-more"]')).toBeNull()
+
+    // A file the browser cannot decode leaves no tile behind.
+    embed("c.png").dispatchEvent(new Event("error"))
+    expect(root.querySelector('img[data-markdown-embed="c.png"]')).toBeNull()
+    images.dispose()
+  })
+
+  test("looks for given files in the folders their replies named", async () => {
+    const reads: string[] = []
+
+    const images = createMarkdownImages(async (path) => {
+      reads.push(path)
+
+      return new Blob(["png"], { type: "image/png" })
+    })
+
+    const host = document.createElement("div")
+    host.dataset.mediaHost = ""
+    document.body.replaceChildren(host)
+
+    images.show(host, ["one.png", "two.png"], new Map([["one.png", "/tmp/pack/one.png"]]))
+    await settle()
+    expect(reads).toEqual(["/tmp/pack/one.png", "two.png"])
     images.dispose()
   })
 

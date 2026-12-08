@@ -414,8 +414,8 @@ const source = {
   "ui.sessionTimeline.notice.restart": "Continuing after restart",
   "ui.message.queued": "Queued",
   "ui.message.attachment.alt": "attachment",
-  "ui.markdownMedia.show": "Show media",
-  "ui.markdownMedia.hide": "Hide media",
+  "ui.markdownMedia.toggle": "Media for {{files}}",
+  "ui.markdownMedia.more": "Show {{count}} more",
 
   "ui.patch.action.deleted": "Deleted",
   "ui.patch.action.created": "Created",

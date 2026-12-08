@@ -1,5 +1,6 @@
 import { getDirectory, getFilename, isMachinePath } from "@opencode/util/path"
 import type { OpenCodeClient } from "@opencode/client/promise"
+import { Predicate } from "effect"
 
 const types = new Map([
   ["png", "image/png"],
@@ -27,14 +28,15 @@ const types = new Map([
 
 /**
  * Reads a local image, video or audio file a message names. With `lookup`, a path that has no file is also looked for
- * in the places agents commonly mean.
+ * in the places agents commonly mean. With `missingIsEmpty`, a file found nowhere reads as nothing rather than failing,
+ * so it is not read again and again.
  */
 export async function readLocalImage(
   api: Pick<OpenCodeClient, "file" | "experimental">,
   directory: string,
   path: string,
   signal: AbortSignal,
-  options?: { readonly lookup?: boolean },
+  options?: { readonly lookup?: boolean; readonly missingIsEmpty?: boolean },
 ): Promise<Blob | undefined> {
   const drive = /^[a-z]:[\\/]/i.test(path)
   const machine = isMachinePath(path)
@@ -56,7 +58,14 @@ export async function readLocalImage(
   // A fallback runs only once the one before it failed. When none has the file, the path as written decides the error.
   const first = read(written)
 
-  const bytes = await fallbacks.reduce((result, request) => result.catch(() => read(request)), first).catch(() => first)
+  const bytes = await fallbacks
+    .reduce((result, request) => result.catch(() => read(request)), first)
+    .catch(() => first)
+    .catch((error) =>
+      options?.missingIsEmpty && Predicate.isTagged(error, "FileNotFoundError") ? undefined : Promise.reject(error),
+    )
+
+  if (!bytes) return
 
   return new Blob([new Uint8Array(bytes)], { type })
 }
@@ -89,7 +98,7 @@ function readTargets(directory: string, path: string, lookup: boolean) {
 
   const project = parts.slice(0, -1).lastIndexOf(getFilename(directory))
 
-  return [
+  const targets = [
     // Scope absolute files to their parent, including files outside the project.
     rooted
       ? { path: getFilename(written), location: { directory: getDirectory(written) } }
@@ -97,4 +106,10 @@ function readTargets(directory: string, path: string, lookup: boolean) {
     ...(rooted ? [{ path: parts.join("/"), location: { directory } }] : []),
     ...(project === -1 ? [] : [{ path: parts.slice(project + 1).join("/"), location: { directory } }]),
   ]
+
+  // Two places that name one file are read once: a path inside the project is both as written and under the project.
+  const file = (target: (typeof targets)[number]) =>
+    `${target.location.directory.replace(/\\/g, "/").replace(/\/$/, "")}/${target.path}`
+
+  return targets.filter((target, index) => targets.findIndex((other) => file(other) === file(target)) === index)
 }
