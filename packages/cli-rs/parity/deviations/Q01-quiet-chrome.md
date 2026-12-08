@@ -5,11 +5,9 @@ The Rust client shows less around the prompt than TypeScript does and lets the s
 read and written unchanged, and either value has no effect. In a session only: the home screen keeps TypeScript's
 footer, with the directory and branch.
 
-The P-APP comparisons of a session run it one row shorter than recorded, which puts the transcript and the prompt where
-TypeScript's are (no row under the footer, below), and leave out the recording's last three rows, where the footer
-differs by design (`crates/tui/tests/all/app.rs`, `quiet`). What those rows no longer compare in a session: the footer's
-hints, usage, live items, goal and its slot plugins. The model picker and slash list differ too: E16-model-picker and
-X03-automations-dialog.
+The P-APP comparisons of a session leave out the footer's row, which differs by design (`crates/tui/tests/all/app.rs`,
+`footer_masked`). What that row no longer compares in a session: the footer's hints, usage, live items, goal and its
+slot plugins. The model picker and slash list differ too: E16-model-picker and X03-automations-dialog.
 
 ## No directory and branch in a session
 
@@ -19,13 +17,6 @@ X03-automations-dialog.
   the palette opens the menu a click on it opened. The spinner and
   `esc interrupt` still take its place while a reply runs.
 - Reason: the directory and branch change rarely; the sidebar's footer shows them.
-
-## No row under the footer
-
-- TypeScript: the session column keeps a blank row below the prompt footer
-  (`packages/tui/src/routes/session/index.tsx:1674`).
-- Rust: the footer is the column's last row (`crates/tui/src/routes/session/mod.rs`).
-- Reason: the row held nothing.
 
 ## Items parted by two spaces; `ctrl+p commands` keeps its place
 

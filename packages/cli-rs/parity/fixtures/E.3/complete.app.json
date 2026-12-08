@@ -22,7 +22,7 @@
  "steps": [
   {"checkpoint":"open","until":"Why does the parser fail?","fixture":"E.3/complete/open"},
   {"type":"/rev"},
-  {"checkpoint":"slash","until":"Review the working tree","deviation":[{"file":"X03-automations-dialog","cells":140}],"fixture":"E.3/complete/slash"},
+  {"checkpoint":"slash","until":"Review the working tree","deviation":[{"file":"X03-automations-dialog","cells":142}],"fixture":"E.3/complete/slash"},
   {"keys":["enter"]},
   {"checkpoint":"command","until":"/review","fixture":"E.3/complete/command"},
   {"keys":["ctrl+c"]},

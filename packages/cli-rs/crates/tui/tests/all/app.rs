@@ -64,8 +64,7 @@ fn scenarios() {
 /// Runs one recording; returns whether it passed and its report.
 fn run(recording: &Recording) -> (bool, String) {
     let memory = Memory::new(routes(recording));
-    let short = starts_in_session(recording);
-    let app = TestApp::new(recording.width, recording.height - u16::from(short));
+    let app = TestApp::new(recording.width, recording.height);
     #[cfg(feature = "ts")]
     let npm = recording.env.get("OPENCODE_PARITY_PLUGIN").is_some_and(|plugin| plugin == "npm");
     #[cfg(feature = "ts")]
@@ -210,13 +209,14 @@ fn run(recording: &Recording) -> (bool, String) {
             }
             Step::Pty { .. } => {}
             Step::Checkpoint(checkpoint) => {
-                let checkpoint = &footer_masked(checkpoint, short);
+                let compare =
+                    |capture: Fixture| app::compare_checkpoint(&footer_masked(checkpoint, &tui, &capture), capture);
                 let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
-                    app::compare_checkpoint(checkpoint, padded(capture.clone(), short)).is_ok_and(|result| {
+                    compare(capture.clone()).is_ok_and(|result| {
                         result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
                     })
                 });
-                let result = match app::compare_checkpoint(checkpoint, padded(capture, short)) {
+                let result = match compare(capture) {
                     Ok(result) => result,
                     Err(error) => {
                         passed = false;
@@ -308,39 +308,19 @@ fn run(recording: &Recording) -> (bool, String) {
     (passed, report)
 }
 
-/// A session has no blank row under its footer, as TypeScript's has (Q01-quiet-chrome). A recording that starts in one
-/// runs a row shorter, so the transcript and the prompt are where TypeScript's are; the footer's two rows and the blank
-/// one below differ by design and are not compared.
-fn starts_in_session(recording: &Recording) -> bool {
-    let routed = recording.env.get("OPENCODE_ROUTE").is_some_and(|route| route.starts_with("session"));
-    routed || recording.args.session_id.is_some() && !recording.args.fork
-}
-
-fn footer_masked(checkpoint: &app::Checkpoint, short: bool) -> app::Checkpoint {
+/// In a session, the checkpoint without the footer's row, which differs by design (Q01-quiet-chrome).
+fn footer_masked(checkpoint: &app::Checkpoint, tui: &opencode_tui::Tui, capture: &Fixture) -> app::Checkpoint {
     let mut checkpoint = checkpoint.clone();
-    if short {
-        let reason = "the footer differs by design (Q01-quiet-chrome)".to_owned();
-        let height = Fixture::load(opencode_parity::fixtures_dir().join(format!("{}.json", checkpoint.fixture)))
-            .map_or(0, |recorded| recorded.height);
+    if matches!(*tui.route(), Route::Session { .. }) {
         checkpoint.masks.push(app::Mask::Rect {
             x: 0,
-            y: height.saturating_sub(3),
-            width: u32::MAX,
-            height: 3,
-            reason,
+            y: capture.height.saturating_sub(2),
+            width: capture.width,
+            height: 1,
+            reason: "the footer differs by design (Q01-quiet-chrome)".to_owned(),
         });
     }
     checkpoint
-}
-
-/// A short capture with the row it leaves out, which the mask covers.
-fn padded(mut capture: Fixture, short: bool) -> Fixture {
-    if short && !capture.cells.is_empty() {
-        let blank = capture.cells[0].clone();
-        capture.cells.extend(std::iter::repeat_n(blank, capture.width as usize));
-        capture.height += 1;
-    }
-    capture
 }
 
 /// Deduplicate IDE messages and omit request IDs: reconnects can repeat the handshake.
