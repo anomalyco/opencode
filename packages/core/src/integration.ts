@@ -81,7 +81,12 @@ export interface OAuthImplementation {
    * A sign-in shared with other integrations, such as a company identity several providers use. Its credentials are
    * stored once under `integrationID` here, and every integration offering it lists them as its connections.
    */
-  readonly identity?: { readonly integrationID: ID; readonly name: string }
+  readonly identity?: {
+    readonly integrationID: ID
+    readonly name: string
+    /** A problem with a saved sign-in, such as one the identity provider refused, shown on its connection. */
+    readonly status?: (credential: Credential.Value) => IntegrationConnection.Status | undefined
+  }
   readonly authorize: (answer: Form.Answer) => Effect.Effect<OAuthAuthorization, unknown, Scope.Scope>
   readonly refresh?: (credential: Credential.OAuth) => Effect.Effect<Credential.OAuth, unknown>
   /** Signs the credential out remotely before it is removed; a failure is logged and removal continues. */
@@ -414,7 +419,7 @@ const layer = Layer.effect(
       entry: Entry | undefined,
       saved: readonly Credential.Info[],
       shared: ReadonlyArray<{
-        readonly identity: { readonly name: string }
+        readonly identity: NonNullable<OAuthImplementation["identity"]>
         readonly saved: readonly Credential.Info[]
       }>,
     ) => {
@@ -427,7 +432,14 @@ const layer = Layer.effect(
       const credentials = [
         ...shared.flatMap((group) =>
           group.saved
-            .map((item) => ({ ...credential(item), experimental: { identity: group.identity.name } }))
+            .map((item) => {
+              const status = group.identity.status?.(item.value)
+              return {
+                ...credential(item),
+                ...(status ? { status } : {}),
+                experimental: { identity: group.identity.name },
+              }
+            })
             .toReversed(),
         ),
         ...saved.map(credential).toReversed(),
@@ -515,17 +527,25 @@ const layer = Layer.effect(
       const attempt = yield* claim(attempts, attemptID, exit)
       if (!attempt || Exit.isFailure(exit)) return
       yield* Effect.gen(function* () {
-        const persistence = yield* Effect.suspend(() => {
+        const persistence = yield* Effect.gen(function* () {
           const implementation = state
             .get()
             .integrations.get(attempt.integrationID)
             ?.implementations.get(attempt.methodID)
-          return createCredential({
-            integrationID: implementation?.identity?.integrationID ?? attempt.integrationID,
+          const shared = implementation?.identity?.integrationID
+          // A shared sign-in has one account: signing in again replaces it.
+          const previous = shared ? yield* credentials.list(shared) : []
+          const created = yield* createCredential({
+            integrationID: shared ?? attempt.integrationID,
             label: attempt.label ?? implementation?.label?.(exit.value),
             value: exit.value,
           })
-        }).pipe(Effect.asVoid, Effect.exit)
+          yield* Effect.forEach(
+            previous.filter((credential) => credential.id !== created.id),
+            (credential) => credentials.remove(credential.id),
+            { discard: true },
+          )
+        }).pipe(Effect.exit)
         // Persisting attempts cannot be cancelled, expired, or claimed again.
         yield* record(attempts, attemptID, attempt, persistence)
         yield* persistence

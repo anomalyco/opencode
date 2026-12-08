@@ -295,7 +295,7 @@ describe("Identity", () => {
     }),
   )
 
-  it.live("invalidates only the refused sign-in and keeps it selected", () =>
+  it.live("keeps one sign-in per identity, and a refused one stays until a new sign-in replaces it", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
       yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
@@ -303,28 +303,33 @@ describe("Identity", () => {
       const identities = yield* Identity.Service
       const credentials = yield* Credential.Service
 
+      // Signing in again replaces the sign-in rather than adding an account.
       yield* signIn()
       yield* signIn()
+      expect(yield* credentials.list(acme)).toHaveLength(1)
       const selected = yield* saved()
-      expect(yield* credentials.list(acme)).toHaveLength(2)
 
       yield* expire()
       idp.state.refresh = "reject"
       expect(yield* failure(identities.token("acme"))).toContain(
         "The sign-in expired. Sign in to Acme SSO in /connect.",
       )
-      // The other saved account doesn't take over, and the refused one is kept, unusable, until a new sign-in.
+      // Only the refused version is invalidated, in place; providers show it as needing a new sign-in.
       const after = yield* saved()
       expect(after.id).toBe(selected.id)
       expect(after.value).toMatchObject({ access: "", refresh: "", metadata: { rejected: true } })
-      expect(yield* credentials.list(acme)).toHaveLength(2)
+      expect(yield* connections(acmeAI)).toMatchObject([
+        { id: selected.id, status: { status: "needs_auth", message: "The sign-in expired" } },
+      ])
       const refreshes = idp.state.tokens.filter((body) => body.get("grant_type") === "refresh_token")
       expect(yield* failure(identities.token("acme"))).toContain("The sign-in expired")
       expect(idp.state.tokens.filter((body) => body.get("grant_type") === "refresh_token")).toEqual(refreshes)
 
       idp.state.refresh = "issue"
       yield* signIn()
+      expect(yield* credentials.list(acme)).toHaveLength(1)
       expect(yield* identities.token("acme")).toBe("access-3")
+      expect((yield* connections(acmeAI))[0]).not.toHaveProperty("status")
     }),
   )
 

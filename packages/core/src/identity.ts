@@ -145,7 +145,17 @@ export const signIn = (input: {
       type: "oauth",
       label: `Sign in with ${identity.name}`,
     },
-    identity: { integrationID: integrationID(input.id), name: identity.name },
+    identity: {
+      integrationID: integrationID(input.id),
+      name: identity.name,
+      // A sign-in that can't be used shows as needing a new one, which replaces it.
+      status: (credential) => {
+        if (credential.type !== "oauth" || !owns(identity, credential))
+          return { status: "needs_auth", message: `The saved sign-in is for a different identity provider` }
+        if (credential.metadata?.rejected === true) return { status: "needs_auth", message: "The sign-in expired" }
+        return undefined
+      },
+    },
     authorize: () =>
       oidc.pipe(
         Effect.flatMap(({ IdentityOidc }) => IdentityOidc.authorize({ id: input.id, identity, methodID: METHOD })),
