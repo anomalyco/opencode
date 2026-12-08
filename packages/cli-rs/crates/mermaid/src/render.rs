@@ -4,6 +4,7 @@ use opencode_plugin_abi::Rgba;
 
 use crate::core::canvas::{Canvas, TRIM_BOTH, TRIM_BOTTOM, TRIM_NONE, Trim};
 use crate::core::color::{blend, ramp, rgb};
+use crate::palette::PaletteInput;
 use crate::{Kind, Palette, SyntaxError, detect};
 use crate::{flowchart, gantt, gitgraph, sequence, state, timeline};
 
@@ -73,12 +74,26 @@ pub(crate) fn layout_width(width: u16) -> i32 {
     LAYOUT_MAX_WIDTH.min(i32::from(width).max(1))
 }
 
-/// Whether [`render`] draws `source`, from parsing alone: no layout and no canvas. A diagram too large to draw, or a
-/// streamed prefix that draws no rows, still counts as drawn.
-pub fn draws(source: &str) -> bool {
+/// Whether [`render`] draws `source` at `width` columns. A source that parses is judged from parsing alone, so a diagram
+/// too large to draw still counts as drawn. A prefix before a syntax error is laid out: one that draws no rows, such as
+/// a bare header, shows the code.
+pub fn draws(source: &str, width: u16) -> bool {
     let Some(kind) = detect(source) else { return false };
     let Err(error) = parse(kind, source) else { return true };
-    before_error(source, &error).is_some_and(|prefix| parse(kind, &prefix).is_ok())
+    let ink = Rgba::new(0, 0, 0, 0);
+    let palette = Palette::new(&PaletteInput {
+        text: ink,
+        subdued: ink,
+        info: ink,
+        success: ink,
+        warning: ink,
+        background: ink,
+        accent_soft: ink,
+        accent_clear: ink,
+    });
+    before_error(source, &error)
+        .and_then(|prefix| prepare(kind, &prefix, &palette, layout_width(width)).ok())
+        .is_some_and(|diagram| diagram.height() > 0)
 }
 
 /// The lines before a syntax error past the header when only blank lines follow it: a fence still streaming in.
