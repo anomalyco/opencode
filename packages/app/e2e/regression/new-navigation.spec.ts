@@ -128,6 +128,27 @@ test("Group by Status lists a session waiting on you under Needs you first", asy
   await expect(list.locator('[data-section="status:recent"]').getByText(a.title, { exact: true })).toBeVisible()
 })
 
+test("Detailed rows show the branch of a folder whose sessions were never opened", async ({ page }) => {
+  const other = { id: "ses_nav_other", title: "Nav other folder", directory: "C:/OpenCode/NavOther" }
+
+  await mockWorkspace(page, {
+    name: "NavBranches",
+    sessions: [
+      { ...a, created: Date.UTC(2026, 0, 2) },
+      { ...other, created: Date.UTC(2026, 0, 1) },
+    ],
+    vcs: (directory) =>
+      directory.endsWith("NavOther")
+        ? { current: "other-branch", default: "main" }
+        : { current: "main", default: "main" },
+    seed: sessionsMode({ rowDetails: "detailed" }),
+  })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  const row = page.locator('[data-component="navigation-list"] [data-slot="navigation-row"]', { hasText: other.title })
+  await expect(row.getByText("other-branch", { exact: true })).toBeVisible()
+})
+
 test("archiving from the row action selects the next row and lists the session under Archived", async ({ page }) => {
   await mockWorkspace(page, {
     name: "NavArchive",
