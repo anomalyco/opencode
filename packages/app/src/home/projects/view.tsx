@@ -57,6 +57,7 @@ export type HomeProjectsViewProps = {
   serverHealth: (server: ServerConnection.Any) => ServerHealth | undefined
   serverLabel: (server: ServerConnection.Any) => string
   projectsForServer: (server: ServerConnection.Any) => LocalProject[]
+  closedProjectsForServer: (server: ServerConnection.Any) => LocalProject[]
   collapsed: (server: ServerConnection.Any) => boolean
   canRevealProject: (server: ServerConnection.Any) => boolean
   hasUnread: (server: ServerConnection.Any, project: LocalProject) => boolean
@@ -79,6 +80,7 @@ export type HomeProjectsViewProps = {
   onRevealProject: (server: ServerConnection.Any, project: LocalProject) => void
   onClearNotifications: (server: ServerConnection.Any, project: LocalProject) => void
   onHideProject: (server: ServerConnection.Any, project: LocalProject) => void
+  onReopenProject: (server: ServerConnection.Any, project: LocalProject) => void
   onOpenSettings: () => void
   onOpenHelp: () => void
   /** Opens Automations; surfaces without it (pages) leave the entry out. */
@@ -96,11 +98,16 @@ export function HomeProjectsView(props: HomeProjectsViewProps) {
 
   let trigger: HTMLButtonElement | undefined
 
-  const selected = createMemo(() => props.projects.find((project) => project.worktree === props.selection.directory))
-
   const server = createMemo(() =>
     props.servers.find((server) => ServerConnection.key(server) === props.selection.server),
   )
+
+  const selected = createMemo(() => {
+    const conn = server()
+    const match = (project: LocalProject) => project.worktree === props.selection.directory
+
+    return props.projects.find(match) ?? (conn ? props.closedProjectsForServer(conn).find(match) : undefined)
+  })
 
   const scopedServer = () => (props.serverScope && props.servers.length > 1 && !selected() ? server() : undefined)
 
@@ -303,8 +310,24 @@ function HomeProjectsPanel(props: HomeProjectsViewProps) {
               <Show when={props.servers[0]}>
                 {(server) => (
                   <div class={props.dropdown ? "" : "pr-3"}>
-                    <Show when={props.projects.length > 0} fallback={<HomeProjectEmpty {...props} server={server()} />}>
-                      <HomeProjectList {...props} {...contextMenuProps} server={server()} items={props.projects} />
+                    <Show
+                      when={props.projects.length > 0 || props.closedProjectsForServer(server()).length > 0}
+                      fallback={<HomeProjectEmpty {...props} server={server()} />}
+                    >
+                      <div class="flex min-w-0 flex-col gap-1">
+                        <Show when={props.projects.length > 0}>
+                          <HomeProjectList {...props} {...contextMenuProps} server={server()} items={props.projects} />
+                        </Show>
+                        <Show when={props.closedProjectsForServer(server()).length > 0}>
+                          <HomeProjectList
+                            {...props}
+                            {...contextMenuProps}
+                            server={server()}
+                            items={props.closedProjectsForServer(server())}
+                            closed
+                          />
+                        </Show>
+                      </div>
                       <Show when={props.dropdown}>
                         <HomeProjectNavButton
                           type="button"
@@ -327,8 +350,9 @@ function HomeProjectsPanel(props: HomeProjectsViewProps) {
               <For each={props.servers}>
                 {(item) => {
                   const projects = () => props.projectsForServer(item)
+                  const closed = () => props.closedProjectsForServer(item)
                   const healthy = () => isServerHealthy(props.serverHealth(item))
-                  const hasProjects = () => projects().length > 0
+                  const hasProjects = () => projects().length > 0 || closed().length > 0
                   const collapsed = () => props.collapsed(item)
                   const authentication = () => signInRequired(item, props.serverHealth(item))
 
@@ -365,7 +389,12 @@ function HomeProjectsPanel(props: HomeProjectsViewProps) {
                       </Show>
                       <Show when={healthy() && !authentication() && !connecting(item) && hasProjects() && !collapsed()}>
                         <div class="mx-3 h-px bg-v2-border-border-base" />
-                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />
+                        <Show when={projects().length > 0}>
+                          <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />
+                        </Show>
+                        <Show when={closed().length > 0}>
+                          <HomeProjectList {...props} {...contextMenuProps} server={item} items={closed()} closed />
+                        </Show>
                       </Show>
                     </div>
                   )
@@ -437,6 +466,7 @@ function HomeServerRow(props: {
   language: HomeProjectsViewProps["language"]
   serverLabel: HomeProjectsViewProps["serverLabel"]
   projectsForServer: HomeProjectsViewProps["projectsForServer"]
+  closedProjectsForServer: HomeProjectsViewProps["closedProjectsForServer"]
   contextMenuOpen: HomeProjectsContextMenuProps["contextMenuOpen"]
   onFocusServer: HomeProjectsViewProps["onFocusServer"]
   onToggleCollapsed: HomeProjectsViewProps["onToggleCollapsed"]
@@ -455,7 +485,11 @@ function HomeServerRow(props: {
   const healthy = () => isServerHealthy(props.health)
   const authentication = () => signInRequired(props.server, props.health)
   const incompatible = () => isServerIncompatible(props.health)
-  const canToggle = () => healthy() && props.projectsForServer(props.server).length > 0
+
+  const canToggle = () =>
+    healthy() &&
+    (props.projectsForServer(props.server).length > 0 || props.closedProjectsForServer(props.server).length > 0)
+
   const contextMenuID = () => serverContextMenuID(props.server)
   onCleanup(() => {
     const id = contextMenuID()
@@ -588,6 +622,8 @@ type HomeProjectListProps = HomeProjectsViewProps &
   HomeProjectsContextMenuProps & {
     server: ServerConnection.Any
     items: LocalProject[]
+    // Closed rows render dimmed with a Closed label; they stay selectable and reopen from their menu.
+    closed?: boolean
   }
 
 function HomeProjectList(props: HomeProjectListProps) {
@@ -666,6 +702,7 @@ function HomeProjectRow(
       server: ServerConnection.Any
       selected: boolean
       unread: boolean
+      closed?: boolean
     },
 ) {
   const serverUnreachable = () => isServerFailed(props.serverHealth(props.server))
@@ -680,8 +717,10 @@ function HomeProjectRow(
   return (
     <div
       class="group/project relative flex h-7 min-w-0 items-center rounded-[6px]"
+      classList={{ "opacity-60": props.closed }}
       data-home-row
       data-dimmed={serverUnreachable()}
+      data-closed={props.closed ? "" : undefined}
       data-selected={props.selected ? "" : undefined}
       onContextMenu={(event) => {
         event.preventDefault()
@@ -698,8 +737,18 @@ function HomeProjectRow(
         onClick={() => props.onSelectProject(props.server, props.project.worktree)}
       >
         <HomeProjectAvatar project={props.project} />
-        <span data-slot="home-row-label" class={HOME_PROJECT_NAV_LABEL}>
-          {displayName(props.project)}
+        <span data-slot="home-row-label" class="flex min-w-0 flex-1 items-center gap-1">
+          <span class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">{displayName(props.project)}</span>
+          <Show when={props.closed}>
+            <span
+              class={`
+                shrink-0 rounded-[3px] border border-v2-border-border-base px-1 py-0.5
+                text-[9px] leading-none text-v2-text-text-muted
+              `}
+            >
+              {props.language.t("home.project.closed")}
+            </span>
+          </Show>
         </span>
       </HomeProjectNavButton>
       <div
