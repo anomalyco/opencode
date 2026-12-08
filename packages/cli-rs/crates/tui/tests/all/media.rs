@@ -88,14 +88,14 @@ fn item(rng: &mut Rng, id: usize) -> (MediaItem, Value) {
         id: format!("i{id}"),
         kind: kind(rng),
         mime: (*rng.pick(MIMES)).to_owned(),
-        uri: (*rng.pick(URIS)).to_owned(),
+        uri: (*rng.pick(URIS)).into(),
         name: pick(rng, NAMES),
         path: (rng.below(4) == 0).then(|| (*rng.pick(&["/home/me/v.mp4", "C:\\v\\w.MOV", "/tmp/x.png"])).to_owned()),
         source: (rng.below(3) == 0).then(|| (*rng.pick(URIS)).to_owned()),
         location: None,
     };
     let value = json!({
-        "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": item.uri,
+        "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": &*item.uri,
         "name": item.name, "path": item.path, "source": item.source,
     });
     let value = Value::Object(value.as_object().unwrap().clone().into_iter().filter(|(_, v)| !v.is_null()).collect());
@@ -223,7 +223,7 @@ fn collected_media_matches_typescript() {
         let actual: Vec<Value> = media::message_media(&info, Some(&location), index % 2 == 0)
             .iter()
             .map(|item| {
-                json!({ "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": item.uri, "name": item.name, "source": item.source })
+                json!({ "id": item.id, "kind": kind_name(item.kind), "mime": item.mime, "uri": &*item.uri, "name": item.name, "source": item.source })
             })
             .collect();
         assert_eq!(Value::Array(actual), expected, "{message}");
@@ -352,7 +352,7 @@ fn reply_media_matches_typescript() {
         };
         let actual: Vec<Value> = media::reply_media(&message, &location, &mentioned)
             .iter()
-            .map(|item| json!({ "id": item.id, "mime": item.mime, "uri": item.uri, "name": item.name }))
+            .map(|item| json!({ "id": item.id, "mime": item.mime, "uri": &*item.uri, "name": item.name }))
             .collect();
         assert_eq!(Value::Array(actual), expected, "{}", case["messages"][0]);
     }
@@ -575,7 +575,7 @@ fn posters_follow_a_tile_moved_without_a_scroll_or_resize() {
         id: "v".into(),
         kind: MediaKind::Video,
         mime: "video/mp4".into(),
-        uri: format!("data:video/mp4;base64,{}", fixture("video-only.mp4")),
+        uri: format!("data:video/mp4;base64,{}", fixture("video-only.mp4")).into(),
         name: Some("v.mp4".into()),
         path: None,
         source: None,
@@ -763,7 +763,7 @@ fn media_item() -> MediaItem {
         id: "x".into(),
         kind: MediaKind::Image,
         mime: "image/png".into(),
-        uri: format!("data:image/png;base64,{}", fixture("image.png")),
+        uri: format!("data:image/png;base64,{}", fixture("image.png")).into(),
         name: Some("x.png".into()),
         path: None,
         source: None,
@@ -801,11 +801,13 @@ fn a_tile_opens_the_viewer_over_the_session_media() {
     h.app.click(x, y);
     let screen = h.wait_for("2 of 3");
     assert!(screen.contains("clip.mp4"), "{screen}");
-    // The next item builds the filmstrip again, which frees the cards it replaces.
+    // The next item keeps the cards; a narrower terminal replaces them with narrower ones, and frees them.
     let marker = std::rc::Rc::new(());
     support::mark_at(&h.app, "▶", 2, &marker);
     h.app.press("]");
     h.wait_for("3 of 3");
+    assert!(std::rc::Rc::strong_count(&marker) > 1, "the card was built again");
+    h.app.resize(40, 40);
     h.wait("the old cards stayed", || std::rc::Rc::strong_count(&marker) == 1);
 }
 
