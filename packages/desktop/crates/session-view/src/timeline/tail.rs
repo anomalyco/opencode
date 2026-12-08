@@ -7,7 +7,7 @@
 //! across a prompt, a notice or a steer. All of it goes by the session's one
 //! [`crate::run_state::SessionRunState`].
 
-use opencode_kit::model::{Message, Part, Retry, Transcript};
+use opencode_kit::model::{CompactionStatus, Message, Part, Retry, Transcript};
 use rune::{El, Tx, col, el, row, text};
 
 use super::parts::{META, footer_top, last_reply_text, reply_meta, settled_hover, sources_of};
@@ -161,6 +161,31 @@ fn wrap_tail(lane: El, thought_body: Option<El>, extra: Vec<El>) -> El {
 ///
 /// Running this before `RowContent::TurnTail`'s `rune::memo` lookup guarantees `Fade::show` is
 /// never skipped on a memo hit and `fades_mask` / `meta` always reflect the current frame's phase.
+/// Whether the active turn currently shows a running compaction row (`liveCompaction`,
+/// `packages/app/src/session/timeline/message-timeline.tsx`, `opencode#68921`), which renders
+/// its own Compacting indicator so `Working` steps aside.
+pub(super) fn live_compaction(t: &Transcript, revert: Option<&str>) -> bool {
+    let visible = &t.messages[..t.visible_len(revert)];
+    for msg in visible.iter().rev() {
+        match msg {
+            Message::Compaction(c) if c.status == CompactionStatus::Running => return true,
+            Message::User { .. } | Message::Note { .. } => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the tail status line (`Working`, `Thinking`, `Waiting...`) should show: steps aside
+/// when a separate live `Thought` row stands in for `Thinking`, or when a running compaction
+/// shows its own Compacting indicator during `Working` (`opencode#68921`).
+fn working_shown(tail_state: TurnTailState, detail: &crate::detail::Detail, compacting: bool) -> bool {
+    let separate_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking))
+        && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
+    let hidden_by_compaction = matches!(tail_state, TurnTailState::Live(LiveActivity::Working)) && compacting;
+    tail_state.status().is_some() && !separate_thinking && !hidden_by_compaction
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sync_fades<S: TimelineHost>(
     s: &S,
@@ -168,6 +193,7 @@ pub(super) fn sync_fades<S: TimelineHost>(
     tk: &str,
     tail_state: TurnTailState,
     detail: &crate::detail::Detail,
+    compacting: bool,
     shown: bool,
     interrupted: bool,
     has_text: bool,
@@ -178,9 +204,7 @@ pub(super) fn sync_fades<S: TimelineHost>(
     let f = &s.working_state().fades;
     let poll_clock = s.working_state().poll_clock();
     let reduced = s.reduced_motion();
-    let separate_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking))
-        && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
-    let working = tail_state.status().is_some() && !separate_thinking;
+    let working = working_shown(tail_state, detail, compacting);
     f.working.show_fresh_in(tk, working, poll_clock, reduced);
     f.interrupted.show(tk, interrupted, poll_clock, reduced);
     if !interrupted || has_text {
@@ -222,16 +246,16 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let shown = !busy && has_text;
     let interrupted = matches!(tail_state, TurnTailState::Interrupted);
     let detail = s.timeline_detail();
+    let revert = s.session_revert(session);
     let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
-    // Where Thinking stands apart, `Block::Thought { live: true }` stands in for the status lane.
-    let separate_thinking = is_thinking && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
-    let working = tail_state.status().is_some() && !separate_thinking;
+    let compacting = live_compaction(t, revert);
+    let working = working_shown(tail_state, &detail, compacting);
     let words = crate::working::status(s, session, run);
     let retry = match tail_state {
-        TurnTailState::Live(LiveActivity::Retrying) => crate::run_state::open_retry(t, s.session_revert(session)).map(|r| retry_note(s, p, r)),
+        TurnTailState::Live(LiveActivity::Retrying) => crate::run_state::open_retry(t, revert).map(|r| retry_note(s, p, r)),
         _ => None,
     };
-    let fades_mask = sync_fades(s, session, &tk, tail_state, &detail, shown, interrupted, has_text);
+    let fades_mask = sync_fades(s, session, &tk, tail_state, &detail, compacting, shown, interrupted, has_text);
     let footer_vis = fades_mask.is_some_and(|m| m[2]);
     let hint_lane = match tail_state {
         TurnTailState::Live(_) => true,
@@ -246,7 +270,6 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     // (39.4 pt) lane heights settle while the reply is still climbing -> 0.0 pt shift at turn end!
     let footer = lane_footer(last_text, has_text, interrupted, sources.is_some());
     let delay_working_in = fades.is_some_and(|f| f.footer.is_visible_for(&tk) || f.interrupted.is_visible_for(&tk));
-    let revert = s.session_revert(session);
     let live_thought = (is_thinking && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Grouped)
         .then(|| crate::working::live_thoughts(&t.messages[..t.visible_len(revert)], &detail))
         .flatten();
