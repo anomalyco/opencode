@@ -23,8 +23,16 @@ import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { daemonShells, until } from "./fixture/shell-daemon"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { binaryPath } from "@opencode/pty"
-import { settle } from "./lib/clock"
 import { it } from "./lib/effect"
+
+const stepClockUntil = (done: () => boolean) =>
+  Effect.gen(function* () {
+    while (!done()) {
+      yield* Effect.promise(() => Bun.sleep(5))
+      if (done()) return
+      yield* TestClock.adjust("250 millis")
+    }
+  })
 
 const windows = process.platform === "win32"
 
@@ -606,69 +614,99 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
-  it.effect("retries timed-out pipe listings in the background and fails fast on explicit rejections", () =>
+  it.effect("recovers on an initial retry when the first pipe listing times out", () =>
     Effect.gen(function* () {
-      // 1. Initial attempt times out; fast retry succeeds while reader awaits recovery.
-      const firstEnv = yield* daemonShells()
-      const firstCmd = yield* firstEnv.withShell(firstEnv.directory, (shell) =>
+      const env = yield* daemonShells()
+      const cmd = yield* env.withShell(env.directory, (shell) =>
         shell.create({ shell: "/bin/sh", command: "fast-retry" }),
       )
-      const firstLists = () => firstEnv.daemon.ops.filter((op) => op === "list").length
-      const firstBefore = firstLists()
-      firstEnv.daemon.holdList.count = 1
-      const firstShell = yield* firstEnv.openShell(firstEnv.directory)
-      const firstGet = yield* firstShell.get(firstCmd.id).pipe(Effect.forkChild({ startImmediately: true }))
-      yield* until(() => firstLists() === firstBefore + 1)
-      yield* settle
-      yield* TestClock.adjust("1500 millis")
-      yield* settle
-      yield* TestClock.adjust("500 millis")
-      expect((yield* Fiber.join(firstGet)).id).toBe(firstCmd.id)
-      expect(firstLists()).toBe(firstBefore + 2)
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      env.daemon.holdList.count = 1
 
-      // 2. Entire 3-attempt initial wave times out (reader unblocks with `[]`), then background retry recovers commands.
-      const secondEnv = yield* daemonShells()
-      const secondCmd = yield* secondEnv.withShell(secondEnv.directory, (shell) =>
+      const shell = yield* env.openShell(env.directory)
+      const getting = yield* shell.get(cmd.id).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* stepClockUntil(() => lists() >= before + 2)
+
+      expect((yield* Fiber.join(getting)).id).toBe(cmd.id)
+      expect(lists()).toBe(before + 2)
+    }),
+  )
+
+  it.effect("unblocks interactive readers after initial timeouts and adopts on background retry", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const cmd = yield* env.withShell(env.directory, (shell) =>
         shell.create({ shell: "/bin/sh", command: "background-retry" }),
       )
-      const secondLists = () => secondEnv.daemon.ops.filter((op) => op === "list").length
-      const secondBefore = secondLists()
-      secondEnv.daemon.holdList.count = 3
-      const secondShell = yield* secondEnv.openShell(secondEnv.directory)
-      const initialListing = yield* secondShell.list().pipe(Effect.forkChild({ startImmediately: true }))
-      yield* until(() => secondLists() === secondBefore + 1)
-      yield* settle
-      yield* TestClock.adjust("1500 millis")
-      yield* settle
-      yield* TestClock.adjust("500 millis")
-      yield* until(() => secondLists() === secondBefore + 2)
-      yield* settle
-      yield* TestClock.adjust("1500 millis")
-      yield* settle
-      yield* TestClock.adjust("1500 millis")
-      yield* until(() => secondLists() === secondBefore + 3)
-      yield* settle
-      yield* TestClock.adjust("1500 millis")
-      expect(yield* Fiber.join(initialListing)).toEqual([])
-      expect(secondLists()).toBe(secondBefore + 3)
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      env.daemon.holdList.count = 3
 
-      yield* settle
-      yield* TestClock.adjust("2 seconds")
-      yield* until(secondShell.list().pipe(Effect.map((items) => items.some((item) => item.id === secondCmd.id))))
-      expect((yield* secondShell.get(secondCmd.id)).status).toBe("running")
-      expect(secondLists()).toBe(secondBefore + 4)
-
-      // 3. An explicit daemon error reply is not retried.
-      const thirdEnv = yield* daemonShells()
-      yield* thirdEnv.withShell(thirdEnv.directory, (shell) =>
-        shell.create({ shell: "/bin/sh", command: "rejected" }),
+      const shell = yield* env.openShell(env.directory)
+      let unblocked = false
+      const initial = yield* shell.list().pipe(
+        Effect.tap(() => Effect.sync(() => (unblocked = true))),
+        Effect.forkChild({ startImmediately: true }),
       )
-      const thirdLists = () => thirdEnv.daemon.ops.filter((op) => op === "list").length
-      const thirdBefore = thirdLists()
-      thirdEnv.daemon.holdList.fail = "rejected"
-      const thirdShell = yield* thirdEnv.openShell(thirdEnv.directory)
-      expect(yield* thirdShell.list()).toEqual([])
-      expect(thirdLists()).toBe(thirdBefore + 1)
+
+      yield* stepClockUntil(() => unblocked)
+      expect(yield* Fiber.join(initial)).toEqual([])
+      expect(lists()).toBe(before + 3)
+
+      yield* stepClockUntil(() => lists() >= before + 4)
+      yield* until(shell.list().pipe(Effect.map((items) => items.some((item) => item.id === cmd.id))))
+      expect((yield* shell.get(cmd.id)).status).toBe("running")
+      expect(lists()).toBe(before + 4)
+    }),
+  )
+
+  it.effect("fails fast without retrying when the daemon explicitly rejects listing", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) => shell.create({ shell: "/bin/sh", command: "rejected" }))
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      env.daemon.holdList.fail = "rejected"
+
+      const shell = yield* env.openShell(env.directory)
+      expect(yield* shell.list()).toEqual([])
+      expect(lists()).toBe(before + 1)
+    }),
+  )
+
+  it.effect("re-lists live pipes instead of reusing an old boot snapshot when a Location opens later", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const lateDir = (yield* tmpdirScoped()).path
+      const cmdA = yield* env.withShell(env.directory, (shell) =>
+        shell.create({ shell: "/bin/sh", command: "boot-project" }),
+      )
+      const expiredLate = yield* env.withShell(lateDir, (shell) =>
+        shell.create({ shell: "/bin/sh", command: "forgotten-before-open" }),
+      )
+      const aliveLate = yield* env.withShell(lateDir, (shell) =>
+        shell.create({ shell: "/bin/sh", command: "still-alive" }),
+      )
+      const expiredProc = env.daemon.processes.find((item) => item.pipe?.metadata.id === expiredLate.id)!
+      env.daemon.exit(expiredProc.id, 0)
+
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      const locA = yield* env.openLocation(env.directory)
+      yield* Effect.addFinalizer(() => locA.close)
+      expect((yield* locA.shell.list()).map((item) => item.id)).toEqual([cmdA.id])
+      expect(lists()).toBe(before + 1)
+
+      // Advance past the short startup coalescing window and forget the exited pipe, as Shell.cleanup does later.
+      yield* TestClock.adjust("10 seconds")
+      yield* env.pty.terminatePipe(expiredProc.id)
+
+      const locLate = yield* env.openLocation(lateDir)
+      yield* Effect.addFinalizer(() => locLate.close)
+      expect((yield* locLate.shell.list()).map((item) => item.id)).toEqual([aliveLate.id])
+      expect(yield* locLate.shell.get(expiredLate.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+      expect(lists()).toBe(before + 2)
     }),
   )
 

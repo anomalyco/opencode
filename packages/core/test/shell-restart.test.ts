@@ -33,7 +33,6 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { until } from "./fixture/shell-daemon"
 import { tmpdirScoped } from "./fixture/tmpdir"
-import { settle } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 
@@ -271,7 +270,7 @@ describe("shell commands across a graceful restart", () => {
         }),
     )
 
-  it.effect("recovers a foreground shell call when the initial pipe listing times out while keeping Location boot non-blocking", () =>
+  it.effect("recovers a foreground shell call across background pipe retries while keeping Location boot non-blocking", () =>
     Effect.gen(function* () {
       const { daemon, llm, project, server } = yield* world
       let turns = 0
@@ -298,10 +297,10 @@ describe("shell commands across a graceful restart", () => {
       expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
       yield* Scope.close(first, Exit.void)
 
-      // Wedge Attempt 1 under TestClock so Location boot proves non-blocking while Attempt 1 is frozen, then advance TestClock for Retry 1.
+      // Wedge all 3 initial `list` attempts so the initial gate opens empty, while SessionRestart awaits background retry.
       const lists = () => daemon.ops.filter((op) => op === "list").length
       const before = lists()
-      daemon.holdList.count = 1
+      daemon.holdList.count = 3
 
       const second = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
@@ -309,17 +308,17 @@ describe("shell commands across a graceful restart", () => {
       const locations = Context.get(two, LocationServiceMap.Service)
       // Location boot finishes while Attempt 1 is permanently parked on TestClock.
       yield* Shell.Service.pipe(Effect.provide(locations.get(session.location)))
-      yield* until(() => lists() === before + 1)
 
       const resuming = yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions.pipe(
         Effect.forkChild({ startImmediately: true }),
       )
-      yield* settle
-      yield* TestClock.adjust("1500 millis")
-      yield* settle
-      yield* TestClock.adjust("500 millis")
+      while (lists() < before + 4) {
+        yield* Effect.promise(() => Bun.sleep(5))
+        if (lists() >= before + 4) break
+        yield* TestClock.adjust("250 millis")
+      }
       yield* Fiber.join(resuming)
-      expect(lists()).toBe(before + 2)
+      expect(lists()).toBe(before + 4)
 
       const resumed = Context.get(two, Session.Service)
       yield* until(() => turns >= 2)

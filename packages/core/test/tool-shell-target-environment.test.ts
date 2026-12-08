@@ -126,6 +126,7 @@ const run = (id: Environment.ID, workspaceID?: Workspace.ID) =>
             remove: () => Effect.void,
             release: () => Effect.void,
             recovered: Effect.void,
+            settled: Effect.void,
             isRecovering: () => false,
           }),
         watch: () => Effect.void,

@@ -3,6 +3,7 @@ export * as Shell from "./shell.js"
 import path from "path"
 import { isUtf8 } from "node:buffer"
 import {
+  Clock,
   Context,
   Deferred,
   Duration,
@@ -62,6 +63,7 @@ const RECOVERY_RETRY_DELAY = Duration.millis(500)
 const RECOVERY_RETRIES = 2
 const RECOVERY_BACKGROUND_DELAY = Duration.seconds(2)
 const RECOVERY_BACKGROUND_RETRIES = 4
+const RECOVERY_SNAPSHOT_TTL = Duration.seconds(5)
 const SPAN_COMMAND_LIMIT = 200
 const STOP_GRACE = Duration.seconds(3)
 
@@ -187,6 +189,8 @@ export interface Interface {
   readonly remove: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
   // Clears a retained shell, so the exited cap may evict it now that its call has read the result.
   readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
+  /** Waits for any in-flight daemon recovery (including bounded background retries) to settle for this Location. */
+  readonly awaitRecovery: Effect.Effect<void>
   /** Runs `effect` until it ends or the server stops, outliving this Location (e.g. a job's completion notice). */
   readonly watch: DaemonInterface["watch"]
   /** Whether the server is handing this daemon-run command over to the next one, which takes it over. */
@@ -301,6 +305,8 @@ interface Runs<E, Extra = {}> {
 interface DaemonRuns extends Runs<PersistentPty.UnavailableError | PersistentPty.RequestError> {
   /** Waits for the initial recovery wave and this Location's adoption; background retries may adopt later. */
   readonly recovered: Effect.Effect<void>
+  /** Waits for the full recovery wave (including bounded background retries) and this Location's adoption. */
+  readonly settled: Effect.Effect<void>
   readonly isRecovering: () => boolean
 }
 
@@ -632,15 +638,16 @@ export const daemonNode = makeGlobalNode({
       const scope = yield* Effect.scope
       const context = yield* Effect.context()
       const global = yield* Global.Service
-      type Place = {
-        readonly runs: DaemonRuns
-        readonly startAdopt: (pipes: ReadonlyArray<PersistentPty.PipeInfo>) => Effect.Effect<void>
+      type Flight = {
+        readonly initialGate: Deferred.Deferred<void>
+        readonly settledGate: Deferred.Deferred<void>
+        readonly createdIDs: Set<unknown>
+        readonly places: Array<(pipes: ReadonlyArray<PersistentPty.PipeInfo>) => Effect.Effect<void>>
+        pipes?: ReadonlyArray<PersistentPty.PipeInfo>
       }
-      const places = new Map<string, Place>()
-      const createdIDs = new Set<unknown>()
-      const initialGate = Deferred.makeUnsafe<void>()
-      let listed: ReadonlyArray<PersistentPty.PipeInfo> | undefined
-      let status: "idle" | "recovering" | "done" = "idle"
+      const places = new Map<string, DaemonRuns>()
+      let flight: Flight | undefined
+      let snapshot: { readonly pipes: ReadonlyArray<PersistentPty.PipeInfo>; readonly expiresAt: number } | undefined
       // Fibers run with the server's context in its scope, so a Location closing never interrupts them.
       const fork = (effect: Effect.Effect<void>) =>
         effect.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.setContext(context))
@@ -673,75 +680,82 @@ export const daemonNode = makeGlobalNode({
         }
       }
 
-      const adoptAll = (rawPipes: ReadonlyArray<PersistentPty.PipeInfo>) =>
+      const adoptAll = (current: Flight, rawPipes: ReadonlyArray<PersistentPty.PipeInfo>) =>
         Effect.gen(function* () {
-          const pipes = rawPipes.filter((pipe) => !createdIDs.has(pipe.metadata.id))
-          listed = pipes
-          for (const place of places.values()) yield* place.startAdopt(pipes)
-          yield* Deferred.succeed(initialGate, undefined)
+          const pipes = rawPipes.filter((pipe) => !current.createdIDs.has(pipe.metadata.id))
+          const now = yield* Clock.currentTimeMillis
+          current.pipes = pipes
+          snapshot = { pipes, expiresAt: now + Duration.toMillis(RECOVERY_SNAPSHOT_TTL) }
+          if (flight === current) flight = undefined
+          for (const startAdopt of current.places) yield* startAdopt(pipes)
+          current.places.length = 0
+          yield* Deferred.succeed(current.initialGate, undefined)
+          yield* Deferred.succeed(current.settledGate, undefined)
         }).pipe(Effect.uninterruptible)
 
       const isTimedOut = (error: PersistentPty.UnavailableError | PersistentPty.RequestError) =>
         error.timedOut === true
       const listOnce = pty.listPipes({ timeout: RECOVERY_TIMEOUT })
 
-      const recover = Effect.gen(function* () {
-        const initial = yield* Effect.result(
-          listOnce.pipe(
-            Effect.retry({
-              times: RECOVERY_RETRIES,
-              schedule: Schedule.exponential(RECOVERY_RETRY_DELAY, 3),
-              while: isTimedOut,
+      const recover = (current: Flight) =>
+        Effect.gen(function* () {
+          const initial = yield* Effect.result(
+            listOnce.pipe(
+              Effect.retry({
+                times: RECOVERY_RETRIES,
+                schedule: Schedule.exponential(RECOVERY_RETRY_DELAY, 3),
+                while: isTimedOut,
+              }),
+            ),
+          )
+          if (Result.isSuccess(initial)) {
+            yield* adoptAll(current, initial.success)
+            return
+          }
+          const retryInBackground = isTimedOut(initial.failure)
+          yield* Effect.logWarning(
+            retryInBackground
+              ? "failed to list shell commands to recover; retrying in background"
+              : "failed to list shell commands to recover",
+            { error: initial.failure.message },
+          )
+          yield* Deferred.succeed(current.initialGate, undefined)
+          if (!retryInBackground) return
+          yield* Effect.sleep(RECOVERY_BACKGROUND_DELAY)
+          const later = yield* Effect.result(
+            listOnce.pipe(
+              Effect.retry({
+                times: RECOVERY_BACKGROUND_RETRIES - 1,
+                schedule: Schedule.exponential(Duration.times(RECOVERY_BACKGROUND_DELAY, 2)),
+                while: isTimedOut,
+              }),
+            ),
+          )
+          if (Result.isSuccess(later)) {
+            yield* adoptAll(current, later.success)
+            return
+          }
+          yield* Effect.logWarning("failed to recover shell commands after background retries", {
+            error: later.failure.message,
+          })
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              if (flight === current) flight = undefined
+              current.createdIDs.clear()
+              current.places.length = 0
+              yield* Deferred.succeed(current.initialGate, undefined)
+              yield* Deferred.succeed(current.settledGate, undefined)
             }),
           ),
         )
-        if (Result.isSuccess(initial)) {
-          yield* adoptAll(initial.success)
-          return
-        }
-        const retryInBackground = isTimedOut(initial.failure)
-        yield* Effect.logWarning(
-          retryInBackground
-            ? "failed to list shell commands to recover; retrying in background"
-            : "failed to list shell commands to recover",
-          { error: initial.failure.message },
-        )
-        yield* Deferred.succeed(initialGate, undefined)
-        if (!retryInBackground) return
-        yield* Effect.sleep(RECOVERY_BACKGROUND_DELAY)
-        const later = yield* Effect.result(
-          listOnce.pipe(
-            Effect.retry({
-              times: RECOVERY_BACKGROUND_RETRIES - 1,
-              schedule: Schedule.exponential(Duration.times(RECOVERY_BACKGROUND_DELAY, 2)),
-              while: isTimedOut,
-            }),
-          ),
-        )
-        if (Result.isSuccess(later)) {
-          yield* adoptAll(later.success)
-          return
-        }
-        yield* Effect.logWarning("failed to recover shell commands after background retries", {
-          error: later.failure.message,
-        })
-      }).pipe(
-        Effect.ensuring(
-          Effect.gen(function* () {
-            status = "done"
-            createdIDs.clear()
-            yield* Deferred.succeed(initialGate, undefined)
-          }),
-        ),
-      )
 
       const at = Effect.fnUntraced(function* (location: Location.Interface) {
         const key = `${location.directory}\0${location.workspaceID ?? ""}`
         const existing = places.get(key)
-        if (existing) return existing.runs
+        if (existing) return existing
         const outputDir = path.join(global.data, DIRECTORY, location.project.id)
         const adopted = Deferred.makeUnsafe<void>()
-        const isRecovering = () => (status === "recovering" || listed !== undefined) && !Deferred.isDoneUnsafe(adopted)
         const placed = makeRunPool({
           location,
           bus,
@@ -749,7 +763,7 @@ export const daemonNode = makeGlobalNode({
           persistent: true,
           lost: "Command was killed: the process daemon stopped",
           start: (input) => {
-            if (status === "recovering") createdIDs.add(input.info.id)
+            if (flight) flight.createdIDs.add(input.info.id)
             return pty
               .createPipe({
                 program: input.info.shell,
@@ -763,40 +777,56 @@ export const daemonNode = makeGlobalNode({
               .pipe(Effect.map(wrapPipe))
           },
         })
-        let adopting = false
         const startAdopt = (pipes: ReadonlyArray<PersistentPty.PipeInfo>) =>
-          Effect.suspend(() => {
-            if (adopting) return Effect.void
-            adopting = true
-            return fork(
-              placed.adopt(pipes, wrapPipe, outputDir).pipe(
-                Effect.ensuring(Deferred.succeed(adopted, undefined)),
-                Effect.uninterruptible,
-              ),
-            ).pipe(Effect.asVoid)
-          })
-        const place: Place = {
-          startAdopt,
-          runs: {
+          fork(
+            placed.adopt(pipes, wrapPipe, outputDir).pipe(
+              Effect.ensuring(Deferred.succeed(adopted, undefined)),
+              Effect.uninterruptible,
+            ),
+          ).pipe(Effect.asVoid)
+        const now = yield* Clock.currentTimeMillis
+        if (snapshot && now < snapshot.expiresAt) {
+          const awaitAdopted = Deferred.await(adopted)
+          const runs: DaemonRuns = {
             ...placed.runs,
-            recovered: Effect.gen(function* () {
-              if (Deferred.isDoneUnsafe(adopted)) return
-              yield* Deferred.await(initialGate)
-              if (listed !== undefined) yield* Deferred.await(adopted)
-            }),
-            isRecovering,
-          },
+            recovered: awaitAdopted,
+            settled: awaitAdopted,
+            isRecovering: () => !Deferred.isDoneUnsafe(adopted),
+          }
+          places.set(key, runs)
+          yield* startAdopt(snapshot.pipes)
+          return runs
         }
-        places.set(key, place)
-        if (listed !== undefined) {
-          yield* startAdopt(listed)
-          return place.runs
+        snapshot = undefined
+        let active = flight
+        let startFlight = false
+        if (!active) {
+          active = {
+            initialGate: Deferred.makeUnsafe<void>(),
+            settledGate: Deferred.makeUnsafe<void>(),
+            createdIDs: new Set(),
+            places: [],
+          }
+          flight = active
+          startFlight = true
         }
-        if (status === "idle") {
-          status = "recovering"
-          yield* fork(recover)
+        const current = active
+        const awaitWave = (gate: Deferred.Deferred<void>) =>
+          Effect.gen(function* () {
+            if (Deferred.isDoneUnsafe(adopted)) return
+            yield* Deferred.await(gate)
+            if (current.pipes !== undefined) yield* Deferred.await(adopted)
+          })
+        const runs: DaemonRuns = {
+          ...placed.runs,
+          recovered: awaitWave(current.initialGate),
+          settled: awaitWave(current.settledGate),
+          isRecovering: () => !Deferred.isDoneUnsafe(adopted) && (flight === current || current.pipes !== undefined),
         }
-        return place.runs
+        current.places.push(startAdopt)
+        places.set(key, runs)
+        if (startFlight) yield* fork(recover(current))
+        return runs
       }, Effect.uninterruptible)
 
       return Daemon.of({
@@ -1138,6 +1168,7 @@ const layer = () =>
         output,
         remove: Effect.fn("Shell.remove")((id: Shell.ID) => withRun(id, (_run, pool) => pool.remove(id))),
         release: Effect.fn("Shell.release")((id: Shell.ID) => withRun(id, (_run, pool) => pool.release(id))),
+        awaitRecovery: daemonRuns ? daemonRuns.settled : Effect.void,
         watch: daemon.watch,
         handoffPrepared: (id) =>
           daemon.handoffPrepared() &&
