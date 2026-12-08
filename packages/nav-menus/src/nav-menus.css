@@ -131,9 +131,7 @@
       }
     }
 
-    &:active {
-      scale: 0.98;
-    }
+    /* A press shows only in the fill and ring above: the card keeps its size and place. */
   }
 
   /* The thumbnail: 38 × 28; its inline-end edge is the divider. */
@@ -199,10 +197,6 @@
     [role="menuitem"],
     [data-slot="thumb"] {
       transition: none !important;
-    }
-
-    [role="menuitem"]:active {
-      scale: none;
     }
   }
 }

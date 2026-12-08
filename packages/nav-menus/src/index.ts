@@ -385,6 +385,8 @@ export function installNavMenus(options: NavMenusOptions = {}) {
     const before = item.dataset.restore
       ? JSON.parse(item.dataset.restore)
       : [text.firstChild?.textContent, note.textContent]
+    // The row keeps its width while the shorter "Copied" shows; a longer "Couldn't copy" may widen it.
+    if (!item.dataset.restore) item.style.minWidth = `${item.getBoundingClientRect().width}px`
     item.dataset.restore = JSON.stringify(before)
     item.dataset.state = state
     text.firstChild!.textContent = label
@@ -401,6 +403,7 @@ export function installNavMenus(options: NavMenusOptions = {}) {
         note.textContent = before[1]
         delete item.dataset.state
         delete item.dataset.restore
+        item.style.removeProperty("min-width")
         timers.delete(item)
       }, 1500),
     )
