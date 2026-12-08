@@ -579,6 +579,33 @@ pub fn experimental_session_wait(input: &ExperimentalSessionWaitInput) -> Call<(
     call
 }
 
+/// `GET /api/experimental/session/:sessionID/context/usage` (`contextUsage`)
+pub fn experimental_session_context_usage(
+    input: &ExperimentalSessionContextUsageInput,
+) -> Call<ExperimentalSessionContextUsageOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404, 500]);
+    call.path = format!("/api/experimental/session/{}/context/usage", call.param(&input.session_id));
+    if let Some(value) = &input.top_items {
+        call.query("topItems", value);
+    }
+    if let Some(value) = &input.include_text {
+        call.query("includeText", value);
+    }
+    call
+}
+
+/// `GET /api/experimental/session/:sessionID/context/raw` (`contextRaw`)
+pub fn experimental_session_context_raw(
+    input: &ExperimentalSessionContextRawInput,
+) -> Call<ExperimentalSessionContextRawOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404, 500]);
+    call.path = format!("/api/experimental/session/{}/context/raw", call.param(&input.session_id));
+    if let Some(value) = &input.include_prompt {
+        call.query("includePrompt", value);
+    }
+    call
+}
+
 /// `GET /api/experimental/session/:sessionID/instructions/entries` (`instructions.entry.list`)
 pub fn experimental_session_instructions_entry_list(
     input: &ExperimentalSessionInstructionsEntryListInput,
@@ -2675,6 +2702,21 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.session.wait" => Some((|| {
             Ok(experimental_session_wait(&ExperimentalSessionWaitInput { session_id: field(input, "sessionID")? })
                 .cast())
+        })()),
+        "experimental.session.contextUsage" => Some((|| {
+            Ok(experimental_session_context_usage(&ExperimentalSessionContextUsageInput {
+                session_id: field(input, "sessionID")?,
+                top_items: field(input, "topItems")?,
+                include_text: field(input, "includeText")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.contextRaw" => Some((|| {
+            Ok(experimental_session_context_raw(&ExperimentalSessionContextRawInput {
+                session_id: field(input, "sessionID")?,
+                include_prompt: field(input, "includePrompt")?,
+            })
+            .cast())
         })()),
         "experimental.session.instructions.entry.list" => Some((|| {
             Ok(experimental_session_instructions_entry_list(&ExperimentalSessionInstructionsEntryListInput {
