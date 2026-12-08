@@ -1368,7 +1368,10 @@ impl State {
         let read = HeadRead::take(self, session, head.read);
         let pages = match result {
             Ok(pages) => pages,
-            Err(error) => return self.evict_missing(&error),
+            Err(error) => {
+                self.abandon_reattach(session);
+                return self.evict_missing(&error);
+            }
         };
         let Some(read) = read else { return };
         let reread = self.incarnation(session) != head.incarnation || self.publish_head(session, read, pages);
@@ -1376,6 +1379,18 @@ impl State {
             self.invalidate_key(head.ticket.key);
             effects.push(Effect::Messages(head.session));
         }
+    }
+
+    /// After a failed read of the newest page that `End` started, the page it was to replace is not the tail: it goes,
+    /// keeping this client's unsent submissions, and the next read starts over.
+    fn abandon_reattach(&mut self, session: &SessionID) {
+        let outbox = &self.outbox;
+        let Some(record) = self.sessions.get_mut(session).filter(|record| record.reattaching) else { return };
+        record.reattaching = false;
+        if let Some(transcript) = &mut record.transcript {
+            transcript.retain(|item| outbox.contains(item.id()));
+        }
+        self.touch(session, Touched::SHAPE);
     }
 
     /// Upserts one projected message (the `session.model.selected` read), unless a head read dropped the row as older
