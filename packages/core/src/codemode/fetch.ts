@@ -15,6 +15,7 @@ type Init = {
   readonly method?: string
   readonly headers?: Record<string, string> | Array<[string, string]>
   readonly body?: string | Uint8Array<ArrayBuffer> | URLSearchParams | Blob
+  readonly redirect?: "follow" | "manual" | "error"
 }
 
 const fetch = (input: string | URL, given: Init = {}) =>
@@ -62,7 +63,8 @@ const fetch = (input: string | URL, given: Init = {}) =>
           Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
         ),
       )
-    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops.
+    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops. A "manual"
+    // redirect returns the redirect response itself, as Bun's and Node's fetch do.
     const check = (next: string) =>
       permission.assertNotDenied({
         action: "webfetch",
@@ -81,9 +83,11 @@ const fetch = (input: string | URL, given: Init = {}) =>
         catch: (error) => error,
       })
       const location = response.headers.get("location")
-      if (!redirectStatuses.has(response.status) || location === null)
+      if (!redirectStatuses.has(response.status) || location === null || init.redirect === "manual")
         return streamingResponse(response, redirects > 0)
       yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
+      if (init.redirect === "error")
+        return yield* Effect.fail(new TypeError(`fetch got a redirect from ${target} with redirect: "error".`))
       if (redirects >= MAX_REDIRECTS)
         return yield* Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
       const next = new URL(location, target)
