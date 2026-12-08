@@ -875,11 +875,11 @@ export const layer = (options?: Options) =>
       }
 
       const makeEntry = (name: ServerName, config: Mcp.ServerConfig, started: number): ServerEntry => {
-        // Local servers run on this Location's execution plane, so only Locations on the host share them.
+        // Remote servers share unless they opt out. Local servers run on this Location's execution plane, so
+        // only Locations on the host share them, and only when they opt in.
         const pooled =
-          config.pool === true &&
           config.protocol !== "legacy" &&
-          (config.type === "remote" || environment.local === true)
+          (config.type === "remote" ? config.pool !== false : config.pool === true && environment.local === true)
         const base: Omit<McpConnection.Input, "endpointLoads" | "shared" | "spec"> = {
           authProvider: Effect.suspend(() =>
             selectCredential(name, entry).pipe(
