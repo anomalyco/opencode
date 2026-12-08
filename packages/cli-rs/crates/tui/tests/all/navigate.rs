@@ -37,7 +37,6 @@ fn fake(messages: Vec<Value>, older: Arc<AtomicUsize>, failing: Arc<AtomicBool>)
                 let next = (start > 0).then(|| start.to_string());
                 (200, json!({ "data": page, "cursor": { "next": next } }))
             }
-            "GET" if path == format!("{session}/permission") => (200, json!({ "data": [] })),
             _ => support::not_found(),
         }
     })
@@ -909,8 +908,12 @@ fn freed_rows_go_back_to_the_system_once_the_reader_stops() {
     let start = runs();
     page_to_end(&h, "pagedown");
     assert_eq!(runs(), start, "a release while the rows drop");
-    h.app.advance(Duration::from_secs(2));
-    assert_eq!(runs(), start + 1, "no release once the drops stopped");
+    h.app.advance(Duration::from_millis(1500));
+    h.press("x");
+    h.app.advance(Duration::from_millis(1500));
+    assert_eq!(runs(), start, "a release within 2 s of a key");
+    h.app.advance(Duration::from_millis(500));
+    assert_eq!(runs(), start + 1, "no release once the drops and keys stopped");
     page_to_end(&h, "pageup");
     h.app.advance(Duration::from_secs(2));
     assert_eq!(runs(), start + 1, "a second release within 30 s of the first");

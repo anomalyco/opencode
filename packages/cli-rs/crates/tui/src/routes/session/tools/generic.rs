@@ -19,7 +19,13 @@ struct Inner {
     entries: RefCell<Option<Details>>,
 }
 
-type Details = (Vec<(String, String)>, String);
+/// The inputs as shown, and the output as the call returned it, stripped only to show it.
+struct Details {
+    inputs: Vec<(String, String)>,
+    output: String,
+    /// Whether anything is left of the output to show.
+    shows_output: bool,
+}
 
 impl Generic {
     pub fn new(cx: &Context<'_>) -> Self {
@@ -54,8 +60,8 @@ impl Generic {
     pub fn update(&self, _cx: &Context<'_>, props: &Props<'_>) {
         let inner = &self.0;
         inner.expanded.key(format!("details {}", props.part.id));
-        let output = strip_ansi_sequences(props.output.as_deref().unwrap_or_default().trim());
-        let entries: Vec<(String, String)> = props
+        let output = props.output.as_deref().unwrap_or_default();
+        let inputs: Vec<(String, String)> = props
             .input
             .iter()
             .map(|(key, value)| {
@@ -66,19 +72,25 @@ impl Generic {
                 (key.clone(), value)
             })
             .collect();
+        // A change to another part of the message updates this row too: an output that stayed is compared, not
+        // copied and stripped again.
+        let same =
+            inner.entries.borrow().as_ref().is_some_and(|shown| shown.inputs == inputs && shown.output == output);
+        if !same {
+            let shows_output = !shown_output(output).is_empty();
+            *inner.entries.borrow_mut() = Some(Details { inputs, output: output.to_owned(), shows_output });
+            inner.paint();
+        }
         let status = props.status();
         let tool = props.part.name.as_str();
+        let details = inner.entries.borrow();
+        let details = details.as_ref().expect("the details");
         inner.inline.set(Inline {
             spinner: matches!(status, Status::Streaming | Status::Running),
             text: call_summary(tool, props.input.iter()),
-            clickable: !entries.is_empty() || !output.is_empty(),
+            clickable: !details.inputs.is_empty() || details.shows_output,
             ..Inline::new(props, if status == Status::Error { "✗" } else { "✓" }, tool, status == Status::Completed)
         });
-        let next = Some((entries, output));
-        if *inner.entries.borrow() != next {
-            *inner.entries.borrow_mut() = next;
-            inner.paint();
-        }
     }
 }
 
@@ -90,12 +102,13 @@ impl Inner {
             return;
         }
         let entries = self.entries.borrow();
-        let Some((inputs, output)) = entries.as_ref() else { return };
+        let Some(Details { inputs, output, .. }) = entries.as_ref() else { return };
+        let output = shown_output(output);
         let theme = self.theme.get();
         let rows = inputs
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
-            .chain((!output.is_empty()).then_some(("output", output.as_str())));
+            .chain((!output.is_empty()).then_some(("output", &*output)));
         for (key, value) in rows {
             self.details.add(
                 &View::new(&self.app)
@@ -105,4 +118,13 @@ impl Inner {
             );
         }
     }
+}
+
+/// The output as the row shows it: [`strip_ansi_sequences`] copies only an output with escape sequences in it.
+fn shown_output(output: &str) -> std::borrow::Cow<'_, str> {
+    let output = output.trim();
+    if output.contains(['\x1b', '\u{9b}', '\u{90}', '\u{98}', '\u{9d}', '\u{9e}', '\u{9f}']) {
+        return strip_ansi_sequences(output).into();
+    }
+    output.into()
 }

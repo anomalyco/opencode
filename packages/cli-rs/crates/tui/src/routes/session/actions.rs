@@ -2,15 +2,17 @@
 
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    ExperimentalSessionExportInput, ExperimentalSessionWaitInput, ModelRef, PromptAgentAttachment,
-    PromptFileAttachment, PromptFileSource, PromptMention, PromptSkillAttachment, ProviderID, SessionInboxCancelInput,
-    SessionInboxInfo, SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction,
-    SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
+    ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, MediaHash,
+    MessageListInputType, ModelRef, PromptAgentAttachment, PromptFileAttachment, PromptFileSource, PromptMention,
+    PromptSkillAttachment, ProviderID, SessionInboxCancelInput, SessionInboxInfo, SessionInfo, SessionInterruptInput,
+    SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageUser, SessionRevertClearInput,
+    SessionRevertStageInput, SessionUpdateInput,
 };
-use opencode_store::State;
 use opencode_ui::keymap::Slash;
 
 use super::find_view::{self, FindInner};
+use super::history::{self, Scan};
+use super::messages::images::media_hash;
 use super::scroll;
 use crate::dialogs::{export, fork, rename, timeline};
 use crate::prelude::*;
@@ -213,65 +215,11 @@ impl Inner {
     /// `session.undo`: takes back the last prompt. A prompt still in the inbox is cancelled; a delivered one is
     /// interrupted, waited for, and reverted to. Either way its text goes back into the composer.
     fn undo(&self, tui: &Tui, _: Option<&str>) {
-        let found = tui.data.read(|state| {
-            let message = before_revert(state, &self.session).iter().rev().find_map(|message| match message {
-                SessionMessageInfo::User(user) if !user.text.trim().is_empty() => Some(user.clone()),
-                _ => None,
-            })?;
-            let pending = state
-                .pending(&self.session)
-                .iter()
-                .any(|item| matches!(item, SessionInboxInfo::User(user) if user.id == message.id));
-            Some((message, pending))
-        });
+        let scan = tui.data.read(|state| Scan::of(state, &self.session, prompt));
         tui.dialogs.clear();
-        let Some((message, pending)) = found else {
-            tui.toasts.show(ToastOptions::new(Variant::Error, "Nothing to undo").duration(Duration::from_millis(3000)));
-            return;
-        };
-        let client = tui.data.client().clone();
         let session = self.session.clone();
-        let target = self.session.clone();
-        let prompt = restored(
-            &tui.app,
-            projected(&message.text, message.files.as_deref(), message.agents.as_deref(), message.skills.as_deref()),
-        );
-        let SessionMessageUser { id, .. } = message;
-        if pending {
-            tui.app.spawn(
-                async move {
-                    let input = SessionInboxCancelInput { session_id: session, inbox_id: id };
-                    client.session_inbox_cancel(&input).await
-                },
-                bind!(tui, |tui, _, result| {
-                    match result {
-                        Ok(()) => append_prompt(&tui, &target, prompt.clone(), false),
-                        Err(error) => tui.toasts.show(
-                            ToastOptions::new(Variant::Error, error.to_string())
-                                .title("Failed to delete pending prompt"),
-                        ),
-                    }
-                }),
-            );
-            return;
-        }
-        tui.app.spawn(
-            async move {
-                client.session_interrupt(&SessionInterruptInput { session_id: session.clone(), resume: None }).await?;
-                client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session.clone() }).await?;
-                client
-                    .session_revert_stage(&SessionRevertStageInput { session_id: session, message_id: id, files: None })
-                    .await
-            },
-            bind!(tui, |tui, _, result| {
-                match result {
-                    Ok(_) => append_prompt(&tui, &target, prompt.clone(), true),
-                    Err(error) => tui.toasts.show(
-                        ToastOptions::new(Variant::Error, error.tui_message()).duration(Duration::from_millis(5000)),
-                    ),
-                }
-            }),
-        );
+        let kind = Some(MessageListInputType::User);
+        history::answer(tui, &self.session, scan, kind, prompt, move |tui, message| take_back(tui, session, message));
     }
 
     fn redo(&self, tui: &Tui, _: Option<&str>) {
@@ -295,15 +243,17 @@ impl Inner {
 
     /// `messages.copy`: the last reply's text, or the last completed compaction's summary.
     fn copy_last(&self, tui: &Tui, _: Option<&str>) {
-        let text = tui.data.read(|state| last_reply(before_revert(state, &self.session)));
+        let scan = tui.data.read(|state| Scan::of(state, &self.session, reply));
         tui.dialogs.clear();
-        let message = match text {
-            None => Err("No assistant messages found"),
-            Some(text) if text.is_empty() => Err("No text content found in last assistant message"),
-            Some(text) if tui.app.copy_to_clipboard(&text) => Ok("Message copied to clipboard!"),
-            Some(_) => Err("Failed to copy to clipboard"),
-        };
-        toast(tui, message);
+        history::answer(tui, &self.session, scan, None, reply, |tui, text| {
+            let message = match text {
+                None => Err("No assistant messages found"),
+                Some(text) if text.is_empty() => Err("No text content found in last assistant message"),
+                Some(text) if tui.app.copy_to_clipboard(&text) => Ok("Message copied to clipboard!"),
+                Some(_) => Err("Failed to copy to clipboard"),
+            };
+            toast(tui, message);
+        });
     }
 
     fn copy_id(&self, tui: &Tui, _: Option<&str>) {
@@ -399,19 +349,69 @@ impl Inner {
     }
 }
 
-/// `messagesBeforeRevert`: the messages before the staged revert, if any.
-fn before_revert<'a>(state: &'a State, session: &SessionID) -> &'a [SessionMessageInfo] {
-    let messages = state.messages(session);
-    let Some(revert) = state.session(session).and_then(|info| info.revert.as_ref()) else { return messages };
-    match messages.iter().position(|message| message.id() == revert.message_id.as_str()) {
-        Some(index) => &messages[..index],
-        None => messages,
+/// The prompt `session.undo` takes back: a user message with text.
+pub(super) fn prompt(message: &SessionMessageInfo) -> Option<SessionMessageUser> {
+    match message {
+        SessionMessageInfo::User(user) if !user.text.trim().is_empty() => Some(user.clone()),
+        _ => None,
     }
 }
 
-/// The text `messages.copy` copies: `None` without a reply, empty for a reply with no text.
-fn last_reply(messages: &[SessionMessageInfo]) -> Option<String> {
-    messages.iter().rev().find_map(|message| match message {
+/// Takes back `message`, the last prompt before the staged revert, if any.
+fn take_back(tui: &Tui, session: SessionID, message: Option<SessionMessageUser>) {
+    let Some(message) = message else {
+        tui.toasts.show(ToastOptions::new(Variant::Error, "Nothing to undo").duration(Duration::from_millis(3000)));
+        return;
+    };
+    let pending = tui.data.read(|state| {
+        state.pending(&session).iter().any(|item| matches!(item, SessionInboxInfo::User(user) if user.id == message.id))
+    });
+    let client = tui.data.client().clone();
+    let target = session.clone();
+    let prompt = restored(
+        &tui.app,
+        projected(&message.text, message.files.as_deref(), message.agents.as_deref(), message.skills.as_deref()),
+    );
+    let SessionMessageUser { id, .. } = message;
+    if pending {
+        tui.app.spawn(
+            async move {
+                let input = SessionInboxCancelInput { session_id: session, inbox_id: id };
+                client.session_inbox_cancel(&input).await
+            },
+            bind!(tui, |tui, _, result| {
+                match result {
+                    Ok(()) => append_prompt(&tui, &target, prompt.clone(), false),
+                    Err(error) => tui.toasts.show(
+                        ToastOptions::new(Variant::Error, error.to_string()).title("Failed to delete pending prompt"),
+                    ),
+                }
+            }),
+        );
+        return;
+    }
+    tui.app.spawn(
+        async move {
+            client.session_interrupt(&SessionInterruptInput { session_id: session.clone(), resume: None }).await?;
+            client.experimental_session_wait(&ExperimentalSessionWaitInput { session_id: session.clone() }).await?;
+            client
+                .session_revert_stage(&SessionRevertStageInput { session_id: session, message_id: id, files: None })
+                .await
+        },
+        bind!(tui, |tui, _, result| {
+            match result {
+                Ok(_) => append_prompt(&tui, &target, prompt.clone(), true),
+                Err(error) => tui
+                    .toasts
+                    .show(ToastOptions::new(Variant::Error, error.tui_message()).duration(Duration::from_millis(5000))),
+            }
+        }),
+    );
+}
+
+/// The text `messages.copy` copies from `message`: a reply's text, maybe empty, or a completed compaction's summary.
+pub(super) fn reply(message: &SessionMessageInfo) -> Option<String> {
+    match message {
         SessionMessageInfo::Assistant(assistant) => Some(
             assistant
                 .content
@@ -431,11 +431,15 @@ fn last_reply(messages: &[SessionMessageInfo]) -> Option<String> {
             Some(compaction.summary.trim().to_owned())
         }
         _ => None,
-    })
+    }
 }
 
 /// Append the restored input to the composer or, when unmounted, to its saved draft.
 pub(crate) fn append_prompt(tui: &Tui, session: &SessionID, prompt: Value, redoable: bool) {
+    if has_refs(&prompt) {
+        let session = session.clone();
+        return read_back(tui, prompt, move |tui, prompt| append_prompt(tui, &session, prompt, redoable));
+    }
     let drafts = &tui.prompt.drafts;
     let mounted = tui.prompt.current.borrow().upgrade().filter(|inner| inner.session.as_ref() == Some(session));
     let before =
@@ -455,6 +459,55 @@ pub(crate) fn append_prompt(tui: &Tui, session: &SessionID, prompt: Value, redoa
     } else {
         drafts.save(Some(session), Draft { prompt, cursor: u32::MAX });
     }
+}
+
+fn has_refs(prompt: &Value) -> bool {
+    prompt["files"]
+        .as_array()
+        .is_some_and(|files| files.iter().any(|file| file["uri"].as_str().is_some_and(|uri| media_hash(uri).is_some())))
+}
+
+/// Calls `then` with `prompt` once each of its `media:` files is read back into a `data:` URI (`restoredPromptInput`):
+/// a draft then keeps its bytes after the server releases the blob (an inbox cancel, or a committed revert), and the
+/// composer previews and resends it like a pasted image. A file whose read fails is left out.
+pub(crate) fn read_back(tui: &Tui, mut prompt: Value, then: impl FnOnce(&Tui, Value) + 'static) {
+    let refs: Vec<String> = prompt["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| media_hash(file["uri"].as_str()?).map(str::to_owned))
+        .collect();
+    if refs.is_empty() {
+        return then(tui, prompt);
+    }
+    let client = tui.data.client().clone();
+    let reads = refs.into_iter().map(move |hash| {
+        let client = client.clone();
+        async move {
+            use base64::Engine;
+            let bytes = client.experimental_media_get(&ExperimentalMediaGetInput { hash: MediaHash(hash) }).await;
+            bytes.ok().map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+        }
+    });
+    tui.app.spawn(
+        futures_util::future::join_all(reads),
+        bind!(tui, |tui, _, mut read| {
+            read.reverse();
+            if let Some(files) = prompt["files"].as_array_mut() {
+                files.retain_mut(|file| {
+                    if file["uri"].as_str().and_then(media_hash).is_none() {
+                        return true;
+                    }
+                    let Some(data) = read.pop().flatten() else { return false };
+                    let mime = file.as_object_mut().and_then(|file| file.remove("mime"));
+                    let mime = mime.as_ref().and_then(Value::as_str).unwrap_or("application/octet-stream");
+                    file["uri"] = Value::String(format!("data:{mime};base64,{data}"));
+                    true
+                });
+            }
+            then(&tui, prompt)
+        }),
+    );
 }
 
 /// Join prompts with a blank line and shift mention ranges by the preceding cursor offset. The result opens in normal
@@ -538,10 +591,13 @@ pub(crate) fn projected(
     let files = files.unwrap_or_default().iter().map(|file| {
         let uri = match &file.source {
             PromptFileSource::Uri(source) => source.uri.clone(),
-            _ => format!("data:{};base64,{}", file.mime, file.data.as_str()),
+            _ => crate::routes::session::messages::images::attachment_uri(file),
         };
+        // A `media:` ref keeps its type for [`read_back`].
+        let mime = media_hash(&uri).map(|_| Value::String(file.mime.clone()));
         let fields = vec![
             ("uri", Some(Value::String(uri))),
+            ("mime", mime),
             ("name", file.name.clone().map(Value::String)),
             ("description", file.description.clone().map(Value::String)),
         ];
