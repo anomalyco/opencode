@@ -427,6 +427,12 @@ impl State {
         session.family.iter().map(|member| self.session(member).map_or(0.0, |info| info.cost)).sum()
     }
 
+    /// The cursor of the page before the loaded messages of `session`, while older ones remain: a
+    /// `session.message.list` from it, of any type, lists what the loaded messages leave out.
+    pub fn older_messages(&self, session: &(impl AsRef<str> + ?Sized)) -> Option<&str> {
+        self.sessions.get(session.as_ref())?.cursor.as_deref()
+    }
+
     pub fn status(&self, id: &(impl AsRef<str> + ?Sized)) -> SessionStatus {
         self.sessions.get(id.as_ref()).and_then(|session| session.status).unwrap_or(SessionStatus::Idle)
     }
