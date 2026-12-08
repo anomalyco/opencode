@@ -236,7 +236,7 @@ const description = (full: boolean, repl: boolean) =>
       ? [
           "A script past its timeout (default 2 minutes) moves to the background and keeps running; `background: true` starts it there. Its result later arrives as a <background-result> message, waking this session even after your turn ends. Meanwhile do other work or end your turn; don't poll, sleep, or run it again.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
-          "Put multi-line text in an input block, read as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
+          "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
           "Run `npm run ${task}` from C:\\work\\app",
           "END",
