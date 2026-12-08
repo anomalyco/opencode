@@ -1,35 +1,15 @@
-import { afterEach, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import type { ProgramResume } from "@opentui/core"
 import path from "node:path"
-import { createProgramResume, resumeCommand, withProgramResumeToken } from "../../src/context/program-resume"
+import { createProgramResume, resumeCommand } from "../../src/context/program-resume"
 import type { Route } from "../../src/context/route"
 
 const token = "dummy-token-replace-me"
-const original = process.env.OSC7577_TOKEN
 
-afterEach(() => {
-  if (original === undefined) delete process.env.OSC7577_TOKEN
-  else process.env.OSC7577_TOKEN = original
-})
-
-test("gives the token to the renderer only while it is created", () => {
-  delete process.env.OSC7577_TOKEN
-  expect(withProgramResumeToken(token, () => process.env.OSC7577_TOKEN)).toBe(token)
-  expect(process.env.OSC7577_TOKEN).toBeUndefined()
-  expect(() =>
-    withProgramResumeToken(token, () => {
-      throw new Error("setup failed")
-    }),
-  ).toThrow("setup failed")
-  expect(process.env.OSC7577_TOKEN).toBeUndefined()
-  expect(withProgramResumeToken(undefined, () => "OSC7577_TOKEN" in process.env)).toBe(false)
-})
-
-// withProgramResumeToken depends on createCliRenderer constructing the renderer, which reads the token, before its
-// first await. This runs a real renderer on a child's stdout, so an OpenTUI change there fails here instead of
-// silently stopping reports. It also checks that the clear exit() sends just before destroying the renderer is
-// written, or a TUI the user quit would come back after the next terminal restart.
-test("a renderer created with the token reports a signed command, and the clear on quit is written", async () => {
+// A real renderer on a child's stdout, without the token in its environment, given the token the way the TUI does.
+// It also checks that the clear exit() sends just before destroying the renderer is written, or a TUI the user quit
+// would come back after the next terminal restart.
+test("a renderer given the token reports a signed command, and the clear on quit is written", async () => {
   const child = Bun.spawn(
     [process.execPath, path.join(import.meta.dir, "../fixture/program-resume-renderer.ts"), token],
     {

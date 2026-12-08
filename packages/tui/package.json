@@ -24,8 +24,7 @@
     "./util/form": "./src/util/form.ts",
     "./logo": "./src/logo.ts",
     "./component/spinner": "./src/component/spinner.tsx",
-    "./component/spinner-renderable": "./src/component/spinner-renderable.ts",
-    "./program-resume": "./src/context/program-resume.ts"
+    "./component/spinner-renderable": "./src/component/spinner-renderable.ts"
   },
   "imports": {
     "#attention-sounds": {

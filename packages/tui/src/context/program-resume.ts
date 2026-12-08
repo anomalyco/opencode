@@ -10,19 +10,6 @@ export type ProgramResumeInput = Readonly<{
   standalone: boolean
 }>
 
-// OpenTUI reads OSC7577_TOKEN when it constructs a renderer, but the CLI keeps the token out of process.env so that
-// nothing OpenCode starts inherits it. This puts it back only while createCliRenderer runs synchronously, which covers
-// the constructor: it runs before the first await.
-export function withProgramResumeToken<T>(token: string | undefined, create: () => T): T {
-  if (token === undefined) return create()
-  process.env.OSC7577_TOKEN = token
-  try {
-    return create()
-  } finally {
-    delete process.env.OSC7577_TOKEN
-  }
-}
-
 // Tells the terminal which command brings this TUI back after the terminal restarts (OSC 7577). OpenTUI keeps the
 // report and sends it again at setup and after a suspend. Quitting clears it separately, and a terminal ending OpenCode
 // (SIGHUP, SIGTERM) keeps it, because that is when it is needed.
