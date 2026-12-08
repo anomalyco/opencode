@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use ureq::config::{Config, IpFamily};
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{ArrayVec, DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::NextTimeout;
 
 use super::{Server, http};
 
@@ -330,9 +330,10 @@ impl Server {
         } else {
             cfg.build()
         };
+        let connector = net_trust::connector_for(&built);
         ureq::Agent::with_parts(
             built,
-            DefaultConnector::default(),
+            connector,
             AbortablePreviewResolver { abort: abort.clone() },
         )
     }

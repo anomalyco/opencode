@@ -134,7 +134,7 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
-        let config = net_trust::agent_config()
+        let config = net_trust::with_external_buffers(net_trust::agent_config())
             .timeout_global(Some(Duration::from_secs(15)))
             .http_status_as_error(false)
             .max_redirects(0)
@@ -142,9 +142,10 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
             .build();
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let connector = net_trust::connector_for(&config);
             ureq::Agent::with_parts(
                 config,
-                ureq::unversioned::transport::DefaultConnector::default(),
+                connector,
                 PublicOnlyResolver(ureq::unversioned::resolver::DefaultResolver::default()),
             )
         }

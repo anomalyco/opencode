@@ -213,7 +213,7 @@ impl HandshakeGate {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 struct HandshakeConnector {
-    inner: ureq::unversioned::transport::DefaultConnector,
+    inner: net_trust::AgentConnector,
     gate: Arc<Mutex<HandshakeGate>>,
 }
 
@@ -292,9 +292,10 @@ impl Server {
             .http_status_as_error(false)
             .max_redirects(0);
         let built = if http::loopback(&self.base) { config.proxy(None).build() } else { config.build() };
+        let inner = net_trust::connector_for(&built);
         let agent = ureq::Agent::with_parts(
             built,
-            HandshakeConnector { inner: ureq::unversioned::transport::DefaultConnector::default(), gate: Arc::clone(&gate) },
+            HandshakeConnector { inner, gate: Arc::clone(&gate) },
             ureq::unversioned::resolver::DefaultResolver::default(),
         );
         let mut req = agent.get(format!("{}/api/event", self.base)).header("Accept", "text/event-stream");

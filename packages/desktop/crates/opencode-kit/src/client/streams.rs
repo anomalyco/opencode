@@ -140,7 +140,7 @@ fn check(s: &Arc<Stream>, at: Instant) {
 /// one): any HTTP answer counts, a refusal or silence past [`CHECK`] doesn't.
 fn answers(server: &Server) -> Result<(), WireError> {
     let config = net_trust::agent_config_for(&server.base).timeout_global(Some(CHECK)).http_status_as_error(false).max_redirects(0).max_idle_connections(0);
-    let agent: ureq::Agent = if http::loopback(&server.base) { config.proxy(None) } else { config }.build().into();
+    let agent = net_trust::build_agent(if http::loopback(&server.base) { config.proxy(None) } else { config }.build());
     let mut req = agent.get(format!("{}/api/info", server.base));
     if let Some(a) = &server.auth {
         req = req.header("Authorization", a);

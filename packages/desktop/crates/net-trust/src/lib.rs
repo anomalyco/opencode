@@ -22,20 +22,75 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
 
+/// Default per-transport input buffer size (`16 KiB`, vs `ureq 3.5.0`'s `128 KiB` default).
+///
+/// Holds a full TLS 1.2/1.3 plaintext record (`16,384 B`, RFC 8446 §5.1) in one `read()`, exceeds
+/// `LazyBuffers::tmp_and_output`'s `10 KiB` `MIN_TMP_SIZE` without reallocating, and pairs with
+/// `.max_response_header_size(DEFAULT_INPUT_BUFFER_SIZE - 1)` (`16,383 B`) so `ureq 3.5.0`'s
+/// strict `>` check (`run.rs:583`) reports `Error::LargeResponseHeader` instead of
+/// `"Peer disconnected"` when response headers exceed the buffer. Callers talking to arbitrary
+/// external origins can call [`with_external_buffers`]. Response bodies and SSE lines stream
+/// incrementally through `BodyHandler::do_read`.
+#[cfg(not(target_arch = "wasm32"))]
+const DEFAULT_INPUT_BUFFER_SIZE: usize = 16 * 1024;
+
+/// Default per-transport output buffer size (`8 KiB`, vs `ureq 3.5.0`'s `128 KiB` default).
+///
+/// `ureq-proto 0.6.5` streams request headers across multiple flushes (unlimited total header
+/// size; each individual request line or `Name: Value\r\n` header line must fit in `8 KiB` or
+/// `try_write_prelude` returns `Error::OutputOverflow`) and streams fixed-length and chunked
+/// request bodies incrementally in `output_buffer_size` chunks.
+#[cfg(not(target_arch = "wasm32"))]
+const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 8 * 1024;
+
+/// Response-header cap (`64 KiB`) and single-header output buffer (`32 KiB`) for arbitrary
+/// external URLs (CDNs, large CSP/`Set-Cookie` headers, long signed URLs/JWTs).
+#[cfg(not(target_arch = "wasm32"))]
+const EXTERNAL_MAX_RESPONSE_HEADER_SIZE: usize = 64 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const EXTERNAL_OUTPUT_BUFFER_SIZE: usize = 32 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn base_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    ureq::Agent::config_builder()
+        .input_buffer_size(DEFAULT_INPUT_BUFFER_SIZE)
+        .output_buffer_size(DEFAULT_OUTPUT_BUFFER_SIZE)
+        .max_response_header_size(DEFAULT_INPUT_BUFFER_SIZE - 1)
+}
+
+/// Widens a config builder's buffers to `64 KiB + 1` input (`64 KiB` max response headers, keeping
+/// `Error::LargeResponseHeader` reporting intact) and `32 KiB` output for static or ephemeral
+/// fetchers that contact arbitrary external URLs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn with_external_buffers(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    config
+        .input_buffer_size(EXTERNAL_MAX_RESPONSE_HEADER_SIZE + 1)
+        .output_buffer_size(EXTERNAL_OUTPUT_BUFFER_SIZE)
+        .max_response_header_size(EXTERNAL_MAX_RESPONSE_HEADER_SIZE)
+}
+
+/// A page's requests use the browser's own HTTP stack.
+#[cfg(target_arch = "wasm32")]
+pub fn with_external_buffers(config: ureq_web::Config) -> ureq_web::Config {
+    config
+}
+
 /// A ureq agent's configuration that checks certificates against the compiled-in roots and the
 /// operating system's; the caller adds its timeouts and the rest. Its first call in the process
 /// reads the operating system's store: for an agent that may only ever talk to a plain `http://`
 /// base, use [`agent_config_for`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-    ureq::Agent::config_builder().tls_config(tls_config())
+    base_config().tls_config(tls_config())
 }
 
 /// [`agent_config`] for an agent whose requests all go to `base`: a plain `http://` base (the
 /// local server) has no TLS, so its configuration reads no certificate store.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn agent_config_for(base: &str) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-    if base.starts_with("http://") { ureq::Agent::config_builder() } else { agent_config() }
+    if base.starts_with("http://") { base_config() } else { agent_config() }
 }
 
 /// A page's requests: the browser checks their certificates itself.
@@ -56,7 +111,8 @@ pub fn agent_config_for(_base: &str) -> ureq_web::Config {
 /// that repairs it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn builtin_agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-    ureq::Agent::config_builder().tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::WebPki).build())
+    with_external_buffers(base_config())
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::WebPki).build())
 }
 
 /// A page's requests: the browser checks their certificates itself.
@@ -95,11 +151,24 @@ pub fn build_agent(config: ureq::config::Config) -> ureq::Agent {
     if matches_shared_tls(config.tls_config()) {
         ureq::Agent::with_parts(
             config,
-            SharedConnector(shared_connector()),
+            AgentConnector(AgentConnectorInner::Shared(shared_connector())),
             ureq::unversioned::resolver::DefaultResolver::default(),
         )
     } else {
         config.into()
+    }
+}
+
+/// Returns a connector for callers using `ureq::Agent::with_parts` (custom resolvers or transport
+/// wrappers). Shares the process-wide default connector whenever `config` uses [`tls_config`]
+/// (verified by `matches_shared_tls`), and allocates a private `DefaultConnector` otherwise so
+/// custom or plain-`http://` configs cannot poison the shared TLS cache or read the OS store.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn connector_for(config: &ureq::config::Config) -> AgentConnector {
+    if matches_shared_tls(config.tls_config()) {
+        AgentConnector(AgentConnectorInner::Shared(shared_connector()))
+    } else {
+        AgentConnector(AgentConnectorInner::Private(ureq::unversioned::transport::DefaultConnector::default()))
     }
 }
 
@@ -154,12 +223,20 @@ fn matches_shared_tls(cfg: &ureq::tls::TlsConfig) -> bool {
         && Arc::ptr_eq(certs, shared)
 }
 
+/// Connector produced by [`connector_for`] for custom `ureq::Agent::with_parts` agents.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
-struct SharedConnector(&'static ureq::unversioned::transport::DefaultConnector);
+pub struct AgentConnector(AgentConnectorInner);
 
 #[cfg(not(target_arch = "wasm32"))]
-impl ureq::unversioned::transport::Connector<()> for SharedConnector {
+#[derive(Debug)]
+enum AgentConnectorInner {
+    Shared(&'static ureq::unversioned::transport::DefaultConnector),
+    Private(ureq::unversioned::transport::DefaultConnector),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ureq::unversioned::transport::Connector<()> for AgentConnector {
     type Out = Box<dyn ureq::unversioned::transport::Transport>;
 
     fn connect(
@@ -167,7 +244,17 @@ impl ureq::unversioned::transport::Connector<()> for SharedConnector {
         details: &ureq::unversioned::transport::ConnectionDetails,
         chained: Option<()>,
     ) -> Result<Option<Self::Out>, ureq::Error> {
-        self.0.connect(details, chained)
+        match &self.0 {
+            AgentConnectorInner::Shared(c) if matches_shared_tls(details.config.tls_config()) => {
+                c.connect(details, chained)
+            }
+            // Defensive fallback if a caller pairs `connector_for(&cfg_a)` with a different `cfg_b`
+            // or a request-level TLS override.
+            AgentConnectorInner::Shared(_) => {
+                ureq::unversioned::transport::DefaultConnector::default().connect(details, chained)
+            }
+            AgentConnectorInner::Private(c) => c.connect(details, chained),
+        }
     }
 }
 

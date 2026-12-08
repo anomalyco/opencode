@@ -42,13 +42,14 @@ pub fn redeem(link: &Link) -> Result<String, String> {
         .timeout_global(Some(Duration::from_secs(10)))
         .http_status_as_error(false)
         .max_redirects(0);
-    let agent: ureq::Agent = if crate::client::http::loopback(&link.server) {
-        config.proxy(None)
-    } else {
-        config
-    }
-    .build()
-    .into();
+    let agent = net_trust::build_agent(
+        if crate::client::http::loopback(&link.server) {
+            config.proxy(None)
+        } else {
+            config
+        }
+        .build(),
+    );
     let mut resp = agent
         .get(format!("{}/auth/connect/{}", link.server, link.code))
         .header("Accept", "application/json")

@@ -67,15 +67,21 @@ pub(crate) fn loopback(base: &str) -> bool {
 pub(crate) fn agent_for(base: &str) -> ureq::Agent {
     let config = net_trust::agent_config_for(base).http_status_as_error(false).max_redirects(0).max_idle_age(IDLE_REUSE);
     let config = if loopback(base) { config.proxy(None) } else { config };
-    config.build().into()
+    net_trust::build_agent(config.build())
 }
 
 impl Server {
     /// The agent every request of this server shares, made on the first one: on a worker's
     /// thread, so an `https` server's first use reads the certificate store there, not where the
     /// server was named.
-    pub(crate) fn agent(&self) -> &ureq::Agent {
-        self.agent.get_or_init(|| agent_for(&self.base))
+    pub(crate) fn agent(&self) -> std::borrow::Cow<'_, ureq::Agent> {
+        let (cached_base, agent) = self.agent.get_or_init(|| (self.base.clone(), agent_for(&self.base)));
+        if *cached_base == self.base {
+            std::borrow::Cow::Borrowed(agent)
+        } else {
+            // Defensive fallback if an external embedder mutated `pub base` after construction.
+            std::borrow::Cow::Owned(agent_for(&self.base))
+        }
     }
 
     /// One request: `body` sent as JSON when there is one, `timeout` for the whole exchange.
@@ -234,7 +240,12 @@ impl Server {
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
-        req.config().timeout_global(timeout).build()
+        // Avoid allocating a request-level config when no timeout override is requested so
+        // `RustlsConnector`'s agent-level `OnceLock` cache populates on the first HTTPS call.
+        match timeout {
+            Some(t) => req.config().timeout_global(Some(t)).build(),
+            None => req,
+        }
     }
 }
 

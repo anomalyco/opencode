@@ -599,15 +599,45 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
         };
         // Like packages/app/src/composer/submit.ts's inTurn: order one session's writes,
         // not unrelated sessions. Queues borrow workers only while they have work; a slow
-        // HTTP request or durability gate holds its own lane, never the dispatcher.
-        let mut lanes = std::collections::HashMap::new();
+        // HTTP request or durability gate holds its own lane, never the dispatcher. Each queued
+        // write carries a clone of the lane's `active` token so completed idle lanes (where
+        // `Arc::get_mut` succeeds with Acquire/Release synchronization) are pruned instead of
+        // accumulating for every visited session.
+        struct WriteLaneEntry {
+            queue: rune::task::Queue<(Write, std::sync::Arc<()>)>,
+            active: std::sync::Arc<()>,
+        }
+        let mut lanes: std::collections::HashMap<_, WriteLaneEntry> = std::collections::HashMap::new();
         if let Err(e) = rune::task::serve("opencode-write", write_rx, move |w| {
             let key = w.lane();
-            let lane = lanes.entry(key).or_insert_with(|| rune::task::queue("opencode-write-session", handle.clone()));
-            if let Err(error) = lane.send(w) {
+            if lanes.len() > 1 || (lanes.len() == 1 && !lanes.contains_key(&key)) {
+                lanes.retain(|k, entry| *k == key || std::sync::Arc::get_mut(&mut entry.active).is_none());
+                if lanes.capacity() > 32 && lanes.len() <= 8 {
+                    lanes.shrink_to(16);
+                }
+            }
+            let sent = {
+                let lane = lanes.entry(key.clone()).or_insert_with(|| {
+                    let h = handle.clone();
+                    WriteLaneEntry {
+                        queue: rune::task::queue("opencode-write-session", move |(item, active)| {
+                            let flow = h(item);
+                            drop(active);
+                            flow
+                        }),
+                        active: std::sync::Arc::new(()),
+                    }
+                });
+                lane.queue.send((w, std::sync::Arc::clone(&lane.active)))
+            };
+            if let Err(error) = sent {
+                let (item, active) = error.0;
+                drop(active);
+                // Evict stopped/disconnected lanes instead of retaining a broken queue.
+                lanes.remove(&key);
                 // No worker available: retain the write and its receipt, even if this
                 // dispatcher must temporarily do the blocking work itself.
-                return handle(error.0);
+                return handle(item);
             }
             ControlFlow::Continue(())
         }) {
