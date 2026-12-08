@@ -91,6 +91,7 @@ test("enabling New navigation from top tabs seeds top tabs", async ({ page }) =>
   await setNewNavigation(page, true)
   const tabs = titlebar.locator('[data-component="navigation-tabs"][data-position="top"]')
   await expect(tabs).toBeVisible()
+  await expect(tabs.locator("[data-titlebar-tab-title]")).toHaveText([a.title, b.title])
   await expect(page.locator('[data-component="navigation-list"]')).toHaveCount(0)
 
   const settings = await openSettings(page, "Preferences")
