@@ -604,6 +604,7 @@ describe("GithubCopilotPlugin", () => {
         for (const [id, pkg] of Object.entries(fallback))
           editor.models.update(Provider.ID.githubCopilot, Model.ID.make(id), (model) => {
             model.package = pkg
+            model.capabilities.input = ["text", "image", "pdf"]
           })
         editor.models.update(Provider.ID.githubCopilot, Model.ID.make("small"), (model) => {
           model.modelID = Model.ID.make("gpt-5-mini")
@@ -636,6 +637,13 @@ describe("GithubCopilotPlugin", () => {
       expect(yield* route("small")).toEqual(chat)
       expect(yield* route("gpt-4o")).toEqual(chat)
       expect(yield* route("gemini-3.8-flash")).toEqual(chat)
+      // Copilot's /chat/completions rejects PDF parts, so models.dev's PDF input only survives on the other APIs.
+      const input = Effect.fn(function* (id: string) {
+        return required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make(id))).capabilities.input
+      })
+      expect(yield* input("gemini-3.8-flash")).toEqual(["text", "image"])
+      expect(yield* input("claude-sonnet-4.5")).toEqual(["text", "image", "pdf"])
+      expect(yield* input("gpt-5")).toEqual(["text", "image", "pdf"])
 
       const resolved = yield* ModelResolver.fromCatalogModel(
         required(yield* models.get(Provider.ID.githubCopilot, Model.ID.make("gemini-3.8-flash"))),

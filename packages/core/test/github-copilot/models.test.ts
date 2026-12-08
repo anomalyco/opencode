@@ -162,6 +162,45 @@ test("defensively syncs advertised Copilot models", async () => {
   }
 })
 
+test("offers PDF input only on the Copilot APIs that accept PDF parts", async () => {
+  const item = (id: string, endpoint: string) => ({
+    model_picker_enabled: true,
+    id,
+    name: id,
+    version: `${id}-2026-08-01`,
+    supported_endpoints: [endpoint],
+    capabilities: {
+      family: id,
+      limits: {
+        max_output_tokens: 1000,
+        max_prompt_tokens: 8000,
+        vision: {
+          max_prompt_image_size: 10000000,
+          max_prompt_images: 10,
+          supported_media_types: ["image/png", "application/pdf"],
+        },
+      },
+      supports: { tool_calls: true, vision: true },
+    },
+  })
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json({
+        data: [item("gemini", "/chat/completions"), item("claude", "/v1/messages"), item("gpt", "/responses")],
+      }),
+  })
+
+  try {
+    const models = await run((http) => CopilotModels.get(http, server.url.origin, {}, []))
+    expect(models.get(Model.ID.make("gemini"))?.capabilities.input).toEqual(["text", "image"])
+    expect(models.get(Model.ID.make("claude"))?.capabilities.input).toEqual(["text", "image", "pdf"])
+    expect(models.get(Model.ID.make("gpt"))?.capabilities.input).toEqual(["text", "image", "pdf"])
+  } finally {
+    await server.stop(true)
+  }
+})
+
 test("prices cache reads from either token price spelling", async () => {
   // API version 2026-08-01 renamed cache_price to cache_read_price; older payloads still use cache_price.
   const item = (id: string, prices: Record<string, number>) => ({

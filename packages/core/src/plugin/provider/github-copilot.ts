@@ -333,6 +333,10 @@ export const GithubCopilotPlugin = define({
           )
           model.package = route.package
           model.settings = Provider.mergeOverlay(model.settings, { baseURL: route.baseURL })
+          // models.dev lists PDF input for Gemini, which Copilot serves only on /chat/completions, and that API
+          // rejects PDF parts.
+          if (route.endpoint === "chat")
+            model.capabilities.input = model.capabilities.input.filter((item) => item !== "pdf")
         })
       }
     })
