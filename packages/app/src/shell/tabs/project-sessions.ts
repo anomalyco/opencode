@@ -59,7 +59,7 @@ export function createProjectSessionActions() {
       })
     },
     // Closes the project's tabs on that server and takes it off this client's projects until it is used again.
-    closeProject(server: ServerConnection.Key, project: Project) {
+    closeProject(server: ServerConnection.Key, project: Pick<Project, "worktree">) {
       const ctx = global.serverCtx(server)
 
       if (!ctx) return
