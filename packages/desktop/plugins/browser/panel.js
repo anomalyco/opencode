@@ -306,11 +306,10 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
 }
 
 // The bar (`panel.tsx:910-1325`): 44 tall, 12 in, 8 between groups, hairline under it.
-// Right controls: [Extensions slot for WS-9] -> Comment on part of the page (pressed while picking, accented while
-// the picker or its comment is up) -> '...' Options trigger. The device toolbar's toggle is in Options > More tools.
-function bar(env, view, tab, state, width) {
+// Right controls: [Open in default browser when externalizable HTTP(S)] -> [Extensions slot for WS-9] ->
+// Comment on part of the page -> '...' Options trigger. The device toolbar's toggle is in Options > More tools.
+function bar(env, view, tab, state, width, url, canExternal, showExt, fieldBaseW) {
     const loading = tab.Loading();
-    const url = tab.Url();
     const page = url === "about:blank" ? "" : url;
     const inspectable = page !== "" && tab.LoadError() == null;
     let reload;
@@ -344,11 +343,20 @@ function bar(env, view, tab, state, width) {
         }, { keybind: "browser.reload" });
     }
     const picking = tab.Inspecting() || (typeof tab.OverlayAccent === "function" && tab.OverlayAccent() === true);
-    const showExt = env.hasExtensions != null && env.hasExtensions();
-    const rightCount = 2 + (showExt ? 1 : 0);
-    const rightW = rightCount * 28 + Math.max(0, rightCount - 1) * 4;
-    const fieldW = Math.max(40, width - 24 - 92 - 8 - 8 - rightW);
+    const fieldW = Math.max(40, fieldBaseW);
     const rightControls = [];
+    if (canExternal) {
+        rightControls.push(large(
+            view,
+            "browser-external",
+            "outline-square-arrow",
+            env.I18n.T("external.open"),
+            true,
+            () => {
+                env.act("external", tab);
+            }
+        ));
+    }
     if (showExt) {
         rightControls.push(large(
             view,
@@ -528,7 +536,7 @@ function failed(env, view, tab, loadError) {
         const bracketMatch = rawHost.match(/^\[[^\]]*\]/);
         const colonMatch = rawHost.match(/^[^:]*/);
         const hostName = bracketMatch ? bracketMatch[0] : (colonMatch ? colonMatch[0] : rawHost);
-        if (address.loopback(hostName) && env.reachable(url, tab)) {
+        if (address.loopback(hostName) && tab.CanOpenExternally()) {
             actions.push({
                 key: "browser-failed-external",
                 label: env.I18n.T("external.open"),
@@ -661,14 +669,11 @@ function omniboxRow(env, view, tab, n, row, query, width, selected) {
 }
 
 // The suggestions under the field (`browser-suggestions`).
-function suggestions(env, view, tab, state, width) {
+function suggestions(env, view, tab, state, fieldBaseW) {
     if (!state.listed) {
         return null;
     }
-    // The bar's right controls: the comment button, Options, and Extensions when shown.
-    const rightCount = 2 + (env.hasExtensions != null && env.hasExtensions() ? 1 : 0);
-    const rightW = rightCount * 28 + Math.max(0, rightCount - 1) * 4;
-    const fieldW = Math.max(0, width - 24 - 92 - 8 - 8 - rightW);
+    const fieldW = Math.max(0, fieldBaseW);
     const rows = [];
     for (let i = 0; i < state.rows.length; i++) {
         const row = state.rows[i];
@@ -722,12 +727,17 @@ panel.render = function (env, view, props) {
     const items = [];
     let chromeH = 0;
 
+    const url = tab.Url();
+    const canExternal = tab.CanOpenExternally();
+    const showExt = env.hasExtensions != null && env.hasExtensions();
+    const rightCount = 2 + (showExt ? 1 : 0) + (canExternal ? 1 : 0);
+    const rightW = rightCount * 28 + Math.max(0, rightCount - 1) * 4;
+    const fieldBaseW = props.width - 24 - 92 - 8 - 8 - rightW;
+
     if (engine !== "unsupported") {
-        items.push(bar(env, view, tab, state, props.width));
+        items.push(bar(env, view, tab, state, props.width, url, canExternal, showExt, fieldBaseW));
         chromeH += 45;
     }
-
-    const url = tab.Url();
     const lowerUrl = url.toLowerCase();
     const isServerPreview = lowerUrl.startsWith("workspace://") || lowerUrl.startsWith("artifact://");
     const offline = isServerPreview && env.serverConnected != null && !env.serverConnected();
@@ -869,7 +879,7 @@ panel.render = function (env, view, props) {
         items.push(ui.browserSurface(surfaceProps));
     }
 
-    const list = suggestions(env, view, tab, state, props.width);
+    const list = suggestions(env, view, tab, state, fieldBaseW);
     if (list != null) {
         items.push(list);
     }

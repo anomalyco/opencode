@@ -343,9 +343,23 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
         Request::OpenSettings(page) => {
             tx.instant();
             app.open_settings();
-            match page.as_deref() {
-                Some("servers") => app.open_settings_page(crate::settings::pages::Page::Servers, tx),
-                Some(page) if !page.is_empty() => app.open_settings_page(crate::settings::pages::Page::Plugin(format!("{plugin}.{page}")), tx),
+            match page.as_deref().map(|s| s.split_once('#').unwrap_or((s, ""))) {
+                Some((page, target)) if !page.is_empty() => {
+                    let page = if page == "servers" {
+                        crate::settings::pages::Page::Servers
+                    } else {
+                        crate::settings::pages::Page::Plugin(format!("{plugin}.{page}"))
+                    };
+                    if !target.is_empty()
+                        && let Some(entry) = crate::settings::search::index(app)
+                            .into_iter()
+                            .find(|e| e.page == page && e.target.as_deref() == Some(target))
+                    {
+                        crate::settings::search::reveal(app, &entry, tx);
+                    } else {
+                        app.open_settings_page(page, tx);
+                    }
+                }
                 _ => {}
             }
         }

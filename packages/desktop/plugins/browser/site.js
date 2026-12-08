@@ -140,6 +140,37 @@ function row(icon, title, detail, action) {
     return ui.row({ w: "full", px: 12, py: 4, gap: 8, align: "start" }, items);
 }
 
+// Clickable navigation row inset 4 pt (`4 + 8 = 12 pt` left edge, `4 + 4 = 8 pt` concentric corners).
+function actionRow(key, icon, title, detail, onPress) {
+    const lines = [ui.text(title, BODY)];
+    if (detail) {
+        lines.push(ui.text(detail, DETAIL));
+    }
+    return ui.row({ w: "full", px: 4 }, [
+        ui.row({
+            key,
+            role: "button",
+            label: title,
+            w: "full",
+            px: 8,
+            py: 4,
+            gap: 8,
+            radius: 4,
+            align: "center",
+            hover: "surface-hover",
+            press: "surface-press",
+            hoverTransition: "instant",
+            onPress,
+        }, [
+            ui.row({ grow: 1, shrink: true, minW: 0, gap: 8, align: "start" }, [
+                ui.row({ w: 16, h: 20, center: true }, [ui.icon(icon, { size: 16, color: "icon-weak" })]),
+                ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, lines),
+            ]),
+            ui.row({ w: 16, h: 20, center: true }, [ui.icon("outline-chevron-right", { size: 16, color: "icon-weak" })]),
+        ]),
+    ]);
+}
+
 function separator() {
     return ui.col({ w: "full", h: 0.5, my: 2, fill: "border-base" });
 }
@@ -169,30 +200,11 @@ site.render = function (env, view, url) {
         if (c) {
             items.push(row(c.icon, env.I18n.T(c.title), env.I18n.T(c.description), null));
         }
-        items.push(ui.row({ w: "full", px: 4 }, [
-            ui.row({
-                key: "browser-site-settings",
-                role: "button",
-                label: env.I18n.T("site.settings"),
-                w: "full",
-                px: 8,
-                py: 4,
-                gap: 8,
-                radius: 4,
-                align: "center",
-                hover: "surface-hover",
-                press: "surface-press",
-                hoverTransition: "instant",
-                onPress: () => {
-                    env.dispatch({ type: "details", shown: true });
-                },
-            }, [
-                ui.row({ w: 16, h: 20, center: true }, [ui.icon("outline-sliders", { size: 16, color: "icon-weak" })]),
-                ui.text(env.I18n.T("site.settings"), BODY, { grow: 1, shrink: true, minW: 0 }),
-                ui.row({ w: 16, h: 20, center: true }, [ui.icon("outline-chevron-right", { size: 16, color: "icon-weak" })]),
-            ]),
-        ]));
+        items.push(actionRow("browser-site-settings", "outline-sliders", env.I18n.T("site.settings"), null, () => {
+            env.dispatch({ type: "details", shown: true });
+        }));
         // Leaving this view from a control in it puts focus on Back (`panel.tsx:1814-1816`).
+        // Disable presence crossfade (`enter`/`exit: "none"`) so swapping views never ghosts text.
         return ui.col({
             key: "browser-site-card",
             w: 261,
@@ -200,7 +212,7 @@ site.render = function (env, view, url) {
             radius: 8,
             fill: "surface-1",
             shadow: "floating",
-        }, [ui.frame({ key: "browser-site-overview", w: "full", gap: 2, focusReturn: "browser-site-back" }, items)]);
+        }, [ui.frame({ key: "browser-site-overview", enter: "none", exit: "none", w: "full", gap: 2, focusReturn: "browser-site-back" }, items)]);
     }
 
     // View 2: "Site settings" — Cookies, Saved files (when engine supports cache clear), Permissions, Agent, Network.
@@ -260,9 +272,9 @@ site.render = function (env, view, url) {
             items.push(row("file-document", env.I18n.T("site.cache"), env.I18n.T("site.clearCache.description"), clearCacheBtn));
         }
 
-        items.push(row("outline-eye-slash", env.I18n.T("site.permissions"), env.I18n.T("site.permissions.description"), null));
+        items.push(actionRow("browser-site-permissions", "outline-eye-slash", env.I18n.T("site.permissions"), env.I18n.T("rune.browser.site.permissions.description"), env.openSettings));
     }
-    items.push(row("select-element", env.I18n.T("site.agent"), env.I18n.T("site.agent.description"), null));
+    items.push(row("select-element", env.I18n.T("rune.browser.site.agent"), env.I18n.T("rune.browser.site.agent.description"), null));
     const remote = env.server();
     if (remote && remote !== "") {
         items.push(row("server", env.I18n.T("site.network", { server: remote }), null, null));
@@ -275,7 +287,7 @@ site.render = function (env, view, url) {
         radius: 8,
         fill: "surface-1",
         shadow: "floating",
-    }, [ui.frame({ key: "browser-site-details", w: "full", gap: 2, focusReturn: "browser-site-settings" }, items)]);
+    }, [ui.frame({ key: "browser-site-details", enter: "none", exit: "none", w: "full", gap: 2, focusReturn: "browser-site-settings" }, items)]);
 };
 
 module.exports = site;

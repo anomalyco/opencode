@@ -778,27 +778,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Picked elements open the native spotlight + comment editor (`surfaces/browser/comment.rs`).
 
-    // A loopback address opens on the machine that runs the server; the system browser here
-    // reaches it only when the server runs here too (authoritative Rust policy via CanOpenExternally).
-    function reachable(url, tab) {
-        if (tab != null && typeof tab.CanOpenExternally === "function") {
-            return tab.CanOpenExternally() === true;
-        }
-        const [scheme, host] = address.parts(url);
-        const lower = scheme.toLowerCase();
-        if (lower !== "http://" && lower !== "https://") {
-            return false;
-        }
-        if (host.includes("@")) {
-            return false;
-        }
-        const bracketMatch = host.match(/^\[[^\]]*\]/);
-        const colonMatch = host.match(/^[^:]*/);
-        let name = bracketMatch ? bracketMatch[0] : (colonMatch ? colonMatch[0] : host);
-        name = name.replace(/\.+$/, "");
-        return Server.IsLocal() || !address.loopback(name);
-    }
-
     // Where the keyboard goes when a new blank tab opens ("address" | "kept").
     const kept = {};
     let opening = null;
@@ -932,6 +911,9 @@ module.exports = plugin.defineWindow((ctx) => {
             return null;
         },
         canClearCache: () => engineHas("clearCache"),
+        openSettings: () => {
+            act("settings", null, "settings-browser-sites");
+        },
     };
 
     if (Browser.SiteBack != null) {
@@ -954,7 +936,7 @@ module.exports = plugin.defineWindow((ctx) => {
     function act(what, tab, arg) {
         if (what === "settings") {
             Popover.Close();
-            Layout.OpenSettings("browser");
+            Layout.OpenSettings(typeof arg === "string" && arg !== "" ? `browser#${arg}` : "browser");
             return;
         }
         if (tab == null) {
@@ -997,12 +979,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         } else if (what === "external") {
             Popover.Close();
-            const url = pageUrl(tab);
-            if (reachable(url, tab)) {
-                System.OpenExternal(url);
-            } else {
-                Toast.Error(I18n.T("menu.failed"));
-            }
+            tab.OpenExternally();
         } else if (what === "reveal") {
             Popover.Close();
             const path = localFilePath(pageUrl(tab));
@@ -1093,7 +1070,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 suspended: tab.Refusal() === "browser.proxy.required",
                 failed: tab.LoadError() != null,
                 serverFile: isServerFile(url),
-                canOpenExternal: reachable(url, tab),
+                canOpenExternal: tab.CanOpenExternally(),
                 canRevealFile: localPath != null && Server.IsLocal(),
                 canViewSource: canSource,
                 canFind,
@@ -1217,7 +1194,6 @@ module.exports = plugin.defineWindow((ctx) => {
         state: () => state,
         epoch,
         visits,
-        reachable,
         siteOpen: () => Popover.IsOpen("site"),
         optionsOpen: () => Popover.IsOpen("options"),
         hasExtensions: () => enabledExtActions().length > 0,
@@ -1246,7 +1222,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     },
                 };
             }
-            if (reachable(url, tab)) {
+            if (tab.CanOpenExternally()) {
                 return {
                     text: I18n.T("video.unsupportedCodec"),
                     actionLabel: I18n.T("external.open"),

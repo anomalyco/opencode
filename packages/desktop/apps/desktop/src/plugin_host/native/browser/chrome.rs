@@ -239,6 +239,26 @@ pub(super) fn tab_methods(
         })?;
         Ok(Val::bool(v))
     });
+    method(ctx, obj, "OpenExternally", move |ctx, _| {
+        let sc = scope::TabScope::capture(ctx);
+        if !sc.is_builtin_browser || sc.tool_sid.is_some() {
+            return Ok(Val::UNDEFINED);
+        }
+        later(ctx, id, "BrowserTab:OpenExternally", move |s, id, tx| {
+            if s.live() {
+                if s.browser_tab_external_url(id).is_some() {
+                    s.open_browser_tab_externally(id, tx);
+                } else {
+                    crate::status_toast::fail(
+                        s,
+                        opencode_i18n::t!("rune.browser.menu.pageUnavailable").to_owned(),
+                        String::new(),
+                    );
+                }
+            }
+        })?;
+        Ok(Val::UNDEFINED)
+    });
     method(ctx, obj, "Favicon", move |ctx, _| {
         let v = read_tab(ctx, id, "BrowserTab.Favicon", |app, id| {
             Ok(app.workspace_panes.browser.host.tab(id).and_then(|t| t.favicon.clone()))
