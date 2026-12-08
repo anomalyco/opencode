@@ -202,8 +202,9 @@ delivers; its own policies keep applying either way.
 
 A Git or URL plugin is matched by its full source as npm records it, such as
 `github:acme/plugin`, and a `file:` or other local plugin by its absolute path. Allow
-these by their exact source, since a wildcard over a URL is not a safe boundary. An npm
-alias is matched by the package it installs.
+these by their exact source, since a wildcard over a URL is not a safe boundary. For
+example, a plugin listed as `https://github.com/acme/plugin` is allowed by
+`git+https://github.com/acme/plugin.git`. An npm alias is matched by the package it installs.
 
 ```jsonc
 {
