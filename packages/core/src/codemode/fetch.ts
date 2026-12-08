@@ -15,6 +15,7 @@ type Init = {
   readonly method?: string
   readonly headers?: Record<string, string> | Array<[string, string]>
   readonly body?: string | Uint8Array<ArrayBuffer> | URLSearchParams | Blob
+  readonly redirect?: "follow" | "manual" | "error"
 }
 
 const fetch = (input: string | URL, given: Init = {}) =>
@@ -31,6 +32,12 @@ const fetch = (input: string | URL, given: Init = {}) =>
     )
       return yield* Effect.fail(
         new TypeError("A fetch body must be a string, a Uint8Array, URLSearchParams, or a file from Bun.file()."),
+      )
+    // Checked before any request and any permission ask, as constructing a Request would.
+    const redirect = init.redirect === undefined ? "follow" : init.redirect
+    if (redirect !== "follow" && redirect !== "manual" && redirect !== "error")
+      return yield* Effect.fail(
+        new TypeError(`fetch redirect must be "follow", "manual", or "error", not ${String(redirect)}.`),
       )
     // Rules match the URL as written. The fragment is never sent, and would keep a rule for the exact URL from
     // matching.
@@ -62,7 +69,7 @@ const fetch = (input: string | URL, given: Init = {}) =>
           Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
         ),
       )
-    // Redirects are followed here so each new URL meets the same deny rules as the webfetch tool's hops.
+    // Followed redirects are handled here so each new URL meets the same deny rules as the webfetch tool's hops.
     const check = (next: string) =>
       permission.assertNotDenied({
         action: "webfetch",
@@ -80,9 +87,15 @@ const fetch = (input: string | URL, given: Init = {}) =>
         try: () => globalThis.fetch(target, { ...request, redirect: "manual", signal }),
         catch: (error) => error,
       })
+      // "manual" hands the redirect back as it arrived, for the program to inspect or follow itself.
+      if (redirect === "manual") return streamingResponse(response, false)
+      // "error" fails on any redirect status, as Bun and Node do, whether or not it names a location.
+      if (redirect === "error" && redirectStatuses.has(response.status)) {
+        yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
+        return yield* Effect.fail(new TypeError(`fetch got a ${response.status} redirect with redirect: "error".`))
+      }
       const location = response.headers.get("location")
-      if (!redirectStatuses.has(response.status) || location === null)
-        return streamingResponse(response, redirects > 0)
+      if (!redirectStatuses.has(response.status) || location === null) return streamingResponse(response, redirects > 0)
       yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
       if (redirects >= MAX_REDIRECTS)
         return yield* Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
