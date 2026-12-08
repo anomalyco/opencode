@@ -4447,6 +4447,11 @@ declare module "opencode:plugin" {
     session(id: string): Session | undefined
     sessions(): Session[]
     family(id: string): Family
+    /**
+     * The loaded messages of session `id`, oldest first. They hold no provider replay state: no `native` (a
+     * completed compaction's is `{ messages: true }` when the provider kept a window), `snapshot`, `rawFinish` or
+     * running tool `data`.
+     */
     messages(id: string): SessionMessageInfo[]
     /** The inbox items of session `id` the server has not delivered yet, oldest first; empty while its inbox is not loaded. */
     pending(id: string): SessionInboxInfo[]
