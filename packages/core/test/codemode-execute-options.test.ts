@@ -115,7 +115,7 @@ describe("execute timeout and background", () => {
       })
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 0 })).toThrow()
       expect(() => Schema.decodeUnknownSync(CodeModeTool.FullInput)({ code: "1", timeout: 1.5 })).toThrow()
-      expect(tool(true).description).toContain("don't poll, sleep, or run it again.")
+      expect(tool(true).description).toContain("Don't poll, sleep, or run it again.")
     }),
   )
 
