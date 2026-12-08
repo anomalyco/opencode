@@ -131,6 +131,9 @@ Put this template in the system configuration file (see [Deploy](#deploy)).
 - `mcp.use` allows only the MCP servers you name. Replace `github` with your approved server names.
 - `plugin.use` blocks plugins from npm packages and local paths. Add an `allow` after it for each plugin you approve.
 
+Don't use `{env:…}` or `{file:~/…}` [variables](/config#variables) in managed configuration files. Users set their own
+environment and home directory, so they control what those resolve to.
+
 To also require a person's approval for every shell command, add these statements.
 
 ```jsonc
@@ -144,6 +147,22 @@ To also require a person's approval for every shell command, add these statement
 
 - `experimental.permission.save` turns off **Allow always** and ignores saved approvals.
 - `experimental.tool.auto` makes every shell command ask, even where an agent's rules allow it.
+
+On Windows, any user can add files to folders under `C:\ProgramData` by default. An `opencode.jsonc` or `plugins` folder a
+user adds next to your file would load as managed configuration. Before you copy your configuration in, run these
+commands in an elevated Command Prompt. They remove the folder if a user replaced it with a link, then give SYSTEM and
+Administrators full control and other users read access. The well-known SIDs work in any Windows language.
+
+```cmd
+fsutil reparsepoint query "C:\ProgramData\opencode" >nul 2>&1 && rmdir "C:\ProgramData\opencode"
+if not exist "C:\ProgramData\opencode" mkdir "C:\ProgramData\opencode"
+takeown /F "C:\ProgramData\opencode" /A /R >nul
+icacls "C:\ProgramData\opencode" /reset /T /L /Q
+icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /T /L /Q
+icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /L /Q
+```
+
+Run them even if you manage policies only through a Console workspace, so users can't create the folder themselves.
 
 ### Remote access
 
