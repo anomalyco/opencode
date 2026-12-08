@@ -19,6 +19,7 @@ import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
 import { Model } from "../model.js"
 import { IdentityPlugin } from "../plugin/identity.js"
+import { OptimizePlugin } from "../plugin/optimize.js"
 import { SessionCompaction } from "./compaction.js"
 import {
   type GlobalPaths,
@@ -176,15 +177,24 @@ const resolvePrompt = Effect.fnUntraced(function* (
     : Object.hasOwn(values, "core/codemode")
       ? ["execute"]
       : []
-  const baseText = sel?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
-  const baseSrc = sel?.agent.info.system ? `agent/${sel.agent.id}` : "core/system"
+  const rawBase = sel?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
+  const baseText = sel?.agent.info.system || !model ? rawBase : OptimizePlugin.apply(rawBase, model.id, toolNames)
+  const baseSrc = sel?.agent.info.system
+    ? `agent/${sel.agent.id}`
+    : baseText !== rawBase
+      ? "core/system-model"
+      : "core/system"
   const system: Slice[] = []
   const add = (wire: string, source: string, label: string, category: SCU.BucketID, text: string, ref: SCU.ItemRef) => {
     const tokens = estimateTokens(text.length, promptCharsPerToken(source))
     system.push({ wire, source, label, category, chars: text.length, tokens, ref, ...(keep ? { text } : {}) })
   }
   if (baseText) {
-    const label = sel?.agent.info.system ? `Agent prompt: ${sel.agent.id}` : "Base harness prompt"
+    const label = sel?.agent.info.system
+      ? `Agent prompt: ${sel.agent.id}`
+      : baseText !== rawBase && model
+        ? `Model system prompt (${model.id})`
+        : "Base harness prompt"
     add("system[0]", baseSrc, label, "baseline", baseText, { kind: "system", source: baseSrc })
   }
   if (model && modelName) {
@@ -457,7 +467,13 @@ function projectMessages(
       const nat = isNative(m)
       wired.forEach((wm, wi) => {
         const chars = wm.content.reduce((s, p) => s + partChars(p), 0)
-        const tok = nat ? wm.content.reduce((s, p) => s + SessionCompaction.estimatePart(p), 0) : estimateTokens(chars)
+        // Summary prose averages ~4.0 chars/tok; `<recent-context>` serializes dense tool JSON/code (~3.1).
+        const recentLen = typeof m.metadata?.recent === "string" ? m.metadata.recent.length : 0
+        const summaryTok =
+          recentLen > 0 && recentLen < chars
+            ? estimateTokens(chars - recentLen) + estimateTokens(recentLen, 3.1)
+            : estimateTokens(chars, recentLen > 0 ? 3.1 : 4.0)
+        const tok = nat ? wm.content.reduce((s, p) => s + SessionCompaction.estimatePart(p), 0) : summaryTok
         const ref: SCU.ItemRef = { kind: "compaction", messageID: m.id, ...(wired.length > 1 ? { index: wi } : {}) }
         makePut(items, `messages[${mi + wi}]`, toRole(wm.role))(
           "compaction",
