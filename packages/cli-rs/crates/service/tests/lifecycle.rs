@@ -333,6 +333,24 @@ async fn a_required_version_reuses_its_service_and_takes_what_it_started() {
     assert_eq!(reasons.len(), 1);
 }
 
+// An open window of an older client starts its own service before this call's is up.
+#[tokio::test(flavor = "multi_thread")]
+async fn replaces_an_older_service_that_registers_first() {
+    needs_bun!();
+    let mut fixture = Fixture::new();
+    fixture.spawn("incompatible", &[]);
+    fixture.wait_for_file(&fixture.registration).await;
+    let mut options = fixture.options(fixture.command("controlled", &[]));
+    options.version = Some("2.1.0-next.1".to_owned());
+    options.timing = one_contender();
+    let starting = tokio::spawn(async move { run(&options).await });
+    let ours = fixture.wait_for_starts(1).await[0];
+    let older = fixture.spawn("incompatible", &[]);
+    fixture.exited(older).await;
+    fixture.release(ours, "ready").await;
+    assert_eq!(starting.await.unwrap().unwrap().service.registration.pid, ours);
+}
+
 // TS replaces a service of another version (`replaces an incompatible registered service`,
 // `signals an incompatible service before starting its replacement`). Without a required version, Rust uses it.
 #[tokio::test(flavor = "multi_thread")]
