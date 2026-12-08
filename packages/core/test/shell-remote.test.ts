@@ -34,7 +34,7 @@ const makeRemoteEnv = (
   id: string,
   options: {
     readonly chunks?: Uint8Array[]
-    readonly pathRules?: path.PlatformPath
+    readonly pathRules?: typeof path
     readonly home?: string
     readonly trapTerm?: boolean
     readonly onSignal?: (signal: string) => void

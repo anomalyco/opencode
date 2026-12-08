@@ -467,7 +467,7 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
 
 // Keeps a home-prefixed pattern relative to `origin` (already resolved to home by `anchor`) so glob metacharacters in
 // the resolved home path never split `fixed` or alter `Glob.matcher`.
-const stripHome = (rules: path.PlatformPath, value: string) => {
+const stripHome = (rules: typeof path, value: string) => {
   if (value === "~") return "."
   if (value.startsWith("~/") || (rules.sep === "\\" && value.startsWith("~\\"))) return value.slice(2) || "."
   return value
