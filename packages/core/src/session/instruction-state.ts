@@ -132,6 +132,8 @@ export const initialize = Effect.fn("InstructionState.initialize")(function* (
     .pipe(Effect.orDie)
 })
 
+// The new baseline is what the model was told. A source whose change rendered no text keeps its told value here, and
+// its next change that says something is sent as an update.
 export const advanceEpoch = Effect.fn("InstructionState.advanceEpoch")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,

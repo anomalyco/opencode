@@ -244,11 +244,20 @@ describe("InstructionState", () => {
       const initial = yield* arrange([first, second])
       yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
       yield* initial.dispose
-      yield* arrange([second, first])
+      // A reorder says nothing, so it isn't committed.
+      const reordered = yield* arrange([second, first])
       yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
-
-      expect((yield* instructionEvents(db, sessionID)).map((event) => event.data.metadata)).toHaveLength(1)
+      expect(yield* instructionEvents(db, sessionID)).toHaveLength(1)
       expect(yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)).toEqual([])
+
+      // The next change that says something is committed with its notice.
+      yield* reordered.dispose
+      yield* arrange([second, new InstructionDiscovery.File({ path: "/instructions/first.md", content: "uno" })])
+      yield* InstructionState.prepare(db, events, yield* discovery.load(), sessionID)
+      const committed = yield* instructionEvents(db, sessionID)
+      expect(committed).toHaveLength(2)
+      expect(committed[1]?.data.text).toContain("/instructions/first.md")
+      expect(yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)).toHaveLength(1)
     }),
   )
 
