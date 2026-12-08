@@ -14467,11 +14467,14 @@
             }
           },
           "404": {
-            "description": "SessionNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
+            "description": "ProviderNotFoundError | SessionNotFoundError | ArtifactNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
                   "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
                     {
                       "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
                     },
