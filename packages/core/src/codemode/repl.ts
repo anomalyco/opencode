@@ -32,6 +32,8 @@ export const MAX_WARM_BYTES = 256 * 1024 * 1024
 export const IDLE_TTL_MS = 30 * 60_000
 /** Idle time before a subagent session's warm interpreter is evicted back to SQLite. */
 export const SUBAGENT_IDLE_TTL_MS = 5 * 60_000
+/** Calls that may fail to restore a saved row (keeping it untouched) before it is discarded so the REPL can save again. */
+export const MAX_RESTORE_ATTEMPTS = 3
 
 // Approximate JSC heap per idle interpreter with built-ins initialized (~38 MiB across 64 empty sessions).
 const WARM_SESSION_OVERHEAD_BYTES = 600 * 1024
@@ -164,7 +166,7 @@ interface WarmEntry {
   persisted: boolean
   maxVisibleSeq: number
   committing: number
-  restoreError: string | undefined
+  notice: string | undefined
   suspendState: SuspendState
   flushing?: Effect.Effect<void>
   resumed?: {
@@ -566,6 +568,8 @@ export const make = Effect.gen(function* () {
   const locks = new Map<SessionSchema.ID, SessionLock>()
   // Run IDs marked background before entering managedProgram; only exposed by backgroundRuns for real REPL runs.
   const pendingBackground = new Set<string>()
+  // Consecutive failed restores per session in this process; a row is discarded once they reach MAX_RESTORE_ATTEMPTS.
+  const failedRestores = new Map<SessionSchema.ID, number>()
   const wake = yield* Queue.sliding<void>(1)
 
   const nowMs = () => clock.currentTimeMillisUnsafe()
@@ -587,7 +591,7 @@ export const make = Effect.gen(function* () {
     readonly dirty?: boolean
     readonly persisted?: boolean
     readonly maxVisibleSeq?: number
-    readonly restoreError?: string | undefined
+    readonly notice?: string | undefined
   }): WarmEntry => ({
     session: init.session,
     runtime: init.runtime,
@@ -606,7 +610,7 @@ export const make = Effect.gen(function* () {
     persisted: init.persisted ?? false,
     maxVisibleSeq: init.maxVisibleSeq ?? 0,
     committing: 0,
-    restoreError: init.restoreError,
+    notice: init.notice,
     suspendState: { _tag: "Live" },
   })
 
@@ -1233,17 +1237,11 @@ export const make = Effect.gen(function* () {
             }
 
             const formatted = formatOutcome(rawOutcome)
-            const restoreError = active.entry.restoreError
+            const notice = active.entry.notice
             const outcome =
-              restoreError === undefined || formatted.ok === "suspended"
+              notice === undefined || formatted.ok === "suspended"
                 ? formatted
-                : {
-                    ...formatted,
-                    logs: [
-                      `The saved REPL state could not be restored (${restoreError}), so this call ran in an empty REPL and nothing it defined is kept. The saved state is unchanged; the next execute call tries to restore it again.`,
-                      ...(formatted.logs ?? []),
-                    ],
-                  }
+                : { ...formatted, logs: [notice, ...(formatted.logs ?? [])] }
             finishedOutcome = outcome
             // Compile/parse failures stop in psychoscript's prepareCell before any JS executes or bindings change;
             // runtime SyntaxErrors (e.g. JSON.parse, new RegExp) and UnsupportedSyntax carry other kinds and still persist.
@@ -1351,7 +1349,8 @@ export const make = Effect.gen(function* () {
             }
 
             let clearedState: "cleared" | "busy" = "cleared"
-            let restoreError: string | undefined
+            let notice: string | undefined
+            let keepRow = false
             if (input.db !== undefined) {
               const row = yield* input.db
                 .select()
@@ -1376,6 +1375,7 @@ export const make = Effect.gen(function* () {
                       Effect.result,
                     )
                 if (restored !== undefined && restored._tag === "Success") {
+                  failedRestores.delete(input.sessionID)
                   const session = restored.success as unknown as CodeMode.Session<never>
                   yield* seedGlobalThis(session)
                   const next = makeWarmEntry({
@@ -1402,8 +1402,18 @@ export const make = Effect.gen(function* () {
                   })
                   return yield* Effect.fail(restored.failure)
                 }
-                if (restored !== undefined) restoreError = restored.failure.message
-                if (incompatible) clearedState = yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
+                const attempts = (failedRestores.get(input.sessionID) ?? 0) + 1
+                keepRow = restored !== undefined && attempts < MAX_RESTORE_ATTEMPTS
+                if (keepRow) failedRestores.set(input.sessionID, attempts)
+                if (!keepRow) {
+                  failedRestores.delete(input.sessionID)
+                  clearedState = yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
+                }
+                if (restored !== undefined) {
+                  notice = keepRow
+                    ? `The saved REPL state could not be restored (${restored.failure.message}), so this call ran in an empty REPL and nothing it defined is kept. The saved state is unchanged; the next execute call tries to restore it again.`
+                    : `The saved REPL state could not be restored after ${MAX_RESTORE_ATTEMPTS} attempts (${restored.failure.message}), so it was discarded: variables, functions, and classes from earlier execute calls are gone. This REPL starts empty and saves again.`
+                }
               }
             }
 
@@ -1426,10 +1436,10 @@ export const make = Effect.gen(function* () {
               bytes: WARM_SESSION_OVERHEAD_BYTES,
               cellCounter: 0,
               epoch,
-              restoreError,
+              notice,
             })
-            // Leave a VM that replaced an unrestorable row uncached so it never saves over it and the next call retries.
-            if (restoreError === undefined) touchWarm(input.sessionID, fresh)
+            // Leave a VM that stands in for a kept row uncached so it never saves over it and the next call retries.
+            if (!keepRow) touchWarm(input.sessionID, fresh)
             return fresh
           })
 

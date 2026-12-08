@@ -1144,7 +1144,7 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("keeps a row it can't restore yet, without overwriting it, and retries it on the next call", () =>
+  it.live("keeps a row it can't restore yet and retries it, up to MAX_RESTORE_ATTEMPTS calls", () =>
     Effect.gen(function* () {
       const { db, insertSession, repl } = yield* setupDb
       const sid = Session.ID.make("ses_repl_unrestorable")
@@ -1185,6 +1185,16 @@ describe("CodeModeRepl", () => {
         expect(yield* repl.isEmpty(db, sid)).toBe(false)
         expect(Buffer.compare((yield* root)!.blob, saved!.blob)).toBe(0)
         expect(yield* run("u3", "[keep, typeof fresh]", true)).toMatchObject({ ok: true, value: [5, "undefined"] })
+
+        // A row that keeps failing is discarded after MAX_RESTORE_ATTEMPTS so the REPL can save again.
+        repl.forget(sid)
+        for (let i = 1; i < CodeModeRepl.MAX_RESTORE_ATTEMPTS; i++) yield* run(`k${i}`, "1", false)
+        expect(yield* run("k_last", "const later = 2", false)).toMatchObject({
+          ok: true,
+          logs: [expect.stringContaining("so it was discarded")],
+        })
+        repl.forget(sid)
+        expect(yield* run("k_after", "later", false)).toMatchObject({ ok: true, value: 2 })
       } finally {
         repl.forget(sid)
       }
