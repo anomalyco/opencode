@@ -419,10 +419,21 @@ impl State {
         self.sessions.get_or_insert(session).transcript.get_or_insert_default()
     }
 
+    /// Whether live events add rows to `session`'s transcript. Those of a subagent nobody opened or an evicted session
+    /// would only hold memory nobody reads, until a read of its newest page follows it again.
+    pub(crate) fn follows(&self, session: &SessionID) -> bool {
+        self.sessions.get(session).is_none_or(|record| {
+            !record.unfollowed
+                || record.transcript.is_some()
+                || record.head_read.is_some()
+                || record.reads[crate::reads::SessionRead::Messages].has()
+        })
+    }
+
     /// Appends `item` unless present (`message.insert`).
     pub(crate) fn insert_message(&mut self, session: &SessionID, item: SessionMessageInfo) {
         // A session the store found missing shows nothing, whatever arrives late (model O9).
-        if self.is_missing(session) {
+        if self.is_missing(session) || !self.follows(session) {
             return;
         }
         let key = self.sessions.entry(session);
@@ -440,6 +451,10 @@ impl State {
     }
 
     pub(crate) fn upsert_message(&mut self, session: &SessionID, item: SessionMessageInfo) {
+        // This client's own submissions show wherever they go.
+        if !self.outbox.contains(item.id()) && !self.follows(session) {
+            return;
+        }
         let id = SessionMessageID(item.id().to_owned());
         let transcript = self.transcript_mut(session);
         if transcript.contains(&id.0) {
@@ -748,7 +763,7 @@ impl State {
         let data = &event.data;
         let session = &data.session_id;
         let started = data.started as f64;
-        if self.is_missing(session) {
+        if self.is_missing(session) || !self.follows(session) {
             return;
         }
         let transcript = self.transcript_mut(session);
@@ -996,9 +1011,12 @@ impl State {
 
     /// A failed stream can retry after its assistant message has already completed.
     pub(crate) fn clear_retry(&mut self, session: &SessionID) {
-        let Some(current) = self.transcript_mut(session).items.iter_mut().rev().find_map(|message| match message {
-            SessionMessageInfo::Assistant(assistant) => Some(assistant),
-            _ => None,
+        let transcript = self.sessions.get_mut(session).and_then(|session| session.transcript.as_mut());
+        let Some(current) = transcript.and_then(|transcript| {
+            transcript.items.iter_mut().rev().find_map(|message| match message {
+                SessionMessageInfo::Assistant(assistant) => Some(assistant),
+                _ => None,
+            })
         }) else {
             return;
         };
@@ -1066,9 +1084,9 @@ impl State {
 
     /// `session.revert.committed`: drops messages at or after the boundary.
     pub(crate) fn revert_messages(&mut self, session: &SessionID, to: &SessionMessageID) {
-        let key = self.sessions.entry(session);
+        let Some(key) = self.sessions.key(session) else { return };
         let record = &mut self.sessions[key];
-        let transcript = record.transcript.get_or_insert_default();
+        let Some(transcript) = record.transcript.as_mut() else { return };
         let Some(position) = transcript.items().iter().position(|item| item.id() >= to.as_str()) else { return };
         transcript.truncate(position);
         if let Anchor::Prefix(n) = &mut record.anchored {
@@ -1121,6 +1139,9 @@ impl State {
     pub(crate) fn on_compaction_ended(&mut self, event: &SessionCompactionEnded) {
         let data = &event.data;
         let session = &data.session_id;
+        if !self.follows(session) {
+            return;
+        }
         let transcript = self.transcript_mut(session);
         let completed = |id: SessionMessageID, metadata, time| {
             SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(SessionMessageCompactionCompleted {
@@ -1156,6 +1177,9 @@ impl State {
     pub(crate) fn on_compaction_failed(&mut self, event: &SessionCompactionFailed) {
         let data = &event.data;
         let session = &data.session_id;
+        if !self.follows(session) {
+            return;
+        }
         let transcript = self.transcript_mut(session);
         let running = running_compaction(transcript).and_then(|position| match &transcript.items()[position] {
             SessionMessageInfo::Compaction(SessionMessageCompaction::Running(current)) => {

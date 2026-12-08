@@ -95,6 +95,8 @@ pub(crate) struct Session {
     pub(crate) job_tree: Option<HashSet<String>>,
     /// The job read of the tree in flight, with the job events that overtook it.
     pub(crate) job_read: Option<Overlay<JobInfo>>,
+    /// Live events add no rows while no transcript is loaded or read: a subagent nobody opened, or an evicted session.
+    pub(crate) unfollowed: bool,
 }
 
 /// Where a session stands between this client's creation of it and its deletion.
@@ -215,6 +217,7 @@ impl Session {
             compacting,
             job_tree,
             job_read,
+            unfollowed: _,
         } = self;
         matches!(life, Life::Known)
             && info.is_none()
@@ -531,24 +534,53 @@ impl State {
         if self.sessions[key].life.unacknowledged() {
             return;
         }
-        self.end_transcript(key);
+        self.drop_transcript(key);
         let session = &mut self.sessions[key];
         session.reads[SessionRead::Pending].invalidate();
+        session.pending.retain(|item| self.outbox.contains(item.id()));
+        session.pending.shrink_to_fit();
+        self.touch_key(key, Touched::PENDING);
+    }
+
+    /// Drops one session's transcript and the reads of it, keeping its info, family, inbox, requests and this
+    /// client's unacknowledged submissions. Nothing changes when nothing is held, so callers may repeat it.
+    pub(crate) fn drop_transcript(&mut self, key: SessionKey) {
+        let session = &self.sessions[key];
+        let held = session
+            .transcript
+            .as_ref()
+            .is_some_and(|transcript| transcript.items().iter().any(|item| !self.outbox.contains(item.id())))
+            || session.head_read.is_some()
+            || session.message_load.is_some()
+            || session.cursor.is_some()
+            || matches!(session.reads[SessionRead::Messages], ReadState::Done);
+        if session.life.unacknowledged() || !held {
+            return;
+        }
+        self.end_transcript(key);
+        let session = &mut self.sessions[key];
+        session.unfollowed = true;
         session.reads[SessionRead::Messages].invalidate();
         session.message_load = None;
         session.head_read = None;
         session.cursor = None;
         session.anchored = Anchor::None;
         session.loading = false;
-        session.pending.retain(|item| self.outbox.contains(item.id()));
-        session.pending.shrink_to_fit();
         if let Some(transcript) = &mut session.transcript {
             transcript.retain(|item| self.outbox.contains(item.id()));
             if transcript.items().is_empty() {
                 session.transcript = None;
             }
         }
-        self.touch_key(key, Touched::SHAPE | Touched::PENDING);
+        self.touch_key(key, Touched::SHAPE);
+    }
+
+    /// The sessions whose transcripts are loaded or being read, also those without info.
+    pub fn transcripts(&self) -> impl Iterator<Item = &SessionID> {
+        self.sessions
+            .iter()
+            .filter(|session| session.transcript.is_some() || session.head_read.is_some())
+            .map(|session| &session.id)
     }
 
     /// Clears heavy cached data of the root and every known descendant (`evict`).
@@ -611,8 +643,13 @@ impl State {
         // message reads could both miss an input promoted between them and overwrite the events.
         let session = self.sessions.get_or_insert(id);
         session.reads[SessionRead::Pending].complete();
-        session.reads[SessionRead::Messages].complete();
-        session.anchored = Anchor::Live;
+        // A subagent shows when opened, which reads its newest page: until then its events add no rows.
+        if data.parent_id.is_some() {
+            session.unfollowed = true;
+        } else {
+            session.reads[SessionRead::Messages].complete();
+            session.anchored = Anchor::Live;
+        }
         effects.push(Effect::Session(id.clone()));
     }
 

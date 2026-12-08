@@ -37,6 +37,10 @@ impl State {
         if self.permissions.add(Waiting { info, location }) {
             self.touch(&data.session_id, Touched::PERMISSIONS);
             self.place(data.session_id.as_str(), effects);
+            // The prompt shows the asking tool call, which a session nobody follows, such as a subagent, dropped.
+            if data.source.is_some() && !self.follows(&data.session_id) {
+                effects.push(Effect::Messages(data.session_id.clone()));
+            }
         }
     }
 
