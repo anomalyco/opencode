@@ -537,7 +537,8 @@ fn npm_config(config: &serde_json::Value) -> String {
     config.to_string()
 }
 
-/// The scenario routes first, then each recorded read by its exact query, then by path alone.
+/// The scenario routes first, then each recorded read by its exact query, then by path alone. TS never reads what waits
+/// at a location (O93-asks-by-location); nothing does unless the scenario says so.
 fn routes(recording: &Recording) -> Vec<MemoryRoute> {
     let scenario = recording.routes.iter().map(|route| {
         let method = route.method.as_deref().unwrap_or("GET");
@@ -582,6 +583,12 @@ fn routes(recording: &Recording) -> Vec<MemoryRoute> {
     scenario
         .chain(exchanges().map(|entry| recorded(entry).with_query(entry.query.clone())))
         .chain(exchanges().map(recorded))
+        .chain([MemoryRoute::json(
+            "GET",
+            "/api/permission/request",
+            200,
+            &support::list(&recording.directory, serde_json::json!([])),
+        )])
         .collect()
 }
 

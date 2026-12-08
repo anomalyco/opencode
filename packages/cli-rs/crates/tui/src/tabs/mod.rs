@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use opencode_api::generated::{SessionInboxInfo, SessionInboxItem, SessionInfoOutcome, SessionViewInput};
 use opencode_local::cli_config::TabsScope;
 use opencode_local::storage::Storage;
-use opencode_store::{Catalog, Location, SessionStatus, State};
+use opencode_store::{Catalog, SessionStatus, State};
 use opentui::input::{KeyCode, Modifiers};
 use serde::{Deserialize, Serialize};
 
@@ -428,16 +428,8 @@ fn prefetch(tui: &Tui, changes: &Changes) {
     tui.app.spawn(
         futures_util::future::join_all(reads),
         bind!(tui, |tui, _, _| {
-            let mut directories: Vec<String> = tui.data.read(|state| {
-                sessions
-                    .iter()
-                    .filter_map(|id| Some(state.session(id)?.location.directory.as_str().to_owned()))
-                    .collect()
-            });
-            directories.sort();
-            directories.dedup();
-            for location in directories.iter().map(|directory| Location::new(directory.as_str())) {
-                let location = &location;
+            // With what waits for an answer there, in the tabs' sessions and their subagents.
+            for location in &tui.data.read(|state| state.session_locations(&sessions)) {
                 quiet(&tui, tui.data.location_sync(Some(location)));
                 quiet(&tui, tui.data.catalog_sync(Catalog::Vcs, Some(location)));
             }
@@ -455,8 +447,6 @@ fn prefetch(tui: &Tui, changes: &Changes) {
                 let id = SessionID(tab.session_id.clone());
                 quiet(&tui, tui.data.message_sync(&id));
                 quiet(&tui, tui.data.pending_sync(&id));
-                quiet(&tui, tui.data.permission_sync(&id));
-                quiet(&tui, tui.data.form_sync(&id.0, None));
             }
         }),
     );
@@ -780,9 +770,9 @@ pub fn status(state: &State, session: &(impl AsRef<str> + ?Sized), prompt_pulse:
             Unread::Activity
         })
     });
-    let attention = if members().any(|id| state.permissions(id).is_some_and(|list| !list.is_empty())) {
+    let attention = if members().any(|id| !state.permissions(id).is_empty()) {
         Some(Attention::Permission)
-    } else if members().any(|id| state.forms(id, None).is_some_and(|list| !list.is_empty())) {
+    } else if members().any(|id| !state.forms(id, None).is_empty()) {
         Some(Attention::Question)
     } else {
         None

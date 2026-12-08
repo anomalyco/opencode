@@ -296,21 +296,27 @@ impl Open {
         let known: HashSet<&SessionID> = state.sessions.iter().map(|session| &session.id).collect();
         let (active, roots) = tui.data.read(|store| {
             let active: Vec<SessionID> = store.active_sessions().into_iter().cloned().collect();
-            let waiting = store.permission_sessions().into_iter().cloned();
-            let forms = store.form_sessions().into_iter().map(|id| SessionID(id.to_owned()));
-            let recent = if state.recent == Some(true) { active.clone() } else { Vec::new() };
-            let roots: HashSet<SessionID> = waiting
-                .chain(forms)
-                .chain(recent)
-                .map(|id| SessionID::from(store.root(&id)))
+            let recent = if state.recent == Some(true) { active.as_slice() } else { &[] };
+            let roots: HashSet<SessionID> = store
+                .permission_sessions()
+                .chain(store.form_sessions())
+                .chain(recent.iter().map(SessionID::as_str))
+                .map(|id| SessionID::from(store.root(id)))
                 .filter(|root| !known.contains(root) && store.session(root).is_none())
                 .collect();
             (active, roots)
         });
-        for id in &active {
-            quiet(&tui, tui.data.permission_sync(id));
-            quiet(&tui, tui.data.form_sync(&id.0, None));
-        }
+        // A running session's info says where its requests wait.
+        let infos: Vec<_> = active.iter().map(|id| tui.data.session_sync(id, false)).collect();
+        tui.app.spawn(
+            futures_util::future::join_all(infos),
+            bind!(tui, |tui, _, _| {
+                for location in tui.data.read(|store| store.session_locations(&active)) {
+                    quiet(&tui, tui.data.permission_sync(&location));
+                    quiet(&tui, tui.data.form_sync(&location));
+                }
+            }),
+        );
         for root in roots {
             quiet(&tui, tui.data.session_sync(&root, false));
         }

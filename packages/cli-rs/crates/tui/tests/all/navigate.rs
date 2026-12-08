@@ -37,7 +37,6 @@ fn fake(messages: Vec<Value>, older: Arc<AtomicUsize>, failing: Arc<AtomicBool>)
                 let next = (start > 0).then(|| start.to_string());
                 (200, json!({ "data": page, "cursor": { "next": next } }))
             }
-            "GET" if path == format!("{session}/permission") => (200, json!({ "data": [] })),
             _ => support::not_found(),
         }
     })

@@ -12,10 +12,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Data, Remote, Task, Tasks};
 use crate::core::{
-    CatalogRead, Completion, Effect, Forms, Head, Info, Jobs, List, LocationRead, MessageRead, Projects, Restore,
-    Shells,
+    Asks, CatalogRead, Completion, Effect, Head, Info, Jobs, List, LocationRead, MessageRead, Projects, Restore, Shells,
 };
-use crate::forms::{Form, GLOBAL, form_read};
+use crate::forms::GLOBAL;
 use crate::inbox::Admission;
 use crate::location::{Catalog, Loaded, Location, SETTLE};
 use crate::messages::{BRIDGE_PAGE_LIMITS, HeadPages, Page};
@@ -47,9 +46,9 @@ impl Data {
                 Effect::Settle(catalog, location) => self.settle(catalog, location),
                 Effect::Websearch(location) => self.refresh(move |data| data.websearch_refresh(Some(&location))),
                 Effect::Jobs(root) => self.refresh(move |data| data.job_sync(&root)),
-                Effect::Permissions(session) => self.refresh(move |data| data.permission_sync(&session)),
-                Effect::Forms(owner, location) => self.refresh(move |data| data.form_sync(&owner, location.as_ref())),
-                Effect::FormsReplied(owner, location) => drop(self.form_sync(&owner, Some(&location))),
+                Effect::Permissions(location) => self.refresh(move |data| data.permission_sync(&location)),
+                Effect::Forms(location) => self.refresh(move |data| data.form_sync(&location)),
+                Effect::FormsReplied(location) => drop(self.form_sync(&location)),
             }
         }
     }
@@ -173,41 +172,25 @@ impl Fetch for Restore {
     }
 }
 
-/// Pending inbox items, or pending permission requests, as its key says.
 impl Fetch for List {
     async fn fetch(self, remote: &Remote) -> Completion {
-        let session_id = self.session.clone();
-        if matches!(self.ticket.key, ReadKey::Session(_, SessionRead::Pending)) {
-            let result = remote.client().session_inbox_list(&SessionInboxListInput { session_id }).await;
-            return Completion::Pending(self, result.map_err(Error::new));
-        }
-        let result = remote.client().permission_list(&PermissionListInput { session_id }).await;
-        Completion::Permissions(self, result.map_err(Error::new))
+        let input = SessionInboxListInput { session_id: self.session.clone() };
+        let result = remote.client().session_inbox_list(&input).await;
+        Completion::Pending(self, result.map_err(Error::new))
     }
 }
 
-impl Fetch for Forms {
+impl Fetch for Asks {
     async fn fetch(self, remote: &Remote) -> Completion {
-        let result = match &self.form {
-            (owner, location) if owner == GLOBAL => {
-                let input = FormListInput { location: location.as_ref().and_then(Location::query) };
-                remote.client().form_list(&input).await.map(|response| {
-                    let at = Location::from(&response.location);
-                    let list = response
-                        .data
-                        .into_iter()
-                        .filter(|form| form.session_id == GLOBAL)
-                        .map(|info| Form { info, location: Some(at.clone()) });
-                    (list.collect(), Some(at))
-                })
-            }
-            (owner, _) => {
-                let input = SessionFormListInput { session_id: owner.clone() };
-                let list = remote.client().session_form_list(&input).await;
-                list.map(|list| (list.into_iter().map(|info| Form { info, location: None }).collect(), None))
-            }
-        };
-        Completion::Forms(self, result.map_err(Error::new))
+        let (client, location) = (remote.client(), self.location.query());
+        if matches!(self.ticket.key, ReadKey::Forms(_)) {
+            let result = client.form_list(&FormListInput { location }).await;
+            let result = result.map(|response| ((&response.location).into(), response.data));
+            return Completion::Forms(self, result.map_err(Error::new));
+        }
+        let result = client.permission_request_list(&PermissionRequestListInput { location }).await;
+        let result = result.map(|response| ((&response.location).into(), response.data));
+        Completion::Permissions(self, result.map_err(Error::new))
     }
 }
 
@@ -757,7 +740,7 @@ impl Data {
         })
     }
 
-    /// Reads every catalog a session view shows, and the global forms, of `requested` or the default location.
+    /// Reads every catalog a session view shows, and what waits for an answer, of `requested` or the default location.
     fn location_reads(&self, requested: Option<&Location>) -> Vec<Task<()>> {
         let location = self.resolve(requested);
         let mut reads: Vec<Task<()>> = [
@@ -776,7 +759,7 @@ impl Data {
         .into_iter()
         .map(|catalog| self.catalog_sync(catalog, Some(&location)))
         .collect();
-        reads.push(self.form_sync(crate::forms::GLOBAL, Some(&location)));
+        reads.extend([self.permission_sync(&location), self.form_sync(&location)]);
         reads
     }
 
@@ -829,10 +812,10 @@ impl Data {
 
 /// Permissions, forms, jobs and projects.
 impl Data {
-    /// Reads pending permissions once per invalidation. Requests opened or settled during the read take precedence
-    /// over its snapshot.
-    pub fn permission_sync(&self, session: &SessionID) -> Task<()> {
-        self.sync(Read::Session(session.as_str(), SessionRead::Permissions), State::begin_permissions)
+    /// Reads the pending permission requests of every session of a location once per invalidation. Requests opened or
+    /// settled during the read take precedence over its snapshot.
+    pub fn permission_sync(&self, location: &Location) -> Task<()> {
+        self.sync(Read::Permissions(location), State::begin_asks)
     }
 
     /// Replies and drops the request; an already settled request counts as replied.
@@ -853,18 +836,9 @@ impl Data {
         }
     }
 
-    /// Reads pending forms for a session or location. Forms created or settled during the read take precedence over
-    /// its snapshot.
-    pub fn form_sync(&self, owner: &str, location: Option<&Location>) -> Task<()> {
-        let location = self.resolve(location);
-        self.sync(form_read(owner, &location), State::begin_forms)
-    }
-
-    pub fn form_invalidate(&self, owner: &str, location: Option<&Location>) {
-        self.write(|state| {
-            let location = location.unwrap_or(state.default_location()).clone();
-            state.invalidate(form_read(owner, &location));
-        });
+    /// Reads the pending forms of a location, global ones included, as [`Data::permission_sync`] does.
+    pub fn form_sync(&self, location: &Location) -> Task<()> {
+        self.sync(Read::Forms(location), State::begin_asks)
     }
 
     /// Answers a form and drops it. A form that is already settled counts as answered. A global
@@ -914,7 +888,7 @@ impl Data {
     }
 }
 
-/// Drops a form that a reply or a cancel settled; the owner's other forms are read again.
+/// Drops a form that a reply or a cancel settled; the other forms of its location are read again.
 async fn settle_form(
     remote: &Remote,
     owner: String,

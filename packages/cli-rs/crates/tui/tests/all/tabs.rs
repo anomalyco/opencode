@@ -216,7 +216,8 @@ fn a_background_tab_reads_its_pending_permission() {
     std::fs::write(storage.join("tabs.json"), tabs.to_string()).unwrap();
     let mut routes = routes();
     let request = json!({ "id": "per_1", "sessionID": "ses_b", "action": "read", "resources": ["notes.md"] });
-    routes.insert(0, MemoryRoute::json("GET", "/api/session/ses_b/permission", 200, &json!({ "data": [request] })));
+    let waiting = support::list(support::DIRECTORY, json!([request]));
+    routes.insert(0, MemoryRoute::json("GET", "/api/permission/request", 200, &waiting));
     let deps = Deps {
         config: support::config(support::decode(r#"{ "animations": false }"#)),
         roots: support::roots(paths, CHANNEL),

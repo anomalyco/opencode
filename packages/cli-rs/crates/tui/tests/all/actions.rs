@@ -25,7 +25,6 @@ fn fake(session: Value, messages: Vec<Value>, inbox: Vec<Value>) -> Fake {
                 (200, json!({ "data": page, "cursor": {} }))
             }
             ("GET", p) if p == format!("{base}/inbox") => (200, json!({ "data": inbox })),
-            ("GET", p) if p.ends_with("/permission") => (200, json!({ "data": [] })),
             ("GET", p) if p.starts_with("/api/session/ses_") => {
                 let other = p.trim_start_matches("/api/session/");
                 match other.split_once('/') {

@@ -81,7 +81,7 @@ impl Host {
 pub struct SessionForms {
     host: Host,
     session: SessionID,
-    read: RefCell<(Vec<String>, Option<Location>)>,
+    read: RefCell<(Vec<SessionID>, Option<Location>)>,
     /// The form the last read found first, shown unless `blocked`.
     head: RefCell<Option<Form>>,
 }
@@ -121,12 +121,12 @@ impl SessionForms {
         let (owners, location, head) = tui.data.read(|state| {
             let session = state.session(&self.session);
             let location = session.map(|info| Location::from(&info.location));
-            let owners: Vec<String> = if session.is_some_and(|info| info.parent_id.is_some()) {
+            let owners: Vec<SessionID> = if session.is_some_and(|info| info.parent_id.is_some()) {
                 Vec::new()
             } else {
                 std::iter::once(&self.session)
                     .chain(state.family(&self.session).iter().filter(|id| **id != self.session))
-                    .map(|id| id.0.clone())
+                    .cloned()
                     .collect()
             };
             let head = first_form(state, &owners, location.as_ref());
@@ -136,11 +136,9 @@ impl SessionForms {
         let session =
             changes.has(&self.session, Touched::INFO) || read.0.iter().any(|id| changes.has(id, Touched::INFO));
         if changes.all() || session || *self.read.borrow() != read {
-            for owner in &read.0 {
-                quiet(tui, tui.data.form_sync(owner, None));
-            }
-            if let Some(location) = &read.1 {
-                quiet(tui, tui.data.form_sync(GLOBAL, Some(location)));
+            // A child shows no session's forms, only the global ones of its location.
+            for location in tui.data.read(|state| state.session_locations(read.0.iter().chain([&self.session]))) {
+                quiet(tui, tui.data.form_sync(&location));
             }
             *self.read.borrow_mut() = read;
         }
@@ -149,11 +147,11 @@ impl SessionForms {
     }
 }
 
-fn first_form(state: &State, owners: &[String], location: Option<&Location>) -> Option<Form> {
+fn first_form(state: &State, owners: &[SessionID], location: Option<&Location>) -> Option<Form> {
     owners
         .iter()
-        .flat_map(|owner| state.forms(owner, None).unwrap_or_default())
-        .chain(location.and_then(|location| state.forms(GLOBAL, Some(location))).unwrap_or_default())
+        .flat_map(|owner| state.forms(owner.as_str(), None))
+        .chain(state.forms(GLOBAL, location))
         .next()
         .cloned()
 }
@@ -251,9 +249,7 @@ impl Drop for FormPrompt {
         // A form still in the store can return after navigation; replying or cancelling removes it first.
         let info = &inner.form.info;
         let pending = tui.data.read(|state| {
-            state
-                .forms(&info.session_id, inner.form.location.as_ref())
-                .is_some_and(|forms| forms.iter().any(|form| form.info.id == info.id))
+            state.forms(&info.session_id, Some(&inner.form.location)).iter().any(|form| form.info.id == info.id)
         });
         if !pending {
             return;
@@ -460,7 +456,7 @@ impl Inner {
             answer,
         };
         tui.app.spawn(
-            tui.data.form_reply(input, location.as_ref()),
+            tui.data.form_reply(input, Some(&location)),
             bind!(self, |inner, _, result| if let Err(error) = result {
                 inner.set_error(error.to_string());
                 inner.render();
@@ -477,7 +473,7 @@ impl Inner {
             message: None,
         };
         tui.app.spawn(
-            tui.data.form_cancel(input, location.as_ref()),
+            tui.data.form_cancel(input, Some(&location)),
             bind!(self, |inner, _, result| if let Err(error) = result {
                 inner.set_error(error.to_string());
                 inner.render();

@@ -443,7 +443,7 @@ fn the_sidebar_limit_shows_once_the_limits_load() {
     h.wait_for("$5 remaining");
 }
 
-/// Fails the first read of `ses_a`'s permissions, then answers with one pending request.
+/// Fails the first read of the pending permissions, then answers with one of `ses_a`.
 struct Flaky {
     memory: Memory,
     failed: AtomicBool,
@@ -451,7 +451,7 @@ struct Flaky {
 
 impl Transport for Flaky {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
-        if request.url.path() != "/api/session/ses_a/permission" {
+        if request.url.path() != "/api/permission/request" {
             return self.memory.send(request);
         }
         let first = !self.failed.swap(true, Ordering::SeqCst);
@@ -460,7 +460,7 @@ impl Transport for Flaky {
                 return Ok(support::respond(500, &json!({ "_tag": "Unknown", "message": "busy" })));
             }
             let pending = json!({ "id": "per_1", "sessionID": "ses_a", "action": "read", "resources": ["notes.md"] });
-            Ok(support::respond(200, &json!({ "data": [pending] })))
+            Ok(support::respond(200, &support::list("/a", json!([pending]))))
         })
     }
 }
@@ -637,7 +637,6 @@ fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
         MemoryRoute::json("GET", "/api/session/ses_tall", 200, &json!({ "data": session("ses_tall", "/a", "Tall") })),
         MemoryRoute::json("GET", "/api/session/ses_tall/message", 200, &json!({ "data": tall, "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/ses_tall/inbox", 200, &json!({ "data": [] })),
-        MemoryRoute::json("GET", "/api/session/ses_tall/permission", 200, &json!({ "data": [] })),
         MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })),
     ]);
     let config = json!({ "animations": false, "theme": theme, "session": { "verbosity": "low" } });
