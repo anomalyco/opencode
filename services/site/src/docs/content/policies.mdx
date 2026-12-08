@@ -200,6 +200,10 @@ delivers; its own policies keep applying either way.
 | `skill.use`  | A [skill](/skills) by its ID                                      |
 | `plugin.use` | A [plugin](/plugins) by unversioned package name or absolute path |
 
+A plugin from Git, a URL or a `file:` path is matched by its source spec, such as
+`git+https://github.com/acme/*`, not its package name. An npm alias is matched by the
+package it installs.
+
 ```jsonc
 {
   "policies": [
