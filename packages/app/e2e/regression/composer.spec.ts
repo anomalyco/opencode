@@ -1013,6 +1013,9 @@ test.describe("touch keyboard", () => {
 
     const bar = page.locator('[data-slot="composer-touch-bar"]')
 
+    // Opening the session focuses the editor without a keyboard; the touch bar waits for a press into the editor.
+    await expect(bar).toHaveCount(0)
+    await view.editor.tap()
     await expect(bar).toBeVisible()
     await expect(page.locator('[data-action="composer-attach"]')).toHaveCount(0)
     await expect(view.editor).toHaveAttribute("enterkeyhint", "enter")
@@ -1047,6 +1050,7 @@ test.describe("touch keyboard", () => {
     const suggestions = page.locator('[data-component="composer-suggestions"]')
     const slash = page.locator('[data-slot="composer-touch-bar"] [data-action="composer-commands"]')
 
+    await view.editor.tap()
     await slash.tap()
     await expect(suggestions).toBeVisible()
     await expect(view.editor).toHaveText("/")
@@ -1087,6 +1091,16 @@ test.describe("touch keyboard", () => {
     await at.tap()
     await expect(suggestions).toBeHidden()
     await expect(view.editor).toHaveText("keep me now ")
+  })
+
+  test("a new draft focuses the editor but waits for a tap to show the touch bar", async ({ page }) => {
+    const view = await openDraft(page, { name: "ComposerTouchDraft" })
+    const bar = page.locator('[data-slot="composer-touch-bar"]')
+
+    await expect(view.editor).toBeFocused()
+    await expect(bar).toHaveCount(0)
+    await view.editor.tap()
+    await expect(bar).toBeVisible()
   })
 })
 
