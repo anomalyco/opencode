@@ -49,6 +49,8 @@
 "experimental.session.export":{"sessionID":"s0","sanitize":true},
 "experimental.session.skill":{"sessionID":"s0","id":"s0","resume":true},
 "experimental.session.wait":{"sessionID":"s0"},
+"experimental.session.contextUsage":{"sessionID":"s0","topItems":2,"includeText":true},
+"experimental.session.contextRaw":{"sessionID":"s0","includePrompt":true},
 "experimental.session.instructions.entry.list":{"sessionID":"s0"},
 "experimental.session.instructions.entry.put":{"sessionID":"s0","key":"s0","value":"any"},
 "experimental.session.instructions.entry.remove":{"sessionID":"s0","key":"s0"},
