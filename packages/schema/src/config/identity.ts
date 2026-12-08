@@ -12,7 +12,9 @@ export type Token = typeof Token.Type
 
 export class Oidc extends Schema.Class<Oidc>("Config.Identity.Oidc")({
   type: Schema.Literal("oidc"),
-  name: Schema.String.annotate({ description: "Name shown in /connect, such as Acme SSO." }),
+  name: Schema.String.annotate({
+    description: 'Name of the sign-in, such as Acme SSO. Providers offer it as "Sign in with <name>" in /connect.',
+  }),
   issuer: Schema.String.annotate({
     description: "OpenID Connect issuer URL. Its endpoints are discovered from /.well-known/openid-configuration.",
   }),

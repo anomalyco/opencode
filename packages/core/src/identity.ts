@@ -15,7 +15,7 @@ import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { Flag } from "./flag.js"
 import { Integration } from "./integration.js"
 
-/** The OAuth method every `oidc` identity registers on its integration. */
+/** The method ID an `oidc` identity's credentials carry; see owns. */
 export const METHOD = Integration.MethodID.make("oidc")
 
 /**
@@ -151,7 +151,7 @@ export const signIn = (input: {
       // A sign-in that can't be used shows as needing a new one, which replaces it.
       status: (credential) => {
         if (credential.type !== "oauth" || !owns(identity, credential))
-          return { status: "needs_auth", message: `The saved sign-in is for a different identity provider` }
+          return { status: "needs_auth", message: "The saved sign-in is for a different identity provider" }
         if (credential.metadata?.rejected === true) return { status: "needs_auth", message: "The sign-in expired" }
         return undefined
       },

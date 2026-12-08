@@ -140,6 +140,7 @@ The person still signs in once. opencode uses the refresh token from that sign-i
 - An identity shows in `/connect` under each provider that uses it, not as an entry of its own. The provider keeps its own name ("Acme AI", or "LiteLLM" for `litellm`) and offers "Sign in with Acme SSO" as its first method, ahead of any it already has (an API key, its own sign-in). A provider with no integration of its own (a custom provider such as `acme-ai`) gets an entry with just that method.
 - A remote MCP server that uses an identity offers the same "Sign in with Acme SSO" in the MCP dialog, in place of its own OAuth.
 - Signing in through any of them stores one credential, for the identity. Every provider and MCP server that uses the identity then shows as connected with that sign-in, labelled with the person and the identity ("alice@acme.com · Acme SSO"), and their sign-out confirmation says that signing out applies to all of them.
+- An identity has one sign-in. Once it is signed in, its providers offer no "Add account" and no rename for it: another account would only sign in again, and the label belongs to everything that uses the identity. Signing in again (when the sign-in needs renewing) replaces it.
 - An `oidc` identity's sign-in reuses the MCP OAuth code (`packages/core/src/mcp/oauth.ts`, `packages/core/src/oauth/`): discovery, PKCE, the loopback callback, the pasted redirect URL fallback, refresh and credential storage.
 - When the server is remote and the identity provider supports the device authorization grant, the method uses it instead: the person opens a URL and enters a short code, with nothing to paste back.
 - A `command` identity needs no sign-in and offers none.
@@ -147,7 +148,7 @@ The person still signs in once. opencode uses the refresh token from that sign-i
 - A credential is bound to the issuer and `client_id` it was issued for. One that doesn't match the identity's current definition is never sent and its refresh token never used; the identity counts as signed out.
 - A provider or MCP server whose identity has no valid token reports "sign in to Acme SSO" and points to `/connect`, instead of failing with a 401.
 - Signing out of an identity, from any provider or MCP server that uses it, signs out every one of them.
-- A refresh token the identity provider refuses invalidates that credential version in place. It stays selected, so no other saved account takes over, until the person signs in again.
+- A refresh token the identity provider refuses invalidates that credential version in place. It stays, shown as needing a new sign-in, until the person signs in again, which replaces it.
 
 ## Delivery
 
