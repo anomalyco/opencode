@@ -222,8 +222,11 @@ function manageConnections(
             .map((connection) => {
               const confirming = deleting() === connection.id
               return {
+                // A shared identity's sign-in belongs to every provider and MCP server that uses it.
                 title: confirming
-                  ? `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
+                  ? connection.experimental?.identity
+                    ? `Press ${shortcuts.get("dialog.integration.delete")} again to sign out of ${connection.experimental.identity}`
+                    : `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
                   : connection.label,
                 value: connection.id,
                 footer: connection.status ? "Sign in required →" : undefined,
@@ -275,12 +278,18 @@ function manageConnections(
             onTrigger: (option) => {
               if (deleting() !== option.value) return setDeleting(option.value)
               const final = credentialConnections(current() ?? integration).length === 1
+              const identity = credentialConnections(current() ?? integration).find(
+                (connection) => connection.id === option.value,
+              )?.experimental?.identity
               void client.api.credential
                 .remove({ credentialID: option.value })
                 .then(() => {
                   setDeleting(undefined)
                   if (!final) return
-                  toast.show({ variant: "success", message: `Disconnected ${integration.name}` })
+                  toast.show({
+                    variant: "success",
+                    message: identity ? `Signed out of ${identity} everywhere` : `Disconnected ${integration.name}`,
+                  })
                   dialog.clear()
                 })
                 .catch((error) => {

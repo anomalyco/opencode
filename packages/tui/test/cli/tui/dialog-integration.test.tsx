@@ -12,7 +12,7 @@ import { Keymap } from "../../../src/context/keymap"
 import { LocationProvider, useLocation } from "../../../src/context/location"
 import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
-import { ToastProvider } from "../../../src/ui/toast"
+import { Toast, ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
@@ -159,6 +159,31 @@ test("requires delete confirmation and preserves the account manager when anothe
     expect(fixture.reads.provider).toBe(0)
     expect(fixture.app.captureCharFrame()).toContain("Add account")
     expect(fixture.app.captureCharFrame()).toContain("Personal")
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})
+
+test("says that removing an identity's shared sign-in signs out everywhere", async () => {
+  const fixture = await renderIntegration(undefined, undefined, [
+    {
+      type: "credential",
+      method: "oauth",
+      id: "cred_acme",
+      label: "alice@acme.test · Acme SSO",
+      experimental: { identity: "Acme SSO" },
+    },
+  ])
+
+  try {
+    fixture.app.mockInput.pressArrow("down")
+    fixture.app.mockInput.pressKey("d", { ctrl: true })
+    await fixture.app.waitForFrame((frame) => frame.includes("again to sign out of Acme SSO"))
+    expect(fixture.requests).toEqual([])
+
+    fixture.app.mockInput.pressKey("d", { ctrl: true })
+    await fixture.app.waitForFrame((frame) => frame.includes("Signed out of Acme SSO everywhere"))
+    expect(fixture.requests).toEqual([{ method: "DELETE", path: "/api/credential/cred_acme" }])
   } finally {
     fixture.app.renderer.destroy()
   }
@@ -345,15 +370,23 @@ async function renderMenu(integrationID?: string) {
   }
 }
 
-async function renderIntegration(activeLocation?: LocationRef, form?: FormFields) {
+type Account = {
+  readonly type: "credential"
+  readonly method: "key" | "oauth"
+  readonly id: string
+  readonly label: string
+  readonly experimental?: { readonly identity?: string }
+}
+
+async function renderIntegration(activeLocation?: LocationRef, form?: FormFields, initial?: Account[]) {
   const events = createEventStream()
   const requests: Array<{ method: string; path: string; body?: unknown }> = []
   const locations: LocationRef[] = []
   const credentialQueries: string[] = []
   const reads = { integration: 0, model: 0, provider: 0 }
-  let accounts = [
-    { type: "credential" as const, method: "key" as const, id: "cred_personal", label: "Personal" },
-    { type: "credential" as const, method: "key" as const, id: "cred_work", label: "Work" },
+  let accounts: Account[] = initial ?? [
+    { type: "credential", method: "key", id: "cred_personal", label: "Personal" },
+    { type: "credential", method: "key", id: "cred_work", label: "Work" },
   ]
 
   const calls = createFetch(async (url, request) => {
@@ -477,6 +510,7 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
                       <DialogProvider>
                         <Probe />
                       </DialogProvider>
+                      <Toast />
                     </ThemeProvider>
                   </LocationProvider>
                 </DataProvider>
@@ -491,7 +525,7 @@ async function renderIntegration(activeLocation?: LocationRef, form?: FormFields
 
   app.renderer.start()
   await app.waitForFrame(
-    (frame) => frame.includes("Add account") && frame.includes("Personal") && frame.includes("Work"),
+    (frame) => frame.includes("Add account") && accounts.every((account) => frame.includes(account.label)),
   )
   await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
 
