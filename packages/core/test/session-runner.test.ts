@@ -20,7 +20,7 @@ import {
 } from "@opencode/ai/effect"
 import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
-import { classifyProviderFailure, RequestExecutor } from "@opencode/ai/internal"
+import { RequestExecutor } from "@opencode/ai/internal"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -4088,9 +4088,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "messages.1.content.0: Invalid `signature` in `thinking` block",
-            status: 400,
+            classification: "invalid-reasoning",
           }),
         }),
       ),
@@ -4141,9 +4141,9 @@ describe("SessionRunnerLLM", () => {
       TestLLM.text("Answer 3", "a3"),
       Stream.fail(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "Invalid data for image - reason too many images in request (max 4)",
-            status: 400,
+            classification: "media-limit",
           }),
         }),
       ),
@@ -4185,9 +4185,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       Stream.fail(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "Invalid data for image - reason too many images in request (max 32)",
-            status: 400,
+            classification: "media-limit",
           }),
         }),
       ),
@@ -4247,9 +4247,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       Stream.fail(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "Too many images in request: 35 > 30",
-            status: 400,
+            classification: "media-limit",
           }),
         }),
       ),

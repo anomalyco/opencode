@@ -11,10 +11,10 @@ import {
   TransportError,
   Usage,
   type LLMRequest,
+  type StreamOptions,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestAI, TestLLM } from "@opencode/ai/testing"
-import type { StreamOptions } from "@opencode/ai/internal"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
