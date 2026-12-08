@@ -18,8 +18,15 @@ use crate::palette::Pal;
 
 /// Explicit promotion state from the already-ready thumbnail to the on-demand full-res image.
 pub(crate) enum Resolution {
+    /// Encoded bytes were evicted while off-screen/parked; awaiting background refetch completion.
+    Fetching { fallback: Image },
     Decoding { full: Image, fallback: Image },
     Ready(Image),
+}
+
+enum ResolutionEvent {
+    Refetched(super::FullLoad),
+    DecodeSettled,
 }
 
 impl Resolution {
@@ -31,20 +38,41 @@ impl Resolution {
         }
     }
 
-    /// Advances `Decoding` -> `Ready` once `full` settles. True when the displayed image changed.
-    fn poll(&mut self) -> bool {
-        let Self::Decoding { full, fallback } = self else { return false };
-        if !full.is_ready() {
-            return false;
+    pub(crate) fn from_load(load: super::FullLoad, fallback: Image) -> Self {
+        match load {
+            super::FullLoad::Image(full) => Self::new(full, fallback),
+            super::FullLoad::Fetching => Self::Fetching { fallback },
+            super::FullLoad::Unavailable => Self::Ready(fallback),
         }
-        let next = if full.error().is_none() { full.clone() } else { fallback.clone() };
-        *self = Self::Ready(next);
-        true
+    }
+
+    /// Steps the promotion state machine. Returns `true` when the displayed image changed.
+    fn step(&mut self, event: ResolutionEvent) -> bool {
+        match (self, event) {
+            (slot @ Self::Fetching { .. }, ResolutionEvent::Refetched(load)) => {
+                let Self::Fetching { fallback } = slot else { return false };
+                let is_image = matches!(load, super::FullLoad::Image(_));
+                let next = Self::from_load(load, fallback.clone());
+                let promoted = is_image && matches!(next, Self::Ready(_));
+                *slot = next;
+                promoted
+            }
+            (slot @ Self::Decoding { .. }, ResolutionEvent::DecodeSettled) => {
+                let Self::Decoding { full, fallback } = slot else { return false };
+                if !full.is_ready() {
+                    return false;
+                }
+                let next = if full.error().is_none() { full.clone() } else { fallback.clone() };
+                *slot = Self::Ready(next);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn shown(&self) -> &Image {
         match self {
-            Self::Decoding { fallback, .. } => fallback,
+            Self::Fetching { fallback } | Self::Decoding { fallback, .. } => fallback,
             Self::Ready(img) => img,
         }
     }
@@ -161,14 +189,14 @@ pub fn opens<S: TimelineHost>(s: &S, thumb: El, held: El, strip: Strip, image: I
         let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
         let store = s.media_store();
         let f = &strip.files[strip.at];
-        let full = store.image_full(f).unwrap_or_else(|| image.clone());
+        let load = store.full_load(f);
         let natural = store.natural_size(f);
         open(
             s,
             Viewing {
                 id: id.clone(),
                 name: name.clone(),
-                resolution: Resolution::new(full, image.clone()),
+                resolution: Resolution::from_load(load, image.clone()),
                 natural,
                 dragged: dragged.clone(),
                 strip: Some(gallery),
@@ -350,12 +378,12 @@ fn viewing<S: TimelineHost>(s: &S, strip: GalleryStrip) -> Option<Viewing> {
         GalleryItem::Attachment { id, file } => {
             let store = s.media_store();
             let fallback = store.image(&file).filter(|img| img.error().is_none())?;
-            let full = store.image_full(&file).unwrap_or_else(|| fallback.clone());
+            let load = store.full_load(&file);
             let natural = store.natural_size(&file);
             Some(Viewing {
                 id,
                 name: file.name.clone(),
-                resolution: Resolution::new(full, fallback),
+                resolution: Resolution::from_load(load, fallback),
                 natural,
                 dragged: Dragged::File(file),
                 strip: Some(strip),
@@ -364,12 +392,12 @@ fn viewing<S: TimelineHost>(s: &S, strip: GalleryStrip) -> Option<Viewing> {
         GalleryItem::Markdown { id, name, directory, src } => {
             let md = &s.media_store().markdown;
             let fallback = md.image(directory.as_deref(), &src).filter(|img| img.error().is_none())?;
-            let full = md.image_full(directory.as_deref(), &src).unwrap_or_else(|| fallback.clone());
+            let load = md.full_load(directory.as_deref(), &src);
             let natural = md.natural_size(directory.as_deref(), &src);
             Some(Viewing {
                 id,
                 name,
-                resolution: Resolution::new(full, fallback),
+                resolution: Resolution::from_load(load, fallback),
                 natural,
                 dragged: Dragged::Markdown { directory, src },
                 strip: Some(strip),
@@ -421,25 +449,51 @@ pub fn shown(size: Option<[u32; 2]>, w: f32, h: f32) -> [f32; 4] {
 
 fn natural_of(v: &Viewing) -> Option<[u32; 2]> {
     match &v.resolution {
-        Resolution::Decoding { fallback, .. } => v.natural.or_else(|| fallback.size()),
+        Resolution::Fetching { fallback } | Resolution::Decoding { fallback, .. } => v.natural.or_else(|| fallback.size()),
         Resolution::Ready(img) => img.size().or(v.natural),
     }
 }
 
 /// Rebuilds changed clip controls and steps the open image's zoom glide.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    // Touch the tracked host store only when a clip changes, a full-res lightbox decode lands,
-    // or a zoom glide is running.
+    // Touch the tracked host store only when a clip changes, a full-res lightbox fetch/decode
+    // transitions state, or a zoom glide is running.
     let clips = s.media_store().videos.poll(s.active_session_id(), tx);
     if clips { let _ = s.media_store_mut(); }
-    let ready = matches!(s.media_store().viewing.as_ref().map(|v| &v.resolution), Some(Resolution::Decoding { full, .. }) if full.is_ready());
+    let event = {
+        let store = s.media_store();
+        match store.viewing.as_ref().map(|v| (&v.resolution, &v.dragged)) {
+            Some((Resolution::Fetching { .. }, dragged)) => {
+                let (load, nat) = match dragged {
+                    Dragged::File(f) => (store.full_load(f), store.natural_size(f)),
+                    Dragged::Markdown { directory, src } => (
+                        store.markdown.full_load(directory.as_deref(), src),
+                        store.markdown.natural_size(directory.as_deref(), src),
+                    ),
+                };
+                match load {
+                    super::FullLoad::Fetching => None,
+                    settled => Some((ResolutionEvent::Refetched(settled), nat)),
+                }
+            }
+            Some((Resolution::Decoding { full, .. }, _)) if full.is_ready() => Some((ResolutionEvent::DecodeSettled, None)),
+            _ => None,
+        }
+    };
     let mut size_changed = false;
-    let promoted = ready && s.media_store_mut().viewing.as_mut().is_some_and(|v| {
-        let before = natural_of(v);
-        let did = v.resolution.poll();
-        size_changed = did && natural_of(v) != before;
-        did
-    });
+    let promoted = if let Some((ev, nat)) = event {
+        s.media_store_mut().viewing.as_mut().is_some_and(|v| {
+            let before = natural_of(v);
+            if v.natural.is_none() {
+                v.natural = nat;
+            }
+            let did = v.resolution.step(ev);
+            size_changed = natural_of(v) != before;
+            did || size_changed
+        })
+    } else {
+        false
+    };
     if size_changed && !s.reduced_motion() {
         tx.animated();
     }

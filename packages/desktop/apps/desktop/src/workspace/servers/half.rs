@@ -91,10 +91,12 @@ impl Half {
 
     /// Bumps all swapped-out whole `Tracked` cells on a permanent switch (`enter`, `switch`) so
     /// view `region`s that read the previous server rebuild, including all 10 outgoing `ServerData`
-    /// cells for both unjoined (`local`) and joined (`peer.vault`) servers.
-    pub(super) fn touch_tracked(&self) {
+    /// cells for both unjoined (`local`) and joined (`peer.vault`) servers. Also parks the
+    /// outgoing server's `MediaStore` (closes any open lightbox and trims to the parked warm floor,
+    /// bumping `self.media` via `DerefMut`).
+    pub(super) fn touch_tracked(&mut self) {
         Tracked::touch(&self.source);
-        Tracked::touch(&self.media);
+        self.media.park();
         Tracked::touch(&self.inbox);
         Tracked::touch(&self.pages);
         Tracked::touch(&self.opening);

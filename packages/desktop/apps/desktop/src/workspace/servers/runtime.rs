@@ -706,7 +706,8 @@ fn refit(s: &mut App) {
     }
     for l in &listed {
         if l.key != s.checkout.slot.active && !s.checkout.slot.parked.iter().any(|(k, ..)| *k == l.key) {
-            let (meta, half) = new_half(s, &l.key, true);
+            let (meta, mut half) = new_half(s, &l.key, true);
+            half.media.park();
             s.checkout.slot.parked.push((l.key.clone(), meta, half));
         }
     }

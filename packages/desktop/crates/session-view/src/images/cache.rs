@@ -417,10 +417,6 @@ impl Media {
         }
     }
 
-    pub(super) fn forget(&self, hash: &str) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).remove(hash);
-    }
-
     /// Drops fetched-but-unconsumed `Fetched::Ready` bytes that never entered `refs` (for example
     /// when a row scrolled away or a tab switched before the HTTP fetch completed), bounds stale
     /// `Fetched::Failed` entries to `MAX_META_ENTRIES`, and shrinks excess bucket capacity.
@@ -617,10 +613,28 @@ pub(crate) fn is_recent_frame(last_frame: u64, cur_frame: Option<u64>) -> bool {
     cur_frame.is_some_and(|cur| last_frame > 0 && last_frame.saturating_add(1) >= cur)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Pin<'a> {
     None,
     Inline((usize, usize)),
     Ref(&'a str),
+}
+
+/// Total decoded CPU pixel weight across inline attachments and `media:` refs.
+pub(crate) fn pixel_bytes(
+    images: &HashMap<(usize, usize), super::InlineEntry>,
+    refs: &HashMap<String, RefSlot>,
+) -> usize {
+    images
+        .values()
+        .map(super::InlineEntry::weight)
+        .fold(0usize, usize::saturating_add)
+        .saturating_add(refs.values().map(RefSlot::pixel_weight).fold(0usize, usize::saturating_add))
+}
+
+/// Total retained encoded bytes across `media:` ref slots.
+pub(crate) fn ref_bytes(refs: &HashMap<String, RefSlot>) -> usize {
+    refs.values().map(|s| s.bytes().len()).sum()
 }
 
 /// Evicts least-recently-used decoded thumbnails across `images` and `refs` until total decoded
@@ -632,8 +646,7 @@ pub(crate) fn evict_pixels(
     pin: Pin<'_>,
     cur_frame: Option<u64>,
 ) -> Vec<(String, Arc<[u8]>)> {
-    let mut total: usize = images.values().map(super::InlineEntry::weight).sum::<usize>()
-        + refs.values().map(RefSlot::pixel_weight).sum::<usize>();
+    let mut total = pixel_bytes(images, refs);
     if total <= budget {
         return Vec::new();
     }
@@ -681,7 +694,7 @@ pub(crate) fn evict_ref_bytes(
     pin: Option<&str>,
     cur_frame: Option<u64>,
 ) -> Vec<String> {
-    let mut total: usize = refs.values().map(|s| s.bytes().len()).sum();
+    let mut total = ref_bytes(refs);
     if total <= budget {
         return Vec::new();
     }
