@@ -27,6 +27,7 @@ import {
 } from "@opencode/ai/providers"
 import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
+import { OpenResponses } from "../src/protocols/open-responses.js"
 import manifest from "../package.json"
 
 describe("public exports", () => {
@@ -107,12 +108,11 @@ describe("public exports", () => {
       MistralChat: "language:mistral-chat",
       OpenAIEmbeddings: "embedding:openai-embeddings",
       OpenAIImages: "image:openai-images",
-      OpenResponses: "language:responses",
       Responses: "language:responses",
       SystemOne: "decision:system-one",
     })
     expect(apis.ChatCompletions).toBe(OpenAIChat.api)
-    expect(apis.Responses).toBe(OpenAIResponses.api)
+    expect(apis.Responses).toBe(OpenResponses.api)
     expect(apis.Messages).toBe(AnthropicMessages.api)
   })
 
