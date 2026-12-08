@@ -1,5 +1,7 @@
 //! Session commands are global for palette and slash completion; their keyboard bindings are base-mode only.
 
+use std::io::Write;
+
 use opencode_api::client::Client;
 use opencode_api::generated::{
     ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, MediaHash,
@@ -270,11 +272,12 @@ impl Inner {
         if !self.known(tui) {
             return;
         }
+        let fetch = transcript(tui, &self.session, None);
         tui.app.spawn(
-            transcript(tui, &self.session, None),
-            bind!(tui, |tui, _, result: Result<Value, opencode_api::error::Error>| {
-                let copied =
-                    result.ok().is_some_and(|transcript| tui.app.copy_to_clipboard(&markdown(&transcript, true, true)));
+            async move { fetch.await.ok().and_then(|transcript| written(|out| markdown(&transcript, true, true, out))) },
+            bind!(tui, |tui, _, result: Option<String>| {
+                let copied = result.is_some_and(|text| tui.app.copy_to_clipboard(&text));
+                crate::features::release::freed(&tui.app);
                 toast(
                     &tui,
                     if copied {
@@ -298,27 +301,44 @@ impl Inner {
             true,
             Rc::new(move |tui, choice| {
                 let json = choice.format == export::Format::Json;
+                let fetch = transcript(tui, &session, json.then_some(choice.sanitize));
+                // Formats on the task's thread, straight into the file or into one string.
+                let job = async move {
+                    let transcript = fetch.await.ok()?;
+                    let write = |out: &mut dyn Write| match choice.format {
+                        export::Format::Markdown => markdown(&transcript, choice.thinking, choice.tools, out),
+                        export::Format::Json => {
+                            serde_json::to_writer_pretty(&mut *out, &transcript)?;
+                            out.write_all(b"\n")
+                        }
+                    };
+                    if choice.action == export::Action::Copy {
+                        return written(write).map(Exported::Copy);
+                    }
+                    let extension = if json { "json" } else { "md" };
+                    let directory = match choice.location {
+                        export::Location::Project => std::env::current_dir().unwrap_or_default(),
+                        export::Location::Temp => opencode_local::paths::temp(),
+                    };
+                    let path = directory.join(format!("session-{}.{extension}", opencode_local::id::v4()));
+                    let saved = std::fs::File::create(&path).and_then(|file| {
+                        let mut out = std::io::BufWriter::new(file);
+                        write(&mut out)?;
+                        out.flush()
+                    });
+                    if saved.is_err() {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    saved.ok().map(|()| Exported::Saved(path.display().to_string()))
+                };
                 tui.app.spawn(
-                    transcript(tui, &session, json.then_some(choice.sanitize)),
+                    job,
                     bind!(tui, |tui, _, result| {
-                        let content = result.ok().and_then(|transcript| match choice.format {
-                            export::Format::Markdown => Some(markdown(&transcript, choice.thinking, choice.tools)),
-                            export::Format::Json => {
-                                serde_json::to_string_pretty(&transcript).ok().map(|text| text + "\n")
-                            }
+                        let outcome = result.ok_or(()).and_then(|exported| match exported {
+                            Exported::Copy(text) => tui.app.copy_to_clipboard(&text).then_some(None).ok_or(()),
+                            Exported::Saved(path) => Ok(Some(path)),
                         });
-                        let outcome = content.ok_or(()).and_then(|content| match choice.action {
-                            export::Action::Copy => tui.app.copy_to_clipboard(&content).then_some(None).ok_or(()),
-                            export::Action::Export => {
-                                let extension = if json { "json" } else { "md" };
-                                let directory = match choice.location {
-                                    export::Location::Project => std::env::current_dir().unwrap_or_default(),
-                                    export::Location::Temp => opencode_local::paths::temp(),
-                                };
-                                let path = directory.join(format!("session-{}.{extension}", opencode_local::id::v4()));
-                                std::fs::write(&path, content).map(|_| Some(path.display().to_string())).map_err(drop)
-                            }
-                        });
+                        crate::features::release::freed(&tui.app);
                         match outcome {
                             Ok(Some(path)) => export::result(&tui, path),
                             Ok(None) => {
@@ -635,24 +655,40 @@ fn transcript(
     }
 }
 
-fn markdown(transcript: &Value, thinking: bool, tools: bool) -> String {
-    let body: Vec<String> = transcript["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|message| message_markdown(message, thinking, tools))
-        .collect();
+/// What an export made on its task's thread: the text to copy, or the path of the file it wrote.
+enum Exported {
+    Copy(String),
+    Saved(String),
+}
+
+/// The text `write` writes, held once.
+fn written(write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Option<String> {
+    let mut out = Vec::new();
+    write(&mut out).ok()?;
+    String::from_utf8(out).ok()
+}
+
+/// Writes each message as it is formatted, so the transcript is never held as text more than once.
+fn markdown(transcript: &Value, thinking: bool, tools: bool, out: &mut dyn Write) -> std::io::Result<()> {
     let info = &transcript["info"];
     let title =
         serde_json::from_value(info.clone()).map(|info| crate::dialogs::session_list::title(&info)).unwrap_or_default();
     let time = |key: &str| locale_string(info["time"][key].as_f64().unwrap_or(f64::NAN));
-    format!(
-        "# {title}\n\n**Session ID:** {}\n**Created:** {}\n**Updated:** {}\n\n---\n\n{}\n",
+    write!(
+        out,
+        "# {title}\n\n**Session ID:** {}\n**Created:** {}\n**Updated:** {}\n\n---\n\n",
         info["id"].as_str().unwrap_or_default(),
         time("created"),
         time("updated"),
-        body.join("\n\n---\n\n"),
-    )
+    )?;
+    let messages = transcript["messages"].as_array().into_iter().flatten();
+    for (index, body) in messages.filter_map(|message| message_markdown(message, thinking, tools)).enumerate() {
+        if index > 0 {
+            out.write_all(b"\n\n---\n\n")?;
+        }
+        out.write_all(body.as_bytes())?;
+    }
+    out.write_all(b"\n")
 }
 
 fn message_markdown(message: &Value, thinking: bool, tools: bool) -> Option<String> {
