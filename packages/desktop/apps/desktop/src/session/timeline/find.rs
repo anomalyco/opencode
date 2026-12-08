@@ -74,11 +74,11 @@ impl FindHost for App {
     }
 
     fn timeline_view_rect(&self) -> Option<[f32; 4]> {
-        self.kernel.slots.get(&crate::message_nav::MESSAGE_NAV).view
+        self.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).view.get()
     }
 
     fn timeline_page_rect(&self) -> Option<[f32; 4]> {
-        self.kernel.slots.get(&crate::message_nav::MESSAGE_NAV).page
+        self.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).page.get()
     }
 
     fn is_narrow(&self) -> bool {

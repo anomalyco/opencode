@@ -23,7 +23,7 @@ pub mod view;
 pub use edit::{base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edit, leave_edits, park_edit, resume_edit, rows};
 pub use restore::{Removed, RestoreTask, execute_restore, unwithdraw};
 pub use run::{QueueJob, QueueReply, RewriteTask, Run, Runs, apply_reply, execute_rewrite};
-pub use view::{alternate_hint, panel, pending_label, row_key};
+pub use view::{alternate_hint, alternate_hint_for_room, panel, pending_label, row_key};
 
 use crate::send_failed::{self, SendFailedHost, Sent, State as SendState};
 use machine::{Effect, Event, Operation, Stage};

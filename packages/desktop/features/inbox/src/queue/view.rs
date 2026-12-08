@@ -289,6 +289,33 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(list))
 }
 
+/// Like [`alternate_hint`], but evaluates the two width thresholds inside
+/// `rune::memo::layout_with(room_key, ...)` so dragging a pane divider only invalidates the
+/// enclosing `composer-dock` region when the hint switches between hidden, word-only, and
+/// word+keycaps (at most twice across the entire drag, zero `settle_layout_reads` Pass 2 churn).
+pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
+    let word = if steer { opencode_i18n::t!("ui.promptInput.steer") } else { opencode_i18n::t!("ui.promptInput.queue") };
+    let labels = Bind::SubmitAlternate.keycaps();
+    let keys = if labels.is_empty() { 0.0 } else { 6.0 + keycap::chord_width(&labels, KeycapSize::Sm) };
+    let width = rune::text::measure(word, &[], UI_MED, None).0 + 12.0 + 10.0;
+    let tier = rune::memo::layout_with(room_key, move |r| {
+        if r[2] < width {
+            0u8
+        } else if sm && r[2] >= width + keys {
+            2u8
+        } else {
+            1u8
+        }
+    })
+    .unwrap_or(if sm { 2 } else { 1 });
+    let shown_labels = match tier {
+        0 => return None,
+        2 => labels,
+        _ => Vec::new(),
+    };
+    Some(alternate_hint_el::<H>(p, word, shown_labels, steer, has_queue))
+}
+
 /// "Queue ⌘⏎" (or "Steer ⌘⏎") beside the submit button while a turn runs and the composer holds
 /// a prompt: submits with the delivery Enter doesn't use. The keys show only in a window at least
 /// 640 wide (`sm`; `hidden sm:block`, `editor.tsx:1456-1458`). It sits in the toolbar's free
@@ -299,6 +326,10 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
 /// alternate shortcut and `Alt+Enter` "Queue first" (`editor.tsx:1471-1495`, `#63109`).
 pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
     let (word, labels) = alternate_hint_spec(room, sm, steer)?;
+    Some(alternate_hint_el::<H>(p, word, labels, steer, has_queue))
+}
+
+fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels: Vec<String>, steer: bool, has_queue: bool) -> El {
     let hint = row()
         .key("alternate-delivery")
         .role("button")
@@ -318,7 +349,7 @@ pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, stee
         .child(text(word).font(UI_MED).color(p.faint))
         .children((!labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));
     // `inactive={delivery !== "steer" && !view.submit.queue?.count()}` (`editor.tsx:1474`).
-    let hint = if has_queue {
+    if has_queue {
         hint.help(word)
             .help_keys(Bind::SubmitAlternate.keycaps())
             .help_row(opencode_i18n::t!("session.queue.first"))
@@ -328,8 +359,7 @@ pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, stee
         hint.help(opencode_i18n::t!("ui.promptInput.steerHint")).help_above()
     } else {
         hint
-    };
-    Some(hint)
+    }
 }
 
 fn alternate_hint_spec(room: f32, sm: bool, steer: bool) -> Option<(&'static str, Vec<String>)> {

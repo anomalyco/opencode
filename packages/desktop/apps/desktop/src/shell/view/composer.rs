@@ -586,10 +586,7 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         let has_queue = !editing
             && matches!(&*s.route, Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty());
         (queues || editing)
-            .then(|| {
-                let room = rune::memo::layout_size("room").map_or(f32::INFINITY, |[w, _]| w);
-                crate::queue::alternate_hint::<App>(p, room, s.layout.narrow.sm(), steer, has_queue)
-            })
+            .then(|| crate::queue::alternate_hint_for_room::<App>(p, "room", s.layout.narrow.sm(), steer, has_queue))
             .flatten()
     };
     out.push(spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions));

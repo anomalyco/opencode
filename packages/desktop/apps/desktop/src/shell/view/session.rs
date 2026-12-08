@@ -155,8 +155,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                     session_view::jump::over_scroll(s, p, shown, scroll_fade, pill_list, top)
                         .scroll_bar_hover(&format!("scroll-{shown}"))
                         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                            if s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).view != Some(r) {
-                                s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).view = Some(r);
+                            let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
+                            if nav.view.get() != Some(r) {
+                                nav.view.set(Some(r));
                             }
                             if let Some((id, row, place_y)) = s.layout.narrow.reading.borrow_mut().take()
                                 && s.narrow() && s.active_session_id() == Some(id.as_str()) && !s.timeline_fx.ends.due(&id)
@@ -191,8 +192,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         }
         page = page
             .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                if s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).page != Some(r) {
-                    s.kernel.slots.get_mut(&crate::message_nav::MESSAGE_NAV).page = Some(r);
+                let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
+                if nav.page.get() != Some(r) {
+                    nav.page.set(Some(r));
                 }
                 tx.live_only();
             })

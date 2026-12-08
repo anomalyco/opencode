@@ -68,6 +68,17 @@ impl PanelsHost for App {
         App::sidebar_shown_w(self)
     }
 
+    fn sidebar_resizing(&self) -> bool {
+        let dragging = matches!(
+            rune::Tracked::untracked(&self.gestures.sidebar_drag),
+            crate::view::sidebar::Resize::Dragging(_)
+        );
+        if dragging {
+            let _ = &*self.gestures.sidebar_drag;
+        }
+        dragging
+    }
+
     fn dock_placement(&self) -> DockPlacement {
         self.settings.terminal_placement
     }

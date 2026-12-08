@@ -250,9 +250,50 @@ pub fn session_row_available(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
     (zoomed_w - host.sidebar_shown_w() - ROW_INSET * 2.0 - ROW_GAP).max(0.0)
 }
 
+/// Coarse 32 pt floor-bucket step for active horizontal divider drags (matches
+/// `plugin_host::ui::panels::RESIZE_BUCKET_PX`). Outer wrapper widths track the pointer at 1 px
+/// so Taffy flex reflows text softly every frame; inner panel body rebuilds step per 32 pt bucket
+/// and snap exact on `Phase::Up`.
+pub(crate) const DRAG_BUCKET_PX: f32 = 32.0;
+
+fn quantize_bucket(v: f32) -> f32 {
+    if !v.is_finite() || v <= 0.0 {
+        0.0
+    } else {
+        ((v.floor() / DRAG_BUCKET_PX).floor() * DRAG_BUCKET_PX).max(1.0)
+    }
+}
+
+/// Holds the starting exact width while within its initial 32 pt bucket during an active drag,
+/// stepping on bucket crossings and bypassing/clearing while compact, snapping exact when idle.
+pub(crate) fn quantize_drag_w(slot: &std::cell::Cell<Option<f32>>, exact: f32, resizing: bool, compact: bool) -> f32 {
+    if compact {
+        slot.set(None);
+        return exact;
+    }
+    if !resizing {
+        slot.set(Some(exact));
+        return exact;
+    }
+    let q_exact = quantize_bucket(exact);
+    if let Some(held) = slot.get()
+        && quantize_bucket(held).to_bits() == q_exact.to_bits()
+    {
+        return held;
+    }
+    slot.set(Some(q_exact));
+    q_exact
+}
+
 /// The width the routed session stores for its chat panel, and whether the user dragged it.
 fn stored_session_width(host: &dyn PanelsHost) -> (f32, bool) {
-    let stored = routed_side(host).and_then(|st| st.session_width);
+    let side = host.side();
+    let live = side
+        .chat_resize
+        .dragging()
+        .then(|| host.panel_session_id().and_then(|id| side.live_drag.get(crate::resize::DragAxis::Chat, host.panel_root(id))))
+        .flatten();
+    let stored = live.unwrap_or_else(|| routed_side(host).and_then(|st| st.session_width));
     (stored.unwrap_or(SESSION_DEFAULT_W), stored.is_some())
 }
 
@@ -292,7 +333,14 @@ fn routed_side(host: &dyn PanelsHost) -> Option<&SessionSideState> {
 
 /// The side pane's share of the side region's height while a pane splits below it.
 pub fn split_ratio(host: &dyn PanelsHost) -> f32 {
-    routed_side(host).and_then(|st| st.split_ratio).unwrap_or(SPLIT_DEFAULT_RATIO)
+    let side = host.side();
+    let live = side
+        .split_resize
+        .dragging()
+        .then(|| host.panel_session_id().and_then(|id| side.live_drag.get(crate::resize::DragAxis::Split, host.panel_root(id))))
+        .flatten();
+    live.unwrap_or_else(|| routed_side(host).and_then(|st| st.split_ratio))
+        .unwrap_or(SPLIT_DEFAULT_RATIO)
 }
 
 /// The bottom pane's effective height (chromeless `46 pt` when sole compact tab, `80.5 pt` when
@@ -305,5 +353,12 @@ pub fn bottom_height(host: &dyn PanelsHost) -> f32 {
             COMPACT_BOTTOM_WITH_BAR_H
         };
     }
-    routed_side(host).and_then(|st| st.bottom_height).unwrap_or(BOTTOM_DEFAULT_H)
+    let side = host.side();
+    let live = side
+        .bottom_resize
+        .dragging()
+        .then(|| host.panel_session_id().and_then(|id| side.live_drag.get(crate::resize::DragAxis::Bottom, host.panel_root(id))))
+        .flatten();
+    live.unwrap_or_else(|| routed_side(host).and_then(|st| st.bottom_height))
+        .unwrap_or(BOTTOM_DEFAULT_H)
 }

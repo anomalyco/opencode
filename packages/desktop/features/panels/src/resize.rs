@@ -124,12 +124,65 @@ impl SideState {
     }
 }
 
-/// Steps a resize handle without calling `host.side_mut()` on no-op or clamped `Move` frames.
-/// When a state or dimension change is required, performs one `host.side_mut()` borrow,
-/// records it in `SideState::resize_only`, and returns `true`. Returns `false` on no-op so
-/// callers can invoke `tx.live_only()` and skip a full view commit.
+/// Which resize handle owns an active live-drag dimension override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DragAxis {
+    Chat = 0,
+    Split = 1,
+    Bottom = 2,
+}
+
+/// Interior-mutable live drag sizes updated on `Phase::Move` without bumping `panels::SIDE`'s
+/// `Tracked` version. Flushed into `SideState::sessions` in a single tracked write on `Phase::Up`.
+/// Callers always gate reads on the corresponding `Resize::dragging()` state so stale overrides
+/// are unreachable once a drag ends.
+type LiveDragSlot = Option<(String, Option<f32>)>;
+
+#[derive(Debug, Default)]
+pub(crate) struct LiveDragSizes {
+    slots: RefCell<[LiveDragSlot; 3]>,
+}
+
+impl LiveDragSizes {
+    pub(crate) fn get(&self, axis: DragAxis, root: &str) -> Option<Option<f32>> {
+        self.slots.borrow()[axis as usize]
+            .as_ref()
+            .filter(|(k, _)| k == root)
+            .map(|(_, v)| *v)
+    }
+
+    pub(crate) fn set(&self, axis: DragAxis, root: &str, value: Option<f32>) -> LiveDragSlot {
+        let mut slots = self.slots.borrow_mut();
+        let slot = &mut slots[axis as usize];
+        if let Some((k, v)) = slot.as_mut()
+            && k == root
+        {
+            *v = value;
+            return None;
+        }
+        slot.replace((root.to_owned(), value))
+    }
+
+    pub(crate) fn take(&self, axis: DragAxis) -> Option<(String, Option<f32>)> {
+        self.slots.borrow_mut()[axis as usize].take()
+    }
+
+    pub(crate) fn clear(&self, axis: DragAxis) {
+        self.slots.borrow_mut()[axis as usize] = None;
+    }
+}
+
+/// Steps a resize handle without calling `host.side_mut()` on `Move` frames or no-ops.
+///
+/// `Down` and `Up` perform one tracked `host.side_mut()` borrow (recording `resize_only`) so
+/// `SIDE` subscribers observe drag start, exact release snap, and cancellation once. `Move`
+/// writes changed dimensions to `SideState::live_drag` via interior mutability so outer layout
+/// tracks the pointer continuously at 1 px without invalidating `resolve_side_region`,
+/// `side-body`, `bottom-body`, or `poll.panels_native`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn step_resize_drag(
     host: &mut dyn PanelsHost,
+    axis: DragAxis,
     event: ResizeEvent,
     get_resize: impl Fn(&SideState) -> Resize,
     set_resize: impl FnOnce(&mut SideState, Resize),
@@ -140,35 +193,64 @@ pub(crate) fn step_resize_drag(
     let prev = get_resize(host.side());
     let mut next = prev;
     let effect = next.step(event);
-    let resize_changed = !matches!(event, ResizeEvent::Move { .. }) && !next.same_bits(prev);
-    let next_value = match effect {
-        ResizeEffect::Size(v) => clamp_next(v)
-            .filter(|&v| stored.map(f32::to_bits) != Some(v.to_bits()))
-            .map(Some),
-        ResizeEffect::Restore(was) => (stored.map(f32::to_bits) != was.map(f32::to_bits)).then_some(was),
-        ResizeEffect::None => None,
-    };
-    if !resize_changed && next_value.is_none() {
-        return false;
+    if matches!(event, ResizeEvent::Move { .. }) {
+        let ResizeEffect::Size(v) = effect else { return false };
+        let Some(clamped) = clamp_next(v) else { return false };
+        let Some(root) = host.panel_session_id().map(|sid| host.panel_root(sid).to_owned()) else {
+            return false;
+        };
+        let current = host.side().live_drag.get(axis, &root).unwrap_or(stored);
+        if current.map(f32::to_bits) == Some(clamped.to_bits()) {
+            return false;
+        }
+        if let Some((prev_root, prev_val)) = host.side().live_drag.set(axis, &root, Some(clamped)) {
+            let side = host.side_mut();
+            if let Some(st) = side.sessions.get_mut(&prev_root) {
+                set_value(st, prev_val);
+            } else {
+                set_value(side.sessions.entry(prev_root.clone()).or_default(), prev_val);
+            }
+            side.resize_only.record(Some(&prev_root));
+        }
+        return true;
     }
-    let root = next_value
-        .is_some()
-        .then(|| host.panel_session_id().map(|sid| host.panel_root(sid).to_owned()))
-        .flatten();
-    if !resize_changed && root.is_none() {
+    let resize_changed = !next.same_bits(prev);
+    let pending = host.side().live_drag.take(axis);
+    let (commit_root, commit_val) = match effect {
+        ResizeEffect::Restore(was) => {
+            if stored.map(f32::to_bits) != was.map(f32::to_bits) {
+                let root = host
+                    .panel_session_id()
+                    .map(|sid| host.panel_root(sid).to_owned())
+                    .or_else(|| pending.map(|(k, _)| k));
+                (root, Some(was))
+            } else {
+                (None, None)
+            }
+        }
+        ResizeEffect::None => match pending {
+            Some((k, val)) => (Some(k), Some(val)),
+            None => (None, None),
+        },
+        ResizeEffect::Size(v) => match clamp_next(v).filter(|&v| stored.map(f32::to_bits) != Some(v.to_bits())) {
+            Some(val) => (host.panel_session_id().map(|sid| host.panel_root(sid).to_owned()), Some(Some(val))),
+            None => (None, None),
+        },
+    };
+    if !resize_changed && (commit_val.is_none() || commit_root.is_none()) {
         return false;
     }
     let side = host.side_mut();
     if resize_changed {
         set_resize(side, next);
     }
-    if let (Some(val), Some(key)) = (next_value, root.as_deref()) {
+    if let (Some(val), Some(key)) = (commit_val, commit_root.as_deref()) {
         if let Some(st) = side.sessions.get_mut(key) {
             set_value(st, val);
         } else {
             set_value(side.sessions.entry(key.to_owned()).or_default(), val);
         }
     }
-    side.resize_only.record(root.as_deref());
+    side.resize_only.record(commit_root.as_deref());
     true
 }

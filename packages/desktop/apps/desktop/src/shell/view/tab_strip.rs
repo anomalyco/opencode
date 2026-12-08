@@ -271,7 +271,11 @@ fn item<'a>(
     };
     let label_overlay = (!editing).then_some(label).flatten().map(|lbl| {
         let active_pill = active_tab || s.gestures.tab_drag.dragging() == Some(index);
-        let max_w = ((*s.sidebar_w - 16.0).max(0.0) * 0.4).max(32.0);
+        let sidebar_w = match *s.gestures.sidebar_drag {
+            super::sidebar::Resize::Dragging(from) => from,
+            _ => *s.sidebar_w,
+        };
+        let max_w = ((sidebar_w - 16.0).max(0.0) * 0.4).max(32.0);
         (lbl, *p, active_pill, max_w)
     });
     let switching = s.switching_layout();

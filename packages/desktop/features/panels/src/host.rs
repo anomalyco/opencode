@@ -61,6 +61,10 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn sidebar_shown_w(&self) -> f32 {
         0.0
     }
+    /// Whether the left navigation sidebar's resize handle is actively dragging.
+    fn sidebar_resizing(&self) -> bool {
+        false
+    }
     /// Default pane a new dockable panel (e.g. terminal) opens in (`Settings › Terminal`).
     fn dock_placement(&self) -> DockPlacement {
         DockPlacement::Side

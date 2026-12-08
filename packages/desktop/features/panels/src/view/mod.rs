@@ -13,7 +13,7 @@ use crate::SessionPane;
 use crate::drag::note_zones;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
-use crate::resize::{ResizeEvent, step_resize_drag};
+use crate::resize::{DragAxis, ResizeEvent, step_resize_drag};
 use crate::state::{
     CloseTabGuardEvent, ResolvedRegion, SPLIT_MIN_H, press_side_toggle, resolve_side_region, session_side_mut,
     side_mounted, side_open,
@@ -89,12 +89,11 @@ static LAYOUT_RIGHT_FULL: Icon = Icon {
 
 /// Right-hand column of `Side` tabs, animated on `SIDE_SPRING`.
 ///
-/// A region: a keystroke elsewhere builds none of it, nor resolves its tabs (each panel's `list`).
-/// What isn't `Tracked` is its inputs: the palette, the chrome, the resolved side width, the
-/// reserve, the plugins' versions, whether the composer has the keyboard, and `main[1]`
-/// (`layer_top` vertical alignment). `main[0]` (`sidebar_w`) stays outside the region on
-/// `.paint_contained(main)` and `side_width` is resolved up front so dragging the left sidebar
-/// skips rebuilding `side-region` whenever the side panel's own width does not change.
+/// The thin outer width frame (`side-region`, `side-region-clip`, `side-column`, `side-panel`)
+/// sits outside `region_with("side-body", ...)` so every 1 px divider drag updates layout width
+/// continuously and lets Taffy flex-resize and wrap text smoothly with zero rebuild of the inner
+/// body, tab strip, or `resolve_side_region`. During horizontal drags `body_w` steps per 32 pt
+/// bucket (matching `plugin_host::ui::panels::RESIZE_BUCKET_PX`) and snaps exact on `Phase::Up`.
 pub fn side_region<H: PanelsHost + 'static>(
     host: &H,
     p: &Pal,
@@ -113,42 +112,10 @@ pub fn side_region<H: PanelsHost + 'static>(
     let on_session = host.active_session_id().is_some() && !host.settings_open();
     let col_open = on_session && side_open(host);
     let in_strip = toggle_in_strip(host);
-    let shown = col_open || cx.layout_size("side-region").is_some_and(|[sw, _]| sw > 0.5);
+    let shown = col_open || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
     let w = side_width(host, laid_w);
     let scale = cx.env().scale;
     let chrome = host.panel_chrome();
-    let inputs = (
-        (p.theme, p.generation, p.dark),
-        opencode_i18n::locale().id(),
-        (chrome.top.to_bits(), chrome.foot.to_bits(), chrome.stamp),
-        (on_session, col_open, shown, in_strip, w.to_bits()),
-        bottom_reserve.to_bits(),
-        crate::width::active_compact_in_pane(host, SessionPane::Side),
-        host.plugin_surfaces_version(),
-        host.plugin_tooltip_version(),
-        host.composer_focused(),
-        main[1].to_bits(),
-        scale.to_bits(),
-    );
-    let region = rune::region_with("side-region", inputs, || {
-        side_region_in(host, p, (on_session, col_open, shown), w, bottom_reserve, main[1], cx)
-    });
-    // Keep `.paint_contained(main)` on a thin wrapper so the `region_with` placeholder stays
-    // unmodified for Rune's `same_root_el` flattened-node reuse (and sidebar drags never rebuild
-    // `side-region`).
-    el().key("side-region-wrap").h_full().paint_contained(main).child(region)
-}
-
-fn side_region_in<H: PanelsHost + 'static>(
-    host: &H,
-    p: &Pal,
-    (on_session, col_open, shown): (bool, bool, bool),
-    w: f32,
-    bottom_reserve: f32,
-    main_top: f32,
-    cx: &mut Cx<H>,
-) -> El {
-    let scale = cx.env().scale;
     let slot_w = if col_open { w + 8.0 } else { 0.0 };
 
     let outer = el()
@@ -172,9 +139,9 @@ fn side_region_in<H: PanelsHost + 'static>(
     // `session-side-panel-content` (`screen.tsx:521`, `will-change-[opacity]`) opens its own
     // composited layer: `layer_top` aligns vertically with `<main>`, while `paint_contained_self`
     // locks horizontal snapping to the panel's own left edge during resizes and `SIDE_SPRING` slides.
-    let chrome = host.panel_chrome();
     let col_bottom = (if col_open { 8.0 + bottom_reserve } else { 8.0 }) + chrome.foot;
     let top = chrome.top;
+    let main_top = main[1];
     let layer_top = if scale > 0.0 {
         ((main_top * scale + 0.5).floor() + ((top - main_top) * scale + 0.5).floor()) / scale
     } else {
@@ -200,10 +167,36 @@ fn side_region_in<H: PanelsHost + 'static>(
             .no_focus_ring()
             .grow(1.0)
             .min_h(0.0);
-        if shown && side_mounted(host) && let Some(reg) = resolve_side_region(host) {
-            let env_scale = cx.env().scale;
-            let col_h = cx.layout_with("side-column", |r| r[3]).unwrap_or(720.0 / host.zoom());
-            card = card.child(region_body(host, p, &reg, w, col_h, env_scale));
+        if shown && side_mounted(host) {
+            let compact = crate::width::active_compact_in_pane(host, SessionPane::Side);
+            let compact_bar = w <= 88.0;
+            let resizing_w = host.side().chat_resize.dragging() || host.sidebar_resizing();
+            let body_w = crate::width::quantize_drag_w(
+                &host.side().body_drag_w,
+                w,
+                resizing_w,
+                compact.is_some() || w < 96.0,
+            );
+            let flying = host.side().edge_flight.is_flying();
+            let ratio = split_ratio(host);
+            let body_inputs = (
+                (p.theme, p.generation, p.dark),
+                opencode_i18n::locale().id(),
+                (col_open, in_strip, compact, compact_bar, resizing_w, flying),
+                (body_w.to_bits(), ratio.to_bits(), scale.to_bits()),
+                host.plugin_surfaces_version(),
+                host.plugin_tooltip_version(),
+                host.composer_focused(),
+            );
+            // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
+            let body = rune::region_with("side-body", body_inputs, || {
+                let Some(reg) = resolve_side_region(host) else {
+                    return col().key("side-body").w_full().grow(1.0).min_h(0.0);
+                };
+                let col_h = cx.layout_with("side-column", |r| r[3]).unwrap_or(720.0 / host.zoom());
+                region_body(host, p, &reg, body_w, col_h, scale)
+            });
+            card = card.child(body);
         }
         if !col_open {
             card = card.inert();
@@ -211,7 +204,7 @@ fn side_region_in<H: PanelsHost + 'static>(
         column = column.child(card);
     }
     clip = clip.child(if col_open { column } else { column.inert() });
-    outer.child(clip)
+    el().key("side-region-wrap").h_full().paint_contained(main).child(outer.child(clip))
 }
 
 /// Standalone card for storybook stages (`side_stories.rs`).
@@ -453,6 +446,7 @@ fn on_split_resize_drag(host: &mut dyn PanelsHost, col_h: f32, split_h: f32, d: 
     };
     if step_resize_drag(
         host,
+        DragAxis::Split,
         event,
         |s| s.split_resize,
         |s, r| s.split_resize = r,
@@ -491,7 +485,11 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
                 set_panel_compact(host, &ps, &pk, false);
                 // Seed anchor and initial size at the promoted full-mode side minimum (`hi_w`) so
                 // dragging immediately widens the side pane with zero dead zone or 1-frame flash.
-                host.side_mut().chat_resize.step(ResizeEvent::Reanchor { size: hi_w });
+                {
+                    let side = host.side_mut();
+                    side.chat_resize.step(ResizeEvent::Reanchor { size: hi_w });
+                    side.live_drag.clear(DragAxis::Chat);
+                }
                 if stored.map(f32::to_bits) != Some(hi_w.to_bits()) {
                     if let Some(sid) = host.panel_session_id().map(str::to_owned) {
                         session_side_mut(host, &sid).session_width = Some(hi_w);
@@ -519,6 +517,7 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
     };
     if step_resize_drag(
         host,
+        DragAxis::Chat,
         event,
         |s| s.chat_resize,
         |s, r| s.chat_resize = r,

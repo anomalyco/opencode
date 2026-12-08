@@ -59,7 +59,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     } else if pane != SessionPane::Bottom && compact_active {
         bar_slot.set(None);
         pane_size.0
-    } else if pane != SessionPane::Bottom && host.side().chat_resize.dragging() {
+    } else if pane != SessionPane::Bottom && (host.side().chat_resize.dragging() || host.sidebar_resizing()) {
         match bar_slot.get() {
             Some(held) => held,
             None => {

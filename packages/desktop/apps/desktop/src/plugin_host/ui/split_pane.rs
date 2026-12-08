@@ -20,10 +20,12 @@ const DEFAULT_SIZE: f32 = 240.0;
 const DEFAULT_MIN_SIZE: f32 = 80.0;
 const KEY_STEP: f32 = 16.0;
 const HANDLE_THICKNESS: f32 = 6.0;
-/// Coarse layout/callback bucket step while dragging a `ui.splitPane` divider (both controlled and
-/// uncontrolled). Within each 32 px span, the divider tracks the pointer at 165 Hz via `live_offset`;
-/// crossing a bucket or hitting `minSize`/`maxSize` commits via `step(SplitDragEvent::Move)` + `onResize`.
-const DRAG_BUCKET_PX: f32 = 32.0;
+/// Continuous 1 pt layout step while dragging a `ui.splitPane` divider so Taffy flex resizes
+/// panes and reflows text softly on every pixel (sub-pixel moves `< 1 pt` stay GPU `live_offset`).
+const LAYOUT_STEP_PX: f32 = 1.0;
+/// Coarse 32 pt bucket step for firing the JS `onResize` callback during active drags; endpoint
+/// hits (`minSize`/`maxSize`) and `Phase::Up` always flush the exact final size.
+const RESIZE_CALLBACK_BUCKET_PX: f32 = 32.0;
 /// Upper bound on cached per-divider `SplitLive` handles (never evicts the actively dragged key).
 const MAX_SPLIT_LIVE: usize = 128;
 
@@ -110,16 +112,33 @@ impl SplitDragState {
         next.is_finite().then_some(next)
     }
 
-    fn should_commit(&self, next: f32) -> bool {
-        let Self::Dragging { min_size, max_size, current, .. } = self else {
+    fn hit_bound(&self, next: f32, prev: f32) -> bool {
+        let Self::Dragging { min_size, max_size, .. } = self else {
+            return false;
+        };
+        (next <= *min_size && prev > *min_size) || (next >= *max_size && prev < *max_size)
+    }
+
+    fn should_commit_layout(&self, next: f32) -> bool {
+        let Self::Dragging { current, .. } = self else {
             return false;
         };
         if (next - *current).abs() < 0.25 {
             return false;
         }
-        let hit_bound = (next <= *min_size && *current > *min_size)
-            || (next >= *max_size && *current < *max_size);
-        hit_bound || (next / DRAG_BUCKET_PX).floor() != (*current / DRAG_BUCKET_PX).floor()
+        self.hit_bound(next, *current) || (next - *current).abs() >= LAYOUT_STEP_PX
+    }
+
+    fn should_emit_callback(&self, next: f32, last_emitted: Option<f32>) -> bool {
+        let Self::Dragging { start_size, .. } = self else {
+            return false;
+        };
+        let baseline = last_emitted.unwrap_or(*start_size);
+        if (next - baseline).abs() < 0.25 {
+            return false;
+        }
+        self.hit_bound(next, baseline)
+            || (next / RESIZE_CALLBACK_BUCKET_PX).floor() != (baseline / RESIZE_CALLBACK_BUCKET_PX).floor()
     }
 }
 
@@ -204,8 +223,10 @@ struct StoredSize {
     prop_bits: Option<u32>,
 }
 
-/// GPU-latched live handles for one `ui.splitPane` divider so dragging runs at 165 Hz with
-/// zero JS surface `render()`, zero Rust view rebuild, and zero `SPLIT_PANE` slot invalidation.
+/// GPU-latched live handles for one `ui.splitPane` divider: `rule_color` and sub-pixel
+/// (`< LAYOUT_STEP_PX`) `offset` updates stay `live_only()` with zero view rebuild, while
+/// `dep_version` updates Taffy layout every `LAYOUT_STEP_PX` (1 pt) and `onResize` is throttled
+/// to `RESIZE_CALLBACK_BUCKET_PX` (32 pt) with an exact flush on `Phase::Up`.
 #[derive(Clone)]
 struct SplitLive {
     offset: Live<[f32; 2]>,
@@ -226,10 +247,12 @@ pub(crate) struct SplitPaneRuntime {
     /// Last laid-out first-pane size for the active drag so `live.offset` tracks `pending_size`
     /// relative to the committed bucket width.
     drag_laid: Cell<f32>,
-    /// Sub-bucket pointer target deferred until the next 32 px bucket crossing or `Phase::Up`.
+    /// Sub-pixel pointer target deferred until the next `LAYOUT_STEP_PX` move or `Phase::Up`.
     pending_size: Cell<Option<f32>>,
-    /// Whether the active drag committed at least one bucketed layout/`onResize` update.
+    /// Whether the active drag committed at least one layout size update.
     drag_committed: Cell<bool>,
+    /// Whether the active drag emitted at least one JS `onResize` callback.
+    drag_cb_committed: Cell<bool>,
     /// Controlled `size` prop bit pattern captured on `Phase::Down`.
     drag_start_prop: Cell<Option<u32>>,
     /// Last size emitted to `onResize` during the active drag (filters rounded controlled echoes).
@@ -277,6 +300,7 @@ impl SplitPaneRuntime {
     fn reset_drag_meta(&self) {
         self.pending_size.set(None);
         self.drag_committed.set(false);
+        self.drag_cb_committed.set(false);
         self.drag_start_prop.set(None);
         self.drag_last_emitted.set(None);
     }
@@ -472,7 +496,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                         SplitDir::Vertical => d.dy,
                     };
                     rt.drag_rtl.set(rtl);
-                    let (effect, sub_offset) = {
+                    let (effect, emit_cb, sub_offset) = {
                         let mut drag = rt.drag.borrow_mut();
                         if drag.dragging_key() != Some(drag_key.as_str()) {
                             return tx.live_only();
@@ -480,27 +504,29 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                         let Some(next) = drag.preview_size(delta) else {
                             return tx.live_only();
                         };
-                        if drag.should_commit(next) {
-                            (step(&mut drag, SplitDragEvent::Move { delta }), None)
+                        if drag.should_commit_layout(next) {
+                            let emit = drag_cb.is_some() && drag.should_emit_callback(next, rt.drag_last_emitted.get());
+                            (step(&mut drag, SplitDragEvent::Move { delta }), emit, None)
                         } else {
                             let laid = rt.drag_laid.get();
                             let pending = ((next - laid).abs() >= 0.25).then_some(next);
                             rt.pending_size.set(pending);
                             let off = pending.map_or([0.0, 0.0], |p| vis_offset(dir, rtl, p - laid));
-                            (SplitDragEffect::None, Some(off))
+                            (SplitDragEffect::None, false, Some(off))
                         }
                     };
                     if let SplitDragEffect::Resize { key, size } = effect {
                         rt.pending_size.set(None);
                         rt.drag_laid.set(size);
                         rt.drag_committed.set(true);
-                        rt.drag_last_emitted.set(Some(size));
                         if let Some(lv) = rt.live.borrow().get(&drag_key) {
                             lv.offset.snap([0.0, 0.0]);
                         }
                         rt.sizes.borrow_mut().insert(key, StoredSize { size, prop_bits });
                         tx.instant();
-                        if let Some(cb) = &drag_cb {
+                        if emit_cb && let Some(cb) = &drag_cb {
+                            rt.drag_cb_committed.set(true);
+                            rt.drag_last_emitted.set(Some(size));
                             cb.run(app, tx, vec![("size", Data::Number(f64::from(size)))]);
                         }
                     } else {
@@ -513,9 +539,15 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                     }
                 }
                 Phase::Up => {
-                    let was_key = rt.drag.borrow().dragging_key() == Some(drag_key.as_str());
+                    let start_if_key = match &*rt.drag.borrow() {
+                        SplitDragState::Dragging { key, start_size, .. } if key == &drag_key => Some(*start_size),
+                        _ => None,
+                    };
+                    let was_key = start_if_key.is_some();
                     let pending = rt.pending_size.take();
                     let had_commit = rt.drag_committed.get();
+                    let had_cb_commit = rt.drag_cb_committed.get();
+                    let last_emitted = rt.drag_last_emitted.get();
                     let prop_changed = was_key && rt.external_prop_changed(prop_size, prop_bits);
                     rt.reset_drag_meta();
                     let effect = step(&mut rt.drag.borrow_mut(), SplitDragEvent::Up { cancelled: d.cancelled() });
@@ -532,7 +564,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                             } else if had_commit {
                                 rt.sizes.borrow_mut().insert(key, StoredSize { size, prop_bits });
                                 tx.instant();
-                                if let Some(cb) = &drag_cb {
+                                if had_cb_commit && let Some(cb) = &drag_cb {
                                     cb.run(app, tx, vec![("size", Data::Number(f64::from(size)))]);
                                 }
                             } else {
@@ -542,12 +574,20 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                         SplitDragEffect::None => {
                             let final_size = pending
                                 .filter(|&s| was_key && (s - rt.drag_laid.get()).abs() >= 0.25);
+                            let released = final_size.unwrap_or_else(|| rt.drag_laid.get());
+                            let moved = start_if_key.is_some_and(|st| (released - st).abs() >= 0.25);
+                            let need_cb = was_key
+                                && (moved || had_cb_commit)
+                                && last_emitted.is_none_or(|e| (released - e).abs() >= 0.25);
                             if let Some(size) = final_size {
                                 rt.sizes.borrow_mut().insert(drag_key.clone(), StoredSize { size, prop_bits });
                                 tx.instant();
-                                if let Some(cb) = &drag_cb {
+                                if need_cb && let Some(cb) = &drag_cb {
                                     cb.run(app, tx, vec![("size", Data::Number(f64::from(size)))]);
                                 }
+                            } else if need_cb && let Some(cb) = &drag_cb {
+                                tx.instant();
+                                cb.run(app, tx, vec![("size", Data::Number(f64::from(released)))]);
                             } else if prop_changed {
                                 rt.sizes.borrow_mut().remove(&drag_key);
                                 rt.sync_gen.set(rt.sync_gen.get().wrapping_add(1));
