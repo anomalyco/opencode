@@ -156,6 +156,10 @@ type AttachedEntry = {
 // How long a model call may wait for a server that is still connecting, counted from when it began.
 const STARTUP_GRACE_MS = 2_000
 
+// A client that attaches again within this long after its last connection closed keeps its tools listed, so a quick
+// reconnect changes nothing the model sees.
+const DETACH_GRACE = Duration.seconds(5)
+
 // Bounds re-listing the tools of an attached connection that takes over the top of its stack.
 const FALLBACK_LIST_TIMEOUT = "5 seconds"
 
@@ -337,6 +341,8 @@ export const Options = Schema.Struct({
     }),
   ),
   reopen: Schema.optional(Schema.DurationFromString),
+  /** How long an attached client's tools stay listed after its last connection closes. */
+  detachGrace: Schema.optional(Schema.DurationFromString),
 })
 export type Options = typeof Options.Type
 
@@ -451,6 +457,16 @@ export const layer = (options?: Options) =>
 
       const entries = new Map<ServerName, ServerEntry>()
       const attached = new Map<ServerName, AttachedEntry[]>()
+      // Attached clients whose last connection closed within DETACH_GRACE: still listed, but not callable.
+      const departed = new Map<ServerName, AttachedEntry>()
+      // The attached connection that speaks for each client name: the newest live one, or one still in its grace.
+      const serving = () => [
+        ...Array.from(attached).flatMap(([server, stack]): Array<[ServerName, AttachedEntry]> => {
+          const top = stack.at(-1)
+          return top ? [[server, top]] : []
+        }),
+        ...departed,
+      ]
       // Serializes lifecycle operations per server. Anything taking this lock from a connection
       // callback must stay forked: lifecycle operations close scopes while holding it, firing onClose.
       const locks = KeyedMutex.makeUnsafe<ServerName>()
@@ -1106,8 +1122,25 @@ export const layer = (options?: Options) =>
         const next = remaining.at(-1)
         if (!next) {
           attached.delete(name)
+          // A configured server of the same name takes its name back at once, so listing and calls agree.
+          if (entries.has(name)) {
+            yield* Scope.close(entry.scope, Exit.void)
+            return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          }
+          departed.set(name, entry)
           yield* Scope.close(entry.scope, Exit.void)
-          return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          fork(
+            Effect.sleep(options?.detachGrace ?? DETACH_GRACE).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (departed.get(name) !== entry) return Effect.void
+                  departed.delete(name)
+                  return bus.publish(McpEvent.ToolsChanged, { server: name })
+                }).pipe(attachedLocks.withLock(name)),
+              ),
+            ),
+          )
+          return
         }
         // Unlocked reads must never pick a closing connection, so update the stack before closing it.
         attached.set(name, remaining)
@@ -1169,6 +1202,7 @@ export const layer = (options?: Options) =>
           }
           const entry: AttachedEntry = { scope, client: result.connection, tools: toAttachedTools(name, result.tools) }
           attached.set(name, [...(attached.get(name) ?? []), entry])
+          departed.delete(name)
           const locked = <E>(effect: Effect.Effect<void, E>) =>
             fork(effect.pipe(attachedLocks.withLock(name), Effect.ignore))
           result.connection.onClose(() => locked(detach(name, entry)))
@@ -1343,8 +1377,7 @@ export const layer = (options?: Options) =>
         tools: Effect.fn("MCP.tools")(function* () {
           const compare = (a: Tool, b: Tool) => a.server.localeCompare(b.server) || a.name.localeCompare(b.name)
           const configured = Array.from(entries).flatMap(([name, entry]) => serverTools(name, entry))
-          if (attached.size === 0) return configured.sort(compare)
-          const clients = Array.from(attached.values()).flatMap((stack) => stack.at(-1)?.tools ?? [])
+          const clients = serving().flatMap(([, entry]) => entry.tools)
           if (clients.length === 0) return configured.sort(compare)
           // Match callTool: an attached client's tool shadows a configured server's tool of the same name.
           const shadowed = new Set(clients.map((tool) => `${tool.server}\0${tool.name}`))
@@ -1394,6 +1427,12 @@ export const layer = (options?: Options) =>
           const client = attached.get(server)?.at(-1)
           if (client && (client.tools.some((tool) => tool.name === input.name) || !entries.has(server)))
             return yield* call(client.client).pipe(failed("client"))
+          if (departed.has(server))
+            return yield* new ToolCallError({
+              server,
+              tool: input.name,
+              message: `MCP client "${server}" disconnected. It may reconnect shortly; try again later.`,
+            })
           const target = yield* connected(server)
           if (!target.client)
             return yield* new ToolCallError({
@@ -1418,10 +1457,9 @@ export const layer = (options?: Options) =>
         }),
         instructions: Effect.fn("MCP.instructions")(function* () {
           // An attached client's instructions speak for its name, as its tools do; the newest live one serves.
-          const clients = Array.from(attached).flatMap(([server, stack]) => {
-            const instructions = stack.at(-1)?.client.instructions
-            return instructions ? [{ server, instructions }] : []
-          })
+          const clients = serving().flatMap(([server, entry]) =>
+            entry.client.instructions ? [{ server, instructions: entry.client.instructions }] : [],
+          )
           const replaced = new Set(clients.map((client) => client.server))
           return Array.from(entries)
             .flatMap(([server, entry]) => {

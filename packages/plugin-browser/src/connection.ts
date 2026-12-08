@@ -76,8 +76,13 @@ export const reconcileStaleGrants = Effect.fn("BrowserConnection.reconcileStaleG
   yield* page()
 })
 
+// A desktop that attaches again this soon after detaching keeps the session's grant, so a reconnect doesn't change the
+// tools and skills the model is told about.
+const REATTACH_GRACE = Duration.seconds(5)
+
 export const make = Effect.fn("BrowserConnection.make")(function* (
   ctx: Pick<Context, "agent" | "rpc" | "session" | "location" | "event" | "permission" | "storage">,
+  options: { readonly reattachGrace?: Duration.Duration } = {},
 ) {
   const tunnelHost = yield* BrowserTunnelHost.Reference
   const locationRef = Location.Ref.make({
@@ -219,15 +224,34 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
       ...(ctx.location.workspaceID === undefined ? {} : { workspaceID: ctx.location.workspaceID }),
     },
   }
-  const syncPermissions = (effect: Extract<BrowserMachine.ConnectionEffect, { readonly type: "sync-permissions" }>) =>
+  // Ended early by an attachment of the session waiting on the revoke, or by disposal.
+  const reattached = new Map<Session.ID, Deferred.Deferred<void>>()
+  const disposing = Deferred.makeUnsafe<void>()
+  // Called while the transition that starts the revoke holds the lock, so an attachment stepping in after it finds the
+  // signal.
+  const grace = (sessionID: Session.ID) => {
+    const signal = Deferred.makeUnsafe<void>()
+    reattached.set(sessionID, signal)
+    return Effect.sleep(options.reattachGrace ?? REATTACH_GRACE).pipe(
+      Effect.raceFirst(Deferred.await(signal)),
+      Effect.raceFirst(Deferred.await(disposing)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (reattached.get(sessionID) === signal) reattached.delete(sessionID)
+        }),
+      ),
+    )
+  }
+  const syncPermissions = (effect: Extract<BrowserMachine.ConnectionEffect, { readonly type: "sync-permissions" }>) => {
     // The owner is recorded before the grant and forgotten after the revoke, so a stored grant always has one.
-    (effect.allow
-      ? ctx.storage
-          .set(GRANT_PREFIX + effect.sessionID, owner)
-          .pipe(Effect.andThen(writePermissions(ctx, effect.sessionID, true)))
-      : writePermissions(ctx, effect.sessionID, false).pipe(
-          Effect.andThen(ctx.storage.remove(GRANT_PREFIX + effect.sessionID)),
-        )
+    const write = (
+      effect.allow
+        ? ctx.storage
+            .set(GRANT_PREFIX + effect.sessionID, owner)
+            .pipe(Effect.andThen(writePermissions(ctx, effect.sessionID, true)))
+        : writePermissions(ctx, effect.sessionID, false).pipe(
+            Effect.andThen(ctx.storage.remove(GRANT_PREFIX + effect.sessionID)),
+          )
     ).pipe(
       Effect.timeoutOption(Duration.millis(BrowserMachine.PERMISSION_SYNC_TIMEOUT_MS)),
       Effect.matchCauseEffect({
@@ -246,6 +270,23 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
           }),
       }),
     )
+    if (effect.allow) return write
+    // A new attachment waiting on this revoke keeps the grant. Checked and settled under the lock, so an attachment that
+    // closes meanwhile still gets its revoke.
+    const kept = lock.withPermit(
+      Effect.suspend(() =>
+        BrowserMachine.isReattaching(machine.state, effect.sessionID)
+          ? step({ type: "permissions.synced", sessionID: effect.sessionID, attempt: effect.attempt }).pipe(
+              Effect.as(true),
+            )
+          : Effect.succeed(false),
+      ),
+    )
+    return grace(effect.sessionID).pipe(
+      Effect.andThen(kept),
+      Effect.flatMap((done) => (done ? Effect.void : write)),
+    )
+  }
   const liveAttachment = (input: {
     sessionID: Session.ID
     connectionID: string
@@ -307,7 +348,15 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
                   sessionID: input.sessionID,
                   attempt,
                   connectionID: input.connectionID,
-                }).pipe(Effect.as({ attempt, attachment }))
+                }).pipe(
+                  Effect.andThen(
+                    Effect.suspend(() => {
+                      const signal = reattached.get(input.sessionID)
+                      return signal === undefined ? Effect.void : Deferred.succeed(signal, undefined)
+                    }),
+                  ),
+                  Effect.as({ attempt, attachment }),
+                )
               }),
             ),
             (attached) =>
@@ -489,7 +538,13 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
     ),
   )
   // Registered last, so it runs first: attachments close and revokes drain while the RPC and `work` are still open.
-  yield* Effect.addFinalizer(() => dispatch({ type: "disposed" }).pipe(Effect.andThen(Deferred.await(drained))))
+  // Disposed first, so a revoke its grace releases finds no attachment to keep the grant for.
+  yield* Effect.addFinalizer(() =>
+    dispatch({ type: "disposed" }).pipe(
+      Effect.andThen(Deferred.succeed(disposing, undefined)),
+      Effect.andThen(Deferred.await(drained)),
+    ),
+  )
 
   const request = Effect.fn("BrowserConnection.request")(function* (
     sessionID: Session.ID,

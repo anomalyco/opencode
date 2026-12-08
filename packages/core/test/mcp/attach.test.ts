@@ -3,7 +3,7 @@ import { InMemoryTransport, type JSONRPCMessage, type Transport } from "@modelco
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/core/mcp/index"
-import { Effect, Exit, Layer, Scope } from "effect"
+import { Duration, Effect, Exit, Layer, Scope } from "effect"
 import { testEffect } from "../lib/effect"
 import { INSTRUCTIONS, make } from "./fixture/server"
 import { serve } from "./fixture/http"
@@ -61,6 +61,31 @@ describe("MCP attached clients", () => {
       expect(yield* place.mcp.callTool({ server: "client", name: "echo" }).pipe(Effect.flip)).toBeInstanceOf(
         Mcp.NotFoundError,
       )
+    }),
+  )
+
+  it.live("stay listed for a while after their last connection closes, so a quick reconnect changes nothing", () =>
+    Effect.gen(function* () {
+      const place = yield* (yield* world).open({ detachGrace: Duration.hours(1) })
+      const first = yield* attach(place, ["first"])
+      yield* until(
+        "the attach announced",
+        Effect.sync(() => changes(place)),
+        (count) => count === 1,
+      )
+      yield* first.disconnect
+      const call = place.mcp.callTool({ server: "client", name: "first" }).pipe(Effect.flip)
+      yield* until("the detach", call, (error) => error.message.includes("disconnected"))
+      expect(yield* names(place)).toContain("first")
+      expect(yield* place.mcp.instructions()).toEqual([
+        { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },
+      ])
+      expect(changes(place)).toBe(1)
+
+      yield* attach(place, ["first"])
+      expect((yield* place.mcp.callTool({ server: "client", name: "first" })).content).toEqual([
+        { type: "text", text: "first" },
+      ])
     }),
   )
 

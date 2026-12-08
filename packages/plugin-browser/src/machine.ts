@@ -598,6 +598,13 @@ export function hasSession(state: ConnectionState, sessionID: Session.ID) {
   return state.sessions.has(sessionID)
 }
 
+/** Whether a new attachment of the session waits for its revoke to settle. */
+export function isReattaching(state: ConnectionState, sessionID: Session.ID) {
+  if (state.status === "disposed") return false
+  const entry = state.sessions.get(sessionID)
+  return entry?.status === "attaching" && !entry.sync.allow
+}
+
 /** The attempt the next `attach` gets; the driver keys its handle by it before dispatching `attach.started`. */
 export function selectNextAttempt(state: ConnectionState) {
   return state.nextAttempt

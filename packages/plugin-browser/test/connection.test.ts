@@ -5,7 +5,7 @@ import { join } from "node:path"
 import type { PermissionEvaluation } from "@opencode/plugin/effect/permission"
 import type { Permission } from "@opencode/schema/permission"
 import { Tool } from "@opencode/schema/tool"
-import { Effect, Fiber, Schedule, Stream } from "effect"
+import { Duration, Effect, Fiber, Schedule, Stream } from "effect"
 import { BrowserConnection } from "../src/connection.js"
 import { Browser } from "../src/rpc.js"
 import { BrowserTools } from "../src/tools.js"
@@ -45,6 +45,7 @@ function plugin(input: {
   const tools: ToolDefinition[] = []
   const asserts: AssertCall[] = []
   const controls: Control[] = []
+  const updates: string[] = []
   const agents = Object.entries(input.agents ?? { build: [] }).map(([id, permissions]) => ({ id, permissions: [...permissions] }))
   const rpc: { handlers?: Record<string, (input: object, call: object) => Effect.Effect<unknown, unknown>> } = {}
   const call = { error: (code: string, message: string) => new Error(`${code}: ${message}`) }
@@ -71,6 +72,7 @@ function plugin(input: {
         Effect.sync(() => {
           const row = sessions.get(request.sessionID)
 
+          updates.push(request.sessionID)
           if (row) row.permissions = request.permissions
         }),
       hook: (_name: "prompt", hook: (event: { sessionID: string }) => Effect.Effect<void>) => Effect.sync(() => void prompts.push(hook)),
@@ -122,6 +124,7 @@ function plugin(input: {
     sessions,
     storage,
     asserts,
+    updates,
     invoke: (name: string, input: object) => rpc.handlers![name](input, call),
     commands: () => controls.filter((control) => control.type === "command").length,
     evaluate: (event: PermissionEvaluation) => Effect.forEach(hooks, (hook) => hook(event), { discard: true }).pipe(Effect.as(event)),
@@ -405,7 +408,7 @@ describe("grants", () => {
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* BrowserConnection.make(fake.context)
+        yield* BrowserConnection.make(fake.context, { reattachGrace: Duration.zero })
         const attached = yield* fake.attach("ses_a")
         expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash"), ...grant])
         expect(fake.storage.get("grant:ses_a")).toMatchObject({ pid: process.pid })
@@ -415,6 +418,25 @@ describe("grants", () => {
         expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash")])
       }).pipe(Effect.scoped),
     )
+  })
+
+  test("a desktop that attaches again soon after detaching keeps the grant, with no permission writes", async () => {
+    const fake = plugin({ directory: "/workspace", sessions: [session("ses_a", "/workspace")] })
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* BrowserConnection.make(fake.context, { reattachGrace: Duration.hours(1) })
+        const first = yield* fake.attach("ses_a")
+        const writes = fake.updates.length
+        yield* Fiber.interrupt(first)
+        yield* fake.attach("ses_a")
+        expect(fake.sessions.get("ses_a")?.permissions).toEqual(grant)
+        expect(fake.storage.has("grant:ses_a")).toBe(true)
+        expect(fake.updates.length).toBe(writes)
+      }).pipe(Effect.scoped),
+    )
+    // Disposal ends the grace and revokes.
+    expect(fake.sessions.get("ses_a")?.permissions).toEqual([])
   })
 
   test("a subagent's session loses the grant it inherited when its first prompt is admitted; one with its own attachment keeps it", async () => {
