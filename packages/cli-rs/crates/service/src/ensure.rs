@@ -52,8 +52,8 @@ pub struct Options {
     pub command: Vec<OsString>,
     /// Added to the inherited environment (the service config's `env`).
     pub env: Vec<(String, String)>,
-    /// Required version of a pre-existing service. Accept any version started by this call to avoid a replacement
-    /// loop.
+    /// The oldest pre-existing service to use ([`discover::older`]); an older one is replaced. Accept any version started
+    /// by this call to avoid a replacement loop.
     pub version: Option<String>,
     pub timing: Timing,
 }
@@ -146,7 +146,7 @@ impl Run<'_> {
         // Only a service registered in `file` before this call started one is held to the version (TS checks its own
         // file alone); one registered elsewhere is the TS binary's of another channel.
         let required = self.options.version.as_deref().filter(|_| !self.spawned);
-        let matches = |version: &str| Some(version) == required;
+        let matches = |version: &str| required.is_none_or(|required| !discover::older(version, required));
         let answered = match probe.service {
             Some(service) => Some((service, file.clone(), required.is_some())),
             None if self.spawned => started_elsewhere(self.transport.as_ref(), self.options, &self.pool)

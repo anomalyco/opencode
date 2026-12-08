@@ -227,8 +227,10 @@ fn rows(local: &Local) -> Vec<Row> {
 fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     let error = cx.theme.text.feedback.error.base;
     let state = local.usage();
-    // Reopen on a state change because signed-out, loading, and ready states use different layouts.
-    let shown = state.as_ref().map(Option::is_some);
+    // Reopen on a state change because signed-out, loading, and ready states use different layouts, and the header
+    // reads differently with a Go allowance.
+    let layout = |local: &Local| local.usage().map(|info| info.map(|info| info.go.is_some()));
+    let shown = layout(local);
     let weak = Rc::downgrade(local);
     let reopened = Rc::new(Cell::new(false));
     let handle: Rc<RefCell<Option<Select<String>>>> = Rc::default();
@@ -239,7 +241,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
         if reopened.get() {
             return;
         }
-        if local.usage().as_ref().map(Option::is_some) != shown {
+        if layout(&local) != shown {
             reopened.set(true);
             let again = local.clone();
             local.app.defer(move |_| show(&again));
@@ -262,7 +264,10 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     let resets = current.iter().map(|row| row.usage.resets_at).fold(f64::INFINITY, f64::min);
     let description = [
         info.workspace.name.as_ref().map(|name| format!("Workspace: {name}")),
-        (!current.is_empty()).then(|| format!("Resets {}", format_reset(resets))),
+        (!current.is_empty()).then(|| {
+            let label = if info.go.is_some() { "Console limits reset" } else { "Resets" };
+            format!("{label} {}", format_reset(resets))
+        }),
     ]
     .into_iter()
     .flatten()
@@ -309,23 +314,39 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     view
 }
 
-// Spend shared between models would look counted twice on every row, so only the selected one shows it.
+/// The workspace's Go allowance, then what the Console limits leave each model.
 fn options(local: &Local, active: &Option<String>, error: Color) -> Vec<SelectOption<String>> {
     let rows = rows(local);
-    let selected = active.clone().or_else(|| rows.first().map(|row| key(&row.model)));
-    rows.into_iter()
-        .map(|row| {
-            let value = key(&row.model);
-            let mut option = SelectOption::new(row.model.name.clone(), value.clone());
-            if selected.as_ref() == Some(&value) {
-                option.footer = Some(format!("{} left", format_dollars(row.usage.left)));
-            }
-            if matches!(row.level, Level::Out | Level::Reached) {
-                option.footer_color = Some(error);
-            }
-            option
-        })
-        .collect()
+    let go = local.usage().flatten().and_then(|info| info.go.clone());
+    let category = go.is_some().then(|| "Console limits".to_owned());
+    let mut options = go.map_or_else(Vec::new, |go| {
+        [("5-hour", go.rolling), ("Weekly", go.weekly), ("Monthly", go.monthly)]
+            .map(|(title, meter)| {
+                let mut option = SelectOption::new(title, format!("go:{title}"))
+                    .category("OpenCode Go")
+                    .description(format!("resets {}", format_reset(meter.resets_at)))
+                    .footer(format!("{}% used", (meter.percent + 0.5).floor()));
+                option.footer_color = meter.limited.then_some(error);
+                option
+            })
+            .into()
+    });
+    // Spend shared between models would look counted twice on every row, so only the selected one shows it.
+    let first = options.first().map(|option| option.value.clone()).or_else(|| rows.first().map(|row| key(&row.model)));
+    let selected = active.clone().or(first);
+    options.extend(rows.into_iter().map(|row| {
+        let value = key(&row.model);
+        let mut option = SelectOption::new(row.model.name.clone(), value.clone());
+        option.category = category.clone();
+        if selected.as_ref() == Some(&value) {
+            option.footer = Some(format!("{} left", format_dollars(row.usage.left)));
+        }
+        if matches!(row.level, Level::Out | Level::Reached) {
+            option.footer_color = Some(error);
+        }
+        option
+    }));
+    options
 }
 
 pub(crate) fn message(cx: &DialogCx, title: &str, text: &str, wrap: bool) -> View {

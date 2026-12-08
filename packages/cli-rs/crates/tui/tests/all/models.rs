@@ -233,6 +233,20 @@ fn usage_dialogs_match_typescript() {
     support::wait_fixture(&kit.app, "E.16/usage-model");
 }
 
+/// The Go allowance comes above the Console limits.
+#[test]
+fn a_go_allowance_matches_typescript() {
+    let mut server = Arc::into_inner(Server::new()).unwrap();
+    let limits = &mut server.routes["/api/experimental/usage/limits"];
+    let at = limits["budgets"][0]["resetsAt"].clone();
+    let meter = |percent: f64| json!({ "percent": percent, "limited": percent == 100.0, "resetsAt": at });
+    limits["go"] = json!({ "rolling": meter(100.0), "weekly": meter(61.5), "monthly": meter(0.4) });
+    let kit = kit_with(90, 34, Arc::new(server));
+    usage::show(&kit.local);
+    kit.wait_for("5-hour");
+    support::wait_fixture(&kit.app, "E.16/usage-go");
+}
+
 /// A limit on whole vendors names them as a list, and its price floor in dollars.
 #[test]
 fn a_vendor_limit_names_its_vendors_and_its_price_floor() {
