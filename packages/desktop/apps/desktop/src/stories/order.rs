@@ -70,6 +70,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Timeline/Images",
     "Timeline/Image gallery",
     "Timeline/Jump to latest",
+    "Timeline/History prepend",
     "Timeline/Fade into composer",
     "Timeline/Scroll bar",
     "Timeline/Frosted surfaces",

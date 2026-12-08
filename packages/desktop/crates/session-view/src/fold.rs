@@ -53,16 +53,27 @@ fn clamped_viewport_bits(r: [f32; 4]) -> u32 {
     r[2].clamp(0.0, default_viewport()).to_bits()
 }
 
+/// Reads `f` from the held `"timeline"` growth stack (`.hold_landing_width()`) so opening or
+/// closing a side panel resolves the landing wrap width on Frame 0 instead of an outer pane frame;
+/// falls back to `timeline_frame` or `scroll-{session}` before `"timeline"` first lays out.
+fn read_timeline_width<S: TimelineHost, T: PartialEq + 'static>(
+    s: &S,
+    session: &str,
+    f: impl Fn([f32; 4]) -> T + Copy + 'static,
+) -> Option<T> {
+    rune::memo::layout_with("timeline", f).or_else(|| match s.timeline_frame() {
+        Some(frame) => rune::memo::layout_with(frame, f),
+        None => rune::memo::layout_with(&format!("scroll-{session}"), f),
+    })
+}
+
 /// Timeline viewport width for prompt folding (clamped to the content column so wide window
-/// resizes don't invalidate row memos). Prefers the persistent `timeline_frame` key so cold tab
-/// switches never record an uncached per-session `scroll-{session}` layout read.
+/// resizes don't invalidate row memos). Reads the persistent held `"timeline"` stack so tab
+/// switches and side-panel springs use the landing width without per-session cache misses.
 pub fn viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
     let v = s
         .fold_user_messages()
-        .then(|| match s.timeline_frame() {
-            Some(frame) => rune::memo::layout_with(frame, clamped_viewport_bits),
-            None => rune::memo::layout_with(&format!("scroll-{session}"), clamped_viewport_bits),
-        })
+        .then(|| read_timeline_width(s, session, clamped_viewport_bits))
         .flatten()
         .map_or_else(default_viewport, f32::from_bits);
     VIEWPORT_W.set(v);
@@ -127,10 +138,7 @@ pub fn viewport_for<S: TimelineHost>(s: &S, session: &str, text: &str) -> f32 {
         return def;
     };
     let pred = move |r: [f32; 4]| r[2].clamp(0.0, def) < hi;
-    let folded = match s.timeline_frame() {
-        Some(frame) => rune::memo::layout_with(frame, pred),
-        None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
-    };
+    let folded = read_timeline_width(s, session, pred);
     if folded == Some(true) { lo } else { def }
 }
 

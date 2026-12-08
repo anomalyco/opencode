@@ -80,12 +80,12 @@ pub(super) fn text_scan(part_gen: Option<NonZeroU64>, body: &str, live: bool) ->
 
 /// Minimum column width (pt) below which cold estimation bails out rather than clamping upward.
 const MIN_ESTIMATE_COL_W: f32 = 160.0;
-const DEFAULT_ROW_ESTIMATE: f32 = 80.0;
+const MIN_ROW_ESTIMATE: f32 = PROSE_LINE_H;
 const MAX_ESTIMATE: f32 = 4096.0;
 /// Hard O(1) prefix byte cap scanned per cold row before any trimming or splitting.
 const ESTIMATE_MAX_BYTES: usize = 16_384;
 // Conservative per-line floors (pt), strictly below actual typography:
-// prose `MD` 22.4 / `MD_H` 21.0..25.5 (absorbs `prose_bottom_trim` ~4.2 pt when h > 80 pt),
+// prose `MD` 22.4 / `MD_H` 21.0..25.5 (>= 19.0 pt after `prose_bottom_trim`),
 // code `CODE` 20.0 (+24 pad omitted), table header 34.0 / body 36.0, bubble `BUBBLE` 21.0 (+16 pad).
 const PROSE_LINE_H: f32 = 18.0;
 const CODE_LINE_H: f32 = 18.0;
@@ -133,20 +133,20 @@ fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
 
 pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> LayoutInfo {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
-    // Read the persistent host frame when provided (e.g. `"session"`) so switching tabs never
-    // registers an uncached per-session `scroll-{id}` key that forces a second view pass.
-    let bucket = match s.timeline_frame() {
+    // Read the held `"timeline"` growth stack (`.hold_landing_width()`) so side-panel springs and
+    // tab switches resolve the landing column width on Frame 0 without 4 pt seed churn; fall back
+    // to `timeline_frame` or `scroll-{id}` only before `"timeline"` has laid out once.
+    let bucket = rune::memo::layout_with("timeline", col_bucket).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, col_bucket),
         None => rune::memo::layout_with(scroll_key, col_bucket),
-    };
+    });
     let mut h = DefaultHasher::new();
     (
-        s.transcript_source_id(), s.content_width().to_bits(), max_w.to_bits(), sides.to_bits(),
-        bucket, crate::scroller::device_scale().to_bits(), p.generation, p.readable,
-        opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
-        s.timeline_detail(), s.wrap_code_blocks(),
+        s.transcript_source_id(),
+        [s.content_width().to_bits(), max_w.to_bits(), sides.to_bits(), crate::scroller::device_scale().to_bits()],
+        bucket, p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
+        s.timeline_detail(), s.wrap_code_blocks(), s.knobs().get(&crate::compaction::DIVIDER_GAP).to_bits(),
     ).hash(&mut h);
-    for (key, value) in &s.knobs().values { (key, value.to_bits()).hash(&mut h); }
     LayoutInfo { hash: h.finish(), col_w: col_width_from_bucket(bucket, max_w) }
 }
 
@@ -366,7 +366,7 @@ fn cached_markdown_estimate(part_gen: Option<NonZeroU64>, body: &str, col_w_tent
     let (raw_gen, cfg) = (g.get(), ((col_w_tenths.min(0x7fff_ffff) as u32) << 1) | u32::from(wrap_code));
     let idx = (raw_gen as usize) & (EST_CACHE_SLOTS - 1);
     if let Some(h) = EST_CACHE.with_borrow(|s| s.get(idx).filter(|e| e.part_gen == raw_gen && e.cfg == cfg).map(|e| e.height)) {
-        return (h > DEFAULT_ROW_ESTIMATE).then_some(h);
+        return (h >= MIN_ROW_ESTIMATE).then_some(h);
     }
     let est = estimate_markdown(body, col_w_tenths, wrap_code);
     EST_CACHE.with_borrow_mut(|s| {
@@ -418,7 +418,9 @@ fn cap_utf8(s: &str, max_bytes: usize) -> &str {
 }
 
 #[inline]
-fn finalize_estimate(h: f32) -> Option<f32> { (h.is_finite() && h > DEFAULT_ROW_ESTIMATE).then(|| h.min(MAX_ESTIMATE)) }
+fn finalize_estimate(h: f32) -> Option<f32> {
+    (h.is_finite() && h > 0.0).then(|| h.clamp(MIN_ROW_ESTIMATE, MAX_ESTIMATE))
+}
 
 #[inline]
 fn wrapped_lines(tenths: usize, width_tenths: usize) -> usize {
