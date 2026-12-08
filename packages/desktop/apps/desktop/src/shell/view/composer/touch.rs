@@ -41,7 +41,10 @@ impl Delivery {
 }
 
 pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
-    if !mounted(s) { return None; }
+    // Show the touch bar only while composing (composer focused) or while a run can be stopped,
+    // while keeping `mounted(s)` / `composer_docked_actions()` true for the touch composer
+    // (`packages/app/src/composer/editor/editor.tsx:144,465,531,637`, `opencode#69175`).
+    if !mounted(s) || (!s.composer.focused && !stopping(s)) { return None; }
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
     // `h-14` under its 1 pt rule, `px-2`; the page's `p-px` root (`view::shell`) keeps it 1 pt in.
     let mut bar = row().key("composer-touch-bar").w_full().min_h(57.0).h(57.0).pt(1.0).px(8.0).gap(4.0).center_y()
