@@ -47,11 +47,16 @@ export const make = Effect.fn("PluginModule.make")(function* () {
       options?: { readonly install?: boolean },
     ) =>
       Effect.gen(function* () {
+        const policies = ManagedPolicy.statements(yield* config.entries())
         const target = path.isAbsolute(operation.target)
           ? operation.target
           : yield* Effect.promise(() => Npm.installs(operation.target))
-        if (ManagedPolicy.decision(ManagedPolicy.statements(yield* config.entries()), "plugin.use", target) === "deny")
-          return { blocked: true as const }
+        // A spec npm can't parse names nothing a rule could match, so any plugin.use deny blocks it.
+        const denied =
+          target === undefined
+            ? policies.some((policy) => policy.action === "plugin.use" && policy.effect === "deny")
+            : ManagedPolicy.decision(policies, "plugin.use", target) === "deny"
+        if (denied) return { blocked: true as const }
         return yield* load(operation, sources, watch, options)
       }),
     changes: () => Stream.fromPubSub(changes),

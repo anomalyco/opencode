@@ -481,19 +481,28 @@ it.live("loads a GUI-only package under its package name without running it, and
   }),
 )
 
+const allowlist = [
+  { action: "plugin.use" as const, resource: "*", effect: "deny" as const },
+  { action: "plugin.use" as const, resource: "@acme/approved", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "acme-*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://github.com/acme/repo.git", effect: "allow" as const },
+]
+
 for (const target of [
   "@acme/approved@file:/tmp/evil",
   "@acme/approved@npm:evil-pkg",
   "@acme/approved@https://evil.example/pwn.tgz",
   "@acme/approved@git+https://evil.example/pwn.git",
+  "pwn@@acme/approved",
+  "pwn@acme-evil.tgz",
+  "acme-evil/pwn",
+  "git+https://github.com/acme/../evil/repo.git",
+  "@acme/approved@bad tag",
 ]) {
-  it.live(`does not let ${target} pass as an allowed package name`, () =>
+  it.live(`does not let ${target} pass as an allowed plugin`, () =>
     Effect.gen(function* () {
       const modules = yield* PluginModule.make()
-      yield* setOrganizationPolicy([
-        { action: "plugin.use", resource: "*", effect: "deny" },
-        { action: "plugin.use", resource: "@acme/approved", effect: "allow" },
-      ])
+      yield* setOrganizationPolicy(allowlist)
       expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ blocked: true })
     }),
   )
@@ -503,11 +512,21 @@ for (const target of ["@acme/approved", "@acme/approved@1.2.3", "alias@npm:@acme
   it.live(`lets allowed package ${target} through`, () =>
     Effect.gen(function* () {
       const modules = yield* PluginModule.make()
-      yield* setOrganizationPolicy([
-        { action: "plugin.use", resource: "*", effect: "deny" },
-        { action: "plugin.use", resource: "@acme/approved", effect: "allow" },
-      ])
+      yield* setOrganizationPolicy(allowlist)
       expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ pending: true })
+    }),
+  )
+}
+
+for (const [target, resource] of [
+  ["file:/tmp/evil", path.resolve("/tmp/evil")],
+  ["pwn@./x", path.resolve("x")],
+]) {
+  it.live(`blocks ${target} by a deny on its absolute path`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy([{ action: "plugin.use", resource, effect: "deny" }])
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ blocked: true })
     }),
   )
 }

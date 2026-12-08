@@ -69,8 +69,9 @@ export async function isInstallablePackage(pkg: string) {
 }
 
 /**
- * What `pkg` installs: a registry package's name (for an alias, the real package's), or for a Git, URL or local
- * source, the spec without the name it installs under, which a package name can't match.
+ * What `pkg` installs: a registry package's name (for an alias, the real package's), a local source's absolute path,
+ * or a Git or URL source as npm records it (`github:acme/plugin`, `git+https://…`), which no package name or path
+ * matches. Undefined when npm can't parse it.
  */
 export async function installs(pkg: string) {
   const { default: npa } = await import("npm-package-arg")
@@ -78,9 +79,12 @@ export async function installs(pkg: string) {
     const result = npa(pkg)
     // npm only aliases registry packages, as `name@npm:<spec>`.
     const spec = result.type === "alias" ? npa(result.rawSpec.slice("npm:".length)) : result
-    return spec.registry && spec.name ? spec.name : spec.rawSpec
+    if (spec.registry) return spec.name ?? undefined
+    // Arborist resolves a local spec against the working directory too, so this is the path it installs.
+    if (spec.type === "file" || spec.type === "directory") return spec.fetchSpec ?? undefined
+    return spec.saveSpec ?? undefined
   } catch {
-    return pkg
+    return
   }
 }
 
