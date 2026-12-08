@@ -1264,7 +1264,7 @@ module.exports = plugin.defineWindow((ctx) => {
             return untilMs != null && System.Now() < untilMs;
         },
         act,
-        signIns: (view, tab, variant) => (signInOffer != null ? signInOffer(view, tab, variant) : null),
+        signIns: (view, tab, variant, width) => (signInOffer != null ? signInOffer(view, tab, variant, width) : null),
     };
 
     // A tab's label: "New tab" for a blank or unnamed link-opened page, else live/saved title, else host/URL.
@@ -2977,7 +2977,7 @@ module.exports = plugin.defineWindow((ctx) => {
         refreshSettings();
     }
 
-    signInOffer = (view, tab, variant) => {
+    signInOffer = (view, tab, variant, width) => {
         if (typeof Browser.ImportSignInsAsync !== "function" || !Browser.Available()) {
             return null;
         }
@@ -3008,7 +3008,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 Layout.OpenSettings("browser");
             },
             close: closeSignInConfirmation,
-        }, view, variant, offering);
+        }, view, variant, offering, width);
     };
 
     settingsHandle = ctx.AddSettingsPage({

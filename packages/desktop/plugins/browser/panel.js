@@ -490,7 +490,7 @@ function home(env, view, tab, width) {
     const visits = env.visits();
     // `panel.tsx:1474-1477`: the sign-in offer heads the new tab page while it offers. With no offer the page holds
     // nothing above the prompt: a `ui.spacer` stand-in is flexible space and pushed the prompt to the pane's bottom.
-    const offer = env.signIns ? env.signIns(view, tab, "card") : null;
+    const offer = env.signIns ? env.signIns(view, tab, "card", width) : null;
     const items = offer != null ? [offer] : [];
     if (visits.length === 0) {
         items.push(ui.col({ key: "browser-home-prompt", w: "full", maxW: 360, px: 24, pt: 80, gap: 16, align: "center" }, [
@@ -754,7 +754,7 @@ panel.render = function (env, view, props) {
     // `empty()` is a tab with no address, loading or not: the new tab page shows the card instead.
     const hasAddress = url !== "" && url !== "about:blank";
     if (env.signIns && hasAddress && !suspended && engine !== "unsupported") {
-        const offer = env.signIns(view, tab, "bar");
+        const offer = env.signIns(view, tab, "bar", props.width);
         if (offer != null) {
             items.push(offer);
             chromeH += 45;
