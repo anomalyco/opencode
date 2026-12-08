@@ -347,9 +347,9 @@ pub fn quote_card(p: &Pal, q: &Quote, hint: bool, active: bool, wide: bool) -> E
 
 /// A sent prompt's comment cards (`UserMessageComments`), when it has any; under its words. Where
 /// the host shows quotes inline (`TimelineHost::inline_quotes`), those instead.
-pub fn quotes_on_message<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, pending: bool) -> Option<El> {
+pub fn quotes_on_message<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, body: &str, pending: bool) -> Option<El> {
     if s.inline_quotes() {
-        return crate::user_quotes::view(s, p, id, pending);
+        return crate::user_quotes::view(s, p, session, id, pending);
     }
     let quotes = opencode_kit::model::user_comments(id);
     if quotes.is_empty() {

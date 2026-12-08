@@ -131,6 +131,49 @@ impl SideState {
     }
 }
 
+/// Per-window `Live<f32>` layout-dimension handles bound via `El::live_width` / `El::live_height`
+/// only while their corresponding resize drag is active, keeping resting `SIDE_SPRING`
+/// open/close animations completely untouched.
+#[derive(Clone)]
+pub struct PanelLiveSizes {
+    /// Outer `side-region` slot width (`w + 8.0` while open).
+    pub side_slot_w: rune::Live<f32>,
+    /// Inner `side-column` width (`w`).
+    pub side_w: rune::Live<f32>,
+    /// Lower split pane height (`split_h.round()`).
+    pub split_h: rune::Live<f32>,
+    /// Outer `bottom-dock` height (`h + 16.0` while open).
+    pub bottom_dock_h: rune::Live<f32>,
+    /// Inner `bottom-panel` card height (`h`).
+    pub bottom_h: rune::Live<f32>,
+    /// Reserved bottom spacer height above the bottom dock (`h + 8.0` while open).
+    pub bottom_reserve_h: rune::Live<f32>,
+}
+
+impl Default for PanelLiveSizes {
+    fn default() -> Self {
+        Self {
+            side_slot_w: rune::Live::new(0.0),
+            side_w: rune::Live::new(0.0),
+            split_h: rune::Live::new(0.0),
+            bottom_dock_h: rune::Live::new(0.0),
+            bottom_h: rune::Live::new(0.0),
+            bottom_reserve_h: rune::Live::new(0.0),
+        }
+    }
+}
+
+/// Outcome of [`step_resize_drag`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StepOutcome {
+    /// No state or size change (caller may use `tx.live_only()`).
+    Unchanged,
+    /// `Phase::Move` updated `live_drag` via interior mutability without mutating tracked `SIDE`.
+    LiveMoved(f32),
+    /// Tracked state mutated (`Phase::Down`, `Phase::Up`, cancel, or mid-drag session-switch flush).
+    Committed,
+}
+
 /// Which resize handle owns an active live-drag dimension override.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DragAxis {
@@ -196,19 +239,19 @@ pub(crate) fn step_resize_drag(
     stored: Option<f32>,
     clamp_next: impl FnOnce(f32) -> Option<f32>,
     set_value: impl FnOnce(&mut SessionSideState, Option<f32>),
-) -> bool {
+) -> StepOutcome {
     let prev = get_resize(host.side());
     let mut next = prev;
     let effect = next.step(event);
     if matches!(event, ResizeEvent::Move { .. }) {
-        let ResizeEffect::Size(v) = effect else { return false };
-        let Some(clamped) = clamp_next(v) else { return false };
+        let ResizeEffect::Size(v) = effect else { return StepOutcome::Unchanged };
+        let Some(clamped) = clamp_next(v) else { return StepOutcome::Unchanged };
         let Some(root) = host.panel_session_id().map(|sid| host.panel_root(sid).to_owned()) else {
-            return false;
+            return StepOutcome::Unchanged;
         };
         let current = host.side().live_drag.get(axis, &root).unwrap_or(stored);
         if current.map(f32::to_bits) == Some(clamped.to_bits()) {
-            return false;
+            return StepOutcome::Unchanged;
         }
         if let Some((prev_root, prev_val)) = host.side().live_drag.set(axis, &root, Some(clamped)) {
             let side = host.side_mut();
@@ -218,8 +261,9 @@ pub(crate) fn step_resize_drag(
                 set_value(side.sessions.entry(prev_root.clone()).or_default(), prev_val);
             }
             side.resize_only.record(Some(&prev_root));
+            return StepOutcome::Committed;
         }
-        return true;
+        return StepOutcome::LiveMoved(clamped);
     }
     let resize_changed = !next.same_bits(prev);
     let pending = host.side().live_drag.take(axis);
@@ -245,7 +289,7 @@ pub(crate) fn step_resize_drag(
         },
     };
     if !resize_changed && (commit_val.is_none() || commit_root.is_none()) {
-        return false;
+        return StepOutcome::Unchanged;
     }
     let side = host.side_mut();
     if resize_changed {
@@ -259,5 +303,5 @@ pub(crate) fn step_resize_drag(
         }
     }
     side.resize_only.record(commit_root.as_deref());
-    true
+    StepOutcome::Committed
 }

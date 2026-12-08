@@ -126,7 +126,7 @@ pub struct CodeDocState {
     /// `(1-based line, byte_range_in_line)`
     matches: Vec<(u32, Range<usize>)>,
     by_line_matches: HashMap<u32, Vec<(Range<usize>, bool)>>,
-    view_w: Cell<f32>,
+    pub(crate) scroll: crate::ScrollMetrics,
     /// The rows' laid-out heights, for a drag down the numbers.
     pub(crate) heights: RowHeights,
     pub rev: u64,
@@ -175,7 +175,7 @@ impl CodeDocState {
             slab: Slab::Absent,
             matches: Vec::new(),
             by_line_matches: HashMap::new(),
-            view_w: Cell::new(0.0),
+            scroll: Default::default(),
             heights: RowHeights::default(),
             rev: 1,
             keys_rev: 1,
@@ -669,13 +669,7 @@ impl CodeDocState {
         false
     }
 
-    pub(crate) fn set_viewport(&self, r: [f32; 4]) {
-        self.view_w.set(r[2]);
-    }
 
-    pub(crate) fn view_width(&self) -> f32 {
-        self.view_w.get()
-    }
 }
 
 /// Find in a file: Pierre's `createFileFind` (`session-ui/src/pierre/file-find.ts`), closed or

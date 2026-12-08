@@ -88,6 +88,10 @@ impl PanelsHost for App {
         dragging
     }
 
+    fn needs_drag_bucket_commits(&self, pane: SessionPane) -> bool {
+        crate::plugin_host::ui::panels::needs_drag_bucket_commits(self, pane)
+    }
+
     fn dock_placement(&self) -> DockPlacement {
         self.settings.terminal_placement
     }

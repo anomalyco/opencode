@@ -28,19 +28,99 @@ fn open_key(id: &str, i: usize) -> String {
     format!("quote-open:{id}:{i}")
 }
 
+const QUOTE_BRACKET_KEPT: usize = 256;
+type QuoteBracketKey = (u64, usize, bool, [u32; 3], u8, u64);
+type QuoteBracket = (u8, Option<f32>, Option<f32>);
+type QuoteBracketCache = crate::timeline::lru::SessionLru<QuoteBracketKey, QuoteBracket, QUOTE_BRACKET_KEPT>;
+
+thread_local! {
+    static QUOTE_BRACKETS: std::cell::RefCell<QuoteBracketCache> =
+        std::cell::RefCell::new(crate::timeline::lru::SessionLru::new());
+}
+
+fn quote_w(viewport: f32) -> f32 {
+    crate::fold::text_width(viewport, false) - BAR - BAR_GAP
+}
+
+fn line_tier(lines: usize) -> u8 {
+    if lines > CLAMP { 2 } else if lines > 1 { 1 } else { 0 }
+}
+
+fn search_crossing(text: &str, icon: bool, mut lo: f32, mut hi: f32, max_lines: usize) -> f32 {
+    for _ in 0..10 {
+        if hi - lo <= 1.0 {
+            break;
+        }
+        let mid = 0.5 * (lo + hi);
+        if laid_out_lines(text, quote_w(mid), icon) > max_lines {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
+}
+
+/// Resolves a quote's line tier (`0`: `<= 1` line, `1`: `2..=3` lines, `2`: `> 3` lines) via a
+/// cached threshold predicate inside `memo::layout_with` so pane-resize drags trigger at most the
+/// 1-2 exact crossing pixels instead of rebuilding every 1 px.
+fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool) -> u8 {
+    use std::hash::{Hash, Hasher};
+    let def = crate::fold::default_viewport();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    quoted.hash(&mut h);
+    let geom = [
+        crate::style::content_w().to_bits(),
+        crate::style::sides().to_bits(),
+        crate::style::bubble_max().to_bits(),
+    ];
+    let key = (h.finish(), quoted.len(), icon, geom, opencode_ui::readability::stamp(), rune::text::font_epoch());
+    let (t_def, clamp_hi, single_hi) = QUOTE_BRACKETS.with_borrow_mut(|cache| {
+        *cache
+            .get_or_insert_with(key, || {
+                let t_def = line_tier(laid_out_lines(quoted, quote_w(def), icon));
+                let lo = 48.0f32.min(def);
+                let t_lo = line_tier(laid_out_lines(quoted, quote_w(lo), icon));
+                if t_def == t_lo {
+                    return (t_def, None, None);
+                }
+                let clamp_hi = (t_lo == 2 && t_def < 2).then(|| search_crossing(quoted, icon, lo, def, CLAMP));
+                let single_hi = (t_lo >= 1 && t_def == 0).then(|| search_crossing(quoted, icon, lo, def, 1));
+                (t_def, clamp_hi, single_hi)
+            })
+            .0
+    });
+    if clamp_hi.is_none() && single_hi.is_none() {
+        return t_def;
+    }
+    let pred = move |r: [f32; 4]| {
+        let vp = r[2].clamp(0.0, def);
+        if clamp_hi.is_some_and(|hi| vp < hi) {
+            2
+        } else if single_hi.is_some_and(|hi| vp < hi) {
+            1
+        } else {
+            t_def
+        }
+    };
+    match s.timeline_frame() {
+        Some(frame) => rune::memo::layout_with(frame, pred),
+        None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
+    }
+    .unwrap_or(t_def)
+}
+
 /// Prompt `id`'s quotes and comments as the bubble holds them, when it has any. `pending`: a
 /// steer the server hasn't delivered, which reads fainter.
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, pending: bool) -> Option<El> {
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, pending: bool) -> Option<El> {
     let comments = opencode_kit::model::user_comments(id);
     if comments.is_empty() {
         return None;
     }
-    // What a quote's text wraps at: the bubble's words' width, less the bar.
-    let width = crate::fold::text_width(crate::fold::viewport_width(), false) - BAR - BAR_GAP;
     let mut out = col().key("quotes").gap(8.0).min_w(0.0);
     for (i, c) in comments.iter().enumerate() {
         let (quoted, comment) = match c {
-            PromptComment::Quote(q) => (quote::<S>(s, p, id, i, q, pending, width), q.comment().map(str::to_owned)),
+            PromptComment::Quote(q) => (quote::<S>(s, p, session, id, i, q, pending), q.comment().map(str::to_owned)),
             PromptComment::File(f) => (Some(behind_bar(p, pending, file(p, f), true)), Some(f.comment.clone())),
             PromptComment::Note(n) => (Some(behind_bar(p, pending, note(p, n), true)), Some(n.comment.clone())),
         };
@@ -64,7 +144,7 @@ fn behind_bar(p: &Pal, pending: bool, inner: El, single: bool) -> El {
 /// `user-message-quote-text`: the quoted words, muted, clamped to three lines until a press
 /// opens them; only a quote that runs past the clamp is a button. Blank lines around a selection
 /// carry nothing, and a quote of only whitespace shows just its comment.
-fn quote<S: TimelineHost>(s: &S, p: &Pal, id: &str, i: usize, q: &Quote, pending: bool, width: f32) -> Option<El> {
+fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: &Quote, pending: bool) -> Option<El> {
     let quoted = q.text.trim();
     if quoted.is_empty() {
         return None;
@@ -78,9 +158,9 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, id: &str, i: usize, q: &Quote, pending
     // (`user-message-quotes.tsx:76`, `message-part.css:2058` `user-message-quote-icon`: 14 px in
     // icon-muted, 6 before the words). The clamp counts the lines with the icon's room taken.
     let glyph = crate::user_parts::source_glyph(q);
-    let lines = laid_out_lines(quoted, width, glyph.is_some());
+    let tier = quote_tier(s, session, quoted, glyph.is_some());
     // Shutting, it stays a button under the pointer so a press mid-fold springs it back open.
-    let expandable = open || shutting || lines > CLAMP;
+    let expandable = open || shutting || tier >= 2;
     let ink = if pending { p.faint } else { p.muted };
     let mut words = text(quoted.to_owned()).key("text").font(BUBBLE).color(ink).wrap_anywhere();
     if let Some(glyph) = glyph {
@@ -98,7 +178,7 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, id: &str, i: usize, q: &Quote, pending
         words = words.max_lines(CLAMP);
     }
     if !expandable {
-        return Some(behind_bar(p, pending, words, lines <= 1));
+        return Some(behind_bar(p, pending, words, tier == 0));
     }
     // `[data-expandable]:hover, :focus-visible`: the words take the base ink.
     let row_key = format!("u-{id}");

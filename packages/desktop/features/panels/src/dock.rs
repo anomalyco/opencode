@@ -8,7 +8,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 
 use crate::SessionPane;
 use crate::host::PanelsHost;
-use crate::resize::{DragAxis, ResizeEvent, step_resize_drag};
+use crate::resize::{DragAxis, ResizeEvent, StepOutcome, step_resize_drag};
 use crate::state::{BOTTOM_MIN_H, ResolvedRegion, bottom_open, session_side_mut};
 use crate::tabs::session_tab_pane;
 use crate::view::{SIDE_SPRING, pane_box};
@@ -106,8 +106,9 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
     let compact = crate::width::active_compact_in_pane(host, SessionPane::Bottom);
     let resizing_w = host.sidebar_resizing();
     let resizing_h = side.bottom_resize.dragging();
-    let body_w = crate::width::quantize_drag_w(&side.bottom_drag_w, pane_w, resizing_w, compact.is_some());
-    let body_h = crate::width::quantize_drag_w(&side.bottom_drag_h, h, resizing_h, compact.is_some());
+    let bucket_step = host.needs_drag_bucket_commits(SessionPane::Bottom);
+    let body_w = crate::width::quantize_drag_w(&side.bottom_drag_w, pane_w, resizing_w, compact.is_some(), bucket_step);
+    let body_h = crate::width::quantize_drag_w(&side.bottom_drag_h, h, resizing_h, compact.is_some(), bucket_step);
     let body_inputs = (
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
@@ -139,7 +140,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         .h(8.0)
         .cursor(Cursor::ResizeRow)
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_bottom_resize_drag(s, h, max_h, d, tx));
-    let card = col()
+    let mut card = col()
         .key("bottom-panel")
         .w_full()
         .h(h)
@@ -149,10 +150,15 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         .elevate(p.raised)
         .on_press(|s: &mut H| focus_bottom_pane(s))
         .child(body);
+    if open && resizing_h {
+        side.live_size.bottom_h.snap(h);
+        card = card.live_height(&side.live_size.bottom_h);
+    }
     // Hidden rather than unmounted, so its terminals keep their screens (`screen.tsx:544`); its
     // height flies shut and open on the side region's spring. Keeping the height wrapper outside
-    // `region_with("bottom-body", ...)` tracks drags at 1 px via Taffy without rebuilding body.
-    let outer = col()
+    // `region_with("bottom-body", ...)` and binding `live_height` during active drags tracks the
+    // pointer at 1 px via in-place Taffy relayout with 0 view rebuilds.
+    let mut outer = col()
         .key("bottom-dock")
         .w_full()
         .h(if open { h + 16.0 } else { 0.0 })
@@ -161,6 +167,10 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         .pl(8.0)
         .pr(8.0)
         .child(col().w_full().pb(8.0).child(handle).child(card));
+    if open && resizing_h {
+        side.live_size.bottom_dock_h.snap(h + 16.0);
+        outer = outer.live_height(&side.live_size.bottom_dock_h);
+    }
     Some(if open { outer } else { outer.inert() })
 }
 
@@ -218,7 +228,7 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
         Phase::Move => ResizeEvent::Move { by: -d.dy },
         Phase::Up => ResizeEvent::Up { cancelled: d.cancelled() },
     };
-    if step_resize_drag(
+    let outcome = step_resize_drag(
         host,
         DragAxis::Bottom,
         event,
@@ -227,10 +237,38 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
         stored,
         |next_h| Some(next_h.clamp(min_h, hi_h)),
         |st, v| st.bottom_height = v,
-    ) || mutated {
-        tx.instant();
-    } else {
-        tx.live_only();
+    );
+    let sync_live = |host: &dyn PanelsHost| -> (f32, Option<f32>) {
+        let next_h = bottom_height(host);
+        let next_reserve = next_h + 8.0;
+        let side = host.side();
+        side.live_size.bottom_h.snap(next_h);
+        side.live_size.bottom_dock_h.snap(next_h + 16.0);
+        side.live_size.bottom_reserve_h.snap(next_reserve);
+        let next_col_h = side.col_base_h.get().map(|base| (base - next_reserve).max(0.0));
+        if let Some(col_h) = next_col_h {
+            let next_split_h = (col_h * (1.0 - crate::width::split_ratio(host))).round();
+            side.live_size.split_h.snap(next_split_h);
+        }
+        (next_h, next_col_h)
+    };
+    match outcome {
+        StepOutcome::Unchanged if !mutated => tx.live_only(),
+        StepOutcome::LiveMoved(_) if !mutated => {
+            let (next_h, next_col_h) = sync_live(host);
+            let side = host.side();
+            let threshold = !bottom_open(host) || active_compact_in_pane(host, SessionPane::Bottom).is_some();
+            let bottom_crossed = host.needs_drag_bucket_commits(SessionPane::Bottom)
+                && crate::width::drag_bucket_crossed(&side.bottom_drag_h, next_h);
+            let side_crossed = crate::state::side_open(host)
+                && crate::view::side_needs_bucket_commits(host)
+                && next_col_h.is_some_and(|ch| crate::width::drag_bucket_crossed(&side.col_drag_h, ch));
+            if threshold || bottom_crossed || side_crossed { tx.instant(); } else { tx.live_only(); }
+        }
+        StepOutcome::Unchanged | StepOutcome::LiveMoved(_) | StepOutcome::Committed => {
+            let _ = sync_live(host);
+            tx.instant();
+        }
     }
 }
 

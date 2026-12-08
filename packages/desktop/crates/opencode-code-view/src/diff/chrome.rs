@@ -250,7 +250,7 @@ fn gap_row_static(p: &Pal, st: &DiffDocState, sticky_x: bool, fill: Color, count
 
 fn gap_row_finish(st: &DiffDocState, sticky_x: bool, fill: Color, count: String, mut inner: El) -> El {
     if sticky_x && let Some(w) = view_w(st) {
-        inner = inner.max_w(w).sticky_left(0.0);
+        inner = inner.w(w).live_width(&st.scroll.live_view_w).clip_soft(0.0).sticky_left(0.0);
     }
     row().w_full().h(GAP_H).fill(fill).role("group").label(count).child(inner)
 }
@@ -275,7 +275,7 @@ pub(super) fn note_row(l: &CodeLook, st: &DiffDocState, f: usize, sticky_x: bool
         .pl(gutter_w(l, st, f) + l.adv)
         .child(text(msg).font(l.mono_small).color(l.muted));
     if sticky_x && let Some(w) = view_w(st) {
-        inner = inner.max_w(w).sticky_left(0.0);
+        inner = inner.w(w).live_width(&st.scroll.live_view_w).clip_soft(0.0).sticky_left(0.0);
     }
     row().w_full().h(NOTE_H).fill(l.bg).role("note").label(msg).child(inner)
 }
@@ -290,7 +290,7 @@ fn file_header_wrap(pal: &Pal, st: &DiffDocState, f: usize, sticky: bool, sticky
         .role("heading")
         .label(format!("{full_path}, {adds} added, {dels} removed"));
     if let (false, Some(w)) = (sticky, view_w(st)) {
-        h = h.w(w);
+        h = h.w(w).live_width(&st.scroll.live_view_w);
         if sticky_x {
             h = h.sticky_left(0.0);
         }

@@ -493,7 +493,7 @@ impl PreparedDiffDoc {
             rev: self.rev,
             keys_rev: self.keys_rev,
             visible_rows: 0..0,
-            view_w: std::cell::Cell::new(0.0),
+            view_w: std::cell::Cell::new(0.0), scroll: Default::default(),
             heights: RowHeights::default(),
             visible: self.visible,
             reported: None,

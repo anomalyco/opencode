@@ -310,8 +310,10 @@ fn props(app: &App, panel: &Panel, session: &str, tab: &str, active: bool, place
     ])
 }
 
-/// Coarse 32 px floor-bucket step for active divider drags (`512` is an exact multiple of 32).
-/// Terminal cols/rows and container breakpoints update live per 32 px span, snapping exact on `Phase::Up`.
+/// Coarse 32 pt floor-bucket step for active divider drags (`512` is an exact multiple of 32).
+/// Plugin `props.width`/`props.height` breakpoints (e.g. Review 420 pt, Context 512 pt, Browser
+/// device scale) and terminal cols/rows commit once per 32 pt crossing (`31/32` pixels stay
+/// `Tx::live_only()` via `El::live_width`/`El::live_height`), snapping exact on `Phase::Up`.
 const RESIZE_BUCKET_PX: i64 = 32;
 const MAX_DRAG_SIZES: usize = 128;
 
@@ -350,6 +352,35 @@ fn resolve_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String
     let resolved = (resolve_drag_axis(prev.map(|(w, _)| w), exact.0, resize_w), resolve_drag_axis(prev.map(|(_, h)| h), exact.1, resize_h));
     if prev != Some(resolved) { store_drag_size(cache, surface, resolved); }
     resolved
+}
+
+/// Whether any mounted plugin surface or cached panel/titlebar/pill query reads `Dep::SideWidth`.
+pub(crate) fn has_side_width_dep(app: &App) -> bool {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    plugins.running().any(|(_, p)| p.half.reads.borrow().values().any(|d| d.contains(&cx::Dep::SideWidth)))
+        || plugins.panel_answers.borrow().values().any(|(_, _, d)| d.contains(&cx::Dep::SideWidth))
+        || plugins.panel_listed.borrow().values().any(|l| l.reads.contains(&cx::Dep::SideWidth))
+        || plugins.pill_answers.borrow().iter().any(|(_, e)| e.deps.contains(&cx::Dep::SideWidth))
+        || plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&cx::Dep::SideWidth))
+}
+
+/// Whether active resize drags affecting `pane` need periodic 32 pt bucket commits (either a
+/// mounted plugin subscribes to `Dep::SideWidth` for side/split width, or `pane` has any visible
+/// panel tab—including resolved fallback tabs—so `props.width`/`props.height` breakpoints and
+/// terminal PTY grids update per 32 pt span while 31/32 pixels stay `Tx::live_only()`).
+pub(crate) fn needs_drag_bucket_commits(app: &App, pane: SessionPane) -> bool {
+    if matches!(pane, SessionPane::Side | SessionPane::Split) && has_side_width_dep(app) {
+        return true;
+    }
+    let Some(sid) = app.panel_session_id() else { return false };
+    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
+    if side.cached_pane_has_tab(sid, pane) {
+        return true;
+    }
+    let Some(st) = side.sessions.get(sid) else { return false };
+    let tabs = &st.tab_state.tabs;
+    crate::panels::tabs::session_pane_tab(tabs, pane).is_some()
+        || tabs.all.iter().any(|k| crate::panels::tabs::session_tab_pane(tabs, k) == pane)
 }
 
 /// `app.side_width(laid_w)` quantized to `RESIZE_BUCKET_PX` while a horizontal divider drag is

@@ -232,7 +232,7 @@ impl SessionReview {
         let reopen: Vec<String> = prepared.folders.iter().filter(|p| self.tree.is_expanded(p)).cloned().collect();
         self.generation += 1;
         let mut next_diffs = prepared.diffs.into_state();
-        next_diffs.set_viewport([0.0, 0.0, self.diffs.view_width(), 0.0]);
+        next_diffs.carry_scroll_from(&self.diffs);
         next_diffs.carry_find_from(&self.diffs);
         next_diffs.set_mode(diff_mode);
         next_diffs.set_expand_mode(expand_mode);

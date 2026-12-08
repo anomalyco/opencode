@@ -75,39 +75,26 @@ impl<S: 'static> CodeViewer<S> {
         let wrap = st.wrap();
         st.begin_build();
         let content_w = if wrap { 0.0 } else { content_width(&look, st) };
-        // Clamp width from below at `content_w` inside `layout_with` so dragging an overflowing
-        // unwrapped file never invalidates `CodeViewer` (`sticky_x` stays true and `min_w` stays `content_w`).
-        if !wrap
-            && let Some(w_bits) = rune::memo::layout_with(&scroll_key, move |r| {
-                if !r[2].is_finite() || r[2] <= 0.0 {
-                    0u32
-                } else {
-                    r[2].max(content_w).to_bits()
-                }
-            })
-        {
-            st.set_viewport([0.0, 0.0, f32::from_bits(w_bits), 0.0]);
-        }
-
         let count = st.line_count();
         let key_get = self.get.clone();
         // Pierre's file starts at its first line (`--diffs-gap-block: 0`, session-ui
         // `pierre/index.ts:329`), and Desktop's file tab leaves 160 px of the panel under the last
         // (`gui-plugins/src/file/view.tsx:480`, `pb-40`).
         let bar = crate::scroll_bar(p);
-        let rows_key = format!("{scroll_key}/rows");
-        let pad_r = crate::scroll_gutter(&bar, &scroll_key, &rows_key);
-        let vw = st.view_width();
-        let avail_w = (vw - pad_r).max(0.0);
+        if st.scroll.needs_seed() {
+            let rows_key = format!("{scroll_key}/rows");
+            st.scroll.seed_from_layout(&scroll_key, &rows_key);
+        }
+        let v_over = st.scroll.v_overflows();
+        let pad_r = if v_over { bar.strip() } else { 0.0 };
+        let h_over = !wrap && st.scroll.h_overflows(content_w, pad_r);
+        st.scroll.begin_build(content_w, pad_r, v_over, h_over);
         // Only attach `sticky_left(0.0)` to every visible gutter when horizontal scrolling can
         // actually occur; omitting it when content fits keeps visible lines `PaintKeep`-reusable.
-        let sticky_x = !wrap && (
-            vw <= 0.0
-                || content_w > avail_w - 0.5
-                || rune::memo::layout_with(&rows_key, move |r| r[2] > vw + 0.5).unwrap_or(true)
-                || !(st.text().len() <= 65_536 && st.text().is_ascii())
-        );
+        let sticky_x = !wrap && (h_over || !(st.text().len() <= 65_536 && st.text().is_ascii()));
         let inner = Rc::new(Inner { look, pal: *p, v: self, sticky_x });
+        let rows_get = inner.v.get.clone();
+        let rows_mut = inner.v.get_mut.clone();
         let mut list = col()
             .key("rows")
             .w_full()
@@ -116,9 +103,20 @@ impl<S: 'static> CodeViewer<S> {
             .growth(GrowthSpec::default())
             .selection_group(true)
             .role("list")
-            .label_static(opencode_i18n::t!("rune.file.contents"));
+            .label_static(opencode_i18n::t!("rune.file.contents"))
+            .on_layout_tx(move |s: &mut S, r, tx| {
+                let st = rows_get(s);
+                if st.scroll.on_rows_layout(r[2], r[3], !st.wrap()) {
+                    let d = rows_mut(s);
+                    d.rev = d.rev.wrapping_add(1);
+                } else {
+                    tx.live_only();
+                }
+            });
         if !wrap {
-            list = list.min_w(content_w.max(vw));
+            // `w_full()` fills the viewport when wider than `content_w`; `min_w(content_w)`
+            // expands horizontally when narrower—no raw viewport width `layout_with` needed.
+            list = list.min_w(content_w);
         }
         if let Some(notes) = inner.v.notes.clone() {
             let get = inner.v.get.clone();
@@ -136,7 +134,9 @@ impl<S: 'static> CodeViewer<S> {
             .virtual_rows_version(sticky_x);
 
         let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
-        let root = wrap_scroll(root_key, scroll_key, wrap, gutter_w, p, bar, list);
+        let view_get = inner.v.get.clone();
+        let view_mut = inner.v.get_mut.clone();
+        let root = wrap_scroll(root_key, scroll_key, wrap, gutter_w, p, bar, list, view_get, view_mut);
         match inner.v.notes.clone() {
             Some(notes) => root.on_pointer_move_local(move |s: &mut S, _, tx: &mut Tx| notes.pointer_moved(s, tx)),
             None => root,
@@ -205,12 +205,32 @@ fn content_width(look: &CodeLook, st: &CodeDocState) -> f32 {
     look.number_w(st.digits()) + (st.columns() + 2) as f32 * look.adv
 }
 
-fn wrap_scroll(root_key: String, scroll_key: String, wrap: bool, gutter_w: f32, p: &Pal, bar: rune_kit::ScrollBarStyle, list: El) -> El {
+#[allow(clippy::too_many_arguments)]
+fn wrap_scroll<S: 'static>(
+    root_key: String,
+    scroll_key: String,
+    wrap: bool,
+    gutter_w: f32,
+    p: &Pal,
+    bar: rune_kit::ScrollBarStyle,
+    list: El,
+    get: Rc<dyn Fn(&S) -> &CodeDocState>,
+    get_mut: Rc<dyn Fn(&mut S) -> &mut CodeDocState>,
+) -> El {
     let scroll = col()
         .key(scroll_key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .on_layout_tx(move |s: &mut S, r, tx| {
+            let st = get(s);
+            if st.scroll.on_view_layout(r[2], r[3], !st.wrap()) {
+                let d = get_mut(s);
+                d.rev = d.rev.wrapping_add(1);
+            } else {
+                tx.live_only();
+            }
+        })
         .scroll(ScrollSpec { stick_bottom: false });
     let scroll = if wrap {
         scroll.child(list).scroll_bar_styled(bar)

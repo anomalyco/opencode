@@ -256,7 +256,7 @@ pub fn session_row_available(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
 /// and snap exact on `Phase::Up`.
 pub(crate) const DRAG_BUCKET_PX: f32 = 32.0;
 
-fn quantize_bucket(v: f32) -> f32 {
+pub(crate) fn quantize_bucket(v: f32) -> f32 {
     if !v.is_finite() || v <= 0.0 {
         0.0
     } else {
@@ -264,14 +264,37 @@ fn quantize_bucket(v: f32) -> f32 {
     }
 }
 
-/// Holds the starting exact width while within its initial 32 pt bucket during an active drag,
-/// stepping on bucket crossings and bypassing/clearing while compact, snapping exact when idle.
-pub(crate) fn quantize_drag_w(slot: &std::cell::Cell<Option<f32>>, exact: f32, resizing: bool, compact: bool) -> f32 {
+/// Whether `exact` moved into a different 32 pt bucket than `slot`'s held drag size (or `slot`
+/// has not yet been seeded, so one commit is needed to sync inner body dimensions).
+pub fn drag_bucket_crossed(slot: &std::cell::Cell<Option<f32>>, exact: f32) -> bool {
+    match slot.get() {
+        Some(held) => quantize_bucket(held).to_bits() != quantize_bucket(exact).to_bits(),
+        None => true,
+    }
+}
+
+/// Holds the starting exact dimension while dragging: when `bucket_step` is `false`, keeps the
+/// exact drag-start dimension across the entire drag (0 view rebuilds); when `bucket_step` is
+/// `true`, steps on 32 pt bucket boundaries. Bypasses/clears while compact and snaps exact idle.
+pub(crate) fn quantize_drag_w(
+    slot: &std::cell::Cell<Option<f32>>,
+    exact: f32,
+    resizing: bool,
+    compact: bool,
+    bucket_step: bool,
+) -> f32 {
     if compact {
         slot.set(None);
         return exact;
     }
     if !resizing {
+        slot.set(Some(exact));
+        return exact;
+    }
+    if !bucket_step {
+        if let Some(held) = slot.get() {
+            return held;
+        }
         slot.set(Some(exact));
         return exact;
     }

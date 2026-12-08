@@ -605,9 +605,13 @@ impl RowSpec {
                     let past = fold_user
                         && s.expanded().contains(&crate::fold::key(id))
                         && crate::fold::is_past(&t.session, id);
-                    let needs_vp = !model::user_comments(id).is_empty()
-                        || (fold_user && (crate::fold::needs_viewport(text) || !opencode_kit::mention::user_mentions(id).is_empty() || text.contains("ses_")));
-                    let viewport = if needs_vp { crate::fold::viewport(s, &t.session) } else { crate::fold::default_viewport() };
+                    let viewport = if fold_user && (!opencode_kit::mention::user_mentions(id).is_empty() || text.contains("ses_")) {
+                        0.0 // deferred to `user_bubble` against badge-expanded `shown`
+                    } else if fold_user && crate::fold::needs_viewport(text) {
+                        crate::fold::viewport_for(s, &t.session, text)
+                    } else {
+                        crate::fold::default_viewport()
+                    };
                     let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport, past } };
                     let bubble = user_bubble(
                         s,
@@ -618,7 +622,7 @@ impl RowSpec {
                         run,
                         glow,
                         None,
-                        crate::user_parts::quotes_on_message(s, p, id, text, false),
+                        crate::user_parts::quotes_on_message(s, p, &t.session, id, text, false),
                         &[],
                     );
                     if !s.assistive() {
@@ -632,18 +636,19 @@ impl RowSpec {
                 let item = s.inbox_for(&t.session).and_then(|i| i.items.iter().find(|i| &i.id == id));
                 match item {
                     Some(item) => {
-                        let comment_vp = (!model::user_comments(id).is_empty()).then(|| crate::fold::viewport(s, &t.session));
-                        let cards = crate::user_parts::quotes_on_message(s, p, id, &item.text, true);
+                        let cards = crate::user_parts::quotes_on_message(s, p, &t.session, id, &item.text, true);
                         let label = if cards.is_some() { item.text.clone() } else { s.pending_steer_label(item) };
                         let fold_user = s.fold_user_messages();
                         let past = fold_user
                             && s.expanded().contains(&crate::fold::key(id))
                             && crate::fold::is_past(&t.session, id);
-                        let viewport = comment_vp.unwrap_or_else(|| {
-                            let needs_vp = fold_user
-                                && (crate::fold::needs_viewport(&label) || !opencode_kit::mention::user_mentions(id).is_empty() || label.contains("ses_"));
-                            if needs_vp { crate::fold::viewport(s, &t.session) } else { crate::fold::default_viewport() }
-                        });
+                        let viewport = if fold_user && (!opencode_kit::mention::user_mentions(id).is_empty() || label.contains("ses_")) {
+                            0.0 // deferred to `user_bubble` against badge-expanded `shown`
+                        } else if fold_user && crate::fold::needs_viewport(&label) {
+                            crate::fold::viewport_for(s, &t.session, &label)
+                        } else {
+                            crate::fold::default_viewport()
+                        };
                         let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport, past } };
                         user_bubble(s, p, &t.session, id, &label, run, 0.0, Some(pending_key), cards, &[])
                     }

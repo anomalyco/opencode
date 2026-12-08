@@ -111,6 +111,7 @@ pub struct DiffDocState {
     pub(crate) keys_rev: u64,
     pub(crate) visible_rows: Range<usize>,
     pub(crate) view_w: Cell<f32>,
+    pub(crate) scroll: crate::ScrollMetrics,
     /// The rows' laid-out heights by key: a drag down the numbers walks them.
     pub(crate) heights: RowHeights,
     pub(crate) visible: usize,
@@ -168,7 +169,7 @@ impl DiffDocState {
             rev: 0,
             keys_rev: 0,
             visible_rows: 0..0,
-            view_w: Cell::new(0.0),
+            view_w: Cell::new(0.0), scroll: Default::default(),
             heights: RowHeights::default(),
             visible: 0,
             reported: None,
@@ -227,7 +228,7 @@ impl DiffDocState {
             rev: 0,
             keys_rev: 0,
             visible_rows: 0..0,
-            view_w: Cell::new(0.0),
+            view_w: Cell::new(0.0), scroll: Default::default(),
             heights: RowHeights::default(),
             visible: 0,
             reported: None,
@@ -563,13 +564,11 @@ impl DiffDocState {
         self.columns
     }
 
-    pub fn set_viewport(&self, r: [f32; 4]) {
-        self.view_w.set(r[2]);
-    }
-
-    pub fn view_width(&self) -> f32 {
-        self.view_w.get()
-    }
+    pub fn set_viewport(&self, r: [f32; 4]) { let w = if r[2].is_finite() && r[2] > 0.0 { r[2] } else { 0.0 }; self.view_w.set(w); self.scroll.seed_view_w(w); }
+    pub fn view_width(&self) -> f32 { let sw = self.scroll.view_w(); if sw > 0.0 { sw } else { self.view_w.get() } }
+    /// Preserves measured scroll metrics (and shared `live_view_w` handle) across an in-place swap.
+    pub fn carry_scroll_from(&mut self, prev: &Self) { self.view_w.set(prev.view_width()); self.scroll = prev.scroll.clone(); }
+    pub(crate) fn bump_rev(&mut self) { self.rev = self.rev.wrapping_add(1); }
 
     pub(crate) fn set_visible_rows(&mut self, rows: Range<usize>) -> (Option<usize>, bool) {
         let before_sticky = self.sticky();

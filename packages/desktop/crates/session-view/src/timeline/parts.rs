@@ -208,6 +208,17 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     } else {
         (words, quotes)
     };
+    // A `0.0` sentinel requests exact boolean threshold evaluation against badge-expanded `shown`.
+    let fold = if fold.viewport == 0.0 {
+        let vp = if s.fold_user_messages() && crate::fold::needs_viewport(&shown) {
+            crate::fold::viewport_for(s, session, &shown)
+        } else {
+            crate::fold::default_viewport()
+        };
+        crate::fold::Fold { viewport: vp, past: fold.past }
+    } else {
+        fold
+    };
     let words = crate::fold::view(s, p, id, &shown, words, fold, quotes.is_some() && has_body);
     let mut face = match quotes {
         Some(quotes) if inline => bubble.child(quotes),
