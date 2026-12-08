@@ -377,8 +377,8 @@ pub fn route_changed(tui: &Tui) {
 }
 
 /// After the store changed: refresh titles and roots of open tabs (`normalize`), count prompt pulses, and
-/// acknowledge what the user sees.
-pub fn sync(tui: &Tui, changes: &Changes) {
+/// acknowledge what the user sees. `statuses`: [`sync_statuses`] found a tab's status changed.
+pub fn sync(tui: &Tui, changes: &Changes, statuses: bool) {
     track(tui);
     prefetch(tui, changes);
     if changes.sessions() {
@@ -409,9 +409,6 @@ pub fn sync(tui: &Tui, changes: &Changes) {
             update(tui, move |scope| scope.tabs = normalize(&scope.tabs));
         }
     }
-    let statuses = changes
-        .any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS)
-        && sync_statuses(tui);
     // The tab bar draws the tabs' statuses, titles, projects and branches.
     if Tabs::enabled(tui) && (statuses || changes.sessions() || changes.projects() || changes.any_location()) {
         tui.app.request_redraw();
@@ -419,8 +416,12 @@ pub fn sync(tui: &Tui, changes: &Changes) {
     acknowledge(tui);
 }
 
-/// Brings the open tabs' cached statuses up to the store; whether one changed.
-fn sync_statuses(tui: &Tui) -> bool {
+/// Brings the open tabs' cached statuses up to the store after a flush that may change them, before anything that
+/// reads them (the plugin slots, through `Host::tabs`) syncs; whether one changed.
+pub(crate) fn sync_statuses(tui: &Tui, changes: &Changes) -> bool {
+    if !changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
+        return false;
+    }
     let open = tui.tabs.tabs(tui);
     let mut statuses = tui.tabs.statuses.borrow_mut();
     statuses.retain(|session, _| open.iter().any(|tab| tab.session_id == *session));

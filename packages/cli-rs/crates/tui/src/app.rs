@@ -357,6 +357,7 @@ impl Tui {
     }
 
     fn sync_changes(&self, changes: &Changes) {
+        let statuses = crate::tabs::sync_statuses(self, changes);
         if let Some(view) = self.view.borrow().as_ref() {
             view.sync(self, changes);
         }
@@ -375,7 +376,7 @@ impl Tui {
         crate::features::events::sync(self, changes);
         crate::plugins::host::sync(self);
         self.local.sync(changes);
-        crate::tabs::sync(self, changes);
+        crate::tabs::sync(self, changes, statuses);
         crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
         // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
