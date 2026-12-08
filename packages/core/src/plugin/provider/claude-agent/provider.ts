@@ -9,8 +9,10 @@ import type { ClaudeIO } from "./claude/io.js"
 import type { ClaudeProbe } from "./claude/probe.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
 import type { ClaudeStatus } from "./claude/status.js"
+import type { ClaudeIntegration } from "./integration.js"
 
-export const ID = Provider.ID.claudeAgent
+// Claude Agent runs as the Anthropic provider while the Claude Code login is Anthropic's active connection
+export const ID = Provider.ID.anthropic
 export const PACKAGE = "@opencode/claude-agent"
 
 // The model list we keep between starts, so opencode can list models without running `claude`
@@ -46,13 +48,16 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   ctx: Context,
   status: ClaudeStatus.Interface,
   io: ClaudeIO.Interface,
+  login: ClaudeIntegration.Login,
 ) {
   const saved = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
   const current = { catalog: Option.getOrElse(saved, (): Catalog => ({ models: [] })) }
 
   yield* ctx.provider.transform((editor) => {
+    if (!login.source) return
     const source = current.catalog.priceSource
     const prices = source ? editor.get(source)?.models : undefined
+    // Replaces Anthropic's API endpoint and models, which the Claude Code login cannot use
     editor.add({
       info: {
         id: ID,
@@ -61,6 +66,7 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         package: Provider.aisdk(PACKAGE),
       },
       models: current.catalog.models.map((model) => toModel(model, prices)),
+      sourceConnection: login.source,
     })
   })
 
@@ -93,7 +99,7 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   )
 
   // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
+  if (current.catalog.models.length === 0 && login.source) {
     yield* status.refresh().pipe(Effect.forkScoped)
   }
 })

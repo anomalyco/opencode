@@ -2,26 +2,28 @@ export * as ClaudeWebSearchProvider from "./websearch.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Stream } from "effect"
+import { Provider } from "../../../provider.js"
 import { ClaudeAccounts } from "./claude/accounts.js"
 import type { ClaudeIO } from "./claude/io.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
 import { ClaudeWebSearch } from "./claude/websearch.js"
+import { ClaudeIntegration } from "./integration.js"
 import { ClaudeProvider } from "./provider.js"
 
 // Never made the default: users pick it in their config
 export const register = Effect.fn("ClaudeWebSearchProvider.register")(function* (ctx: Context, io: ClaudeIO.Interface) {
-  const state = { connected: (yield* ctx.integration.connection.active(ClaudeProvider.ID)) !== undefined }
+  const state = { connected: (yield* ClaudeIntegration.active(ctx)) !== undefined }
 
   yield* ctx.websearch.transform((editor) => {
     if (!state.connected) return
-    editor.add({ id: ClaudeProvider.ID, name: "Claude Agent", execute: (input) => search(ctx, io, input.query) })
+    editor.add({ id: Provider.ID.claudeAgent, name: "Claude Agent", execute: (input) => search(ctx, io, input.query) })
   })
 
   yield* ctx.event.subscribe({ types: ["credential.switched"] }).pipe(
     Stream.filter((event) => String(event.data.integrationID) === ClaudeProvider.ID),
     Stream.runForEach(() =>
       Effect.gen(function* () {
-        state.connected = (yield* ctx.integration.connection.active(ClaudeProvider.ID)) !== undefined
+        state.connected = (yield* ClaudeIntegration.active(ctx)) !== undefined
         yield* ctx.websearch.reload()
       }),
     ),

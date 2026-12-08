@@ -22,7 +22,7 @@ import { PluginTestLayer } from "../../fixture"
 
 const it = testEffect(PluginTestLayer)
 const integrationID = Integration.ID.make(ClaudeProvider.ID)
-const providerID = WebSearch.ID.make(ClaudeProvider.ID)
+const providerID = WebSearch.ID.make(Provider.ID.claudeAgent)
 
 const addPlugin = Effect.fn(function* (io: ClaudeIO.Interface) {
   const registry = ClaudeSessions.registry()
@@ -84,6 +84,16 @@ describe("Claude Agent web search", () => {
       yield* credentials.remove(credential.id)
       yield* eventually(offered, (offered) => !offered)
       claude.check()
+    }),
+  )
+
+  it.live("is not offered while an API key is Anthropic's connection", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      yield* connect
+      yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "sk-test" }) })
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      expect(yield* offered).toBe(false)
     }),
   )
 

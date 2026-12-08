@@ -60,11 +60,12 @@ export const make = (io: ClaudeIO.Interface, registry = ClaudeSessions.registry(
           if (Option.isSome(session) && session.value.parentID) yield* sessions.retire(event.sessionID)
         }),
       )
-      yield* ClaudeProvider.register(ctx, status, io)
-      yield* ClaudeIntegration.register(ctx, status)
+      const login = yield* ClaudeIntegration.login(ctx)
+      yield* ClaudeProvider.register(ctx, status, io, login)
+      yield* ClaudeIntegration.register(ctx, status, login)
       yield* ClaudeAISDK.register(ctx, sessions)
-      yield* ClaudeSessionHooks.register(ctx)
-      yield* ClaudeInstructions.register(ctx)
+      yield* ClaudeSessionHooks.register(ctx, login)
+      yield* ClaudeInstructions.register(ctx, login)
       yield* ClaudeWebSearchProvider.register(ctx, io)
     }),
   } satisfies PluginInternal.InternalPlugin)

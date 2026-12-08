@@ -29,6 +29,7 @@ import automationEventPosition from "@opencode/core/database/migration/202611161
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
 import artifactMigration from "@opencode/core/database/migration/20261125001949_artifact"
 import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
+import claudeAgentCredentialMigration from "@opencode/core/database/migration/20261208192332_claude_agent_anthropic_credential"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -802,6 +803,46 @@ describe("DatabaseMigration", () => {
         ])
       }),
     )
+  })
+
+  test("moves Claude Agent connections to Anthropic and keeps Anthropic's selected connection", async () => {
+    const login = JSON.stringify({ type: "external", methodID: "claude-login" })
+    const key = JSON.stringify({ type: "key", key: "secret" })
+    const migrate = (rows: ReturnType<typeof sql>) =>
+      run(
+        Effect.gen(function* () {
+          const db = yield* makeDb
+          yield* DatabaseMigration.apply(db)
+          yield* db.run(
+            sql`INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated) VALUES ${rows}`,
+          )
+          yield* db.run(sql`DELETE FROM migration WHERE id = ${claudeAgentCredentialMigration.id}`)
+          yield* DatabaseMigration.applyOnly(db, [claudeAgentCredentialMigration])
+          return yield* db.all(sql`SELECT id, integration_id, active FROM credential ORDER BY id`)
+        }),
+      )
+
+    // Without an Anthropic connection the login becomes Anthropic's, selected as before
+    expect(
+      await migrate(sql`
+        ('login', 'claude-agent', 'Claude Agent', ${login}, 1, 2, 2),
+        ('other', 'openai', 'API key', ${key}, 1, 1, 1)
+      `),
+    ).toEqual([
+      { id: "login", integration_id: "anthropic", active: 1 },
+      { id: "other", integration_id: "openai", active: 1 },
+    ])
+
+    // An older API key saved without a flag stays selected over the newer login
+    expect(
+      await migrate(sql`
+        ('key', 'anthropic', 'API key', ${key}, NULL, 1, 1),
+        ('login', 'claude-agent', 'Claude Agent', ${login}, 1, 2, 2)
+      `),
+    ).toEqual([
+      { id: "key", integration_id: "anthropic", active: 1 },
+      { id: "login", integration_id: "anthropic", active: 0 },
+    ])
   })
 
   test("rolls back a failed migration without recording it", async () => {

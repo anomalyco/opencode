@@ -3,6 +3,8 @@ export * as ClaudeSessionHooks from "./session.js"
 import { AssistantMessage, ToolMessage, type ToolResultPart } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
+import { Provider } from "../../../provider.js"
+import type { ClaudeIntegration } from "./integration.js"
 import { RequestKind } from "./language-model/request-kind.js"
 import { ClaudeProvider } from "./provider.js"
 
@@ -12,18 +14,22 @@ const isAborted = Schema.is(Schema.Struct({ error: Schema.Struct({ type: Schema.
 const flagToolError = (part: ToolResultPart): ToolResultPart => {
   if (part.result.type !== "error") return part
   const flags = {
-    ...part.providerMetadata?.[ClaudeProvider.ID],
+    ...part.providerMetadata?.[Provider.ID.claudeAgent],
     toolError: true,
     toolAborted: isAborted(part.result.value),
   }
-  return { ...part, providerMetadata: { ...part.providerMetadata, [ClaudeProvider.ID]: flags } }
+  return { ...part, providerMetadata: { ...part.providerMetadata, [Provider.ID.claudeAgent]: flags } }
 }
 
-export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx: Context) {
+export const register = Effect.fn("ClaudeSessionHooks.register")(function* (
+  ctx: Context,
+  login: ClaudeIntegration.Login,
+) {
   yield* ctx.session.hook(
     "model.request",
     (event) =>
       Effect.gen(function* () {
+        if (!login.source) return
         event.headers[RequestKind.HEADER] = event.kind
         if (event.kind !== "primary") return
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
@@ -35,6 +41,7 @@ export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx:
     "context",
     (event) =>
       Effect.sync(() => {
+        if (!login.source) return
         // Let Claude choose its normal output budget. Later hooks can still set an explicit maxTokens.
         // Compaction has its own hook, so it keeps OpenCode's summary budget.
         delete event.options.maxTokens
@@ -54,6 +61,7 @@ export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx:
     "retry",
     (event) =>
       Effect.sync(() => {
+        if (!login.source) return
         event.decision = { retry: false }
       }),
     { providerID: ClaudeProvider.ID },

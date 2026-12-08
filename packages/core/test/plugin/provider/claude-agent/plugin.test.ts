@@ -460,9 +460,15 @@ describe("ClaudeAgentPlugin session hooks", () => {
     })
   })
 
+  // The hooks act only while the Claude Code login is Anthropic's connection
+  const addConnected = Effect.gen(function* () {
+    yield* connect
+    yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([], { probes: true }) }))
+  })
+
   it.live("tags requests by kind, and marks a fork's primary requests with its source", () =>
     Effect.gen(function* () {
-      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addConnected
       const sessions = yield* Session.Service
       const hooks = yield* PluginHooks.Service
       const source = yield* newSession
@@ -489,7 +495,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
 
   it.live("leaves the output budget to Claude and keeps tool error flags", () =>
     Effect.gen(function* () {
-      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addConnected
       yield* addAgents
       const hooks = yield* PluginHooks.Service
       const session = yield* newSession
@@ -504,7 +510,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
       const flags: unknown[] = []
       for (const message of context.messages) {
         const part = message.content[0]
-        flags.push(part && "providerMetadata" in part ? part.providerMetadata?.[ClaudeProvider.ID] : undefined)
+        flags.push(part && "providerMetadata" in part ? part.providerMetadata?.[Provider.ID.claudeAgent] : undefined)
       }
       expect(flags).toEqual([
         { toolError: true, toolAborted: true },
@@ -520,7 +526,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
 
   it.live("passes the agent's role to Claude on every kind of request", () =>
     Effect.gen(function* () {
-      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addConnected
       yield* addAgents
       const hooks = yield* PluginHooks.Service
       const session = yield* newSession
@@ -535,7 +541,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
 
   it.live("passes opencode's instructions to Claude, except the date and environment Claude Code writes itself", () =>
     Effect.gen(function* () {
-      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addConnected
       yield* addAgents
       const hooks = yield* PluginHooks.Service
       const event = hookEvent((yield* newSession).id)
@@ -563,7 +569,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
 
   it.live("never retries a turn, since Claude Code already retries API failures", () =>
     Effect.gen(function* () {
-      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addConnected
       const hooks = yield* PluginHooks.Service
       const session = yield* newSession
       const event = yield* hooks.trigger("session", "retry", {
@@ -575,6 +581,36 @@ describe("ClaudeAgentPlugin session hooks", () => {
         decision: { retry: true, delay: 1000 },
       })
       expect(event.decision).toEqual({ retry: false })
+    }),
+  )
+
+  it.live("leaves Anthropic alone while an API key is its connection", () =>
+    Effect.gen(function* () {
+      yield* listPrice(Provider.ID.anthropic, "claude-sonnet-5-5")
+      const credentials = yield* Credential.Service
+      const login = yield* connect
+      yield* credentials.create({ integrationID, value: Credential.Key.make({ type: "key", key: "sk-test" }) })
+      const claude = FakeClaude.make([], { probes: true })
+      yield* addPlugin(FakeIO.make({ claude }))
+      const hooks = yield* PluginHooks.Service
+      const session = yield* newSession
+      const retry = () =>
+        hooks.trigger("session", "retry", {
+          sessionID: session.id,
+          agent: Agent.ID.make("build"),
+          model: haiku,
+          error: { type: "provider", message: "Anthropic is overloaded (529)" },
+          attempt: 1,
+          decision: { retry: true, delay: 1000 },
+        })
+      expect((yield* claudeModels).map((model) => String(model.id))).toEqual(["claude-sonnet-5-5"])
+      expect((yield* retry()).decision).toEqual({ retry: true, delay: 1000 })
+      expect(claude.runs).toHaveLength(0)
+
+      yield* credentials.activate(login.id)
+      const models = yield* eventually(claudeModels, (models) => models.some((model) => model.id === "sonnet"))
+      expect(models.map((model) => String(model.id))).not.toContain("claude-sonnet-5-5")
+      expect((yield* retry()).decision).toEqual({ retry: false })
     }),
   )
 })

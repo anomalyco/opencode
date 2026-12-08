@@ -3,6 +3,7 @@ export * as ClaudeInstructions from "./instructions.js"
 import type { SystemPart } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schema } from "effect"
+import type { ClaudeIntegration } from "./integration.js"
 import { ClaudeSystemPrompt } from "./language-model/system-prompt.js"
 import { ClaudeProvider } from "./provider.js"
 
@@ -17,7 +18,10 @@ const InstructionsMetadata = Schema.Struct({
 // Claude Code writes its own date and environment, so OpenCode's would repeat them.
 const SUPPLIED_BY_CLAUDE = new Set(["core/date", "core/environment"])
 
-export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx: Context) {
+export const register = Effect.fn("ClaudeInstructions.register")(function* (
+  ctx: Context,
+  login: ClaudeIntegration.Login,
+) {
   yield* Effect.forEach(
     KINDS,
     (kind) =>
@@ -25,6 +29,7 @@ export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx:
         kind,
         (event) =>
           Effect.gen(function* () {
+            if (!login.source) return
             const agent = yield* ctx.agent.get({ agentID: event.agent }).pipe(Effect.orDie)
             // Read the role from the resolved agent, not by guessing which prompt text is a built-in.
             event.options[ClaudeSystemPrompt.AGENT_OPTION] = agent.data.system ?? ""
