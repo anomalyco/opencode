@@ -86,6 +86,7 @@ export const key = (input: RemoteKey | LocalKey) => {
   const spec = {
     clientInfo: input.clientInfo ?? null,
     skills: input.skills ?? false,
+    apps: input.apps ?? false,
   } satisfies Record<keyof Omit<McpConnection.Spec, "name" | "directory" | "target">, Schema.Json>
   const timeout = {
     startup: input.config.timeout?.startup ?? null,

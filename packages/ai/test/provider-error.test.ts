@@ -122,6 +122,24 @@ describe("provider error classification", () => {
     ).toMatchObject({ _tag: "InvalidRequest", classification: "payload-too-large" })
   })
 
+  test("classifies Copilot's 408 user_request_timeout as payload-too-large but keeps plain 408s retryable", () => {
+    const message = "Timed out reading request body. Try again, or use a smaller request size."
+    const rawBody = JSON.stringify({ error: { message, code: "user_request_timeout" } })
+    const failures = [
+      classifyProviderFailure({ message, rawBody, status: 408 }),
+      classifyProviderFailure({
+        message: "Request Timeout",
+        rawBody: JSON.stringify({ error: { message: "Request Timeout", code: "user_request_timeout" } }),
+        status: 408,
+      }),
+      classifyProviderFailure({ message, status: 408 }),
+    ]
+    expect(failures).toEqual(
+      failures.map(() => expect.objectContaining({ _tag: "InvalidRequest", classification: "payload-too-large" })),
+    )
+    expect(classifyProviderFailure({ message: "Request Timeout", status: 408 })).toBeInstanceOf(ProviderInternalError)
+  })
+
   test("classifies media count limit rejections without matching single-file or generation limits", () => {
     const mediaFailures = [
       "Invalid data for image - reason too many images in request (max 32)",

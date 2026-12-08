@@ -20,9 +20,9 @@ import type {
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
 import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
+import { AIHttpClient, aiClient, aiHttpClient } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
@@ -140,7 +140,7 @@ export const layer = Layer.effect(
     const llm = yield* AI.Service
     const resolver = yield* ModelResolver.Service
     const models = yield* Model.Service
-    const executor = yield* RequestExecutor.Service
+    const http = yield* AIHttpClient
 
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
@@ -211,7 +211,7 @@ export const layer = Layer.effect(
           Effect.flatMap((image) =>
             image.base64().pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
           ),
-          Effect.provideService(RequestExecutor.Service, executor),
+          Effect.provideService(HttpClient.HttpClient, http),
           Effect.mapError((error) => providerError(input.model, error)),
         ),
       )
@@ -284,7 +284,7 @@ export const layer = Layer.effect(
           width: file.info?.width,
           height: file.info?.height,
           stream: file.stream().pipe(
-            Stream.provideService(RequestExecutor.Service, executor),
+            Stream.provideService(HttpClient.HttpClient, http),
             Stream.mapError((error) => providerError(ref, error)),
           ),
         }),
@@ -377,5 +377,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor],
+  deps: [ModelResolver.node, Model.node, aiClient, aiHttpClient],
 })

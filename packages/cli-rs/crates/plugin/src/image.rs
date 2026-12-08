@@ -89,7 +89,7 @@ pub(crate) fn wait_held(plugin: &str) {
 }
 
 /// Straight-alpha RGBA8 pixels, rows without padding.
-pub(crate) struct Pixels {
+pub struct Pixels {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -222,7 +222,7 @@ fn decode_as(bytes: &[u8], size: (u32, u32)) -> Option<Pixels> {
 
 /// Decodes `bytes` on the calling thread, in a native context of its own that it destroys before it returns: `None`
 /// when they do not decode.
-pub(crate) fn decode(bytes: &[u8]) -> Option<Pixels> {
+pub fn decode(bytes: &[u8]) -> Option<Pixels> {
     let context = Context::new(ContextOptions { object_capacity: 16, render_cells_max: 1 }).ok()?;
     let raw = context.as_raw();
     let mut handle = sys::ot_handle::default();
@@ -231,31 +231,60 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Pixels> {
     if unsafe { sys::ot_image_decode(raw, bytes.as_ptr(), bytes.len() as u64, &mut handle) } != sys::OT_OK {
         return None;
     }
-    let mut info = sys::ot_image_info::default();
-    // SAFETY: `handle` names an image of `raw`, which `info` is written from.
-    let pixels = (unsafe { sys::ot_image_get_info(raw, &handle, &mut info) } == sys::OT_OK)
-        .then(|| {
-            let stride = info.width.checked_mul(4)?;
-            let mut rgba = vec![0u8; stride as usize * info.height as usize];
-            // SAFETY: `rgba` holds `height` rows of `stride` bytes, all of which the call may write.
-            let status = unsafe {
-                sys::ot_image_copy_pixels(
-                    raw,
-                    &handle,
-                    rgba.as_mut_ptr(),
-                    rgba.len() as u64,
-                    stride,
-                    sys::OT_IMAGE_RGBA8,
-                )
-            };
-            (status == sys::OT_OK).then_some(Pixels { width: info.width, height: info.height, rgba })
-        })
-        .flatten();
+    let pixels = copy(raw, &handle);
     // SAFETY: the image is the context's and is not used after.
     unsafe { sys::ot_image_destroy(raw, &handle) };
     pixels
 }
 
+/// Decodes `bytes` on the calling thread and scales the picture down, keeping its aspect, to the smallest size that
+/// covers `target`, never up: what a tile or card of `target` pixels draws. `None` when they do not decode.
+pub fn thumbnail(bytes: &[u8], target: (u32, u32)) -> Option<Pixels> {
+    let context = Context::new(ContextOptions { object_capacity: 16, render_cells_max: 1 }).ok()?;
+    let raw = context.as_raw();
+    let mut decoded = sys::ot_handle::default();
+    // SAFETY: as in `decode`.
+    if unsafe { sys::ot_image_decode(raw, bytes.as_ptr(), bytes.len() as u64, &mut decoded) } != sys::OT_OK {
+        return None;
+    }
+    let mut info = sys::ot_image_info::default();
+    // SAFETY: `decoded` names an image of `raw`, which `info` is written from.
+    let known = unsafe { sys::ot_image_get_info(raw, &decoded, &mut info) } == sys::OT_OK;
+    let (width, height) = (f64::from(info.width.max(1)), f64::from(info.height.max(1)));
+    let scale = (f64::from(target.0) / width).max(f64::from(target.1) / height).min(1.0);
+    let size = (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1));
+    let resized = (known && size != (info.width, info.height))
+        .then(|| {
+            let mut scaled = sys::ot_handle::default();
+            // SAFETY: `decoded` names an image of `raw`; `scaled` is written with a new one.
+            let status =
+                unsafe { sys::ot_image_resize(raw, &decoded, size.0, size.1, sys::OT_IMAGE_FILTER_AREA, &mut scaled) };
+            (status == sys::OT_OK).then_some(scaled)
+        })
+        .flatten();
+    let pixels = known.then(|| copy(raw, resized.as_ref().unwrap_or(&decoded))).flatten();
+    for handle in resized.iter().chain([&decoded]) {
+        // SAFETY: each image is the context's and is not used after.
+        unsafe { sys::ot_image_destroy(raw, handle) };
+    }
+    pixels
+}
+
+/// The pixels of `image`, an image of `raw`.
+fn copy(raw: *mut sys::ot_context, image: &sys::ot_handle) -> Option<Pixels> {
+    let mut info = sys::ot_image_info::default();
+    // SAFETY: `image` names an image of `raw`, which `info` is written from.
+    if unsafe { sys::ot_image_get_info(raw, image, &mut info) } != sys::OT_OK {
+        return None;
+    }
+    let stride = info.width.checked_mul(4)?;
+    let mut rgba = vec![0u8; stride as usize * info.height as usize];
+    // SAFETY: `rgba` holds `height` rows of `stride` bytes, all of which the call may write.
+    let status = unsafe {
+        sys::ot_image_copy_pixels(raw, image, rgba.as_mut_ptr(), rgba.len() as u64, stride, sys::OT_IMAGE_RGBA8)
+    };
+    (status == sys::OT_OK).then_some(Pixels { width: info.width, height: info.height, rgba })
+}
 /// The width and height the header of a PNG, GIF, JPEG or WebP image names; `None` for no image, or one without
 /// pixels.
 pub(crate) fn size(bytes: &[u8]) -> Option<(u32, u32)> {

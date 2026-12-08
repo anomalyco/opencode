@@ -73,7 +73,7 @@ export type Hooks<R = never> = {
 }
 
 /** Runs `before`, then `run`, then `after` with how it ended, including when interrupted (unless `detaching`). */
-export const hooked = <Call, A, R>(
+const hooked = <Call, A, R>(
   call: Call,
   before: ((call: Call) => Effect.Effect<void, unknown, R>) | undefined,
   after: ((call: Call, result: CallResult) => Effect.Effect<void, never, R>) | undefined,
@@ -192,13 +192,13 @@ const describeTool = <R>(visible: VisibleTool<R>): ToolDescription => {
 }
 
 /** Tools indexed once per runtime, with discovery materialized on demand. */
-export type Prepared<R = never> = {
+type Prepared<R = never> = {
   readonly root: ToolNode<R>
   readonly catalog: ReadonlyArray<ToolDescription>
   readonly searchIndex: ReadonlyArray<SearchEntry>
 }
 
-export type SearchEntry = {
+type SearchEntry = {
   readonly description: ToolDescription
   /** Position in the full search index, for scoring through the word index. */
   readonly position: number

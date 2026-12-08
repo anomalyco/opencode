@@ -11,10 +11,10 @@ import {
   TransportError,
   Usage,
   type LLMRequest,
+  type StreamOptions,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestAI, TestLLM } from "@opencode/ai/testing"
-import type { StreamOptions } from "@opencode/ai/internal"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -69,7 +69,7 @@ const sessionID = SessionSchema.ID.make("ses_generate_test")
 const model = LanguageModel.make({
   id: "generate-model",
   provider: "test",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const client = TestAI.layer({
   stream: () => Stream.die(new Error("unused")),

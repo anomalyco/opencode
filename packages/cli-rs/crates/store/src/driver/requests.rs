@@ -12,13 +12,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Data, Remote, Task, Tasks};
 use crate::core::{
-    CatalogRead, Completion, Effect, Forms, Head, Info, Jobs, List, LocationRead, MessageRead, Projects, Restore,
-    Shells,
+    Asks, CatalogRead, Completion, Effect, Head, Info, Jobs, List, LocationRead, MessageRead, Projects, Restore, Shells,
 };
-use crate::forms::{Form, GLOBAL, form_read};
+use crate::forms::GLOBAL;
 use crate::inbox::Admission;
 use crate::location::{Catalog, Loaded, Location, SETTLE};
-use crate::messages::{BRIDGE_PAGE_LIMITS, HeadPages, Page};
+use crate::messages::{BRIDGE_PAGE_LIMITS, HeadPages, Keep, Older, PAGE_SIZE, Page, page_cuts};
 use crate::reads::{Read, ReadKey, SessionRead};
 use crate::sessions::{CreateSession, Creation};
 use crate::state::{Error, MESSAGE_PAGE, SessionStatus, State, is_tag};
@@ -47,9 +46,9 @@ impl Data {
                 Effect::Settle(catalog, location) => self.settle(catalog, location),
                 Effect::Websearch(location) => self.refresh(move |data| data.websearch_refresh(Some(&location))),
                 Effect::Jobs(root) => self.refresh(move |data| data.job_sync(&root)),
-                Effect::Permissions(session) => self.refresh(move |data| data.permission_sync(&session)),
-                Effect::Forms(owner, location) => self.refresh(move |data| data.form_sync(&owner, location.as_ref())),
-                Effect::FormsReplied(owner, location) => drop(self.form_sync(&owner, Some(&location))),
+                Effect::Permissions(location) => self.refresh(move |data| data.permission_sync(&location)),
+                Effect::Forms(location) => self.refresh(move |data| data.form_sync(&location)),
+                Effect::FormsReplied(location) => drop(self.form_sync(&location)),
             }
         }
     }
@@ -102,9 +101,10 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
         order: Some(MessageListInputOrder::Desc),
         ..Default::default()
     };
-    let newest = remote.client().message_list(&input).await.map_err(Error::new)?;
+    let newest = remote.media().message_list(&input).await.map_err(Error::new)?;
     let mut data = newest.data;
     let mut next = newest.cursor.next.flatten();
+    let previous = newest.cursor.previous.flatten();
     // More than one page arrived while its events were missed, so messages lie between the newest page and the
     // loaded history. Older pages close the gap; after a longer absence only the newest messages stay.
     for limit in BRIDGE_PAGE_LIMITS {
@@ -123,7 +123,7 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
             cursor: Some(cursor),
             ..Default::default()
         };
-        let page = remote.client().message_list(&input).await.map_err(Error::new)?;
+        let page = remote.media().message_list(&input).await.map_err(Error::new)?;
         data.extend(page.data);
         next = page.cursor.next.flatten();
     }
@@ -136,7 +136,7 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
         None => Vec::new(),
     };
     let refreshed: HashMap<String, SessionMessageInfo> = try_join_all(unsettled.into_iter().map(|message_id| {
-        let client = remote.client().clone();
+        let client = remote.media().clone();
         let session_id = head.session.clone();
         async move {
             let input = SessionMessageGetInput { session_id, message_id };
@@ -154,13 +154,13 @@ async fn fetch_head(head: &Head, remote: &Remote) -> Result<HeadPages, Error> {
     .flatten()
     .map(|item| (item.id().to_owned(), item))
     .collect();
-    Ok(HeadPages { data, next, refreshed })
+    Ok(HeadPages { data, next, previous, refreshed })
 }
 
 impl Fetch for MessageRead {
     async fn fetch(self, remote: &Remote) -> Completion {
         let input = SessionMessageGetInput { session_id: self.session.clone(), message_id: self.message };
-        let result = remote.client().session_message_get(&input).await.map_err(Error::new);
+        let result = remote.media().session_message_get(&input).await.map_err(Error::new);
         Completion::Message { session: self.session, incarnation: self.incarnation, result }
     }
 }
@@ -173,41 +173,25 @@ impl Fetch for Restore {
     }
 }
 
-/// Pending inbox items, or pending permission requests, as its key says.
 impl Fetch for List {
     async fn fetch(self, remote: &Remote) -> Completion {
-        let session_id = self.session.clone();
-        if matches!(self.ticket.key, ReadKey::Session(_, SessionRead::Pending)) {
-            let result = remote.client().session_inbox_list(&SessionInboxListInput { session_id }).await;
-            return Completion::Pending(self, result.map_err(Error::new));
-        }
-        let result = remote.client().permission_list(&PermissionListInput { session_id }).await;
-        Completion::Permissions(self, result.map_err(Error::new))
+        let input = SessionInboxListInput { session_id: self.session.clone() };
+        let result = remote.client().session_inbox_list(&input).await;
+        Completion::Pending(self, result.map_err(Error::new))
     }
 }
 
-impl Fetch for Forms {
+impl Fetch for Asks {
     async fn fetch(self, remote: &Remote) -> Completion {
-        let result = match &self.form {
-            (owner, location) if owner == GLOBAL => {
-                let input = FormListInput { location: location.as_ref().and_then(Location::query) };
-                remote.client().form_list(&input).await.map(|response| {
-                    let at = Location::from(&response.location);
-                    let list = response
-                        .data
-                        .into_iter()
-                        .filter(|form| form.session_id == GLOBAL)
-                        .map(|info| Form { info, location: Some(at.clone()) });
-                    (list.collect(), Some(at))
-                })
-            }
-            (owner, _) => {
-                let input = SessionFormListInput { session_id: owner.clone() };
-                let list = remote.client().session_form_list(&input).await;
-                list.map(|list| (list.into_iter().map(|info| Form { info, location: None }).collect(), None))
-            }
-        };
-        Completion::Forms(self, result.map_err(Error::new))
+        let (client, location) = (remote.client(), self.location.query());
+        if matches!(self.ticket.key, ReadKey::Forms(_)) {
+            let result = client.form_list(&FormListInput { location }).await;
+            let result = result.map(|response| ((&response.location).into(), response.data));
+            return Completion::Forms(self, result.map_err(Error::new));
+        }
+        let result = client.permission_request_list(&PermissionRequestListInput { location }).await;
+        let result = result.map(|response| ((&response.location).into(), response.data));
+        Completion::Permissions(self, result.map_err(Error::new))
     }
 }
 
@@ -281,6 +265,15 @@ impl Data {
     /// Clears heavy cached data of the family of `id`.
     pub fn evict(&self, id: &SessionID) {
         self.write(|state| state.evict(id));
+    }
+
+    /// Drops the transcript of `id` alone, keeping its info, inbox and requests; the next view reads it again.
+    pub fn evict_session(&self, id: &SessionID) {
+        self.write(|state| {
+            if let Some(key) = state.sessions.key(id) {
+                state.drop_transcript(key);
+            }
+        });
     }
 
     /// Optimistic creation: admits a local record under a client-minted ID so a session view can
@@ -363,7 +356,62 @@ impl Data {
     /// Reads the newest transcript page once per invalidation. Merge concurrent events by `durable.seq`; see
     /// `State::publish_head`.
     pub fn message_sync(&self, session: &SessionID) -> Task<()> {
+        // A window that stops short of the tail stays where the reader paged to, until `message_latest`.
+        if self.read(|state| state.beyond_tail(session)) {
+            return futures_util::future::ready(Ok(())).boxed().shared();
+        }
         self.sync(Read::Session(session.as_str(), SessionRead::Messages), State::begin_messages)
+    }
+
+    /// Moves the loaded messages of `session` away from the tail without reading what lies between (see
+    /// [`Window`]). A newer page drops the oldest pages past `keep`, and the page that reaches the newest message
+    /// follows the tail again.
+    pub fn message_window(&self, session: &SessionID, window: Window, keep: Option<Keep>) -> Task<()> {
+        let Some(read) = self.write(|state| state.begin_window(session, &window, keep)) else {
+            return futures_util::future::ready(Ok(())).boxed().shared();
+        };
+        let remote = self.remote();
+        self.spawn(async move {
+            let mut input = MessageListInput {
+                session_id: read.session.clone(),
+                limit: Some(PAGE_SIZE),
+                order: read.cursor.is_none().then_some(MessageListInputOrder::Asc),
+                cursor: read.cursor.as_ref().map(|(cursor, _)| cursor.clone()),
+                ..Default::default()
+            };
+            if let Window::Around(id) = &window {
+                // The server lists no page around a message: read pages newest first, keeping only the one with it.
+                input = MessageListInput { limit: Some(200), order: None, ..input };
+                loop {
+                    let (session, token) = (read.session.clone(), read.token);
+                    if !remote.call(move |data| data.read(|state| state.window_current(&session, token))).await? {
+                        return Ok(());
+                    }
+                    let page = remote.media().message_list(&input).await.map_err(Error::new)?;
+                    if page.data.iter().any(|item| item.id() == id) {
+                        return remote.call(move |data| data.complete(Completion::Window(read, page), |_| {})).await;
+                    }
+                    let Some(next) = page.cursor.next.flatten().filter(|_| !page.data.is_empty()) else {
+                        return Ok(());
+                    };
+                    input.cursor = Some(next);
+                }
+            }
+            let page = remote.media().message_list(&input).await.map_err(Error::new)?;
+            remote.call(move |data| data.complete(Completion::Window(read, page), |_| {})).await
+        })
+    }
+
+    /// Ends the window read of `session` in flight, if any (a Timeline closed before its page came).
+    pub fn message_window_cancel(&self, session: &SessionID) {
+        self.write(|state| state.cancel_window(session));
+    }
+
+    /// Returns the loaded messages of `session` to the tail (`End`) when they stop short of it, from one read of the
+    /// newest page.
+    pub fn message_latest(&self, session: &SessionID) -> Task<()> {
+        self.write_effects(|store, effects| store.state.reattach(session, effects));
+        self.message_sync(session)
     }
 
     pub fn message_invalidate(&self, session: &SessionID) {
@@ -455,7 +503,7 @@ impl Data {
         let id = session.clone();
         let task = self.spawn(async move {
             let cancel = options.cancel;
-            let result = load_pages(&remote, &id, page, options.all, cancel.as_ref()).await;
+            let result = load_pages(&remote, &id, page, (options.all, options.keep), cancel.as_ref()).await;
             let ended = remote.call(move |data| {
                 data.complete(Completion::OlderEnded { session: id, token }, |tasks| {
                     tasks.loads.remove(&token);
@@ -490,6 +538,17 @@ async fn load_joined(pending: Task<bool>, options: &LoadMore) -> Result<bool, Er
     Ok((!options.all && published) || options.cancelled())
 }
 
+/// Where [`Data::message_window`] moves a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Window {
+    /// The first page (`Home`).
+    First,
+    /// The next newer page, while the window stops short of the tail.
+    Newer,
+    /// The page of the server's newest-first pages that holds this message (Timeline).
+    Around(String),
+}
+
 /// Options of [`Data::message_load_more`].
 #[derive(Debug, Clone, Default)]
 pub struct LoadMore {
@@ -497,6 +556,9 @@ pub struct LoadMore {
     pub all: bool,
     /// Cancels the wait and the request (the TS `signal`).
     pub cancel: Option<CancellationToken>,
+    /// The messages the reader shows: pages are then [`PAGE_SIZE`] long, and once more than
+    /// [`crate::MAX_MESSAGES`] are loaded, the newest pages a page beyond these drop.
+    pub keep: Option<Keep>,
 }
 
 impl LoadMore {
@@ -511,20 +573,25 @@ async fn load_pages(
     remote: &Remote,
     session: &SessionID,
     mut page: Page,
-    all: bool,
+    (all, keep): (bool, Option<Keep>),
     cancel: Option<&CancellationToken>,
 ) -> Result<bool, Error> {
+    let limit = match (all, &keep) {
+        (true, _) => 200,
+        (false, Some(_)) => PAGE_SIZE,
+        (false, None) => MESSAGE_PAGE,
+    };
     loop {
-        let mut fetched = Vec::new();
+        let (mut fetched, mut cuts) = (Vec::new(), Vec::new());
         let mut next = Some(page.cursor.clone());
         while let Some(cursor) = next {
             let input = MessageListInput {
                 session_id: session.clone(),
-                limit: Some(if all { 200 } else { MESSAGE_PAGE }),
+                limit: Some(limit),
                 cursor: Some(cursor),
                 ..Default::default()
             };
-            let request = remote.client().message_list(&input);
+            let request = remote.media().message_list(&input);
             let response = match cancel {
                 None => request.await,
                 Some(token) => tokio::select! {
@@ -536,17 +603,28 @@ async fn load_pages(
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Ok(false);
             }
-            fetched.extend(response.data);
-            next = response.cursor.next.flatten();
+            // A cursor cut from a page `Home` read lists oldest first: older pages lie before its first message.
+            let (mut data, cursor) = (response.data, response.cursor);
+            let (older, newer) = match page.asc {
+                true => (cursor.previous.flatten(), cursor.next.flatten()),
+                false => (cursor.next.flatten(), cursor.previous.flatten()),
+            };
+            if page.asc {
+                data.reverse();
+            }
+            cuts.extend(page_cuts(&data, older.clone(), newer, page.asc));
+            fetched.extend(data);
+            next = older;
             if !all {
                 break;
             }
         }
-        let session = session.clone();
+        let (session, keep) = (session.clone(), keep.clone());
         let moved = remote.call(move |data| {
             data.write(|state| {
                 let moved = state.page_moved(&session, &page);
-                state.complete(Completion::Older { session, page, fetched, next }, &mut Vec::new());
+                let older = Older { fetched, cuts, next, keep };
+                state.complete(Completion::Older { session, page, older }, &mut Vec::new());
                 moved
             })
         });
@@ -757,7 +835,7 @@ impl Data {
         })
     }
 
-    /// Reads every catalog a session view shows, and the global forms, of `requested` or the default location.
+    /// Reads every catalog a session view shows, and what waits for an answer, of `requested` or the default location.
     fn location_reads(&self, requested: Option<&Location>) -> Vec<Task<()>> {
         let location = self.resolve(requested);
         let mut reads: Vec<Task<()>> = [
@@ -776,7 +854,7 @@ impl Data {
         .into_iter()
         .map(|catalog| self.catalog_sync(catalog, Some(&location)))
         .collect();
-        reads.push(self.form_sync(crate::forms::GLOBAL, Some(&location)));
+        reads.extend([self.permission_sync(&location), self.form_sync(&location)]);
         reads
     }
 
@@ -829,10 +907,10 @@ impl Data {
 
 /// Permissions, forms, jobs and projects.
 impl Data {
-    /// Reads pending permissions once per invalidation. Requests opened or settled during the read take precedence
-    /// over its snapshot.
-    pub fn permission_sync(&self, session: &SessionID) -> Task<()> {
-        self.sync(Read::Session(session.as_str(), SessionRead::Permissions), State::begin_permissions)
+    /// Reads the pending permission requests of every session of a location once per invalidation. Requests opened or
+    /// settled during the read take precedence over its snapshot.
+    pub fn permission_sync(&self, location: &Location) -> Task<()> {
+        self.sync(Read::Permissions(location), State::begin_asks)
     }
 
     /// Replies and drops the request; an already settled request counts as replied.
@@ -853,18 +931,9 @@ impl Data {
         }
     }
 
-    /// Reads pending forms for a session or location. Forms created or settled during the read take precedence over
-    /// its snapshot.
-    pub fn form_sync(&self, owner: &str, location: Option<&Location>) -> Task<()> {
-        let location = self.resolve(location);
-        self.sync(form_read(owner, &location), State::begin_forms)
-    }
-
-    pub fn form_invalidate(&self, owner: &str, location: Option<&Location>) {
-        self.write(|state| {
-            let location = location.unwrap_or(state.default_location()).clone();
-            state.invalidate(form_read(owner, &location));
-        });
+    /// Reads the pending forms of a location, global ones included, as [`Data::permission_sync`] does.
+    pub fn form_sync(&self, location: &Location) -> Task<()> {
+        self.sync(Read::Forms(location), State::begin_asks)
     }
 
     /// Answers a form and drops it. A form that is already settled counts as answered. A global
@@ -914,7 +983,7 @@ impl Data {
     }
 }
 
-/// Drops a form that a reply or a cancel settled; the owner's other forms are read again.
+/// Drops a form that a reply or a cancel settled; the other forms of its location are read again.
 async fn settle_form(
     remote: &Remote,
     owner: String,

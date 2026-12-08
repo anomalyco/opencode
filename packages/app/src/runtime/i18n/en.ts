@@ -1011,6 +1011,11 @@ export const dict = {
     "Flatten Code Mode scripts into native timeline rows when New timeline is enabled",
   "settings.experimental.row.questionComposer.title": "New question UI",
   "settings.experimental.row.questionComposer.description": "Answer with a click, a number key or by typing",
+  "settings.experimental.row.mcpApps.title": "MCP Apps",
+  "settings.experimental.row.mcpApps.description":
+    "Show the interactive views MCP servers attach to their tools. Changing it reloads this computer's server.",
+  "settings.experimental.row.mcpApps.overridden":
+    "OPENCODE_FLAGS or a project's config sets MCP Apps, so this setting has no effect.",
   "settings.experimental.row.tabGroups.title": "Tab groups",
   "settings.experimental.row.tabGroups.description": "Group session tabs in side tabs with inline session search",
   "settings.experimental.row.sidebarOrganize.title": "Organize vertical sidebar",

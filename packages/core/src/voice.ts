@@ -9,11 +9,11 @@ import {
   type RealtimeTransportInput,
   type RealtimeTransportType,
 } from "@opencode/ai/experimental"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Redacted, Schema } from "effect"
+import { HttpClient } from "effect/http"
 import { Credential } from "./credential.js"
-import { requestExecutor } from "./effect/app-node-platform.js"
+import { AIHttpClient, aiHttpClient } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { Model } from "./model.js"
 import { ModelsDev } from "./models-dev.js"
@@ -59,7 +59,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Vo
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const executor = yield* RequestExecutor.Service
+    const http = yield* AIHttpClient
     const integrations = yield* Integration.Service
     const modelService = yield* Model.Service
     const modelsDev = yield* ModelsDev.Service
@@ -149,7 +149,7 @@ export const layer = Layer.effect(
         transport: input.transport,
         ...access,
       }).pipe(
-        Effect.provideService(RequestExecutor.Service, executor),
+        Effect.provideService(HttpClient.HttpClient, http),
         Effect.mapError(
           (error: AIError): Error =>
             error.reason._tag === "InvalidRequest" || error.reason._tag === "UnsupportedOperation"
@@ -166,7 +166,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, Model.node, ModelsDev.node, requestExecutor],
+  deps: [Integration.node, Model.node, ModelsDev.node, aiHttpClient],
 })
 
 /** OpenCode hosts GPT-Live on its OpenAI account, billed to the workspace whose credential starts a session. */

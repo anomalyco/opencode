@@ -783,6 +783,40 @@
   padding-top: 8px;
 }
 
+[data-component="mcp-app"] {
+  padding-top: 8px;
+}
+
+[data-slot="mcp-app-status"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="mcp-app-error"] {
+  color: var(--v2-text-text-faint);
+}
+
+[data-slot="mcp-app-frame"] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color-scheme: normal;
+
+  /* A real border: an inset box-shadow does not paint over the frame's content. */
+  &[data-border] {
+    border: 0.5px solid var(--v2-border-border-base);
+  }
+}
+
 [data-slot="tool-result-image"] {
   position: relative;
   display: flex;

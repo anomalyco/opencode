@@ -1,10 +1,10 @@
 import { describe, expect } from "bun:test"
 import { AI, ai, LanguageModel, Message } from "@opencode/ai/effect"
-import { Api, RequestExecutor } from "@opencode/ai/internal"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { Api } from "@opencode/ai/internal"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { compileRequest } from "@opencode/ai/testing"
 import { ConfigProvider, Effect, Exit, Layer } from "effect"
-import { FetchHttpClient, type HttpClientRequest } from "effect/http"
+import { FetchHttpClient, HttpClient, type HttpClientRequest } from "effect/http"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
@@ -23,20 +23,28 @@ import { it } from "./lib/effect"
 // The request a model sends, captured before it leaves; fails when the request fails before it is sent.
 const sent = Effect.fnUntraced(function* (model: LanguageModel) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = []
-  const executor = Layer.succeed(RequestExecutor.Service, {
-    execute: (request) => Effect.sync(() => requests.push(request)).pipe(Effect.andThen(Effect.die("captured"))),
-  })
+  const http = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.sync(() => requests.push(request)).pipe(Effect.andThen(Effect.die("captured"))),
+    ),
+  )
   const exit = yield* ai
     .generate({ model, prompt: "Hello" })
-    .pipe(Effect.provide(AI.layer.pipe(Layer.provide(executor))), Effect.exit)
+    .pipe(Effect.provide(AI.layer.pipe(Layer.provide(http))), Effect.exit)
   const request = requests[0]
   if (request !== undefined) return request
   return yield* Exit.isFailure(exit) ? Effect.failCause(exit.cause) : Effect.die("no request was sent")
 })
 
-// AI SDK models send through their own fetch, so the executor is never reached.
+// AI SDK models send through their own fetch, so the native HTTP client is never reached.
 const aiClient = AI.layer.pipe(
-  Layer.provide(Layer.succeed(RequestExecutor.Service, { execute: () => Effect.die("unexpected executor request") })),
+  Layer.provide(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("unexpected native request")),
+    ),
+  ),
 )
 
 interface RequestOptions {
@@ -1395,7 +1403,7 @@ describe("ModelResolver", () => {
                   LanguageModel.make({
                     id,
                     provider: "native-provider",
-                    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
                   }),
               })
             },
@@ -1480,7 +1488,7 @@ describe("ModelResolver", () => {
               return LanguageModel.make({
                 id: modelID,
                 provider: "openrouter",
-                api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
               })
             },
           }),
@@ -1514,7 +1522,7 @@ describe("ModelResolver", () => {
               return LanguageModel.make({
                 id: modelID,
                 provider: "mistral",
-                api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+                api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
               })
             },
           }),

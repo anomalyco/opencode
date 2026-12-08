@@ -572,8 +572,10 @@ export const make = (id: Environment.ID): Interface => {
       case "failed":
         // A refused start never ran. A refused attach can leave the process running on the worker, for one whose
         // offline output outgrew its buffer, so it is killed and released before nothing tracks it. A refused kill
-        // changes nothing: the exit still arrives through the attach, or the attach is refused too.
+        // means the worker has no running process by that ID, and its exit may never have reached this connection:
+        // attaching again brings the exit, or a refused attach.
         if (message.request === "start") gone(message.id, process, new Error(message.message))
+        if (message.request === "kill") current.send({ type: "attach", id: message.id, from: process.delivered })
         if (message.request === "attach") {
           current.send({ type: "kill", id: message.id, signal: "SIGKILL" })
           current.send({ type: "release", id: message.id })
