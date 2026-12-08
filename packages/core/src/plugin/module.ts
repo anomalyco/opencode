@@ -60,11 +60,11 @@ export const make = Effect.fn("PluginModule.make")(function* () {
           yield* Effect.logWarning("configuration normalization diagnostic", {
             path: "$.policies",
             kind: "invalid",
-            action: `npm can't parse plugin.use resource ${rule.resource}; as an allow it matches nothing, as a deny its text`,
+            action: `plugin.use resource ${rule.resource} isn't a plugin source npm can parse, or names a version; as an allow it matches nothing, as a deny its text`,
           })
         }
         const target = path.isAbsolute(operation.target)
-          ? { source: operation.target }
+          ? { kind: "local", source: operation.target }
           : yield* Effect.promise(() => Npm.installs(operation.target))
         // A spec npm can't parse names nothing a rule could match, so any plugin.use deny blocks it.
         const denied =
@@ -78,19 +78,23 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   }
 })
 
-type Canonical = { readonly source: string; readonly ref?: string }
+type Canonical = { readonly kind: string; readonly source: string; readonly ref?: string }
 
 const wildcard = "__wildcard__"
 
-// npm doesn't parse `*` everywhere a rule may put it (`https://github.com/acme/*`), so a placeholder stands in.
+// npm doesn't parse `*` everywhere a rule may put it (`https://github.com/acme/*`), so a placeholder stands in. A bare
+// `*` only parses as itself, so it falls back to the rule as written.
 async function canonical(resource: string) {
-  const swapped = await Npm.installs(resource.replaceAll("*", wildcard))
-  // A bare `*` only parses as itself.
-  if (!swapped) return Npm.installs(resource)
-  return { source: swapped.source.replaceAll(wildcard, "*"), ref: swapped.ref?.replaceAll(wildcard, "*") }
+  const swapped = resource.includes("*") ? await Npm.installs(resource.replaceAll("*", wildcard)) : undefined
+  const result = swapped
+    ? { ...swapped, source: swapped.source.replaceAll(wildcard, "*"), ref: swapped.ref?.replaceAll(wildcard, "*") }
+    : await Npm.installs(resource)
+  // Versions don't compare as text, so a rule naming one is rejected rather than read as every version.
+  return result?.kind === "registry" && result.ref !== undefined ? undefined : result
 }
 
-// Allows match only the canonical source, so a rule without a ref covers every ref and one with a ref only that ref.
+// Allows match only the canonical source of the same kind (a package name, path, Git or URL source), or a bare `*`. A
+// rule without a ref covers every ref and one with a ref only that ref.
 // Denies also match their text against the spec as written, its canonical source and its name cut at the last `@`.
 function matches(
   rule: { readonly effect: string; readonly resource: string; readonly canonical?: Canonical },
@@ -99,13 +103,22 @@ function matches(
 ) {
   const canonical =
     rule.canonical !== undefined &&
-    Wildcard.match(target.source, rule.canonical.source) &&
-    (rule.canonical.ref === undefined || Wildcard.match(target.ref ?? "", rule.canonical.ref))
+    (rule.canonical.source === "*" ||
+      (rule.canonical.kind === target.kind && sourceMatches(target, rule.canonical.source))) &&
+    (rule.canonical.ref === undefined || Wildcard.match(target.ref ?? "", rule.canonical.ref, false))
   if (canonical || rule.effect === "allow") return canonical
   const version = spec.lastIndexOf("@")
   return [spec, target.source, version > 0 ? spec.slice(0, version) : spec].some((input) =>
     Wildcard.match(input, rule.resource),
   )
+}
+
+// A `*` in a Git or URL source stays within one path segment, and the comparison keeps case.
+function sourceMatches(target: Canonical, pattern: string) {
+  if (target.kind !== "git" && target.kind !== "remote") return Wildcard.match(target.source, pattern)
+  const parts = target.source.split("/")
+  const patterns = pattern.split("/")
+  return parts.length === patterns.length && parts.every((part, index) => Wildcard.match(part, patterns[index], false))
 }
 
 // A local plugin's directory (or legacy standalone file), where clients resolve its other parts.

@@ -204,12 +204,14 @@ A Git plugin is matched by its repository, however either side spells it:
 `https://github.com/acme/plugin`, `github:acme/plugin`, `acme/plugin` and
 `git@github.com:acme/plugin.git` all name the same plugin. A resource without a ref
 covers every ref, and one with a ref, such as `github:acme/plugin#v1.2.0`, covers only
-that ref. Wildcards are matched after that normalization, so
+that ref. A `path:` subdirectory is part of the source, so `github:acme/plugin` doesn't
+cover `github:acme/plugin#path:/other`. Wildcards are matched after that normalization,
+and in a Git or URL source a `*` stays within one path segment, so
 `https://github.com/acme/*` covers every repository under `acme` and nothing else. A
 `file:` or other local plugin is matched by its absolute path, and an npm alias by the
-package it installs. A resource npm can't read as a plugin source, such as `@acme`, is
-logged as a warning; as an allow it matches nothing, and as a deny it matches by its
-text.
+package it installs. A resource npm can't read as a plugin source, such as `@acme`, or
+one that names a version, such as `opencode-acme@1.2.3`, is logged as a warning; as an
+allow it matches nothing, and as a deny it matches by its text.
 
 ```jsonc
 {
