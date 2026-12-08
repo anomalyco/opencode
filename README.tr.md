@@ -53,8 +53,8 @@ curl -fsSL https://opencode.ai/v2/install | bash
 npm i -g @opencode/cli@latest      # veya bun/pnpm/yarn
 brew install anomalyco/tap/opencode-v2 # macOS ve Linux (önerilir, her zaman güncel)
 brew install opencode              # macOS ve Linux (resmi brew formülü, daha az güncellenir)
-sudo pacman -S opencode            # Arch Linux (Stable)
-paru -S opencode-beta              # Arch Linux (Latest from AUR)
+sudo pacman -S opencode            # Arch Linux (Kararlı sürüm)
+paru -S opencode-beta              # Arch Linux (AUR'daki en yeni sürüm)
 mise use -g opencode               # Tüm işletim sistemleri
 nix run github:anomalyco/opencode  # Nix
 ```
@@ -71,20 +71,20 @@ OpenCode ayrıca masaüstü uygulaması olarak da mevcuttur. [opencode.ai/downlo
 | macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
 | macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
 | Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm` veya AppImage       |
+| Linux                 | `.deb`, `.rpm` veya `.AppImage`       |
 
 ```bash
 # macOS (Homebrew)
 brew install --cask opencode-desktop
 ```
 
-#### Kurulum Dizini (Installation Directory)
+#### Kurulum Dizini
 
 Kurulum betiği, OpenCode'u `$HOME/.opencode/bin` dizinine kurar.
 
 ### Ajanlar
 
-OpenCode, `Tab` tuşuyla aralarında geçiş yapabileceğiniz iki yerleşik (built-in) ajan içerir.
+OpenCode, `Tab` tuşuyla aralarında geçiş yapabileceğiniz iki yerleşik ajan içerir.
 
 - **build** - Varsayılan, geliştirme çalışmaları için tam erişimli ajan
 - **plan** - Analiz ve kod keşfi için salt okunur ajan
@@ -92,8 +92,8 @@ OpenCode, `Tab` tuşuyla aralarında geçiş yapabileceğiniz iki yerleşik (bui
   - Bash komutlarını çalıştırmadan önce izin ister
   - Tanımadığınız kod tabanlarını keşfetmek veya değişiklikleri planlamak için ideal
 
-Ayrıca, karmaşık aramalar ve çok adımlı görevler için bir **genel** alt ajan bulunmaktadır.
-Bu dahili olarak kullanılır ve mesajlarda `@general` ile çağrılabilir.
+Ayrıca, karmaşık aramalar ve çok adımlı görevler için bir **general** adlı alt ajan bulunmaktadır.
+Bu alt ajan dahili olarak kullanılır ve mesajlarda `@general` ile çağrılabilir.
 
 [Ajanlar](https://opencode.ai/docs/agents) hakkında daha fazla bilgi edinin.
 
