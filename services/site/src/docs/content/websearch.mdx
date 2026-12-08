@@ -31,7 +31,7 @@ $ TAVILY_API_KEY=your-key opencode
 
 ### Claude Agent
 
-When [Claude Agent](/claude-agent) is connected, it also offers a search provider with the ID `claude-agent`. It runs Claude Code's WebSearch, so searches count toward your Claude plan and need no search API key. Every model can use it, not just Claude.
+While [Claude Agent](/claude-agent) is the active Anthropic account, it also offers a search provider with the ID `claude-agent`. It runs Claude Code's WebSearch, so searches count toward your Claude plan and need no search API key. Every model can use it, not just Claude.
 
 Claude Agent is never picked automatically. Select it in `opencode.jsonc`:
 
@@ -44,7 +44,7 @@ Claude Agent is never picked automatically. Select it in `opencode.jsonc`:
 }
 ```
 
-WebSearch returns page contents encrypted, so a Claude model has to run each search. Haiku runs it, and its short summary of the results comes first, followed by the links. Searches use the Claude Agent provider's connection settings and the account your chats used last.
+WebSearch returns page contents encrypted, so a Claude model has to run each search. Haiku runs it, and its short summary of the results comes first, followed by the links. Searches use the Anthropic provider's connection settings and the account your chats used last.
 
 ## Selection
 

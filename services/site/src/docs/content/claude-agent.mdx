@@ -11,16 +11,19 @@ Use your Claude plan or another Claude Code login. Claude Agent runs Claude Code
 claude auth login
 ```
 
-Then connect **Claude Agent** and choose a model. The model list comes from Claude Code. Effort levels are variants, such
-as `claude-agent/opus#high`.
+Then connect **Anthropic** with the **Claude Agent** method and choose a model. The model list comes from Claude Code.
+Effort levels are variants, such as `anthropic/opus#high`.
 
 ```text
 /connect
-# Select Claude Agent.
+# Select Anthropic, then Claude Agent.
 /models
 ```
 
-You can also connect from the CLI with `auth login claude-agent`.
+You can also connect from the CLI with `auth login anthropic --method claude-login`.
+
+Claude Agent and an Anthropic API key are two accounts of the same provider, and one is active at a time. Switch
+between them in `/connect`. While Claude Agent is active, Anthropic's models are the ones Claude Code offers.
 
 OpenCode finds `claude` on your `PATH`. To use another copy, set `OPENCODE_CLAUDE_PATH` on the server.
 
@@ -53,14 +56,14 @@ Cost depends on how Claude Code is signed in.
 
 ## Configure
 
-Connection settings on the `claude-agent` provider are passed to Claude Code. They override the same variables set in
-your shell.
+While Claude Agent is the active account, connection settings on the `anthropic` provider are passed to Claude Code.
+They override the same variables set in your shell.
 
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "claude-agent": {
+    "anthropic": {
       "settings": {
         "baseURL": "https://llm-proxy.example.com/anthropic",
       },
@@ -105,7 +108,7 @@ Then add models that use that folder:
 {
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "claude-agent": {
+    "anthropic": {
       "models": {
         "sonnet-2": {
           "modelID": "sonnet",
@@ -136,7 +139,7 @@ Then list the folders:
 {
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "claude-agent": {
+    "anthropic": {
       "settings": { "configDir": ["~/.claude", "~/.claude-1"] },
     },
   },

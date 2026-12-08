@@ -10,7 +10,7 @@ The idea is that all of opencode UX stays the same, and claude code becomes anot
 
 ### Name
 
-The provider is called "Claude Agent", with the ID `claude-agent`. The SDK's [branding guidelines](https://code.claude.com/docs/en/agent-sdk/overview#branding-guidelines) allow "Claude Agent" but do not allow "Claude Code" as a product name. T3 Code calls its version "Claude Code" anyway, maybe we can be allowed to do so too?
+Claude Agent is a login method (`claude-login`) of the `anthropic` integration, next to the API key, the same way ChatGPT is a login method of `openai`. While it is Anthropic's active connection, the plugin replaces the `anthropic` provider with one called "Claude Agent" that lists Claude Code's models; with an API key active the plugin does nothing. `claude-agent` remains the websearch provider ID and the provider-metadata key. The SDK's [branding guidelines](https://code.claude.com/docs/en/agent-sdk/overview#branding-guidelines) allow "Claude Agent" but do not allow "Claude Code" as a product name. T3 Code calls its version "Claude Code" anyway, maybe we can be allowed to do so too?
 
 ### Login
 
@@ -41,7 +41,7 @@ The provider is called "Claude Agent", with the ID `claude-agent`. The SDK's [br
 
 ### Web Search
 
-- While Claude Agent is connected, the plugin adds an opencode websearch provider, `claude-agent`, that runs Claude Code's WebSearch. It is never the default. Users select it with `"websearch": { "provider": "claude-agent" }`.
+- While Claude Agent is Anthropic's active connection, the plugin adds an opencode websearch provider, `claude-agent`, that runs Claude Code's WebSearch. It is never the default. Users select it with `"websearch": { "provider": "claude-agent" }`.
 - Why: opencode's own search providers need an API key, while Claude plans include WebSearch. Results go through opencode's `websearch` tool, so they are saved as ordinary tool output and survive switching to a non-Claude model.
 - Each search is a one-off Haiku run with only WebSearch, no transcript and thinking off, stopped as soon as the results arrive. A model has to run it because Claude Code returns page contents encrypted.
 - It uses the provider's connection settings and the account folder chats used last, and times out after a minute.
@@ -83,7 +83,7 @@ We also clear three variables a user might have set in their shell. `CLAUDE_CODE
 
 ### User Config
 
-Users can configure the `claude-agent` provider and its models in opencode config. We map opencode's keys to the matching Claude Code setting:
+Users can configure the `anthropic` provider and its models in opencode config; the keys below apply while Claude Agent is the active connection. We map opencode's keys to the matching Claude Code setting:
 
 | opencode                 | Claude Code                     |
 | ------------------------ | ------------------------------- |
