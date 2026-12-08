@@ -410,6 +410,26 @@ fn store_open() {
     assert_eq!(data.read(|state| state.messages(&id).len()), 2 * TURNS);
 }
 
+/// Reads the newest page again over a session loaded to its start, as every reconnect does for each open tab.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn store_reread() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build_local(Default::default()).unwrap();
+    let client = Client::with_transport("http://opencode.local", Arc::new(Server::new().long())).unwrap();
+    let id = SessionID(LONG.into());
+    let options = StoreOptions { directory: support::DIRECTORY.into(), ..StoreOptions::default() };
+    let data = runtime.block_on(async { Data::local(client, options) });
+    runtime.block_on(async {
+        data.message_sync(&id).await.unwrap();
+        data.message_load_more(&id, LoadMore { all: true, cancel: None }).await.unwrap();
+    });
+    let probe = Probe::start();
+    data.message_invalidate(&id);
+    runtime.block_on(async { data.message_sync(&id).await.unwrap() });
+    probe.finish("store_reread", 1);
+    assert_eq!(data.read(|state| state.messages(&id).len()), 2 * TURNS);
+}
+
 #[test]
 #[ignore = "performance scenario; run with `bun run perf`"]
 fn store_stream() {
