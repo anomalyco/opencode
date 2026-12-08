@@ -10,7 +10,7 @@ import {
   type ImageModel,
   type VideoModel,
 } from "@opencode/ai/effect"
-import { Api, mergeTransport } from "@opencode/ai/internal"
+import { Api } from "@opencode/ai/internal"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
@@ -268,12 +268,10 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
         // Timeouts and body encoding are transport policy, so they land on the model's options instead of package settings.
         options: {
           ...runtime.options,
-          ...mergeTransport(runtime.options, {
-            http: {
-              timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-              encoding: defaultEncoding(resolved, configured, runtime.api.baseURL),
-              tls: Provider.tls(configured),
-            },
+          http: withConfigHttp(runtime.options?.http, {
+            timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
+            encoding: defaultEncoding(resolved, configured, runtime.api.baseURL),
+            tls: Provider.tls(configured),
           }),
         },
       })
@@ -301,6 +299,39 @@ const capabilities = (base: LanguageModel["capabilities"], compatibility: Compat
     : {}),
   ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
 })
+
+type HttpOptions = NonNullable<NonNullable<LanguageModel["options"]>["http"]>
+
+/** Lays config HTTP settings over a model's own: each set timeout phase, encoding and TLS wins. */
+const withConfigHttp = (
+  http: HttpOptions | undefined,
+  config: { timeout: TimeoutPhases; encoding?: HttpOptions["encoding"]; tls?: HttpOptions["tls"] },
+): HttpOptions | undefined => {
+  const timeout: TimeoutPhases = typeof http?.timeout === "object" ? http.timeout : { total: http?.timeout }
+  return someDefined({
+    headers: http?.headers,
+    timeout: someDefined({
+      total: config.timeout.total ?? timeout.total,
+      headers: config.timeout.headers ?? timeout.headers,
+      chunk: config.timeout.chunk ?? timeout.chunk,
+    }),
+    query: http?.query,
+    body: definedEntries(http?.body),
+    encoding: config.encoding ?? http?.encoding,
+    tls: config.tls ?? http?.tls,
+  })
+}
+
+type TimeoutPhases = Exclude<HttpOptions["timeout"], number | false | undefined>
+
+const someDefined = <A extends object>(value: A) =>
+  Object.values(value).some((item) => item !== undefined) ? value : undefined
+
+const definedEntries = (body: Record<string, unknown> | undefined) => {
+  if (body === undefined || Object.values(body).every((value) => value !== undefined)) return body
+  const entries = Object.entries(body).filter((entry) => entry[1] !== undefined)
+  return entries.length === 0 ? undefined : Object.fromEntries(entries)
+}
 
 const gzipProviders = new Set<string>([Provider.ID.opencode, "opencode-go"])
 
@@ -376,12 +407,12 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   if (!is(adapted)) return yield* unsupported(resolved)
   return {
     ...adapted,
-    transport: mergeTransport(adapted.transport, {
-      http: {
+    transport: {
+      http: withConfigHttp(adapted.transport?.http, {
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
         tls: Provider.tls(configured),
-      },
-    }),
+      }),
+    },
   }
 })
 
