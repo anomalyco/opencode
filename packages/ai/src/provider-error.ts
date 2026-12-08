@@ -56,7 +56,6 @@ const patterns = [
   /range of input length should be/i,
   /too many tokens/i,
   /token limit exceeded/i,
-  /request_too_large/i,
 ]
 
 const payloadPatterns = [
@@ -80,11 +79,10 @@ const mediaLimitPatterns = [
   /\b(?:image|pdf|video|audio) count exceeds (?:the )?(?:max(?:imum)?|limit)\b/i,
   /\brequest contains \d+ (?:images?|pdfs?|videos?|audios?),?\s*exceeding (?:the )?(?:max(?:imum)?|limit)\b/i,
   /\b(?:total )?number of (?:the )?(?:input )?(?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pages?|tokens?|pixels?|px|bytes?)).{0,20}\bexceeds?\b.{0,25}\b(?:max(?:imum)?|limit)\b/i,
-  /\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:(?:number|count) of (?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pages?|tokens?|pixels?|px|bytes?))|(?:images|pdfs|videos|audios)\b(?!\s*(?:size|dimensions?|resolution|pixels?|px|width|height|length|area|patches|pages?|tokens?|file|data|duration)))/i,
+  /\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:number|count) of (?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pages?|tokens?|pixels?|px|bytes?))/i,
   /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?))/i,
   /\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b/i,
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
-  /\blimit of \d+ (?:images?|pdfs?|videos?|audios?)\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?))/i,
 ]
 
 const exclusions = [
@@ -256,25 +254,33 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   const text = [input.message, body].filter((value) => value.length > 0).join("\n")
   const clientScoped = input.status === undefined || (input.status >= 400 && input.status < 500)
 
+  const mediaStatus = input.status === undefined || input.status === 400 || input.status === 413 || input.status === 422
   if (
-    clientScoped &&
-    input.status !== 429 &&
+    mediaStatus &&
     !codes.includes("throttlingexception") &&
     (codes.some((code) => MEDIA_LIMIT_CODES.has(code)) || isMediaLimit(text))
   )
     return new InvalidRequestError({ ...details, classification: "media-limit" })
+  // Check explicit byte-size failures before context-overflow so gateways that wrap a body cap in
+  // context_length_exceeded (e.g. Console's 64 MiB 413) or request_too_large (Anthropic's 32 MB 413)
+  // trim inline media before falling back to compaction. Bare 413 stays below so Workers AI token 413s
+  // still classify as context-overflow.
+  if (
+    input.status !== 429 &&
+    !codes.includes("throttlingexception") &&
+    (codes.includes("request_too_large") || isPayloadTooLarge(text))
+  )
+    return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (
     clientScoped &&
     (codes.includes("context_length_exceeded") ||
       codes.includes("model_context_window_exceeded") ||
-      codes.includes("request_too_large") ||
       // 429 bodies are throttles even when their wording matches an overflow phrase, e.g. Cerebras's
       // "too many tokens processed". Text matching stays on for 4xx and mid-stream errors without a status.
       (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflowMessage(text)))
   )
     return new InvalidRequestError({ ...details, classification: "context-overflow" })
-  if (input.status === 413 || (input.status !== 429 && isPayloadTooLarge(text)))
-    return new InvalidRequestError({ ...details, classification: "payload-too-large" })
+  if (input.status === 413) return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (clientScoped && input.status !== 429 && THINKING_SIGNATURE_TEXT.test(input.message))
     return new InvalidRequestError({ ...details, classification: "invalid-reasoning" })
   if (codes.some((code) => CONTENT_POLICY_CODES.has(code)) || (clientScoped && CONTENT_POLICY_TEXT.test(input.message)))

@@ -298,7 +298,7 @@ const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, si
       }
       if (part.type !== "tool-result" || part.result.type !== "content") continue
       for (const item of part.result.value) {
-        if (item.type === "file") visit(item.mime, item.uri.length)
+        if (item.type === "file") visit(item.mime, item.uri.startsWith("data:") ? item.uri.length : 0)
       }
     }
   }

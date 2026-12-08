@@ -56,13 +56,13 @@ describe("provider error classification", () => {
     ).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
   })
 
-  test("classifies Anthropic request_too_large as recoverable overflow", () => {
+  test("classifies Anthropic request_too_large as payload-too-large", () => {
     expect(
       classifyProviderFailure({
         message: '{"error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}',
         status: 400,
       }),
-    ).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
+    ).toMatchObject({ _tag: "InvalidRequest", classification: "payload-too-large" })
     expect(isContextOverflowMessage("413 status code (no body)")).toBe(true)
   })
 
@@ -97,6 +97,13 @@ describe("provider error classification", () => {
       }),
       classifyProviderFailure({
         message: "Request bodies must be at most 64 MiB. Please reduce the length of the messages or attachments.",
+        rawBody: JSON.stringify({
+          error: {
+            type: "invalid_request_error",
+            code: "context_length_exceeded",
+            message: "Request bodies must be at most 64 MiB. Please reduce the length of the messages or attachments.",
+          },
+        }),
         status: 413,
       }),
       classifyProviderFailure({ message: "Request exceeds the maximum size", status: 400 }),
@@ -150,6 +157,7 @@ describe("provider error classification", () => {
       "The number of image tokens (9000) exceeds the maximum allowed",
       "too many PDF pages: max 100",
       "You've reached your image generation limit.",
+      "You have reached your daily limit of 10 images.",
       "Model supports at most 8192 output tokens",
     ]
     for (const message of nonMediaCount) {
