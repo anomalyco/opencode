@@ -41,7 +41,7 @@ import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
-import { CodeModeJob } from "./job.js"
+import { CodeModeJobRun } from "./job-run.js"
 import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
@@ -980,7 +980,7 @@ export const create = (options: {
           return yield* new ToolError({ message: ServerHandoff.REFUSED })
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
-        const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
+        const runID = (yield* CodeModeJobRun.RunID) ?? `cmr_${Identifier.ascending()}`
         if (options.mode.full && options.mode.repl === true && options.repl !== undefined) {
           const blocks = CodeModeInputBlocks.parse(code)
           if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }

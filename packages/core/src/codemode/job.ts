@@ -6,6 +6,7 @@ import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
+import { CodeModeJobRun } from "./job-run.js"
 import { CodeModeRepl } from "./repl.js"
 import { CodeModeTool } from "./tool.js"
 import { BackgroundResult } from "../session/background-result.js"
@@ -52,13 +53,7 @@ type Run = (context: Tool.Context, execute: Execute, options?: Options) => Retur
 /** Only a session drain can hand off work and report its result. */
 export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob", { defaultValue: () => undefined })
 
-/**
- * The run a Code Mode job owns. Its script uses this instead of a fresh `cmr_` ID, so a handoff's snapshot is found
- * again by the job's ID. Only the job provides it: other blocking work (such as a subagent) must not name a script.
- */
-export const RunID = Context.Reference<string | undefined>("@opencode/CodeModeJob/RunID", {
-  defaultValue: () => undefined,
-})
+export const RunID = CodeModeJobRun.RunID
 
 const textOf = (content: ReadonlyArray<Tool.Content>) =>
   content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
