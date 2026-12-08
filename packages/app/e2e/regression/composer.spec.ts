@@ -490,6 +490,65 @@ for (const action of ["tray", "picker"] as const) {
   })
 }
 
+test("with go_notices, a Go refusal's timeline line keeps Console's step after a reload", async ({ page, context }) => {
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const sessionID = "ses_go_step"
+  const model = { id: "glm-5-go", providerID: "opencode-go" }
+  const goPage = "https://opencode.ai/console/wrk_go/go"
+
+  const message =
+    "Your OpenCode Go subscription has ended. Get it back at https://opencode.ai/console/wrk_go/go?comeback=1."
+
+  // The refusal as the session stored it, so it shows the same after the page reloads.
+  const refused = {
+    id: "msg_go_step_assistant",
+    type: "assistant",
+    agent: "build",
+    model,
+    content: [],
+    finish: "error",
+    error: {
+      type: "provider.go-access",
+      message,
+      status: 403,
+      response: {
+        body: JSON.stringify({
+          error: { type: "permission_error", message },
+          metadata: {
+            workspace: "wrk_go",
+            reason: "ended",
+            product: "go-teams",
+            action: { kind: "renew", url: `${goPage}?comeback=1` },
+          },
+        }),
+      },
+    },
+    time: { created: T0 + 1, completed: T0 + 2 },
+  }
+
+  await openSession(page, {
+    name: "GoStep",
+    flags: { go_notices: true },
+    sessions: [{ id: sessionID, agent: "build", model }],
+    pageMessages: () => ({
+      items: [{ id: "msg_go_step_user", type: "user", text: "Refactor the parser", time: { created: T0 } }, refused],
+    }),
+  })
+
+  const line = page.getByRole("status").filter({ hasText: /^OpenCode Go Teams has ended\./ })
+  const step = line.getByRole("link", { name: "Renew Go Teams", exact: true })
+
+  await expect(step).toHaveAttribute("href", `${goPage}?comeback=1`)
+  await page.reload()
+  await expect(step).toHaveAttribute("href", `${goPage}?comeback=1`)
+
+  const popup = page.waitForEvent("popup")
+
+  await step.click()
+  await expect(await popup).toHaveURL(`${goPage}?comeback=1`)
+})
+
 for (const width of [1440, 1024]) {
   test(`with go_notices at ${width}px, Go's refusals and limits offer the steps OpenCode Console sends in full`, async ({
     page,
@@ -578,7 +637,12 @@ for (const width of [1440, 1024]) {
     }
 
     await unclipped("Go has ended. Your sessions and settings are unchanged.")
-    await expect(page.getByRole("status").filter({ hasText: /^OpenCode Go has ended\.$/ })).toBeVisible()
+    await expect(
+      page
+        .getByRole("status")
+        .filter({ hasText: /^OpenCode Go has ended\./ })
+        .getByRole("link", { name: "Renew Go", exact: true }),
+    ).toHaveAttribute("href", `${goPage}?comeback=1`)
     await expect(page.getByText(message)).toHaveCount(0)
     const renew = page.waitForEvent("popup")
     await tray.getByRole("button", { name: "Renew Go", exact: true }).click()

@@ -1224,7 +1224,12 @@ describe("current session timeline rows", () => {
     {
       name: "default",
       grouped: false,
-      groups: [["context", "read", "grep"], ["part", "agent_1"], ["part", "agent_2"], ["context", "glob", "read_2"]],
+      groups: [
+        ["context", "read", "grep"],
+        ["part", "agent_1"],
+        ["part", "agent_2"],
+        ["context", "glob", "read_2"],
+      ],
     },
     { name: "opted in", grouped: true, groups: [["context", "read", "grep", "agent_1", "agent_2", "glob", "read_2"]] },
   ])("gives each subagent its own row unless subagent grouping is enabled ($name)", (input) => {
@@ -1818,8 +1823,29 @@ describe("current session timeline rows", () => {
     const action = { kind: "renew", url: "https://opencode.ai/console/wrk_go/go?comeback=1" }
 
     expect(refused({ workspace: "wrk_go", reason: "ended", action })).toEqual(
-      new TimelineRow.Error({ userMessageID: "msg_user", text: message, kind: "go-ended" }),
+      new TimelineRow.Error({
+        userMessageID: "msg_user",
+        text: message,
+        kind: "go-ended",
+        goActionKind: "renew",
+        goActionURL: "https://opencode.ai/console/wrk_go/go?comeback=1",
+      }),
     )
+    // The step is kept so the line links it after a reload, but only when it opens OpenCode Console over HTTPS.
+    expect(
+      refused({
+        workspace: "wrk_go",
+        reason: "lapsed",
+        action: { kind: "pay", url: "https://opencode.ai/console/wrk_go/go?pay=next-month" },
+      }),
+    ).toMatchObject({
+      kind: "go-lapsed",
+      goActionKind: "pay",
+      goActionURL: "https://opencode.ai/console/wrk_go/go?pay=next-month",
+    })
+    expect(
+      refused({ workspace: "wrk_go", reason: "ended", action: { kind: "renew", url: "https://example.com/go" } }),
+    ).toEqual(new TimelineRow.Error({ userMessageID: "msg_user", text: message }))
     expect(refused({ workspace: "wrk_go", reason: "lapsed", action })).toMatchObject({ kind: "go-lapsed" })
     expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-teams", action })).toMatchObject({
       kind: "go-ended",

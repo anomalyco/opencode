@@ -18,6 +18,9 @@ export type TurnErrorInfo = {
   readonly goUpgrade?: string
   /** With a Go kind: the refusing plan is Go Teams, which the line names. */
   readonly goTeams?: boolean
+  /** With a Go access kind: the step OpenCode Console offered, kept so the line links it after a reload. */
+  readonly goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+  readonly goActionURL?: string
 }
 
 export type TurnThinkingPlacement = "separate" | "grouped" | "hidden"
@@ -110,7 +113,9 @@ export function sameTurnPhase(a: TurnPhase, b: TurnPhase) {
       a.error.resetAt === b.error.resetAt &&
       a.error.goWindow === b.error.goWindow &&
       a.error.goUpgrade === b.error.goUpgrade &&
-      a.error.goTeams === b.error.goTeams
+      a.error.goTeams === b.error.goTeams &&
+      a.error.goActionKind === b.error.goActionKind &&
+      a.error.goActionURL === b.error.goActionURL
     )
 
   return a.status === b.status

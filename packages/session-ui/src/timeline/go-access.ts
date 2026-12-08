@@ -17,12 +17,19 @@ export function goAccess(message: Pick<SessionMessageAssistant, "error">) {
 
   // Only Go Teams is named, so a Go or Go Plus row reads as before.
   const goTeams = refusal.product === "go-teams" ? true : undefined
+  const kind = refusal.action.kind
 
-  if (refusal.reason === "ended") return { kind: "go-ended" as const, goTeams }
+  // The decoder keeps only an HTTPS link to OpenCode Console; a usage limit's steps belong to the limit line.
+  const step =
+    kind === "renew" || kind === "pay" || kind === "update_payment" || kind === "resume"
+      ? { goActionKind: kind, goActionURL: refusal.action.url }
+      : {}
 
-  if (refusal.reason === "lapsed") return { kind: "go-lapsed" as const, goTeams }
+  if (refusal.reason === "ended") return { kind: "go-ended" as const, goTeams, ...step }
 
-  if (refusal.reason === "paused") return { kind: "go-paused" as const, resetAt: refusal.resumesAt, goTeams }
+  if (refusal.reason === "lapsed") return { kind: "go-lapsed" as const, goTeams, ...step }
+
+  if (refusal.reason === "paused") return { kind: "go-paused" as const, resetAt: refusal.resumesAt, goTeams, ...step }
 
   return {}
 }
@@ -49,6 +56,21 @@ export function goWindowLabel(row: Pick<TurnErrorInfo, "goWindow">, i18n: UiI18n
   if (row.goWindow === "weekly") return i18n.t("ui.sessionTurn.goLimit.window.weekly")
 
   if (row.goWindow === "monthly") return i18n.t("ui.sessionTurn.goLimit.window.monthly")
+
+  return undefined
+}
+
+/** The label of the step a Go access row links, naming Go Teams like the composer's tray. */
+export function goActionLabel(row: Pick<TurnErrorInfo, "goActionKind" | "goTeams">, i18n: UiI18n) {
+  const product = row.goTeams ? "Go Teams" : "Go"
+
+  if (row.goActionKind === "renew") return i18n.t("ui.sessionTurn.goAction.renew", { product })
+
+  if (row.goActionKind === "pay") return i18n.t("ui.sessionTurn.goAction.pay")
+
+  if (row.goActionKind === "update_payment") return i18n.t("ui.sessionTurn.goAction.updatePayment")
+
+  if (row.goActionKind === "resume") return i18n.t("ui.sessionTurn.goAction.resume", { product })
 
   return undefined
 }

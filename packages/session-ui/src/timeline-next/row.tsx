@@ -29,7 +29,7 @@ import { springStyle } from "@opencode/ui/motion/solid"
 import { Dynamic } from "solid-js/web"
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { useData } from "../context"
-import { goAccessLine, goProductName, goWindowLabel } from "../timeline/go-access"
+import { goAccessLine, goActionLabel, goProductName, goWindowLabel } from "../timeline/go-access"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
 import { mediaExperiment } from "../media/experiment"
@@ -1634,6 +1634,16 @@ export function createNextTimelineRowRenderer(input: {
     // offers the step OpenCode Console sent.
     const goAccess = createMemo(() => (data.flag("go_notices") ? goAccessLine(current(), i18n) : undefined))
 
+    // The step stays on the line, so a reload or a dismissed tray still leaves a way to act.
+    const goAction = createMemo(() => {
+      if (goAccess() === undefined) return
+
+      const href = current().goActionURL
+      const label = goActionLabel(current(), i18n)
+
+      return href && label ? { href, label } : undefined
+    })
+
     // A budget pauses paid models, or only the ones it covers, until it resets at the start of a month.
     const budgetLimit = createMemo(() => {
       const kind = current().kind
@@ -1703,6 +1713,22 @@ export function createNextTimelineRowRenderer(input: {
                   class="text-[13px] font-[440] leading-text-compact tracking-[-0.04px] text-v2-text-text-muted"
                 >
                   {text()}
+                  <Show when={goAction()}>
+                    {(action) => (
+                      <>
+                        <span aria-hidden="true">{" · "}</span>
+                        <a
+                          data-action="session-go-step"
+                          href={action().href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="font-[530] text-v2-text-text-base hover:underline focus-visible:underline focus-visible:outline-none"
+                        >
+                          {action().label}
+                        </a>
+                      </>
+                    )}
+                  </Show>
                   <Show when={goUpgrade()}>
                     {(href) => (
                       <>

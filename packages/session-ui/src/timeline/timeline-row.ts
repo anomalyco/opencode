@@ -83,6 +83,8 @@ export namespace TimelineRow {
     goWindow?: "5 hour" | "weekly" | "monthly"
     goUpgrade?: string
     goTeams?: boolean
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+    goActionURL?: string
   }> {}
 
   /** The active turn waits to retry its step: `attempt` counts tries, `next` is when the next one starts. */
@@ -187,7 +189,9 @@ export namespace TimelineRow {
       other.resetAt === row.resetAt &&
       other.goWindow === row.goWindow &&
       other.goUpgrade === row.goUpgrade &&
-      other.goTeams === row.goTeams,
+      other.goTeams === row.goTeams &&
+      other.goActionKind === row.goActionKind &&
+      other.goActionURL === row.goActionURL,
     Retry: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "Retry") &&
       other.attempt === row.attempt &&
@@ -263,6 +267,8 @@ export type TimelineRowMap = {
     goWindow?: "5 hour" | "weekly" | "monthly"
     goUpgrade?: string
     goTeams?: boolean
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+    goActionURL?: string
   }
   CompactionQueued: { userMessageID: string; inboxID: string }
   TurnDiff: { userMessageID: string; messageID: string; from: string; files: readonly string[] }
