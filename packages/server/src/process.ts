@@ -15,13 +15,13 @@ import { hasMachineFileTicketURL, isMachineLinkUpgrade } from "@opencode/protoco
 import { isPairingConnectURL } from "@opencode/protocol/groups/server"
 import { Global } from "@opencode/util/global"
 import { Cause, Context, Effect, Exit, Latch, Layer, Option, Ref, Scope } from "effect"
-import { HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
+import { HttpMiddleware, HttpRouter, HttpServerError, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
 import { NetAddress } from "effect/net"
 import { createServer } from "node:http"
 import { ServerAuth } from "./auth"
 import { isAllowedCorsOrigin } from "./cors"
 import { machinesEnabled } from "./handlers/machine"
-import { authorizedRequest, unauthorizedResponse } from "./middleware/authorization"
+import { isAuthorizedRequest, markAuthorizedRequest, unauthorizedResponse } from "./middleware/authorization"
 import { REDACTED_URL_PARAMS, withoutParentSpan } from "./request-tracing"
 import { RemoteAccess } from "./remote-access"
 import { RequestSite } from "./request-site"
@@ -45,12 +45,49 @@ type App = Effect.Effect<
 
 export type Transform = (app: App) => App
 
+const compressRemote = HttpMiddleware.compression({
+  algorithms: ["gzip", "deflate", "br"],
+  minSize: 4096,
+  levels: { gzip: 1, deflate: 1, br: 1 },
+})
+
+function isDirectLoopback(request: HttpServerRequest.HttpServerRequest) {
+  if (Option.isNone(request.remoteAddress)) return false
+  const address = request.remoteAddress.value
+  if (address !== "127.0.0.1" && address !== "::1" && address !== "::ffff:127.0.0.1") return false
+  const headers = request.headers
+  return (
+    headers["x-forwarded-for"] === undefined &&
+    headers.forwarded === undefined &&
+    headers["cf-connecting-ip"] === undefined &&
+    headers.via === undefined
+  )
+}
+
+const compression = HttpMiddleware.make((app) => {
+  const compressed = compressRemote(app)
+  return Effect.withFiber((fiber) => {
+    const request = Context.getUnsafe(fiber.context, HttpServerRequest.HttpServerRequest)
+    return isDirectLoopback(request) ? app : compressed
+  })
+})
+
 const errorResponseLogger = HttpMiddleware.make((app) =>
-  HttpMiddleware.logger(
-    Effect.tap(app, (response) =>
-      response.status < 400 ? HttpMiddleware.withLoggerDisabled(Effect.void) : Effect.void,
-    ),
-  ),
+  Effect.matchCauseEffect(app, {
+    onSuccess: (response) =>
+      response.status < 400 ? Effect.succeed(response) : HttpMiddleware.logger(Effect.succeed(response)),
+    onFailure: (cause) =>
+      HttpServerError.causeResponse(cause).pipe(
+        Effect.flatMap(([response, stripped]) => {
+          if (response.status < 400) return Effect.failCause(cause)
+          const logged = HttpMiddleware.logger(
+            stripped.reasons.length === 0 ? Effect.succeed(response) : Effect.failCause(stripped),
+          )
+          return Effect.andThen(Effect.exit(logged), Effect.failCause(cause))
+        }),
+        Effect.uninterruptible,
+      ),
+  }),
 )
 
 export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
@@ -86,14 +123,15 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     Global.Path.tmp,
   )
   // Request fibers may continue inbound trace context, but must not inherit the server startup parent.
+  // Omit serve's 2nd middleware arg so untraced requests stay on Effect's single-frame RequestFrame fast path.
   yield* bound.http
     .serve(
       (transform ? transform(app) : app).pipe(
         RequestSite.middleware(options),
-        HttpMiddleware.compression(),
+        compression,
         HttpMiddleware.cors({ allowedOrigins: (origin) => isAllowedCorsOrigin(origin, options), maxAge: 86_400 }),
+        errorResponseLogger,
       ),
-      errorResponseLogger,
     )
     .pipe(
       Effect.provide(NodeHttpServer.layerHttpServices),
@@ -222,15 +260,20 @@ function dispatch(
   const auth = ServerAuth.Config.of({ password: Option.some(password), username: "opencode" })
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
-    const url = rawRequestURL(request.url)
     const state = yield* status.current
     const app = yield* Ref.get(application)
-    const machines = yield* Ref.get(machinesFlag)
     const ready = state.type === "ready" && Option.isSome(app)
-    if (request.method === "GET" && url?.pathname === "/api/info" && !ready) {
-      if (!(yield* authorizedRequest(request, auth))) return unauthorizedResponse(request)
-      return yield* infoResponse(status, version, urls, tmp)
+    if (!ready) {
+      const url = rawRequestURL(request.url)
+      if (request.method === "GET" && url?.pathname === "/api/info") {
+        if (!isAuthorizedRequest(request, auth)) return unauthorizedResponse(request)
+        return yield* infoResponse(status, version, urls, tmp)
+      }
+      if (!(url !== undefined && isPairingConnectURL(url)) && !isAuthorizedRequest(request, auth))
+        return unauthorizedResponse(request)
+      return unavailable(state)
     }
+    const url = needsAuthURL(request) ? rawRequestURL(request.url) : undefined
     const ticket =
       url !== undefined &&
       ((request.method === "GET" &&
@@ -238,19 +281,26 @@ function dispatch(
           hasPersistentPtyConnectTicketURL(url) ||
           hasMcpClientTicketURL(url))) ||
         ((request.method === "GET" || request.method === "HEAD") && hasMachineFileTicketURL(url)))
+    const machineUpgrade = isMachineLinkUpgrade(request) && (yield* Effect.flatten(Ref.get(machinesFlag)))
     if (
       !(url !== undefined && isPairingConnectURL(url)) &&
-      (!ready ||
-        (!ticket &&
-          !hasBrowserTunnelUpgrade(request) &&
-          // With machines off the link's path is an unknown route, and gets this 401 like one.
-          !(isMachineLinkUpgrade(request) && (yield* machines)))) &&
-      !(yield* authorizedRequest(request, auth))
-    )
-      return unauthorizedResponse(request)
-    if (ready) return yield* app.value
-    return unavailable(state)
+      !ticket &&
+      !hasBrowserTunnelUpgrade(request) &&
+      // With machines off the link's path is an unknown route, and gets this 401 like one.
+      !machineUpgrade
+    ) {
+      if (!isAuthorizedRequest(request, auth)) return unauthorizedResponse(request)
+      markAuthorizedRequest(request, auth)
+    }
+    return yield* app.value
   })
+}
+
+function needsAuthURL(request: HttpServerRequest.HttpServerRequest) {
+  const raw = request.url
+  if (raw.startsWith("/auth/connect/")) return true
+  if (request.method !== "GET" && request.method !== "HEAD") return false
+  return raw.includes("?") && (raw.startsWith("/api/pty/") || raw.startsWith("/api/experimental/"))
 }
 
 // Pre-router URL parsing must not normalize `..` or `//host`, nor allow `;` / `#` in the path portion before `?`,

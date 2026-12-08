@@ -94,7 +94,8 @@ it.live("authenticates API requests behind the frontend transform while allowing
     const event = yield* Effect.promise(() =>
       fetch(new URL("/api/event", HttpServer.formatAddress(server.address)), {
         headers: {
-          "accept-encoding": "br",
+          "accept-encoding": "gzip, br",
+          "x-forwarded-for": "203.0.113.10",
           authorization: `Basic ${btoa("opencode:secret")}`,
         },
       }),
@@ -111,19 +112,48 @@ it.live("authenticates API requests behind the frontend transform while allowing
     yield* Effect.promise(() => readUntil(reader, "installation.updated"))
     yield* Effect.promise(() => reader.cancel())
 
-    const missing = yield* Effect.promise(() =>
+    const loopback = yield* Effect.promise(() =>
       fetch(new URL("/missing", HttpServer.formatAddress(server.address)), {
         headers: {
-          "accept-encoding": "br",
+          "accept-encoding": "gzip, br",
           authorization: `Basic ${btoa("opencode:secret")}`,
         },
       }),
     )
-    expect(missing.status).toBe(200)
-    expect(missing.headers.get("content-encoding")).toBe("br")
-    expect(missing.headers.get("content-type")).toBe("text/plain")
-    expect(missing.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
-    expect(yield* Effect.promise(() => missing.text())).toBe(fallback)
+    expect(loopback.status).toBe(200)
+    expect(loopback.headers.get("content-encoding")).toBeNull()
+    expect(loopback.headers.get("content-type")).toBe("text/plain")
+    expect(yield* Effect.promise(() => loopback.text())).toBe(fallback)
+
+    const proxiedGzip = yield* Effect.promise(() =>
+      fetch(new URL("/missing", HttpServer.formatAddress(server.address)), {
+        headers: {
+          "accept-encoding": "gzip, br",
+          "x-forwarded-for": "203.0.113.10",
+          authorization: `Basic ${btoa("opencode:secret")}`,
+        },
+      }),
+    )
+    expect(proxiedGzip.status).toBe(200)
+    expect(proxiedGzip.headers.get("content-encoding")).toBe("gzip")
+    expect(proxiedGzip.headers.get("content-type")).toBe("text/plain")
+    expect(proxiedGzip.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
+    expect(yield* Effect.promise(() => proxiedGzip.text())).toBe(fallback)
+
+    const proxiedBr = yield* Effect.promise(() =>
+      fetch(new URL("/missing", HttpServer.formatAddress(server.address)), {
+        headers: {
+          "accept-encoding": "br",
+          "x-forwarded-for": "203.0.113.10",
+          authorization: `Basic ${btoa("opencode:secret")}`,
+        },
+      }),
+    )
+    expect(proxiedBr.status).toBe(200)
+    expect(proxiedBr.headers.get("content-encoding")).toBe("br")
+    expect(proxiedBr.headers.get("content-type")).toBe("text/plain")
+    expect(proxiedBr.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
+    expect(yield* Effect.promise(() => proxiedBr.text())).toBe(fallback)
 
     yield* Effect.forEach(["/api", "/api/missing", "/openapi.json"], (pathname) =>
       Effect.gen(function* () {
