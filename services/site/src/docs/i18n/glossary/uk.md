@@ -35,6 +35,7 @@
 | model | модель | |
 | embedding / embedding model | ембединг / модель ембедингів | Embeddings API й назви моделей не перекладати |
 | inference | інференс | |
+| batch | пакет | Batch API — англійською; мається на увазі пакет запитів, а не npm-пакет |
 | session | сесія | |
 | tool | інструмент | |
 | skill | навичка | файли `SKILL.md` — без змін |
@@ -79,6 +80,7 @@
 | slash command | слеш-команда | |
 | custom provider | власний провайдер | |
 | gateway | шлюз | Console gateway → шлюз Console |
+| OpenClaw Gateway | Gateway | назва компонента OpenClaw — англійською |
 | usage | використання | |
 | pay-as-you-go | оплата за використання | Назви провайдерів і підписи в UI не змінювати |
 | budget | бюджет | |

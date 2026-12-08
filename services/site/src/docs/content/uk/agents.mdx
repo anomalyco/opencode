@@ -45,11 +45,16 @@ OpenCode шукає проєктні каталоги `.opencode` від пот�
 .opencode/agents/team/reviewer.md  →  team/reviewer
 ```
 
+Щоб явно задати ID агента замість ID, похідного від шляху до файлу, додайте рядкове поле `name` у frontmatter
+Markdown. Запис `agents.<id>` у `opencode.jsonc` має збігатися з тим самим ID, щоб об'єднатися з файлом, або не
+вказуйте `name`, щоб лишити ID, похідний від шляху.
+
 ## Формати
 
 ### Markdown
 
-Frontmatter приймає ті самі поля, що й запис `agents` у конфігурації. Тіло Markdown стає системним промптом агента (`system`):
+Frontmatter приймає ті самі поля, що й запис `agents` у конфігурації, а також необов'язкове рядкове поле `name`, яке
+перевизначає ID агента, похідний від шляху. Тіло Markdown стає системним промптом агента (`system`):
 
 ```md title=".opencode/agents/explainer.md"
 ---

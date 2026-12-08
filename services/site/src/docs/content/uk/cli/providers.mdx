@@ -99,6 +99,8 @@ opencode service unset env ANTHROPIC_API_KEY
   `gcloud auth application-default login` і задайте `GOOGLE_CLOUD_PROJECT`.
 - Azure показує **Microsoft Entra ID (Azure CLI)** як метод підключення, коли встановлено `az`. Спершу виконайте `az login`, а потім
   виберіть цей метод у `/connect` або `auth login azure`.
+- [Claude Agent](/providers#claude-agent) використовує обліковий запис, з яким ви ввійшли в Claude Code. Спершу виконайте `claude auth login`, потім
+  виберіть Claude Agent у `/connect` або виконайте `auth login claude-agent`.
 
 ```bash
 gcloud auth application-default login

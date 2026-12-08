@@ -19,11 +19,11 @@ OpenCode містить каталог провайдерів і моделей 
 ## Go
 
 [OpenCode Go](/console/go) — це необов'язкова підписка на моделі для кодування, перевірені командою OpenCode. Оформіть
-підписку в [Console](https://opencode.ai/console), скопіюйте свій API-ключ, а потім підключіть його як **OpenCode Go**.
+підписку в [Console](https://opencode.ai/console), а потім підключіть свій обліковий запис **OpenCode**.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -188,7 +188,8 @@ claude auth login
 
 ## Тайм-аути
 
-OpenCode чекає до п'яти хвилин на заголовки HTTP-відповіді й до п'ятнадцяти хвилин між частинами потокової відповіді.
+OpenCode чекає до п'яти хвилин на заголовки HTTP-відповіді (десять хвилин для моделей Gemini і DeepSeek) і до
+п'ятнадцяти хвилин між частинами потокової відповіді.
 Щоб змінити ліміт, укажіть кількість мілісекунд у `settings.headerTimeout` або `settings.chunkTimeout` провайдера. Щоб
 вимкнути ліміт, задайте `false`. `settings.timeout` додатково обмежує час від надсилання запиту до завершення відповіді
 й не має значення за замовчуванням. Ці налаштування діють для всього провайдера, а не для окремої моделі чи варіанта.

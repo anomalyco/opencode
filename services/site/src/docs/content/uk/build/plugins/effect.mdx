@@ -881,10 +881,34 @@ effect: (ctx) =>
   }),
 ```
 
+Попросіть у користувача структуровані дані за допомогою `form`. Форма належить сесії, у якій ви її створили: `list`
+повертає її форми, що очікують відповіді, `get` включає поточний стан, а `reply` або `cancel` одноразово завершує її.
+Відповіді перевіряються за полями форми, а `get`, `reply` і `cancel` знаходять лише форми, що належать `sessionID`.
+
+```ts
+effect: (ctx) =>
+  Effect.gen(function* () {
+    const created = yield* ctx.session.create({ title: "Deploy" }).pipe(Effect.orDie)
+    const form = yield* ctx.session.form
+      .create({
+        sessionID: created.id,
+        title: "Deploy target",
+        fields: [{ key: "region", type: "string", required: true }],
+      })
+      .pipe(Effect.orDie)
+    const pending = yield* ctx.session.form.list({ sessionID: created.id }).pipe(Effect.orDie)
+    const detail = yield* ctx.session.form.get({ sessionID: created.id, formID: form.id }).pipe(Effect.orDie)
+    yield* ctx.session.form
+      .reply({ sessionID: created.id, formID: form.id, answer: { region: "us-east-1" } })
+      .pipe(Effect.orDie)
+  }),
+```
+
 Схеми: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
 [`Session.Inbox.User`](/build/api#schema-Session.Inbox.User),
 [`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
-[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info).
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info), [`Form.Info`](/build/api#schema-Form.Info),
+[`Form.Detail`](/build/api#schema-Form.Detail).
 
 ```ts
 type SessionDomain = Pick<
@@ -905,6 +929,7 @@ type SessionDomain = Pick<
   | "move"
   | "wait"
   | "context"
+  | "form"
   | "instructions"
 >
 ```
