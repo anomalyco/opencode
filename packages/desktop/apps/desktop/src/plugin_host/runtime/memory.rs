@@ -283,6 +283,7 @@ pub fn register_reports() {
         let (used, high) = opencode_storage::sqlite_memory();
         format!("sqlite {used} {high}\n")
     });
+    #[cfg(not(target_os = "windows"))]
     procwatch::alloc::sites::contribute("mimalloc-pages", mimalloc_pages);
 }
 
@@ -290,7 +291,7 @@ pub fn register_reports() {
 /// (committed less live) largest first, then `total` and the same for abandoned pages (a thread
 /// that ended; seen only with `MIMALLOC_VISIT_ABANDONED=1`). Read from the dump thread while
 /// others allocate, so a measure, not an exact count.
-#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[allow(unsafe_code)]
 fn mimalloc_pages() -> String {
     #[repr(C)]
@@ -341,27 +342,7 @@ fn mimalloc_pages() -> String {
     out
 }
 
-/// Bytes the OS has committed in `[start, start + len)`.
-#[cfg(all(feature = "alloc-sites", target_os = "windows"))]
-#[allow(unsafe_code)]
-fn os_committed(start: usize, len: usize) -> usize {
-    #[repr(C)]
-    struct Info { base: usize, alloc_base: usize, alloc_protect: u32, partition: u16, size: usize, state: u32, protect: u32, kind: u32 }
-    unsafe extern "system" {
-        fn VirtualQuery(addr: usize, info: *mut Info, len: usize) -> usize;
-    }
-    let (mut at, end, mut sum) = (start, start + len, 0);
-    while at < end {
-        let mut info = Info { base: 0, alloc_base: 0, alloc_protect: 0, partition: 0, size: 0, state: 0, protect: 0, kind: 0 };
-        // SAFETY: VirtualQuery only reads the address space and writes `info`.
-        if unsafe { VirtualQuery(at, &mut info, std::mem::size_of::<Info>()) } == 0 || info.size == 0 { break; }
-        let stop = (info.base + info.size).min(end);
-        if info.state == 0x1000 { sum += stop - at; }
-        at = stop;
-    }
-    sum
-}
-
+/// Bytes the OS has committed in `[start, start + len)` (0 on Unix where `mimalloc_pages` runs).
 #[cfg(all(feature = "alloc-sites", not(target_os = "windows"), not(target_arch = "wasm32")))]
 fn os_committed(_start: usize, _len: usize) -> usize {
     0
@@ -371,7 +352,7 @@ fn os_committed(_start: usize, _len: usize) -> usize {
 /// by kind: `arena-slices <kind> <slices>`, then the map itself as `arena-map` lines. Kinds: p/f/s
 /// pages in use (P/F/S not abandoned), i arena info, m metadata, ~ free and purgeable (committed,
 /// purge scheduled), _ free and committed, . free and reserved only.
-#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "alloc-sites", not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[allow(unsafe_code)]
 fn arena_slices() -> String {
     unsafe extern "C" {

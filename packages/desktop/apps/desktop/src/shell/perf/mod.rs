@@ -15,8 +15,8 @@
 //!   publication triggers on upward `CeilState` step-up so Y-axis labels and `opts.ceil_ms` stay
 //!   atomically synchronized.
 
-// Keep unsafe denied across `shell::perf`; only `process::native::sample_mimalloc_stats` opts in
-// with `#[allow(unsafe_code)]` for version- and size-checked `mi_stats_get` on native builds.
+// Keep unsafe denied across `shell::perf`; only `process::native::mimalloc_stats::sample` opts in
+// with `#[allow(unsafe_code)]` for version- and size-checked `mi_stats_get` on macOS/Linux builds.
 #![deny(unsafe_code)]
 
 pub mod charts;

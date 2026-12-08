@@ -17,44 +17,44 @@ const SWEEP_INTERVAL_SECS: f64 = 30.0;
 
 /// Minimum live-heap drop from the tracked peak since the last forced purge that triggers
 /// `mi_collect(true)` on the active 30-second sweep.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const PURGE_DROP_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Sharp live-heap drop from the tracked peak that shortens the pending 30-second sweep to
 /// [`FAST_DROP_DELAY_SECS`] so freed multi-MiB bursts return to the OS promptly while active.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const FAST_PURGE_DROP_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Debounce delay (seconds) before running an accelerated post-drop sweep.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const FAST_DROP_DELAY_SECS: f64 = 5.0;
 
 /// Minimum interval between accelerated post-drop sweeps across all windows (30 s).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const FAST_DROP_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Expiry for an armed cross-window fast-drop lease if the arming window closes before waking.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const FAST_DROP_ARM_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Growth of OS private retained bytes above the post-purge baseline that accelerates periodic
 /// forced `mi_collect(true)` purges from 120 s (4 sweeps) to 60 s (2 sweeps).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const PURGE_OVERHEAD_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Quantization hysteresis for updating the intra-sweep peak on `poll` so tiny per-frame
 /// allocations do not repeatedly write `PURGE_TRACKER` while multi-MiB bursts are captured.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const PEAK_HYSTERESIS_BYTES: u64 = 1024 * 1024;
 
 /// Forced purge interval (in 30 s sweeps) when OS growth above baseline meets
 /// `PURGE_OVERHEAD_BYTES` (60 s).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const HIGH_OVERHEAD_SWEEPS: u8 = 2;
 
 /// Maximum consecutive 30 s active sweeps before running a periodic forced `mi_collect(true)`
 /// purge even without a sharp live-heap drop (120 s).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 const PERIODIC_PURGE_SWEEPS: u8 = 4;
 
 /// Explicit state machine governing whether an active 30-second sweep performs a soft
@@ -69,8 +69,9 @@ const PERIODIC_PURGE_SWEEPS: u8 = 4;
 /// `baseline_retained` stores OS private footprint/commit sampled right after a forced purge (or
 /// on the first active sweep after start/rest) so static driver/VRAM mappings do not permanently
 /// pin the 60 s high-overhead branch. Windows `HeapCompact(GetProcessHeap(), 0)` stays strictly on
-/// `App::on_rest` and tab close so active frames never lock the process heap (see PR #2496).
-#[cfg(not(target_arch = "wasm32"))]
+/// `App::on_rest` so active frames and tab closes never stall on `SegmentHeap` scavenging
+/// (1.2-6.8 ms vs ~4 us no-op on the legacy NT heap; see PR #2496 and #2685).
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PurgeTracker {
     /// No active heap sample or sweep recorded since start or the last full rest.
@@ -87,14 +88,14 @@ enum PurgeTracker {
     Uncounted { soft_sweeps: u8 },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SweepKind {
     Periodic,
     FastDrop,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[derive(Clone, Copy, Debug)]
 enum PurgeEvent {
     /// Lightweight per-poll live-heap observation from relaxed atomics (zero syscalls).
@@ -109,7 +110,7 @@ enum PurgeEvent {
     FullRest,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PurgeAction {
     None,
@@ -117,7 +118,7 @@ enum PurgeAction {
     Force,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 impl PurgeTracker {
     /// Returns `true` when `step_purge` needs an OS private-memory sample — either to anchor an
     /// unprimed post-rest baseline on sweep 1 or to test overhead on sweeps 2..4 (skipping drops
@@ -143,7 +144,7 @@ impl PurgeTracker {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn step_purge(state: &mut PurgeTracker, event: PurgeEvent) -> PurgeAction {
     match (*state, event) {
         (_, PurgeEvent::FullRest) => { *state = PurgeTracker::Unprimed; PurgeAction::None }
@@ -228,7 +229,7 @@ fn step_purge(state: &mut PurgeTracker, event: PurgeEvent) -> PurgeAction {
 
 /// Process-wide (UI-thread) gate deduplicating accelerated 5 s drop sweeps across windows and
 /// enforcing a 30 s cooldown against sawtooth live-heap rebounds.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[derive(Clone, Copy, Debug)]
 enum FastSweepPhase {
     Ready,
@@ -236,14 +237,14 @@ enum FastSweepPhase {
     Cooling { until: rune::time::Instant },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[derive(Clone, Copy, Debug)]
 struct FastSweepGate {
     epoch: u64,
     phase: FastSweepPhase,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 impl FastSweepGate {
     const fn new() -> Self {
         Self { epoch: 0, phase: FastSweepPhase::Ready }
@@ -274,13 +275,13 @@ impl FastSweepGate {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 thread_local! {
     static PURGE_TRACKER: std::cell::Cell<PurgeTracker> = const { std::cell::Cell::new(PurgeTracker::Unprimed) };
     static FAST_SWEEP: std::cell::Cell<FastSweepGate> = const { std::cell::Cell::new(FastSweepGate::new()) };
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn sample_live_bytes() -> Option<u64> {
     procwatch::alloc::live_bytes().map(|b| u64::try_from(b).unwrap_or(0))
 }
@@ -288,13 +289,13 @@ fn sample_live_bytes() -> Option<u64> {
 /// Private process memory sample: prefers macOS physical footprint, then Windows private commit,
 /// falling back to resident only when neither private counter is exposed (avoiding inflation from
 /// shared DLL working sets).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn sample_os_retained() -> Option<u64> {
     let u = procwatch::usage();
     u.footprint.or(u.private_commit).or(u.resident)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn observe_live_heap() -> bool {
     let Some(live) = sample_live_bytes() else { return false };
     PURGE_TRACKER.with(|cell| {
@@ -308,12 +309,12 @@ fn observe_live_heap() -> bool {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn with_fast_sweep<R>(f: impl FnOnce(&mut FastSweepGate) -> R) -> R {
     FAST_SWEEP.with(|c| { let mut g = c.get(); let r = f(&mut g); c.set(g); r })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn run_active_purge(kind: SweepKind) {
     let live = sample_live_bytes();
     let cur = PURGE_TRACKER.with(std::cell::Cell::get);
@@ -338,7 +339,7 @@ fn run_active_purge(kind: SweepKind) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn note_external_purge() {
     with_fast_sweep(FastSweepGate::cancel_armed);
     let live = sample_live_bytes();
@@ -349,7 +350,7 @@ fn note_external_purge() {
     });
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn note_full_rest() {
     with_fast_sweep(FastSweepGate::cancel_armed);
     PURGE_TRACKER.with(|cell| {
@@ -357,6 +358,54 @@ fn note_full_rest() {
         let _ = step_purge(&mut cur, PurgeEvent::FullRest);
         cell.set(cur);
     });
+}
+
+/// Process-wide (UI-thread) gate for Windows `SegmentHeap` compaction on all-windows idle.
+/// Tracking the two most recent distinct window tags yields exact `max { t : tag != resting }`
+/// across any window count in O(1) space without leaks, and skips back-to-back duplicate compactions.
+#[cfg(target_os = "windows")]
+mod win_compact {
+    use rune::time::Instant;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    const QUIET: Duration = Duration::from_secs(9); // Rune REST_AFTER (10 s) minus 1 s jitter.
+
+    #[derive(Clone, Copy, Default)]
+    enum State {
+        #[default]
+        Compacted,
+        Active { latest: (u64, Instant), prev_other: Option<(u64, Instant)> },
+    }
+    #[derive(Clone, Copy)]
+    enum Event { Poll { tag: u64, now: Instant }, Rest { tag: u64, now: Instant } }
+
+    fn step(state: &mut State, event: Event) -> bool {
+        match (*state, event) {
+            (State::Compacted, Event::Poll { tag, now }) => { *state = State::Active { latest: (tag, now), prev_other: None }; false }
+            (State::Active { latest, prev_other }, Event::Poll { tag, now }) => {
+                let prev_other = if latest.0 == tag { prev_other } else { Some(latest) };
+                *state = State::Active { latest: (tag, now), prev_other };
+                false
+            }
+            (State::Compacted, Event::Rest { .. }) => false,
+            (State::Active { latest, prev_other }, Event::Rest { tag, now }) => {
+                let other = if latest.0 == tag { prev_other } else { Some(latest) };
+                let quiet = other.is_none_or(|(_, at)| now.saturating_duration_since(at) >= QUIET);
+                if quiet { *state = State::Compacted; }
+                quiet
+            }
+        }
+    }
+
+    thread_local! { static GATE: Cell<State> = const { Cell::new(State::Compacted) }; }
+
+    pub(super) fn on_event(id: &str, rest: bool) -> bool {
+        let tag = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        let now = rune::time::now();
+        let ev = if rest { Event::Rest { tag, now } } else { Event::Poll { tag, now } };
+        GATE.with(|c| { let mut s = c.get(); let run = step(&mut s, ev); c.set(s); run })
+    }
 }
 
 /// Explicit state machine for the periodic quiet memory sweep.
@@ -368,13 +417,13 @@ pub(crate) enum MemorySweep {
     /// Normal 30-second periodic sweep armed.
     Scheduled { due: f64 },
     /// Accelerated post-drop sweep armed after a sharp live-heap drop (>= 16 MiB).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     DropScheduled { due: f64, epoch: u64 },
 }
 
 enum SweepEvent {
     Poll { now: f64, active: bool },
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     SharpDrop { now: f64, epoch: u64 },
     Rested,
 }
@@ -383,7 +432,7 @@ enum SweepEffect {
     None,
     Schedule(f64),
     Run { reschedule: Option<f64> },
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     RunFastDrop { epoch: u64, reschedule: Option<f64> },
 }
 
@@ -409,21 +458,21 @@ fn step_sweep(state: &mut MemorySweep, event: SweepEvent) -> SweepEffect {
         (MemorySweep::Scheduled { due }, SweepEvent::Poll { now, active }) if now + 1e-6 >= due => {
             SweepEffect::Run { reschedule: finish_due(state, now, active) }
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
         (MemorySweep::DropScheduled { due, epoch }, SweepEvent::Poll { now, active }) if now + 1e-6 >= due => {
             SweepEffect::RunFastDrop { epoch, reschedule: finish_due(state, now, active) }
         }
         // Already armed on Rune's clock; do not re-push a new wake deadline on every poll.
         (MemorySweep::Scheduled { .. }, SweepEvent::Poll { .. }) => SweepEffect::None,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
         (MemorySweep::DropScheduled { .. }, SweepEvent::Poll { .. }) => SweepEffect::None,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
         (MemorySweep::Scheduled { due }, SweepEvent::SharpDrop { now, epoch }) if now + FAST_DROP_DELAY_SECS + 1e-6 < due => {
             let fast_due = now + FAST_DROP_DELAY_SECS;
             *state = MemorySweep::DropScheduled { due: fast_due, epoch };
             SweepEffect::Schedule(fast_due)
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
         (_, SweepEvent::SharpDrop { .. }) => SweepEffect::None,
         (_, SweepEvent::Rested) => {
             *state = MemorySweep::Rested;
@@ -439,12 +488,14 @@ pub(crate) static SWEEP: opencode_kernel::Slot<MemorySweep> = opencode_kernel::S
 /// `mimalloc` purging (without Windows `HeapCompact`) while active without forcing a redraw or
 /// re-arming periodic wakes once rested.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
+    #[cfg(target_os = "windows")]
+    let _ = win_compact::on_event(&Tracked::untracked(&s.window).id, false);
     let now = *s.clock;
     let active = changed || !s.running.is_empty();
     let prev = s.kernel.slots.try_untracked(&SWEEP).copied().unwrap_or_default();
     let mut next = prev;
     let effect = step_sweep(&mut next, SweepEvent::Poll { now, active });
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     let effect = if (active || !matches!(prev, MemorySweep::Rested))
         && observe_live_heap()
         && matches!(effect, SweepEffect::None)
@@ -463,11 +514,11 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
         SweepEffect::Schedule(due) => tx.wake_at(due),
         SweepEffect::Run { reschedule } => {
             sweep_all(s, false);
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
             run_active_purge(SweepKind::Periodic);
             if let Some(due) = reschedule { tx.wake_at(due); }
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
         SweepEffect::RunFastDrop { epoch, reschedule } => {
             if with_fast_sweep(|g| g.claim(epoch, rune::time::now())) {
                 sweep_all(s, false);
@@ -488,10 +539,14 @@ pub(crate) fn rest_all(s: &mut App, _: &mut rune::Tx) -> bool {
         *s.kernel.slots.get_or_default(&SWEEP) = next;
     }
     sweep_all(s, true);
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     {
         crate::purge_free_pages();
         note_full_rest();
+    }
+    #[cfg(target_os = "windows")]
+    if win_compact::on_event(&Tracked::untracked(&s.window).id, true) {
+        crate::purge_free_pages();
     }
     crate::shell::perf::on_rest(s);
     false
@@ -570,9 +625,11 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
     if !other_unreported && !dropped_ids.is_empty() {
         retain_global_user_messages(s);
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     {
-        crate::purge_free_pages();
+        // Windows skips tab-close compaction (`HeapCompact` runs only on all-windows-idle `on_rest`).
+        // On macOS/Linux, `collect_thread_heap()` runs `mi_collect(true)`, matching `purge_free_pages()`.
+        crate::collect_thread_heap();
         note_external_purge();
     }
 }

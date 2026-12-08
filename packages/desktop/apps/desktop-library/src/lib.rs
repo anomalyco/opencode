@@ -7,11 +7,17 @@
 //! the code of the one-file exe that `cargo run` and the other platforms build.
 #![cfg(windows)]
 
-/// Counts each thread's allocations for the frame diagnostics and the benchmarks, over mimalloc
-/// (as `apps/desktop/src/main.rs`).
+/// Counts each thread's allocations for the frame diagnostics and the benchmarks, over the
+/// Windows system heap (`SegmentHeap` via `<heapType>SegmentHeap</heapType>` in
+/// `apps/desktop/assets/windows/app.manifest`, merged in #2685 and embedded by
+/// `apps/desktop-thin/build.rs` into the host `opencode-desktop.exe` that loads this DLL, so the
+/// process heap is `SegmentHeap`, `sig=0xddeeddee` — matching `apps/desktop/src/main.rs`).
+///
+/// Escape hatch: re-add `mimalloc` in `apps/desktop-library/Cargo.toml` (and `apps/desktop/Cargo.toml`)
+/// and swap `std::alloc::System` back to `mimalloc::MiMalloc` here and in `apps/desktop/src/main.rs`.
 #[global_allocator]
-static ALLOC: procwatch::alloc::Counting<opencode_desktop::OomGuard<mimalloc::MiMalloc>> =
-    procwatch::alloc::Counting::new(opencode_desktop::OomGuard(mimalloc::MiMalloc));
+static ALLOC: procwatch::alloc::Counting<opencode_desktop::OomGuard<std::alloc::System>> =
+    procwatch::alloc::Counting::new(opencode_desktop::OomGuard(std::alloc::System));
 
 /// Runs the app on the calling thread, which must be the process's first; returns when the app
 /// does (most exits end the process from inside).

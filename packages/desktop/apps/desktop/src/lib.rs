@@ -6,7 +6,7 @@
 /// commits a page only as blocks are carved from it. Every thread that allocates holds such pages
 /// for its size classes, mostly untouched: on Home this is 60-75 MB of commit charge that is never
 /// written (private bytes ~205 MB to ~145 MB, the private working set unchanged).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[allow(unsafe_code)]
 fn commit_pages_on_demand() {
     unsafe extern "C" {
@@ -16,14 +16,9 @@ fn commit_pages_on_demand() {
     // Verified against vendor/libmimalloc-sys/c_src/mimalloc/v3/include/mimalloc.h (3.3):
     //   15 = mi_option_purge_delay (line 455; default 1000 ms -> 250 ms for faster OS decommit)
     //   40 = mi_option_page_commit_on_demand (line 480; 1 = commit pages in 16 KiB steps on demand)
-    //   45 = mi_option_arena_max_object_size (line 485; KiB per v3/src/options.c:188; default 2 GiB
-    //        -> 4096 KiB = 4 MiB = MI_LARGE_PAGE_SIZE, Windows-only): 4 MiB pooled MI_LARGE_PAGE_SIZE
-    //        pages remain in the arena, while singletons whose payload + mi_page_info_size() exceeds
-    //        4 MiB (including exact 4 MiB payloads) go directly to VirtualAlloc and free immediately
-    //        instead of spawning a second 1 GiB arena. Left at default on Linux/macOS where OS
-    //        granularity (4/16 KiB) < 64 KiB alignment climbs `_mi_os_get_aligned_hint` monotonically
-    //        up to 30 TiB and allocates permanent 64 KiB `page-map` submaps (v3/src/page-map.c:321-355);
-    //        Windows has 64 KiB granularity (NULL hint), so freed OS mappings reuse VA cleanly.
+    // Leave `mi_option_arena_max_object_size` (45, line 485) at its default on Linux/macOS where OS
+    // granularity (4/16 KiB) < 64 KiB alignment climbs `_mi_os_get_aligned_hint` monotonically up
+    // to 30 TiB and allocates permanent 64 KiB `page-map` submaps (v3/src/page-map.c:321-355).
     // Leave `mi_option_page_reclaim_on_free` (35, line 475) at its upstream default of 0: empty
     // abandoned pages are still freed unconditionally in `v3/src/free.c:382`, while setting it to 1
     // eagerly pulls up to 32 partially-live foreign worker pages per small/medium size class into the
@@ -36,9 +31,6 @@ fn commit_pages_on_demand() {
         if mi_version() / 100 == 303 {
             mi_option_set(15, 250);
             mi_option_set(40, 1);
-            if cfg!(windows) {
-                mi_option_set(45, 4096);
-            }
         }
     }
     // Drain long-lived worker thread heaps before they park idle so temporary JSON/HTTP/SQLite/
@@ -51,11 +43,18 @@ fn commit_pages_on_demand() {
     opencode_plugin_runtime::tasks::configure_on_idle(collect_thread_heap);
 }
 
+/// No-op on Windows: `std::alloc::System` runs on `SegmentHeap` (via
+/// `<heapType>SegmentHeap</heapType>` in `apps/desktop/assets/windows/app.manifest`, merged in
+/// #2685 and embedded by both `apps/desktop/build.rs` and `apps/desktop-thin/build.rs`), which
+/// commits and scavenges individual 4 KiB OS pages automatically across threads.
+#[cfg(target_os = "windows")]
+fn commit_pages_on_demand() {}
+
 /// Collects the calling thread's mimalloc heap (`mi_collect(true)`, including full-page
-/// cross-thread frees and retired pages) and purges free arena slices back to the OS without
-/// taking the Windows process-heap lock (`HeapCompact`). Called by long-lived worker threads
-/// before parking and by active 30-second sweeps on heap drops or periodic overhead intervals.
-#[cfg(not(target_arch = "wasm32"))]
+/// cross-thread frees and retired pages) and purges free arena slices back to the OS on macOS
+/// and Linux. Called by long-lived worker threads before parking, on tab close, and by active
+/// 30-second sweeps on heap drops or periodic overhead intervals.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[allow(unsafe_code)]
 pub(crate) fn collect_thread_heap() {
     unsafe extern "C" {
@@ -65,10 +64,14 @@ pub(crate) fn collect_thread_heap() {
     unsafe { mi_collect(true) }
 }
 
-/// Non-forced mimalloc thread-heap collection (`mi_collect(false)`) for active periodic sweeps:
-/// reclaims abandoned segments without synchronously purging OS pages or locking the Windows
-/// process heap on the UI thread.
-#[cfg(not(target_arch = "wasm32"))]
+/// No-op on Windows: `SegmentHeap` scavenges individual 4 KiB pages automatically across threads
+/// without per-thread collection or taking the process-heap lock (`HeapCompact`).
+#[cfg(target_os = "windows")]
+pub(crate) fn collect_thread_heap() {}
+
+/// Non-forced mimalloc thread-heap collection (`mi_collect(false)`) for active periodic sweeps
+/// on macOS and Linux: reclaims abandoned segments without synchronously purging OS pages.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 #[allow(unsafe_code)]
 pub(crate) fn purge_free_pages_soft() {
     unsafe extern "C" {
@@ -78,19 +81,26 @@ pub(crate) fn purge_free_pages_soft() {
     unsafe { mi_collect(false) }
 }
 
-/// `App::rest`: mimalloc collects this thread's heap and purges every free page now; on Windows
-/// the process heap compacts too. (On Linux/glibc, Rune's own rest trim reclaims C-library arenas
-/// off the UI thread via `App::trim_c_heap_at_rest(true)`.)
+/// No-op on Windows: `SegmentHeap` scavenges during active streaming; `HeapCompact` stays
+/// strictly on `App::on_rest` (`purge_free_pages`) so active 30 s sweeps never stall the UI thread.
+#[cfg(target_os = "windows")]
+pub(crate) fn purge_free_pages_soft() {}
+
+/// `App::rest`: on macOS and Linux, mimalloc collects this thread's heap and purges every free
+/// page now; on Windows, `HeapCompact(GetProcessHeap(), 0)` compacts the `SegmentHeap` process
+/// heap (Rust allocations plus UI Automation, COM, and the D3D runtime). (On Linux/glibc, Rune's
+/// own rest trim reclaims C-library arenas off the UI thread via `App::trim_c_heap_at_rest(true)`.)
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(unsafe_code)]
 pub(crate) fn purge_free_pages() {
     collect_thread_heap();
-    // The process heap (UI Automation, COM, the D3D runtime and driver) keeps freed pages
-    // committed; compacting it gives its large free blocks back.
     #[cfg(windows)]
+    #[allow(unsafe_code)]
     // SAFETY: the process heap lives as long as the process; HeapCompact takes its lock.
     unsafe {
-        windows_sys::Win32::System::Memory::HeapCompact(windows_sys::Win32::System::Memory::GetProcessHeap(), 0);
+        windows_sys::Win32::System::Memory::HeapCompact(
+            windows_sys::Win32::System::Memory::GetProcessHeap(),
+            0,
+        );
     }
 }
 
@@ -360,8 +370,8 @@ fn quit_last() {
 /// Runs the native desktop application entrypoint.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native() {
-    // Configure mimalloc before any `run_native` helper allocates on the main thread so initial
-    // small pages commit in 16 KiB steps on demand instead of eager 64 KiB.
+    // Configure mimalloc on macOS/Linux before any `run_native` helper allocates on the main
+    // thread so initial small pages commit in 16 KiB steps on demand (no-op on Windows SegmentHeap).
     commit_pages_on_demand();
     // Before anything is started: what this process starts doesn't inherit the installer's layer.
     #[cfg(windows)]

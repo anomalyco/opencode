@@ -3250,7 +3250,6 @@ dependencies = [
 name = "opencode-desktop-library"
 version = "0.0.1"
 dependencies = [
- "mimalloc",
  "opencode-desktop",
  "procwatch",
  "win-install",
