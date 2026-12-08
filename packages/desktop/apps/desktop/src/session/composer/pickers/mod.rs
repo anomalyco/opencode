@@ -54,7 +54,7 @@ impl PickerHost for App {
     fn picker_changed(&mut self, scope: &str) {
         saved::save(self, scope);
     }
-    fn picker_show_agent(&self) -> bool {
+    fn picker_agent_enabled(&self) -> bool {
         self.settings.show_agent || self.subagent_page().is_some()
     }
     fn picker_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -229,9 +229,9 @@ impl App {
         if !confirmed.model.id.is_empty() {
             self.composer_ext.pickers.confirm_switched(sid, &confirmed.model);
         }
-        let show_agent = self.settings.show_agent || self.session(sid).is_some_and(|s| s.parent.is_some());
+        let agent_enabled = self.settings.show_agent || self.session(sid).is_some_and(|s| s.parent.is_some());
         let pickers = &self.composer_ext.pickers;
-        let agent = pickers.effective_agent(&confirmed.agent, show_agent);
+        let agent = pickers.effective_agent(&confirmed.agent, agent_enabled);
         let landed = pickers.selections.get(sid).is_some_and(|held| {
             let resolved = pickers.resolve_selection(held.clone());
             resolved.agent == agent && same_model(&resolved.model, &confirmed.model)

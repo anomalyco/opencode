@@ -561,7 +561,7 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     } else {
         model::effort_label(&model.variant)
     };
-    let agent = (s.settings.show_agent || s.subagent_page().is_some()).then(|| model::capitalize(&selected.agent));
+    let agent = s.picker_show_agent().then(|| model::capitalize(&selected.agent));
     let model_name = s.composer_ext.pickers.model_name(&model);
     let provider = s.composer_ext.pickers.provider_label(&model);
     // What the model's button measures to: the provider, its slash's 6 pt either side, the name.

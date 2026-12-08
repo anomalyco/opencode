@@ -44,6 +44,7 @@ fn toggle(s: &mut App, tx: &mut Play<App>) {
 fn start(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     s.settings.show_agent = true;
+    s.composer_ext.pickers.load_agents(&serde_json::json!([{ "id": "build" }, { "id": "plan" }, { "id": "review" }]));
     s.close_picker(false);
     if s.fixture_run.variant == 2 {
         s.diag.knobs.apply(&super::motion::GROUP, "Grow and shrink");

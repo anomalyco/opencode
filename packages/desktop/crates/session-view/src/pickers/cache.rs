@@ -173,6 +173,7 @@ impl Shrinkable for ParsedModels {
 struct ParsedAgents {
     agents: Vec<String>,
     agent_models: HashMap<String, ModelRef>,
+    has_custom_agent: bool,
 }
 
 impl Shrinkable for ParsedAgents {
@@ -386,8 +387,8 @@ impl Pickers {
         if self.try_apply_cached_agents(content_id) {
             return;
         }
-        let (agents, agent_models) = parse_agents_parts(agents);
-        self.install_agents(content_id, ParsedAgents { agents, agent_models });
+        let (agents, agent_models, has_custom_agent) = parse_agents_parts(agents);
+        self.install_agents(content_id, ParsedAgents { agents, agent_models, has_custom_agent });
     }
 
     fn install_agents(&mut self, content_id: u64, next: ParsedAgents) {
@@ -396,6 +397,7 @@ impl Pickers {
         let prev = ParsedAgents {
             agents: std::mem::replace(&mut cat.agents, next.agents),
             agent_models: std::mem::replace(&mut cat.agent_models, next.agent_models),
+            has_custom_agent: std::mem::replace(&mut cat.has_custom_agent, next.has_custom_agent),
         };
         if prev_cid != 0 {
             cat.cache.agents.insert(prev_cid, global_agents().intern(prev_cid, prev));

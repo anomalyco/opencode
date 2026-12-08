@@ -58,9 +58,18 @@ pub trait PickerHost: ComposerHost {
     /// The picks kept for `scope` changed: a host that keeps them across a relaunch writes
     /// them (`selection-machine.ts` `persist.write`).
     fn picker_changed(&mut self, _scope: &str) {}
+    /// Whether switching agents is enabled by host settings (even while `Build` is hidden).
+    fn picker_agent_enabled(&self) -> bool {
+        true
+    }
     /// Whether the toolbar shows the agent's picker.
     fn picker_show_agent(&self) -> bool {
-        true
+        self.picker_subagent().is_some()
+            || (self.picker_agent_enabled()
+                && self.pickers().should_show_agent(
+                    &self.picker_scope(),
+                    self.picker_running().as_ref().map(|i| i.agent.as_str()),
+                ))
     }
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
@@ -108,7 +117,7 @@ pub trait PickerHost: ComposerHost {
     fn durable(&self) -> Selection {
         let pk = self.pickers();
         let info = self.picker_running();
-        let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_show_agent()).to_owned();
+        let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_agent_enabled()).to_owned();
         if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
             return Selection { model, agent, effort: Effort::Chosen };
         }
@@ -272,8 +281,12 @@ pub trait PickerHost: ComposerHost {
                 tx.focus(key, ring);
             }
             menu::Effect::ReturnTrigger { key, ring } => {
-                self.composer_edit_mut().focused = false;
-                tx.return_focus(key, ring);
+                if key == Kind::Agent.key() && !self.picker_show_agent() {
+                    self.composer_edit_mut().focused = true;
+                } else {
+                    self.composer_edit_mut().focused = false;
+                    tx.return_focus(key, ring);
+                }
             }
             menu::Effect::FocusComposer => {
                 self.composer_edit_mut().focused = true;
@@ -684,8 +697,8 @@ fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use crate::keymap::Bind;
     if Bind::Model.matches_tx(ev, tx) { s.open_picker_with(Kind::Model, menu::Gesture::Keyboard(menu::EntryFocus::First), tx); return true; }
     let cycle = match () {
-        _ if Bind::Agent.matches_tx(ev, tx) => Some((Kind::Agent, false)),
-        _ if Bind::AgentBack.matches_tx(ev, tx) => Some((Kind::Agent, true)),
+        _ if Bind::Agent.matches_tx(ev, tx) && s.picker_agent_enabled() => Some((Kind::Agent, false)),
+        _ if Bind::AgentBack.matches_tx(ev, tx) && s.picker_agent_enabled() => Some((Kind::Agent, true)),
         _ if Bind::Variant.matches_tx(ev, tx) && s.has_effort() => Some((Kind::Effort, false)),
         _ => None,
     };
