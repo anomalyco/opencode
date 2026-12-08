@@ -201,6 +201,8 @@ fn a_spinner_out_of_sight_costs_no_frames_and_no_wakeups() {
     for case in ["another session", "animations off", "a dialog beside it"] {
         let h = mount_with(json!({ "enabled": false }), true, &["ses_a"]);
         settle(&h);
+        // The footer asks the terminal for its cell size for three seconds.
+        h.app.advance(Duration::from_secs(3));
         let shown = h.app.idle(Duration::from_secs(1));
         assert!((25..=26).contains(&shown.frames) && shown.wakeups <= shown.frames + 1, "{case}: shown {shown:?}");
         match case {

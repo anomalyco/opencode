@@ -21,33 +21,19 @@ pub fn plugin() -> abi::Plugin {
 
 const ROOT: &str = "footer";
 
-/// The setting the host answers with the `quiet-chrome` experiment.
-const QUIET: &str = "experimental.quiet-chrome";
 /// The context percent shows from here, in the warning role.
 const NEAR: i64 = 80;
 /// The context percent takes the error role from here.
 const FULL: i64 = 95;
 /// The ring filled by quarters, each one cell wide.
 const RING: [char; 5] = ['○', '◔', '◑', '◕', '●'];
-/// The Nerd Font circle slices (`md-circle_slice`): an empty ring, then eighths from 12 o'clock.
-const SLICES: [char; 9] = [
-    '\u{F0766}',
-    '\u{F0A9E}',
-    '\u{F0A9F}',
-    '\u{F0AA0}',
-    '\u{F0AA1}',
-    '\u{F0AA2}',
-    '\u{F0AA3}',
-    '\u{F0AA4}',
-    '\u{F0AA5}',
-];
 /// A kitty graphics Unicode placeholder for row 0 and column 0 of an image, one cell wide.
 const PLACEHOLDER: &str = "\u{10EEEE}\u{0305}\u{0305}";
-/// The setting that picks how the ring is drawn, as the host resolves it.
+/// What the host answers with how this terminal can draw the ring.
 const RING_STYLE: &str = "session.context_ring";
 /// The indicator keeps its cost from this terminal width.
 const NARROW: u16 = 60;
-/// The setting that shows the session's cost in the quiet footer.
+/// The setting that shows the session's cost beside the tokens.
 const COST: &str = "session.footer_cost";
 /// The indicator's node, whose hover shows its numbers in words.
 const INDICATOR: &str = "indicator";
@@ -89,7 +75,7 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         }
     });
     setup.surface(surface);
-    // Learns where the sidebar shows, so the quiet indicator does not repeat its numbers; it draws nothing.
+    // Learns where the sidebar shows, so the indicator does not repeat its numbers; it draws nothing.
     let waker = setup.waker();
     let probe = Surface::new("sidebar", Place::Slot(Placement::append(slot::SIDEBAR_CONTENT)), |cx| {
         match cx.input.changed.all {
@@ -98,7 +84,7 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         }
     })
     .mounts()
-    .on(move |host, event| {
+    .on(move |_, event| {
         if let Event::Mount { mounted, slot: Some(SlotInput { session_id: Some(session), .. }), .. } = event {
             let mut sessions = sidebars.borrow_mut();
             match sessions.iter().position(|open| open == session) {
@@ -106,7 +92,7 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
                 _ if *mounted => sessions.push(session.clone()),
                 _ => {}
             }
-            if let Some(waker) = waker.as_ref().filter(|_| host.setting(QUIET) == Some(serde_json::Value::Bool(true))) {
+            if let Some(waker) = &waker {
                 waker.wake();
             }
         }
@@ -148,11 +134,11 @@ struct Model {
     hints: bool,
     /// The session pane owns the input; the hints read as disabled while a right pane has it.
     interactive: bool,
-    /// The `quiet-chrome` experiment: the compact indicator, and the items parted by two spaces.
-    quiet: bool,
-    /// Quiet, the sidebar shows the session's usage, so the indicator keeps only its ring.
+    /// The prompt is the home screen's, whose hints show by the terminal's width alone.
+    home: bool,
+    /// The sidebar shows the session's usage, so the indicator keeps only its ring.
     sidebar: bool,
-    /// Quiet, the user chose to see the session's cost beside the tokens.
+    /// The user chose to see the session's cost beside the tokens.
     cost: bool,
     /// The pointer is on the indicator, which then says its numbers in words.
     hovered: bool,
@@ -167,7 +153,6 @@ struct Model {
 enum Glyphs {
     #[default]
     Quarters,
-    Slices,
     /// A pixel ring of a cell this many pixels wide and tall, placed by OpenTUI; quarters wherever no image shows.
     Pixels(u16, u16),
     /// A pixel ring of a cell this many pixels wide and tall as a kitty graphics Unicode placeholder, whose image the
@@ -182,7 +167,6 @@ impl Glyphs {
         let setting = read.setting(RING_STYLE);
         let cell = |value: &serde_json::Value| Some((value.get(0)?.as_u64()? as u16, value.get(1)?.as_u64()? as u16));
         match setting.as_ref() {
-            Some(value) if value.as_str() == Some("slices") => Glyphs::Slices,
             Some(value) => match (value.get("pixels").and_then(cell), value.get("placeholders").and_then(cell)) {
                 (Some((width, height)), _) => Glyphs::Pixels(width, height),
                 (_, Some((width, height))) => Glyphs::Placeholders(width, height),
@@ -192,11 +176,10 @@ impl Glyphs {
         }
     }
 
-    /// The ring for `percent`: a glyph rounded to the nearest step the set has, or the placeholder of its image.
+    /// The ring for `percent`: the glyph of the nearest quarter, or the placeholder of its image.
     fn ring(self, percent: i64) -> Span {
         match self {
             Glyphs::Quarters | Glyphs::Pixels(..) | Glyphs::Placeholders(..) => Span::new(ring(percent).to_string()),
-            Glyphs::Slices => Span::new(SLICES[((percent.clamp(0, 100) * 8 + 50) / 100) as usize].to_string()),
             // The foreground's true colour is the image id.
             Glyphs::Placeholder(id) => {
                 Span::new(PLACEHOLDER).fg(abi::Rgba::new((id >> 16) as u8, (id >> 8) as u8, id as u8, 255))
@@ -239,8 +222,6 @@ impl Footer {
             let last = self.last.get_or_insert_with(|| Last::new(session));
             self.printed = last.update(read, changed, fresh);
         }
-        // Quiet chrome is for a session; the home screen's footer stays as it is.
-        let quiet = input.session_id.is_some() && read.setting(QUIET) == Some(serde_json::Value::Bool(true));
         let last = self.last.as_ref();
         let live = last.is_some_and(|last| last.scripts + last.running + last.shells > 0);
         let model = Model {
@@ -260,22 +241,21 @@ impl Footer {
             },
             hints: self.hints,
             interactive: read.interactive(),
-            quiet,
-            sidebar: quiet
-                && input.session_id.as_ref().is_some_and(|session| sidebars.borrow().contains(session))
+            home: input.session_id.is_none(),
+            sidebar: input.session_id.as_ref().is_some_and(|session| sidebars.borrow().contains(session))
                 && read
                     .plugins()
                     .iter()
                     .any(|plugin| plugin.id == CONTEXT && plugin.status == abi::PluginStatus::Active),
-            cost: quiet && read.setting(COST) == Some(serde_json::Value::Bool(true)),
-            hovered: quiet && hovered,
+            cost: read.setting(COST) == Some(serde_json::Value::Bool(true)),
+            hovered,
             glyphs: match Glyphs::read(read) {
                 // The host sends the image of this percent in the ring's colour and names its id.
                 Glyphs::Placeholders(..) => self
                     .printed
                     .and_then(|(usage, _)| usage?.percent)
                     .and_then(|percent| {
-                        let color = read.color(role(percent).unwrap_or(PIE_ROLES[usize::from(quiet && hovered)]))?;
+                        let color = read.color(role(percent).unwrap_or(PIE_ROLES[usize::from(hovered)]))?;
                         let abi::Rgba { r, g, b, a } = color;
                         let name =
                             format!("{RING_STYLE}.image.{}.#{r:02x}{g:02x}{b:02x}{a:02x}", percent.clamp(0, 100));
@@ -284,7 +264,7 @@ impl Footer {
                     .unwrap_or(Glyphs::Quarters),
                 glyphs => glyphs,
             },
-            pie: pie(self.printed.and_then(|(usage, _)| usage?.percent), quiet && hovered),
+            pie: pie(self.printed.and_then(|(usage, _)| usage?.percent), hovered),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
             return kept(ROOT);
@@ -312,9 +292,9 @@ fn view(model: &Model, session: &str) -> Node {
             .into_iter()
             .flatten()
             .collect();
-    // Quiet, two spaces part the items, as the row's own gap does.
-    let separator = if model.quiet { "  " } else { " · " };
-    // Quiet, the palette hint keeps its place before the indicator does: the indicator gets the room the live items
+    // Two spaces part the items, as the row's own gap does.
+    let separator = "  ";
+    // The palette hint keeps its place before the indicator does: the indicator gets the room the live items
     // and the hint leave. The live items keep theirs, and the hint goes only when it cannot fit beside them.
     // `prompt.hints` off hides both shortcut hints.
     let commands = model.keys.commands.as_ref().filter(|_| model.hints);
@@ -323,27 +303,11 @@ fn view(model: &Model, session: &str) -> Node {
     let budget = room(model.width).saturating_sub(if live_width > 0 { live_width + 2 } else { 0 });
     let hint_fits = commands.is_some() && hint_width <= budget;
     let usage_room = if hint_fits { budget.saturating_sub(hint_width + 2) } else { budget };
-    let numbers: Vec<Span> = match (model.usage, model.quiet) {
-        (None, _) => Vec::new(),
-        (Some((usage, cost)), true) => {
-            fitted_in(usage, cost, model.width, usage_room, model.sidebar, model.cost, model.glyphs)
-        }
-        (Some((usage, cost)), false) => {
-            let parts: Vec<String> =
-                [usage.map(format_usage), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
-            vec![Span::new(parts.join(" · ")).fg("text.muted")]
-        }
-    };
-    let printed: String = numbers.iter().map(|span| span.text.as_str()).collect();
-    let (usage, shortcuts) = match printed.is_empty() {
-        _ if model.quiet => (!printed.is_empty(), hint_fits),
-        true => (false, model.hints && model.width >= 44),
-        false => layout(
-            i64::from(model.width) - 8,
-            std::slice::from_ref(&printed),
-            commands.map(|key| format!("{key} commands")).as_slice(),
-        ),
-    };
+    let numbers = model.usage.map_or_else(Vec::new, |(usage, cost)| {
+        fitted_in(usage, cost, model.width, usage_room, model.sidebar, model.cost, model.glyphs)
+    });
+    let usage = !numbers.is_empty();
+    let shortcuts = if model.home { model.hints && model.width >= 44 } else { hint_fits };
     let details = model.prompt.show_details;
     let hint = |key: &str, label: &str| match model.interactive {
         true => text(vec![Span::new(format!("{key} ")).fg("text.base"), Span::new(label).fg("text.muted")]),
@@ -352,8 +316,8 @@ fn view(model: &Model, session: &str) -> Node {
             text(vec![span])
         }
     };
-    let busy = model.goal.is_some() || !live.is_empty() || !printed.is_empty();
-    // Quiet, the agents hint shows where it shows without the experiment, and goes before the palette hint.
+    let busy = model.goal.is_some() || !live.is_empty() || usage;
+    // The agents hint shows while nothing else does, and goes before the palette hint.
     let agents_width = format!("{} agents", model.keys.agents).width();
     let agents_fit = hint_fits && agents_width + 2 + hint_width <= budget;
     let mut children = Vec::new();
@@ -379,7 +343,7 @@ fn view(model: &Model, session: &str) -> Node {
             status.push(goal::status(session, goal));
         }
         let lead = if !live.is_empty() || model.goal.is_some() { separator } else { "" };
-        if details && usage && model.quiet {
+        if details && usage {
             if !lead.is_empty() {
                 status.push(text(vec![Span::new(lead).fg("text.muted")]));
             }
@@ -412,14 +376,12 @@ fn view(model: &Model, session: &str) -> Node {
             if let (true, Some((usage, cost))) = (model.hovered, model.usage) {
                 status.push(tip(words(usage, cost)));
             }
-        } else if details && usage {
-            status.push(text(vec![Span::new(format!("{lead}{printed}")).fg("text.muted")]));
         }
         children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
-    } else if details && shortcuts && (!model.quiet || agents_fit) {
+    } else if details && shortcuts && (model.home || agents_fit) {
         children.push(hint(&model.keys.agents, "agents"));
     }
-    if details && shortcuts && (commands.is_some() || !model.quiet) {
+    if details && shortcuts && (commands.is_some() || model.home) {
         children.push(hint(commands.map(String::as_str).unwrap_or_default(), "commands"));
     }
     root(busy && shrink, children)
@@ -468,7 +430,7 @@ fn room(width: u16) -> usize {
     (width - (width / 2).min(28)) as usize
 }
 
-/// The quiet usage up to `detail`: the ring, then `429k $3.1k`, with the percent before them once the context
+/// The usage up to `detail`: the ring, then `429k $3.1k`, with the percent before them once the context
 /// nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
 fn indicator(usage: Option<Usage>, cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
     let percent = usage.and_then(|usage| usage.percent);
@@ -554,32 +516,6 @@ fn compact(tokens: f64) -> String {
         1000.0.. => format!("{:.1}k", tokens / 1000.0),
         _ => format!("{tokens:.0}"),
     }
-}
-
-fn format_usage(usage: Usage) -> String {
-    let value = crate::routes::session::messages::compaction::number(usage.tokens);
-    match usage.percent {
-        Some(percent) => format!("{value} ({percent}%)"),
-        None => value,
-    }
-}
-
-fn layout(width: i64, usage: &[String], shortcuts: &[String]) -> (bool, bool) {
-    let width = width.max(0);
-    let usage = usage.join(" · ");
-    let shortcuts = shortcuts.join(" · ");
-    let available = (width - (width / 2).min(28)).max(0) as usize;
-    let fits = |text: &str| text.width() <= available;
-    if !usage.is_empty() && !shortcuts.is_empty() && fits(&format!("{usage} · {shortcuts}")) {
-        return (true, true);
-    }
-    if !usage.is_empty() && fits(&usage) {
-        return (true, false);
-    }
-    if usage.is_empty() && !shortcuts.is_empty() && fits(&shortcuts) {
-        return (false, true);
-    }
-    (false, false)
 }
 
 /// The colours a pixel pie is drawn in: the tokens' at rest and on hover, then the percent's near full and full.
@@ -764,19 +700,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_like_prompt_footer_layout() {
-        let usage = ["12.3K (4%)".to_owned(), "$0.12".to_owned()];
-        let commands = ["ctrl+p commands".to_owned()];
-        assert_eq!(layout(92, &usage, &commands), (true, true));
-        // 40 wide keeps 20: 20 left, enough for the usage only.
-        assert_eq!(layout(40, &usage, &commands), (true, false));
-        assert_eq!(layout(20, &usage, &commands), (false, false));
-        assert_eq!(layout(40, &[], &commands), (false, true));
-        assert_eq!(format_usage(Usage { tokens: 12_345.0, percent: Some(4), window: None }), "12.3K (4%)");
-        assert_eq!(format_usage(Usage { tokens: 800.0, percent: None, window: None }), "800");
-    }
-
-    #[test]
     fn the_percent_shows_iff_the_context_nears_full() {
         for percent in 0..=150 {
             let usage = Some(Usage { tokens: 1000.0, percent: Some(percent), window: None });
@@ -821,21 +744,12 @@ mod tests {
 
     #[test]
     fn the_ring_fills_with_the_context() {
-        // Each glyph set shows every percent as its nearest step, each glyph one cell; the image modes draw the
-        // quarters wherever no image shows.
-        let sets = [
-            (Glyphs::Quarters, RING.as_slice()),
-            (Glyphs::Pixels(19, 40), RING.as_slice()),
-            (Glyphs::Placeholders(19, 40), RING.as_slice()),
-            (Glyphs::Slices, SLICES.as_slice()),
-        ];
-        for (glyphs, set) in sets {
-            let half = 50.0 / (set.len() - 1) as f64;
-            for percent in -10..=110 {
+        // Every percent shows as its nearest quarter, one cell wide, in the image modes too wherever no image shows.
+        for glyphs in [Glyphs::Quarters, Glyphs::Pixels(19, 40), Glyphs::Placeholders(19, 40)] {
+            for percent in -10..=110_i64 {
                 let text = glyphs.ring(percent).text;
-                let step = set.iter().position(|glyph| glyph.to_string() == text).unwrap();
-                let shown = step as f64 * 2.0 * half;
-                assert!((shown - percent.clamp(0, 100) as f64).abs() <= half, "{glyphs:?} {percent}: {text}");
+                let step = RING.iter().position(|glyph| glyph.to_string() == text).unwrap() as i64;
+                assert!((step * 25 - percent.clamp(0, 100)).abs() <= 13, "{glyphs:?} {percent}: {text}");
                 assert_eq!(text.width(), 1, "{glyphs:?} {percent}");
             }
         }

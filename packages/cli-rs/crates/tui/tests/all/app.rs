@@ -209,12 +209,14 @@ fn run(recording: &Recording) -> (bool, String) {
             }
             Step::Pty { .. } => {}
             Step::Checkpoint(checkpoint) => {
+                let compare =
+                    |capture: Fixture| app::compare_checkpoint(&footer_masked(checkpoint, &tui, &capture), capture);
                 let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
-                    app::compare_checkpoint(checkpoint, capture.clone()).is_ok_and(|result| {
+                    compare(capture.clone()).is_ok_and(|result| {
                         result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
                     })
                 });
-                let result = match app::compare_checkpoint(checkpoint, capture) {
+                let result = match compare(capture) {
                     Ok(result) => result,
                     Err(error) => {
                         passed = false;
@@ -304,6 +306,21 @@ fn run(recording: &Recording) -> (bool, String) {
     }
     drop(tui);
     (passed, report)
+}
+
+/// In a session, the checkpoint without the footer's row, which differs by design (Q01-quiet-chrome).
+fn footer_masked(checkpoint: &app::Checkpoint, tui: &opencode_tui::Tui, capture: &Fixture) -> app::Checkpoint {
+    let mut checkpoint = checkpoint.clone();
+    if matches!(*tui.route(), Route::Session { .. }) {
+        checkpoint.masks.push(app::Mask::Rect {
+            x: 0,
+            y: capture.height.saturating_sub(2),
+            width: capture.width,
+            height: 1,
+            reason: "the footer differs by design (Q01-quiet-chrome)".to_owned(),
+        });
+    }
+    checkpoint
 }
 
 /// Deduplicate IDE messages and omit request IDs: reconnects can repeat the handshake.

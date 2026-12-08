@@ -854,7 +854,6 @@ fn install_keys(tui: &Rc<Tui>) {
             .title("Automations")
             .group("System")
             .palette()
-            .enabled(Condition::when(bind!(tui, |tui| tui.settings.experiment("automations"))))
             .slash(slash("automations", &[])),
         command(COMMAND_PALETTE_COMMAND, crate::dialogs::palette::show),
     ]);
