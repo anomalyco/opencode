@@ -18,6 +18,7 @@ describe("Amazon Bedrock Runtime OpenAI routes", () => {
   it.effect("keeps custom endpoint paths", () =>
     Effect.gen(function* () {
       for (const test of [
+        { baseURL: "https://runtime.test", api: "chat-completions", suffix: "/openai/v1/chat/completions" },
         { baseURL: "https://runtime.test/custom/v1", api: "chat-completions", suffix: "/chat/completions" },
         { baseURL: "https://runtime.test/anthropic", api: "chat-completions", suffix: "/chat/completions" },
         { baseURL: "https://runtime.test/anthropic", api: "responses", suffix: "/responses" },
