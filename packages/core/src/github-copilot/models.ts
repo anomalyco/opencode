@@ -198,7 +198,10 @@ function build(id: Model.ID, remote: UsableModel, baseURL: string, previous?: Mo
   const image =
     (remote.capabilities.supports.vision ?? false) ||
     (remote.capabilities.limits.vision?.supported_media_types ?? []).some((item) => item.startsWith("image/"))
+  // Copilot's /chat/completions accepts only text and image_url parts, even for models whose /models entry lists
+  // application/pdf, so only the Messages and Responses routes take PDFs.
   const pdf =
+    route.endpoint !== "chat" &&
     (remote.capabilities.supports.vision ?? false) &&
     (remote.capabilities.limits.vision?.supported_media_types.includes("application/pdf") ?? false)
   const input = ["text"]
