@@ -90,7 +90,7 @@ export interface RunOptions {
 /** Options for reading or writing an asset. Downloads use the asset's own `middleware`, never a caller's. */
 export type AssetRunOptions = Omit<RunOptions, "middleware">
 
-/** Options of an Effect API call, with Promise `webSocket` hooks and without the Effect `http`, plus `RunOptions`. */
+/** Options of an Effect API call, without its Effect-typed `http` and executor `webSocket`, plus `RunOptions`. */
 type PromiseOptions<Options> = Options extends unknown
   ? Omit<Options, "http" | "webSocket"> &
       RunOptions &
@@ -163,7 +163,7 @@ const make = (options: ClientOptions = {}) => {
     input: LLMRequestInput & { readonly schema?: OutputSchema },
     options?: PromiseOptions<CallOptions>,
   ) {
-    return run(Text.generate(input, effectOptions(options)), options)
+    return run(Text.generate(input, { ...options, http: undefined }), options)
   }
 
   function stream<
@@ -181,7 +181,7 @@ const make = (options: ClientOptions = {}) => {
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<CallOptions>): AsyncIterable<StreamEvent>
   function stream(input: LLMRequestInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<CallOptions>) {
-    return iterate(Text.stream(input, effectOptions(options)), options)
+    return iterate(Text.stream(input, { ...options, http: undefined }), options)
   }
 
   function loop<
@@ -208,7 +208,7 @@ const make = (options: ClientOptions = {}) => {
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(input: LLMLoopInput<Model, Tools, Choice>, options?: PromiseOptions<CallOptions>): AsyncIterable<StreamEvent>
   function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<CallOptions>) {
-    return iterate(Text.loop(input, effectOptions(options)), options)
+    return iterate(Text.loop(input, { ...options, http: undefined }), options)
   }
 
   /** Read `events` from `stream` or `loop` to the end and fold them into the final result. */
@@ -229,7 +229,7 @@ const make = (options: ClientOptions = {}) => {
     options?: PromiseOptions<TriggerCompactOptions | EndpointCompactOptions>,
   ) {
     return options?.mechanism === "trigger"
-      ? run(Text.compact(request as CheckpointRequest, { ...effectOptions(options), mechanism: "trigger" }), options)
+      ? run(Text.compact(request as CheckpointRequest, { ...options, http: undefined }), options)
       : run(Text.compact(request as CompactionRequest, { ...options, http: undefined }), options)
   }
 
@@ -287,7 +287,7 @@ const make = (options: ClientOptions = {}) => {
     >(
       input: LLMRequestInput<Model, Tools, Choice>,
       options?: PromiseOptions<CallOptions>,
-    ) => run(Text.text(input, effectOptions(options)), options),
+    ) => run(Text.text(input, { ...options, http: undefined }), options),
     /** Run one model call that must answer with `schema`, and return the decoded value. */
     object: <
       const Model extends LanguageModel,
@@ -297,7 +297,7 @@ const make = (options: ClientOptions = {}) => {
     >(
       input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
       options?: PromiseOptions<CallOptions>,
-    ): Promise<OutputType<S>> => run(Text.object(input, effectOptions(options)), options),
+    ): Promise<OutputType<S>> => run(Text.object(input, { ...options, http: undefined }), options),
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
     loop,
@@ -421,13 +421,6 @@ const clientLayer = (options: ClientOptions) => {
         )
   return options.middleware === undefined ? base : middleware(fromFetch(options.middleware), base)
 }
-
-// The Promise call's `webSocket` hooks return values or Promises; the Effect call's return Effects.
-const effectOptions = <Options extends { readonly webSocket?: WebSocket.Options }>(options: Options | undefined) => ({
-  ...options,
-  http: undefined,
-  webSocket: WebSocketSource.options(options?.webSocket),
-})
 
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(
   self: Self,

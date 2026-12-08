@@ -10,7 +10,6 @@ export type {
   EventType,
   Fallback,
   Handshake,
-  Hooks,
   Options,
   Pool,
   Settings,
