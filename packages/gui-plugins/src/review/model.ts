@@ -410,11 +410,21 @@ export function createReviewModel(input: {
 
   // The server reports file changes in the directory; its event stream follows a restarted server. Routing another
   // session of the same directory and server keeps the listener.
+  // A request boots a Location, then its plugins (the Git VCS among them) finish activating. The first folder
+  // listing can answer empty before that, so `plugin.updated` loads the changes again instead of leaving it at 0.
   createKeyed(
     () => ({ directory: directory(), data: view().server.data }),
     (current) =>
       onCleanup(
         current.data.listen(({ details }) => {
+          if (details.type === "plugin.updated") {
+            const root = reviewRootDirectory(view().project?.worktree ?? current.directory)
+
+            if (reviewPathWithin(root, details.location?.directory)) refresh()
+
+            return
+          }
+
           if (details.type === "filesystem.changed" && details.location?.directory === current.directory) refresh()
         }),
       ),
@@ -1102,6 +1112,15 @@ function sameDiffContext(previous: ReviewDiffContext, next: ReviewDiffContext) {
     previous.demanded === next.demanded &&
     sameReviewDiffTarget(previous.target, next.target)
   )
+}
+
+/** Whether a Location's directory is the review root or one of the folders it lists. */
+function reviewPathWithin(root: string, directory: string | undefined) {
+  if (!directory) return false
+  const base = normalizePath(reviewRootDirectory(root))
+  const target = normalizePath(directory)
+
+  return base === "" || target === base || target.startsWith(`${base}/`)
 }
 
 /** The target's patch in a loaded list, when it has hunks and the line counts the review listed. */

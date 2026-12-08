@@ -2155,6 +2155,50 @@ test("an untracked folder that cannot load says so, and loads once it is opened 
   expect(listing.failures).toBe(4)
 })
 
+// A folder's first listing can arrive before that Location's plugins finish activating, so it answers empty.
+// The review must follow `plugin.updated` and load the folder again instead of leaving it at 0.
+test("an untracked folder loads after its Location's plugins activate", async ({ page }) => {
+  const listing = { requests: 0 }
+
+  const workspace = await openSession(page, {
+    name: "ReviewFolderCold",
+    vcsDiff: (input) => {
+      if (input.directory.endsWith("/src")) {
+        listing.requests += 1
+
+        return listing.requests === 1 ? [] : [fileDiff("src/app.ts", { status: "added" })]
+      }
+
+      return [fileDiff("src/", { status: "added" })]
+    },
+  })
+
+  const panel = page.locator("#review-panel")
+  const folder = panel.getByRole("treeitem", { name: "src" })
+  const file = panel.getByRole("treeitem", { name: "app.ts" })
+
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+  await openReviewLauncher(panel)
+  await folder.click()
+  await expect(folder).toHaveAttribute("aria-expanded", "true")
+  await expect(folder).toContainText("0")
+  expect(listing.requests).toBe(1)
+
+  const activated: OpenCodeEvent = {
+    id: "evt_plugin_updated",
+    created: Date.now(),
+    type: "plugin.updated",
+    location: { directory: `${workspace.directory}/src` },
+    data: {},
+  }
+
+  await workspace.push([activated])
+
+  await expect(file).toBeVisible()
+  await expect(folder).toContainText("1")
+  expect(listing.requests).toBe(2)
+})
+
 test("a chosen mode the session stops offering shows as Git, and comes back when it is offered again", async ({
   page,
 }) => {
