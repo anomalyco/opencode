@@ -87,25 +87,33 @@ export const ProbeTimeout = Context.Reference<number>("@opencode/McpClient/Probe
 const HEADER_MISMATCH = -32020
 const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
 
+// Fetch reports network failures as a TypeError carrying a system error code: Bun sets it on the TypeError
+// itself, Node's undici on its cause ("fetch failed" with cause ENOTFOUND, UND_ERR_CONNECT_TIMEOUT, ...).
+const networkCode = (error: TypeError) => {
+  const source = "code" in error ? error : error.cause
+  return source instanceof Object && "code" in source && typeof source.code === "string" ? source.code : undefined
+}
+
 // HTTP statuses and network error codes live on error properties and are lost once flattened to a message.
 const describe = (error: unknown) => {
   if (!(error instanceof Error)) return String(error)
   const detail =
     error instanceof SdkHttpError
       ? `HTTP ${error.status}`
-      : !(error instanceof SdkError) && "code" in error && typeof error.code === "string"
-        ? error.code
-        : undefined
+      : error instanceof TypeError
+        ? networkCode(error)
+        : !(error instanceof SdkError) && "code" in error && typeof error.code === "string"
+          ? error.code
+          : undefined
   return detail && !error.message.includes(detail) ? `${error.message} (${detail})` : error.message
 }
 
 // Overloaded or restarting servers and dropped connections usually recover within a second.
-// Fetch reports network failures as a TypeError carrying a system error code.
 // 501 means the server will never support the request.
 const isTransient = (error: unknown) =>
   error instanceof SdkHttpError
     ? error.status === 408 || error.status === 429 || (error.status >= 500 && error.status !== 501)
-    : error instanceof TypeError && "code" in error
+    : error instanceof TypeError && ("code" in error || networkCode(error) !== undefined)
 
 // MCP Events (SEP-3415), a beta extension on 2026-07-28. Every `notifications/events/*` names its stream by the
 // JSON-RPC id of the `events/stream` request that opened it.
