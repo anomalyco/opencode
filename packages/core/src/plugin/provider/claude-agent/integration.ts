@@ -48,7 +48,7 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
   yield* ctx.integration.transform((editor) => {
     editor.method.update({
       integrationID: ClaudeProvider.ID,
-      method: { id: METHOD_ID, type: "external", label: "Claude Agent (claude auth login)" },
+      method: { id: METHOD_ID, type: "external", label: "Claude Agent" },
     })
   })
 

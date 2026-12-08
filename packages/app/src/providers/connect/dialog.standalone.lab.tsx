@@ -65,7 +65,7 @@ const anthropicWithClaude = (connections: IntegrationInfo["connections"]): Integ
     name: "Anthropic",
     methods: [
       { type: "key", label: "API key" },
-      { type: "external", id: "claude-login", label: "Claude Agent (claude auth login)" },
+      { type: "external", id: "claude-login", label: "Claude Agent" },
     ],
     connections,
   },
