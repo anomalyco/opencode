@@ -147,18 +147,22 @@ export const ResourceCatalog = Schema.Struct({
   templates: Schema.Array(ResourceTemplate),
 }).annotate({ identifier: "Mcp.ResourceCatalog" })
 
+const Meta = Schema.Record(Schema.String, Schema.Json)
+
 export const ResourceContentPart = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("text"),
     uri: Schema.String,
     text: Schema.String,
     mimeType: optional(Schema.String),
+    _meta: optional(Meta),
   }),
   Schema.Struct({
     type: Schema.Literal("blob"),
     uri: Schema.String,
     blob: Schema.String,
     mimeType: optional(Schema.String),
+    _meta: optional(Meta),
   }),
 ]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "Mcp.ResourceContentPart" }))
 export type ResourceContentPart = typeof ResourceContentPart.Type
@@ -169,3 +173,17 @@ export const ResourceContent = Schema.Struct({
   uri: Schema.String,
   contents: Schema.Array(ResourceContentPart),
 }).annotate({ identifier: "Mcp.ResourceContent" })
+
+/** The MCP Apps extension, which servers check before attaching views to their tools. */
+export const APP_EXTENSION = "io.modelcontextprotocol/ui"
+/** The type of an MCP App's view, an HTML document. */
+export const APP_MIME = "text/html;profile=mcp-app"
+
+/** A tool result as an MCP App's view receives it, with the server's own content blocks. */
+export interface AppCallResult extends Schema.Schema.Type<typeof AppCallResult> {}
+export const AppCallResult = Schema.Struct({
+  isError: Schema.Boolean,
+  content: Schema.Array(Meta),
+  structuredContent: optional(Schema.Json),
+  _meta: optional(Meta),
+}).annotate({ identifier: "Mcp.AppCallResult" })

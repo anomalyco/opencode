@@ -77,7 +77,9 @@ describe("MCP capability contract", () => {
         for (const place of [a, b])
           yield* until("the skill", place.skills.list(), (list) => list.some((skill) => skill.id === deploy))
         expect(yield* b.skills.content(deploy)).toBe("# Deploy\n\nRun scripts/run.sh.\n")
-        expect(yield* a.mcp.instructions()).toEqual([{ server: Mcp.ServerName.make("fixture"), instructions: INSTRUCTIONS }])
+        expect(yield* a.mcp.instructions()).toEqual([
+          { server: Mcp.ServerName.make("fixture"), instructions: INSTRUCTIONS },
+        ])
 
         yield* elicitations(a, b)
 
@@ -189,12 +191,14 @@ const tools = (a: Place, b: Place) =>
       "roots",
       "typed",
     ])
-    expect(
-      yield* b.mcp.callTool({ server: "fixture", name: "echo", args: { text: "hi" }, sessionID: SESSION }),
-    ).toEqual({
+    const echoed = yield* b.mcp.callTool({ server: "fixture", name: "echo", args: { text: "hi" }, sessionID: SESSION })
+    // Modern servers name themselves in every result's `_meta`, which the result keeps for MCP Apps.
+    expect({ ...echoed, meta: undefined }).toEqual({
       isError: false,
       content: [{ type: "text", text: "hi" }],
+      blocks: [{ type: "text", text: "hi" }],
       structured: { args: { text: "hi" }, sessionID: SESSION, progress: true },
+      meta: undefined,
     })
   })
 
