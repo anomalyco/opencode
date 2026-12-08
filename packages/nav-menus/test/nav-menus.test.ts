@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { installNavMenus } from "../src/index"
+import { installNavMenus, logoFiles } from "../src/index"
 
 let stop: () => void
 
@@ -46,8 +46,29 @@ describe("logo menu", () => {
       "https://example.test/brand",
       "https://example.test/press",
     ])
-    expect(items(menu)[0]!.getAttribute("download")).toBe("opencode-logo-transparent-light.svg")
+    expect(items(menu)[8]!.getAttribute("download")).toBe("opencode-brand-assets.zip")
+    expect(items(menu)[0]!.tagName).toBe("BUTTON")
+    expect(items(menu)[0]!.getAttribute("aria-label")).toBe("Copy logo SVG, light")
     expect(items(menu)[0]!.querySelector("svg")).not.toBeNull()
+  })
+
+  test("a logo item copies its SVG, says so in place and to screen readers, and keeps the menu open", async () => {
+    const copied: string[] = []
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    })
+    logo().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 9 }))
+    const menu = menus()[0]!
+    const item = items(menu)[1]!
+    item.click()
+    await Bun.sleep(0)
+    expect(copied).toEqual([logoFiles[1]!.svg])
+    expect(item.querySelector('[data-slot="label"]')!.textContent).toBe("Copied")
+    expect(menu.querySelector("[aria-live]")!.textContent).toBe("Copied wordmark SVG, light")
+    expect(menus()).toHaveLength(1)
+    if (original) Object.defineProperty(navigator, "clipboard", original)
   })
 
   test("a long press opens it, and the next tap follows the logo even when the press sent no click", async () => {
