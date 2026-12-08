@@ -71,8 +71,9 @@ export interface ClientOptions {
   /** Runs on every request the client makes, outside any per-call `middleware`. */
   readonly middleware?: FetchMiddleware
   /**
-   * Where calls with `webSocket: { session }` connect. `true` gives the client its own pool, closed by `dispose()`; a
-   * `WebSocket.pool(...)` is shared and closed by you; a connector opens one socket per request.
+   * Where calls with `webSocket: { session }` connect. `true` gives the client its own pool, whose sockets stay open
+   * until `dispose()`; a `WebSocket.pool(...)` is shared and lets you close a session; a connector opens one socket per
+   * request.
    */
   readonly webSocket?: true | WebSocket.Pool | WebSocket.Connector
 }

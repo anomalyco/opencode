@@ -1669,7 +1669,8 @@ Pass `webSocket: { session }` in a call's options. The client decides where sock
 ```ts
 import { AI, WebSocket } from "@opencode/ai"
 
-// 1. The client owns a pool, closed by dispose()
+// 1. The client owns a pool, closed by dispose(). Sockets stay open until then,
+//    so long-lived clients that see many sessions should use a pool (2) and close sessions
 const client = AI.make({ webSocket: true })
 await client.generate({ model, messages }, { webSocket: { session: "chat-123" } })
 
