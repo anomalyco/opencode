@@ -49,12 +49,13 @@ export function authorized(credentials: DecodedCredentials, config: Info) {
 }
 
 // Sessions are signed with a key derived from the server password, so rotating the password revokes every session.
-// Keep the `<seconds>.<mac>` format so already-paired tokens with past expiry timestamps remain valid.
+// Keep the `<seconds>.<mac>` format with a future timestamp so already-paired tokens remain valid and newly minted
+// tokens stay accepted if the server rolls back to an older version that still checks expiry.
 export function issueSession(config: Info, now = Date.now()) {
   const password = passwordOf(config)
   if (password === undefined) return
-  const issued = String(Math.floor(now / 1000))
-  return `${issued}.${sign(password, issued)}`
+  const stamp = String(Math.floor(now / 1000) + SESSION_COOKIE_SECONDS)
+  return `${stamp}.${sign(password, stamp)}`
 }
 
 export function verifySession(token: string, config: Info) {
