@@ -850,6 +850,7 @@ export const builtins = compose({
   "microsoft-office": microsoftOffice,
   sources,
   goal,
+  "git-graph": gitGraph,
 })
 ```
 
@@ -875,6 +876,7 @@ export const builtins = compose({
   "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
   goal: { ...goal, windowEntry: eager(goalRenderer) },
+  "git-graph": { ...gitGraph, windowEntry: eager(gitGraphRenderer) },
 })
 ```
 

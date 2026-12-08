@@ -482,6 +482,8 @@ export type VcsFileStatus = {
 
 export type VcsBranchList = Array<string>
 
+export type VcsGraphRef = { name: string; kind: "branch" | "remote" | "tag" | "head" }
+
 export type WebSearchID = string
 
 export type WebSearchResult = { url: string; title?: string; content?: string; time: { published?: number } }
@@ -1265,6 +1267,16 @@ export type PushDeviceSettings = { default: PushLevel }
 export type PushBell = { level: PushLevel; until?: number }
 
 export type VcsInfo = { provider?: string; branch: VcsBranch }
+
+export type VcsGraphCommit = {
+  hash: string
+  parents: Array<string>
+  refs: Array<VcsGraphRef>
+  subject: string
+  body?: string
+  authorName: string | null
+  authoredAtMs: number | null
+}
 
 export type WebSearchProvider = { id: WebSearchID; name: string }
 
@@ -2684,6 +2696,8 @@ export type PushDevice = {
   time: { created: number; updated: number }
 }
 
+export type VcsGraphPage = { commits: Array<VcsGraphCommit>; hasMore: boolean; defaultBranch?: string }
+
 export type SessionInboxMove = {
   id: SessionMessageID
   sessionID: SessionID
@@ -3023,6 +3037,7 @@ export type ConfigEntry =
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
+          vcs_graph?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -5587,6 +5602,14 @@ export type VcsDiffInput = {
 }
 
 export type VcsDiffOutput = { location: LocationPublicRef; data: Array<FileDiffInfo> }
+
+export type ExperimentalVcsGraphInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly skip?: number | undefined
+  readonly limit?: number | undefined
+}
+
+export type ExperimentalVcsGraphOutput = { location: LocationPublicRef; data: VcsGraphPage | null }
 
 export type DebugHeapDumpInput = { readonly directory?: string | undefined }
 

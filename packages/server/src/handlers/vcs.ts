@@ -1,4 +1,5 @@
 import { Vcs } from "@opencode/core/vcs"
+import { Flag } from "@opencode/core/flag"
 import { Project } from "@opencode/core/project"
 import { Worktree } from "@opencode/core/worktree"
 import { Bus } from "@opencode/core/bus"
@@ -96,6 +97,18 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
                 base: ctx.query.base,
                 untracked: ctx.query.untracked,
               })
+              .pipe(Effect.mapError((error) => new ServiceUnavailableError({ service: "vcs", message: error.message })))
+          }),
+        ),
+      )
+      .handle("experimental.vcs.graph", (ctx) =>
+        response(
+          Effect.gen(function* () {
+            const vcs = yield* Vcs.Service
+            const flags = yield* Flag.Service
+            if (!(yield* flags.enabled("vcs_graph"))) return null
+            return yield* vcs
+              .graph({ skip: ctx.query.skip, limit: Math.min(ctx.query.limit ?? 50, 200) })
               .pipe(Effect.mapError((error) => new ServiceUnavailableError({ service: "vcs", message: error.message })))
           }),
         ),

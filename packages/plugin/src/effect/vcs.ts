@@ -24,6 +24,13 @@ export interface VcsDiffInput extends VcsScope {
   readonly untracked?: Vcs.Untracked
 }
 
+export interface VcsGraphInput extends VcsScope {
+  /** How many of the newest visible commits to skip. Defaults to 0. */
+  readonly skip?: number
+  /** The most commits to return. Providers default to a page of 50. */
+  readonly limit?: number
+}
+
 export interface VcsDefinition {
   readonly id: string
   readonly name: string
@@ -33,6 +40,11 @@ export interface VcsDefinition {
   readonly branches: (input: VcsBranchesInput) => Effect.Effect<Vcs.BranchList, unknown>
   readonly status: (input: VcsScope) => Effect.Effect<readonly Vcs.FileStatus[], unknown>
   readonly diff: (input: VcsDiffInput) => Effect.Effect<readonly FileDiff.Info[], unknown>
+  /**
+   * A page of visible commit history, newest first, for a provider that can read it. Omit for providers without a
+   * commit graph; `vcs.graph` then answers null instead of failing.
+   */
+  readonly graph?: (input: VcsGraphInput) => Effect.Effect<Vcs.GraphPage | null, unknown>
 }
 
 export interface VcsDomain extends Omit<VcsApi<unknown>, "init"> {

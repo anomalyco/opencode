@@ -3138,6 +3138,20 @@ export interface VcsApi<E = never> {
   readonly diff: VcsDiffOperation<E>
 }
 
+export type ExperimentalVcsGraphInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly skip?: number | undefined
+  readonly limit?: number | undefined
+}
+export type ExperimentalVcsGraphOutput = { readonly location: Location.PublicRef; readonly data: Vcs.GraphPage | null }
+export type ExperimentalVcsGraphOperation<E = never> = (
+  input?: ExperimentalVcsGraphInput,
+) => Effect.Effect<ExperimentalVcsGraphOutput, E>
+
+export interface ExperimentalVcsApi<E = never> {
+  readonly graph: ExperimentalVcsGraphOperation<E>
+}
+
 export type DebugHeapDumpInput = { readonly directory?: string | undefined }
 export type DebugHeapDumpOutput = {
   readonly path: string
@@ -3513,6 +3527,7 @@ export interface AppApi<E = never> {
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
     readonly file: ExperimentalFileApi<E>
+    readonly vcs: ExperimentalVcsApi<E>
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>
     readonly flag: ExperimentalFlagApi<E>

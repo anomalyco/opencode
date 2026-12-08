@@ -5,7 +5,7 @@ import { Cause, Context, Effect, FiberSet, Layer, Schema, Semaphore, Stream } fr
 import type { VcsDefinition, VcsEditor } from "@opencode/plugin/effect/vcs"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { FileSystem } from "@opencode/schema/filesystem"
-import { Base, BranchList, FileStatus, Info, Mode, Untracked } from "@opencode/schema/vcs"
+import { Base, BranchList, FileStatus, GraphPage, Info, Mode, Untracked } from "@opencode/schema/vcs"
 import { VcsEvent } from "@opencode/schema/vcs-event"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -16,9 +16,13 @@ import { Bus } from "./bus.js"
 import { State } from "./state.js"
 import { emptyPatch, MAX_TOTAL_PATCH_BYTES, PATCH_CONTEXT_LINES } from "./vcs/patch.js"
 
-export { Base, BranchList, FileStatus, Info, Mode, Untracked }
+export { Base, BranchList, FileStatus, GraphPage, Info, Mode, Untracked }
 
 export class DiffError extends Schema.TaggedError<DiffError>()("Vcs.DiffError", {
+  message: Schema.String,
+}) {}
+
+export class GraphError extends Schema.TaggedError<GraphError>()("Vcs.GraphError", {
   message: Schema.String,
 }) {}
 
@@ -37,16 +41,23 @@ export interface BranchOptions {
   readonly limit?: number
 }
 
+export interface GraphOptions {
+  readonly skip?: number
+  readonly limit?: number
+}
+
 export interface Adapter {
   readonly info: () => Effect.Effect<Info>
   readonly base?: () => Effect.Effect<Base | null, DiffError>
   readonly branches: (options?: BranchOptions) => Effect.Effect<BranchList>
   readonly status: () => Effect.Effect<FileStatus[]>
   readonly diff: (mode: Mode, options?: DiffOptions) => Effect.Effect<FileDiff.Info[], DiffError>
+  readonly graph?: (options?: GraphOptions) => Effect.Effect<GraphPage | null, GraphError>
 }
 
 export interface Interface extends Adapter, State.Transformable<VcsEditor> {
   readonly base: () => Effect.Effect<Base | null, DiffError>
+  readonly graph: (options?: GraphOptions) => Effect.Effect<GraphPage | null, GraphError>
   readonly initialize: (providerID: string) => Effect.Effect<void, InitializeError>
 }
 
@@ -80,6 +91,7 @@ const layer = Layer.effect(
     const decodeBranches = Schema.decodeUnknownEffect(BranchList)
     const decodeStatus = Schema.decodeUnknownEffect(Schema.Array(FileStatus))
     const decodeDiff = Schema.decodeUnknownEffect(Schema.Array(FileDiff.Info))
+    const decodeGraph = Schema.decodeUnknownEffect(GraphPage)
     const state: State.Interface<Data, VcsEditor> = State.create<Data, VcsEditor>({
       name: "vcs",
       initial: () => ({ providers: new Map() }),
@@ -123,6 +135,22 @@ const layer = Layer.effect(
                           ? "VCS provider could not resolve a review base"
                           : "VCS provider could not produce a diff",
                     }),
+              ),
+            ),
+          )
+        }),
+      )
+    const readGraph = (provider: VcsDefinition, effect: Effect.Effect<GraphPage | null, unknown>) =>
+      effect.pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterrupts(cause)) return Effect.failCause(cause).pipe(Effect.orDie)
+          const error = Cause.squash(cause)
+          return Effect.logWarning("vcs provider failed", { provider: provider.id, operation: "graph", cause }).pipe(
+            Effect.andThen(
+              Effect.fail(
+                error instanceof GraphError
+                  ? error
+                  : new GraphError({ message: "VCS provider could not read commit history" }),
               ),
             ),
           )
@@ -217,6 +245,17 @@ const layer = Layer.effect(
         const provider = selected()
         if (!provider?.base) return null
         return yield* review(provider, "base", provider.base(scope).pipe(Effect.flatMap(decodeBase)))
+      }),
+      graph: Effect.fn("Vcs.graph")(function* (options?: GraphOptions) {
+        const provider = selected()
+        const graph = provider?.graph
+        if (!provider || !graph) return null
+        return yield* readGraph(
+          provider,
+          graph({ ...scope, ...options }).pipe(
+            Effect.flatMap((page) => (page === null ? Effect.succeed(null) : decodeGraph(page))),
+          ),
+        )
       }),
       branches: Effect.fn("Vcs.branches")(function* (options?: BranchOptions) {
         const provider = selected()
