@@ -17,6 +17,9 @@ pub struct Model {
     pub free: bool,
     /// Named "(latest)" by the server: its row says Latest (`models.tsx:110`).
     pub latest: bool,
+    /// When the server says the model was released (epoch milliseconds, 0 when it gives no
+    /// date): the picker lists the newest release first.
+    pub released: i64,
     /// What it reads, in Desktop's order (text, image, pdf, audio, video), and whether it calls
     /// tools: the flyout's summary under its efforts (`details.tsx:32-43`).
     pub inputs: Vec<String>,

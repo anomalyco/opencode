@@ -308,6 +308,7 @@ fn scene(s: &mut App, reset_at: Option<i64>) {
         hidden: false,
         free: true,
         latest: false,
+        released: 0,
         inputs: Default::default(),
         tools: true,
     }];

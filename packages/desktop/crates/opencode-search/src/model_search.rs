@@ -14,6 +14,9 @@ const CONTAINS: i64 = 10_000;
 const SCATTERED: i64 = 5_000;
 /// Fields after the name (the provider, the id) rank a little lower than the name.
 const FIELD: i64 = 100;
+/// A field that matches the query whole leads other prefix matches on the same field without
+/// overtaking an earlier field (`EXACT < FIELD`).
+const EXACT: i64 = 50;
 
 /// `normalizeModelSearch`: lowercased, with every run of punctuation or spaces as one space.
 pub fn normalize(value: &str) -> String {
@@ -34,7 +37,8 @@ pub fn normalize(value: &str) -> String {
 }
 
 /// How well `query` finds an entry with these fields (`name`, provider, id), best first;
-/// `None` when it doesn't. Starts-with beats contains, and both beat letters in order.
+/// `None` when it doesn't. An exact field beats starts-with, starts-with beats contains, and all
+/// three beat letters in order; ties within a tier leave ordering to the caller.
 pub fn score(query: &str, fields: &[&str]) -> Option<i64> {
     let needle = normalize(query);
     if needle.is_empty() {
@@ -47,11 +51,12 @@ pub fn score(query: &str, fields: &[&str]) -> Option<i64> {
         let near = -(n as i64) * FIELD;
         let text = normalize(field);
         let packed: String = text.replace(' ', "");
-        let len = text.chars().count().min(200) as i64;
-        let hit = if text.starts_with(&needle) || packed.starts_with(&tight) {
-            Some(PREFIX + near + 200 - len)
-        } else if let Some(at) = text.find(&needle).or_else(|| packed.find(&tight).filter(|_| !tight.is_empty())) {
-            Some(CONTAINS + near + 200 - at as i64 * 2 - len)
+        let hit = if text == needle || packed == tight {
+            Some(PREFIX + EXACT + near)
+        } else if text.starts_with(&needle) || packed.starts_with(&tight) {
+            Some(PREFIX + near)
+        } else if text.contains(&needle) || packed.contains(&tight) {
+            Some(CONTAINS + near)
         } else {
             scattered(&needle, &text).map(|s| (s + near).clamp(1, SCATTERED - 1))
         };

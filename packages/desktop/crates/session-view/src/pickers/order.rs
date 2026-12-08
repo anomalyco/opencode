@@ -1,0 +1,107 @@
+//! The model picker's order: newest models first, and collapsing duplicate alias rows.
+
+use std::collections::HashMap;
+
+use opencode_kit::model::Model;
+
+use super::ModelPrefs;
+
+/// Whether two entries belong to the same provider and share a display name (an alias and its
+/// version, as Claude's `opus` and `claude-opus-5-5`).
+pub(super) fn same_name(a: &Model, b: &Model) -> bool {
+    a.provider == b.provider && a.name == b.name
+}
+
+/// The row to keep when a provider lists one model under two ids: the session's model, then a
+/// favorite, then a recent pick, then the better search match.
+fn row_pref(m: &Model, score: i64, current: &str, prefs: &ModelPrefs) -> (u8, i64) {
+    let rank = if m.key == current { 3 } else if prefs.is_favorite(&m.key) { 2 }
+        else if prefs.recent.contains(&m.key) { 1 } else { 0 };
+    (rank, score)
+}
+
+/// Collapses scored models that share `(provider, name)` to one row each, keeping the one
+/// [`row_pref`] prefers (or the first seen on a tie).
+pub(super) fn collapse_aliases<'a>(
+    hits: impl IntoIterator<Item = (i64, &'a Model)>,
+    current: &str,
+    prefs: &ModelPrefs,
+) -> Vec<(i64, &'a Model)> {
+    let mut kept: Vec<(i64, &'a Model)> = Vec::new();
+    let mut at: HashMap<(&'a str, &'a str), usize> = HashMap::new();
+    for (score, m) in hits {
+        let name = (m.provider.as_str(), m.name.as_str());
+        if let Some(&i) = at.get(&name) {
+            if row_pref(m, score, current, prefs) > row_pref(kept[i].1, kept[i].0, current, prefs) {
+                kept[i] = (score, m);
+            }
+        } else {
+            at.insert(name, kept.len());
+            kept.push((score, m));
+        }
+    }
+    kept
+}
+
+/// Collapses unscored models that share `(provider, name)` to one row each via [`collapse_aliases`].
+pub(super) fn dedup_aliases<'a>(
+    models: impl IntoIterator<Item = &'a Model>,
+    current: &str,
+    prefs: &ModelPrefs,
+) -> Vec<&'a Model> {
+    collapse_aliases(models.into_iter().map(|m| (0, m)), current, prefs)
+        .into_iter()
+        .map(|(_, m)| m)
+        .collect()
+}
+
+/// Newest first: the server's release date when it gives one (0 is no date), else the versions
+/// the names spell out. Model names in order: families by name, each family's newest version
+/// first, so "Opus 5.5" leads "Opus 5" and "Opus 4.8". Versions are runs of digits and dots.
+pub(super) fn newest_first(a: &Model, b: &Model) -> std::cmp::Ordering {
+    if a.released != b.released {
+        return b.released.cmp(&a.released);
+    }
+    name_version_first(&a.name, &b.name)
+}
+
+fn name_version_first(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    #[derive(PartialEq)]
+    enum Tok { Text(String), Num(Vec<u64>) }
+    fn toks(s: &str) -> Vec<Tok> {
+        let mut out = Vec::new();
+        let mut chars = s.chars().peekable();
+        while let Some(&c) = chars.peek() {
+            if c.is_ascii_digit() {
+                let mut run = String::new();
+                while let Some(&d) = chars.peek() {
+                    if !(d.is_ascii_digit() || d == '.') { break; }
+                    run.push(d);
+                    chars.next();
+                }
+                out.push(Tok::Num(run.split('.').filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect()));
+            } else {
+                let mut run = String::new();
+                while let Some(&d) = chars.peek() {
+                    if d.is_ascii_digit() { break; }
+                    run.extend(d.to_lowercase());
+                    chars.next();
+                }
+                out.push(Tok::Text(run));
+            }
+        }
+        out
+    }
+    let (ta, tb) = (toks(a), toks(b));
+    for (x, y) in ta.iter().zip(&tb) {
+        let o = match (x, y) {
+            (Tok::Text(x), Tok::Text(y)) => x.cmp(y),
+            (Tok::Num(x), Tok::Num(y)) => y.cmp(x),
+            (Tok::Num(_), Tok::Text(_)) => Ordering::Less,
+            (Tok::Text(_), Tok::Num(_)) => Ordering::Greater,
+        };
+        if o != Ordering::Equal { return o; }
+    }
+    ta.len().cmp(&tb.len()).then_with(|| rune::text::compare_names(a, b))
+}

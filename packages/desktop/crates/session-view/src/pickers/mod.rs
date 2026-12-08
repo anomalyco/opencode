@@ -21,6 +21,7 @@ pub mod hover;
 pub mod manage;
 pub use opencode_ui::provider_mark as mark;
 pub mod menu;
+mod order;
 pub mod prefs;
 pub use opencode_search::model_search as search;
 pub mod view;
@@ -333,6 +334,7 @@ impl Pickers {
                 Model { key: format!("{}:{}", s("provider"), s("id")), id: s("id"), provider: s("provider"),
                     group: s("group"), name: s("name"), variants: v["variants"].as_array().into_iter().flatten()
                         .filter_map(Value::as_str).map(str::to_owned).collect(), hidden: false, free: false, latest: false,
+                    released: v["time"]["released"].as_f64().map_or(0, |r| r as i64),
                     inputs: inputs(v), tools: v["capabilities"]["tools"].as_bool().unwrap_or(false) }
             }).collect();
         }
@@ -515,6 +517,7 @@ fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -
             hidden: !shown.contains(&key),
             free: is_free(v),
             latest: name.contains("(latest)"),
+            released: v["time"]["released"].as_f64().map_or(0, |r| r as i64),
             inputs: inputs(v),
             tools: v["capabilities"]["tools"].as_bool().unwrap_or(false),
             key,
