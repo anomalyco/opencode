@@ -121,8 +121,8 @@ pub struct TurnState {
     pub compactions: compaction::Tracked,
     pub children: HashMap<String, Arc<child::Session>>,
     pub open_children: HashSet<String>,
-    /// Background shells that will wake their session, with the inbox ID of their notice once it is queued.
-    pub shells: HashMap<String, Option<String>>,
+    /// Background shells that will wake their session, by session, with the inbox ID of each notice once queued.
+    pub shells: HashMap<String, HashMap<String, Option<String>>>,
     /// Delegation tool calls still in progress, by child session: a `subagent` tool call completes
     /// when the child settles, not when the delegation returns (`child_ended` completes them).
     pub subagent_tools: HashMap<String, Vec<String>>,
@@ -276,7 +276,10 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
         V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
         | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
             let inbox = data.inbox_id.as_str();
-            state.shells.retain(|_, notice| notice.as_deref() != Some(inbox));
+            for shells in state.shells.values_mut() {
+                shells.retain(|_, notice| notice.as_deref() != Some(inbox));
+            }
+            state.shells.retain(|_, shells| !shells.is_empty());
             let report = state.reports.remove(inbox);
             if session_id == ctx.session_id
                 && matches!(event, V2Event::SessionInboxDelivered(_))
@@ -301,7 +304,7 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
 
 /// Whether work that outlives the turn, such as a background child or shell, can still wake the session.
 pub fn pending(state: &TurnState) -> bool {
-    !state.open_children.is_empty() || !state.shells.is_empty()
+    !state.open_children.is_empty() || state.shells.values().any(|shells| !shells.is_empty())
 }
 
 /// A background shell's notice wakes the session once delivered, so the shell stays pending until then. Only a
@@ -310,7 +313,7 @@ fn shell_noticed(state: &mut TurnState, data: &SessionInboxEnqueuedData) {
     let SessionInboxItem::Synthetic(item) = &data.item else { return };
     let text = |key| item.payload.metadata.as_ref()?.get(key)?.as_str();
     let (Some(shell), Some(_)) = (text("shellID"), text("jobID")) else { return };
-    state.shells.insert(shell.to_owned(), Some(data.inbox_id.0.clone()));
+    state.shells.entry(data.session_id.0.clone()).or_default().insert(shell.to_owned(), Some(data.inbox_id.0.clone()));
 }
 
 /// A subagent's completion report wakes the parent as a synthetic item. Its delivery may stream the report's
@@ -597,7 +600,7 @@ fn session_event<'a>(
             if text("status") == Some("running")
                 && let Some(shell) = text("shellID")
             {
-                state.shells.entry(shell.to_owned()).or_insert(None);
+                state.shells.entry(data.session_id.0.clone()).or_default().entry(shell.to_owned()).or_insert(None);
             }
             let parts: Vec<Part> = data.content.iter().map(Part::of).collect();
             let id = Cow::Borrowed(data.id.as_str());
@@ -800,13 +803,21 @@ fn child_ended<'a>(
 }
 
 /// Complete the delegation tool calls a settling child leaves behind: the card stops spinning when
-/// the child's work ends, succeeded or not.
+/// the child's work ends, succeeded or not. A child that still has open background work of its own
+/// (a grandchild or a shell) only sleeps between rounds, so the card keeps spinning until the last
+/// wake source closes and the child settles with nothing left to wake it.
 fn settle_subagent_tools(
     state: &mut TurnState,
     ctx: &TurnContext,
     child_id: &str,
     status: &str,
 ) -> Vec<Output<'static>> {
+    let deferred =
+        state.open_children.iter().any(|id| state.children.get(id).is_some_and(|child| child.parent_id == child_id))
+            || state.shells.get(child_id).is_some_and(|shells| !shells.is_empty());
+    if deferred {
+        return Vec::new();
+    }
     let Some(ids) = state.subagent_tools.remove(child_id) else { return Vec::new() };
     let failed = status != "completed";
     let error = match status {

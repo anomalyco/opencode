@@ -269,6 +269,60 @@ async fn a_background_delegation_spins_until_the_child_settles() {
     );
 }
 
+// A subagent that goes idle with open background work of its own only sleeps between rounds: the
+// delegation card keeps spinning until the last wake source closes and the child settles for good.
+#[tokio::test]
+async fn a_delegation_spins_through_the_rounds_a_wake_source_keeps_open() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.count > 1 {
+                    return turn(session, &call.id, Vec::new());
+                }
+                let mut events = vec![
+                    child_created("ses_bg", session, "Review"),
+                    durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+                ];
+                events.extend(background_subagent(session, "ses_bg"));
+                // The child's own background child: still open when the child first goes idle.
+                events.push(child_created("ses_deep", "ses_bg", "Deeper"));
+                events.push(durable_event("session.execution.started", json!({ "sessionID": "ses_deep" })));
+                events.push(succeeded("ses_bg"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+
+    let statuses = || -> Vec<String> {
+        acp.turn_updates()
+            .into_iter()
+            .filter(|item| item["update"]["toolCallId"] == "call_ses_bg")
+            .map(|item| item["update"]["status"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let idles = || {
+        subagent_updates(&acp)
+            .into_iter()
+            .filter(|item| item["update"]["sessionId"] == "ses_bg" && item["update"]["state"]["state"] == "idle")
+            .count()
+    };
+    acp.until("child idle", || (idles() == 1).then_some(())).await;
+    assert_eq!(statuses().last(), Some(&"in_progress".to_owned()));
+
+    acp.server.send(&[
+        durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+        succeeded("ses_deep"),
+        succeeded("ses_bg"),
+    ]);
+    acp.until("child idle for good", || (idles() == 2).then_some(())).await;
+    assert_eq!(statuses().last(), Some(&"completed".to_owned()));
+}
+
 // #67598: a client advertising the standard `subagents` capability sees each child session as `subagent_update`
 // notifications on its immediate parent, while the child's own content goes to the child session, not the parent.
 #[tokio::test]
