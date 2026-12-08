@@ -8,7 +8,7 @@ use opencode_api::generated::{
 };
 use opencode_local::cli_config::{Grouping, Info, Verbosity};
 use opencode_ui::motion::Spinner;
-use opencode_ui::tool_info::{ToolKind, canonical_tool_name, tool_display_metadata};
+use opencode_ui::tool_info::{ToolKind, canonical_tool_name, tool_metadata};
 use opentui::widget::Markdown;
 
 use opencode_store::MessageKey;
@@ -496,7 +496,7 @@ fn busy_label(item: &Activity<'_>) -> String {
 
 /// The finished nested calls of a code-mode `execute` (`executeCalls`, without the running ones).
 fn execute_calls(tool: &SessionMessageAssistantTool) -> Vec<String> {
-    let metadata = tool_display_metadata(&tool.state);
+    let metadata = tool_metadata(&tool.state);
     let Some(calls) = metadata.get("toolCalls").and_then(|calls| calls.as_array()) else { return Vec::new() };
     calls
         .iter()

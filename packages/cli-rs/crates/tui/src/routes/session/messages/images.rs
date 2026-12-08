@@ -15,6 +15,9 @@ use crate::prelude::*;
 
 const VISIBLE: usize = 3;
 
+/// Images by URI, for the viewer (which takes each with an optional caption).
+type Gallery = Rc<[(String, Option<String>)]>;
+
 pub struct Images {
     /// The media tiles that replace the images under the `rich_media` flag (`SessionMedia`).
     strip: Box<crate::media::tile::Strip>,
@@ -25,7 +28,8 @@ pub struct Images {
     data: Data,
     tui: std::rc::Weak<crate::app::Tui>,
     root: View,
-    rendered: RefCell<Option<(Vec<String>, u16)>>,
+    /// The images shown, and the height of their cells.
+    rendered: RefCell<Option<(Gallery, u16)>>,
     /// Bytes read for `media:` refs, by URI, shared by the row's images.
     media: Rc<RefCell<HashMap<String, Vec<u8>>>>,
     texts: Rc<RefCell<Vec<Text>>>,
@@ -98,41 +102,42 @@ impl Images {
         let uris = if cx.image_preview { uris } else { Vec::new() };
         let (_, rows) = cx.app.size();
         let height = (rows / 4).clamp(4, 8);
-        let next = (uris, height);
-        if self.rendered.borrow().as_ref() == Some(&next) {
+        let same = |(shown, at): &(Gallery, u16)| *at == height && shown.iter().map(|(uri, _)| uri).eq(&uris);
+        if self.rendered.borrow().as_ref().is_some_and(same) {
             return;
         }
-        let (uris, height) = &next;
         self.root.clear();
         self.texts.borrow_mut().clear();
         self.root.visible(!uris.is_empty());
-        for (index, uri) in uris.iter().take(VISIBLE).enumerate() {
+        // The row's one copy of its images, which every cell's click shares; the viewer copies it when one opens it.
+        let images: Gallery = uris.into_iter().map(|uri| (uri, None)).collect();
+        for (index, (uri, _)) in images.iter().take(VISIBLE).enumerate() {
             let cell = View::new(&self.app)
                 .width(height * 2)
-                .height(*height)
+                .height(height)
                 .basis(Length::Cells(f32::from(height * 2)))
                 .shrink(1.0)
                 .align_items(Align::Center)
                 .justify(Justify::Center);
             self.show(&cell, uri);
-            let (tui, images) = (self.tui.clone(), uris.iter().map(|uri| (uri.clone(), None)).collect::<Vec<_>>());
+            let (tui, images) = (self.tui.clone(), images.clone());
             cell.mouse_pointer(MousePointer::POINTER).on_mouse(move |cx, event| {
                 if event.kind != MouseEventKind::Up(MouseButton::Left) {
                     return;
                 }
                 cx.stop_propagation();
                 if let Some(tui) = tui.upgrade() {
-                    crate::dialogs::image_preview::show(&tui, images.clone(), index);
+                    crate::dialogs::image_preview::show(&tui, images.to_vec(), index);
                 }
             });
             self.root.add(&cell);
         }
-        if uris.len() > VISIBLE {
-            let more = Text::new(&self.app, format!("+{} more", uris.len() - VISIBLE)).wrap(WrapMode::None);
+        if images.len() > VISIBLE {
+            let more = Text::new(&self.app, format!("+{} more", images.len() - VISIBLE)).wrap(WrapMode::None);
             self.root.add(
                 &View::new(&self.app)
                     .width(8)
-                    .height(*height)
+                    .height(height)
                     .shrink(1.0)
                     .align_items(Align::Center)
                     .justify(Justify::Center)
@@ -140,7 +145,7 @@ impl Images {
             );
             self.texts.borrow_mut().push(more);
         }
-        *self.rendered.borrow_mut() = Some(next);
+        *self.rendered.borrow_mut() = Some((images, height));
     }
 
     /// Puts the image, or `No preview` when it cannot load, into `cell`.
@@ -205,8 +210,17 @@ pub fn user_images(files: &[PromptFileAttachment]) -> Vec<String> {
             seen.push(key);
             true
         })
-        .map(|file| format!("data:{};base64,{}", file.mime, file.data.0))
+        .map(attachment_uri)
         .collect()
+}
+
+/// Where an attachment's bytes are: its `media:` ref, as a read with refs leaves a stored file, else its inline bytes
+/// as a `data:` URI.
+pub(crate) fn attachment_uri(file: &PromptFileAttachment) -> String {
+    match media_hash(&file.data.0) {
+        Some(_) => file.data.0.clone(),
+        None => format!("data:{};base64,{}", file.mime, file.data.0),
+    }
 }
 
 pub fn tool_images(tool: &SessionMessageAssistantTool) -> Vec<String> {

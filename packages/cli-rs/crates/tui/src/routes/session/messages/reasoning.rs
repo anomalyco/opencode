@@ -20,15 +20,17 @@ struct Inner {
     header: View,
     body: View,
     markdown: Markdown,
+    /// Whether the inline math hook is on: once the text first may hold inline math.
+    hooked: Cell<bool>,
     state: RefCell<State>,
     expanded: Switch,
     hover: Cell<bool>,
     painted: RefCell<Painted>,
 }
 
+/// What the row shows besides the text, which the Markdown holds.
 #[derive(Clone, Default, PartialEq)]
 struct State {
-    content: String,
     done: bool,
     duration: Option<String>,
     hide: bool,
@@ -54,9 +56,15 @@ impl Reasoning {
     pub fn new(cx: &Context<'_>) -> Self {
         let border = border(cx.theme);
         let header = View::new(cx.app).border(BorderStyle::Heavy).border_sides(Sides::NONE).border_color(border);
-        let markdown =
-            opencode_ui::markdown::view(cx.app, cx.theme, cx.thinking_syntax, cx.renderers, cx.conceal, true)
-                .colors(colors(cx.theme));
+        let markdown = opencode_ui::markdown::view_without_hook(
+            cx.app,
+            cx.theme,
+            cx.thinking_syntax,
+            cx.renderers,
+            cx.conceal,
+            true,
+        )
+        .colors(colors(cx.theme));
         let body = View::new(cx.app)
             .margin_edge(Edge::Top, 1)
             .border(BorderStyle::Heavy)
@@ -71,6 +79,7 @@ impl Reasoning {
             header,
             body,
             markdown,
+            hooked: Cell::new(false),
             state: RefCell::default(),
             expanded: cx.toggles.switch(),
             hover: Cell::new(false),
@@ -112,20 +121,29 @@ impl Reasoning {
             matches!(item, SessionMessageAssistantContentItem::Reasoning(reasoning) if std::ptr::eq(reasoning, part))
         });
         self.0.expanded.key(format!("reasoning {} {}", message.id, place.unwrap_or_default()));
-        let content = content(part);
+        let content = shown(part);
         let time = part.time.as_ref();
         let done = time.and_then(|time| time.completed).is_some() || message.time.completed.is_some();
         let end = time.and_then(|time| time.completed).or(message.time.completed);
         let start = time.map_or(message.time.created, |time| time.created);
-        self.0.markdown.conceal(cx.conceal);
+        let markdown = &self.0.markdown;
+        if !self.0.hooked.get() && opencode_ui::markdown::may_hold_math(&content, cx.renderers) {
+            opencode_ui::markdown::inline_hook(markdown, cx.renderers, |spans, _| spans);
+            self.0.hooked.set(true);
+        }
+        markdown.conceal(cx.conceal);
         let mut state = self.0.state.borrow_mut();
         // `ReasoningBody streaming={!isDone()}`: a finished thought's last line is final (#63989).
-        if state.content.is_empty() || state.done != done {
-            self.0.markdown.streaming(!done);
+        if markdown.with_markdown(str::is_empty) || state.done != done {
+            markdown.streaming(!done);
         }
-        if state.content != content {
-            self.0.markdown.set_markdown(content.as_str());
-            state.content = content;
+        // Streamed text extends what is shown: only the new text is copied in.
+        match markdown
+            .with_markdown(|shown| (shown != content).then(|| content.starts_with(shown).then_some(shown.len())))
+        {
+            Some(Some(shown)) if !done => drop(markdown.append(&content[shown..])),
+            Some(_) => drop(markdown.set_markdown(content.as_ref())),
+            None => {}
         }
         state.done = done;
         state.duration = done.then(|| duration(end.map_or(0.0, |end| (end - start).max(0.0))));
@@ -138,7 +156,7 @@ impl Reasoning {
 impl Inner {
     fn layout(&self) {
         let mut state = self.state.borrow_mut();
-        self.root.visible(!state.content.is_empty());
+        self.root.visible(!self.markdown.with_markdown(str::is_empty));
         let open = !state.hide || self.expanded.get();
         self.header
             .border_sides(if open { Sides::LEFT } else { Sides::NONE })
@@ -149,7 +167,7 @@ impl Inner {
             done: state.done,
             open,
             toggleable: state.hide,
-            title: (state.hide && !self.expanded.get()).then(|| summary(&state.content)).flatten(),
+            title: (state.hide && !self.expanded.get()).then(|| self.markdown.with_markdown(summary)).flatten(),
             duration: state.duration.clone(),
         };
         let theme = self.theme.borrow();
@@ -221,7 +239,15 @@ fn colors(theme: &Theme) -> opentui::widget::MarkdownColors {
 
 /// `reasoningContent`: the text without OpenRouter's first `[REDACTED]` placeholder, trimmed.
 pub(crate) fn content(part: &SessionMessageAssistantReasoning) -> String {
-    part.text.replacen("[REDACTED]", "", 1).trim().to_owned()
+    shown(part).into_owned()
+}
+
+/// [`content`], borrowed from the part unless it holds the placeholder.
+fn shown(part: &SessionMessageAssistantReasoning) -> std::borrow::Cow<'_, str> {
+    match part.text.contains("[REDACTED]") {
+        true => part.text.replacen("[REDACTED]", "", 1).trim().to_owned().into(),
+        false => part.text.trim().into(),
+    }
 }
 
 pub(crate) fn summary(content: &str) -> Option<String> {

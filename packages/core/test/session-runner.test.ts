@@ -18,9 +18,10 @@ import {
   type UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { ChatCompletions, Messages } from "@opencode/ai/apis"
+import { openai } from "@opencode/ai/providers/openai"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
-import { classifyProviderFailure, RequestExecutor } from "@opencode/ai/internal"
+import { RequestExecutor } from "@opencode/ai/internal"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -148,7 +149,7 @@ const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageM
   return LanguageModel.make({
     id,
     provider: "fake",
-    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
   })
 }
 const model = testModel("fake-model")
@@ -2302,7 +2303,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = LanguageModel.make({
       id: "gpt-5",
       provider: "openai",
-      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
     })
     yield* s.admit("First")
 
@@ -2320,7 +2321,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = LanguageModel.make({
       id: "gpt-5",
       provider: "openai",
-      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
     })
     const agent = yield* Agent.Service
     yield* agent.transform((editor) =>
@@ -2638,7 +2639,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = LanguageModel.make({
       id: "claude-opus-5",
       provider: "anthropic",
-      api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
+      api: Messages.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
     })
     const model = { id: ID.make("claude-opus-5"), providerID: Provider.ID.make("anthropic") }
     yield* s.bus.publish(SessionEvent.ModelSelected, {
@@ -3141,13 +3142,21 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
-  for (const api of [
-    OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
-    OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1" }),
-    AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }),
+  for (const model of [
+    LanguageModel.make({
+      id: "gpt-5",
+      provider: "openai",
+      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+    }),
+    openai({ apiKey: "test" }).model("gpt-5"),
+    LanguageModel.make({
+      id: "claude-sonnet-4-6",
+      provider: "anthropic",
+      api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }),
+    }),
   ]) {
     for (const reason of ["manual", "auto"] as const) {
-      scenario(`preserves the session request prefix during ${reason} compaction (${api.protocol.id})`, function* (s) {
+      scenario(`preserves the session request prefix during ${reason} compaction (${model.api.name})`, function* (s) {
         const agents = yield* Agent.Service
         const hooks = yield* PluginHooks.Service
         const compaction = yield* SessionCompaction.Service
@@ -3156,11 +3165,7 @@ describe("SessionRunnerLLM", () => {
         yield* compaction.transform((editor) => editor.configure({ background: false }))
         const agentID = Agent.ID.make("reviewer")
         const variant = Model.VariantID.make("test-variant")
-        s.currentModel = LanguageModel.make({
-          id: api.name === "messages" ? "claude-sonnet-4-6" : "gpt-5",
-          provider: api.name === "messages" ? "anthropic" : "openai",
-          api,
-        })
+        s.currentModel = model
         yield* agents.transform((editor) =>
           editor.update(agentID, (agent) => {
             agent.system = "Review the project carefully."
@@ -3247,7 +3252,7 @@ describe("SessionRunnerLLM", () => {
         // Compare wire content without the cache breakpoints that move to the new final message.
         const before = yield* compileRequest({ ...normal, cache: "none" })
         const after = yield* compileRequest({ ...compact, cache: "none" })
-        const key = api.name === "responses" ? "input" : "messages"
+        const key = model.api.name === "responses" ? "input" : "messages"
         const input = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))
         const prefix = input(before.body[key])
         expect(input(after.body[key]).slice(0, prefix.length)).toEqual([...prefix])
@@ -3911,15 +3916,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("automatically persists native windows, retains earlier users, and waits for fresh usage", function* (s) {
-    s.currentModel = LanguageModel.make({
-      id: "native",
-      provider: "openai",
-      api: OpenAIResponses.api.with({
-        baseURL: "https://api.openai.com/v1",
-        metadataKey: "openai",
-        options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
-      }),
-    })
+    s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
     s.compaction = { type: "native" }
     const agents = yield* Agent.Service
@@ -3971,15 +3968,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("recovers an overflowing native window with another native compaction", function* (s) {
-    s.currentModel = LanguageModel.make({
-      id: "native",
-      provider: "openai",
-      api: OpenAIResponses.api.with({
-        baseURL: "https://api.openai.com/v1",
-        metadataKey: "openai",
-        options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
-      }),
-    })
+    s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
     s.compaction = { type: "native" }
     const checkpoint = (encrypted: string) =>
@@ -4071,7 +4060,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = LanguageModel.make({
       id: "glm-4.6",
       provider: "gateway",
-      api: AnthropicMessages.api.with({ baseURL: "https://gateway.test/v1", metadataKey: "gateway" }),
+      api: Messages.with({ baseURL: "https://gateway.test/v1", metadataKey: "gateway" }),
     })
     const unsigned = { gateway: { signature: "" } }
     yield* s.llm.push(
@@ -4088,9 +4077,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: classifyProviderFailure({
+          reason: new InvalidRequestError({
             message: "messages.1.content.0: Invalid `signature` in `thinking` block",
-            status: 400,
+            classification: "invalid-reasoning",
           }),
         }),
       ),
@@ -4128,6 +4117,141 @@ describe("SessionRunnerLLM", () => {
         { role: "user" },
       ],
     })
+  })
+
+  scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const countImages = (request: LLMRequest) =>
+      request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
+    s.currentModel = testModel("cf-capped-images", { context: 200_000, output: 8_000 })
+    yield* s.llm.push(
+      TestLLM.text("Answer 1", "a1"),
+      TestLLM.text("Answer 2", "a2"),
+      TestLLM.text("Answer 3", "a3"),
+      Stream.fail(
+        new AIError({
+          reason: new InvalidRequestError({
+            message: "Invalid data for image - reason too many images in request (max 4)",
+            classification: "media-limit",
+          }),
+        }),
+      ),
+      TestLLM.text("Answer 4 recovered", "a4"),
+      TestLLM.text("Answer 5 cached", "a5"),
+    )
+    for (const idx of [1, 2, 3, 4]) {
+      yield* s.session.prompt({
+        sessionID,
+        text: `Turn ${idx}`,
+        files: [
+          { uri: `data:image/png;base64,${image}` },
+          ...(idx === 4 ? [{ uri: `data:image/png;base64,${image}` }] : []),
+        ],
+        resume: false,
+      })
+      yield* s.resume
+    }
+    // One more image lands at 4 kept (<= learned trigger 4) without hitting another 400.
+    yield* s.session.prompt({
+      sessionID,
+      text: "Turn 5",
+      files: [{ uri: `data:image/png;base64,${image}` }],
+      resume: false,
+    })
+    yield* s.resume
+
+    // Attempt 4 sent 5 images -> rejected (max 4) -> trimmed to target 3 -> Turn 5 sends 4.
+    expect(s.requests.map(countImages)).toEqual([1, 2, 3, 5, 3, 4])
+    // Saved history keeps all 6 original user images intact.
+    const storedFiles = (yield* s.messages)
+      .filter((message) => message.type === "user")
+      .reduce((sum, message) => sum + (message.files?.length ?? 0), 0)
+    expect(storedFiles).toBe(6)
+  })
+
+  scenario("does not retry media-limit when the request contains no matching media", function* (s) {
+    s.currentModel = testModel("cf-text-only", { context: 200_000, output: 8_000 })
+    yield* s.llm.push(
+      Stream.fail(
+        new AIError({
+          reason: new InvalidRequestError({
+            message: "Invalid data for image - reason too many images in request (max 32)",
+            classification: "media-limit",
+          }),
+        }),
+      ),
+    )
+    const exit = yield* Effect.exit(s.runPrompt("Plain text mentioning images"))
+    expect(Exit.isFailure(exit)).toBeTrue()
+    expect(s.requests).toHaveLength(1)
+  })
+
+  scenario("trims older media on payload-too-large and falls back to compaction when no media remains", function* (s) {
+    const img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const countImages = (request: LLMRequest) =>
+      request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
+    s.currentModel = testModel("byte-capped", { context: 200_000, output: 8_000 })
+    yield* s.llm.push(
+      TestLLM.text("Answer 1", "a1"),
+      TestLLM.text("Answer 2", "a2"),
+      TestLLM.text("Answer 3", "a3"),
+      Stream.fail(payloadTooLarge()),
+      TestLLM.text("Answer 4 after trim", "a4"),
+    )
+    for (const idx of [1, 2, 3, 4]) {
+      yield* s.session.prompt({
+        sessionID,
+        text: `Turn ${idx}`,
+        files: [{ uri: `data:image/png;base64,${img}` }],
+        resume: false,
+      })
+      yield* s.resume
+    }
+    expect(s.requests.map(countImages)).toEqual([1, 2, 3, 4, 1])
+
+    // Text-only payload-too-large after no media remains falls back to overflow compaction.
+    yield* s.llm.push(
+      Stream.fail(payloadTooLarge()),
+      Stream.fail(payloadTooLarge()),
+      TestLLM.text("## Objective\n- Compacted", "summary"),
+      TestLLM.text("After compact", "a5"),
+    )
+    yield* s.runPrompt("Turn 5 " + "x".repeat(4_000))
+    expect((yield* s.context).some((message) => message.type === "compaction")).toBeTrue()
+  })
+
+  scenario("strips media reactively when compaction fails with media-limit", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    s.currentModel = testModel("compact-media-limit", { context: 1_000_000, output: 32_000 })
+    yield* s.llm.push(TestLLM.text("Answer 0", "a0"))
+    yield* s.session.prompt({
+      sessionID,
+      text: "Request with image",
+      files: [{ uri: `data:image/png;base64,${image}` }],
+      resume: false,
+    })
+    yield* s.resume
+    s.requests.length = 0
+
+    yield* s.llm.push(
+      Stream.fail(
+        new AIError({
+          reason: new InvalidRequestError({
+            message: "Too many images in request: 35 > 30",
+            classification: "media-limit",
+          }),
+        }),
+      ),
+      TestLLM.text("## Objective\n- Compacted text-only", "summary"),
+    )
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    // First attempt keeps media to preserve prompt cache; second attempt omits media only after media-limit.
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[0]?.messages.some((message) => message.content.some((part) => part.type === "media"))).toBeTrue()
+    expect(userTexts(s.requests[1])[0]).toContain("[image/png omitted]")
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "completed" })
   })
 
   scenario("refreshes preparation after overflow compaction without promoting new input", function* (s) {

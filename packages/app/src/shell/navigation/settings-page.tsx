@@ -13,8 +13,9 @@ import "@/settings/settings.css"
 import "@/settings/general/interface-mode.css"
 import {
   AUTO_ARCHIVES,
-  DEFAULT_ROW_LAYOUT,
-  GROUP_BYS,
+  DEFAULT_CUSTOM_LAYOUT,
+  effectiveGroupBy,
+  groupBysFor,
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
@@ -22,6 +23,7 @@ import {
   TAB_POSITIONS,
 } from "./model"
 import { NavigationLayoutDialog } from "./layout-editor"
+import { useNavigationServerCount } from "./source"
 import { toggleRowAction } from "./row-actions"
 
 /**
@@ -35,13 +37,15 @@ export function NavigationSettingsSection() {
 
   const navigation = () => settings.navigation.get()
 
+  const servers = useNavigationServerCount()
+
   const dialog = useDialog()
 
   // Custom takes effect when the dialog's Done saves a layout, so cancelling keeps the previous Row details.
   const editLayout = () =>
     dialog.show(() => (
       <NavigationLayoutDialog
-        layout={navigation().rowLayout ?? DEFAULT_ROW_LAYOUT}
+        layout={navigation().rowLayout ?? DEFAULT_CUSTOM_LAYOUT}
         onSave={(rowLayout) => settings.navigation.set({ rowDetails: "custom", rowLayout })}
       />
     ))
@@ -75,8 +79,8 @@ export function NavigationSettingsSection() {
             >
               <Select
                 data-action="settings-navigation-group-by"
-                options={[...GROUP_BYS]}
-                current={navigation().groupBy}
+                options={groupBysFor(servers())}
+                current={effectiveGroupBy(navigation().groupBy, servers())}
                 label={(value) => language.t(`navigation.setting.groupBy.${value}`)}
                 onSelect={(value) => value && settings.navigation.set({ groupBy: value })}
                 placement="bottom-end"

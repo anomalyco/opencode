@@ -54,6 +54,15 @@ export const CurrentMiddleware = Context.Reference<HttpMiddleware | undefined>(
   { defaultValue: () => undefined },
 )
 
+/**
+ * Middleware for every request made while it is set, provider requests and `url` asset downloads alike. `AI.middleware`
+ * sets it; it wraps scoped middleware and an asset's own.
+ */
+export const ClientMiddleware = Context.Reference<HttpMiddleware | undefined>(
+  "@opencode/AI/RequestExecutor/ClientMiddleware",
+  { defaultValue: () => undefined },
+)
+
 /** `outer` wraps `inner`: it sees the request first and the response last. */
 export const composeMiddleware = (
   outer: HttpMiddleware | undefined,
@@ -66,7 +75,7 @@ export const composeMiddleware = (
 
 /**
  * Runs `fn` on every provider request `self` makes, an Effect or a Stream. Inside an outer `withMiddleware`, the outer
- * one wraps this one. Executor-wide middleware (`RequestExecutor.middleware`) wraps both.
+ * one wraps this one. Client middleware (`AI.middleware`) wraps both.
  */
 export const withMiddleware =
   (fn: HttpMiddleware) =>

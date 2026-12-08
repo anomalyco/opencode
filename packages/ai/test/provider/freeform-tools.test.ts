@@ -190,6 +190,7 @@ describe("freeform tools", () => {
         call_id: "call_1",
         name: "run",
         input: 'ZZ"1\n',
+        status: "completed",
       })
     }),
   )
@@ -262,19 +263,19 @@ describe("freeform tools", () => {
       const custom = { itemId: "ctc_1", custom: true }
 
       expect(yield* input(lark, custom)).toEqual([
-        { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123" },
+        { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
         { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
       ])
       expect(yield* input(plain, custom)).toEqual([
-        { type: "function_call", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}' },
+        { type: "function_call", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
         { type: "function_call_output", call_id: "call_1", output: '"ok"' },
       ])
       expect(yield* input(lark, { itemId: "fc_1" })).toEqual([
-        { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ZZ123" },
+        { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
         { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
       ])
       expect(yield* input(plain, { itemId: "fc_1" })).toEqual([
-        { type: "function_call", id: "fc_1", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}' },
+        { type: "function_call", id: "fc_1", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
         { type: "function_call_output", call_id: "call_1", output: '"ok"' },
       ])
 

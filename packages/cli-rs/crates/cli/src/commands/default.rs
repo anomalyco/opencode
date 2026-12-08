@@ -26,6 +26,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
     };
     let paths = Paths::from_env()?;
     crate::panic::install();
+    opencode_util::memory::tune();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -92,6 +93,8 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         prompt: args.prompt.clone(),
         new_session_id: session.as_ref().and_then(|(id, found)| (!found).then(|| id.clone())),
         local,
+        standalone: context.server.standalone,
+        cwd: directory.to_str().map(str::to_owned),
         managed: matches!(connection.source, Source::Service { .. }),
         server_executable: connection.executable(),
         auto: args.permissions.auto(),
@@ -118,6 +121,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         args: tui_args,
         keep: Box::new(connection),
         plugins: Some(plugins),
+        resume_token: context.resume_token.clone(),
     })?;
     Ok(())
 }

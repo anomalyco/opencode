@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { Database } from "@opencode/core/database/database"
 import { DatabaseMigration } from "@opencode/core/database/migration"
 import jobMigration from "@opencode/core/database/migration/20261030054400_job"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeJob } from "@opencode/core/codemode/job"
 import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
@@ -14,7 +15,7 @@ import { Integration } from "@opencode/core/integration"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq, like } from "drizzle-orm"
-import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Scope } from "effect"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { testEffect } from "./lib/effect"
@@ -987,6 +988,57 @@ describe("Job", () => {
       yield* Deferred.await(done)
 
       expect(progress.filter((update) => update.files).map((update) => (update.files as unknown[]).length)).toEqual([1])
+    }),
+  )
+
+  it.live("sends no notice for a Code Mode script whose worker closed before it settled", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const scope = yield* Scope.Scope
+      const sessionID = SessionSchema.ID.make("ses_codemode_closed_worker")
+      const notices: Array<string> = []
+      const run = yield* CodeModeJob.make(
+        jobs,
+        (input) =>
+          Effect.sync(() => notices.push(input.text)).pipe(
+            Effect.as({
+              type: "synthetic" as const,
+              payload: { text: input.text, description: input.description, metadata: input.metadata },
+              delivery: "queue" as const,
+              id: input.id ?? SessionMessage.ID.create(),
+              sessionID: input.sessionID,
+              time: { created: DateTime.makeUnsafe(0) },
+            }),
+          ),
+        scope,
+      ).pipe(
+        Effect.provideService(Flag.Service, { enabled: () => Effect.succeed(true) } as unknown as Flag.Interface),
+        Effect.provideService(ToolOutput.Service, {
+          truncate: Effect.succeed,
+          save: () => Effect.succeed(""),
+        } as unknown as ToolOutput.Interface),
+      )
+      if (!run) throw new Error("expected a Code Mode job runner")
+      const gate = yield* Deferred.make<void>()
+      CodeModeAgents.openWorker(sessionID)
+      yield* Effect.addFinalizer(() => Effect.sync(() => CodeModeAgents.releaseWorker(sessionID)))
+      yield* run(
+        { sessionID, progress: () => Effect.void } as unknown as Tool.Context,
+        () =>
+          Deferred.await(gate).pipe(
+            Effect.as({
+              content: [{ type: "text" as const, text: "done" }],
+              output: "done",
+            } as unknown as Tool.NormalizedResult),
+          ),
+        { background: true },
+      )
+      const waiting = yield* CodeModeJob.waitBackground(sessionID).pipe(Effect.forkChild({ startImmediately: true }))
+      CodeModeAgents.releaseWorker(sessionID)
+      yield* Deferred.succeed(gate, undefined)
+      // The delivery ran and settled the job, but a closed worker must not be woken by its notice.
+      expect(yield* Fiber.join(waiting)).toBe(true)
+      expect(notices).toEqual([])
     }),
   )
 })

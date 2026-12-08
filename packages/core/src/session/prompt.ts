@@ -52,9 +52,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     delivery: request.input.delivery ?? "steer",
   })
   const input = event.prompt
-  const files = input.files
-    ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 })
-    : undefined
+  const files = input.files ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 }) : undefined
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined
@@ -111,7 +109,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
   const label = attachmentLabel(input)
   const resolved = input.uri.startsWith("data:")
     ? {
-        bytes: yield* decodeDataURL(input.uri, label),
+        ...(yield* decodeDataURL(input.uri, label)),
         source: input.source ?? { type: "inline" as const },
         start: undefined,
         end: undefined,
@@ -119,7 +117,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
         mime: undefined,
         declared: input.uri.slice(5, input.uri.indexOf(",")).split(";")[0].trim().toLowerCase(),
       }
-    : yield* readFileAttachment(input.uri)
+    : { ...(yield* readFileAttachment(input.uri)), base64: undefined }
   if (resolved.bytes.byteLength > MAX_ATTACHMENT_BYTES)
     return yield* new AttachmentError({
       uri: label,
@@ -142,7 +140,11 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
             .join("\n"),
         )
       : resolved.bytes
-  const normalized = yield* normalizeImageAttachment(input, Buffer.from(content).toString("base64"), mime)
+  const base64 =
+    content === resolved.bytes && resolved.base64 !== undefined
+      ? resolved.base64
+      : Buffer.from(content).toString("base64")
+  const normalized = yield* normalizeImageAttachment(input, base64, mime)
   return FileAttachment.create({
     data: normalized.data,
     mime: normalized.mime,
@@ -253,10 +255,10 @@ function decodeDataURL(uri: string, label: string) {
       const metadata = uri.slice(5, comma)
       const payload = uri.slice(comma + 1)
       if (!metadata.split(";").some((part) => part.toLowerCase() === "base64"))
-        return Buffer.from(decodeURIComponent(payload))
+        return { bytes: Buffer.from(decodeURIComponent(payload)), base64: undefined }
       const bytes = Buffer.from(payload, "base64")
       if (bytes.toString("base64") !== payload) throw new Error("Non-canonical base64")
-      return bytes
+      return { bytes, base64: payload }
     },
     catch: () => new AttachmentError({ uri: label, message: `Invalid attachment data URL: ${label}` }),
   })

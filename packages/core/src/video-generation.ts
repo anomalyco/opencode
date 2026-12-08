@@ -214,7 +214,10 @@ const layer = Layer.effect(
     })
 
     // A status read that fails is tried again at the next check: the provider may be briefly unavailable.
-    const check = Effect.fnUntraced(function* (id: VideoID, job: Running, now: number) {
+    const check = Effect.fnUntraced(function* (id: VideoID, now: number) {
+      // Read again rather than trust the tick's scan, which can predate a check of this job that finished since.
+      const job = yield* load(id)
+      if (job?.status !== "running") return
       if (now >= job.created + Duration.toMillis(DEADLINE))
         return yield* finish(id, job, {
           status: "error",
@@ -293,8 +296,9 @@ const layer = Layer.effect(
       const job = yield* load(id)
       if (!job) return yield* new NotFoundError({ id, message: `Video not found: ${id}` })
       if (job.status !== "running") return
-      yield* FiberMap.remove(checks, id)
+      // Recorded before the running check stops, so a tick can't start another check in between.
       yield* finish(id, job, { status: "error", reason: "cancelled", error: "The video generation was cancelled" })
+      yield* FiberMap.remove(checks, id)
       // Best effort: some providers can't cancel, and the paid job then runs to completion on their side. Forked, so a
       // slow provider doesn't hold up the cancel, which is already recorded.
       yield* generate(job.location, (service) => service.video.cancel(job.model, job.remote)).pipe(
@@ -311,7 +315,7 @@ const layer = Layer.effect(
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))
-        return Effect.succeed(id && job.status === "running" ? [{ id, job }] : [])
+        return Effect.succeed(id && job.status === "running" ? [id] : [])
       })).flat()
       const leading =
         running.length > 0 &&
@@ -323,8 +327,7 @@ const layer = Layer.effect(
       if (!leading) return yield* FiberMap.clear(checks)
       yield* Effect.forEach(
         running,
-        (entry) =>
-          FiberMap.run(checks, entry.id, check(entry.id, entry.job, now).pipe(Effect.ignore), { onlyIfMissing: true }),
+        (id) => FiberMap.run(checks, id, check(id, now).pipe(Effect.ignore), { onlyIfMissing: true }),
         { discard: true },
       )
     })

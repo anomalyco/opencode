@@ -1,5 +1,6 @@
 import { AIError, ToolFailure } from "@opencode/ai/effect"
 import { Tool } from "@opencode/schema/tool"
+import { GoRefusal } from "@opencode/schema/go-refusal"
 import { SessionError } from "@opencode/schema/session-error"
 import { PlatformError } from "effect"
 import { AppProcess } from "@opencode/util/process"
@@ -50,6 +51,13 @@ export function toSessionError(cause: unknown): SessionError.Error {
       case "RateLimit":
         return providerError("provider.rate-limit", cause.reason)
       case "Authentication":
+        // OpenCode Console refuses a lapsed, paused or ended Go subscription with 403 and says why in its metadata,
+        // so it reads as Go's standing, not as a credential to replace.
+        if (cause.reason.http?.status === 403) {
+          const refusal = GoRefusal.decode(cause.reason.body)
+          if (refusal?.reason !== undefined && refusal.workspace !== undefined)
+            return providerError("provider.go-access", cause.reason)
+        }
         return providerError("provider.auth", cause.reason)
       case "QuotaExceeded":
         if (cause.reason.body?.includes("FreeUsageLimitError"))

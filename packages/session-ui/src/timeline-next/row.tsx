@@ -921,25 +921,6 @@ export function createNextTimelineRowRenderer(input: {
       const variantOnly = previous?.providerID === model.model.providerID && previous.id === model.model.id
       const variant = model.model.variant ?? "default"
 
-      // A model's faster and slower speeds are models of their own ("gpt-5.5-fast"), so moving between them is a
-      // change of speed.
-      const before = previous?.providerID === model.model.providerID && match?.models?.[previous.id]
-
-      if (
-        info &&
-        before &&
-        !variantOnly &&
-        (before.speed?.base ?? previous?.id) === (info.speed?.base ?? model.model.id)
-      )
-        return {
-          lead: undefined,
-          providerID: model.model.providerID,
-          variant: undefined,
-          label: info.speed
-            ? i18n.t("ui.sessionTimeline.notice.speedSwitched", { speed: info.speed.id })
-            : i18n.t("ui.sessionTimeline.notice.speedStandard"),
-        }
-
       return {
         lead: undefined,
         providerID: model.model.providerID,

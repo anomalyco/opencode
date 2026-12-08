@@ -18,6 +18,10 @@ pub struct Args {
     pub agent: Option<String>,
     pub model: Option<String>,
     pub local: bool,
+    /// `--standalone`.
+    pub standalone: bool,
+    /// The directory the client started in; none when it is not UTF-8.
+    pub cwd: Option<String>,
     pub managed: bool,
     pub server_executable: Option<std::path::PathBuf>,
     pub auto: bool,
@@ -39,6 +43,8 @@ impl Default for Args {
             agent: None,
             model: None,
             local: false,
+            standalone: false,
+            cwd: None,
             managed: false,
             server_executable: None,
             auto: false,

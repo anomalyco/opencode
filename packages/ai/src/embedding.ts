@@ -1,15 +1,9 @@
 import { Effect, Schema } from "effect"
-import { AI } from "./ai.js"
+import { AIService } from "./ai-service.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import {
-  type AIError,
-  type BaseRequest,
-  NativeMetadata,
-  NativeOptions,
-  Usage,
-} from "./schema/index.js"
+import { type AIError, type BaseRequest, NativeMetadata, NativeOptions, Usage } from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
 // Input
@@ -97,9 +91,9 @@ const parseRequest = requestParser(EmbeddingRequestSchema)
 
 export function generate<const Model extends EmbeddingModel>(
   input: EmbeddingRequestInput<Model>,
-): Effect.Effect<EmbeddingResponse, AIError, AI.Service> {
+): Effect.Effect<EmbeddingResponse, AIError, AIService> {
   return parseRequest(() => request(input)).pipe(
-    Effect.flatMap((request) => AI.Service.use((ai) => ai.embedding.generate(request))),
+    Effect.flatMap((request) => AIService.use((ai) => ai.embedding.generate(request))),
   )
 }
 

@@ -297,8 +297,17 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
  * reconnects with a hello that lists its processes, which the home reconciles.
  */
 const keeper = (socket: HibernatableSocket, hold: (socket: HibernatableSocket, busy: boolean) => void) => {
-  const at: { state?: Link.Resumable; busy: boolean } = { busy: false }
-  const write = () => attach(socket, at.busy ? undefined : at.state)
+  const at: { state?: Link.Resumable; busy: boolean; cleared: boolean } = { busy: false, cleared: false }
+  const write = () => {
+    const next = at.busy ? undefined : at.state
+    if (!next) {
+      if (at.cleared) return
+      at.cleared = true
+      clearAttachment(socket)
+      return
+    }
+    at.cleared = !attach(socket, next)
+  }
   return {
     persist: (state: Link.Resumable | undefined) => {
       at.state = state
@@ -313,20 +322,21 @@ const keeper = (socket: HibernatableSocket, hold: (socket: HibernatableSocket, b
 }
 
 /**
- * Saves a link's state in its socket's attachment, or clears it, in the same synchronous step as each change to the
+ * Saves a link's state in its socket's attachment (returning false and clearing it if it does not fit) in the same synchronous step as each change to the
  * link's ciphers: workerd hibernates only between events, so the attachment it keeps never holds a nonce already used. A
  * Durable Object that is evicted rather than hibernated loses its sockets with it, so nothing older is ever resumed.
  * The hello is kept without its processes and peer links: a link is saved only while its machine has none, and an
  * attachment holds at most 2,048 bytes. Should it still not fit, the attachment is cleared and a wake closes the socket.
  */
-const attach = (socket: HibernatableSocket, state: Link.Resumable | undefined) => {
-  if (!state) return clearAttachment(socket)
+const attach = (socket: HibernatableSocket, state: Link.Resumable) => {
   const hello = { ...Struct.omit(state.hello, ["processes", "links"]), processes: [] }
   const value = encodeAttachment({ v: 1, ...state, hello })
   try {
     socket.serializeAttachment(value)
+    return true
   } catch {
     clearAttachment(socket)
+    return false
   }
 }
 

@@ -190,7 +190,11 @@ const layer = Layer.effect(
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
       const full = fullCodeMode && Tool.codeModeAvailable(policy)
-      const mode = { full, agents: codeModeAgents, ...(full && replFlag ? { repl: true } : {}) }
+      const mode = {
+        full,
+        agents: codeModeAgents,
+        ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
+      }
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -199,7 +203,7 @@ const layer = Layer.effect(
           CodeModeApi.Service,
           environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
         ).pipe(Context.add(Location.Service, location)),
-        agents: Context.make(CodeModeAgents.Service, agentRunner),
+        agents: agentRunner,
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
         tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
       })

@@ -127,7 +127,7 @@ describe("Decision", () => {
                 department: {
                   type: "choice",
                   instructions: "Which team should handle this?",
-                  criteria: { billing: "Payments and refunds", technical: null },
+                  criteria: { billing: "Payments and refunds", technical: "" },
                 },
                 urgency: {
                   type: "score",
@@ -199,7 +199,7 @@ describe("Decision", () => {
                 greeting: {
                   type: "choice",
                   instructions: "Is this a greeting?",
-                  criteria: { true: null, false: null },
+                  criteria: { true: "", false: "" },
                 },
               },
             })
@@ -455,7 +455,10 @@ describe("Decision", () => {
                   name: "department",
                   type: "choice",
                   instructions: "Which team should handle this?",
-                  choices: [{ value: "billing", description: "Payments and refunds" }, { value: "technical" }],
+                  choices: [
+                    { value: "billing", description: "Payments and refunds" },
+                    { value: "technical", description: "" },
+                  ],
                 },
                 {
                   name: "urgency",
@@ -618,7 +621,7 @@ describe("Decision", () => {
                 department: {
                   type: "choice",
                   instructions: "Which team should handle this?",
-                  criteria: { billing: "Payments and refunds", technical: null },
+                  criteria: { billing: "Payments and refunds", technical: "" },
                 },
                 urgency: {
                   type: "score",

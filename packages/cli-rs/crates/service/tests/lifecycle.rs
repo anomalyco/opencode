@@ -333,6 +333,24 @@ async fn a_required_version_reuses_its_service_and_takes_what_it_started() {
     assert_eq!(reasons.len(), 1);
 }
 
+// An open window of an older client starts its own service before this call's is up.
+#[tokio::test(flavor = "multi_thread")]
+async fn replaces_an_older_service_that_registers_first() {
+    needs_bun!();
+    let mut fixture = Fixture::new();
+    fixture.spawn("incompatible", &[]);
+    fixture.wait_for_file(&fixture.registration).await;
+    let mut options = fixture.options(fixture.command("controlled", &[]));
+    options.version = Some("2.1.0-next.1".to_owned());
+    options.timing = one_contender();
+    let starting = tokio::spawn(async move { run(&options).await });
+    let ours = fixture.wait_for_starts(1).await[0];
+    let older = fixture.spawn("incompatible", &[]);
+    fixture.exited(older).await;
+    fixture.release(ours, "ready").await;
+    assert_eq!(starting.await.unwrap().unwrap().service.registration.pid, ours);
+}
+
 // TS replaces a service of another version (`replaces an incompatible registered service`,
 // `signals an incompatible service before starting its replacement`). Without a required version, Rust uses it.
 #[tokio::test(flavor = "multi_thread")]
@@ -869,13 +887,14 @@ fn restarting(channel: &Channel, binary: &str, mode: &str) -> (Env, PathBuf) {
 }
 
 async fn resolve_replacing(channel: &Channel, env: &Env) -> Result<Connection, connect::Error> {
+    // The client's own version plays no part.
     let options =
-        connect::Options { client_version: "2.1.0-next.1".to_owned(), replace: true, ..connect::Options::default() };
+        connect::Options { client_version: "0.1.0-preview.1".to_owned(), replace: true, ..connect::Options::default() };
     connect::resolve(transport(), &channel.paths, env, &options).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn connect_restarts_a_service_of_another_version_and_attaches_to_the_new_one() {
+async fn connect_restarts_an_older_service_and_attaches_to_the_new_one() {
     needs_bun!();
     let mut channel = Channel::new();
     let old = channel.fixture.spawn("incompatible", &[]);
@@ -898,6 +917,11 @@ async fn connect_restarts_nothing_else() {
     channel.fixture.wait_for_file(&channel.fixture.registration).await;
     let (env, spawns) = restarting(&channel, "2.1.0-next.1", "compatible");
     assert_eq!(resolve_replacing(&channel, &env).await.unwrap().version, "2.1.0-next.1");
+    // A service newer than the binary, and one whose order is unknown.
+    for binary in ["1.9.0", "0.0.0-dev-1"] {
+        let (other, _) = restarting(&channel, binary, "incompatible");
+        assert_eq!(resolve_replacing(&channel, &other).await.unwrap().version, "2.1.0-next.1");
+    }
     assert!(channel.fixture.running(same));
     signal(same, Signal::KILL);
     channel.fixture.exited(same).await;

@@ -206,13 +206,19 @@ pub fn sync(prompt: &Inner) {
         mapped.push((mark.id, chip.kind, list.len() - 1));
     }
     drop(dropped);
+    // The parts move into their new places; only the marks' ranges change.
+    let mut taken = Kind::ALL.map(|kind| match info.get_mut(kind.key()) {
+        Some(Value::Array(list)) => std::mem::take(list).into_iter().map(Some).collect(),
+        _ => Vec::new(),
+    });
     let mut lists: [Vec<(Option<ExtmarkId>, Value)>; 4] = Default::default();
     for mark in &marks {
         let Some(&(_, kind, index)) = mapped.iter().find(|(id, _, _)| *id == mark.id) else { continue };
-        let Some(mut part) = info[kind.key()].get(index).cloned() else { continue };
-        if !part.get(kind.range()).is_some_and(Value::is_object) {
+        let Some(slot) = taken[kind as usize].get_mut(index) else { continue };
+        if !slot.as_ref().is_some_and(|part| part.get(kind.range()).is_some_and(Value::is_object)) {
             continue;
         }
+        let Some(mut part) = slot.take() else { continue };
         part[kind.range()]["start"] = json!(mark.start);
         part[kind.range()]["end"] = json!(mark.end);
         lists[kind as usize].push((Some(mark.id), part));
@@ -220,20 +226,18 @@ pub fn sync(prompt: &Inner) {
     // `preserveMentionlessPromptAttachments`: mentionless files keep their places, and mentioned
     // ones are filled in order from the marks.
     let [files, agents, skills, pasted] = lists;
-    let files = match info.get("files").and_then(Value::as_array) {
-        None => files,
-        Some(current) => {
-            let mut tracked = files.into_iter();
-            current
-                .iter()
-                .filter_map(|file| {
-                    if file["mention"]["text"].as_str().is_none_or(str::is_empty) {
-                        return Some((None, file.clone()));
-                    }
-                    tracked.next()
-                })
-                .collect()
-        }
+    let [current, ..] = taken;
+    let files = if info.get("files").is_some_and(Value::is_array) {
+        let mut tracked = files.into_iter();
+        current
+            .into_iter()
+            .filter_map(|file| match file {
+                Some(file) if file["mention"]["text"].as_str().is_none_or(str::is_empty) => Some((None, file)),
+                _ => tracked.next(),
+            })
+            .collect()
+    } else {
+        files
     };
     let mut next = Vec::new();
     for (kind, list) in Kind::ALL.into_iter().zip([files, agents, skills, pasted]) {
