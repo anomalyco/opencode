@@ -42,6 +42,7 @@ describe("CodeMode", () => {
             description: "Echo text",
             signature: "tools.echo({\n  text: string,\n}): Promise<string>",
             pinned: true,
+            order: 0,
           },
           {
             type: "namespace",
@@ -123,6 +124,7 @@ describe("CodeMode", () => {
             "}>",
           ].join("\n"),
           pinned: false,
+          order: 0,
         },
       ])
       // Provider definitions keep Effect's plain JSON Schema encoding.

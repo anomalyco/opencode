@@ -368,7 +368,7 @@ it.effect(
       )
       expect(instructionUpdates).toHaveLength(1)
       expect(instructionUpdates?.[0]).toContain("Changed context")
-      expect(instructionUpdates?.[0]).toContain("- captured (1 tool, none shown)")
+      expect(instructionUpdates?.[0]).toContain("Standalone tools without signatures (call `search(...)` first): captured.lookup.")
       expect(userTexts(requests[0])).toEqual(["Existing durable context", "Summarize privately"])
       expect(
         requests[0]?.messages.flatMap((message) =>
