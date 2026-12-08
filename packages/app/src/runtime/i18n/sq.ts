@@ -821,7 +821,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Migrimi i të dhënave {{current}}",
   "toast.migration.progress.working.progress": "Migrimi i të dhënave {{current}}/{{total}}",
   "command.session.location.cycle": "Ndrysho vendndodhjen e sesionit",
-  "dialog.provider.anthropic.note": "Qasje e drejtpërdrejtë te modelet Claude përmes çelësit API",
+  "dialog.provider.anthropic.note": "Qasje e drejtpërdrejtë te modelet Claude",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Anulo ngarkimin e {{filename}}",
   "prompt.toast.uploadFailed.title": "Ngarkimi dështoi",

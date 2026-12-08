@@ -818,7 +818,7 @@ export const dict = {
   "workspace.delete.location": "مکان",
 
   "command.session.location.cycle": "جابجایی چرخشی مکان نشست",
-  "dialog.provider.anthropic.note": "دسترسی مستقیم به مدل‌های Claude از طریق کلید API",
+  "dialog.provider.anthropic.note": "دسترسی مستقیم به مدل‌های Claude",
   "prompt.toast.uploading.percent": "\u2068{{percent}}\u2069٪",
   "prompt.toast.uploading.cancelFile": "لغو بارگذاری \u2068{{filename}}\u2069",
   "prompt.toast.uploadFailed.title": "بارگذاری ناموفق بود",

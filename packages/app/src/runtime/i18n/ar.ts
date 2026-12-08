@@ -873,7 +873,7 @@ export const dict = {
     "سيؤدي هذا إلى حذف {{count}} شجرة عمل لا ترتبط بجلسات نهائيًا.",
 
   "command.session.location.cycle": "التنقل بين مواقع الجلسة",
-  "dialog.provider.anthropic.note": "وصول مباشر إلى نماذج Claude عبر مفتاح API",
+  "dialog.provider.anthropic.note": "وصول مباشر إلى نماذج Claude",
   "prompt.toast.uploading.percent": "\u2068{{percent}}\u2069%",
   "prompt.toast.uploading.cancelFile": "إلغاء رفع \u2068{{filename}}\u2069",
   "prompt.toast.uploadFailed.title": "فشل الرفع",

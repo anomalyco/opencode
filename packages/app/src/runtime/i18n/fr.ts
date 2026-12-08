@@ -858,7 +858,7 @@ export const dict = {
   "session.background.moveInline": "Appuyez sur {{keybind}} pour placer la tâche en cours en arrière-plan",
   "session.background.runningCount.many": "{{count}} de tâches en cours d'exécution en arrière-plan",
   "command.session.location.cycle": "Changer l’emplacement de la session",
-  "dialog.provider.anthropic.note": "Accès direct aux modèles Claude avec une clé API",
+  "dialog.provider.anthropic.note": "Accès direct aux modèles Claude",
   "prompt.toast.uploading.percent": "{{percent}} %",
   "prompt.toast.uploading.cancelFile": "Annuler le téléversement de {{filename}}",
   "prompt.toast.uploadFailed.title": "Échec du téléversement",

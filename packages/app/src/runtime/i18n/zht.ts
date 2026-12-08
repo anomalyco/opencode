@@ -147,7 +147,7 @@ export const dict = {
   "dialog.provider.opencode.note": "精選模型，包含 Claude、GPT、Gemini 等等",
   "dialog.provider.opencode.tagline": "經過最佳化的可靠模型",
   "dialog.provider.opencodeGo.tagline": "適合所有人的低成本訂閱",
-  "dialog.provider.anthropic.note": "透過 API 金鑰直接使用 Claude 模型",
+  "dialog.provider.anthropic.note": "直接使用 Claude 模型",
   "dialog.provider.openai.note": "適合快速且功能強大的通用 AI 工作之 GPT 模型",
   "dialog.provider.copilot.note": "透過 GitHub Copilot 使用程式設計輔助 AI 模型",
   "dialog.provider.google.note": "Gemini 模型，提供快速且結構化的回應",

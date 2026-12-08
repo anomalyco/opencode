@@ -817,7 +817,7 @@ export const dict = {
     "פעולה זו תמחק לצמיתות {{count}} עצי עבודה ללא הפעלות מקושרות.",
 
   "command.session.location.cycle": "מעבר מחזורי בין מיקומי ההפעלה",
-  "dialog.provider.anthropic.note": "גישה ישירה לדגמי Claude באמצעות מפתח API",
+  "dialog.provider.anthropic.note": "גישה ישירה לדגמי Claude",
   "prompt.toast.uploading.percent": "\u2068{{percent}}\u2069%",
   "prompt.toast.uploading.cancelFile": "ביטול ההעלאה של \u2068{{filename}}\u2069",
   "prompt.toast.uploadFailed.title": "ההעלאה נכשלה",

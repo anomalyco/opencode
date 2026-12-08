@@ -835,7 +835,7 @@ export const dict = {
   "toast.migration.progress.working.current": "གནད་སྡུད་གནས་སྤོ་འབད་དོ་ {{current}}",
   "toast.migration.progress.working.progress": "གནད་སྡུད་གནས་སྤོ་འབད་དོ་ {{current}}/{{total}}",
   "command.session.location.cycle": "ལཱ་ཡུན་གྱི་ས་གནས་སོར།",
-  "dialog.provider.anthropic.note": "API ལྡེ་མིག་བརྒྱུད་དེ་ Claude དཔེ་ཚད་ཚུ་ལུ་ཐད་ཀར་འཛུལ་སྤྱོད།",
+  "dialog.provider.anthropic.note": "Claude དཔེ་ཚད་ཚུ་ལུ་ཐད་ཀར་འཛུལ་སྤྱོད།",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "{{filename}} སྐྱེལ་བཙུགས་འབད་ནི་ཆ་མེད་བཏང་།",
   "prompt.toast.uploadFailed.title": "སྐྱེལ་བཙུགས་འཐུས་ཤོར།",

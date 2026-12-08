@@ -892,7 +892,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Veriler taşınıyor {{current}}",
   "toast.migration.progress.working.progress": "Veriler taşınıyor {{current}}/{{total}}",
   "command.session.location.cycle": "Oturum konumunu değiştir",
-  "dialog.provider.anthropic.note": "API anahtarıyla Claude modellerine doğrudan erişim",
+  "dialog.provider.anthropic.note": "Claude modellerine doğrudan erişim",
   "prompt.toast.uploading.percent": "%{{percent}}",
   "prompt.toast.uploading.cancelFile": "{{filename}} yüklemesini iptal et",
   "prompt.toast.uploadFailed.title": "Yükleme başarısız",

@@ -843,7 +843,7 @@ export const dict = {
   "session.summary.mcp.notReady": "Server MCP {{name}} není připraven. Před odesláním výzvy vyřešte jeho připojení.",
   "workspace.delete.location": "Umístění",
   "command.session.location.cycle": "Přepnout umístění relace",
-  "dialog.provider.anthropic.note": "Přímý přístup k modelům Claude pomocí klíče API",
+  "dialog.provider.anthropic.note": "Přímý přístup k modelům Claude",
   "prompt.toast.uploading.cancelFile": "Zrušit nahrávání souboru {{filename}}",
   "prompt.toast.uploadFailed.title": "Nahrávání se nezdařilo",
   "prompt.toast.uploading.percent": "{{percent}}%",

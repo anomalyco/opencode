@@ -820,7 +820,7 @@ export const dict = {
     "Palvelimessa {{server}} on käytössä OpenCode {{version}}, joka ei ole yhteensopiva tämän sovelluksen kanssa. Jatka päivittämällä palvelin OpenCode V2:een.",
   "session.background.moveInline": "Siirrä käynnissä oleva työ taustalle painamalla {{keybind}}",
   "command.session.location.cycle": "Vaihda istunnon sijaintia",
-  "dialog.provider.anthropic.note": "Suora pääsy Claude-malleihin API-avaimella",
+  "dialog.provider.anthropic.note": "Suora pääsy Claude-malleihin",
   "prompt.toast.uploading.percent": "{{percent}} %",
   "prompt.toast.uploading.cancelFile": "Peru tiedoston {{filename}} lähetys",
   "prompt.toast.uploadFailed.title": "Lähetys epäonnistui",

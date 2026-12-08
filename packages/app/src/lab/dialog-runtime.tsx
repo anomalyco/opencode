@@ -208,7 +208,10 @@ const fixtureIntegrations = [
   {
     id: "anthropic",
     name: "Anthropic",
-    methods: [{ type: "key", label: "API key" }],
+    methods: [
+      { type: "key", label: "API key" },
+      { type: "external", id: "claude-login", label: "Claude Agent" },
+    ],
     connections: [
       {
         type: "credential",

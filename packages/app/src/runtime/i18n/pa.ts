@@ -834,7 +834,7 @@ export const dict = {
   "workspace.delete.location": "مقام",
 
   "command.session.location.cycle": "سیشن دی تھاں واری واری بدلو",
-  "dialog.provider.anthropic.note": "API کُنجی راہیں Claude ماڈلاں تک سیدھی رسائی",
+  "dialog.provider.anthropic.note": "Claude ماڈلاں تک سیدھی رسائی",
   "prompt.toast.uploading.percent": "\u2068{{percent}}\u2069%",
   "prompt.toast.uploading.cancelFile": "\u2068{{filename}}\u2069 دی اپ لوڈ منسوخ کرو",
   "prompt.toast.uploadFailed.title": "اپ لوڈ ناکام ہو گیا",

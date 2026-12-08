@@ -825,7 +825,7 @@ export const dict = {
     "MCP сървърът {{name}} не е готов. Отстранете проблема с връзката му, преди да изпратите подканата.",
   "workspace.delete.location": "Местоположение",
   "command.session.location.cycle": "Смяна на местоположението на сесията",
-  "dialog.provider.anthropic.note": "Директен достъп до моделите Claude чрез API ключ",
+  "dialog.provider.anthropic.note": "Директен достъп до моделите Claude",
   "prompt.toast.uploading.cancelFile": "Отказ от качването на {{filename}}",
   "prompt.toast.uploadFailed.title": "Качването е неуспешно",
   "prompt.toast.uploading.percent": "{{percent}}%",

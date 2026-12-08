@@ -857,7 +857,7 @@ export const dict = {
   "settings.workspaces.deleteWithoutSessions.confirm.many":
     "Spowoduje to trwałe usunięcie {{count}} drzew roboczych bez powiązanych sesji.",
   "command.session.location.cycle": "Zmień lokalizację sesji",
-  "dialog.provider.anthropic.note": "Bezpośredni dostęp do modeli Claude za pomocą klucza API",
+  "dialog.provider.anthropic.note": "Bezpośredni dostęp do modeli Claude",
   "prompt.toast.uploading.cancelFile": "Anuluj przesyłanie pliku {{filename}}",
   "prompt.toast.uploadFailed.title": "Przesyłanie nie powiodło się",
   "prompt.toast.uploading.percent": "{{percent}}%",

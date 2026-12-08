@@ -811,7 +811,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Andmete migreerimine {{current}}",
   "toast.migration.progress.working.progress": "Andmete üleviimine {{current}}/{{total}}",
   "command.session.location.cycle": "Vaheta seansi asukohta",
-  "dialog.provider.anthropic.note": "Otsejuurdepääs Claude’i mudelitele API-võtmega",
+  "dialog.provider.anthropic.note": "Otsejuurdepääs Claude’i mudelitele",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Tühista faili {{filename}} üleslaadimine",
   "prompt.toast.uploadFailed.title": "Üleslaadimine nurjus",

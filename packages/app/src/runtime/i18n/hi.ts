@@ -825,7 +825,7 @@ export const dict = {
   "workspace.delete.location": "जगह",
 
   "command.session.location.cycle": "सेशन की लोकेशन क्रम से बदलें",
-  "dialog.provider.anthropic.note": "API कुंजी के माध्यम से Claude मॉडल का सीधा ऐक्सेस",
+  "dialog.provider.anthropic.note": "Claude मॉडल का सीधा ऐक्सेस",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "{{filename}} का अपलोड रद्द करें",
   "prompt.toast.uploadFailed.title": "अपलोड विफल रहा",

@@ -795,7 +795,7 @@ export const dict = {
   "session.summary.mcp.notReady": "MCP አገልጋይ {{name}} ዝግጁ አይደለም። ጥያቄውን ከመላክዎ በፊት ግንኙነቱን ይፍቱ።",
   "workspace.delete.location": "አካባቢ",
   "command.session.location.cycle": "የክፍለ ጊዜውን መገኛ ቀይር",
-  "dialog.provider.anthropic.note": "የAPI ቁልፍ በመጠቀም ወደ Claude ሞዴሎች ቀጥተኛ መዳረሻ",
+  "dialog.provider.anthropic.note": "ወደ Claude ሞዴሎች ቀጥተኛ መዳረሻ",
   "prompt.toast.uploading.cancelFile": "የ{{filename}} ስቀላን ሰርዝ",
   "prompt.toast.uploadFailed.title": "ስቀላው አልተሳካም",
   "prompt.toast.uploading.percent": "{{percent}}%",

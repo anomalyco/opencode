@@ -850,7 +850,7 @@ export const dict = {
   "session.background.moveInline": "Pressione {{keybind}} para mover o trabalho em execução para segundo plano",
   "session.background.runningCount.many": "{{count}} de itens em execução em segundo plano",
   "command.session.location.cycle": "Alternar local da sessão",
-  "dialog.provider.anthropic.note": "Acesso direto aos modelos Claude por chave de API",
+  "dialog.provider.anthropic.note": "Acesso direto aos modelos Claude",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Cancelar envio de {{filename}}",
   "prompt.toast.uploadFailed.title": "Falha no envio",

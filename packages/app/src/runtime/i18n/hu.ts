@@ -821,7 +821,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Adatok migrálása {{current}}",
   "toast.migration.progress.working.progress": "Adatok migrálása {{current}}/{{total}}",
   "command.session.location.cycle": "Munkamenet helyének váltása",
-  "dialog.provider.anthropic.note": "Közvetlen hozzáférés a Claude-modellekhez API-kulccsal",
+  "dialog.provider.anthropic.note": "Közvetlen hozzáférés a Claude-modellekhez",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "A(z) {{filename}} feltöltésének megszakítása",
   "prompt.toast.uploadFailed.title": "A feltöltés sikertelen",

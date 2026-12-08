@@ -899,7 +899,7 @@ export const dict = {
   "session.summary.mcp.notReady": "Сервер MCP {{name}} не готовий. Виправте підключення перед надсиланням запиту.",
   "workspace.delete.location": "Розташування",
   "command.session.location.cycle": "Змінити розташування сесії",
-  "dialog.provider.anthropic.note": "Прямий доступ до моделей Claude за допомогою ключа API",
+  "dialog.provider.anthropic.note": "Прямий доступ до моделей Claude",
   "prompt.toast.uploading.cancelFile": "Скасувати завантаження файлу {{filename}}",
   "prompt.toast.uploadFailed.title": "Не вдалося завантажити файл",
   "prompt.toast.uploading.percent": "{{percent}}%",

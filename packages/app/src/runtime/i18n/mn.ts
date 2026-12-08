@@ -822,7 +822,7 @@ export const dict = {
     "MCP сервер {{name}} бэлэн биш байна. Санал хүсэлт илгээхээс өмнө түүний холболтыг шийдээрэй.",
   "workspace.delete.location": "Байршил",
   "command.session.location.cycle": "Сешний байршлыг солих",
-  "dialog.provider.anthropic.note": "API түлхүүрээр Claude загваруудад шууд хандах",
+  "dialog.provider.anthropic.note": "Claude загваруудад шууд хандах",
   "prompt.toast.uploading.cancelFile": "{{filename}} файлын байршуулалтыг цуцлах",
   "prompt.toast.uploadFailed.title": "Байршуулж чадсангүй",
   "prompt.toast.uploading.percent": "{{percent}}%",

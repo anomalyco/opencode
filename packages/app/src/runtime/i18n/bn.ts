@@ -823,7 +823,7 @@ export const dict = {
   "workspace.delete.location": "অবস্থান",
 
   "command.session.location.cycle": "সেশনের অবস্থান পর্যায়ক্রমে বদলান",
-  "dialog.provider.anthropic.note": "API কী-এর মাধ্যমে Claude মডেলে সরাসরি অ্যাক্সেস",
+  "dialog.provider.anthropic.note": "Claude মডেলে সরাসরি অ্যাক্সেস",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "{{filename}}-এর আপলোড বাতিল করুন",
   "prompt.toast.uploadFailed.title": "আপলোড ব্যর্থ হয়েছে",

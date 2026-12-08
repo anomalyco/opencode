@@ -819,7 +819,7 @@ export const dict = {
     "MCP სერვერი {{name}} მზად არ არის. გადაჭერით კავშირის პრობლემები, სანამ გაგზავნით მოთხოვნას.",
   "workspace.delete.location": "მდებარეობა",
   "command.session.location.cycle": "სესიის მდებარეობის შეცვლა",
-  "dialog.provider.anthropic.note": "Claude-ის მოდელებზე პირდაპირი წვდომა API გასაღებით",
+  "dialog.provider.anthropic.note": "Claude-ის მოდელებზე პირდაპირი წვდომა",
   "prompt.toast.uploading.cancelFile": "{{filename}} ფაილის ატვირთვის გაუქმება",
   "prompt.toast.uploadFailed.title": "ატვირთვა ვერ მოხერხდა",
   "prompt.toast.uploading.percent": "{{percent}}%",

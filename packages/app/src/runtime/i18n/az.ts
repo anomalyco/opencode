@@ -825,7 +825,7 @@ export const dict = {
     "MCP serveri {{name}} hazır deyil. Promtu göndərmədən əvvəl onun bağlantısını həll edin.",
   "workspace.delete.location": "Yer",
   "command.session.location.cycle": "Sessiyanın yerini dəyiş",
-  "dialog.provider.anthropic.note": "API açarı ilə Claude modellərinə birbaşa giriş",
+  "dialog.provider.anthropic.note": "Claude modellərinə birbaşa giriş",
   "prompt.toast.uploading.cancelFile": "{{filename}} faylının yüklənməsini ləğv et",
   "prompt.toast.uploadFailed.title": "Yükləmə alınmadı",
   "prompt.toast.uploading.percent": "{{percent}}%",
