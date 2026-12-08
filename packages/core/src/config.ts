@@ -615,8 +615,10 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
-  if (patch.agents?.title?.model === undefined) return withShell
-  return applyTitleModelPatch(withShell, patch.agents.title.model)
+  const withTitle =
+    patch.agents?.title?.model === undefined ? withShell : applyTitleModelPatch(withShell, patch.agents.title.model)
+  if (patch.experimental?.mcp_apps === undefined) return withTitle
+  return editConfigJson(withTitle, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
 }
 
 function applyTitleModelPatch(text: string, model: string | null) {
