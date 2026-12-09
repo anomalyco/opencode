@@ -144,9 +144,10 @@ export class TimeoutError extends Schema.TaggedError<TimeoutError>("AI.Error.Tim
 }) {}
 
 /**
- * The model stopped before finishing its answer, at its output limit or a content filter. Only `ai.text` fails with
- * it, since its plain string cannot carry `finish.reason`. `partial` is the text that arrived; `raw` and `detail`
- * are the provider's finish reason and explanation.
+ * The model stopped before finishing its answer, at its output limit or a content filter. `ai.text` fails with it,
+ * since its plain string cannot carry `finish.reason`, and so do Google speech and transcription at their output
+ * limit. `partial` is the text that arrived (empty for audio); `raw` and `detail` are the provider's finish reason
+ * and explanation.
  */
 export class AnswerCutOffError extends Schema.TaggedError<AnswerCutOffError>("AI.Error.AnswerCutOff")("AnswerCutOff", {
   ...ReasonFields,
