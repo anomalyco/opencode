@@ -10,6 +10,7 @@ use crate::composer::ComposerHost;
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 
+pub mod compact;
 pub mod knobs;
 pub mod permission;
 pub mod question;

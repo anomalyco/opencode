@@ -10,8 +10,8 @@ use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
 use session_view::dock::{Variant, button};
 
-use super::card::{Card, Source};
-use super::{CHOOSE, LOCATION_MISSING, WORKTREE};
+use super::card::Source;
+use super::{CHOOSE, WORKTREE};
 use crate::App;
 
 /// `location-title`: 13 on the base line height at 530.
@@ -27,9 +27,12 @@ const TUCK: f32 = 9.0;
 
 /// `SessionLocationMissing`, in the composer's place.
 pub(crate) fn panel(s: &App, p: &Pal) -> El {
-    let st = s.kernel.slots.get(&LOCATION_MISSING);
-    // A frame before the poll that starts its steps draws it at rest.
-    let Some((subject, card)) = st.card.clone().or_else(|| super::subject(s).map(|subject| (subject, Card::default()))) else { return el() };
+    // A frame before the poll that mounts its steps still draws what is running or at rest.
+    let Some((subject, card)) = super::current(s) else { return el() };
+    let style = super::faces::style(s);
+    if style != super::faces::Style::Today {
+        return super::faces::panel(s, p, &subject, &card, style);
+    }
     // `light-dark(yellow-800, yellow-700)`.
     let yellow = opencode_ui::palette::token(p.dark, if p.dark { "yellow-700" } else { "yellow-800" }).unwrap_or(p.warning);
     let description = t!("session.location.description");

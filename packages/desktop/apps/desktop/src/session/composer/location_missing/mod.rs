@@ -12,6 +12,7 @@
 //! app's subagent pages take replies, so theirs gives way to the card too.
 
 mod card;
+pub(crate) mod faces;
 mod sync;
 mod view;
 
@@ -20,8 +21,8 @@ use std::time::Duration;
 use opencode_i18n::t;
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::wire_error::{WireError, WireKind};
-use rune::machine::{Attempt, Effects};
 use rune::Tx;
+use rune::machine::{Attempt, Effects, Seq};
 use serde_json::{Value, json};
 
 use crate::jobs::Apply;
@@ -37,14 +38,17 @@ pub(crate) static LOCATION_MISSING: Slot<LocationMissing> = Slot::new();
 /// it before its first frame with no read of its own.
 const GLOBAL: &str = "opencode.global.dat";
 const KEY: &str = "rune.location.missing";
-/// The folders kept; the oldest goes first.
+/// The folders (and background moves) kept; the oldest goes first.
 const KNOWN_MAX: usize = 32;
 
-/// The buttons' keys: Choose worktree, and Choose directory, which takes focus back.
+/// The buttons' keys: Choose worktree, and Choose directory, which takes focus back; the compact
+/// faces' Move to (the project's checkout) and Cancel.
 const WORKTREE: &str = "session-location-worktree";
 const CHOOSE: &str = "session-location-choose";
+const ROOT: &str = "session-location-root";
+const CANCEL: &str = "session-location-cancel";
 
-/// What the card is for (`region.tsx`'s `missing`): a new one starts its steps over.
+/// What the card is for (`region.tsx`'s `missing`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Subject {
     pub session: String,
@@ -61,8 +65,12 @@ pub struct LocationMissing {
     sync: Option<sync::Check>,
     /// Whether the server's stream was up when the folder was last looked at (`connected`).
     connected: bool,
+    /// Window-wide fencing sequence so unmounting or switching sessions never reuses an `Attempt`.
+    issued: Seq,
     /// The card's steps while it shows, and what it shows for.
     card: Option<(Subject, card::Card)>,
+    /// Running moves whose card left the screen before finishing, oldest first (`<= KNOWN_MAX`).
+    running: Vec<(Subject, card::Card)>,
 }
 
 /// The open session and its folder: its info's, or what its tab saved while its server hasn't
@@ -93,10 +101,36 @@ pub(crate) fn replaces_composer(s: &App) -> bool {
     gone(s).is_some()
 }
 
-fn subject(s: &App) -> Option<Subject> {
+fn subject_ref(s: &App) -> Option<(&str, &str, Option<&str>)> {
     let (id, directory) = gone(s)?;
-    let project = s.session(id).map(|i| i.project.clone()).filter(|p| !p.is_empty()).or_else(|| s.project_at(directory).map(|p| p.id.clone()));
-    Some(Subject { session: id.to_owned(), directory: directory.to_owned(), project })
+    let project = s
+        .session(id)
+        .map(|i| i.project.as_str())
+        .filter(|p| !p.is_empty())
+        .or_else(|| s.project_at(directory).map(|p| p.id.as_str()));
+    Some((id, directory, project))
+}
+
+fn subject(s: &App) -> Option<Subject> {
+    let (session, directory, project) = subject_ref(s)?;
+    Some(Subject { session: session.to_owned(), directory: directory.to_owned(), project: project.map(str::to_owned) })
+}
+
+/// What the open page's card draws, even on a frame before [`poll`] mounts it.
+pub(super) fn current(s: &App) -> Option<(Subject, card::Card)> {
+    let st = s.kernel.slots.get(&LOCATION_MISSING);
+    let subject = subject(s)?;
+    if let Some((_, card)) = st.card.as_ref().filter(|(k, _)| k.session == subject.session && k.directory == subject.directory) {
+        return Some((subject, card.clone()));
+    }
+    if let Some((_, card)) = st.running.iter().find(|(k, _)| k.session == subject.session && k.directory == subject.directory) {
+        return Some((subject, card.clone()));
+    }
+    Some((subject, card::Card::default()))
+}
+
+fn active_session(s: &App) -> Option<String> {
+    s.kernel.slots.get(&LOCATION_MISSING).card.as_ref().map(|(sub, _)| sub.session.clone())
 }
 
 /// Whether the server's event stream is up (`connection.status() === "connected"`).
@@ -148,7 +182,7 @@ pub(crate) fn restore(s: &mut App) {
     s.kernel.slots.get_mut(&LOCATION_MISSING).known = known;
     // Not connected yet, so nothing is asked.
     let _ = retarget(s, Some(false));
-    if mount(s) == Some(true) {
+    if matches!(mount(s), Some(Mounted::Came)) {
         s.composer.focused = false;
     }
 }
@@ -250,17 +284,69 @@ fn step_sync(s: &mut App, event: sync::Event, tx: &mut Tx) -> bool {
     true
 }
 
-/// The card's steps start when it takes the composer's place and end when it leaves (the
-/// component mounting and unmounting). Whether it came (`true`) or went, when either.
-fn mount(s: &mut App) -> Option<bool> {
-    let subject = subject(s);
+enum Mounted {
+    Came,
+    Updated,
+    Went { same_session: bool },
+}
+
+/// The card's steps start when it takes the composer's place and end when it leaves, except that
+/// a running move stays alive off-screen so switching away (or a permission dock standing in
+/// front) neither loses its progress nor orphans a worktree being made.
+fn mount(s: &mut App) -> Option<Mounted> {
+    let target = subject_ref(s);
     let st = s.kernel.slots.get(&LOCATION_MISSING);
-    if st.card.as_ref().map(|(k, _)| k) == subject.as_ref() {
-        return None;
+    match (&st.card, target) {
+        (None, None) => return None,
+        (Some((cur, _)), Some((session, directory, project)))
+            if cur.session == session && cur.directory == directory =>
+        {
+            if cur.project.as_deref() == project {
+                return None;
+            }
+            let project = project.map(str::to_owned);
+            if let Some((cur, _)) = s.kernel.slots.get_mut(&LOCATION_MISSING).card.as_mut() {
+                cur.project = project;
+            }
+            return Some(Mounted::Updated);
+        }
+        _ => {}
     }
+    let next = target.map(|(session, directory, project)| Subject {
+        session: session.to_owned(),
+        directory: directory.to_owned(),
+        project: project.map(str::to_owned),
+    });
+    let active = s.active_session_id().map(str::to_owned);
+    let keep_old = st
+        .card
+        .as_ref()
+        .is_some_and(|(old, card)| card.running() && s.session(&old.session).is_none_or(|i| i.directory == old.directory));
     let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
-    st.card = subject.map(|subject| (subject, card::Card::default()));
-    Some(st.card.is_some())
+    let mut same_session = false;
+    if let Some((old_sub, old_card)) = st.card.take() {
+        same_session = active.as_deref() == Some(old_sub.session.as_str());
+        if keep_old {
+            st.running.retain(|(k, _)| k.session != old_sub.session);
+            st.running.push((old_sub, old_card));
+            let over = st.running.len().saturating_sub(KNOWN_MAX);
+            st.running.drain(..over);
+        }
+    }
+    st.card = next.map(|subject| {
+        let card = match st.running.iter().position(|(k, _)| k.session == subject.session) {
+            Some(at) => {
+                let (saved, card) = st.running.remove(at);
+                if st.running.is_empty() {
+                    st.running = Vec::new();
+                }
+                if saved.directory == subject.directory { card } else { card::Card::default() }
+            }
+            None => card::Card::default(),
+        };
+        (subject, card)
+    });
+    Some(if st.card.is_some() { Mounted::Came } else { Mounted::Went { same_session } })
 }
 
 /// Each tick: the page's folder (asked about when it changes or its server's stream comes up),
@@ -273,29 +359,73 @@ fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     if s.kernel.slots.get(&LOCATION_MISSING).sync.as_ref().is_some_and(|y| y.due(now)) {
         changed |= step_sync(s, sync::Event::Tick { now }, tx);
     }
-    let shown = s.kernel.slots.get(&LOCATION_MISSING).card.as_ref().map(|(subject, _)| subject.session.clone());
-    if let Some(came) = mount(s) {
-        tx.instant();
-        if came {
+    if s.kernel.slots.get(&LOCATION_MISSING).running.iter().any(|(sub, _)| s.session(&sub.session).is_some_and(|i| i.directory != sub.directory)) {
+        let settled: Vec<String> = s
+            .kernel
+            .slots
+            .get(&LOCATION_MISSING)
+            .running
+            .iter()
+            .filter(|(sub, _)| s.session(&sub.session).is_some_and(|i| i.directory != sub.directory))
+            .map(|(sub, _)| sub.session.clone())
+            .collect();
+        let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
+        st.running.retain(|(sub, _)| !settled.contains(&sub.session));
+        if st.running.is_empty() {
+            st.running = Vec::new();
+        }
+    }
+    match mount(s) {
+        Some(Mounted::Came) => {
+            tx.instant();
             // No composer under the card takes keys: the focus it had goes with it, to nothing
             // (Desktop unmounts the composer), not to the control before it.
             if s.composer.focused || tx.focused() == Some("prompt") {
                 tx.blur();
             }
             s.composer.focused = false;
-        } else if shown.as_deref() == s.active_session_id() && s.has_composer() && !dialog_open(s) && crate::auto_focus_composer(tx) {
-            // The session moved, or its folder is back: its composer takes the keys, as a page
-            // that opens does. Another page opened instead keeps its own focus.
-            s.composer.focused = true;
+            changed = true;
         }
-        changed = true;
+        Some(Mounted::Updated) => {
+            changed = true;
+        }
+        Some(Mounted::Went { same_session }) => {
+            tx.instant();
+            if same_session && !s.dock_shown() && s.has_composer() && !dialog_open(s) && crate::auto_focus_composer(tx) {
+                // The session moved, or its folder is back: its composer takes the keys, as a page
+                // that opens does. Another page opened instead keeps its own focus.
+                s.composer.focused = true;
+            }
+            changed = true;
+        }
+        None => {}
     }
-    let Some(card) = s.kernel.slots.get(&LOCATION_MISSING).card.as_ref().map(|(_, c)| *c) else { return changed };
-    if card.due(now) {
-        changed |= dispatch(s, card::Event::Tick { now }, tx);
+    let due_running: Vec<String> = if s.kernel.slots.get(&LOCATION_MISSING).running.iter().any(|(_, c)| c.due(now)) {
+        s.kernel.slots.get(&LOCATION_MISSING).running.iter().filter(|(_, c)| c.due(now)).map(|(sub, _)| sub.session.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    for session in due_running {
+        let open = dialog_open(s);
+        changed |= dispatch(s, &session, card::Event::Tick { now, dialog_open: open }, tx);
     }
-    if card.state == (card::State::Idle { restore_focus: true }) && !dialog_open(s) {
-        changed |= dispatch(s, card::Event::DialogChanged { open: false }, tx);
+    let open = dialog_open(s);
+    let (due, restores, session) = match s.kernel.slots.get(&LOCATION_MISSING).card.as_ref() {
+        Some((sub, c)) => {
+            let due = c.due(now);
+            let restores = !open
+                && matches!(c.state, card::State::Idle { restore_focus: true } | card::State::Failed { restore_focus: true, .. });
+            let session = (due || restores).then(|| sub.session.clone());
+            (due, restores, session)
+        }
+        None => return changed,
+    };
+    let Some(session) = session else { return changed };
+    if due {
+        changed |= dispatch(s, &session, card::Event::Tick { now, dialog_open: open }, tx);
+    }
+    if restores {
+        changed |= dispatch(s, &session, card::Event::DialogChanged { open: false }, tx);
     }
     changed
 }
@@ -305,23 +435,59 @@ fn dialog_open(s: &App) -> bool {
     s.settings_open() || !s.kernel.overlays.is_empty()
 }
 
-/// Feeds the card `event` and runs what it asks for. True when it changed.
-fn dispatch(s: &mut App, event: card::Event, tx: &mut Tx) -> bool {
-    let Some((subject, before)) = s.kernel.slots.get(&LOCATION_MISSING).card.clone() else { return false };
-    let mut next = before;
-    let effects = card::step(&mut next, event);
+/// Feeds `session`'s card `event` and runs what it asks for. True when it changed.
+fn dispatch(s: &mut App, session: &str, event: card::Event, tx: &mut Tx) -> bool {
+    let (mounted, subject, before, mut issued) = {
+        let st = s.kernel.slots.get(&LOCATION_MISSING);
+        if let Some((sub, card)) = st.card.as_ref().filter(|(sub, _)| sub.session == session) {
+            (true, sub.clone(), card.clone(), st.issued)
+        } else if let Some((sub, card)) = st.running.iter().find(|(sub, _)| sub.session == session) {
+            (false, sub.clone(), card.clone(), st.issued)
+        } else {
+            return false;
+        }
+    };
+    let mut next = before.clone();
+    let effects = card::step(&mut next, &mut issued, event);
     if next == before && effects.is_empty() {
         return false;
     }
-    if let Some((_, card)) = s.kernel.slots.get_mut(&LOCATION_MISSING).card.as_mut() {
-        *card = next;
+    {
+        let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
+        st.issued = issued;
+        if let Some((_, card)) = st.card.as_mut().filter(|(sub, _)| sub.session == session) {
+            *card = next;
+        } else if let Some(at) = st.running.iter().position(|(sub, _)| sub.session == session) {
+            if next.running() {
+                st.running[at].1 = next;
+            } else {
+                st.running.remove(at);
+                if st.running.is_empty() {
+                    st.running = Vec::new();
+                }
+            }
+        }
     }
     tx.instant();
     for effect in effects {
         match effect {
             card::Effect::WakeAt(at) => wake(s, at, tx),
-            card::Effect::FocusChoose => tx.focus(CHOOSE, tx.focus_visible()),
-            card::Effect::ToastMoveFailed { error } => crate::status_toast::fail(s, t!("session.location.moveFailed"), error),
+            card::Effect::FocusChoose => {
+                if mounted {
+                    tx.focus(CHOOSE, tx.focus_visible());
+                }
+            }
+            // Today's card toasts a failure as Desktop does; the compact faces say it on the card
+            // while shown, and toast when the card left the screen before failing.
+            card::Effect::ToastMoveFailed { failure } if !mounted || faces::style(s) == faces::Style::Today => {
+                let error = match failure {
+                    card::Failure::Said(m) => m,
+                    card::Failure::NoReply => t!("rune.location.noReply").to_owned(),
+                };
+                crate::status_toast::fail(s, t!("session.location.moveFailed"), error);
+            }
+            card::Effect::ToastMoveFailed { .. } => {}
+            card::Effect::CreateWorktree { attempt } => run_create(s, &subject, attempt),
             card::Effect::PickerOpen { attempt } => {
                 let server = crate::servers::runtime::active(s).clone();
                 let picked: OnPick = std::rc::Rc::new(move |h: &mut dyn ProjectsHost, directory: String, tx: &mut Tx| h.session_location_picked(attempt, Some(directory), tx));
@@ -335,63 +501,105 @@ fn dispatch(s: &mut App, event: card::Event, tx: &mut Tx) -> bool {
     true
 }
 
-/// `move.run`: a new worktree of the project first when no folder was picked, then the session
-/// moves (`POST /api/session/:id/move`), and its info is read again so the card gives way even
-/// when the server's event lags.
-fn run_move(s: &mut App, subject: &Subject, attempt: Attempt, directory: Option<String>) {
+/// `move.run`, a new worktree's half: made from the project's saved checkout, since the missing
+/// worktree can't resolve its own project. The move into it follows (`WorktreeMade`).
+fn run_create(s: &mut App, subject: &Subject, attempt: Attempt) {
     let session = subject.session.clone();
-    // The missing worktree can't resolve its own project, so a new one is made from the project's
-    // saved checkout.
     let checkout = subject.project.as_ref().and_then(|id| s.project(id)).map(|p| (p.id.clone(), p.directory.clone()));
-    // Nothing to ask (a fixture): the move fails as a request would.
     if !s.live() {
-        let dialog_open = dialog_open(s);
-        return s.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-            dispatch(s, card::Event::MoveFailed { attempt, error: t!("common.requestFailed").to_owned(), dialog_open }, tx);
-        }));
+        return fail_later(s, session, attempt);
     }
     s.job(move |srv| {
-        let made = directory.is_none();
-        let moved = match (directory, checkout.as_ref()) {
-            (Some(directory), _) => Ok(directory),
-            (None, Some((project, from))) => srv.create_worktree(project, from, None),
+        let made = match checkout.as_ref() {
+            Some((project, from)) => srv.create_worktree(project, from, None),
             // The project hasn't loaded yet, so there is no checkout to make the worktree from.
-            (None, None) => Err(WireError::new("POST", "/api/worktree", WireKind::Other(t!("common.requestFailed").to_owned()))),
-        }
-        .and_then(|directory| srv.move_session(&session, &directory));
+            None => Err(WireError::new("POST", "/api/worktree", WireKind::Other(t!("common.requestFailed").to_owned()))),
+        };
         Box::new(move |s: &mut App, tx: &mut Tx| {
-            if made && let Some((project, _)) = &checkout {
-                s.worktree_updated(project);
-            }
+            let event = match made {
+                Ok(directory) => {
+                    if let Some((project, _)) = &checkout {
+                        s.worktree_updated(project);
+                    }
+                    card::Event::WorktreeMade { attempt, directory, now: *s.clock }
+                }
+                Err(e) => card::Event::MoveFailed { attempt, failure: failure(e), dialog_open: dialog_open(s) },
+            };
+            dispatch(s, &session, event, tx);
+        }) as Apply
+    });
+}
+
+/// `move.run`: the session moves (`POST /api/session/:id/move`), and its info is read again so
+/// the card gives way even when the server's event lags. The card goes as soon as the session's
+/// folder changes here (that event or this read), not when the new folder has been checked.
+fn run_move(s: &mut App, subject: &Subject, attempt: Attempt, directory: String) {
+    let session = subject.session.clone();
+    if !s.live() {
+        return fail_later(s, session, attempt);
+    }
+    s.job(move |srv| {
+        let moved = srv.move_session_within(&session, &directory, Duration::from_secs_f64(card::MOVE_TIMEOUT));
+        Box::new(move |s: &mut App, tx: &mut Tx| {
             let event = match moved {
                 Ok(()) => {
                     s.fetch_info(&session);
                     card::Event::MoveSucceeded { attempt, now: *s.clock }
                 }
-                Err(e) => card::Event::MoveFailed { attempt, error: failure(e), dialog_open: dialog_open(s) },
+                Err(e) => card::Event::MoveFailed { attempt, failure: failure(e), dialog_open: dialog_open(s) },
             };
-            dispatch(s, event, tx);
+            dispatch(s, &session, event, tx);
         }) as Apply
     });
 }
 
-/// The server's own words when it gave them, else what the client knows.
-fn failure(e: WireError) -> String {
-    match &e.kind {
-        WireKind::Status { message: Some(m), .. } | WireKind::Other(m) => m.clone(),
-        _ => e.to_string(),
+/// Nothing to ask (a fixture): the move fails as a request would.
+fn fail_later(s: &App, session: String, attempt: Attempt) {
+    s.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+        let failure = card::Failure::Said(t!("common.requestFailed").to_owned());
+        dispatch(s, &session, card::Event::MoveFailed { attempt, failure, dialog_open: dialog_open(s) }, tx);
+    }));
+}
+
+/// The server's own words when it gave them, else what the client knows. A request that ran out
+/// of time may still finish on the server.
+fn failure(e: WireError) -> card::Failure {
+    match e.kind {
+        WireKind::TimedOut => card::Failure::NoReply,
+        WireKind::Status { message: Some(m), .. } | WireKind::Other(m) => card::Failure::Said(m),
+        _ => card::Failure::Said(e.to_string()),
     }
 }
 
 /// Choose directory: the folder picker opens (`choose.requested`).
 pub(super) fn choose_directory(s: &mut App, tx: &mut Tx) {
-    dispatch(s, card::Event::ChooseRequested, tx);
+    if let Some(session) = active_session(s) {
+        dispatch(s, &session, card::Event::ChooseRequested, tx);
+    }
 }
 
 /// `picker.settled`: the folder picked, or none.
 pub(crate) fn picker_settled(s: &mut App, attempt: Attempt, directory: Option<String>, tx: &mut Tx) {
-    let dialog_open = dialog_open(s);
-    dispatch(s, card::Event::PickerSettled { attempt, directory, dialog_open }, tx);
+    if let Some(session) = active_session(s) {
+        let (dialog_open, now) = (dialog_open(s), *s.clock);
+        dispatch(s, &session, card::Event::PickerSettled { attempt, directory, dialog_open, now }, tx);
+    }
+}
+
+/// The compact faces' Cancel: stop waiting on the running step.
+pub(super) fn cancel(s: &mut App, tx: &mut Tx) {
+    if let Some(session) = active_session(s) {
+        dispatch(s, &session, card::Event::Cancel, tx);
+    }
+}
+
+/// The compact faces' Move to: back to the project's own checkout, as the worktree dialog's row
+/// for it does.
+pub(super) fn move_to(s: &mut App, directory: String, tx: &mut Tx) {
+    if let Some(session) = active_session(s) {
+        let now = *s.clock;
+        dispatch(s, &session, card::Event::MoveWorktree { directory: Some(directory), now }, tx);
+    }
 }
 
 /// Choose worktree: the new-session location dialog's worktree step on its own, the session's
@@ -406,11 +614,13 @@ pub(super) fn choose_worktree(s: &mut App, tx: &mut Tx) {
 /// and a worktree are their folders (`chooseWorktree`'s `onSelect`).
 pub(crate) fn worktree_picked(s: &mut App, pick: crate::project_switcher::WorktreePick, tx: &mut Tx) {
     use crate::project_switcher::WorktreePick;
+    let Some(session) = active_session(s) else { return };
     let directory = match pick {
         WorktreePick::Create => None,
         WorktreePick::Directory(directory) => Some(directory),
     };
-    dispatch(s, card::Event::MoveWorktree { directory }, tx);
+    let now = *s.clock;
+    dispatch(s, &session, card::Event::MoveWorktree { directory, now }, tx);
 }
 
 /// Kernel feature registration for the card.
@@ -427,8 +637,18 @@ impl Feature<App> for LocationMissingFeature {
     }
 }
 
+/// What a scene shows the card doing.
+#[derive(Clone, Copy)]
+pub(crate) enum Shown {
+    Idle,
+    /// Moving back to the project's checkout.
+    Moving,
+    /// The last move got no reply.
+    Failed,
+}
+
 /// A scene's session with its folder gone, in a Git project with three other worktrees.
-fn scene(s: &mut App, state: card::State) {
+pub(crate) fn scene(s: &mut App, shown: Shown) {
     crate::scenes::open_scene(s);
     let Route::Session { id, server } = (*s.route).clone() else { return };
     let Some(info) = s.session(&id).cloned() else { return };
@@ -443,15 +663,24 @@ fn scene(s: &mut App, state: card::State) {
     s.worktrees_listed(info.project.clone(), made.clone(), made);
     let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
     st.connected = false;
+    st.running = Vec::new();
+    st.card = None;
     st.sync = Some(sync::Check::new(sync::Location { server: server.as_str().to_owned(), directory }, true));
     let _ = mount(s);
     s.composer.focused = false;
-    if let Some((_, card)) = s.kernel.slots.get_mut(&LOCATION_MISSING).card.as_mut() {
+    let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
+    let state = match shown {
+        Shown::Idle => card::State::Idle { restore_focus: false },
+        Shown::Moving => card::State::Moving { attempt: st.issued.next(), source: card::Source::Worktree, target: root, due: f64::MAX },
+        Shown::Failed => card::State::Failed { failure: card::Failure::NoReply, restore_focus: false },
+    };
+    if let Some((_, card)) = st.card.as_mut() {
         card.state = state;
     }
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    ("location-missing", |s| scene(s, card::State::Idle { restore_focus: false })),
-    ("location-missing-moving", |s| scene(s, card::State::Moving { attempt: Attempt(1), source: card::Source::Directory })),
+    ("location-missing", |s| scene(s, Shown::Idle)),
+    ("location-missing-moving", |s| scene(s, Shown::Moving)),
+    ("location-missing-failed", |s| scene(s, Shown::Failed)),
 ]);

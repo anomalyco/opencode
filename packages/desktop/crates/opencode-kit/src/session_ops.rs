@@ -69,7 +69,13 @@ impl Server {
     /// Moves `session` to `directory` (`POST /api/session/:id/move`), waiting up to 30 s
     /// (Desktop's `WORKSPACE_MOVE_TIMEOUT_MS`).
     pub fn move_session(&self, session: &str, directory: &str) -> Result<(), WireError> {
-        self.write_within("POST", &format!("/api/session/{session}/move"), Some(serde_json::json!({ "directory": directory })), Duration::from_secs(30)).map(|_| ())
+        self.move_session_within(session, directory, Duration::from_secs(30))
+    }
+
+    /// [`Server::move_session`], waiting up to `timeout`: the server answers once the destination
+    /// has started, which a folder that boots its providers and MCP servers first can take longer.
+    pub fn move_session_within(&self, session: &str, directory: &str, timeout: Duration) -> Result<(), WireError> {
+        self.write_within("POST", &format!("/api/session/{session}/move"), Some(serde_json::json!({ "directory": directory })), timeout).map(|_| ())
     }
 
     /// Stages a revert at `message` (`POST /api/session/:id/revert/stage`).
