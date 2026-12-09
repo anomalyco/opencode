@@ -119,6 +119,7 @@ struct FlatCall {
     raw_input_range: Option<(u32, u32)>,
     running: bool,
     failed: bool,
+    interrupted: bool,
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -202,6 +203,7 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
                     .flatten(),
                 running: status.as_deref() == Some("running"),
                 failed: status.as_deref() == Some("error"),
+                interrupted: status.as_deref() == Some("interrupted"),
             }
         })
         .collect::<Vec<_>>()
@@ -393,7 +395,8 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
         let shown = if fc.running && cx.live {
             crate::working::shimmer(s, p, name, name_font)
         } else {
-            text(name.to_owned()).font(name_font).color(p.text)
+            let name_el = text(name.to_owned()).font(name_font).color(if fc.interrupted { p.faint } else { p.text });
+            if fc.interrupted && opens { name_el.group_color(p.text) } else { name_el }
         };
         line = line.child(shown.key("name"));
     }
@@ -406,7 +409,14 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
             None => error.and_then(|e| e.lines().next()).map(str::to_owned),
         };
         if let Some(sum) = summary {
-            let args = text(sum).key("args").font(TOOL_CODE).color(if call.is_some() { p.muted } else { p.danger }).truncate_fade().shrink().min_w(0.0);
+            let args_color = if call.is_none() {
+                p.danger
+            } else if call.is_some_and(|fc| fc.interrupted) {
+                p.faint
+            } else {
+                p.muted
+            };
+            let args = text(sum).key("args").font(TOOL_CODE).color(args_color).truncate_fade().shrink().min_w(0.0);
             line = line.child(if opens && call.is_some() { args.group_color(p.text) } else { args });
         }
     }

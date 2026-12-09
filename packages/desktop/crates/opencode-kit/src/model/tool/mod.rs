@@ -15,8 +15,8 @@ use serde_json::{Map, Value, json};
 
 use super::ToolStatus;
 pub use codemode::{
-    CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallSummary, ExecuteGroupFacts,
-    ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
+    CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary,
+    ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
     normalize_codemode_tool_name, split_tool_namespace,
 };
 use codemode::{is_shared_raw_json, shared_raw_json};
@@ -172,7 +172,7 @@ impl ToolPayload {
         parent_id: &str,
         call_error: Option<String>,
     ) -> Self {
-        let mut meta = if call.status == ToolStatus::Completed
+        let mut meta = if call.status == CollapsedCallStatus::Completed
             && let Some(raw) = call.metadata.as_deref()
             && let Ok(Value::Object(map)) = crate::json::from_str::<Value>(raw)
         {
@@ -185,17 +185,20 @@ impl ToolPayload {
         if call.count > 1 {
             meta.insert("repeatCount".into(), Value::Number(call.count.into()));
         }
-        if call.tool.as_ref() == "subagent" && call.status == ToolStatus::Completed {
+        if call.tool.as_ref() == "subagent" && call.status == CollapsedCallStatus::Completed {
             meta.insert("status".into(), Value::String("completed".into()));
         }
         let meta_raw = serde_json::to_string(&Value::Object(meta)).unwrap_or_else(|_| "{}".into());
+        let wire_error = call_error
+            .or_else(|| (call.status == CollapsedCallStatus::Interrupted).then(|| "Tool execution interrupted".to_owned()))
+            .map(String::into_boxed_str);
         let inner = wire_scan::scan_metadata_with_input(
             Arc::clone(&call.norm_input),
             call.input_summary.clone(),
             &meta_raw,
             None,
             None,
-            call_error.map(String::into_boxed_str),
+            wire_error,
             None,
             false,
         );
