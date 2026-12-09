@@ -67,6 +67,26 @@ impl NarrowReview {
         self.open.iter_mut().fold(false, |cleared, (_, d)| cleared | d.clear_full_texts())
     }
 
+    pub(crate) fn has_heavy_diffs(&self) -> bool {
+        self.open.iter().any(|(_, d)| !d.files().is_empty() || d.full_text_bytes() > 0)
+    }
+
+    /// Drops heavy diff state inside each open narrow accordion off-UI while preserving open paths
+    /// so returning to a still-open tab re-hydrates the same open files.
+    pub(crate) fn release_heavy_diffs(&mut self) -> bool {
+        let mut dropped = Vec::new();
+        for (_, doc) in &mut self.open {
+            if !doc.files().is_empty() || doc.full_text_bytes() > 0 {
+                dropped.push(std::mem::take(doc).into_prepared());
+            }
+        }
+        if dropped.is_empty() {
+            return false;
+        }
+        drop_off_ui(dropped);
+        true
+    }
+
     pub(crate) fn has_pending_highlights(&self) -> bool {
         self.open.iter().any(|(_, d)| d.has_pending_highlights())
     }

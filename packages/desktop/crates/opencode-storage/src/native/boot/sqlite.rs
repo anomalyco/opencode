@@ -22,9 +22,9 @@ use crate::WindowFrame;
 /// databases (`opencode.sqlite` > 10–40 MiB) rely on the OS file cache instead of inflating
 /// process RSS with cold preview/FTS5/terminal pages. Hot reads live in the in-memory `Cache`.
 const MMAP_SIZE: i64 = 4 * 1024 * 1024;
-/// SQLite private page cache limit in KiB (negative = KiB): 2 MiB (128 × 16 KiB pages), down from
-/// 8 MiB because hot reads hit the Rust `Cache` rather than SQLite's pager.
-const CACHE_SIZE_KIB: i64 = -2048;
+/// SQLite private page cache limit in KiB (negative = KiB): 512 KiB (32 × 16 KiB pages), down
+/// from 2 MiB because hot reads hit the Rust `Cache` rather than SQLite's pager.
+const CACHE_SIZE_KIB: i64 = -512;
 
 /// How stage B meets another process's lock: wait `busy_timeout`, or answer busy at once.
 #[derive(Clone, Copy, PartialEq, Eq)]

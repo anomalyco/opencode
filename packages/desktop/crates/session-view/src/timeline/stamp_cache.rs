@@ -23,7 +23,7 @@ use crate::palette::Pal;
 use crate::turns::Step;
 
 /// Sessions kept hot in the settled-row stamp cache (matches `projection::KEPT`).
-const KEPT: usize = 12;
+const KEPT: usize = 8;
 /// Maximum settled rows cached per session (covers viewport + generous overscan/scrollback).
 const ROW_CAP: usize = 256;
 /// Settled rows retained per kept session across full idle rest.

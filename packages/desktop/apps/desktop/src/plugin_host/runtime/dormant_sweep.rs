@@ -2,8 +2,8 @@
 //!
 //! Runs both from `App::on_rest` ([`sleep_unused`], sleeping all non-busy bundled plugins on Home)
 //! and once per [`ACTIVE_SWEEP_SECS`] inside `lifecycle::poll` ([`poll_active_sleep`], putting at
-//! most one unused, non-busy, cold bundled plugin VM to sleep after [`COLD_AFTER_SECS`], with zero
-//! idle wake timers so `App::on_rest` remains undisturbed).
+//! most [`MAX_SLEEP_PER_SWEEP`] unused, non-busy, cold bundled plugin VM to sleep after
+//! [`COLD_AFTER_SECS`], with zero idle wake timers so `App::on_rest` remains undisturbed).
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -17,9 +17,11 @@ use crate::App;
 use crate::plugin_host::{Life, LifeEvent, Overlay, Tier, drive};
 
 /// Active-window dormancy check cadence (seconds). Piggybacks on existing polls with zero idle wakes.
-const ACTIVE_SWEEP_SECS: f64 = 60.0;
+const ACTIVE_SWEEP_SECS: f64 = 20.0;
 /// Grace window (seconds) a running bundled plugin stays completely unused before sleeping.
-const COLD_AFTER_SECS: f64 = 120.0;
+const COLD_AFTER_SECS: f64 = 45.0;
+/// Maximum cold idle window-half VMs put to sleep per active sweep (keeps teardown jitter bounded).
+const MAX_SLEEP_PER_SWEEP: usize = 1;
 /// Re-waking within this window after active sleep doubles that plugin's cooldown to prevent ping-pong.
 const PING_PONG_SECS: f64 = 15.0;
 /// Upper bound (seconds) on active-sleep backoff cooldown.
@@ -319,8 +321,8 @@ pub fn sleep_unused(app: &mut App) {
 }
 
 /// Runs at the end of `lifecycle::poll` (after server event delivery and `requests::carry_out`):
-/// at most once per [`ACTIVE_SWEEP_SECS`] with zero idle wakes, puts at most one unused, non-busy,
-/// cold (`>= COLD_AFTER_SECS`) bundled plugin window half VM back to sleep.
+/// at most once per [`ACTIVE_SWEEP_SECS`] with zero idle wakes, puts at most [`MAX_SLEEP_PER_SWEEP`]
+/// unused, non-busy, cold (`>= COLD_AFTER_SECS`) bundled plugin window half VM back to sleep.
 pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     if tx.input_waiting() || crate::launch::trace::held().is_some() {
         return false;
@@ -341,7 +343,7 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     plugins.dormant.active.code_block_cache.borrow_mut().retain(|id, _| plugins.list.iter().any(|p| p.manifest.id == *id));
     let mut warmth = plugins.dormant.active.warmth.borrow_mut();
     warmth.retain(|id, _| plugins.list.iter().any(|p| p.manifest.id == *id));
-    let mut coldest: Option<(usize, String, f64)> = None;
+    let mut eligible: Vec<(usize, String, f64)> = Vec::new();
     for (i, p) in plugins.list.iter().enumerate() {
         if p.tier != Tier::Bundled || !matches!(p.life, Life::Running(_)) || sleep_exempt(&p.manifest.id) {
             continue;
@@ -356,16 +358,14 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
         };
         let (next, eff) = step_warmth(warmth.get(id).copied(), ev);
         warmth.insert(id.to_owned(), next);
-        if let WarmthEffect::Eligible(since) = eff
-            && coldest.as_ref().is_none_or(|(_, _, best)| since < *best)
-        {
-            coldest = Some((i, id.to_owned(), since));
-        }
+        if let WarmthEffect::Eligible(since) = eff { eligible.push((i, id.to_owned(), since)); }
     }
     drop(warmth);
+    eligible.sort_by(|a, b| a.2.total_cmp(&b.2));
+    eligible.truncate(MAX_SLEEP_PER_SWEEP);
     let mut slept = false;
-    if let Some((i, id, _)) = coldest {
-        let p = &app.plugins.list[i];
+    for (i, id, _) in eligible {
+        let Some(p) = app.plugins.list.get(i).filter(|p| p.manifest.id == id && matches!(p.life, Life::Running(_))) else { continue };
         if let Some(hash) = super::sources::files_hash(&id, &p.origin, p.tier)
             && let Some(record) = app.plugins.dormant.record(&id, &hash)
         {
@@ -373,6 +373,7 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
             slept = true;
         }
     }
+    let _ = super::precompile::evict_loaded(app);
     let reclaimed = reclaim_orphaned_app_halves(app);
     if !slept && !reclaimed {
         return false;

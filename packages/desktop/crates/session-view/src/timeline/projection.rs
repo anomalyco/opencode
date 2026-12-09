@@ -253,7 +253,7 @@ impl Session {
 }
 
 /// The sessions whose projections are kept hot, and the subset preserved across unhinted idle rest.
-const KEPT: usize = 12;
+const KEPT: usize = 8;
 const REST_KEPT: usize = 4;
 
 thread_local! {

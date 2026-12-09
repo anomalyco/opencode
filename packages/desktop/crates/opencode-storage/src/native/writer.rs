@@ -94,8 +94,8 @@ const CACHES_MS: u64 = 5_000;
 /// Quiet delay before running background FTS5 indexing after a commit dirties a draft or copy;
 /// an active search query promotes `Cooling` to `Pending` immediately.
 const SEARCH_INDEX_DELAY: Duration = Duration::from_secs(45);
-/// Idle grace period before `opencode-storage` drains its thread-local allocator heap via
-/// `rune_core::task::idle()` so write/FTS bursts do not each trigger a process-wide purge.
+/// Idle grace period before `opencode-storage` releases SQLite's page cache (`PRAGMA shrink_memory`)
+/// and drains its thread-local allocator heap via `rune_core::task::idle()`.
 const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
 /// Minimum interval between consecutive `rune_core::task::idle()` runs on `opencode-storage`.
 const IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
@@ -354,6 +354,7 @@ impl Writer {
                     let now = Instant::now();
                     let idle_due = match step_idle_heap(&mut idle_heap, IdleHeapEvent::Idle { now }) {
                         IdleHeapStep::Collect => {
+                            rows::shrink_memory(&self.conn, &self.sqlite_bytes);
                             rune_core::task::idle();
                             None
                         }

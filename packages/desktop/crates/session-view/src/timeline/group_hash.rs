@@ -19,7 +19,7 @@ use crate::TimelineHost;
 use crate::turns::{self, Step};
 
 /// Sessions kept hot in the thread-local cache (matches `projection::KEPT`).
-const KEPT: usize = 12;
+const KEPT: usize = 8;
 /// Settled tool-part detail hashes kept per session, keyed by authoritative `Assistant::part_gen`.
 const PART_KEPT: usize = 256;
 const PART_REST_KEPT: usize = 64;

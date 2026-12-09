@@ -12,6 +12,7 @@ mod engine;
 mod focus;
 mod folders;
 pub mod mobile;
+mod reclaim;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -514,7 +515,7 @@ impl CachedReview {
     pub(crate) fn drop_heavy_off_ui(self) { drop_off_ui(self.into_send()); }
 }
 
-const REVIEW_CACHE_CAP: usize = 4;
+pub(crate) const REVIEW_CACHE_CAP: usize = 4;
 /// Total changed lines / hunk bytes pinned across `ReviewPane.cache` snapshots (shared via `Rc`
 /// with live same-directory `SessionReview`s; still capped so closed tabs do not retain unbounded diffs).
 const REVIEW_CACHE_MAX_LINES: usize = 20_000;
@@ -522,7 +523,7 @@ const REVIEW_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum cached `/api/vcs` records kept hot while active across worktrees and servers.
 pub(crate) const VCS_CACHE_CAP: usize = 64;
 /// Resident `SessionReview` entries kept hot; older inactive sessions drop off the UI thread.
-const REVIEW_SESSIONS_CAP: usize = 4;
+pub(crate) const REVIEW_SESSIONS_CAP: usize = 4;
 /// Total retained bytes allowed across inactive background `SessionReview` entries (`16 MiB`).
 const REVIEW_SESSIONS_MAX_INACTIVE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -550,6 +551,7 @@ pub struct ReviewPane {
     pub(crate) diff_fetch: Latest<FetchedDiffs>,
     pub(crate) vcs_fetch: Latest<(String, String, Option<FetchedVcs>)>,
     pub(crate) file_fetch: Latest<(String, String, Option<String>)>,
+    pub(crate) file_fetch_session: Option<String>,
     pub(crate) asked: Option<(String, ChangeMode, u64)>,
     /// Desktop's `waiting` (`packages/gui-plugins/src/review/machine.ts:22-28, 50, 92`): sessions
     /// whose changes were wanted before the server listed them, so their folder isn't known.
@@ -581,6 +583,7 @@ impl Default for ReviewPane {
             diff_fetch: Latest::default(),
             vcs_fetch: Latest::default(),
             file_fetch: Latest::default(),
+            file_fetch_session: None,
             asked: None,
             waiting: HashSet::new(),
             vcs_asked: None,

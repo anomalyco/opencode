@@ -61,7 +61,9 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         }
     }
     if let Some((session_id, path, content)) = host.review().file_fetch.take() {
-        let updated = if let Some(sr) = host.review_mut().sessions.get_mut(&session_id) {
+        let review = host.review_mut();
+        if review.file_fetch_session.as_deref() == Some(session_id.as_str()) { review.file_fetch_session = None; }
+        let updated = if let Some(sr) = review.sessions.get_mut(&session_id) {
             tx.instant();
             // The ranges waiting on this file's text open as asked, or fold again without it.
             match content {
@@ -684,12 +686,12 @@ fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
     };
     if let Some(path) = missing {
         let sid = session_id.to_owned();
-        host.review_mut()
-            .file_fetch
-            .request((sid, directory, path), move |(sid, dir, path)| {
-                let content = fetch_live_file_text(&srv, &dir, &path);
-                (sid, path, content)
-            });
+        let review = host.review_mut();
+        review.file_fetch_session = Some(sid.clone());
+        review.file_fetch.request((sid, directory, path), move |(sid, dir, path)| {
+            let content = fetch_live_file_text(&srv, &dir, &path);
+            (sid, path, content)
+        });
     }
 }
 
@@ -713,12 +715,12 @@ pub fn request_file_text(host: &mut dyn ReviewHost, f: usize) {
         return;
     };
     let directory = host.session_directory(&sid).unwrap_or_default().to_owned();
-    host.review_mut()
-        .file_fetch
-        .request((sid, directory, path), move |(sid, dir, path)| {
-            let content = fetch_live_file_text(&srv, &dir, &path);
-            (sid, path, content)
-        });
+    let review = host.review_mut();
+    review.file_fetch_session = Some(sid.clone());
+    review.file_fetch.request((sid, directory, path), move |(sid, dir, path)| {
+        let content = fetch_live_file_text(&srv, &dir, &path);
+        (sid, path, content)
+    });
 }
 
 /// Opens the review of `sid` (the MCP `open_diff` tool, a tool step's change), in `mode` and
