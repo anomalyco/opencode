@@ -18,6 +18,8 @@ const tokenURL = "https://api.vercel.com/login/oauth/token"
 const introspectURL = "https://api.vercel.com/login/oauth/token/introspect"
 const revokeURL = "https://api.vercel.com/login/oauth/token/revoke"
 const teamHeader = "x-vercel-ai-gateway-team"
+// FIXME: the client ID of OpenCode's Vercel OAuth app.
+export const clientID = "FIXME"
 
 const PositiveSeconds = Schema.Int.check(Schema.isGreaterThan(0))
 const Token = Schema.Struct({
@@ -39,9 +41,6 @@ export const VercelPlugin = define({
   id: "opencode.provider.vercel",
   effect: Effect.fn(function* (ctx) {
     if (!(yield* Flag.enabled("vercel_signin"))) return
-    // OpenCode's maintainers replace this with the client ID of OpenCode's Vercel OAuth app.
-    const clientID = process.env.OPENCODE_VERCEL_CLIENT_ID
-    if (!clientID) return
     const http = yield* HttpClient.HttpClient
     yield* ctx.integration.transform((editor) => {
       editor.method.update({

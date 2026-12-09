@@ -10,7 +10,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ProviderPlugins } from "@opencode/core/plugin/provider"
-import { VercelPlugin } from "@opencode/core/plugin/provider/vercel"
+import { VercelPlugin, clientID } from "@opencode/core/plugin/provider/vercel"
 import { Provider } from "@opencode/core/provider"
 import { withEnv } from "../fixture/env"
 import { testEffect } from "../lib/effect"
@@ -21,7 +21,6 @@ const it = testEffect(PluginTestLayer)
 const integrationID = Integration.ID.make("vercel")
 const providerID = Provider.ID.make("vercel")
 const methodID = Integration.MethodID.make("gateway-oauth")
-const clientID = "test-opencode-app"
 const tokenEndpoint = "https://api.vercel.com/login/oauth/token"
 const introspectEndpoint = "https://api.vercel.com/login/oauth/token/introspect"
 const revokeEndpoint = "https://api.vercel.com/login/oauth/token/revoke"
@@ -76,15 +75,12 @@ const form = (server: ReturnType<typeof backend>, url: string) =>
 const register = Effect.fn(function* (
   client: HttpClient.HttpClient,
   flags = "vercel_signin",
-  id: string | null = clientID,
 ) {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, VercelPlugin.id)
-  yield* withEnv({ OPENCODE_VERCEL_CLIENT_ID: id ?? undefined }, () =>
-    VercelPlugin.effect(host).pipe(
-      Effect.provideService(HttpClient.HttpClient, client),
-      Effect.provide(Flag.testLayer([], { overrides: flags })),
-    ),
+  yield* VercelPlugin.effect(host).pipe(
+    Effect.provideService(HttpClient.HttpClient, client),
+    Effect.provide(Flag.testLayer([], { overrides: flags })),
   )
   return yield* Integration.Service
 })
@@ -131,13 +127,6 @@ describe("Vercel OAuth", () => {
   it.effect("offers no sign-in while the vercel_signin flag is off", () =>
     Effect.gen(function* () {
       const integrations = yield* register(backend().client, "all,-vercel_signin")
-      expect(yield* integrations.get(integrationID)).toBeUndefined()
-    }),
-  )
-
-  it.effect("offers no sign-in without a client ID", () =>
-    Effect.gen(function* () {
-      const integrations = yield* register(backend().client, "vercel_signin", null)
       expect(yield* integrations.get(integrationID)).toBeUndefined()
     }),
   )
