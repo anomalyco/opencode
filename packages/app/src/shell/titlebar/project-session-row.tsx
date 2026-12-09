@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup, Show, untrack, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack, type JSX } from "solid-js"
 import { useQueryClient } from "@tanstack/solid-query"
 import type { SessionInfo } from "@opencode/client/promise"
 import { ActivityRing } from "@opencode/ui/activity-ring"
@@ -31,6 +31,11 @@ import {
 } from "./session-rename-dialog-machine"
 import type { Project } from "@/runtime/server/types"
 import { ProjectIcon } from "@/shell/layout/project-icon"
+import {
+  isSidebarSelectionModifier,
+  SidebarBulkMenuItems,
+  useSidebarSelection,
+} from "./sidebar-selection"
 import { MutedIcon } from "./tab-nav"
 import "./tab-nav.css"
 
@@ -49,6 +54,7 @@ export function ProjectSessionRow(props: {
   muted?: boolean
   /** Menu items shown above the row's own. */
   menuItems?: () => JSX.Element
+  selectionKey?: string
   onOpen: () => void
 }) {
   const language = useLanguage()
@@ -58,6 +64,8 @@ export function ProjectSessionRow(props: {
   const dialog = useDialog()
 
   const queryClient = useQueryClient()
+
+  const sidebarSelection = useSidebarSelection()
 
   const connection = () => global.servers.list().find((conn) => ServerConnection.key(conn) === props.server)
 
@@ -78,37 +86,58 @@ export function ProjectSessionRow(props: {
     () => props.session,
   )
 
+  const selectionKey = () => props.selectionKey ?? `project:${props.server}\u0000${props.session.id}`
+
+  const removeSession = () => {
+    const current = ctx()
+
+    const server = props.server
+
+    if (!current) return Promise.resolve()
+
+    const ids = sessionTreeIDs(current.data.session.list(), props.session.id)
+
+    const conn = connection()
+
+    queryClient.setQueryData<SessionInfo[]>(["home-sessions", conn], (sessions) =>
+      sessions?.filter((session) => !ids.includes(session.id)),
+    )
+
+    return current.data.session
+      .remove(props.session.id)
+      .then(() => {
+        notifySessionTabsRemoved({ server, directory: props.session.location.directory, sessionIDs: ids })
+      })
+      .finally(() => {
+        void queryClient.invalidateQueries({ queryKey: ["home-sessions", conn], exact: true })
+      })
+  }
+
+  createEffect(() => {
+    if (!sidebarSelection) return
+    const key = selectionKey()
+
+    onCleanup(
+      sidebarSelection.register({
+        key,
+        active: () => props.active,
+        session: () => ({ server: props.server, session: props.session }),
+        remove: () => removeSession,
+      }),
+    )
+  })
+
+  const multiSelected = () => !!sidebarSelection?.isSelected(selectionKey())
+
   function DeleteDialog() {
     const confirm = () => {
-      const current = ctx()
-
-      const server = props.server
-
       dialog.close()
-
-      if (!current) return
-
-      const ids = sessionTreeIDs(current.data.session.list(), props.session.id)
-
-      const conn = connection()
-
-      queryClient.setQueryData<SessionInfo[]>(["home-sessions", conn], (sessions) =>
-        sessions?.filter((session) => !ids.includes(session.id)),
-      )
-      void current.data.session
-        .remove(props.session.id)
-        .then(() => {
-          notifySessionTabsRemoved({ server, directory: props.session.location.directory, sessionIDs: ids })
+      void removeSession().catch((cause) => {
+        showToast({
+          title: language.t("session.delete.failed.title"),
+          description: errorMessage(cause, language.t("session.delete.failed.title")),
         })
-        .catch((cause) => {
-          showToast({
-            title: language.t("session.delete.failed.title"),
-            description: errorMessage(cause, language.t("session.delete.failed.title")),
-          })
-        })
-        .finally(() => {
-          void queryClient.invalidateQueries({ queryKey: ["home-sessions", conn], exact: true })
-        })
+      })
     }
 
     return (
@@ -137,13 +166,27 @@ export function ProjectSessionRow(props: {
         as="button"
         type="button"
         data-titlebar-tab-action
+        data-sidebar-select-key={sidebarSelection ? selectionKey() : undefined}
+        data-selected={multiSelected() ? "true" : undefined}
         data-state={props.active ? "pressed" : undefined}
         class="relative flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] ps-8 pe-2 text-start text-[13px] leading-[var(--line-height-compact)] font-medium"
-        classList={{ "text-v2-text-text-base": props.active, "text-v2-text-text-faint": !props.active }}
+        classList={{
+          "select-none": !!sidebarSelection,
+          "text-v2-text-text-base": props.active,
+          "text-v2-text-text-faint": !props.active,
+        }}
         aria-current={props.active ? "page" : undefined}
         title={sessionLabel(props.session)}
         style={props.depth ? { "padding-inline-start": `calc(2rem + ${props.depth * 14}px)` } : undefined}
-        onClick={props.onOpen}
+        onContextMenu={() => sidebarSelection?.prepareContextMenu(selectionKey())}
+        onMouseDown={(event) => {
+          if (event.button === 0 && sidebarSelection && isSidebarSelectionModifier(event)) event.preventDefault()
+        }}
+        onClick={(event) => {
+          if (sidebarSelection?.handleClick(selectionKey(), event)) return
+          sidebarSelection?.clear()
+          props.onOpen()
+        }}
       >
         <Show when={props.project && !props.openTab ? props.project : undefined}>
           {(project) => (
@@ -193,46 +236,55 @@ export function ProjectSessionRow(props: {
             if (dialog.active) event.preventDefault()
           }}
         >
-          <Show when={props.menuItems}>
-            {(items) => (
+          <Show
+            when={sidebarSelection?.isBulkMenu(selectionKey())}
+            fallback={
               <>
-                {items()()}
+                <Show when={props.menuItems}>
+                  {(items) => (
+                    <>
+                      {items()()}
+                      <Menu.Separator />
+                    </>
+                  )}
+                </Show>
+                <Menu.Item
+                  disabled={!ctx() || titleRegenerator.regenerating(exportTarget())}
+                  onSelect={() =>
+                    dialog.show(() => (
+                      <RenameDialog
+                        title={sessionLabel(props.session)}
+                        onRename={(title) => rename(props.server, props.session, title)}
+                      />
+                    ))
+                  }
+                >
+                  {language.t("common.rename")}
+                </Menu.Item>
+                <Menu.Item
+                  disabled={!ctx() || !!props.session.parentID || titleRegenerator.regenerating(exportTarget())}
+                  onSelect={() => titleRegenerator.regenerate({ ...exportTarget(), previousTitle: props.session.title })}
+                >
+                  {language.t("common.regenerateTitle")}
+                </Menu.Item>
+                <SessionReadMenuItem server={props.server} session={props.session} />
                 <Menu.Separator />
+                <SessionCopyMenu server={props.server} session={props.session} />
+                <Menu.Item
+                  disabled={!ctx() || exporter.exporting(exportTarget())}
+                  onSelect={() => exporter.export(exportTarget())}
+                >
+                  {language.t("common.export")}…
+                </Menu.Item>
+                <Menu.Separator />
+                <Menu.Item disabled={!ctx()} onSelect={() => dialog.show(() => <DeleteDialog />)}>
+                  {language.t("common.delete")}…
+                </Menu.Item>
               </>
-            )}
-          </Show>
-          <Menu.Item
-            disabled={!ctx() || titleRegenerator.regenerating(exportTarget())}
-            onSelect={() =>
-              dialog.show(() => (
-                <RenameDialog
-                  title={sessionLabel(props.session)}
-                  onRename={(title) => rename(props.server, props.session, title)}
-                />
-              ))
             }
           >
-            {language.t("common.rename")}
-          </Menu.Item>
-          <Menu.Item
-            disabled={!ctx() || !!props.session.parentID || titleRegenerator.regenerating(exportTarget())}
-            onSelect={() => titleRegenerator.regenerate({ ...exportTarget(), previousTitle: props.session.title })}
-          >
-            {language.t("common.regenerateTitle")}
-          </Menu.Item>
-          <SessionReadMenuItem server={props.server} session={props.session} />
-          <Menu.Separator />
-          <SessionCopyMenu server={props.server} session={props.session} />
-          <Menu.Item
-            disabled={!ctx() || exporter.exporting(exportTarget())}
-            onSelect={() => exporter.export(exportTarget())}
-          >
-            {language.t("common.export")}…
-          </Menu.Item>
-          <Menu.Separator />
-          <Menu.Item disabled={!ctx()} onSelect={() => dialog.show(() => <DeleteDialog />)}>
-            {language.t("common.delete")}…
-          </Menu.Item>
+            <SidebarBulkMenuItems />
+          </Show>
         </Menu.Context.Content>
       </Menu.Context.Portal>
     </Menu.Context>

@@ -21299,6 +21299,9 @@
               "mcp_apps": {
                 "type": "boolean"
               },
+              "sidebar_multi_select": {
+                "type": "boolean"
+              },
               "env_secrets": {
                 "type": "boolean"
               },
