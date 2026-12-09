@@ -27,7 +27,7 @@ If no locale-specific glossary exists, use the shared glossary only.
 When translating the marketing site (`services/site/src/i18n/<locale>.ts` and `services/site/src/i18n/content/<locale>.ts`):
 
 - Keep every `{{param}}`, every link id in `[text](id)` (translate the text, keep the id) and every `` `code` `` span exactly.
-- Keep these names as written: OpenCode, OpenCode Models, OpenCode Go, OpenCode Go Plus, Claude Opus 5.5, Anomaly, Console, and every company, model and app name.
+- Keep these names as written: OpenCode, OpenCode Models, OpenCode Go, OpenCode Go Plus, Claude Opus 5.5, Anomaly, Console, Poke Code, Tableboard Studios, and every company, model and app name.
 - Never describe OpenCode as an AI coding agent: it is an "open source coding agent". Do not add "AI" to that phrase in any language. "AI models" and "AI providers" are fine.
 - Prefer natural phrasing over literal translation. Use statements, not questions. Avoid colons where the language allows another construction.
 - Keep strings about as long as the English. Nav items, buttons, labels and one-line descriptions must stay within 40% of the English width.

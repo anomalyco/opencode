@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Upgrades: a `/poke` command that reports the fork's state in one format, and the translator now keeps "Poke Code" and "Tableboard Studios" untranslated in every locale.
 - New features: a `ship-systems` skill (Cruise Ship Simulator alarm and safety-system architecture for the Spirit class).
 - New features: a `tableboard` agent (Roblox Luau copilot for Tableboard Studios projects) and a `/luau` command (Roblox-specific code review), both on Gemini 3.8 Flash.
 - Brand: fork renamed Poke Code, by Roblox Tableboard Studios, with its own amber-on-navy theme (pokecode) set as the default.
