@@ -37,7 +37,7 @@ pwsh scripts/dev-fast.ps1 --server http://127.0.0.1:4096
 pwsh scripts/dev-fast.ps1 -Office                  # opt back into Word/Excel/PPT previews
 ```
 
-Dev dependencies compile at `opt-level = 1` with `debug = false`, keeping full `opt-level = 3` only on the frame-hot crates (`project-icon`, `rune`, `parley_engine`, `image`, `flate2`, `crc32fast`, `opencode-search`, `memchr`).
+Dev dependencies compile at `opt-level = 1` with `debug = false`, keeping full `opt-level = 3` only on the frame-hot crates (`project-icon`, `rune`, `rune-paint`, `rune-text`, `rune-image`, `parley_engine`, `image`, `flate2`, `crc32fast`, `opencode-search`, `memchr`).
 
 ## 3. Profile matrix
 
