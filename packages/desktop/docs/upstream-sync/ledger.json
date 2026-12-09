@@ -5,9 +5,9 @@
   "upstream_head": "4ebe6735ca0b23b25b5373c7ae86305732643fba",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4e0617290e",
-  "post_1114_commit_count": 1702,
-  "post_1114_in_ledger": 531,
+  "rune_desktop_head": "7638e35726",
+  "post_1114_commit_count": 1703,
+  "post_1114_in_ledger": 532,
   "post_1114_skipped": 1171,
   "post_1114_skipped_breakdown": {
     "test-only": 91,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 683
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 552,
+  "total_ledger_rows": 553,
   "status_counts": {
-    "have it": 393,
+    "have it": 394,
     "not applicable": 152,
     "differs on purpose": 1,
     "partly": 2,
@@ -14916,6 +14916,39 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3078"
+    },
+    {
+      "id": "UP-532",
+      "window": "post-1120",
+      "pr": 69482,
+      "sha": "1d80c29aaa",
+      "title": "fix(app): sync composer model selector with external session model changes",
+      "merged": "2026-12-09",
+      "packages": [
+        "app",
+        "client"
+      ],
+      "main_files": [
+        "packages/app/src/composer/submit.ts",
+        "packages/app/src/providers/models/selection-machine.ts",
+        "packages/app/src/providers/models/selection.tsx",
+        "packages/app/src/providers/models/variant.ts",
+        "packages/client/src/solid/data.ts"
+      ],
+      "summary": "Syncs the composer model and effort selector when a session's model or variant changes externally (including off-screen/cached sessions), preserves per-agent model memory, clears cached local switch state on durable model events, normalizes the server 'default' variant sentinel, and ignores partial or delayed echoes of in-flight/superseded local commits.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/session/composer/pickers/mod.rs",
+        "apps/desktop/src/session/events/mod.rs",
+        "crates/session-view/src/pickers/choices.rs",
+        "crates/session-view/src/pickers/mod.rs"
+      ],
+      "status_evidence": "Ported in #3080 (7638e35726): adds SelectedKind, SelectedEvent, CommitTarget, and awaiting/ignored commit tracking (track_commit, cancel_commit, reconcile_selection) in crates/session-view/src/pickers/choices.rs and mod.rs so durable external session.model.selected and session.agent.selected events release stale local overrides while preserving per-agent choices memory and ignoring partial/delayed echoes of local commits or events lacking durable data; replaces Pickers::confirm_switched with Pickers::clear_switched to clear cached last_switched on durable session.model.selected events; normalizes the server 'default' variant sentinel via normalized_variant in Choice::from_json, parse_agents_parts, parse_config_value, apply_selected, note_pick, and submitted; updates App::apply_selected, App::selected_landed, App::note_pick, App::settle_picks, and Done.selected in apps/desktop/src/session/composer/pickers/mod.rs and events/mod.rs. SolidJS store reconcile and async storage hydration hunks (packages/client/src/solid/data.ts, selection-machine hydrating state) and test-browser fixtures are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3080"
     }
   ],
   "browser_security_review": {
