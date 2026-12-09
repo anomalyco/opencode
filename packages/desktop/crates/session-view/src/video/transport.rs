@@ -76,7 +76,7 @@ fn controls<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
         .group_opacity(if shown { 1.0 } else { 0.0 }, 1.0)
         .opacity_motion(if shown { INSTANT } else { HUD_HIDE })
         .child(material(el().key("material").pin(Some(0.0), Some(23.0), Some(0.0), Some(0.0)), 12.0)
-            .on_background_press_tx(|_: &mut S, tx| tx.live_only()))
+            .on_background_press(|_: &mut S, tx: &mut Tx| tx.live_only()))
         .child(buttons)
         .child(seek::view::<S>(c, name).pin(Some(0.0), Some(0.0), Some(0.0), None));
     el().key("hud").pin(Some(10.0), None, Some(10.0), Some(8.0)).h(HUD_HEIGHT)
@@ -93,7 +93,7 @@ pub(super) fn stage<S: TimelineHost>(p: &Pal, c: Rc<Clip>, name: &str) -> El {
     let leave = c.clone();
     let picture = el().key("picture").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .video(&c.player, SurfaceFit::Fit).label(name.to_owned())
-        .on_background_press_tx(move |s: &mut S, tx| { press.toggle(); press.refresh(s, tx); });
+        .on_background_press(move |s: &mut S, tx: &mut Tx| { press.toggle(); press.refresh(s, tx); });
     el().w_full().max_w(420.0 * ratio).aspect_ratio(ratio).self_center()
         .fill(Color::BLACK).radius(10.0).clip_rounded(10.0).continuous_corners()
         .box_shadow(Pal::ring_in(p.border_muted))

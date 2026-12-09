@@ -244,7 +244,7 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
                     .position_in_set(i + 1, count)
                     .on_press_tx(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &id_click, is_dir, tx));
                 if !is_dir {
-                    r = r.on_double_press_tx(move |s: &mut H, tx: &mut Tx| {
+                    r = r.on_double_press(move |s: &mut H, tx: &mut Tx| {
                         ops::open_workspace_file_or_page(s, &id_dbl, false, tx);
                     });
                 }
@@ -397,7 +397,7 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
                     .role("option")
                     .checked(highlighted)
                     .on_press_tx(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &click_p, true, tx))
-                    .on_double_press_tx(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &dbl_p, false, tx))
+                    .on_double_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &dbl_p, false, tx))
                     .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))
                     .child(label);
                 let status = kinds.as_ref().and_then(|k| k.get(path.as_str())).and_then(|k| kind_status(k));

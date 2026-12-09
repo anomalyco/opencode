@@ -137,7 +137,7 @@ impl Feature<App> for TimelineExtrasFeature {
                             .w_full()
                             .h_full()
                             .transition(rune::Transition::none())
-                            .on_background_press_tx(|s: &mut App, tx: &mut Tx| {
+                            .on_background_press(|s: &mut App, tx: &mut Tx| {
                                 tx.instant();
                                 *s.kernel.slots.get_mut(&TODO_OPEN) = false;
                             });

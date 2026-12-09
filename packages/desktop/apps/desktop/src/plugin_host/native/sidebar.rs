@@ -368,7 +368,7 @@ fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
     pinned
         .w(8.0)
         .cursor(Cursor::ResizeColumn)
-        .on_double_press_tx(|s: &mut App, tx: &mut Tx| {
+        .on_double_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.workspace_panes.panel_sidebar.step(ResizeEvent::Reset);
         })

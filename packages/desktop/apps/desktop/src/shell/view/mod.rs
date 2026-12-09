@@ -527,7 +527,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     {
         body = body
             .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
-            .on_background_press_tx(|s: &mut App, tx: &mut Tx| match tx.button() {
+            .on_background_press(|s: &mut App, tx: &mut Tx| match tx.button() {
                 rune::PointerButton::Back => { s.navigate(false, tx); }
                 rune::PointerButton::Forward => { s.navigate(true, tx); }
                 _ => {}

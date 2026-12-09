@@ -202,7 +202,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
         .box_shadow(Pal::ring_in(p.accent.alpha(ring)))
         .on_press_tx(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx))
-        .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_double_press(move |s: &mut App, tx: &mut Tx| {
             sec::start_rename(s, &rename_id, tx);
         })
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::header(s, &menu_id, press.into(), tx));

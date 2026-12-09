@@ -50,7 +50,7 @@ pub fn tab_label<H: TerminalSurfaceHost + 'static>(
                 .max_w(160.0)
                 .shrink()
                 .opacity(if field.is_some() { 0.0 } else { 1.0 })
-                .on_double_press_tx(move |s: &mut H, tx: &mut Tx| rename::start(s, &rename_id, rename::Source::Pointer, tx))
+                .on_double_press(move |s: &mut H, tx: &mut Tx| rename::start(s, &rename_id, rename::Source::Pointer, tx))
                 // The title takes the press for its double-click, so it carries the tab's drag too:
                 // the whole tab drags, as Desktop's does.
                 .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| s.side_tab_gesture(&drag_key, &drag_title, true, shown, d, tx)),

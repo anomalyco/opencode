@@ -421,7 +421,7 @@ fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, 
         })
         .on_press_tx(move |s: &mut App, tx: &mut Tx| tg::tab_press(s, &press_uid, tx))
         .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab(&middle_uid, tx))
-        .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_double_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.begin_rename(&dbl_target);
         })

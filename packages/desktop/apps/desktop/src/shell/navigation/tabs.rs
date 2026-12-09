@@ -122,7 +122,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                         c.insert(sec_id.clone());
                     }
                 })
-                .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_double_press(move |s: &mut App, tx: &mut Tx| {
                     groups::start_rename(s, &rename_id, tx);
                 })
                 .on_secondary_press(move |s: &mut App, press, tx| {

@@ -240,7 +240,7 @@ pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &R
             }
             tx.live_only();
         })
-        .on_double_press_tx(move |s: &mut S, tx| {
+        .on_double_press(move |s: &mut S, tx: &mut Tx| {
             open(s, id, tx);
         })
         .child(button::<S>(p, id).pin(None, Some(8.0), Some(8.0), None))

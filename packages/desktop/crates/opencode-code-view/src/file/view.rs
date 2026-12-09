@@ -473,7 +473,7 @@ impl<S: 'static> Inner<S> {
             || {
                 let notes = self.v.notes.clone();
                 let get_mut = self.v.get_mut.clone();
-                code_col_base(l, st, n).on_background_press_tx(move |s: &mut S, tx| {
+                code_col_base(l, st, n).on_background_press(move |s: &mut S, tx: &mut Tx| {
                     if !tx.touch_tap() {
                         return;
                     }

@@ -562,7 +562,7 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         let gid = g.id.clone();
         let rename_id = g.id.clone();
         hdr = hdr
-            .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_double_press(move |s: &mut App, tx: &mut Tx| {
                 groups::start_rename(s, &rename_id, tx);
             })
             .on_secondary_press(move |s: &mut App, press, tx| {

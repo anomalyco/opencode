@@ -264,7 +264,7 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
             move |s: &mut App, tx: &mut Tx| s.open_tool_step(&step, t.clone(), tx)
         })
         // Each click of a double-click presses too: the second shut what the first opened.
-        .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_double_press(move |s: &mut App, tx: &mut Tx| {
             if !s.tool_step_showing(&step) {
                 s.open_tool_step(&step, t.clone(), tx);
             }

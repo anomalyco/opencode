@@ -407,7 +407,7 @@ impl<S: 'static> Inner<S> {
         });
         if let (Some(notes), Some(at)) = (self.d.notes.clone(), at) {
             let get_mut = self.d.get_mut.clone();
-            code = code.on_background_press_tx(move |s: &mut S, tx| {
+            code = code.on_background_press(move |s: &mut S, tx: &mut Tx| {
                 if !tx.touch_tap() {
                     return;
                 }
