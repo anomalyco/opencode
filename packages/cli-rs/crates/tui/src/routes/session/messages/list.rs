@@ -2287,7 +2287,12 @@ impl<'a> Visible<'a> {
         let messages = match info.and_then(|info| info.revert.as_ref()) {
             Some(revert) => {
                 let boundary = revert.message_id.as_str();
-                &all[..all.iter().position(|message| message.id() >= boundary).unwrap_or(all.len())]
+                // IDs don't follow the transcript (queued prompts keep their admission ID, automation prompts are
+                // `msg_aut_*`), so hide from the boundary's place. Only a boundary that isn't loaded falls back to IDs.
+                let position = all.iter().position(|message| message.id() == boundary);
+                &all[..position
+                    .or_else(|| all.iter().position(|message| message.id() >= boundary))
+                    .unwrap_or(all.len())]
             }
             None => all,
         };

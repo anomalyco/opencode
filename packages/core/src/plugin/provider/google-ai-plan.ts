@@ -21,6 +21,8 @@ const plan = "Google AI Ultra"
 const name = `${plan} plan`
 const label = "Sign in with Google (AI Ultra)"
 const plansURL = "https://ai.dev/ultra"
+// Google's guide to using the plan in other apps.
+const guideURL = "https://ai.dev/connect"
 // Google's allowlisted Desktop app client. Desktop client secrets are not confidential (RFC 8252), but /token needs it.
 const clientID = "680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com"
 const clientSecret = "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"
@@ -365,7 +367,7 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
       result = yield* post(http, form, { ...proof, jti: OauthLoopback.random(24) })
     }
     if (result.error === "invalid_grant" || result.error === "unauthorized_client")
-      return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Sign in with Google again.`))
+      return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Run /connect to sign in with Google again.`))
     const tokens = result.tokens
     if (!tokens)
       return yield* Effect.fail(new Error(`Google sign-in failed: ${result.error ?? `HTTP ${result.status}`}`))
@@ -448,7 +450,7 @@ function describeLimit(
     return unavailable
   if (!allowance && !sanitized && !allowanceID(violation?.quotaId) && wait < 300) return burst
   const reset = wait >= 300 ? ` It resets in ${duration(wait)}.` : ""
-  return `You've reached your monthly ${plan} allowance in third-party apps.${reset} Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset.`
+  return `You've reached your monthly ${plan} allowance in third-party apps.${reset} Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset. Learn more: ${guideURL}`
 }
 
 function describe(status: number, message: string, body: string) {
