@@ -6,7 +6,6 @@ import {
   type ToolFileSource,
   type TurnDiffInput,
 } from "@opencode/session-ui/context"
-import type { ExperimentalSecretSetInput } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
 import { useNavigate, useParams } from "@solidjs/router"
@@ -298,8 +297,7 @@ export function SessionUIProvider(
     kind: Schema.Literal("env-secret"),
     name: Schema.String,
     reason: Schema.optionalKey(Schema.String),
-    projectID: Schema.optionalKey(Schema.String),
-    defaultScope: Schema.optionalKey(Schema.Literals(["global", "project"])),
+    destination: Schema.Struct({ label: Schema.String }),
     tool: Schema.optionalKey(Schema.Struct({ id: Schema.String })),
   })
 
@@ -331,33 +329,18 @@ export function SessionUIProvider(
         sessionID: match.sessionID,
         name: meta.name,
         reason: meta.reason,
-        defaultScope: meta.defaultScope ?? (meta.projectID ? "project" : "global"),
-        projectID: meta.projectID,
+        destination: meta.destination.label,
         location: sessionLocation,
       }
 
       return pending
     },
-    save: async (input) => {
-      const payload: ExperimentalSecretSetInput =
-        input.scope === "project" && input.projectID
-          ? { name: input.name, value: input.value, scope: input.scope, projectID: input.projectID }
-          : { name: input.name, value: input.value, scope: "global" }
-
-      await serverSDK.api.experimental.secret.set(payload)
-      await data.session.form.reply(
-        {
-          sessionID: input.sessionID,
-          formID: input.formID,
-          answer: { status: "saved", scope: input.scope },
-        },
+    // The value field is sensitive: the server hands it to the waiting tool and leaves it out of every event.
+    save: (input) =>
+      data.session.form.reply(
+        { sessionID: input.sessionID, formID: input.formID, answer: { value: input.value } },
         input.location,
-      )
-      showToast({
-        variant: "success",
-        title: language.t("settings.secrets.toast.saved", { name: input.name }),
-      })
-    },
+      ),
     dismiss: async (input) => {
       await data.session.form.cancel(
         {

@@ -1,40 +1,75 @@
 export * as EnvSecretTool from "./env-secret.js"
 
+import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Tool } from "@opencode/schema/tool"
+import { FSUtil } from "@opencode/util/fs-util"
+import { AppProcess } from "@opencode/util/process"
 import { Effect, Schema } from "effect"
+import { ChildProcess } from "effect/process"
+import { Agent } from "../../agent.js"
 import { EnvSecret } from "../../env-secret.js"
 import type { EnvSecretRedact } from "../../env-secret/redact.js"
+import { Environment } from "../../environment/index.js"
+import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
 import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
+import { Session } from "../../session.js"
+import { ShellPermissions } from "../../shell/permissions.js"
+import { ShellSelect } from "../../shell/select.js"
 
 export const name = "request_secret"
 
-export const description = `Request a named environment secret (such as an API key) from the user via a masked, write-only UI prompt.
-Use this tool when a command or task requires an environment variable secret (e.g. ELEVENLABS_API_KEY) that is not currently configured.
-The user enters the secret directly into OpenCode's local secret store; this tool returns only confirmation that it is set and injected into shell commands (outputs are best-effort scrubbed).`
+export const description = `Ask the user for a secret (an API key, token or password) and deliver it where it belongs, without the value ever reaching you.
+The user types the value into a masked prompt. OpenCode does not store it: this tool puts it at the destination you choose and tells you only where it went.
+Choose the destination the way the project already handles secrets:
+- dotenv: write NAME=value into a dotenv file in the project (created if missing; an existing line for NAME is replaced).
+- command: run a shell command that reads the value from stdin, such as \`gh secret set NAME\`, \`wrangler secret put NAME\` or a varlock or keychain command. The user approves the command like any shell command before being asked for the value.
+Values typed here are scrubbed from later tool output until the server restarts.`
+
+export const Name = Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/)).annotate(
+  {
+    description: "The secret's name, such as STRIPE_API_KEY. A dotenv destination uses it as the key.",
+  },
+)
+
+export const Destination = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("dotenv"),
+    file: Schema.String.annotate({
+      description: "Dotenv file path relative to the project, such as .env or apps/web/.env.local",
+    }),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("command"),
+    command: Schema.String.annotate({
+      description:
+        "Shell command run in the working directory that reads the secret from stdin, such as `gh secret set STRIPE_API_KEY`",
+    }),
+  }),
+]).annotate({ description: "Where to put the value" })
+export type Destination = typeof Destination.Type
 
 export const Input = Schema.Struct({
-  name: EnvSecret.Name.annotate({
-    description: "Environment variable name to request (uppercase POSIX identifier, e.g. ELEVENLABS_API_KEY)",
+  name: Name,
+  reason: Schema.String.annotate({
+    description: "Short explanation shown to the user of why the secret is needed",
   }),
-  reason: Schema.optionalKey(Schema.String).annotate({
-    description: "Short explanation shown to the user describing why this secret is needed",
-  }),
-  scope: Schema.optionalKey(EnvSecret.Scope).annotate({
-    description: "Suggested scope for storing the secret: project (default) or global",
-  }),
+  destination: Destination,
 })
 
 export const Output = Schema.Struct({
-  name: EnvSecret.Name,
-  status: Schema.Literals(["already_set", "set"]),
-  scope: EnvSecret.Scope,
+  name: Schema.String,
+  destination: Schema.String,
+  gitignored: Schema.optionalKey(Schema.Boolean),
+  exitCode: Schema.optionalKey(Schema.Number),
 })
 export type Output = typeof Output.Type
+
+const MAX_COMMAND_OUTPUT = 16 * 1024
 
 export const Plugin = {
   id: "opencode.tool.env-secret",
@@ -44,21 +79,18 @@ export const Plugin = {
     const location = yield* Location.Service
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
-
-    yield* ctx.shell.hook("create.before", (invocation) =>
-      Effect.gen(function* () {
-        if (!(yield* flags.enabled("env_secrets"))) return
-        const resolved = yield* secrets.resolve(location.project.id)
-        for (const [key, value] of Object.entries(resolved)) {
-          invocation.env[key] = value
-        }
-      }),
-    )
+    const fs = yield* FSUtil.Service
+    const proc = yield* AppProcess.Service
+    const access = yield* FileAccess.Service
+    const sessions = yield* Session.Service
+    const agents = yield* Agent.Service
+    const shellSelect = yield* ShellSelect.Service
+    const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
 
     yield* ctx.tool.hook("execute.after", (event) =>
       Effect.gen(function* () {
         if (!(yield* flags.enabled("env_secrets"))) return
-        const redactor = yield* secrets.redactor(location.project.id)
+        const redactor = yield* secrets.redactor
         if (!redactor.active) return
 
         if (event.status === "error") {
@@ -77,11 +109,7 @@ export const Plugin = {
         const content = scrubContent(event.result.content, redactor)
         const output = event.result.output === undefined ? undefined : redactor.value(event.result.output)
         const metadata = event.result.metadata === undefined ? undefined : redactor.value(event.result.metadata)
-        if (
-          content !== event.result.content ||
-          output !== event.result.output ||
-          metadata !== event.result.metadata
-        ) {
+        if (content !== event.result.content || output !== event.result.output || metadata !== event.result.metadata) {
           event.result = {
             ...(output === undefined ? {} : { output }),
             content,
@@ -90,6 +118,150 @@ export const Plugin = {
         }
       }),
     )
+
+    // Checked before the user is asked anything: a path outside the project fails here.
+    const prepareDotenv = (file: string, key: string) =>
+      Effect.gen(function* () {
+        const absolute = path.resolve(location.directory, file)
+        const inside = [location.directory, location.project.directory].some(
+          (root) => root !== path.parse(root).root && FSUtil.contains(root, absolute),
+        )
+        if (!inside || absolute === location.directory)
+          return yield* new ToolFailure({
+            message: `Refusing to write a secret outside the project: ${file}`,
+          })
+        const label = path.relative(location.directory, absolute)
+        return {
+          label,
+          deliver: (value: string) =>
+            Effect.gen(function* () {
+              const existing = yield* fs.readFileStringSafe(absolute)
+              yield* fs.writeWithDirs(
+                absolute,
+                upsertDotenv(existing ?? "", key, value),
+                existing === undefined ? 0o600 : undefined,
+              )
+              const ignored = yield* proc.run(
+                ChildProcess.make("git", ["check-ignore", "--quiet", "--no-index", "--", absolute], {
+                  cwd: path.dirname(absolute),
+                  extendEnv: true,
+                }),
+              )
+              // 0: ignored, 1: not ignored, anything else (such as 128 outside a repository): nothing to commit it to.
+              const gitignored = ignored.exitCode !== 1
+              const output: Output = {
+                name: key,
+                destination: label,
+                gitignored,
+              }
+              return {
+                output,
+                content: [
+                  `Saved to ${label} as ${key}.`,
+                  ...(gitignored ? [] : [`${label} is not gitignored, so the secret could be committed.`]),
+                ].join(" "),
+                metadata: {
+                  name: key,
+                  destination: label,
+                  type: "dotenv",
+                  gitignored,
+                },
+              }
+            }).pipe(
+              Effect.mapError(
+                (error) =>
+                  new ToolFailure({
+                    message: `Could not write ${label}: ${error.message}`,
+                  }),
+              ),
+            ),
+        }
+      })
+
+    // The user approves the command through the same permission requests the shell tool makes, before being asked.
+    const prepareCommand = (command: string, name: string, context: Tool.Context) =>
+      Effect.gen(function* () {
+        const workingDirectory = yield* currentWorkingDirectory
+        const target = yield* access.resolve({
+          path: workingDirectory.absolute,
+          base: workingDirectory,
+          kind: "directory",
+        })
+        const shell = yield* shellSelect.resolve({ priority: "compat" })
+        const requests = yield* ShellPermissions.requests(access, {
+          command,
+          program: shell,
+          target,
+          policy: Effect.gen(function* () {
+            const session = yield* sessions.get(context.sessionID)
+            const agent = yield* agents.resolve(context.agent)
+            return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
+          }),
+        })
+        yield* Effect.forEach(
+          requests,
+          (request) =>
+            permission.assert({
+              ...request,
+              ...Permission.invocation(context),
+            }),
+          { discard: true },
+        )
+        return {
+          label: command,
+          deliver: (value: string) =>
+            Effect.gen(function* () {
+              const result = yield* proc
+                .run(
+                  ChildProcess.make(shell, ShellSelect.args(shell, command), {
+                    cwd: target.absolute,
+                    extendEnv: true,
+                  }),
+                  {
+                    stdin: value,
+                    combineOutput: true,
+                    maxOutputBytes: MAX_COMMAND_OUTPUT,
+                  },
+                )
+                .pipe(
+                  Effect.mapError(
+                    (error) =>
+                      new ToolFailure({
+                        message: `Could not run ${command}`,
+                        error,
+                      }),
+                  ),
+                )
+              const redactor = yield* secrets.redactor
+              const shown = redactor.text((result.output ?? result.stdout).toString("utf8")).trim()
+              const content = [
+                `Sent ${name} to \`${command}\` on stdin. Exit code ${result.exitCode}.`,
+                ...(shown ? [shown] : []),
+              ].join("\n\n")
+              const metadata = {
+                name,
+                destination: command,
+                type: "command",
+                exitCode: result.exitCode,
+              }
+              if (result.exitCode !== 0) return yield* new ToolFailure({ message: content, metadata })
+              const output: Output = {
+                name,
+                destination: command,
+                exitCode: result.exitCode,
+              }
+              return { output, content, metadata }
+            }),
+        }
+      }).pipe(
+        Effect.mapError(
+          (error) =>
+            new ToolFailure({
+              message: `Permission denied: ${command}`,
+              error,
+            }),
+        ),
+      )
 
     yield* ctx.tool
       .transform((editor) => {
@@ -101,133 +273,116 @@ export const Plugin = {
           input: Input,
           output: Output,
           execute: (input, context) =>
-            permission
-              .assert({
-                action: name,
-                resources: [input.name],
-                save: ["*"],
-                ...Permission.invocation(context),
+            Effect.gen(function* () {
+              yield* permission
+                .assert({
+                  action: name,
+                  resources: [input.name],
+                  save: ["*"],
+                  ...Permission.invocation(context),
+                })
+                .pipe(
+                  Effect.mapError(
+                    (error) =>
+                      new ToolFailure({
+                        message: `Permission denied: ${name}`,
+                        error,
+                      }),
+                  ),
+                )
+              const destination =
+                input.destination.type === "dotenv"
+                  ? yield* prepareDotenv(input.destination.file, input.name)
+                  : yield* prepareCommand(input.destination.command, input.name, context)
+              const value = yield* askValue(forms, context, {
+                name: input.name,
+                reason: input.reason,
+                destination: {
+                  type: input.destination.type,
+                  label: destination.label,
+                },
               })
-              .pipe(
-                Effect.mapError((error) => new ToolFailure({ message: `Permission denied: ${name}`, error })),
-                Effect.andThen(
-                  Effect.gen(function* () {
-                    const existing = findEffective(
-                      yield* secrets.list({ projectID: location.project.id }),
-                      input.name,
-                    )
-                    if (existing) {
-                      const output: Output = { name: existing.name, status: "already_set", scope: existing.scope }
-                      return {
-                        output,
-                        content: `${existing.name} is already set (${existing.scope} scope) and available in shell commands.`,
-                        metadata: { name: existing.name, scope: existing.scope, status: "already_set" },
-                      }
-                    }
-
-                    const defaultScope: EnvSecret.Scope = input.scope ?? "project"
-                    const state = yield* forms
-                      .ask({
-                        sessionID: context.sessionID,
-                        title: `Provide ${input.name}`,
-                        metadata: {
-                          kind: "env-secret",
-                          // Clients without the inline secret card (TUI, ACP, SDK) show this generic form instead, so
-                          // it says where to add the value: secret values never travel through a form answer.
-                          message: fallbackMessage(input.name, input.reason),
-                          name: input.name,
-                          ...(input.reason ? { reason: input.reason } : {}),
-                          defaultScope,
-                          projectID: location.project.id,
-                          tool: { messageID: context.messageID, id: context.id },
-                        },
-                        fields: [
-                          {
-                            key: "status",
-                            title: "Status",
-                            description: `Choose Done once ${input.name} is added in OpenCode Secrets.`,
-                            type: "string",
-                            required: true,
-                            custom: false,
-                            options: [
-                              { value: "saved", label: "Done, it is added" },
-                              { value: "skipped", label: "Not now" },
-                            ],
-                          },
-                          {
-                            key: "scope",
-                            title: "Scope",
-                            type: "string",
-                            required: false,
-                            custom: false,
-                            default: defaultScope,
-                            options: [
-                              { value: "project", label: "Project" },
-                              { value: "global", label: "Global" },
-                            ],
-                          },
-                        ],
-                      })
-                      .pipe(Effect.orDie)
-
-                    if (state.status === "cancelled") {
-                      return yield* new ToolFailure({
-                        message:
-                          state.message ?? `The secret request for ${input.name} was cancelled before a value was provided.`,
-                        metadata: { name: input.name, cancelled: true },
-                      })
-                    }
-
-                    if (state.answer.status === "skipped") {
-                      return yield* new ToolFailure({
-                        message: `The user chose not to provide ${input.name} now.`,
-                        metadata: { name: input.name, skipped: true },
-                      })
-                    }
-
-                    // Re-read the store to verify the secret was actually persisted via the write-only API.
-                    const saved = findEffective(
-                      yield* secrets.list({ projectID: location.project.id }),
-                      input.name,
-                    )
-                    if (!saved) {
-                      return yield* new ToolFailure({
-                        message: `${input.name} is still not set. The user has to add it in OpenCode Secrets (the desktop app's Settings › Secrets, or /secret ${input.name} in its composer) before shell commands can use it.`,
-                      })
-                    }
-
-                    const output: Output = { name: saved.name, status: "set", scope: saved.scope }
-                    return {
-                      output,
-                      content: `${saved.name} is now set (${saved.scope} scope) and available in shell commands.`,
-                      metadata: { name: saved.name, scope: saved.scope, status: "set" },
-                    }
-                  }),
-                ),
-              ),
+              // Remembered before delivery, so a command that echoes the value is already scrubbed.
+              yield* secrets.remember(input.name, value)
+              return yield* destination.deliver(value)
+            }),
         })
       })
       .pipe(Effect.orDie)
   }),
 }
 
-function fallbackMessage(name: EnvSecret.Name, reason: string | undefined) {
-  return [
-    ...(reason ? [reason] : []),
-    `Add ${name} in OpenCode Secrets: in the desktop app, open Settings › Secrets or type /secret ${name} in the composer. Don't paste the value here.`,
-  ].join("\n\n")
+/** Asks the user for the value. The answer goes only to this tool: never into events, form state or the result. */
+const askValue = Effect.fnUntraced(function* (
+  forms: Form.Interface,
+  context: Tool.Context,
+  request: {
+    readonly name: string
+    readonly reason: string
+    readonly destination: {
+      readonly type: Destination["type"]
+      readonly label: string
+    }
+  },
+) {
+  const state = yield* forms
+    .ask({
+      sessionID: context.sessionID,
+      title: `Provide ${request.name}`,
+      metadata: {
+        kind: "env-secret",
+        name: request.name,
+        reason: request.reason,
+        destination: request.destination,
+        tool: { messageID: context.messageID, id: context.id },
+      },
+      fields: [
+        {
+          key: "value",
+          title: request.name,
+          description: [request.reason, `It will be saved to ${request.destination.label}.`].join("\n\n"),
+          type: "string",
+          required: true,
+          experimental: { sensitive: true },
+        },
+      ],
+    })
+    .pipe(Effect.orDie)
+
+  if (state.status === "cancelled")
+    return yield* new ToolFailure({
+      message: state.message ?? `The user dismissed the request for ${request.name}; nothing was saved.`,
+      metadata: { name: request.name, cancelled: true },
+    })
+  const value = state.answer.value
+  if (typeof value !== "string" || value.length === 0)
+    return yield* new ToolFailure({
+      message: `No value was entered for ${request.name}; nothing was saved.`,
+    })
+  return value
+})
+
+/** Sets `key` in dotenv text: every existing line for it is replaced, other lines are left alone. */
+export function upsertDotenv(text: string, key: string, value: string) {
+  const line = `${key}=${quoteDotenv(value)}`
+  const pattern = new RegExp(`^(\\s*(?:export\\s+)?)${key}\\s*=.*$`)
+  const lines = text.length === 0 ? [] : text.split(/\r?\n/)
+  const replaced = lines.map((item) => {
+    const match = pattern.exec(item)
+    return match ? `${match[1]}${line}` : item
+  })
+  if (replaced.some((item, index) => item !== lines[index])) return replaced.join("\n")
+  const body = text.length === 0 || text.endsWith("\n") ? text : `${text}\n`
+  return `${body}${line}\n`
 }
 
-function findEffective(items: ReadonlyArray<EnvSecret.Summary>, target: EnvSecret.Name) {
-  const project = items.find((item) => item.name === target && item.scope === "project")
-  if (project) return project
-  return items.find((item) => item.name === target && item.scope === "global")
+function quoteDotenv(value: string) {
+  if (/^[A-Za-z0-9_\-.\/:@+,]*$/.test(value)) return value
+  if (!/['\r\n]/.test(value)) return `'${value}'`
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\n")}"`
 }
 
-function scrubContent(
-  content: Tool.Result["content"],
-  redactor: EnvSecretRedact.Redactor,
-): Tool.Result["content"] {
+function scrubContent(content: Tool.Result["content"], redactor: EnvSecretRedact.Redactor): Tool.Result["content"] {
   if (typeof content === "string") return redactor.text(content)
   if (content === undefined) return undefined
   let changed = false

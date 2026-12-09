@@ -29,10 +29,7 @@ const noop: Redactor = {
   value: (input) => input,
 }
 
-export function create(
-  secrets: Readonly<Record<string, string>>,
-  retired: ReadonlyArray<{ readonly name: string; readonly value: string }> = [],
-): Redactor {
+export function create(secrets: ReadonlyArray<{ readonly name: string; readonly value: string }>): Redactor {
   const needles = new Map<string, string>()
 
   const register = (name: string, raw: string) => {
@@ -43,8 +40,7 @@ export function create(
     }
   }
 
-  Object.entries(secrets).forEach(([name, raw]) => register(name, raw))
-  retired.forEach((entry) => register(entry.name, entry.value))
+  secrets.forEach((entry) => register(entry.name, entry.value))
 
   if (needles.size === 0) return noop
 

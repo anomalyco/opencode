@@ -91,8 +91,8 @@ export type SecretRequestPending = {
   readonly sessionID: string
   readonly name: string
   readonly reason?: string
-  readonly defaultScope: "global" | "project"
-  readonly projectID?: string
+  /** Where the tool puts the value: a dotenv file or the command that reads it on stdin. */
+  readonly destination: string
   readonly location?: { readonly directory: string; readonly workspaceID?: string }
 }
 
@@ -101,10 +101,7 @@ export type SecretRequestHost = {
   readonly save: (input: {
     readonly formID: string
     readonly sessionID: string
-    readonly name: string
     readonly value: string
-    readonly scope: "global" | "project"
-    readonly projectID?: string
     readonly location?: { readonly directory: string; readonly workspaceID?: string }
   }) => Promise<void>
   readonly dismiss: (input: {

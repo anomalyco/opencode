@@ -35,6 +35,9 @@ type Input = {
 export const UnshownQuestionMessage =
   "The question couldn't be shown to the user in this client. Continue without an answer: make reasonable assumptions and state them, or ask the user in your reply if you can't proceed."
 
+export const UnshownSecretMessage =
+  "The user can't be asked for a secret in this client, so nothing was saved. Tell the user which secret is needed and where it should go, so they can add it themselves."
+
 function cancel(client: OpenCodeClient, form: Form.Info, message?: string) {
   return client.session.form.cancel({ sessionID: form.sessionID, formID: form.id, message }).pipe(
     Effect.catchTag(["FormAlreadySettledError", "FormNotFoundError"], () => Effect.void),
@@ -67,9 +70,12 @@ export function requestedSchema(form: AskedForm, capabilities: Capabilities): El
 
 // The question tool returns the message to the model, so the turn continues instead of ending as interrupted.
 export function cancelUnshown(client: OpenCodeClient, form: Form.Info) {
-  return cancel(client, form, form.metadata?.kind === QuestionKind ? UnshownQuestionMessage : undefined).pipe(
-    Effect.uninterruptible,
-  )
+  return cancel(client, form, unshownMessage(form.metadata?.kind)).pipe(Effect.uninterruptible)
+}
+
+function unshownMessage(kind: unknown) {
+  if (kind === QuestionKind) return UnshownQuestionMessage
+  if (kind === "env-secret") return UnshownSecretMessage
 }
 
 function answer(form: AskedForm, response: CreateElicitationResponse): Form.Answer | undefined {

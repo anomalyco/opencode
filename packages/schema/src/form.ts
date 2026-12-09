@@ -61,6 +61,12 @@ export const StringField = Schema.Struct({
   default: Schema.String.pipe(optional),
   options: Schema.Array(Option).pipe(optional),
   custom: Schema.Boolean.pipe(optional),
+  experimental: Schema.Struct({
+    sensitive: Schema.Boolean.pipe(optional).annotate({
+      description:
+        "Experimental: may change without compatibility guarantees. Clients mask the input, and the answer goes only to the asker: it is left out of form events and form state.",
+    }),
+  }).pipe(optional),
 }).annotate({ identifier: "Form.StringField" })
 export interface StringField extends Schema.Schema.Type<typeof StringField> {}
 

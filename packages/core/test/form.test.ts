@@ -51,6 +51,64 @@ describe("Form", () => {
     }),
   )
 
+  it.effect("hands a sensitive answer only to the asker, never to events or retained state", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const bus = yield* Bus.Service
+      const created = yield* Deferred.make<Form.Info>()
+      const published: unknown[] = []
+      const unsubscribe = yield* bus.listen((event) =>
+        Effect.sync(() => published.push(event)).pipe(
+          Effect.andThen(
+            event.type === Form.Event.Created.type
+              ? Deferred.succeed(created, (event.data as { readonly form: Form.Info }).form).pipe(Effect.asVoid)
+              : Effect.void,
+          ),
+        ),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const secret = "sk_live_never_published_123"
+      const fiber = yield* service
+        .ask({
+          ...input,
+          fields: [
+            {
+              key: "value",
+              type: "string",
+              required: true,
+              experimental: { sensitive: true },
+            },
+            { key: "note", type: "string" },
+          ],
+        })
+        .pipe(Effect.forkScoped)
+      const form = yield* Deferred.await(created)
+
+      yield* service.reply({
+        id: form.id,
+        answer: { value: secret, note: "kept" },
+      })
+
+      expect(yield* Fiber.join(fiber)).toEqual({
+        status: "answered",
+        answer: { value: secret, note: "kept" },
+      })
+      expect(yield* service.state(form.id)).toEqual({
+        status: "answered",
+        answer: { note: "kept" },
+      })
+      const replied = published.find(
+        (event) => (event as { readonly type: string }).type === Form.Event.Replied.type,
+      ) as { readonly data: unknown }
+      expect(replied.data).toEqual({
+        id: form.id,
+        sessionID: input.sessionID,
+        answer: { note: "kept" },
+      })
+      expect(JSON.stringify(published)).not.toContain(secret)
+    }),
+  )
+
   it.effect("supports the temporary global mcp elicitation owner", () =>
     Effect.gen(function* () {
       const service = yield* Form.Service
@@ -67,7 +125,10 @@ describe("Form", () => {
       expect(yield* service.list({ sessionID: "other" })).toEqual([])
 
       yield* service.reply({ id: created.id, answer: { name: "Ava" } })
-      expect(yield* service.state(created.id)).toEqual({ status: "answered", answer: { name: "Ava" } })
+      expect(yield* service.state(created.id)).toEqual({
+        status: "answered",
+        answer: { name: "Ava" },
+      })
 
       const externalOnly = yield* service.create({
         sessionID: "global",
@@ -75,7 +136,10 @@ describe("Form", () => {
         fields: [{ key: "setup", type: "external", url: "https://example.com/setup" }],
       })
       yield* service.reply({ id: externalOnly.id, answer: { setup: true } })
-      expect(yield* service.state(externalOnly.id)).toEqual({ status: "answered", answer: { setup: true } })
+      expect(yield* service.state(externalOnly.id)).toEqual({
+        status: "answered",
+        answer: { setup: true },
+      })
     }),
   )
 
@@ -87,7 +151,12 @@ describe("Form", () => {
         title: "Conditional form",
         fields: [
           { key: "confirm", type: "boolean", required: true },
-          { key: "reason", type: "string", required: true, when: [{ key: "confirm", op: "eq", value: false }] },
+          {
+            key: "reason",
+            type: "string",
+            required: true,
+            when: [{ key: "confirm", op: "eq", value: false }],
+          },
         ],
       })
 
@@ -95,15 +164,24 @@ describe("Form", () => {
         .reply({ id: created.id, answer: { confirm: true, reason: "x" } })
         .pipe(Effect.flip)
       expect(inactive).toEqual(
-        new Form.InvalidAnswerError({ id: created.id, message: "Form field is not active: reason" }),
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Form field is not active: reason",
+        }),
       )
 
       const missing = yield* service.reply({ id: created.id, answer: { confirm: false } }).pipe(Effect.flip)
       expect(missing).toEqual(
-        new Form.InvalidAnswerError({ id: created.id, message: "Missing required form field: reason" }),
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Missing required form field: reason",
+        }),
       )
 
-      yield* service.reply({ id: created.id, answer: { confirm: false, reason: "not ready" } })
+      yield* service.reply({
+        id: created.id,
+        answer: { confirm: false, reason: "not ready" },
+      })
       expect(yield* service.state(created.id)).toEqual({
         status: "answered",
         answer: { confirm: false, reason: "not ready" },
@@ -123,17 +201,28 @@ describe("Form", () => {
         title: "Multiselect form",
         fields: [
           { key: "langs", type: "multiselect", options },
-          { key: "goVersion", type: "string", required: true, when: [{ key: "langs", op: "eq", value: "go" }] },
+          {
+            key: "goVersion",
+            type: "string",
+            required: true,
+            when: [{ key: "langs", op: "eq", value: "go" }],
+          },
         ],
       })
 
       const missing = yield* service.reply({ id: created.id, answer: { langs: ["go", "ts"] } }).pipe(Effect.flip)
       expect(missing).toEqual(
-        new Form.InvalidAnswerError({ id: created.id, message: "Missing required form field: goVersion" }),
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Missing required form field: goVersion",
+        }),
       )
 
       yield* service.reply({ id: created.id, answer: { langs: ["ts"] } })
-      expect(yield* service.state(created.id)).toEqual({ status: "answered", answer: { langs: ["ts"] } })
+      expect(yield* service.state(created.id)).toEqual({
+        status: "answered",
+        answer: { langs: ["ts"] },
+      })
     }),
   )
 
@@ -161,21 +250,41 @@ describe("Form", () => {
 
       const missingX = yield* service.reply({ id: created.id, answer: { a: true, b: true, z: "ok" } }).pipe(Effect.flip)
       expect(missingX).toEqual(
-        new Form.InvalidAnswerError({ id: created.id, message: "Missing required form field: x" }),
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Missing required form field: x",
+        }),
       )
 
       const inactiveX = yield* service
-        .reply({ id: created.id, answer: { a: true, b: false, x: "nope", z: "ok" } })
+        .reply({
+          id: created.id,
+          answer: { a: true, b: false, x: "nope", z: "ok" },
+        })
         .pipe(Effect.flip)
-      expect(inactiveX).toEqual(new Form.InvalidAnswerError({ id: created.id, message: "Form field is not active: x" }))
+      expect(inactiveX).toEqual(
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Form field is not active: x",
+        }),
+      )
 
       const missingZ = yield* service.reply({ id: created.id, answer: { a: true, b: false } }).pipe(Effect.flip)
       expect(missingZ).toEqual(
-        new Form.InvalidAnswerError({ id: created.id, message: "Missing required form field: z" }),
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Missing required form field: z",
+        }),
       )
 
-      yield* service.reply({ id: created.id, answer: { a: true, b: false, z: "ok" } })
-      expect(yield* service.state(created.id)).toEqual({ status: "answered", answer: { a: true, b: false, z: "ok" } })
+      yield* service.reply({
+        id: created.id,
+        answer: { a: true, b: false, z: "ok" },
+      })
+      expect(yield* service.state(created.id)).toEqual({
+        status: "answered",
+        answer: { a: true, b: false, z: "ok" },
+      })
     }),
   )
 
@@ -191,28 +300,45 @@ describe("Form", () => {
         title: "Selection form",
         fields: [
           { key: "langs", type: "multiselect", options },
-          { key: "note", type: "string", required: true, when: [{ key: "langs", op: "neq", value: "go" }] },
+          {
+            key: "note",
+            type: "string",
+            required: true,
+            when: [{ key: "langs", op: "neq", value: "go" }],
+          },
         ],
       })
 
       const missing = yield* service.reply({ id: created.id, answer: { langs: ["ts"] } }).pipe(Effect.flip)
       expect(missing).toEqual(
-        new Form.InvalidAnswerError({ id: created.id, message: "Missing required form field: note" }),
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Missing required form field: note",
+        }),
       )
 
       // an answered-but-empty multiselect also satisfies neq
       const missingEmpty = yield* service.reply({ id: created.id, answer: { langs: [] } }).pipe(Effect.flip)
       expect(missingEmpty).toEqual(
-        new Form.InvalidAnswerError({ id: created.id, message: "Missing required form field: note" }),
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Missing required form field: note",
+        }),
       )
 
       const inactive = yield* service.reply({ id: created.id, answer: { langs: ["go"], note: "x" } }).pipe(Effect.flip)
       expect(inactive).toEqual(
-        new Form.InvalidAnswerError({ id: created.id, message: "Form field is not active: note" }),
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Form field is not active: note",
+        }),
       )
 
       yield* service.reply({ id: created.id, answer: { langs: ["go"] } })
-      expect(yield* service.state(created.id)).toEqual({ status: "answered", answer: { langs: ["go"] } })
+      expect(yield* service.state(created.id)).toEqual({
+        status: "answered",
+        answer: { langs: ["go"] },
+      })
     }),
   )
 
@@ -224,18 +350,35 @@ describe("Form", () => {
         title: "Cascading form",
         fields: [
           { key: "a", type: "boolean" },
-          { key: "b", type: "string", when: [{ key: "a", op: "eq", value: true }] },
+          {
+            key: "b",
+            type: "string",
+            when: [{ key: "a", op: "eq", value: true }],
+          },
           // neq also fails against an unanswered reference, and hiding b cascades here through
           // the reject-inactive-answers rule: b can never be answered while a is false.
-          { key: "c", type: "string", required: true, when: [{ key: "b", op: "neq", value: "x" }] },
+          {
+            key: "c",
+            type: "string",
+            required: true,
+            when: [{ key: "b", op: "neq", value: "x" }],
+          },
         ],
       })
 
       const inactive = yield* service.reply({ id: created.id, answer: { a: false, b: "yes" } }).pipe(Effect.flip)
-      expect(inactive).toEqual(new Form.InvalidAnswerError({ id: created.id, message: "Form field is not active: b" }))
+      expect(inactive).toEqual(
+        new Form.InvalidAnswerError({
+          id: created.id,
+          message: "Form field is not active: b",
+        }),
+      )
 
       yield* service.reply({ id: created.id, answer: { a: false } })
-      expect(yield* service.state(created.id)).toEqual({ status: "answered", answer: { a: false } })
+      expect(yield* service.state(created.id)).toEqual({
+        status: "answered",
+        answer: { a: false },
+      })
     }),
   )
 
@@ -246,9 +389,17 @@ describe("Form", () => {
         service.create({ sessionID: "global", title: "Invalid form", fields }).pipe(Effect.flip)
 
       expect(
-        yield* flipCreate([{ key: "b", type: "string", when: [{ key: "missing", op: "eq", value: "x" }] }]),
+        yield* flipCreate([
+          {
+            key: "b",
+            type: "string",
+            when: [{ key: "missing", op: "eq", value: "x" }],
+          },
+        ]),
       ).toEqual(
-        new Form.InvalidFormError({ message: "Form field condition must reference an earlier field: b -> missing" }),
+        new Form.InvalidFormError({
+          message: "Form field condition must reference an earlier field: b -> missing",
+        }),
       )
 
       expect(
@@ -268,14 +419,26 @@ describe("Form", () => {
       expect(
         yield* flipCreate([
           { key: "a", type: "boolean" },
-          { key: "b", type: "string", when: [{ key: "a", op: "eq", value: "yes" }] },
+          {
+            key: "b",
+            type: "string",
+            when: [{ key: "a", op: "eq", value: "yes" }],
+          },
         ]),
-      ).toEqual(new Form.InvalidFormError({ message: "Form field condition value must be a boolean: b -> a" }))
+      ).toEqual(
+        new Form.InvalidFormError({
+          message: "Form field condition value must be a boolean: b -> a",
+        }),
+      )
 
       expect(
         yield* flipCreate([
           { key: "a", type: "string", options: [{ value: "x", label: "X" }] },
-          { key: "b", type: "string", when: [{ key: "a", op: "eq", value: "y" }] },
+          {
+            key: "b",
+            type: "string",
+            when: [{ key: "a", op: "eq", value: "y" }],
+          },
         ]),
       ).toEqual(
         new Form.InvalidFormError({
@@ -292,7 +455,12 @@ describe("Form", () => {
         sessionID: "global",
         title: "External setup",
         fields: [
-          { key: "authorization", type: "external", url: "https://example.com/setup", title: "Open setup" },
+          {
+            key: "authorization",
+            type: "external",
+            url: "https://example.com/setup",
+            title: "Open setup",
+          },
           { key: "name", type: "string", required: true },
         ],
       })
@@ -311,7 +479,10 @@ describe("Form", () => {
         )
       }
 
-      yield* service.reply({ id: created.id, answer: { authorization: true, name: "Ava" } })
+      yield* service.reply({
+        id: created.id,
+        answer: { authorization: true, name: "Ava" },
+      })
       expect(yield* service.state(created.id)).toEqual({
         status: "answered",
         answer: { authorization: true, name: "Ava" },
@@ -351,7 +522,10 @@ describe("Form", () => {
 
       yield* unsubscribe
       yield* service.reply({ id: formID, answer: { name: "Ava" } })
-      expect(yield* service.state(formID)).toEqual({ status: "answered", answer: { name: "Ava" } })
+      expect(yield* service.state(formID)).toEqual({
+        status: "answered",
+        answer: { name: "Ava" },
+      })
     }),
   )
 })

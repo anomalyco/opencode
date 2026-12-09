@@ -1,57 +1,40 @@
-import type { EnvSecretScope, ExperimentalSecretSetInput, FormInfo, LocationRef } from "@opencode/client/promise"
+import type { FormInfo, LocationRef } from "@opencode/client/promise"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { Tooltip } from "@opencode/ui/tooltip"
 import { Option, Schema } from "effect"
 import { createMemo, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useServerSDK } from "@/runtime/server/client"
 import { useData } from "@/runtime/server/current"
 import { formatServerError } from "@/runtime/server/errors"
 import { showToast } from "@/shell/notifications/toast"
-import "@/secrets/inline-secret.css"
+import "./session-secret-dock.css"
 
 const SecretFormMetadata = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
-  projectID: Schema.optionalKey(Schema.String),
-  defaultScope: Schema.optionalKey(Schema.Literals(["global", "project"])),
+  destination: Schema.optionalKey(Schema.Struct({ label: Schema.String })),
 })
 
 const decodeMetadata = Schema.decodeUnknownOption(SecretFormMetadata)
 
-export function SessionSecretDock(props: {
-  request: FormInfo & { location?: LocationRef }
-  onSubmit: () => void
-}) {
+export function SessionSecretDock(props: { request: FormInfo & { location?: LocationRef }; onSubmit: () => void }) {
   const language = useLanguage()
-  const sdk = useServerSDK()
   const data = useData()
 
   const metadata = createMemo(() => Option.getOrUndefined(decodeMetadata(props.request.metadata)))
   const secretName = createMemo(() => metadata()?.name ?? "")
   const reason = createMemo(() => metadata()?.reason)
-  const projectID = createMemo(() => metadata()?.projectID)
-
-  const defaultScope = createMemo<EnvSecretScope>(() => {
-    const raw = metadata()?.defaultScope
-
-    if (raw === "global") return "global"
-
-    return projectID() ? "project" : "global"
-  })
+  const destination = createMemo(() => metadata()?.destination?.label)
 
   const [state, setState] = createStore<{
     value: string
     revealed: boolean
-    scope: EnvSecretScope
     busy: boolean
     error: string | undefined
   }>({
     value: "",
     revealed: false,
-    scope: defaultScope(),
     busy: false,
     error: undefined,
   })
@@ -72,48 +55,28 @@ export function SessionSecretDock(props: {
     const secretValue = state.value
 
     if (!name || !secretValue) {
-      setState("error", language.t("settings.secrets.error.emptyValue"))
+      setState("error", language.t("ui.secret.emptyError"))
 
       return
     }
 
-    const project = projectID()
-    const chosenScope: EnvSecretScope = project ? state.scope : "global"
-
     setState({ busy: true, error: undefined })
 
-    const payload: ExperimentalSecretSetInput =
-      chosenScope === "project" && project
-        ? { name, value: secretValue, scope: chosenScope, projectID: project }
-        : { name, value: secretValue, scope: "global" }
-
-    // Write directly to the write-only secret API so the value never enters Form.reply or SSE events.
-    void Promise.try(() => sdk.api.experimental.secret.set(payload))
-      .then(() => {
-        setState("value", "")
-
-        return data.session.form.reply(
-          {
-            sessionID: props.request.sessionID,
-            formID: props.request.id,
-            answer: { status: "saved", scope: chosenScope },
-          },
-          props.request.location,
-        )
-      })
-      .then(
-        () => {
-          setState("busy", false)
-          showToast({
-            variant: "success",
-            title: language.t("settings.secrets.toast.saved", { name }),
-          })
-          props.onSubmit()
-        },
-        (cause) => {
-          setState({ busy: false, error: formatServerError(cause, language.t) })
-        },
-      )
+    // The value field is sensitive: the server hands it to the waiting tool and leaves it out of every event.
+    void Promise.try(() =>
+      data.session.form.reply(
+        { sessionID: props.request.sessionID, formID: props.request.id, answer: { value: secretValue } },
+        props.request.location,
+      ),
+    ).then(
+      () => {
+        setState({ busy: false, value: "" })
+        props.onSubmit()
+      },
+      (cause) => {
+        setState({ busy: false, error: formatServerError(cause, language.t) })
+      },
+    )
   }
 
   const dismiss = () => {
@@ -144,11 +107,6 @@ export function SessionSecretDock(props: {
     )
   }
 
-  const toggleScope = () => {
-    if (!projectID() || state.busy) return
-    setState("scope", (current) => (current === "project" ? "global" : "project"))
-  }
-
   return (
     <div
       data-component="session-secret-dock"
@@ -175,21 +133,12 @@ export function SessionSecretDock(props: {
           </Show>
         </div>
 
-        <Show when={projectID()}>
-          <Tooltip
-            placement="top"
-            value={
-              state.scope === "project"
-                ? language.t("settings.secrets.scope.projectDescription")
-                : language.t("settings.secrets.scope.globalDescription")
-            }
-          >
-            <button type="button" data-slot="inline-secret-scope" disabled={state.busy} onClick={toggleScope}>
-              {state.scope === "project"
-                ? language.t("settings.secrets.scope.project")
-                : language.t("settings.secrets.scope.global")}
-            </button>
-          </Tooltip>
+        <Show when={destination()}>
+          {(label) => (
+            <span data-slot="secret-dock-destination" title={label()}>
+              {language.t("ui.secret.destination", { destination: label() })}
+            </span>
+          )}
         </Show>
       </div>
 
@@ -201,7 +150,7 @@ export function SessionSecretDock(props: {
             type={state.revealed ? "text" : "password"}
             autocomplete="off"
             spellcheck={false}
-            placeholder={language.t("settings.secrets.field.value.placeholder")}
+            placeholder={language.t("ui.secret.placeholder")}
             aria-label={secretName()}
             aria-invalid={state.error ? true : undefined}
             value={state.value}
@@ -219,11 +168,7 @@ export function SessionSecretDock(props: {
           <button
             type="button"
             data-slot="inline-secret-eye"
-            aria-label={
-              state.revealed
-                ? language.t("settings.secrets.action.hideValue")
-                : language.t("settings.secrets.action.showValue")
-            }
+            aria-label={state.revealed ? language.t("ui.secret.hideValue") : language.t("ui.secret.showValue")}
             onClick={() => setState("revealed", (prev) => !prev)}
           >
             <Icon name={state.revealed ? "outline-eye-slash" : "eye"} size="small" />

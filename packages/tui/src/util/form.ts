@@ -109,8 +109,13 @@ export function formValidateValue(field: FormAnswerField, value: FormValue | und
     return "Select only available options"
 }
 
+export function formSensitive(field: FormField | undefined) {
+  return field?.type === "string" && field.experimental?.sensitive === true
+}
+
 export function formDisplayValue(field: FormAnswerField, value: FormValue | undefined, emptyMultiselect: string) {
   if (value === undefined) return ""
+  if (formSensitive(field)) return "••••••••"
   const label = (item: string | number | boolean) =>
     formRows(field).find((row) => row.value === item)?.label ?? String(item)
   if (Array.isArray(value)) return value.length === 0 ? emptyMultiselect : value.map(label).join(", ")

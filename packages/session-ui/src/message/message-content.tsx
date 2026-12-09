@@ -89,18 +89,6 @@ import {
   type PacedTextEvent,
 } from "./paced-text-machine"
 import { createCopyFeedback, writeClipboard } from "../components/copy"
-import { Option, Schema } from "effect"
-
-const AttachedSecretSchema = Schema.Struct({
-  name: Schema.String,
-  scope: Schema.Literals(["global", "project"]),
-})
-
-const decodeAttachedSecrets = Schema.decodeUnknownOption(
-  Schema.Struct({
-    secrets: Schema.Array(AttachedSecretSchema),
-  }),
-)
 
 type MetaItem = { label: string; variant?: boolean; tooltip?: () => JSX.Element }
 
@@ -531,21 +519,9 @@ export function CurrentUserMessageDisplay(props: {
     </Show>
   )
 
-  const secrets = createMemo(() => Option.getOrUndefined(decodeAttachedSecrets(props.message.metadata))?.secrets ?? [])
-
   const renderAttachments = () => (
-    <Show when={attachments().length > 0 || references().length > 0 || secrets().length > 0}>
+    <Show when={attachments().length > 0 || references().length > 0}>
       <div data-slot="user-message-attachments">
-        <For each={secrets()}>
-          {(secret) => (
-            <AttachmentCard title={secret.name}>
-              <Icon name="lock" />
-              <span data-slot="attachment-card-label">
-                {secret.scope === "project" ? i18n.t("ui.secret.card.project") : i18n.t("ui.secret.card.global")}
-              </span>
-            </AttachmentCard>
-          )}
-        </For>
         <For each={references()}>
           {(file) => (
             <AttachmentCard title={file.name} hover={file.path}>

@@ -814,7 +814,7 @@ const layer = () =>
             truncated: false,
           }
         }
-        const redactor = yield* envSecrets.redactor(location.project.id)
+        const redactor = yield* envSecrets.redactor
         if (!redactor.active) {
           return {
             output: bytes.toString("utf8", first, end),
@@ -892,9 +892,7 @@ const layer = () =>
               })
             : written
           const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
-          const redactor = (yield* flags.enabled("env_secrets"))
-            ? yield* envSecrets.redactor(location.project.id)
-            : undefined
+          const redactor = (yield* flags.enabled("env_secrets")) ? yield* envSecrets.redactor : undefined
           const formatStoppedEarly = () => {
             const outputError = store.error()
             return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""

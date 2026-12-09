@@ -10,6 +10,7 @@ import {
   formTextual,
   formToggleMultiselect,
   formValidateValue,
+  formSensitive,
 } from "../util/form"
 import type { FormAnswerField } from "../util/form"
 import type { FormReply, MiniFormRequest } from "./types"
@@ -56,6 +57,7 @@ export function formUnsupported(form: FormInfo): string | undefined {
       return "Conditional forms are not supported in Mini yet."
     if (field.type === "string" && "pattern" in field && field.pattern !== undefined)
       return "Pattern-constrained forms are not supported in Mini yet."
+    if (formSensitive(field as FormField)) return "Secret entry is not supported in Mini yet."
     if (!["string", "number", "integer", "boolean", "multiselect", "external"].includes(field.type))
       return `Field type ${field.type} is not supported in Mini yet.`
   }
