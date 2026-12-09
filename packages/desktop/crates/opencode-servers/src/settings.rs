@@ -3,7 +3,7 @@
 //! than its own predicate; [`step`] fences Retry to the server the page shows.
 
 use opencode_kit::servers::key::ServerKey;
-use rune::machine::{Attempt, Effects};
+use rune_core::machine::{Attempt, Effects};
 
 use crate::health::{Health, ProbeResult};
 use crate::plugin_server::{PluginStage, PluginStatus};

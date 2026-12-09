@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 opencode-kit = { path = "../opencode-kit" }
-rune.workspace = true
+rune-core.workspace = true
 serde_json.workspace = true
 
 [lints]

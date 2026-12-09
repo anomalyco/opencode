@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 
 use super::super::http::AbortHandle;
 use super::super::stream_wire::{FRAME_DATA_CHUNK_BYTES, Frame, ResetCode};

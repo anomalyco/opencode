@@ -11,7 +11,7 @@ use std::net::TcpStream;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 
 use super::super::framing::{ParsedHead, ProxyUrl, build_forwarded_head, client_wants_close};
 use super::super::http::AbortHandle;

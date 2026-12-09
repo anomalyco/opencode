@@ -260,7 +260,7 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
             report.raw_miss = Some(why);
             // Only an open that imports commits a seed.
             let collected = config.import.as_ref().map(|import| super::seed::collect(&config.official, &config.path.parent().map_or_else(|| import.dir.clone(), std::path::Path::to_path_buf), (config.clock)()));
-            rune::marks::mark("storage.seed.read");
+            rune_core::marks::mark("storage.seed.read");
             let p = collected.as_ref().and_then(super::seed::Collected::packet).unwrap_or_default();
             owe.seed = collected;
             report.boot_bytes = p.len();

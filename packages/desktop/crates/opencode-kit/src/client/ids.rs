@@ -14,9 +14,9 @@ pub fn session_id() -> String {
 }
 
 fn now_ms() -> u64 {
-    // opencode-kit sits below opencode-platform; rune::time::SystemTime is wasm32-safe for timestamped IDs.
+    // opencode-kit sits below opencode-platform; rune_core::time::SystemTime is wasm32-safe for timestamped IDs.
     #[allow(clippy::disallowed_methods)]
-    rune::time::SystemTime::now().duration_since(rune::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    rune_core::time::SystemTime::now().duration_since(rune_core::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 pub(super) fn message_id_at(ms: u64) -> String {

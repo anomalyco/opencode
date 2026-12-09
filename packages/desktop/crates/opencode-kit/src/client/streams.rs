@@ -15,8 +15,8 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use rune::Waker;
-use rune::time::Instant;
+use rune_core::Waker;
+use rune_core::time::Instant;
 
 use super::{Incoming, Server, http};
 use crate::wire_error::{WireError, transport};

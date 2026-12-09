@@ -2,7 +2,7 @@
 //! (`runtime/server/server-sync/machine.ts` and `endpoint-machine.ts`, ported transition for
 //! transition). Each live server runs one of each.
 
-use rune::machine::{Attempt, Effects};
+use rune_core::machine::{Attempt, Effects};
 
 use super::probe::HttpBase;
 

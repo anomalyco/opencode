@@ -9,7 +9,7 @@
 //! up on may still answer.
 
 use opencode_kit::servers::key::ServerKey;
-use rune::machine::{Attempt, Effects};
+use rune_core::machine::{Attempt, Effects};
 
 use crate::health::{Health, ProbeResult};
 

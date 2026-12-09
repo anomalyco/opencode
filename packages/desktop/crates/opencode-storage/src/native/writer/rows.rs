@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use rune::machine::Attempt;
+use rune_core::machine::Attempt;
 use rusqlite::Connection;
 
 use super::{Batch, stats};

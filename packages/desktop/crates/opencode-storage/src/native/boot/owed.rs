@@ -44,7 +44,7 @@ pub(super) fn attach_journal(config: &StorageConfig, report: &mut BootReport, ow
         }
     };
     report.journal_ns += ns(t);
-    rune::marks::mark("storage.journal");
+    rune_core::marks::mark("storage.journal");
     ok
 }
 

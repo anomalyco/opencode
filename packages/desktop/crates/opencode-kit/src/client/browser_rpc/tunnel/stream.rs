@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 
 use super::super::http::AbortHandle;
 use super::super::stream_mux::{ClientMux, MuxConfig, MuxStream, ReadOutcome};

@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 
 use crate::core::VtCore;
 

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
-use rune::Waker;
+use rune_core::Waker;
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
@@ -176,7 +176,7 @@ async fn serve(url: &str, options: &ClientMcpOptions, calls: &Sender<McpCall>, w
 }
 
 async fn run(ws: &web_sys::WebSocket, events: &Rc<RefCell<Events>>, bell: u64, options: &ClientMcpOptions, calls: &Sender<McpCall>, waker: &Waker, shared: &Shared) -> (bool, bool) {
-    let dialed = rune::time::Instant::now();
+    let dialed = rune_core::time::Instant::now();
     loop {
         match events.borrow().state {
             SocketState::Open | SocketState::Closed => break,

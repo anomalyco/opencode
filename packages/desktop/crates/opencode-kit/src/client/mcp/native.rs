@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use rune::Waker;
-use rune::time::Instant;
+use rune_core::Waker;
+use rune_core::time::Instant;
 use serde_json::Value;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
@@ -25,7 +25,7 @@ use crate::client::polled::{PolledSocket, PolledWebSocket, tcp_ref};
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
 /// Idle grace period before an `opencode-mcp-*` thread drains its thread-local mimalloc heap.
 const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
-/// Minimum interval between consecutive `rune::task::idle()` runs on an `opencode-mcp-*` thread.
+/// Minimum interval between consecutive `rune_core::task::idle()` runs on an `opencode-mcp-*` thread.
 const IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
 /// Floor below which a remaining cooling delay collects immediately so millisecond-resolution
 /// OS wait APIs cannot round a sub-millisecond timeout down to `0` and spin.
@@ -96,10 +96,10 @@ fn wait_backoff(shared: &Shared, delay: Duration, unsupported: bool, waker: &Wak
     if !transition(shared, |_| Some(Conn::Waiting { unsupported }), waker) {
         return false;
     }
-    let until = rune::time::now() + delay;
+    let until = rune_core::time::now() + delay;
     let mut timed_out = false;
     loop {
-        let now = rune::time::now();
+        let now = rune_core::time::now();
         let Some(rem) = until.checked_duration_since(now) else {
             return !lock(&shared.state).conn.closed();
         };
@@ -109,7 +109,7 @@ fn wait_backoff(shared: &Shared, delay: Duration, unsupported: bool, waker: &Wak
         let wait = match step_mcp_idle(idle, McpIdleEvent::Quiet { now, timed_out }) {
             McpIdleStep::Collect => {
                 timed_out = false;
-                rune::task::idle();
+                rune_core::task::idle();
                 continue;
             }
             McpIdleStep::Wait(grace) => grace.min(rem),
@@ -371,9 +371,9 @@ fn wait_socket(
             }
             OutboundDrain::Empty => {}
         }
-        let timeout = match step_mcp_idle(idle, McpIdleEvent::Quiet { now: rune::time::now(), timed_out: false }) {
+        let timeout = match step_mcp_idle(idle, McpIdleEvent::Quiet { now: rune_core::time::now(), timed_out: false }) {
             McpIdleStep::Collect => {
-                rune::task::idle();
+                rune_core::task::idle();
                 continue;
             }
             McpIdleStep::Wait(rem) => Some(rem),

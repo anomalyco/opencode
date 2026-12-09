@@ -12,7 +12,7 @@ pub mod shapes;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use rune::machine::Effects;
+use rune_core::machine::Effects;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use self::machine::{ImportEffect, ImportEvent, ImportState};

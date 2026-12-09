@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
-use rune::machine::{Attempt, Effects, Seq};
+use rune_core::machine::{Attempt, Effects, Seq};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use super::reserve::Reservation;
@@ -430,7 +430,7 @@ impl Writer {
         let had_wal = !self.wal.is_clean();
         self.quit_checkpoint(reason);
         if quit {
-            rune::marks::mark("writer.checkpointed");
+            rune_core::marks::mark("writer.checkpointed");
         } else if reason == FlushReason::Hide {
             self.conn.execute_batch("PRAGMA shrink_memory").ok();
         }
@@ -557,7 +557,7 @@ impl Writer {
         // Through the storage's kept descriptor (`dbfile`): one opened and closed here would drop the
         // connection's locks on POSIX.
         let synced = self.conn.path().map(std::path::PathBuf::from).ok_or(std::io::ErrorKind::NotFound.into()).and_then(|p| super::super::dbfile::get(&p)).and_then(|f| f.sync_all());
-        rune::marks::mark("storage.reservation.synced");
+        rune_core::marks::mark("storage.reservation.synced");
         match synced {
             Ok(()) => self.reservation = Reservation::Durable,
             Err(e) => eprintln!("opencode-storage: couldn't sync the draft journal's reservation ({e}); the next synced checkpoint does"),
@@ -623,7 +623,7 @@ impl Writer {
                 WalEffect::SyncWal { allow_truncate } => {
                     let event = match self.wal_file.sync_all(&self.conn) {
                         Some(wal_bytes) => {
-                            rune::marks::mark("wal.synced");
+                            rune_core::marks::mark("wal.synced");
                             stats::record_wal_sync();
                             self.tracer.note_wal(wal_bytes);
                             WalEvent::WalSynced { wal_bytes, allow_truncate }
@@ -640,7 +640,7 @@ impl Writer {
                     let mut unstamped = false;
                     let prepared = if rebuild_boot {
                         let ok = self.rebuild_record().is_ok();
-                        rune::marks::mark("writer.rebuilt");
+                        rune_core::marks::mark("writer.rebuilt");
                         ok
                     } else if boot_dirty && self.stamp == Stamp::Carried {
                         let ok = boot_record::unstamp(&self.conn).is_ok();

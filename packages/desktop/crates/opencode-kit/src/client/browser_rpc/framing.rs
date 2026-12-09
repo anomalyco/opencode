@@ -4,7 +4,7 @@
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 128;

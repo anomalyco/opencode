@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 use serde_json::Value;
 
 /// An endpoint and its optional password (`ServerConnection.HttpBase`, `persistence.ts:6-9`).
@@ -137,7 +137,7 @@ pub fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Durat
                 if Instant::now() + wait >= deadline {
                     return ProbeResult::Unreachable;
                 }
-                rune::task::sleep(wait);
+                rune_core::task::sleep(wait);
             }
             Err(_) => return ProbeResult::Unreachable,
         }

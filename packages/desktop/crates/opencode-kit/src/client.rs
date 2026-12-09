@@ -9,10 +9,10 @@
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 
 #[cfg(target_arch = "wasm32")]
-use rune::Waker;
+use rune_core::Waker;
 use serde_json::Value;
 
 use crate::model::{self, Delivery, Pending, SessionInfo};
@@ -301,7 +301,7 @@ impl Server {
         let mut wait = Duration::from_millis(250);
         for _ in 0..5 {
             match f() {
-                Err(e) if e.status() == Some(503) => rune::task::sleep(wait),
+                Err(e) if e.status() == Some(503) => rune_core::task::sleep(wait),
                 done => return done,
             }
             wait *= 2;
@@ -376,7 +376,7 @@ impl Server {
     /// answer that proves OpenCode took it: OpenCode's JSON (`http::Answer::json`) of the shape
     /// `expect` names. Anything else is an error, so the prompt's outbox row stays.
     pub(crate) fn write_bytes(&self, path: &str, body: Vec<u8>, expect: Expect) -> Result<Value, WireError> {
-        rune::marks::mark("net.sending");
+        rune_core::marks::mark("net.sending");
         // `POST /api/session/:id/command` runs until completion (`packages/app/src/composer/submit.ts`);
         // only prompt admission carries a cap.
         let timeout = matches!(expect, Expect::Prompt(_)).then(|| admission_timeout(body.len()));
@@ -419,12 +419,12 @@ impl Server {
     /// What [`Server::send`] posts, made before anything is sent: a command's body, or the
     /// prompt's with the files its comments mention (reads only, no change on the server).
     pub fn prepare(&self, session: &str, prompt: &Prompt) -> Prepared {
-        rune::marks::mark("net.prompt");
+        rune_core::marks::mark("net.prompt");
         let request = match prompt.command {
             Some(_) => Prepared::Command(prompt.command_body().to_string().into_bytes()),
             None => Prepared::Prompt(self.with_mentions(None, session, prompt).body_bytes()),
         };
-        rune::marks::mark("net.body");
+        rune_core::marks::mark("net.body");
         request
     }
 
@@ -440,7 +440,7 @@ impl Server {
             Prepared::Command(body) => self.write_bytes(&format!("/api/session/{session}/command"), body, Expect::Command).map(|_| None),
             Prepared::Prompt(body) => {
                 let v = self.write_bytes(&format!("/api/session/{session}/prompt"), body, Expect::Prompt(prompt.id.as_deref()))?;
-                rune::marks::mark("net.answered");
+                rune_core::marks::mark("net.answered");
                 Ok(v["data"]["id"].as_str().map(str::to_owned))
             }
         }

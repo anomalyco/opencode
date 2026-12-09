@@ -5,7 +5,7 @@
 
 use opencode_kit::servers::key::ServerKey;
 pub use opencode_kit::servers::probe::ProbeResult;
-use rune::machine::{Attempt, Effects};
+use rune_core::machine::{Attempt, Effects};
 
 use crate::plugin_server::{PluginStage, PluginStatus};
 use crate::registry::{HttpBase, ServerConn};

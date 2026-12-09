@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use rune::machine::Effects;
+use rune_core::machine::Effects;
 
 /// Files whose every imported row was read back, after a checkpoint, through a fresh
 /// connection. Built only by [`step`] on [`ImportEvent::Verified`].

@@ -348,7 +348,7 @@ pub(crate) fn attach(db: &Path, loc: &Location, fresh: bool, now_us: u64) -> Res
     // mutable raw pointer aliases that shared borrow.
     #[allow(unsafe_code)]
     let map = unsafe { memmap2::MmapOptions::new().offset(from).len(len).map_mut(file) }.map_err(|e| e.to_string())?;
-    rune::marks::mark("journal.mapped");
+    rune_core::marks::mark("journal.mapped");
     // Still the row's pages: its table's root holds row 1 pointing at the first, and each page
     // points at the next (SQLite's overflow chain, the pages' first 4 bytes). A row an outside tool
     // deleted or rewrote fails this, so no record goes into a page SQLite may give to other data.
@@ -525,10 +525,10 @@ pub(crate) fn reserve(conn: &Connection) -> rusqlite::Result<()> {
              CREATE TABLE IF NOT EXISTS draft_rev (key TEXT PRIMARY KEY, rev INTEGER NOT NULL) WITHOUT ROWID; \
              DELETE FROM journal;",
         )?;
-        rune::marks::mark("journal.tables");
+        rune_core::marks::mark("journal.tables");
         conn.execute("INSERT INTO journal (id, data) VALUES (1, zeroblob(?1))", [BYTES])?;
         conn.execute_batch("COMMIT")?;
-        rune::marks::mark("journal.inserted");
+        rune_core::marks::mark("journal.inserted");
         Ok(())
     })();
     if reserved.is_err() {
@@ -550,10 +550,10 @@ pub(crate) fn locate(conn: &Connection, db: &Path, clock: fn() -> i64) -> rusqli
             if busy != 0 || log < 0 || ckpt < log {
                 return Err(rusqlite::Error::InvalidQuery);
             }
-            rune::marks::mark("journal.checkpointed");
+            rune_core::marks::mark("journal.checkpointed");
         }
         let mut loc = overflow(conn, db).ok_or(rusqlite::Error::InvalidQuery)?;
-        rune::marks::mark("journal.located");
+        rune_core::marks::mark("journal.located");
         loc.instance = instance(clock);
         conn.execute("INSERT INTO journal_meta (id, location) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET location = excluded.location", [loc.encode()])?;
         // The boot record as it stood when the journal was reserved (row 2): until this build

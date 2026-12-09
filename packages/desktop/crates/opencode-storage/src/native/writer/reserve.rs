@@ -95,7 +95,7 @@ impl Writer {
                 let now_us = u64::try_from((self.clock)()).unwrap_or(0).saturating_mul(1000);
                 match journal::attach(&db, &loc, true, now_us) {
                     Ok(_) => {
-                        rune::marks::mark("journal.attached");
+                        rune_core::marks::mark("journal.attached");
                         // The next checkpoint's record names it, kept by this run.
                         self.wal_event(WalEvent::BootStale);
                         self.reservation = Reservation::Unsynced;

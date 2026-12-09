@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
-use rune::machine::{Attempt, Seq};
+use rune_core::machine::{Attempt, Seq};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::import::{self, Deferred};
@@ -94,13 +94,13 @@ const CACHES_MS: u64 = 5_000;
 /// an active search query promotes `Cooling` to `Pending` immediately.
 const SEARCH_INDEX_DELAY: Duration = Duration::from_secs(45);
 /// Idle grace period before `opencode-storage` drains its thread-local allocator heap via
-/// `rune::task::idle()` so write/FTS bursts do not each trigger a process-wide purge.
+/// `rune_core::task::idle()` so write/FTS bursts do not each trigger a process-wide purge.
 const IDLE_COLLECT_DELAY: Duration = Duration::from_secs(2);
-/// Minimum interval between consecutive `rune::task::idle()` runs on `opencode-storage`.
+/// Minimum interval between consecutive `rune_core::task::idle()` runs on `opencode-storage`.
 const IDLE_COLLECT_MIN_GAP: Duration = Duration::from_secs(30);
 
 /// Explicit state machine tracking whether `opencode-storage` has done work since its last idle
-/// thread-heap collection (with a `30 s` minimum gap matching `rune::task::Tidy`).
+/// thread-heap collection (with a `30 s` minimum gap matching `rune_core::task::Tidy`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IdleHeap {
     Clean { last: Option<Instant> },
@@ -351,7 +351,7 @@ impl Writer {
                     let now = Instant::now();
                     let idle_due = match step_idle_heap(&mut idle_heap, IdleHeapEvent::Idle { now }) {
                         IdleHeapStep::Collect => {
-                            rune::task::idle();
+                            rune_core::task::idle();
                             None
                         }
                         IdleHeapStep::WaitUntil(due) => Some(due),
@@ -385,10 +385,10 @@ impl Writer {
                 Ok(Msg::Wake) => {}
                 Ok(Msg::Flush { reason, started, reply }) => {
                     let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
-                    rune::marks::mark("writer.flush");
+                    rune_core::marks::mark("writer.flush");
                     let report = self.flush(reason, started);
                     reply.send(report).ok();
-                    rune::marks::mark("writer.flushed");
+                    rune_core::marks::mark("writer.flushed");
                 }
                 Ok(Msg::FirstFrame { done }) => {
                     let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
@@ -397,7 +397,7 @@ impl Writer {
                     slow("the work that waited for the first frame", t);
                 }
                 Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => {
-                    rune::marks::mark("writer.stop");
+                    rune_core::marks::mark("writer.stop");
                     self.reserve_stopped();
                     self.flush(FlushReason::Quit, Instant::now());
                     self.repage();
@@ -406,7 +406,7 @@ impl Writer {
                         let wal_bytes = self.wal_file.len(&self.conn);
                         self.tracer.report_final(wal_bytes);
                     }
-                    rune::marks::mark("writer.stopped");
+                    rune_core::marks::mark("writer.stopped");
                     return;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -639,7 +639,7 @@ impl Writer {
                         super::journal::settle(clear.iter().filter(|(_, rev)| *rev > 0).map(|(k, rev)| (k.as_str(), *rev)));
                         self.arm_search_index();
                         if !unsynced_delete {
-                            rune::marks::mark("outbox.synced");
+                            rune_core::marks::mark("outbox.synced");
                         }
                     }
                     answer(done, r.map(drop));

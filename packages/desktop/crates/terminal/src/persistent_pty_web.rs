@@ -1,6 +1,6 @@
 //! A persistent PTY attachment from a page: the same worker as natively (`Worker::step`, the
 //! connection and size machines), on a task of the page's event loop instead of a thread. The
-//! snapshot and the connect ticket are HTTP reads, made on `rune::task` work where a request
+//! snapshot and the connect ticket are HTTP reads, made on `rune_core::task` work where a request
 //! waits without holding the page; the socket is the page's own `WebSocket`, whose listeners
 //! queue what arrives and wake the task (`SocketWait`).
 
@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::attachment_id;
-use rune::Waker;
+use rune_core::Waker;
 use tungstenite::Message;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
@@ -43,7 +43,7 @@ pub(crate) fn start(
         // The reads, on task work; their answer comes back with a wake.
         let (tx, rx) = channel();
         let (read_id, read_wait) = (id.clone(), wait.clone());
-        let started = rune::task::spawn("terminal-snapshot", move || {
+        let started = rune_core::task::spawn("terminal-snapshot", move || {
             tx.send(fetch(&server, &pty_id, &read_id, observer)).ok();
             read_wait.notify();
         });

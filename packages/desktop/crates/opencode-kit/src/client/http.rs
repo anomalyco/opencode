@@ -6,7 +6,7 @@
 
 use std::{io::Read, time::Duration};
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 use serde_json::Value;
 
 use super::Server;

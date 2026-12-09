@@ -7,9 +7,9 @@
 #![forbid(unsafe_code)]
 
 use std::time::Duration;
-use rune::time::Instant;
+use rune_core::time::Instant;
 
-use rune::machine::Effects;
+use rune_core::machine::Effects;
 
 /// Columns and rows.
 pub(crate) type Size = (u16, u16);

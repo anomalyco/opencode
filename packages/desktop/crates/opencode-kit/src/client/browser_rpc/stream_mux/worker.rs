@@ -5,7 +5,7 @@ use std::net::TcpStream;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::stream::MaybeTlsStream;

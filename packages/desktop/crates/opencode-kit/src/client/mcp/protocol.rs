@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
-use rune::Waker;
+use rune_core::Waker;
 use serde_json::{Value, json};
 
 use super::{

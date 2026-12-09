@@ -5,7 +5,7 @@
 //! from a server that is away paints from what it saved.
 
 use opencode_kit::servers::key::{ServerKey, TabKey};
-use rune::machine::{Attempt, Effects};
+use rune_core::machine::{Attempt, Effects};
 
 /// `SESSION_TAB_LOAD_TIMEOUT_MS` (`tab-load-machine.ts:5`).
 pub const SESSION_TAB_LOAD_TIMEOUT_MS: u64 = 15_000;

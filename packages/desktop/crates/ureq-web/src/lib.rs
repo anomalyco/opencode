@@ -1,7 +1,7 @@
 //! The part of ureq's API the app and its crates use, over a page's `fetch` or synchronous
 //! `XMLHttpRequest`: the same request code runs natively and in a browser. A file that makes
 //! requests names it `ureq` on the web (`#[cfg(target_arch = "wasm32")] use ureq_web as ureq;`).
-//! The app makes its requests from `rune::task` work, where they're a `fetch` the work waits
+//! The app makes its requests from `rune_core::task` work, where they're a `fetch` the work waits
 //! on without holding the page.
 //!
 //! Task-work `fetch` requests honor global timeouts via `AbortController`; the synchronous
@@ -18,7 +18,7 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 pub use http;
-use rune::time::Instant;
+use rune_core::time::Instant;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -358,7 +358,7 @@ pub fn request_status(method: &str, url: &str, headers: &[(&str, &str)], body: O
 
 /// [`request_status`] with the response's headers, lowercased as the browser reports them.
 ///
-/// From task work (`rune::task`, on its fibers) it's a `fetch` the work waits on while the page
+/// From task work (`rune_core::task`, on its fibers) it's a `fetch` the work waits on while the page
 /// goes on drawing and taking input. Anywhere else it's a synchronous `XMLHttpRequest`, which
 /// holds the page until the answer comes: the app makes its requests from task work.
 pub fn request_with_headers(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
@@ -543,7 +543,7 @@ fn arm_timeout(window: &web_sys::Window, abort: &web_sys::AbortController, limit
 /// Races a pre-started GET promise against `timeout`, clearing the timer on settlement.
 fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Option<Duration>) -> Option<Result<JsValue, Error>> {
     let Some(limit) = timeout else {
-        return Some(rune::task::wait(promise)?.map_err(|_| Error::Io(CONN_FAILED.to_owned())));
+        return Some(rune_core::task::wait(promise)?.map_err(|_| Error::Io(CONN_FAILED.to_owned())));
     };
     if limit.is_zero() {
         return Some(Err(Error::Timeout(Timeout)));
@@ -569,7 +569,7 @@ fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Op
     }
     let _clear = ClearTimer { window: window.clone(), handle };
     let raced = js_sys::Promise::race(&js_sys::Array::of2(promise, &timer));
-    match rune::task::wait(&raced)? {
+    match rune_core::task::wait(&raced)? {
         Ok(v) if v.as_string().as_deref() == Some(SENTINEL) => Some(Err(Error::Timeout(Timeout))),
         Ok(v) => Some(Ok(v)),
         Err(_) => Some(Err(Error::Io(CONN_FAILED.to_owned()))),
@@ -579,7 +579,7 @@ fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Op
 /// The request as a `fetch` the task work waits on, or a started GET's answer already in;
 /// `None` outside task work otherwise.
 fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Option<Duration>) -> Option<Result<(u16, Vec<(String, String)>, Vec<u8>), Error>> {
-    let can_wait = rune::task::can_wait();
+    let can_wait = rune_core::task::can_wait();
     if let Some(entry) = (method == "GET" && body.is_none()).then(|| take_started(url, headers, can_wait)).flatten() {
         // In already: no wait at all.
         let done = field(&entry, "done");
@@ -587,7 +587,7 @@ fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
         let promise: js_sys::Promise = field(&entry, "promise").unchecked_into();
         let waited = match web_sys::window() {
             Some(window) => wait_started(&promise, &window, timeout)?,
-            None => rune::task::wait(&promise)?.map_err(|_| Error::Io(CONN_FAILED.to_owned())),
+            None => rune_core::task::wait(&promise)?.map_err(|_| Error::Io(CONN_FAILED.to_owned())),
         };
         return Some(waited.map(|done| answer(&done)));
     }
@@ -611,7 +611,7 @@ fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
     let _guard = timeout.and_then(|limit| arm_timeout(&window, &abort, limit));
     let entry = read_ahead(&promise, url);
     let result: js_sys::Promise = field(&entry, "promise").unchecked_into();
-    let waited = rune::task::wait(&result)?;
+    let waited = rune_core::task::wait(&result)?;
     drop(_guard);
     match waited {
         Ok(done) => Some(Ok(answer(&done))),

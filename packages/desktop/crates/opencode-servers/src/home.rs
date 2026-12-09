@@ -3,7 +3,7 @@
 //! servers Home lists, with the selected project's worktree listing demand beside it.
 
 use opencode_kit::servers::key::ServerKey;
-use rune::machine::{Attempt, Effects};
+use rune_core::machine::{Attempt, Effects};
 
 /// `layout.home.selection` (`HomeProjectSelection`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]

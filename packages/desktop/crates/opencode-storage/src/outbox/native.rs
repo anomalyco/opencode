@@ -18,9 +18,9 @@ pub(crate) enum Prepared {
 pub(crate) fn prepare(op: OutboxOp) -> Prepared {
     match op {
         OutboxOp::Put(build) => {
-            rune::marks::mark("outbox.taken");
+            rune_core::marks::mark("outbox.taken");
             let put = build();
-            rune::marks::mark("outbox.built");
+            rune_core::marks::mark("outbox.built");
             Prepared::Write(Box::new(Written::Put(put.row)), put.blobs, put.clear_documents)
         }
         OutboxOp::Update { server, id, update } => Prepared::Write(Box::new(Written::Update { server, id, update }), Vec::new(), Vec::new()),
@@ -58,7 +58,7 @@ pub(crate) fn write(c: &Connection, w: &Written, blobs: &[(String, Arc<[u8]>)], 
     match w {
         Written::Put(row) => {
             crate::native::search::index::outbox(c, &row.server, &row.id, now_ms)?;
-            rune::marks::mark("outbox.sql");
+            rune_core::marks::mark("outbox.sql");
             for (key, rev) in clear {
                 sql::put_document(c, key, None)?;
                 crate::native::search::index::draft(c, key, now_ms)?;
@@ -87,7 +87,7 @@ pub(crate) fn write(c: &Connection, w: &Written, blobs: &[(String, Arc<[u8]>)], 
                         + row.legacy_json.as_ref().map_or(0, String::len),
                 );
             }
-            rune::marks::mark("outbox.sql.done");
+            rune_core::marks::mark("outbox.sql.done");
             Ok(counts)
         }
         Written::Update { server, id, update } => {

@@ -30,7 +30,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::Engine;
-use rune::time::Instant;
+use rune_core::time::Instant;
 use socket2::{Domain, Protocol, Socket, Type};
 
 use super::super::framing::{

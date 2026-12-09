@@ -81,7 +81,7 @@ pub(super) fn stage_b(
         return Err(rusqlite::Error::InvalidQuery);
     }
     let new = version >> FLAG_BITS < schema::BASE_SCHEMA;
-    rune::marks::mark("storage.sqlite");
+    rune_core::marks::mark("storage.sqlite");
     if new {
         // A new file's first tables and the journal's pages go straight into it: no WAL to write
         // them to and checkpoint them out of before the windows can have their packet. A kill
@@ -116,7 +116,7 @@ pub(super) fn stage_b(
                 // The first launch after the update that brought it: reserved after the first frame
                 // (`writer::reserve`); the keys meanwhile go to the database, and are held for it.
                 owe.journal = OpenJournal::Owed;
-                rune::marks::mark("journal.owed");
+                rune_core::marks::mark("journal.owed");
             } else {
                 match journal::provision(&conn, &config.path, config.clock) {
                     Ok((loc, fresh)) => {
@@ -151,7 +151,7 @@ pub(super) fn stage_b(
     if new {
         // Nothing of the user's is in a new file yet: its switch to WAL needn't sync either.
         conn.execute_batch("PRAGMA synchronous = OFF; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        rune::marks::mark("storage.wal");
+        rune_core::marks::mark("storage.wal");
         let (migrated, page2) = schema::migrate(&mut conn, (config.clock)())?;
         report.migrated = migrated;
         flags = if page2 { flags | FLAG_BOOT_PAGE2 } else { flags & !FLAG_BOOT_PAGE2 };

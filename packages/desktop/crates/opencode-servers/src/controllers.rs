@@ -5,7 +5,7 @@
 //! `(ServerKey, Attempt)`; this machine says when to create and dispose them.
 
 use opencode_kit::servers::key::ServerKey;
-use rune::machine::{Attempt, Effects};
+use rune_core::machine::{Attempt, Effects};
 
 use crate::health::ProbeResult;
 use crate::registry::{Credentials, ServerConn};

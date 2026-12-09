@@ -8,7 +8,7 @@
 //! Desktop has the stream's `connecting | connected | reconnecting` and a health check apart
 //! (`client/src/solid/connection.ts`, `runtime/server/health-machine.ts`); this is Rune's.
 
-use rune::machine::Effects;
+use rune_core::machine::Effects;
 
 use crate::wire_error::{WireError, WireKind};
 

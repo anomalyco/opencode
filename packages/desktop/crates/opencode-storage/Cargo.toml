@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-rune.workspace = true
+rune-core.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 indexmap = "2"
@@ -50,6 +50,7 @@ web-sys = { version = "0.3", features = [
     "IdbCursorWithValue",
     "IdbKeyRange",
     "DomStringList",
+    "console",
 ] }
 
 [lints]

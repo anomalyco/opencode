@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use rune::time::Instant;
+use rune_core::time::Instant;
 
 /// Marks kept, oldest dropped first.
 const KEPT: usize = 2_000;

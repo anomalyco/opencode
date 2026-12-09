@@ -3,7 +3,7 @@
 //! document write can orphan a blob, and a sweep keeps orphans still inside the grace period,
 //! so the machine stays `Scheduled` until a sweep finds none left.
 
-use rune::machine::{Attempt, Effects, Seq};
+use rune_core::machine::{Attempt, Effects, Seq};
 
 /// Orphans left by an earlier session are collected once the window is up (`:3`).
 pub const STARTUP_COLLECT_DELAY_MS: i64 = 10_000;

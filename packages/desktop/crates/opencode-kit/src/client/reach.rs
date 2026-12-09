@@ -22,8 +22,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use polling::{Event, Events, Poller};
-use rune::Waker;
-use rune::time::Instant;
+use rune_core::Waker;
+use rune_core::time::Instant;
 use socket2::{Domain, Protocol, Socket, Type};
 
 use super::Server;

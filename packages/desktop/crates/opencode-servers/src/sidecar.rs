@@ -5,7 +5,7 @@
 //! together run one `ensure`.
 
 use opencode_kit::servers::HttpBase;
-use rune::machine::{Attempt, Effects};
+use rune_core::machine::{Attempt, Effects};
 
 /// `initial` may adopt a service a probe found; `reconnect` always ensures one (`ConnectMode`, `:8-9`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

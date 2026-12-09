@@ -7,7 +7,7 @@
 use std::hash::Hash;
 
 use indexmap::IndexMap;
-use rune::machine::{Attempt, Effects, Seq};
+use rune_core::machine::{Attempt, Effects, Seq};
 
 /// A run of failed writes backs off up to `2 ** 6 = 64` times the base delay (`:2`).
 pub const MAX_RETRY_EXPONENT: u32 = 6;

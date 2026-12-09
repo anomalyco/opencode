@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use rune::Waker;
-use rune::time::Instant;
+use rune_core::Waker;
+use rune_core::time::Instant;
 use serde_json::{Value, json};
 
 use crate::client::{Server, encode_component};

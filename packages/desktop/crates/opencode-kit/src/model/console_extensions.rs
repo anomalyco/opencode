@@ -82,7 +82,7 @@ pub fn console_mcps(entries: &[Value], active: Option<&[Value]>) -> Vec<ConsoleM
     }
 
     let mut items: Vec<(String, GatewaySource)> = offered.into_iter().collect();
-    items.sort_by(|(a, _), (b, _)| rune::text::compare_names(a, b));
+    items.sort_by(|(a, _), (b, _)| rune_text::compare_names(a, b));
     items
         .into_iter()
         .map(|(name, source)| {

@@ -1,4 +1,4 @@
-//! The connection in a browser. Requests are `fetch`es (through `ureq_web`) on `rune::task` fibers
+//! The connection in a browser. Requests are `fetch`es (through `ureq_web`) on `rune_core::task` fibers
 //! with synchronous `XMLHttpRequest` fallback outside task work. The event stream is a streamed
 //! `fetch`, read asynchronously, so a quiet stream costs the page nothing. A page may call a
 //! server only when the server's CORS rules allow its origin (a local page on `http://localhost:*`
@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use rune::Waker;
-use rune::time::Instant;
+use rune_core::Waker;
+use rune_core::time::Instant;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;

@@ -48,7 +48,7 @@ fn step_stream_heap(state: &mut StreamHeap, event: StreamHeapEvent) -> bool {
 }
 
 /// Drains `opencode-events`'s thread heap when the stream exits, declared before `resp`, `reader`,
-/// `line`, and `accumulator` so those buffers drop before `rune::task::idle()` runs.
+/// `line`, and `accumulator` so those buffers drop before `rune_core::task::idle()` runs.
 #[cfg(not(target_arch = "wasm32"))]
 struct StreamHeapGuard(std::cell::Cell<bool>);
 
@@ -56,13 +56,13 @@ struct StreamHeapGuard(std::cell::Cell<bool>);
 impl Drop for StreamHeapGuard {
     fn drop(&mut self) {
         if self.0.get() {
-            rune::task::idle();
+            rune_core::task::idle();
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-use rune::time::Instant;
+use rune_core::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use ureq::unversioned::transport::Connector;
 use serde_json::Value;
@@ -368,7 +368,7 @@ impl Server {
                         && step_stream_heap(&mut heap, StreamHeapEvent::Quiet(now))
                     {
                         heap_guard.0.set(false);
-                        rune::task::idle();
+                        rune_core::task::idle();
                     }
                     continue;
                 }

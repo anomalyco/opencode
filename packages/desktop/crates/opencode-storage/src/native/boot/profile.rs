@@ -82,7 +82,7 @@ pub(super) fn hold(config: &StorageConfig, report: &mut BootReport, t0: Instant,
             }
             lease::Outcome::Busy => {
                 let since = *waited.get_or_insert_with(|| {
-                    rune::marks::mark("storage.lease.busy");
+                    rune_core::marks::mark("storage.lease.busy");
                     hold_what_was_read(owe, packet, held);
                     Instant::now()
                 });
@@ -108,10 +108,10 @@ pub(super) fn hold(config: &StorageConfig, report: &mut BootReport, t0: Instant,
         report.raw_miss = Some("the record is read again once the copy holding the profile has let go");
     }
     if waited.is_some() {
-        rune::marks::mark("storage.lease.held");
+        rune_core::marks::mark("storage.lease.held");
     } else if lease::sqlite_held_elsewhere(&config.path) {
         // A copy of a build without the lease still has the file: what was read is held.
-        rune::marks::mark("storage.lease.sqlite_held");
+        rune_core::marks::mark("storage.lease.sqlite_held");
         hold_what_was_read(owe, packet, held);
     }
     Hold::Go
@@ -119,7 +119,7 @@ pub(super) fn hold(config: &StorageConfig, report: &mut BootReport, t0: Instant,
 
 /// When the instance claim started (`instance.claim`, marked as the storage starts).
 fn claim_start() -> Option<Instant> {
-    rune::marks::marks().into_iter().find(|(name, _)| *name == "instance.claim").map(|(_, at)| at)
+    rune_core::marks::marks().into_iter().find(|(name, _)| *name == "instance.claim").map(|(_, at)| at)
 }
 
 /// What another process may still change is held: a packet not yet sent becomes the held

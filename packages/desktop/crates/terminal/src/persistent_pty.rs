@@ -18,14 +18,14 @@ use std::net::TcpStream;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use rune::time::Instant;
+use rune_core::time::Instant;
 
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::PersistentPtySnapshot;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::persistent_pty::attachment_id;
-use rune::Waker;
-use rune::machine::Effects;
+use rune_core::Waker;
+use rune_core::machine::Effects;
 use serde_json::Value;
 use tungstenite::Message;
 #[cfg(not(target_arch = "wasm32"))]

@@ -6,8 +6,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use rune::Waker;
-use rune::time::Instant;
+use rune_core::Waker;
+use rune_core::time::Instant;
 
 use super::worker::{read_events, spawn_workers};
 use super::{Incoming, Request, Server, Write};
@@ -150,7 +150,7 @@ impl EventHub {
             let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new() }));
             let to = fan.clone();
             let wake: Waker = Arc::new(|| {});
-            if let Err(e) = rune::task::serve("opencode-events-fan", inbox, move |m| fan_one(m, &to)) {
+            if let Err(e) = rune_core::task::serve("opencode-events-fan", inbox, move |m| fan_one(m, &to)) {
                 eprintln!("opencode-kit: couldn't start opencode-events-fan task: {e}");
                 close_fan(&fan);
             } else {

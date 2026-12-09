@@ -3757,7 +3757,8 @@ dependencies = [
  "js-sys",
  "net-trust",
  "polling",
- "rune",
+ "rune-core",
+ "rune-text",
  "serde",
  "serde_json",
  "socket2",
@@ -3865,7 +3866,7 @@ name = "opencode-servers"
 version = "0.0.1"
 dependencies = [
  "opencode-kit",
- "rune",
+ "rune-core",
  "serde_json",
 ]
 
@@ -3881,7 +3882,7 @@ dependencies = [
  "opencode-kit",
  "opencode-search",
  "opencode-servers",
- "rune",
+ "rune-core",
  "rusqlite",
  "rusty-leveldb",
  "serde",
@@ -6293,7 +6294,7 @@ dependencies = [
  "opencode-kit",
  "parking_lot",
  "polling",
- "rune",
+ "rune-core",
  "serde_json",
  "sha2",
  "tungstenite",
@@ -6674,7 +6675,7 @@ version = "0.0.1"
 dependencies = [
  "http",
  "js-sys",
- "rune",
+ "rune-core",
  "wasm-bindgen",
  "web-sys",
 ]

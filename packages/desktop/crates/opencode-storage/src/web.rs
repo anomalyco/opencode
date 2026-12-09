@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use rune::machine::Seq;
+use rune_core::machine::Seq;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{IdbDatabase, IdbRequest, IdbTransactionMode};
@@ -542,7 +542,7 @@ fn gc_run(web: &Rc<RefCell<Web>>, effects: Vec<DraftGcEffect>) {
     }
 }
 
-fn collect(web: &Rc<RefCell<Web>>, attempt: rune::machine::Attempt, at_ms: i64, before_ms: i64) {
+fn collect(web: &Rc<RefCell<Web>>, attempt: rune_core::machine::Attempt, at_ms: i64, before_ms: i64) {
     let reqs = (
         store(web, "documents", IdbTransactionMode::Readonly).and_then(|s| s.get_all().ok()),
         store(web, "outbox", IdbTransactionMode::Readonly).and_then(|s| s.get_all().ok()),
