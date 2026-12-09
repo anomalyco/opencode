@@ -19,7 +19,7 @@ pub use codemode::{
     ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
     normalize_codemode_tool_name, split_tool_namespace,
 };
-use codemode::shared_raw_json;
+use codemode::{is_shared_raw_json, shared_raw_json};
 pub use summary::{
     CustomInputSummary, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary,
     ToolFileSummary, ToolSummary, is_chainable_patch, one_line_prefix,
@@ -40,7 +40,7 @@ pub(super) const SHELL_MESSAGE: &str = "opencode-kit.shellMessage";
 pub(crate) struct ToolPayloadInner {
     pub(crate) summary: ToolSummary,
     pub(crate) input: Arc<str>,
-    pub(crate) metadata: Box<str>,
+    pub(crate) metadata: Arc<str>,
     pub(crate) content_output: Option<Box<str>>,
     pub(crate) meta_output: Option<Box<str>>,
     pub(crate) wire_error: Option<Box<str>>,
@@ -101,7 +101,7 @@ impl Default for ToolPayload {
     fn default() -> Self {
         static EMPTY: OnceLock<ToolPayload> = OnceLock::new();
         EMPTY
-            .get_or_init(|| Self::from_preview("", "null", "null", None, None, None, None).1)
+            .get_or_init(|| Self::from_preview("", "null", "null", None, None, None, None))
             .clone()
     }
 }
@@ -129,7 +129,7 @@ fn json_or_null(v: &Value) -> String {
 
 impl ToolPayload {
     pub fn new(name: &str, input: Value, metadata: Value) -> Self {
-        Self::from_values(name, &input, &metadata, None, None, None).1
+        Self::from_values(name, &input, &metadata, None, None, None)
     }
 
     pub(super) fn from_values(
@@ -139,7 +139,7 @@ impl ToolPayload {
         content_output: Option<Box<str>>,
         error: Option<Box<str>>,
         ran: Option<i64>,
-    ) -> (String, Self) {
+    ) -> Self {
         Self::from_preview(name, &json_or_null(input), &json_or_null(metadata), content_output, None, error, ran)
     }
 
@@ -151,9 +151,8 @@ impl ToolPayload {
         meta_output: Option<Box<str>>,
         error: Option<Box<str>>,
         ran: Option<i64>,
-    ) -> (String, Self) {
+    ) -> Self {
         let in_scan = calls_scan::scan_input_json(name, input_raw);
-        let title = summary::tool_title_from_scan(name, &in_scan);
         let keep_meta_out = meta_output.is_some();
         let inner = wire_scan::scan_metadata_with_input(
             shared_raw_json(input_raw),
@@ -165,7 +164,7 @@ impl ToolPayload {
             ran,
             keep_meta_out,
         );
-        (title, Self(Arc::new(inner)))
+        Self(Arc::new(inner))
     }
 
     pub fn from_synthetic(
@@ -217,7 +216,7 @@ impl ToolPayload {
     }
 
     pub fn title(&self, name: &str) -> String {
-        summary::tool_title_from_scan(name, &self.0.summary.input)
+        self.0.summary.title(name)
     }
 
     #[inline]
@@ -243,10 +242,12 @@ impl ToolPayload {
     #[inline]
     pub fn retained_bytes(&self) -> usize {
         let i = &self.0;
+        let input_len = if is_shared_raw_json(&i.input) { 0 } else { i.input.len() };
+        let meta_len = if is_shared_raw_json(&i.metadata) { 0 } else { i.metadata.len() };
         std::mem::size_of::<ToolPayloadInner>()
             .saturating_add(i.summary.boxed_bytes())
-            .saturating_add(i.input.len())
-            .saturating_add(i.metadata.len())
+            .saturating_add(input_len)
+            .saturating_add(meta_len)
             .saturating_add(i.content_output.as_deref().map_or(0, str::len))
             .saturating_add(i.meta_output.as_deref().map_or(0, str::len))
             .saturating_add(i.wire_error.as_deref().map_or(0, str::len))
@@ -254,14 +255,16 @@ impl ToolPayload {
 
     /// Full export-time heap bytes owned by this payload (including every owned `Box<str>`,
     /// `Vec`, `ExecuteSummary`, and `CollapsedCallSummary` slice inside `ToolSummary`), skipping
-    /// shared global `"{}"` / `"null"` input singletons so breakdown export never over-counts.
+    /// shared global `"{}"` / `"null"` input and metadata singletons so breakdown export never
+    /// over-counts.
     pub fn heap_bytes(&self) -> usize {
         let i = &self.0;
-        let input_len = if matches!(&*i.input, "{}" | "null") { 0 } else { i.input.len() };
+        let input_len = if is_shared_raw_json(&i.input) { 0 } else { i.input.len() };
+        let meta_len = if is_shared_raw_json(&i.metadata) { 0 } else { i.metadata.len() };
         std::mem::size_of::<ToolPayloadInner>()
             .saturating_add(i.summary.heap_bytes())
             .saturating_add(input_len)
-            .saturating_add(i.metadata.len())
+            .saturating_add(meta_len)
             .saturating_add(i.content_output.as_deref().map_or(0, str::len))
             .saturating_add(i.meta_output.as_deref().map_or(0, str::len))
             .saturating_add(i.wire_error.as_deref().map_or(0, str::len))
@@ -320,8 +323,8 @@ impl ToolPayload {
         self.rebuild_metadata(&json_or_null(&meta), None, None, None, None, true);
     }
 
-    pub(super) fn set_called(&mut self, name: &str, new_input: &Value, now: i64) -> String {
-        let (title, next) = Self::from_preview(
+    pub(super) fn set_called(&mut self, name: &str, new_input: &Value, now: i64) {
+        *self = Self::from_preview(
             name,
             &json_or_null(new_input),
             &self.0.metadata,
@@ -330,8 +333,6 @@ impl ToolPayload {
             self.0.wire_error.clone(),
             Some(now),
         );
-        *self = next;
-        title
     }
 
     /// SSE `session.tool.progress` hot path: scans only the incoming `new_meta`, reusing the
@@ -359,7 +360,7 @@ impl ToolPayload {
         match new_meta {
             Some(nm) => self.rebuild_metadata(&json_or_null(nm), content_out, None, err_box, ran, false),
             None => {
-                let (prev_meta, prev_meta_out) = (self.0.metadata.clone(), self.0.meta_output.clone());
+                let (prev_meta, prev_meta_out) = (Arc::clone(&self.0.metadata), self.0.meta_output.clone());
                 self.rebuild_metadata(&prev_meta, content_out, prev_meta_out, err_box, ran, false);
             }
         }
@@ -401,20 +402,11 @@ pub(super) fn shell_step(id: &str, m: &Value) -> super::Assistant {
     let input = json!({ "command": m["command"].as_str().unwrap_or("") });
     let status = if status_str == "running" { ToolStatus::Running } else { ToolStatus::Completed };
     let payload = ToolPayload::new("shell", input, metadata);
-    let title = payload.title("shell");
     super::Assistant {
         id: id.to_owned(),
         completed: super::OptTimestamp::from_option(m["time"]["completed"].as_i64()),
         created: m["time"]["created"].as_i64().unwrap_or(0),
-        parts: vec![super::Part::Tool {
-            id: id.to_owned(),
-            name: "shell".into(),
-            status,
-            title,
-            files: Vec::new(),
-            payload,
-        }]
-        .into(),
+        parts: vec![super::Part::tool(id, "shell", status, Vec::new(), payload)].into(),
         ..Default::default()
     }
 }

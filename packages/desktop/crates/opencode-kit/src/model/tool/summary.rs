@@ -243,6 +243,11 @@ pub struct ToolSummary {
 }
 
 impl ToolSummary {
+    /// Derived single-line tool title from `(name, self.input)`.
+    pub fn title(&self, name: &str) -> String {
+        tool_title_from_scan(name, &self.input)
+    }
+
     pub fn error(&self) -> Option<&str> {
         match &self.meta {
             MetaDetail::Error(e) => Some(e),
@@ -541,7 +546,7 @@ impl ToolSummary {
         let exec_b = |opt: &Option<Box<ExecuteSummary>>| opt.as_deref().map_or(0, |e| {
             let collapsed = e.collapsed.as_deref().map_or(0, |list| {
                 list.iter().fold(list.len().saturating_mul(size_of::<super::codemode::CollapsedCallSummary>()), |a, c| {
-                    let norm = if matches!(&*c.norm_input, "{}" | "null") { 0 } else { c.norm_input.len() };
+                    let norm = if super::codemode::is_shared_raw_json(&c.norm_input) { 0 } else { c.norm_input.len() };
                     a.saturating_add(c.tool.len()).saturating_add(norm)
                         .saturating_add(c.input_summary.heap_bytes()).saturating_add(os(&c.metadata))
                 })

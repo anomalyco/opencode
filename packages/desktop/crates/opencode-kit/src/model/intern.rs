@@ -15,7 +15,7 @@ use serde_json::Value;
 
 mod strings;
 
-pub use strings::{InternedDir, OptInternedStr, SharedStr};
+pub use strings::{InternedDir, InternedToolName, OptInternedStr, SharedStr};
 
 use super::{AssistantCold, ModelRef, Tokens};
 
@@ -24,6 +24,7 @@ const MODEL_INTERN_CAP: usize = 256;
 const AGENT_INTERN_CAP: usize = 128;
 const PROJECT_INTERN_CAP: usize = 256;
 const DIR_INTERN_CAP: usize = 256;
+const TOOL_NAME_INTERN_CAP: usize = 256;
 // Matches serde_json's default recursion limit.
 const CANONICAL_MAX_DEPTH: usize = 128;
 
@@ -113,6 +114,7 @@ static MODEL_INTERNER: WeakInterner<ModelRef, MODEL_INTERN_CAP> = WeakInterner::
 static AGENT_INTERNER: WeakInterner<Box<str>, AGENT_INTERN_CAP> = WeakInterner::new();
 static PROJECT_INTERNER: WeakInterner<Box<str>, PROJECT_INTERN_CAP> = WeakInterner::new();
 static DIR_INTERNER: WeakInterner<String, DIR_INTERN_CAP> = WeakInterner::new();
+static TOOL_NAME_INTERNER: WeakInterner<Box<str>, TOOL_NAME_INTERN_CAP> = WeakInterner::new();
 
 fn hash_str(s: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -182,6 +184,16 @@ pub fn intern_directory(dir: &str) -> InternedDir {
     InternedDir::from_arc(arc)
 }
 
+/// Interns a tool call name through `TOOL_NAME_INTERNER` (`<= 256` slots), storing `""` as `None`.
+pub fn intern_tool_name(name: &str) -> InternedToolName {
+    if name.is_empty() {
+        return InternedToolName::EMPTY;
+    }
+    let hash = hash_str(name);
+    let arc = TOOL_NAME_INTERNER.get_or_insert(hash, name, |existing, t| &**existing == *t, Box::from);
+    InternedToolName::from_interned(InternedStr(arc))
+}
+
 /// Sweeps dead weak slots from all model interners and trims excess slot-table slack.
 pub fn prune_interners() {
     META_INTERNER.prune();
@@ -189,6 +201,7 @@ pub fn prune_interners() {
     AGENT_INTERNER.prune();
     PROJECT_INTERNER.prune();
     DIR_INTERNER.prune();
+    TOOL_NAME_INTERNER.prune();
 }
 
 /// Approximate heap bytes reserved by the model interner weak-slot tables.
@@ -199,6 +212,7 @@ pub fn interner_table_bytes() -> usize {
         .saturating_add(AGENT_INTERNER.table_bytes())
         .saturating_add(PROJECT_INTERNER.table_bytes())
         .saturating_add(DIR_INTERNER.table_bytes())
+        .saturating_add(TOOL_NAME_INTERNER.table_bytes())
 }
 
 /// Thin (`8 B`) interned UTF-8 string backed by `Arc<Box<str>>`.

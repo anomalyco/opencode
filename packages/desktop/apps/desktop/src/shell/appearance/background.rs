@@ -165,10 +165,11 @@ pub fn blocking(s: &App, session: &str) -> Vec<String> {
     }
     let Some(reply) = s.transcripts.get(session).and_then(|t| t.open_reply()) else { return Vec::new() };
     reply.parts.iter().filter_map(|p| match p {
-        Part::Tool { id, name, status: ToolStatus::Running, payload, .. }
-            if name == "shell" || (name == "execute" && payload.summary().meta_background == Some(true)) =>
+        Part::Tool(t)
+            if t.status == ToolStatus::Running
+                && (t.name == "shell" || (t.name == "execute" && t.payload.summary().meta_background == Some(true))) =>
         {
-            Some(id.clone())
+            Some(t.id.to_string())
         }
         _ => None,
     }).collect()
@@ -182,10 +183,11 @@ fn last_blocking<'a>(s: &'a App, session: &str) -> Option<(&'a str, Option<i64>)
         return None;
     }
     rune::Tracked::untracked(&s.transcripts).get(session)?.open_reply()?.parts.iter().rev().find_map(|p| match p {
-        Part::Tool { id, name, status: ToolStatus::Running, payload, .. }
-            if name == "shell" || (name == "execute" && payload.summary().meta_background == Some(true)) =>
+        Part::Tool(t)
+            if t.status == ToolStatus::Running
+                && (t.name == "shell" || (t.name == "execute" && t.payload.summary().meta_background == Some(true))) =>
         {
-            Some((id.as_str(), payload.summary().ran()))
+            Some((&*t.id, t.payload.summary().ran()))
         }
         _ => None,
     })

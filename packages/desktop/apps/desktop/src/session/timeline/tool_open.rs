@@ -278,7 +278,7 @@ impl App {
         let directory = self.session(sid).map(|i| i.directory.as_str()).unwrap_or("");
         self.transcripts.get(sid)?.messages.iter().find_map(|m| match m {
             opencode_kit::model::Message::Assistant(a) => a.parts.iter().find_map(|p| match p {
-                opencode_kit::model::Part::Tool { id: i, name, status, payload, .. } if i == id => target(name, status, &payload.input(), &payload.metadata(), directory),
+                opencode_kit::model::Part::Tool(t) if &*t.id == id => target(&t.name, &t.status, &t.payload.input(), &t.payload.metadata(), directory),
                 _ => None,
             }),
             _ => None,

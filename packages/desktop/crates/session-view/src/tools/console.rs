@@ -230,8 +230,8 @@ pub fn with_call<S: TimelineHost, R>(s: &S, session: &str, id: &str, f: impl FnO
         for m in &t.messages {
             let a = match m { Message::Assistant(a) => a, Message::Note { step, .. } => step, _ => continue };
             for part in &a.parts {
-                if let Part::Tool { id: key, name, status, payload, .. } = part && key == id {
-                    return Some(f(Call::from_payload(key, name, status, payload)));
+                if let Part::Tool(t) = part && &*t.id == id {
+                    return Some(f(Call::from_payload(&t.id, &t.name, &t.status, &t.payload)));
                 }
             }
         }

@@ -207,7 +207,7 @@ impl<'a> TurnBuild<'a> {
             !failed
                 && step.completed.is_none()
                 && !step.has_error()
-                && step.parts.iter().any(|p| matches!(p, model::Part::Tool { status: model::ToolStatus::Running | model::ToolStatus::Pending, .. }))
+                && step.parts.iter().any(|p| matches!(p, model::Part::Tool(t) if matches!(t.status, model::ToolStatus::Running | model::ToolStatus::Pending)))
         };
         let shell_failed = match self {
             Self::Shell { start, .. } => matches!(messages.get(*start), Some(Message::Note { failed: true, .. })),

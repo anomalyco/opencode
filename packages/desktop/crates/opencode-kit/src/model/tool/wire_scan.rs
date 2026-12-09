@@ -7,6 +7,7 @@ use serde::de::{self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess,
 use serde_json::{Value, value::RawValue};
 
 use super::calls_scan::ToolCallsScan;
+use super::codemode::shared_raw_json;
 use super::summary::{
     FileChangeStatus, InputScanResult, JobIdField, MetaSummaryBuilder, ToolDiagnosticSummary,
     ToolFileSummary, is_chainable_patch, summarize_file_entry,
@@ -150,20 +151,20 @@ fn single_cut_range(src: &str, m_start: usize, m_end: usize) -> (usize, usize) {
     if before > 0 && b[before - 1] == b',' { ((before - 1), m_end) } else { (m_start, m_end) }
 }
 
-fn splice_out_members(src: &str, members: &[(usize, usize)]) -> Box<str> {
+fn splice_out_members(src: &str, members: &[(usize, usize)]) -> Arc<str> {
     if let &[(m_start, m_end)] = members {
         let (cut_start, cut_end) = single_cut_range(src, m_start, m_end);
         let mut out = String::with_capacity(src.len().saturating_sub(cut_end - cut_start));
         out.push_str(&src[..cut_start]);
         out.push_str(&src[cut_end..]);
-        return out.into_boxed_str();
+        return shared_raw_json(&out);
     }
     let mut buf = src.to_owned();
     for &(m_start, m_end) in members.iter().rev() {
         let (cut_start, cut_end) = single_cut_range(&buf, m_start, m_end);
         buf.replace_range(cut_start..cut_end, "");
     }
-    buf.into_boxed_str()
+    shared_raw_json(&buf)
 }
 
 /// Scans `metadata_raw` JSON without building a `Value` tree, combining it with a pre-scanned
@@ -335,7 +336,7 @@ pub(crate) fn scan_metadata_with_input(
     let cleaned_meta = if !output_members.is_empty() && (content_out.is_some() || meta_out.is_some()) {
         splice_out_members(metadata_raw, &output_members)
     } else {
-        metadata_raw.into()
+        shared_raw_json(metadata_raw)
     };
 
     let metadata_hash = hash64((

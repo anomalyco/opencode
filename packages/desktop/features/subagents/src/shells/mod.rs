@@ -207,7 +207,7 @@ pub fn running_for<'a>(host: &'a dyn SubagentsHost, id: &str) -> Vec<&'a Shell> 
     let reply = host.transcript(id).and_then(|t| t.open_reply());
     let running = || {
         reply.into_iter().flat_map(|a| a.parts.iter()).filter_map(|p| match p {
-            Part::Tool { id, name, status: ToolStatus::Running, payload, .. } => Some((id.as_str(), name.as_str(), payload)),
+            Part::Tool(t) if t.status == ToolStatus::Running => Some((&*t.id, t.name.as_str(), &t.payload)),
             _ => None,
         })
     };
@@ -609,8 +609,8 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
             .filter_map(|(mi, m)| assistant_step(m).map(|a| (mi, a)))
             .flat_map(|(mi, a)| a.parts.iter().enumerate().map(move |(pi, p)| (mi, pi, p)))
             .filter_map(|(mi, pi, p)| match p {
-                Part::Tool { id, name, status, payload, .. } if name == "shell" => {
-                    let call = session_view::tools::Call::from_payload(id, name, status, payload);
+                Part::Tool(t) if t.name == "shell" => {
+                    let call = session_view::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload);
                     // A saved shell has nothing to follow, running or not.
                     session_view::tools::shell_follow(&call, |_| false).map(|_| (mi, pi))
                 }
@@ -622,8 +622,8 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
         calls
             .iter()
             .filter_map(|&(mi, pi)| match assistant_step(t.messages.get(mi)?)?.parts.get(pi)? {
-                Part::Tool { id, name, status, payload, .. } => {
-                    let call = session_view::tools::Call::from_payload(id, name, status, payload);
+                Part::Tool(t) => {
+                    let call = session_view::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload);
                     let (shell, live) = session_view::tools::shell_follow(&call, running)?;
                     host.is_shell_console_open(&call).then(|| (shell.to_owned(), directory.to_owned(), live))
                 }

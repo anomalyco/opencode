@@ -319,7 +319,7 @@ fn find_tool_files<'a>(messages: &'a [opencode_kit::model::Message], tool_id: &s
             _ => None,
         };
         step?.parts.iter().find_map(|part| match part {
-            opencode_kit::model::Part::Tool { id, files, .. } if id == tool_id => Some(files.as_slice()),
+            opencode_kit::model::Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
             _ => None,
         })
     })

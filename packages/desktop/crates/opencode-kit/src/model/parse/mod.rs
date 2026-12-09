@@ -69,30 +69,29 @@ fn parse_part(c: &Value) -> Option<Part> {
         "reasoning" => Part::Reasoning {
             text: s(&c["text"]),
             started: i(&c["time"]["created"]),
-            completed: c["time"]["completed"].as_i64(),
+            completed: OptTimestamp::from_option(c["time"]["completed"].as_i64()),
         },
         "tool" => {
-            let name = s(&c["name"]);
+            let name = c["name"].as_str().unwrap_or("");
             let state = &c["state"];
             let content = &state["content"];
             let err = state["error"]["message"].as_str().or_else(|| state["error"].as_str()).map(Box::from);
             let ran = c["time"]["ran"].as_i64().or_else(|| c["time"]["created"].as_i64());
-            let (title, payload) = ToolPayload::from_values(
-                &name,
+            let payload = ToolPayload::from_values(
+                name,
                 &state["input"],
                 &state["metadata"],
                 tool::extract_tool_output(content),
                 err,
                 ran,
             );
-            Part::Tool {
-                id: s(&c["id"]),
-                title,
+            Part::tool(
+                c["id"].as_str().unwrap_or(""),
                 name,
-                status: tool_status(&state["status"]),
-                files: parse_attachments(content),
+                tool_status(&state["status"]),
+                parse_attachments(content),
                 payload,
-            }
+            )
         }
         _ => return None,
     })

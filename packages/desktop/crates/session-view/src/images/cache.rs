@@ -603,8 +603,8 @@ pub(crate) fn assistant_max_pt(parts: &[opencode_kit::model::Part]) -> f32 {
     let count: usize = parts
         .iter()
         .filter_map(|p| match p {
-            opencode_kit::model::Part::Tool { files, .. } => {
-                Some(files.iter().filter(|f| super::shows(std::slice::from_ref(f))).count())
+            opencode_kit::model::Part::Tool(t) => {
+                Some(t.files().iter().filter(|f| super::shows(std::slice::from_ref(f))).count())
             }
             _ => None,
         })

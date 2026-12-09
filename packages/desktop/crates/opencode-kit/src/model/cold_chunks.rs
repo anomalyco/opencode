@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::preview::{R, W};
 use super::{
-    Assistant, AssistantCold, Attachment, Compaction, CompactionStatus, Finished, Message, ModelRef, Notice, OptTimestamp, PackedTokens, intern_agent, intern_model,
-    NoticeKind, Outcome, Part, Parts, Retry, StepError, TextPhase, Tokens, ToolPayload, ToolStatus,
+    Assistant, AssistantCold, Attachment, Compaction, CompactionStatus, Finished, Message, ModelRef, Notice, OptTimestamp, PackedTokens, intern_agent, intern_model, intern_tool_name,
+    NoticeKind, Outcome, Part, Parts, Retry, StepError, TextPhase, Tokens, ToolPart, ToolPayload, ToolStatus,
     Transcript,
 };
 
@@ -557,11 +557,12 @@ fn read_assistant(r: &mut R<'_>) -> Option<Assistant> {
 fn write_part(w: &mut W, p: &Part) {
     match p {
         Part::Text { text } => { w.push(0); w.s(text); }
-        Part::Reasoning { text, started, completed } => { w.push(1); w.s(text); w.i(*started); w.oi(*completed); }
-        Part::Tool { id, name, status, title, files, payload } => {
+        Part::Reasoning { text, started, completed } => { w.push(1); w.s(text); w.i(*started); w.oi(completed.get()); }
+        Part::Tool(tool) => {
+            let ToolPart { id, name, payload, files, status } = &**tool;
             w.push(2); w.s(id); w.s(name);
             w.push(match status { ToolStatus::Pending => 0, ToolStatus::Running => 1, ToolStatus::Completed => 2, ToolStatus::Error => 3 });
-            w.s(title); write_files_lossless(w, files); payload.write_preview(w);
+            write_files_lossless(w, files.as_deref().unwrap_or(&[])); payload.write_preview(w);
         }
     }
 }
@@ -569,18 +570,20 @@ fn write_part(w: &mut W, p: &Part) {
 fn read_part(r: &mut R<'_>) -> Option<Part> {
     Some(match r.u8()? {
         0 => Part::Text { text: r.s()? },
-        1 => Part::Reasoning { text: r.s()?, started: r.i()?, completed: r.oi()? },
+        1 => Part::Reasoning { text: r.s()?, started: r.i()?, completed: OptTimestamp::from_option(r.oi()?) },
         2 => {
-            let (id, name) = (r.s()?, r.s()?);
+            let id: Box<str> = r.str_slice()?.into();
+            let name = intern_tool_name(r.str_slice()?);
             let status = match r.u8()? { 0 => ToolStatus::Pending, 1 => ToolStatus::Running, 2 => ToolStatus::Completed, 3 => ToolStatus::Error, _ => return None };
-            let (title, files) = (r.s()?, read_files_lossless(r)?);
+            let files = read_files_lossless(r)?;
             let (in_raw, meta_raw) = (r.str_slice()?, r.str_slice()?);
             let content_out = r.os()?.map(String::into_boxed_str);
             let meta_out = r.os()?.map(String::into_boxed_str);
             let err = r.os()?.map(String::into_boxed_str);
             let ran = r.oi()?;
-            let (_, payload) = ToolPayload::from_preview(&name, in_raw, meta_raw, content_out, meta_out, err, ran);
-            Part::Tool { id, name, status, title, files, payload }
+            let payload = ToolPayload::from_preview(&name, in_raw, meta_raw, content_out, meta_out, err, ran);
+            let files = (!files.is_empty()).then(|| files.into_boxed_slice());
+            Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
         }
         _ => return None,
     })

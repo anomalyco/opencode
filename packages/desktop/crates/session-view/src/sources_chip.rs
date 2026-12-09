@@ -48,7 +48,8 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
     for m in &t.messages[start + 1..end] {
         let Message::Assistant(a) = m else { continue };
         for part in &a.parts {
-            let Part::Tool { name, status, payload, .. } = part else { continue };
+            let Part::Tool(tool) = part else { continue };
+            let (name, status, payload) = (&tool.name, &tool.status, &tool.payload);
             if matches!(status, ToolStatus::Pending) {
                 continue;
             }
@@ -83,7 +84,8 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
 pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut impl std::hash::Hasher) {
     use std::hash::Hash as _;
     for part in &a.parts {
-        let Part::Tool { name, status, payload, .. } = part else { continue };
+        let Part::Tool(tool) = part else { continue };
+        let (name, status, payload) = (&tool.name, &tool.status, &tool.payload);
         if matches!(status, ToolStatus::Pending) {
             continue;
         }

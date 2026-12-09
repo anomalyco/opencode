@@ -187,7 +187,7 @@ pub fn part_category(part: &Part) -> Option<Category> {
     match part {
         Part::Text { .. } => None,
         Part::Reasoning { .. } => Some(Category::Thinking),
-        Part::Tool { name, .. } => Some(tool_category(name)),
+        Part::Tool(t) => Some(tool_category(&t.name)),
     }
 }
 

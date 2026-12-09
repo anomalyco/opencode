@@ -183,18 +183,17 @@ fn silent_wakes(s: &mut App, open: bool) {
         s.timeline_fx.expanded.remove(SILENT_GROUP_KEY);
     }
     let Some(t) = s.transcripts.get_mut(&id) else { return };
-    let check_call = Part::Tool {
-        id: "call_storywake_sh".into(),
-        name: "shell".into(),
-        status: ToolStatus::Completed,
-        title: "Check canary rollout health".into(),
-        files: vec![],
-        payload: ToolPayload::new(
+    let check_call = Part::tool(
+        "call_storywake_sh",
+        "shell",
+        ToolStatus::Completed,
+        vec![],
+        ToolPayload::new(
             "shell",
             json!({ "command": "kiln rollout status --canary", "description": "Check canary rollout health" }),
             json!({ "exit": 0, "output": "canary healthy: error_rate=0.02% p99=41ms\n" }),
         ),
-    };
+    );
     let mut msgs = vec![
         Message::User {
             id: "msg_storywake_u".into(),
@@ -207,7 +206,7 @@ fn silent_wakes(s: &mut App, open: bool) {
                 Part::Reasoning {
                     text: "**Checking Canary Baseline**\n\nInspecting the canary health summary before arming the channel watch.".into(),
                     started: 1_000,
-                    completed: Some(1_600),
+                    completed: Some(1_600).into(),
                 },
                 check_call,
                 Part::Text {
@@ -250,7 +249,7 @@ fn silent_wakes(s: &mut App, open: bool) {
             parts: vec![Part::Reasoning {
                 text: thought.into(),
                 started: t0,
-                completed: Some(t0 + 700),
+                completed: Some(t0 + 700).into(),
             }]
             .into(),
             ..Default::default()

@@ -51,7 +51,7 @@ fn stored(log: &[(String, Value)], app: &[Part]) -> Vec<Part> {
         match ty.as_str() {
             "session.text.started" | "session.reasoning.started" => {
                 at.insert(key, parts.len());
-                parts.push(if text { Part::Text { text: String::new() } } else { Part::Reasoning { text: String::new(), started: 0, completed: None } });
+                parts.push(if text { Part::Text { text: String::new() } } else { Part::Reasoning { text: String::new(), started: 0, completed: None.into() } });
             }
             "session.text.delta" | "session.reasoning.delta" | "session.text.ended" | "session.reasoning.ended" => {
                 let Some(Part::Text { text: body } | Part::Reasoning { text: body, .. }) = at.get(&key).and_then(|&i| parts.get_mut(i)) else { continue };
@@ -60,13 +60,13 @@ fn stored(log: &[(String, Value)], app: &[Part]) -> Vec<Part> {
                     None => if let Some(full) = d["text"].as_str() { *body = full.to_owned() },
                 }
                 if let (true, Part::Reasoning { completed, .. }) = (ty.ends_with(".ended"), &mut parts[at[&key]]) {
-                    *completed = Some(1000);
+                    *completed = Some(1000).into();
                 }
             }
             "session.tool.input.started" | "session.tool.called" => {
                 let id = d["id"].as_str().unwrap_or("");
-                let seen = parts.iter().any(|p| matches!(p, Part::Tool { id: t, .. } if t == id));
-                if let (false, Some(tool)) = (seen, app.iter().find(|p| matches!(p, Part::Tool { id: t, .. } if t == id))) {
+                let seen = parts.iter().any(|p| matches!(p, Part::Tool(t) if &*t.id == id));
+                if let (false, Some(tool)) = (seen, app.iter().find(|p| matches!(p, Part::Tool(t) if &*t.id == id))) {
                     parts.push(tool.clone());
                 }
             }
@@ -99,11 +99,11 @@ impl crate::App {
             .parts
             .iter()
             .filter_map(|p| match p {
-                Part::Tool { id, payload, .. } if parts.contains(id) => {
-                    let mut metadata = payload.metadata();
+                Part::Tool(t) if parts.iter().any(|id| id == &*t.id) => {
+                    let mut metadata = t.payload.metadata();
                     if !metadata.is_object() { metadata = json!({}); }
                     metadata["background"] = true.into();
-                    Some(json!({ "sessionID": sid, "assistantMessageID": a.id, "id": id, "metadata": metadata }))
+                    Some(json!({ "sessionID": sid, "assistantMessageID": a.id, "id": &*t.id, "metadata": metadata }))
                 }
                 _ => None,
             })

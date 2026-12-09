@@ -69,7 +69,7 @@ fn text(t: &str) -> Part {
 
 fn tool(k: usize, name: &str, status: ToolStatus, input: Value, metadata: Value) -> Part {
     let payload = opencode_kit::model::ToolPayload::new(name, input, metadata);
-    Part::Tool { id: format!("call_story_mark_{k:02}"), name: name.into(), status, title: String::new(), files: Vec::new(), payload }
+    Part::tool(format!("call_story_mark_{k:02}"), name, status, Vec::new(), payload)
 }
 
 fn failed(message: &str, mut extra: Value) -> Value {
@@ -402,7 +402,7 @@ fn lifecycle_and_rhythm(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind
         Part::Reasoning {
             text: "**Reaching milestone on sidebar preview**\n\nChecking the remaining queue before starting the release cut.".into(),
             started: base - 18_000,
-            completed: Some(base - 15_000),
+            completed: Some(base - 15_000).into(),
         },
         text("**#1219** passed its third review with nothing left to change (`4fd03ba`), 4 builds left."),
         sub(31, "general", "Trace reconnect backoff timers", ToolStatus::Completed, json!({ "sessionID": child(31), "status": "running" })),

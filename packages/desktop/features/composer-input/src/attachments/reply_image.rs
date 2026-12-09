@@ -45,23 +45,21 @@ pub fn add_reply_image(transcript: &mut Transcript, media: &MediaStore) {
         ..Default::default()
     };
     let parts = vec![
-        Part::Tool {
-            id: "call_zzreplyimage".into(),
-            name: "read".into(),
-            title: "home-tab.png".into(),
-            status: ToolStatus::Completed,
-            files: vec![shot(TALL, "home-tab.png"), shot(WIDE, "cached-tests.png")],
-            payload: ToolPayload::new("read", json!({}), json!(null)),
-        },
+        Part::tool(
+            "call_zzreplyimage",
+            "read",
+            ToolStatus::Completed,
+            vec![shot(TALL, "home-tab.png"), shot(WIDE, "cached-tests.png")],
+            ToolPayload::new("read", json!({}), json!(null)),
+        ),
         Part::Text { text: "The Home tab is merged. This still uses demo data.".into() },
-        Part::Tool {
-            id: "call_zzreplyimage2".into(),
-            name: "read".into(),
-            title: "phone.png".into(),
-            status: ToolStatus::Completed,
-            files: vec![shot(PHONE, "phone.png"), shot(WIDE, "cached-tests.png"), shot(TALL, "home-tab.png")],
-            payload: ToolPayload::new("read", json!({}), json!(null)),
-        },
+        Part::tool(
+            "call_zzreplyimage2",
+            "read",
+            ToolStatus::Completed,
+            vec![shot(PHONE, "phone.png"), shot(WIDE, "cached-tests.png"), shot(TALL, "home-tab.png")],
+            ToolPayload::new("read", json!({}), json!(null)),
+        ),
         Part::Text { text: "And on the phone, beside the desktop shots.".into() },
     ];
     transcript.messages.push(Message::Assistant(Assistant {

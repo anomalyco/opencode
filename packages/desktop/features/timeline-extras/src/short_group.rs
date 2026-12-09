@@ -10,15 +10,14 @@ use serde_json::json;
 /// still-thinking next step.
 pub fn messages() -> Vec<Message> {
     let parts = vec![
-        Part::Reasoning { text: "Reading the capture first.".into(), started: 0, completed: Some(15_000) },
-        Part::Tool {
-            id: "call_zzshort".into(),
-            name: "shell".into(),
-            title: "ls captures".into(),
-            status: ToolStatus::Completed,
-            files: vec![],
-            payload: ToolPayload::new("shell", json!({}), json!(null)),
-        },
+        Part::Reasoning { text: "Reading the capture first.".into(), started: 0, completed: Some(15_000).into() },
+        Part::tool(
+            "call_zzshort",
+            "shell",
+            ToolStatus::Completed,
+            vec![],
+            ToolPayload::new("shell", json!({}), json!(null)),
+        ),
     ];
     let mut out = vec![
         Message::User { id: "msg_zzshort0".into(), text: "Look at the Scrawl".into() },
@@ -27,7 +26,7 @@ pub fn messages() -> Vec<Message> {
     for (k, w) in ["weird animations", "when pasting", "and then it coming in", "with truncated item...", "bad"].iter().enumerate() {
         out.push(Message::User { id: format!("msg_zzshort2{k}"), text: (*w).into() });
     }
-    let thinking = vec![Part::Reasoning { text: "Looking".into(), started: 0, completed: None }];
+    let thinking = vec![Part::Reasoning { text: "Looking".into(), started: 0, completed: None.into() }];
     out.push(Message::Assistant(Assistant { id: "msg_zzshort3".into(), parts: thinking.into(), ..Default::default() }));
     out
 }

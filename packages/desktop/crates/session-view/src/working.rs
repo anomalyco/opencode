@@ -196,9 +196,9 @@ pub(crate) fn walk_trailing_thoughts<'a>(
                         return true;
                     }
                 }
-                Part::Tool { name, status, payload, .. }
-                    if crate::activity::rules::rule_summary(name, payload.summary()).hidden
-                        || (crate::activity::rules::stopped_summary(status, payload.summary()) && payload.summary().input.empty_input) => {}
+                Part::Tool(t)
+                    if crate::activity::rules::rule_summary(&t.name, t.payload.summary()).hidden
+                        || (crate::activity::rules::stopped_summary(&t.status, t.payload.summary()) && t.payload.summary().input.empty_input) => {}
                 _ => return false,
             }
         }

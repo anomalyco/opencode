@@ -146,7 +146,7 @@ pub fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedI
             Message::User { id, .. } => { let files = user_files(id); add_slice(&files, slice_max_pt(&files)); }
             Message::Assistant(a) => {
                 let max_pt = assistant_max_pt(&a.parts);
-                a.parts.iter().rev().for_each(|p| if let Part::Tool { files, .. } = p { add_slice(files, max_pt); });
+                a.parts.iter().rev().for_each(|p| if let Part::Tool(t) = p { add_slice(t.files(), max_pt); });
             }
             _ => {}
         }
@@ -169,8 +169,8 @@ pub fn inline_images(messages: &[Message]) -> (usize, usize) {
             Message::User { id, .. } => user_files(id).iter().for_each(&mut add),
             Message::Assistant(a) => {
                 for p in &a.parts {
-                    if let Part::Tool { files, .. } = p {
-                        files.iter().for_each(&mut add);
+                    if let Part::Tool(t) = p {
+                        t.files().iter().for_each(&mut add);
                     }
                 }
             }
@@ -308,7 +308,7 @@ impl MediaStore {
                 Message::User { id, .. } => { let files = user_files(id); check_slice(&files, slice_max_pt(&files)); }
                 Message::Assistant(a) => {
                     let max_pt = assistant_max_pt(&a.parts);
-                    a.parts.iter().rev().for_each(|p| if let Part::Tool { files, .. } = p { check_slice(files, max_pt); });
+                    a.parts.iter().rev().for_each(|p| if let Part::Tool(t) = p { check_slice(t.files(), max_pt); });
                 }
                 _ => {}
             }

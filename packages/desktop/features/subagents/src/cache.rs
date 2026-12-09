@@ -47,17 +47,17 @@ fn scan_subagent_calls(messages: &[Message], from: usize, out: &mut Vec<CachedSu
         let Message::Assistant(a) = m else { continue };
         let mi = from + offset;
         for p in &a.parts {
-            if let Part::Tool { name, title, payload, .. } = p
-                && matches!(name.as_str(), "task" | "subagent")
-                && let Some(child) = payload.summary().subagent_session()
+            if let Part::Tool(t) = p
+                && matches!(t.name.as_str(), "task" | "subagent")
+                && let Some(child) = t.payload.summary().subagent_session()
             {
-                let agent = payload.summary().agent_or_subagent_type();
+                let agent = t.payload.summary().agent_or_subagent_type();
                 out.push(CachedSubagentCall {
                     mi,
                     child: child.to_owned(),
-                    title: title.clone(),
+                    title: t.title(),
                     agent: agent.to_owned(),
-                    ran: payload.summary().ran(),
+                    ran: t.payload.summary().ran(),
                 });
             }
         }

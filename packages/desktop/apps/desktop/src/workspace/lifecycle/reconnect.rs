@@ -527,9 +527,10 @@ pub fn catch_up(s: &mut App) {
         for m in s.transcripts.get(id).map_or(&[][..], |t| &t.messages[..]) {
             let Message::Assistant(a) = m else { continue };
             for p in &a.parts {
-                if let Part::Tool { name, status: ToolStatus::Running | ToolStatus::Pending, payload, .. } = p
-                    && matches!(name.as_str(), "task" | "subagent")
-                    && let Some(child) = payload.summary().subagent_session()
+                if let Part::Tool(t) = p
+                    && matches!(t.status, ToolStatus::Running | ToolStatus::Pending)
+                    && matches!(t.name.as_str(), "task" | "subagent")
+                    && let Some(child) = t.payload.summary().subagent_session()
                 {
                     kids.push(child.to_owned());
                 }

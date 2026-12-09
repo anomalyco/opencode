@@ -29,7 +29,7 @@ pub fn unanswered(messages: &[Message]) -> Option<(&str, &str)> {
         // subagent's or script's report.
         Message::Notice(n) => matches!(n.kind, NoticeKind::Restart | NoticeKind::Finished(_) | NoticeKind::Job { .. }),
         Message::Assistant(a) => a.parts.iter().any(|p| match p {
-            Part::Tool { .. } => true,
+            Part::Tool(_) => true,
             Part::Text { text } => !text.trim().is_empty(),
             Part::Reasoning { .. } => false,
         }),

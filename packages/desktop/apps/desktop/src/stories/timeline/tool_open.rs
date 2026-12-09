@@ -37,7 +37,7 @@ fn setup(s: &mut App) {
     // The timeline ends on the turn that made the edit, so both steps show at its foot.
     let sid = crate::stories::sid(s);
     if let Some(t) = s.transcripts.get_mut(&sid)
-        && let Some(at) = t.messages.iter().position(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Tool { id, .. } if id == EDIT))))
+        && let Some(at) = t.messages.iter().position(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Tool(t) if &*t.id == EDIT))))
     {
         t.messages.truncate(at + 1);
     }

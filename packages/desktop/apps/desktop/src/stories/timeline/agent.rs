@@ -115,14 +115,13 @@ fn last_answer<'a>(s: &'a mut App, parent: &str) -> Option<&'a mut Assistant> {
 pub fn delegate(s: &mut App, tx: &mut Tx) {
     let parent = sid(s);
     let k = started(s).len();
-    let call = Part::Tool {
-        id: format!("call_story_agent_{k:02}"),
-        name: "subagent".into(),
-        status: ToolStatus::Pending,
-        title: String::new(),
-        files: Vec::new(),
-        payload: opencode_kit::model::ToolPayload::new("subagent", json!({}), json!({})),
-    };
+    let call = Part::tool(
+        format!("call_story_agent_{k:02}"),
+        "subagent",
+        ToolStatus::Pending,
+        Vec::new(),
+        opencode_kit::model::ToolPayload::new("subagent", json!({}), json!({})),
+    );
     if let Some(a) = last_answer(s, &parent) {
         a.parts.push(call);
     }
@@ -132,7 +131,7 @@ pub fn delegate(s: &mut App, tx: &mut Tx) {
 /// Whether a call [`delegate`] started is still being written.
 pub fn delegating(s: &mut App) -> bool {
     let parent = sid(s);
-    last_answer(s, &parent).is_some_and(|a| a.parts.iter().any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending, .. })))
+    last_answer(s, &parent).is_some_and(|a| a.parts.iter().any(|p| matches!(p, Part::Tool(t) if t.status == ToolStatus::Pending)))
 }
 
 /// The open session calls another agent in the background: its card joins the timeline (or the
@@ -161,16 +160,15 @@ fn spawn_as(s: &mut App, tx: &mut Tx, titled: bool) {
         updated: *s.now_ms,
         ..Default::default()
     });
-    let call = Part::Tool {
-        id: call_id.clone(),
-        name: "subagent".into(),
-        status: ToolStatus::Completed,
-        title: title.into(),
-        files: Vec::new(),
-        payload: opencode_kit::model::ToolPayload::new("subagent", json!({ "agent": agent, "description": title, "background": true }), json!({ "sessionID": id, "status": "running" })),
-    };
+    let call = Part::tool(
+        call_id.as_str(),
+        "subagent",
+        ToolStatus::Completed,
+        Vec::new(),
+        opencode_kit::model::ToolPayload::new("subagent", json!({ "agent": agent, "description": title, "background": true }), json!({ "sessionID": id, "status": "running" })),
+    );
     if let Some(a) = last_answer(s, &parent) {
-        let pos = a.parts.iter().position(|p| matches!(p, Part::Tool { id, .. } if *id == call_id));
+        let pos = a.parts.iter().position(|p| matches!(p, Part::Tool(t) if &*t.id == call_id));
         match pos {
             Some(idx) => a.parts.set(idx, call),
             None => a.parts.push(call),
@@ -237,14 +235,13 @@ pub fn follow_up(s: &mut App, tx: &mut Tx) {
     let all = started(s);
     let Some(k) = all.iter().position(|c| s.running.contains(c)) else { return };
     let (agent, _, _) = AGENTS[k % AGENTS.len()];
-    let call = Part::Tool {
-        id: format!("call_story_agent_{k:02}_follow_up"),
-        name: "subagent".into(),
-        status: ToolStatus::Completed,
-        title: "Also cover the jitter cap".into(),
-        files: Vec::new(),
-        payload: opencode_kit::model::ToolPayload::new("subagent", json!({ "agent": agent, "description": "Also cover the jitter cap", "sessionID": all[k] }), json!({ "sessionID": all[k], "status": "running" })),
-    };
+    let call = Part::tool(
+        format!("call_story_agent_{k:02}_follow_up"),
+        "subagent",
+        ToolStatus::Completed,
+        Vec::new(),
+        opencode_kit::model::ToolPayload::new("subagent", json!({ "agent": agent, "description": "Also cover the jitter cap", "sessionID": all[k] }), json!({ "sessionID": all[k], "status": "running" })),
+    );
     if let Some(a) = last_answer(s, &parent) {
         a.parts.push(call);
     }

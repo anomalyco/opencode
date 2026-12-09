@@ -88,20 +88,19 @@ fn setup_silent(s: &mut App, id: &str) {
                 Part::Reasoning {
                     text: SILENT_TASK_TEXT.into(),
                     started: 1_000,
-                    completed: Some(1_500),
+                    completed: Some(1_500).into(),
                 },
-                Part::Tool {
-                    id: "call_think_sub".into(),
-                    name: "subagent".into(),
-                    status: ToolStatus::Completed,
-                    title: "Release health watch".into(),
-                    files: vec![],
-                    payload: opencode_kit::model::ToolPayload::new(
+                Part::tool(
+                    "call_think_sub",
+                    "subagent",
+                    ToolStatus::Completed,
+                    vec![],
+                    opencode_kit::model::ToolPayload::new(
                         "subagent",
                         json!({ "agent": "general", "description": "Release health watch", "background": true }),
                         json!({ "sessionID": CHILD_ID, "status": "running" }),
                     ),
-                },
+                ),
             ]
             .into(),
             ..Default::default()
@@ -116,7 +115,7 @@ fn setup_silent(s: &mut App, id: &str) {
             parts: vec![Part::Reasoning {
                 text: SILENT_OBSERVATION_TEXT.into(),
                 started: 2_000,
-                completed: Some(2_400),
+                completed: Some(2_400).into(),
             }]
             .into(),
             ..Default::default()
@@ -144,34 +143,13 @@ fn setup(s: &mut App) {
             text: "Split the chart module cleanly and verify every guardrail passes.".into(),
         });
         let parts = vec![
-            Part::Tool {
-                id: "call_think_r1".into(),
-                name: "read".into(),
-                status: ToolStatus::Completed,
-                title: "src/charts.rs".into(),
-                files: vec![],
-                payload: opencode_kit::model::ToolPayload::new("read", serde_json::Value::Null, serde_json::Value::Null),
-            },
-            Part::Tool {
-                id: "call_think_s1".into(),
-                name: "shell".into(),
-                status: ToolStatus::Completed,
-                title: "pwsh scripts/guardrails.ps1".into(),
-                files: vec![],
-                payload: opencode_kit::model::ToolPayload::new("shell", serde_json::Value::Null, serde_json::Value::Null),
-            },
-            Part::Tool {
-                id: "call_think_e1".into(),
-                name: "edit".into(),
-                status: ToolStatus::Completed,
-                title: "src/charts/mod.rs".into(),
-                files: vec![],
-                payload: opencode_kit::model::ToolPayload::new("edit", serde_json::Value::Null, serde_json::Value::Null),
-            },
+            Part::tool("call_think_r1", "read", ToolStatus::Completed, vec![], opencode_kit::model::ToolPayload::new("read", serde_json::Value::Null, serde_json::Value::Null)),
+            Part::tool("call_think_s1", "shell", ToolStatus::Completed, vec![], opencode_kit::model::ToolPayload::new("shell", serde_json::Value::Null, serde_json::Value::Null)),
+            Part::tool("call_think_e1", "edit", ToolStatus::Completed, vec![], opencode_kit::model::ToolPayload::new("edit", serde_json::Value::Null, serde_json::Value::Null)),
             Part::Reasoning {
                 text: if *s.fixture_run.variant == 1 { SHORT_REASONING_TEXT } else { REASONING_TEXT }.into(),
                 started: 1_000,
-                completed: None,
+                completed: None.into(),
             },
         ];
         t.messages.push(Message::Assistant(Assistant {

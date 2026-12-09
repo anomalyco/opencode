@@ -5,7 +5,7 @@ use super::*;
 use crate::detail::{Detail, Placement, notice_placement};
 
 fn step_has_job(a: &model::Assistant, id: &str) -> bool {
-    a.parts.iter().any(|p| matches!(p, Part::Tool { payload, .. } if payload.summary().job_id_str() == Some(id)))
+    a.parts.iter().any(|p| matches!(p, Part::Tool(t) if t.payload.summary().job_id_str() == Some(id)))
 }
 
 fn turn_owns_job(

@@ -16,17 +16,16 @@ pub fn messages() -> Vec<Message> {
         .collect::<Vec<_>>()
         .join("\n\n");
     let parts = vec![
-        Part::Tool {
-            id: "call_zzshellfold".into(),
-            name: "shell".into(),
-            title: "git log --oneline -5".into(),
-            status: ToolStatus::Completed,
-            files: vec![],
-            payload: ToolPayload::new("shell", json!({ "command": "git log --oneline -5" }), json!({ "output": LOG })),
-        },
+        Part::tool(
+            "call_zzshellfold",
+            "shell",
+            ToolStatus::Completed,
+            vec![],
+            ToolPayload::new("shell", json!({ "command": "git log --oneline -5" }), json!({ "output": LOG })),
+        ),
         Part::Text { text: format!("I'm building three things for you to run in your terminal.\n\n{answer}") },
     ];
-    let thinking = vec![Part::Reasoning { text: "Waiting on the builds".into(), started: 0, completed: None }];
+    let thinking = vec![Part::Reasoning { text: "Waiting on the builds".into(), started: 0, completed: None.into() }];
     vec![
         Message::User { id: "msg_zzshellfold0".into(), text: "Build me some programs to look at".into() },
         Message::Assistant(Assistant { id: "msg_zzshellfold1".into(), completed: Some(1).into(), parts: parts.into(), ..Default::default() }),

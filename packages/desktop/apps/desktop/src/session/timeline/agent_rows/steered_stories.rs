@@ -59,7 +59,7 @@ fn last_answer<'a>(s: &'a mut App, parent: &str) -> Option<&'a mut Assistant> {
 fn calls(s: &App) -> usize {
     s.transcripts.get(&sid(s)).map_or(0, |t| {
         t.messages.iter().filter_map(|m| match m {
-            Message::Assistant(a) => Some(a.parts.iter().filter(|p| matches!(p, Part::Tool { id, .. } if id.starts_with("call_story_steer_"))).count()),
+            Message::Assistant(a) => Some(a.parts.iter().filter(|p| matches!(p, Part::Tool(t) if t.id.starts_with("call_story_steer_"))).count()),
             _ => None,
         }).sum()
     })
@@ -89,7 +89,7 @@ pub fn call(s: &mut App, tx: &mut Tx) {
     if k > 0 {
         input["sessionID"] = CHILD.into();
     }
-    let part = Part::Tool { id: id.clone(), name: "subagent".into(), status: ToolStatus::Completed, title: title.into(), files: Vec::new(), payload: opencode_kit::model::ToolPayload::new("subagent", input, json!({ "sessionID": CHILD, "status": "running" })) };
+    let part = Part::tool(id.as_str(), "subagent", ToolStatus::Completed, Vec::new(), opencode_kit::model::ToolPayload::new("subagent", input, json!({ "sessionID": CHILD, "status": "running" })));
     if let Some(a) = last_answer(s, &parent) {
         if !said.is_empty() {
             a.parts.push(Part::Text { text: said.into() });

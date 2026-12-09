@@ -230,9 +230,9 @@ fn apart(loaded: &Transcript, fetched: &[Message]) -> bool {
 fn unsettled(message: &Message) -> bool {
     match message {
         Message::Assistant(a) => {
-            (a.completed.is_none() && !a.has_error()) || a.parts.iter().any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. }))
+            (a.completed.is_none() && !a.has_error()) || a.parts.iter().any(|p| matches!(p, Part::Tool(t) if matches!(t.status, ToolStatus::Pending | ToolStatus::Running)))
         }
-        Message::Note { step, .. } => step.parts.iter().any(|p| matches!(p, Part::Tool { status: ToolStatus::Running, .. })),
+        Message::Note { step, .. } => step.parts.iter().any(|p| matches!(p, Part::Tool(t) if t.status == ToolStatus::Running)),
         Message::Compaction(c) => c.status == CompactionStatus::Running,
         Message::User { .. } | Message::Notice(_) => false,
     }

@@ -136,12 +136,12 @@ pub(super) fn messages_have_code_block(messages: &[Message], languages: &[&str],
         Message::User { text, .. } => check(text),
         Message::Assistant(a) => a.parts.iter().rev().any(|part| match part {
             Part::Text { text } | Part::Reasoning { text, .. } => check(text),
-            Part::Tool { .. } => false,
+            Part::Tool(_) => false,
         }),
         Message::Note { text, step, .. } => {
             step.parts.iter().rev().any(|part| match part {
                 Part::Text { text } | Part::Reasoning { text, .. } => check(text),
-                Part::Tool { .. } => false,
+                Part::Tool(_) => false,
             }) || check(text)
         }
         Message::Compaction(_) | Message::Notice(_) => false,

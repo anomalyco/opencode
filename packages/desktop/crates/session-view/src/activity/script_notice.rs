@@ -92,10 +92,10 @@ fn with_script_call<R>(
         })
         .flat_map(|parts| parts.iter().rev())
         .find_map(|p| match p {
-            Part::Tool { id, name, status, payload, .. }
-                if name == "execute" && payload.summary().job_id_str() == Some(job_id) =>
+            Part::Tool(t)
+                if t.name == "execute" && t.payload.summary().job_id_str() == Some(job_id) =>
             {
-                Some((id.as_str(), status, payload))
+                Some((&*t.id, &t.status, &t.payload))
             }
             _ => None,
         })

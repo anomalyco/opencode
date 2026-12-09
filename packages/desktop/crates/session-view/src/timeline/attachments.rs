@@ -134,7 +134,7 @@ pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message],
                 _ => None,
             };
             step?.parts.iter().find_map(|part| match part {
-                Part::Tool { id, files, .. } if id == tool_id => Some(files.as_slice()),
+                Part::Tool(t) if &*t.id == tool_id => Some(t.files()),
                 _ => None,
             })
         })

@@ -41,9 +41,9 @@ pub use compaction::{Compaction, CompactionStatus, background_compaction};
 pub use console_extensions::{CONSOLE_URL, ConsoleMcp, ConsoleMcpLinks, ConsoleWorkspace, console_mcp_links, console_mcps, console_skill_link, console_workspace};
 pub use inbox::{Delivery, Inbox, InboxChange, InboxItem, NoticeEffect, NoticeEvent, NoticeState, inbox_payload, parse_inbox_item, step_notice};
 pub use intern::{
-    InternedDir, InternedStr, OptInternedStr, OptTimestamp, PackedTokens, SessionMetadata,
-    SharedStr, intern_agent, intern_agent_opt, intern_directory, intern_model, intern_model_opt,
-    intern_project, interner_table_bytes, prune_interners,
+    InternedDir, InternedStr, InternedToolName, OptInternedStr, OptTimestamp, PackedTokens,
+    SessionMetadata, SharedStr, intern_agent, intern_agent_opt, intern_directory, intern_model,
+    intern_model_opt, intern_project, intern_tool_name, interner_table_bytes, prune_interners,
 };
 pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobLoadPhase, JobStatus, JobTime, JobTracker, JobTrackerEffect, JobTrackerEvent, is_job_event, merge_job_list, parse_job, parse_job_updated, parse_jobs};
 pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
@@ -422,14 +422,75 @@ pub enum ToolStatus {
     Error,
 }
 
+/// Compact boxed payload of [`Part::Tool`] (`56 B` on 64-bit targets).
+#[derive(Clone, Debug)]
+pub struct ToolPart {
+    pub id: Box<str>,
+    pub name: InternedToolName,
+    /// The tool's raw input, metadata, output, error, and pre-extracted [`ToolSummary`].
+    pub payload: ToolPayload,
+    /// What the tool returned besides text, such as the image a `read` loaded (`None` when empty).
+    pub files: Option<Box<[Attachment]>>,
+    pub status: ToolStatus,
+}
+
+impl ToolPart {
+    pub fn new(
+        id: impl Into<Box<str>>,
+        name: impl AsRef<str>,
+        status: ToolStatus,
+        files: Vec<Attachment>,
+        payload: ToolPayload,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: intern_tool_name(name.as_ref()),
+            payload,
+            files: (!files.is_empty()).then(|| files.into_boxed_slice()),
+            status,
+        }
+    }
+
+    #[inline]
+    pub fn files(&self) -> &[Attachment] {
+        self.files.as_deref().unwrap_or(&[])
+    }
+
+    pub fn set_files(&mut self, files: Vec<Attachment>) {
+        self.files = (!files.is_empty()).then(|| files.into_boxed_slice());
+    }
+
+    /// Derived single-line tool title from `(name, payload.summary().input)`.
+    #[inline]
+    pub fn title(&self) -> String {
+        self.payload.title(&self.name)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Part {
     Text { text: String },
-    Reasoning { text: String, started: i64, completed: Option<i64> },
-    /// `files`: what the tool returned besides text, such as the image a `read` loaded.
-    /// `payload`: the tool's raw input, metadata, output, error, and pre-extracted [`ToolSummary`].
-    Tool { id: String, name: String, status: ToolStatus, title: String, files: Vec<Attachment>, payload: ToolPayload },
+    Reasoning { text: String, started: i64, completed: OptTimestamp },
+    Tool(Box<ToolPart>),
 }
+
+impl Part {
+    pub fn tool(
+        id: impl Into<Box<str>>,
+        name: impl AsRef<str>,
+        status: ToolStatus,
+        files: Vec<Attachment>,
+        payload: ToolPayload,
+    ) -> Self {
+        Self::Tool(Box::new(ToolPart::new(id, name, status, files, payload)))
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<Part>() <= 40);
+    assert!(size_of::<ToolPart>() == 56);
+};
 
 /// The child session a subagent call runs in, once the call names it.
 pub fn subagent_session<'a>(input: &'a Value, metadata: &'a Value) -> Option<&'a str> {
@@ -625,10 +686,8 @@ impl Parts {
     /// buffers without bumping `part_gen` (contents are unchanged).
     pub(super) fn shrink_settled(&mut self) {
         for part in &mut self.items {
-            match part {
-                Part::Text { text } | Part::Reasoning { text, .. } => shrink_string_slack(text),
-                Part::Tool { files, .. } if files.capacity() > files.len() => files.shrink_to_fit(),
-                Part::Tool { .. } => {}
+            if let Part::Text { text } | Part::Reasoning { text, .. } = part {
+                shrink_string_slack(text);
             }
         }
         if self.items.capacity() > self.items.len() {

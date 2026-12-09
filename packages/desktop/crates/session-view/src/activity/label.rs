@@ -74,7 +74,7 @@ pub fn step_event(st: &Step) -> Option<Event> {
     if let Some(t) = st.tool_ref() {
         let sum = t.summary();
         return (rules::rule_summary(t.name, sum).layout == Layout::Event)
-            .then(|| events::tool_event_summary(t.name, t.title, t.status, sum))
+            .then(|| events::tool_event_summary(t.name, t.status, sum))
             .flatten();
     }
     match st {

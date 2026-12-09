@@ -401,7 +401,7 @@ pub(crate) fn steps_in(host: &dyn AgentRowsHost, child: &str, from: Option<i64>,
 fn last_tool(host: &dyn AgentRowsHost, child: &str, from: Option<i64>) -> Option<String> {
     steps_of(host, child, from, None).find_map(|a| {
         a.parts.iter().rev().find_map(|p| match p {
-            Part::Tool { name, payload, .. } => Some(step_of_summary(name, payload.summary())),
+            Part::Tool(t) => Some(step_of_summary(&t.name, t.payload.summary())),
             _ => None,
         })
     })

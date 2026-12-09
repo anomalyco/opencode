@@ -20,7 +20,8 @@ use super::lenient::{
     seq_visitor,
 };
 use crate::model::{
-    Attachment, Message, Part, TextPhase, ToolPayload, ToolStatus, i, parse_attachment,
+    Attachment, Message, OptTimestamp, Part, TextPhase, ToolPayload, ToolStatus, i,
+    parse_attachment,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,7 +163,7 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
             Part::Reasoning {
                 text: text.unwrap_or_default(),
                 started: i(&time["created"]),
-                completed: time["completed"].as_i64(),
+                completed: OptTimestamp::from_option(time["completed"].as_i64()),
             },
             None,
         )))),
@@ -174,7 +175,7 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
             let input_str = st.input_raw.map_or("null", RawValue::get);
             let meta_str = st.metadata_raw.map_or("null", RawValue::get);
             let ran = time["ran"].as_i64().or_else(|| time["created"].as_i64());
-            let (title, payload) = ToolPayload::from_preview(
+            let payload = ToolPayload::from_preview(
                 &name,
                 input_str,
                 meta_str,
@@ -184,7 +185,7 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
                 ran,
             );
             Ok(PartItem(Some((
-                Part::Tool { id, name, status, title, files: st.content.files, payload },
+                Part::tool(id, &name, status, st.content.files, payload),
                 None,
             ))))
         }

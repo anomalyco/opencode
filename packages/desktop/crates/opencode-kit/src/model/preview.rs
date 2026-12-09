@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use super::{Assistant, AssistantCold, Attachment, Compaction, CompactionStatus, Finished, Message, ModelRef, Notice, NoticeKind, OptTimestamp, Outcome, PackedTokens, Part, Retry, StepError, Tokens, ToolPayload, ToolStatus, intern_agent, intern_model};
+use super::{Assistant, AssistantCold, Attachment, Compaction, CompactionStatus, Finished, Message, ModelRef, Notice, NoticeKind, OptTimestamp, Outcome, PackedTokens, Part, Retry, StepError, Tokens, ToolPart, ToolPayload, ToolStatus, intern_agent, intern_model, intern_tool_name};
 use crate::mention::{MentionKind, UserMention};
 use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
@@ -562,21 +562,22 @@ fn part(w: &mut W, p: &Part) {
             w.0.push(1);
             w.s(text);
             w.i(*started);
-            w.oi(*completed);
+            w.oi(completed.get());
         }
-        Part::Tool { id, name, status, title, files: f, payload } => {
+        Part::Tool(tool) => {
             w.0.push(2);
-            w.s(id);
-            w.s(name);
-            w.0.push(match status {
+            w.s(&tool.id);
+            w.s(&tool.name);
+            w.0.push(match tool.status {
                 ToolStatus::Pending => 0,
                 ToolStatus::Running => 1,
                 ToolStatus::Completed => 2,
                 ToolStatus::Error => 3,
             });
-            w.s(title);
-            files(w, f);
-            payload.write_preview(w);
+            // Retain derived title in v7 wire format so older preview readers decode cleanly.
+            w.s(&tool.title());
+            files(w, tool.files());
+            tool.payload.write_preview(w);
         }
     }
 }
@@ -584,20 +585,21 @@ fn part(w: &mut W, p: &Part) {
 fn read_part(r: &mut R<'_>, version: u8) -> Option<Part> {
     Some(match r.u8()? {
         0 => Part::Text { text: r.s()? },
-        1 => Part::Reasoning { text: r.s()?, started: r.i()?, completed: r.oi()? },
+        1 => Part::Reasoning { text: r.s()?, started: r.i()?, completed: OptTimestamp::from_option(r.oi()?) },
         2 => {
-            let id = r.s()?;
-            let name = r.s()?;
+            let id: Box<str> = r.str_slice()?.into();
+            let name = intern_tool_name(r.str_slice()?);
             let status = match r.u8()? {
                 0 => ToolStatus::Pending,
                 1 => ToolStatus::Running,
                 2 => ToolStatus::Completed,
                 _ => ToolStatus::Error,
             };
-            let title = r.s()?;
+            let _title = r.str_slice()?;
             if version < 6 {
                 let (files, payload) = read_legacy_tool_payload(r, &name)?;
-                return Some(Part::Tool { id, name, status, title, files, payload });
+                let files = (!files.is_empty()).then(|| files.into_boxed_slice());
+                return Some(Part::Tool(Box::new(ToolPart { id, name, payload, files, status })));
             }
             let files = read_files(r)?;
             let in_raw = r.str_slice()?;
@@ -606,8 +608,9 @@ fn read_part(r: &mut R<'_>, version: u8) -> Option<Part> {
             let meta_out = r.os()?.map(String::into_boxed_str);
             let err = r.os()?.map(String::into_boxed_str);
             let ran = r.oi()?;
-            let (_, payload) = ToolPayload::from_preview(&name, in_raw, meta_raw, content_out, meta_out, err, ran);
-            Part::Tool { id, name, status, title, files, payload }
+            let payload = ToolPayload::from_preview(&name, in_raw, meta_raw, content_out, meta_out, err, ran);
+            let files = (!files.is_empty()).then(|| files.into_boxed_slice());
+            Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
         }
         _ => return None,
     })
@@ -622,7 +625,7 @@ fn read_legacy_tool_payload(r: &mut R<'_>, name: &str) -> Option<(Vec<Attachment
     read_legacy_json(r, &mut buf, 0)?;
     let in_raw = std::str::from_utf8(&buf[..split]).ok()?;
     let meta_raw = std::str::from_utf8(&buf[split..]).ok()?;
-    let (_, payload) = ToolPayload::from_preview(name, in_raw, meta_raw, None, None, None, None);
+    let payload = ToolPayload::from_preview(name, in_raw, meta_raw, None, None, None, None);
     r.scratch = buf;
     Some((files, payload))
 }

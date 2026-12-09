@@ -687,10 +687,10 @@ pub(super) fn format_execute_output(output: &str) -> (String, Option<usize>) {
 
 fn is_viewable_execute(part: &Part) -> Option<&str> {
     match part {
-        Part::Tool { id, name, status, payload, .. }
-            if name == "execute" && *status != ToolStatus::Pending && payload.summary().input.has_code =>
+        Part::Tool(t)
+            if t.name == "execute" && t.status != ToolStatus::Pending && t.payload.summary().input.has_code =>
         {
-            Some(id.as_str())
+            Some(&t.id)
         }
         _ => None,
     }
@@ -753,15 +753,16 @@ fn assistant_parts(t: &opencode_kit::model::Transcript) -> impl Iterator<Item = 
 }
 
 fn has_call(t: &opencode_kit::model::Transcript, id: &str) -> bool {
-    assistant_parts(t).any(|part| matches!(part, Part::Tool { id: i, .. } if i == id))
+    assistant_parts(t).any(|part| matches!(part, Part::Tool(tool) if &*tool.id == id))
 }
 
 /// Call `id` of the transcript, as the dialog shows it.
 fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
     let norm = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
     assistant_parts(t).find_map(|part| match part {
-        Part::Tool { id: i, name, status, payload, .. } if i == id => {
-            let c = Call::from_payload(id, name, status, payload);
+        Part::Tool(tool) if &*tool.id == id => {
+            let (status, payload) = (&tool.status, &tool.payload);
+            let c = Call::from_payload(id, &tool.name, status, payload);
             let error = super::execute::error(&c).map(|e| norm(&e));
             let output = if *status != ToolStatus::Completed || error.is_some() {
                 String::new()

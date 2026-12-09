@@ -50,7 +50,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     if let Some(t) = s.transcripts.get_mut(&id) {
         for m in &mut t.messages {
             if let Message::Assistant(a) = m {
-                a.parts.retain(|p| !matches!(p, Part::Tool { name, .. } if name == "question"));
+                a.parts.retain(|p| !matches!(p, Part::Tool(t) if t.name == "question"));
             }
         }
     }

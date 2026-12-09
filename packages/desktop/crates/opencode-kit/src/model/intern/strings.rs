@@ -17,7 +17,7 @@ use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{InternedStr, intern_directory};
+use super::{InternedStr, intern_directory, intern_tool_name};
 
 static EMPTY_STRING: String = String::new();
 
@@ -582,9 +582,153 @@ impl serde::Serialize for InternedDir {
     }
 }
 
+/// Thin (`8 B`) interned tool name backed by `TOOL_NAME_INTERNER` via `OptInternedStr`.
+///
+/// Empty tool names store `None` (zero heap allocation, no interner lock).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct InternedToolName(OptInternedStr);
+
+impl InternedToolName {
+    pub const EMPTY: Self = Self(OptInternedStr::EMPTY);
+
+    #[inline]
+    pub(super) fn from_interned(v: InternedStr) -> Self {
+        Self(OptInternedStr::from_interned(v))
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Heap bytes owned by this interned tool name, counted once per unique `Arc` address in `seen`.
+    pub fn heap_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+        self.0.heap_bytes(seen)
+    }
+}
+
+impl Deref for InternedToolName {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for InternedToolName {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Borrow<str> for InternedToolName {
+    #[inline]
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for InternedToolName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq<str> for InternedToolName {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for InternedToolName {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for InternedToolName {
+    #[inline]
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<&String> for InternedToolName {
+    #[inline]
+    fn eq(&self, other: &&String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<InternedToolName> for str {
+    #[inline]
+    fn eq(&self, other: &InternedToolName) -> bool {
+        self == other.as_str()
+    }
+}
+
+impl PartialEq<InternedToolName> for &str {
+    #[inline]
+    fn eq(&self, other: &InternedToolName) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl PartialEq<InternedToolName> for String {
+    #[inline]
+    fn eq(&self, other: &InternedToolName) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<InternedToolName> for &String {
+    #[inline]
+    fn eq(&self, other: &InternedToolName) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl From<&str> for InternedToolName {
+    #[inline]
+    fn from(s: &str) -> Self {
+        intern_tool_name(s)
+    }
+}
+
+impl From<String> for InternedToolName {
+    #[inline]
+    fn from(s: String) -> Self {
+        intern_tool_name(&s)
+    }
+}
+
+impl From<&String> for InternedToolName {
+    #[inline]
+    fn from(s: &String) -> Self {
+        intern_tool_name(s)
+    }
+}
+
+impl serde::Serialize for InternedToolName {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<SharedStr>() == 16);
     assert!(size_of::<OptInternedStr>() == 8);
     assert!(size_of::<InternedDir>() == 8);
+    assert!(size_of::<InternedToolName>() == 8);
 };

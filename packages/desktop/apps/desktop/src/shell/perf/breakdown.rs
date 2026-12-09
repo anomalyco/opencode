@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use opencode_kit::model::{
     Assistant, AssistantCold, Attachment, ColdChunk, Compaction, Inbox, InboxItem, Message,
-    ModelRef, Notice, NoticeKind, Part, SessionCold, SessionInfo, TextPhase, Transcript,
+    ModelRef, Notice, NoticeKind, Part, SessionCold, SessionInfo, TextPhase, ToolPart, Transcript,
 };
 use rune_psychoscript::Data;
 use rune::Tracked;
@@ -430,17 +430,17 @@ fn assistant_heap_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize
     for part in &a.parts {
         total = total.saturating_add(match part {
             Part::Text { text } | Part::Reasoning { text, .. } => text.capacity(),
-            Part::Tool { id, name, title, files, payload, .. } => id
-                .capacity()
-                .saturating_add(name.capacity())
-                .saturating_add(title.capacity())
-                .saturating_add(files.capacity().saturating_mul(size_of::<Attachment>()))
-                .saturating_add(
-                    files
-                        .iter()
-                        .fold(0usize, |acc, f| acc.saturating_add(attachment_heap_bytes(f, seen_bytes))),
-                )
-                .saturating_add(payload.heap_bytes()),
+            Part::Tool(tool) => size_of::<ToolPart>()
+                .saturating_add(tool.id.len())
+                .saturating_add(tool.name.heap_bytes(seen_bytes))
+                .saturating_add(tool.files.as_deref().map_or(0, |files| {
+                    files.len().saturating_mul(size_of::<Attachment>()).saturating_add(
+                        files
+                            .iter()
+                            .fold(0usize, |acc, f| acc.saturating_add(attachment_heap_bytes(f, seen_bytes))),
+                    )
+                }))
+                .saturating_add(tool.payload.heap_bytes()),
         });
     }
     total

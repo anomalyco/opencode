@@ -40,7 +40,6 @@ pub struct Event {
 /// JSON payloads into `serde_json::Value`.
 pub fn tool_event_summary(
     name: &str,
-    title: &str,
     status: &ToolStatus,
     summary: &opencode_kit::model::ToolSummary,
 ) -> Option<Event> {
@@ -58,7 +57,7 @@ pub fn tool_event_summary(
         failed,
         running,
         title: non_empty(if subagent { summary.input.description() } else { summary.input.command() })
-            .or_else(|| (subagent && !title.is_empty()).then(|| title.to_owned())),
+            .or_else(|| subagent.then(|| summary.title(name)).filter(|t| !t.is_empty())),
         agent: if subagent { summary.agent_non_empty().map(str::to_owned) } else { None },
         session: if subagent { summary.subagent_session().map(str::to_owned) } else { None },
         shell: if subagent { None } else { non_empty(summary.shell_id()) },

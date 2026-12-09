@@ -509,10 +509,10 @@ fn unfinished_todo_keep_tail(messages: &[Message], base_keep_tail: usize) -> Opt
         .rev()
         .find_map(|(i, m)| match m {
             Message::Assistant(a) => a.parts.iter().rev().find_map(|p| match p {
-                Part::Tool { name, status: ToolStatus::Completed, payload, .. }
-                    if name == "todowrite" =>
+                Part::Tool(t)
+                    if t.status == ToolStatus::Completed && t.name == "todowrite" =>
                 {
-                    Some((i, payload))
+                    Some((i, &t.payload))
                 }
                 _ => None,
             }),
@@ -537,11 +537,11 @@ fn has_unsettled_work(messages: &[Message]) -> bool {
         Message::Note { step, .. } => step
             .parts
             .iter()
-            .any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. })),
+            .any(|p| matches!(p, Part::Tool(t) if matches!(t.status, ToolStatus::Pending | ToolStatus::Running))),
         Message::Assistant(a) => {
             (a.completed.is_none() && !a.has_error())
                 || a.parts.iter().any(|p| {
-                    matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. })
+                    matches!(p, Part::Tool(t) if matches!(t.status, ToolStatus::Pending | ToolStatus::Running))
                 })
         }
         Message::User { .. } | Message::Notice(_) => false,

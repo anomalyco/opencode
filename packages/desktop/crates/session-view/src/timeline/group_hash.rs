@@ -307,13 +307,14 @@ pub(super) fn detail_of<S: TimelineHost>(
 fn detail_part_hash(p: &Part) -> u64 {
     let mut h = DefaultHasher::new();
     match p {
-        Part::Tool { id, name, title, status, files, payload } => {
-            (0u8, id, name, title, std::mem::discriminant(status), files.len()).hash(&mut h);
+        Part::Tool(t) => {
+            let files = t.files();
+            (0u8, &*t.id, &t.name, std::mem::discriminant(&t.status), files.len()).hash(&mut h);
             for f in files {
                 let inline = f.media.is_none().then(|| f.bytes.as_ptr() as usize);
                 (&f.mime, &f.name, &f.media, f.bytes.len(), inline).hash(&mut h);
             }
-            (payload.summary().input.input_hash, payload.summary().metadata_hash).hash(&mut h);
+            (t.payload.summary().input.input_hash, t.payload.summary().metadata_hash).hash(&mut h);
         }
         Part::Reasoning { text, started, completed } => (1u8, text, started, completed).hash(&mut h),
         Part::Text { text } => (2u8, text).hash(&mut h),
@@ -383,7 +384,7 @@ fn detail_assistant_hash(
         false.hash(h);
     }
     for (pi, p) in a.parts.iter().enumerate() {
-        let settled_tool = matches!(p, Part::Tool { status: ToolStatus::Completed | ToolStatus::Error, .. });
+        let settled_tool = matches!(p, Part::Tool(t) if matches!(t.status, ToolStatus::Completed | ToolStatus::Error));
         let ph = match (part_detail.as_deref_mut(), settled_tool.then(|| a.part_gen(pi)).flatten()) {
             (Some(pd), Some(stamp)) => *pd.get_or_insert_with(stamp, || detail_part_hash(p)).0,
             _ => detail_part_hash(p),
@@ -410,7 +411,7 @@ fn last_tool_in(messages: &[Message]) -> Option<(usize, usize)> {
             _ => None,
         };
         if let Some(a) = step
-            && let Some(pi) = a.parts.iter().rposition(|p| matches!(p, Part::Tool { .. }))
+            && let Some(pi) = a.parts.iter().rposition(|p| matches!(p, Part::Tool(_)))
         {
             return Some((mi, pi));
         }
@@ -456,15 +457,14 @@ fn message_hash(m: &Message, trailing_from: Option<usize>) -> u64 {
         (&a.id, a.completed, a.parts.len(), a.text_phases()).hash(&mut h);
         for (pi, p) in a.parts.iter().enumerate() {
             match p {
-                Part::Tool { id, name, title, status, files, payload } => {
-                    let sum = payload.summary();
+                Part::Tool(t) => {
+                    let sum = t.payload.summary();
                     (
                         0u8,
-                        id,
-                        name,
-                        title,
-                        std::mem::discriminant(status),
-                        files.len(),
+                        &*t.id,
+                        &t.name,
+                        std::mem::discriminant(&t.status),
+                        t.files().len(),
                         sum.input.input_hash,
                         sum.metadata_hash,
                     )

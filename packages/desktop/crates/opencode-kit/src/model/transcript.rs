@@ -179,7 +179,7 @@ impl Transcript {
                                 }
                                 false
                             }
-                            Part::Tool { .. } => false,
+                            Part::Tool(_) => false,
                         }
                     });
                     for &(idx, phase) in old.text_phases() {
@@ -334,7 +334,7 @@ impl Transcript {
                 let shell = &d["shell"];
                 let shell_id = shell["id"].as_str().filter(|id| !id.is_empty())?;
                 let find_shell = |msgs: &[Message]| msgs.iter().enumerate().rev().find_map(|(i, m)| match m {
-                    Message::Note { step, .. } if step.parts.iter().any(|p| matches!(p, Part::Tool { payload, .. } if payload.summary().shell_id() == Some(shell_id))) => Some(i),
+                    Message::Note { step, .. } if step.parts.iter().any(|p| matches!(p, Part::Tool(t) if t.payload.summary().shell_id() == Some(shell_id))) => Some(i),
                     _ => None,
                 });
                 let unpacked = find_shell(&self.messages).is_none() && self.has_cold() && self.unpack_all() > 0;
@@ -344,9 +344,9 @@ impl Transcript {
                 *failed = status == "timeout" || (status == "exited" && shell["exit"].as_i64().is_some_and(|e| e != 0));
                 step.completed = OptTimestamp::some(now);
                 step.parts.update_first(|part| {
-                    if let Part::Tool { status: tool_status, payload, .. } = part {
-                        *tool_status = if status == "running" { ToolStatus::Running } else { ToolStatus::Completed };
-                        payload.update_metadata(|metadata| {
+                    if let Part::Tool(tool) = part {
+                        tool.status = if status == "running" { ToolStatus::Running } else { ToolStatus::Completed };
+                        tool.payload.update_metadata(|metadata| {
                             metadata["status"] = status.into();
                             metadata["exit"] = shell["exit"].clone();
                             metadata["truncated"] = d["output"]["truncated"].clone();
@@ -455,7 +455,7 @@ impl Transcript {
                 let part = if is_text {
                     Part::Text { text: String::new() }
                 } else {
-                    Part::Reasoning { text: String::new(), started: now, completed: None }
+                    Part::Reasoning { text: String::new(), started: now, completed: OptTimestamp::NONE }
                 };
                 let at = slot(&a.parts, is_text, ordinal);
                 let idx = at.unwrap_or(a.parts.len());
@@ -506,7 +506,7 @@ impl Transcript {
                         let part = if want_text {
                             Part::Text { text: delta.to_owned() }
                         } else {
-                            Part::Reasoning { text: delta.to_owned(), started: now, completed: None }
+                            Part::Reasoning { text: delta.to_owned(), started: now, completed: OptTimestamp::NONE }
                         };
                         a.push_part(part);
                     }
@@ -532,7 +532,7 @@ impl Transcript {
                     Some((k, Part::Reasoning { .. })) => {
                         a.parts.update(k, |part| if let Part::Reasoning { text, completed, .. } = part {
                             if let Some(f) = full { *text = f; } else { super::shrink_string_slack(text); }
-                            *completed = Some(now);
+                            *completed = OptTimestamp::some(now);
                         });
                     }
                     _ => {
@@ -541,7 +541,7 @@ impl Transcript {
                         let part = if want_text {
                             Part::Text { text: f }
                         } else {
-                            Part::Reasoning { text: f, started: now, completed: Some(now) }
+                            Part::Reasoning { text: f, started: now, completed: OptTimestamp::some(now) }
                         };
                         a.push_part(part);
                         if want_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
@@ -553,49 +553,48 @@ impl Transcript {
             }
             "session.tool.input.started" | "session.tool.called" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
-                let id = s(&d["id"]);
-                let found_idx = a.parts.iter().position(|p| matches!(p, Part::Tool { id: tid, .. } if *tid == id));
+                let id = d["id"].as_str().unwrap_or("");
+                let found_idx = a.parts.iter().position(|p| matches!(p, Part::Tool(t) if &*t.id == id));
                 match found_idx {
                     Some(pi) => {
                         if ty == "session.tool.called" {
                             a.parts.update(pi, |part| {
-                                if let Part::Tool { name, status, title, payload, .. } = part {
-                                    *status = ToolStatus::Running;
+                                if let Part::Tool(tool) = part {
+                                    tool.status = ToolStatus::Running;
                                     // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
-                                    *title = payload.set_called(name, &d["input"], now);
+                                    tool.payload.set_called(&tool.name, &d["input"], now);
                                 }
                             });
                         }
                     }
                     None => {
-                        let name = s(&d["name"]);
+                        let name = d["name"].as_str().unwrap_or("");
                         let ran = (ty == "session.tool.called").then_some(now);
-                        let (title, payload) = ToolPayload::from_values(&name, &d["input"], &Value::Null, None, None, ran);
-                        a.push_part(Part::Tool {
+                        let payload = ToolPayload::from_values(name, &d["input"], &Value::Null, None, None, ran);
+                        a.push_part(Part::tool(
                             id,
-                            title,
                             name,
-                            status: if ty == "session.tool.called" { ToolStatus::Running } else { ToolStatus::Pending },
-                            files: Vec::new(),
+                            if ty == "session.tool.called" { ToolStatus::Running } else { ToolStatus::Pending },
+                            Vec::new(),
                             payload,
-                        });
+                        ));
                     }
                 }
                 Some(msg_at)
             }
             "session.tool.progress" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
-                let id = s(&d["id"]);
+                let id = d["id"].as_str().unwrap_or("");
                 let hit = a.parts.update_each(|_, p| {
                     // Progress counts only while the call runs, as the official reducer takes it:
                     // a late report never rewrites a finished call (a completed script reading
                     // as backgrounded).
-                    if let Part::Tool { id: tid, payload, status, .. } = p
-                        && *tid == id
-                        && *status == ToolStatus::Running
+                    if let Part::Tool(tool) = p
+                        && &*tool.id == id
+                        && tool.status == ToolStatus::Running
                         && d["metadata"].is_object()
                     {
-                        payload.replace_metadata(&d["metadata"]);
+                        tool.payload.replace_metadata(&d["metadata"]);
                         return true;
                     }
                     false
@@ -604,20 +603,20 @@ impl Transcript {
             }
             "session.tool.success" | "session.tool.failed" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
-                let id = s(&d["id"]);
+                let id = d["id"].as_str().unwrap_or("");
                 a.parts.update_each(|_, p| {
-                    if let Part::Tool { id: tid, status, files, payload, .. } = p
-                        && *tid == id
+                    if let Part::Tool(tool) = p
+                        && &*tool.id == id
                     {
-                        *status = if ty == "session.tool.success" { ToolStatus::Completed } else { ToolStatus::Error };
-                        payload.finish_call(
+                        tool.status = if ty == "session.tool.success" { ToolStatus::Completed } else { ToolStatus::Error };
+                        tool.payload.finish_call(
                             d["metadata"].is_object().then_some(&d["metadata"]),
                             (ty == "session.tool.failed").then_some(&d["error"]),
                             &d["content"],
                         );
                         let got = parse_attachments(&d["content"]);
                         if !got.is_empty() {
-                            *files = got;
+                            tool.set_files(got);
                         }
                         return true;
                     }
@@ -740,8 +739,8 @@ fn part_eq(a: &Part, b: &Part) -> bool {
     match (a, b) {
         (Part::Text { text: x }, Part::Text { text: y }) => x == y,
         (Part::Reasoning { text: xt, started: xs, completed: xc }, Part::Reasoning { text: yt, started: ys, completed: yc }) => xt == yt && xs == ys && xc == yc,
-        (Part::Tool { id: xi, name: xn, status: xs, title: xt, files: xf, payload: xp }, Part::Tool { id: yi, name: yn, status: ys, title: yt, files: yf, payload: yp }) => {
-            xi == yi && xn == yn && xs == ys && xt == yt && xf == yf && xp == yp
+        (Part::Tool(x), Part::Tool(y)) => {
+            x.id == y.id && x.name == y.name && x.status == y.status && x.files() == y.files() && x.payload == y.payload
         }
         _ => false,
     }

@@ -63,14 +63,21 @@ pub(super) fn inner_status(s: &str) -> Option<ToolStatus> {
     }
 }
 
+static EMPTY_OBJ_JSON: OnceLock<Arc<str>> = OnceLock::new();
+static NULL_JSON: OnceLock<Arc<str>> = OnceLock::new();
+
 pub(crate) fn shared_raw_json(s: &str) -> Arc<str> {
-    static EMPTY_OBJ: OnceLock<Arc<str>> = OnceLock::new();
-    static NULL_STR: OnceLock<Arc<str>> = OnceLock::new();
     match s {
-        "{}" => Arc::clone(EMPTY_OBJ.get_or_init(|| Arc::from("{}"))),
-        "null" => Arc::clone(NULL_STR.get_or_init(|| Arc::from("null"))),
+        "{}" => Arc::clone(EMPTY_OBJ_JSON.get_or_init(|| Arc::from("{}"))),
+        "null" => Arc::clone(NULL_JSON.get_or_init(|| Arc::from("null"))),
         _ => Arc::from(s),
     }
+}
+
+#[inline]
+pub(crate) fn is_shared_raw_json(arc: &Arc<str>) -> bool {
+    EMPTY_OBJ_JSON.get().is_some_and(|s| Arc::ptr_eq(arc, s))
+        || NULL_JSON.get().is_some_and(|s| Arc::ptr_eq(arc, s))
 }
 
 /// One collapsed inner call (`1..=FLATTEN_THRESHOLD` distinct calls) retained as normalized compact

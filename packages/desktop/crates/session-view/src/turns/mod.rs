@@ -47,7 +47,6 @@ pub enum Entry<'a> {
 pub struct ToolRef<'a> {
     pub id: &'a str,
     pub name: &'a str,
-    pub title: &'a str,
     pub status: &'a ToolStatus,
     pub files: &'a [Attachment],
     pub payload: &'a ToolPayload,
@@ -64,7 +63,7 @@ impl<'a> ToolRef<'a> {
 #[derive(Debug)]
 pub enum Step<'a> {
     Thought { msg: &'a str, index: usize, body: &'a str, took_ms: Option<i64>, started: i64 },
-    Tool { id: &'a str, name: &'a str, title: &'a str, status: &'a ToolStatus, files: &'a [Attachment], payload: &'a ToolPayload },
+    Tool { id: &'a str, name: &'a str, status: &'a ToolStatus, files: &'a [Attachment], payload: &'a ToolPayload },
     /// A synthetic tool call or script error flattened from a Code Mode `execute` part (`opencode#67341`).
     Synthetic(std::rc::Rc<codemode::SyntheticTool>),
     Notice(&'a Notice),
@@ -81,8 +80,8 @@ impl<'a> Step<'a> {
     /// Tool fields when `self` is either `Step::Tool` or `Step::Synthetic`.
     pub fn tool_ref(&self) -> Option<ToolRef<'_>> {
         match self {
-            Step::Tool { id, name, title, status, files, payload } => Some(ToolRef { id, name, title, status, files, payload }),
-            Step::Synthetic(s) => Some(ToolRef { id: &s.id, name: &s.name, title: "", status: &s.status, files: &s.files, payload: &s.payload }),
+            Step::Tool { id, name, status, files, payload } => Some(ToolRef { id, name, status, files, payload }),
+            Step::Synthetic(s) => Some(ToolRef { id: &s.id, name: &s.name, status: &s.status, files: &s.files, payload: &s.payload }),
             _ => None,
         }
     }
@@ -135,17 +134,17 @@ impl Loc {
         };
         Some(match (a.parts.get(self.part as usize)?, self.kind) {
             (Part::Text { text }, _) => Step::Text { body: text },
-            (Part::Reasoning { text, started, completed }, LocKind::Thought(n)) => Step::thought(&a.id, n as usize, text, *started, *completed),
-            (Part::Tool { id, status, name, payload, .. }, LocKind::Change(idx)) => {
-                Step::Change { msg: &a.id, script: id, index: idx as usize, file: rules::script_change_summary_at(name, status, payload.summary(), idx as usize)?, payload }
+            (Part::Reasoning { text, started, completed }, LocKind::Thought(n)) => Step::thought(&a.id, n as usize, text, *started, completed.get()),
+            (Part::Tool(t), LocKind::Change(idx)) => {
+                Step::Change { msg: &a.id, script: &t.id, index: idx as usize, file: rules::script_change_summary_at(&t.name, &t.status, t.payload.summary(), idx as usize)?, payload: &t.payload }
             }
-            (Part::Tool { id, status, payload, files, .. }, LocKind::FlattenedCall(idx)) => {
-                Step::Synthetic(codemode::resolve_shared_part(id, status, payload, files, Some(idx), script_diffs)?)
+            (Part::Tool(t), LocKind::FlattenedCall(idx)) => {
+                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), Some(idx), script_diffs)?)
             }
-            (Part::Tool { id, status, payload, files, .. }, LocKind::FlattenedError) => {
-                Step::Synthetic(codemode::resolve_shared_part(id, status, payload, files, None, script_diffs)?)
+            (Part::Tool(t), LocKind::FlattenedError) => {
+                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), None, script_diffs)?)
             }
-            (Part::Tool { id, name, title, status, files, payload }, _) => Step::Tool { id, name, title, status, files, payload },
+            (Part::Tool(t), _) => Step::Tool { id: &t.id, name: &t.name, status: &t.status, files: t.files(), payload: &t.payload },
             _ => return None,
         })
     }
@@ -414,7 +413,7 @@ pub fn fold_with_flags<'a>(
                     }
                     let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) };
                     let msg_stem = if a.id.is_empty() { fallback_step_id(scope, loc) } else { a.id.clone() };
-                    let step = Step::thought(&a.id, n, text, *started, *completed);
+                    let step = Step::thought(&a.id, n, text, *started, completed.get());
                     // The thought the model is writing stands at the end of the turn, even before
                     // its first words (`textShows`, `stepEvent`'s `reasoning`), after the finished
                     // thoughts it follows with nothing between (`projection.ts:568-575`, `before`).
@@ -456,7 +455,8 @@ pub fn fold_with_flags<'a>(
                         }
                     }
                 }
-                Part::Tool { id, name, title, status, files, payload } => {
+                Part::Tool(t) => {
+                    let (id, name, status, files, payload) = (&*t.id, t.name.as_str(), &t.status, t.files(), &t.payload);
                     if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, payload, files, script_diffs, execute_block) {
                         ends_on_thought = false;
                         let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.iter().cloned().partition(|p| !p.id.ends_with(":error"));
@@ -491,7 +491,7 @@ pub fn fold_with_flags<'a>(
                         }
                         continue;
                     }
-                    let step = Step::Tool { id, name, title, status, files, payload };
+                    let step = Step::Tool { id, name, status, files, payload };
                     place_tool(scope, &mut out, &mut group, &mut at, &mut key, detail, (mi, pi), step, LocKind::Direct);
                     if script_diffs {
                         place_changes(scope, &mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, payload));
@@ -655,7 +655,7 @@ fn run_commentary(entries: &[Entry], run: std::ops::Range<usize>, settled: bool,
         };
         step.into_iter().flat_map(move |a| a.parts.iter().enumerate().map(move |(pi, p)| ((mi, pi), p, a.text_phase(pi))))
     });
-    let last_tool = parts().rfind(|(_, p, _)| matches!(p, Part::Tool { .. })).map(|(at, _, _)| at);
+    let last_tool = parts().rfind(|(_, p, _)| matches!(p, Part::Tool(_))).map(|(at, _, _)| at);
     let start = out.len();
     for (at, p, phase) in parts() {
         if !matches!(p, Part::Text { .. }) {

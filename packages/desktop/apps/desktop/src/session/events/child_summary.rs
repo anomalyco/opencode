@@ -229,12 +229,12 @@ fn hash_assistant_message(a: &Assistant, settle_text: bool) -> u64 {
     (&a.id, a.created, a.completed, a.has_error(), a.failure().is_some()).hash(&mut h);
     for p in &a.parts {
         match p {
-            Part::Tool { id, name, status, payload, .. } => {
+            Part::Tool(t) => {
                 (
                     0u8,
-                    id.as_str(),
-                    std::mem::discriminant(status),
-                    crate::agent_rows::step_of_summary(name, payload.summary()),
+                    &*t.id,
+                    std::mem::discriminant(&t.status),
+                    crate::agent_rows::step_of_summary(&t.name, t.payload.summary()),
                 )
                     .hash(&mut h);
             }

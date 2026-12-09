@@ -264,11 +264,11 @@ fn is_busy(host: &dyn RestoreHost, id: &str, messages: &[Message]) -> bool {
     match messages.last() {
         Some(Message::Assistant(a)) => {
             (a.completed.is_none() && !a.has_error())
-                || a.parts.iter().any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. }))
+                || a.parts.iter().any(|p| matches!(p, Part::Tool(t) if matches!(t.status, ToolStatus::Pending | ToolStatus::Running)))
         }
         Some(Message::Note { step, .. }) => {
             step.completed.is_none()
-                || step.parts.iter().any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. }))
+                || step.parts.iter().any(|p| matches!(p, Part::Tool(t) if matches!(t.status, ToolStatus::Pending | ToolStatus::Running)))
         }
         Some(Message::Compaction(c)) => c.status == CompactionStatus::Running,
         _ => false,
