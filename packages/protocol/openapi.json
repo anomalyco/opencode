@@ -24287,6 +24287,9 @@
             "type": "boolean",
             "enum": [true]
           },
+          "notice": {
+            "type": "string"
+          },
           "time": {
             "type": "object",
             "properties": {

@@ -13,6 +13,7 @@ import { type Component, createMemo, createUniqueId, For, type JSX, Match, onMou
 import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
+import { ExternalLink } from "@/runtime/platform/external-link"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
 import { useIntegrations } from "@/providers/catalog/integrations"
@@ -482,6 +483,36 @@ function ProviderPicker(props: { directory?: string; onSelect: (provider: string
         />
       </div>
     </div>
+  )
+}
+
+/** A provider's sign-in notice as one muted paragraph, with the URL it ends on opening through the platform. */
+function SignInNotice(props: { text: string }) {
+  const language = useLanguage()
+
+  const parts = createMemo<{ text: string; href?: string }>(() => {
+    const link = /https?:\/\/\S+/.exec(props.text)
+
+    return link ? { text: props.text.slice(0, link.index).trimEnd(), href: link[0] } : { text: props.text }
+  })
+
+  return (
+    <p>
+      {parts().text}
+      <Show when={parts().href}>
+        {(href) => (
+          <>
+            {" "}
+            <ExternalLink
+              href={href()}
+              class="rounded-sm text-[13px] leading-5 text-v2-text-text-muted underline-offset-2 hover:text-v2-text-text-base focus-visible:outline focus-visible:outline-2"
+            >
+              {language.t("common.learnMore")}
+            </ExternalLink>
+          </>
+        )}
+      </Show>
+    </p>
   )
 }
 
@@ -1089,6 +1120,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     return (
       <form onSubmit={(event) => submitEntry(event, "code")} class={STEP_CLASS}>
         <p>{language.t("provider.connect.oauth.code.description", { provider: name() })}</p>
+        <Show when={connect().authorization?.notice}>{(notice) => <SignInNotice text={notice()} />}</Show>
         <EntryField
           name="code"
           label={language.t("provider.connect.oauth.code.label", { method: connect().method?.label ?? "" })}
@@ -1115,6 +1147,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     return (
       <div class={STEP_CLASS}>
         <p>{language.t("provider.connect.oauth.auto.description", { provider: name() })}</p>
+        <Show when={connect().authorization?.notice}>{(notice) => <SignInNotice text={notice()} />}</Show>
         <Show when={code()}>
           {(value) => (
             <label class="flex w-full flex-col gap-2 font-[530] leading-4 text-v2-text-text-base">
