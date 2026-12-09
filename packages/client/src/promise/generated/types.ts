@@ -1018,7 +1018,6 @@ export type IntegrationAttempt = {
   instructions: string
   mode: "auto" | "code"
   paste?: true
-  notice?: string
   time: { created: number; expires: number }
 }
 
