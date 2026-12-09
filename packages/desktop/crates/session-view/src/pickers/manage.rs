@@ -212,7 +212,7 @@ impl super::Pickers {
     fn manage_sections(&self) -> Vec<ManageSection<'_>> {
         let query = self.manage.as_ref().map_or("", |m| m.search.text.as_str()).trim().to_owned();
         let mut models: Vec<&Model> = self.catalog.models.iter()
-            .filter(|m| query.is_empty() || search::score(&query, &[m.group.as_str(), m.name.as_str(), m.id.as_str()]).is_some())
+            .filter(|m| query.is_empty() || search::score(&query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
             .collect();
         models.sort_by(|a, b| host::provider_rank(a).cmp(&host::provider_rank(b)).then_with(|| super::order::newest_first(a, b)));
         let mut groups: Vec<(String, Vec<&Model>)> = Vec::new();
@@ -324,7 +324,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             // scopes strictly to that provider's paid (`free == false`) or free (`free == true`) models.
             let keys = pk.catalog.models.iter()
                 .filter(|x| x.provider == sec.provider_id && x.free == sec.free)
-                .map(|x| x.key.clone())
+                .map(|x| x.key.to_string())
                 .collect();
             (menu.active, keys)
         });
@@ -382,9 +382,9 @@ fn header<S: PickerHost>(s: &S, p: &Pal, sec: &ManageSection<'_>, open: bool, se
     let name = if free {
         opencode_i18n::t!("provider.connect.opencode.freeName").to_owned()
     } else {
-        models.first().map_or(category.to_owned(), |m| m.group.clone())
+        models.first().map_or(category.to_owned(), |m| m.group.to_string())
     };
-    let first = models.first().map_or(String::new(), |m| m.key.clone());
+    let first = models.first().map_or(String::new(), |m| m.key.to_string());
     let fold = category.to_owned();
     let mut trigger = row().key("trigger").role("button").expanded(open).label(format!("{name} models")).w_full().min_h(36.0)
         .pl(12.0).pr(40.0).center_y().radius(6.0)
@@ -486,7 +486,7 @@ fn rows<S: PickerHost>(s: &S, p: &Pal, models: &[&Model]) -> El {
     let mut list = col().key("rows").w_full().pt(4.0);
     for m in models {
         let shown = pk.visible(m);
-        let key = m.key.clone();
+        let key = m.key.to_string();
         let press = key.clone();
         let layout_key = key.clone();
         let drag_key = key.clone();
@@ -572,7 +572,7 @@ fn manage_paint_drag<S: PickerHost>(s: &mut S, key: &str, shown: bool, d: &Drag,
         }
     };
     if let Some(eff) = effect {
-        let cur = s.pickers().catalog.models.iter().find(|m| m.key == eff.key).map(|m| s.pickers().visible(m));
+        let cur = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == eff.key).map(|m| s.pickers().visible(m));
         if cur != Some(eff.visible) {
             tx.instant();
             s.pickers_mut().set_shown(vec![eff.key], eff.visible);

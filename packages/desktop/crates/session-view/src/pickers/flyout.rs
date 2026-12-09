@@ -54,7 +54,7 @@ pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
     let pk = s.pickers();
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     let i = pk.hover.option()?;
-    let model = pk.catalog.models.iter().find(|m| m.key == flyout)?;
+    let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
     Some(match i {
         0 => "effort-default".to_owned(),
         i => model.variants.get(i - 1).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")),
@@ -68,7 +68,7 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
     if !s.picker_items().iter().any(|it| it.key == flyout) {
         return None;
     }
-    let model = pk.catalog.models.iter().find(|m| m.key == flyout)?;
+    let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
     let keyed = active_option_key(s);
     let lit = keyed.as_deref().or_else(|| pk.hover.lit());
     let now = s.model_effort(flyout).unwrap_or_default();
@@ -98,7 +98,7 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
         s.model_flyout_dismissed(tx);
     }));
     list = list.child(separator(p, "details-separator"));
-    list = list.child(details(p, &model.group, pk.catalog.limits.get(&model.key).copied().unwrap_or(0), &model.inputs, model.tools));
+    list = list.child(details(p, model, pk.catalog.limits.get(&model.key).copied().unwrap_or(0)));
     let menu = super::hover::flyout::<S>(pop::surface::<S>(p, MENU, "effort-flyout", opencode_i18n::t!("ui.promptInput.chooseVariant")).w(W).child(list));
     let mut placed = menu.anchored("effort-anchor", Side::Right, Align::Start, GAP).anchored_round();
     // Match Official `placeFlyout` (`select-dialog-machine.ts:554-572`): keep full 160 pt width
@@ -178,15 +178,15 @@ fn keycaps(p: &Pal, lit: bool) -> El {
 
 /// `ModelDetails` compact and standalone (`details.tsx:150-172`): its provider and context
 /// window, then what it reads and whether it calls tools, 12 pt in, 8 above and below.
-fn details(p: &Pal, provider: &str, context: u64, inputs: &[String], tools: bool) -> El {
-    let summary = opencode_i18n::t!("model.details.summary", provider = provider, context = compact(context));
-    let abilities: Vec<&str> = inputs.iter().map(|i| match i.as_str() {
+fn details(p: &Pal, model: &super::Model, context: u64) -> El {
+    let summary = opencode_i18n::t!("model.details.summary", provider = &*model.group, context = compact(context));
+    let abilities: Vec<&str> = model.inputs.iter().map(|i| match i {
         "text" => opencode_i18n::t!("model.details.input.text"),
         "image" => opencode_i18n::t!("model.details.input.image"),
         "pdf" => opencode_i18n::t!("model.details.input.pdf"),
         "audio" => opencode_i18n::t!("model.details.input.audio"),
         _ => opencode_i18n::t!("model.details.input.video"),
-    }).chain(tools.then(|| opencode_i18n::t!("model.details.tools"))).collect();
+    }).chain(model.tools.then(|| opencode_i18n::t!("model.details.tools"))).collect();
     // `select-dialog.css:229-231` (`padding: 2px` on `[data-scrollable]`) + `details.tsx:151` (`px-3 py-2`).
     col().key("effort-details").w_full().px(12.0 + MENU.inset).py(8.0)
         .child(text(summary).key("summary").font(STATS).color(p.muted).wrap())

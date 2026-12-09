@@ -26,6 +26,7 @@ mod order;
 pub mod prefs;
 pub mod provider_box;
 pub use opencode_search::model_search as search;
+mod shared;
 pub mod view;
 pub mod workspace;
 
@@ -47,6 +48,10 @@ pub use go_meter::{GoMeterStatus, GoRow, GoUsage, GoWindow, GoWindowKind};
 pub use host::PickerHost;
 pub use hover::ModelHover;
 pub use prefs::ModelPrefs;
+pub use shared::{
+    SharedAgentModels, SharedAgents, SharedModelInputCosts, SharedModelLimits, SharedModelPaid,
+    SharedModels, SharedProviderIntegrations, SharedProviderOrder, SharedProviders,
+};
 pub use workspace::{CONSOLE_INTEGRATION, WorkspaceAccount, WorkspaceHeaderInfo, WorkspaceRole};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,33 +181,34 @@ pub const RECENT: &str = "Recent";
 pub const FREE: &str = "Free";
 
 /// Server-scoped picker catalog (models, providers, integrations, limits, pricing, config, and
-/// agents). Stored inside its own [`Tracked`] cell on [`Pickers`] so per-server checkout swaps
-/// trade whole cells with `std::mem::swap` without bumping window-scoped UI state or itself.
+/// agents). Active slices hold immutable `Arc` views directly so identical catalogs stay shared
+/// across all simultaneously connected servers without cloning, and `limits`/`input_costs`/`paid`
+/// read straight from the shared models slice with zero duplicate `HashMap<String, _>`s.
 #[derive(Default)]
 pub struct PickerCatalog {
-    pub models: Vec<Model>,
+    pub models: SharedModels,
     /// Provider names by id from the server's `/api/provider` (`console-openai-test` is
     /// "Anomaly / RITB"): what a model's group header says, and what a search matches.
-    pub providers: HashMap<String, String>,
+    pub providers: SharedProviders,
     /// `/api/provider`'s ids in its order: the connected providers (`global-sync/utils.ts`
     /// `normalizeProviderList`).
-    pub provider_order: Vec<String>,
+    pub provider_order: SharedProviderOrder,
     /// Each provider's `integrationID` from `/api/provider`, used to group Console workspace
     /// providers together (`providers/catalog/console.ts` `consoleProviderGroup`).
-    pub provider_integrations: HashMap<String, String>,
+    pub provider_integrations: SharedProviderIntegrations,
     /// The `model` the config names (`/api/config`, `configured.ts`).
     pub configured: Option<ModelRef>,
-    /// Context windows in tokens by `provider:id`, from the fixture or the server's `/api/model`.
-    pub limits: HashMap<String, u64>,
+    /// Context windows in tokens by `provider:id`, backed by the shared models slice.
+    pub limits: SharedModelLimits,
     /// Input token prices per 1M tokens by `provider:id` (`model.cost.input`, `usage/limits.ts`, `opencode#66845`).
-    pub input_costs: HashMap<String, f64>,
-    /// The `provider:id` of models whose tokens cost money (any `cost` tier above 0).
-    pub paid: HashSet<String>,
-    pub agents: Vec<String>,
+    pub input_costs: SharedModelInputCosts,
+    /// Models whose tokens cost money (any `cost` tier above 0), backed by the shared models slice.
+    pub paid: SharedModelPaid,
+    pub agents: SharedAgents,
     /// Whether `/api/agent` lists any explicitly custom (non-built-in) selectable agent.
     pub has_custom_agent: bool,
     /// Each agent's configured model (`/api/agent`'s `model`), which it switches to when picked.
-    pub agent_models: HashMap<String, ModelRef>,
+    pub agent_models: SharedAgentModels,
     /// Per-server bounded LRU of pre-parsed catalog slices keyed by `content_id`.
     pub(crate) cache: cache::ParsedCache,
 }
@@ -352,21 +358,49 @@ impl Pickers {
         {
             let cat = &mut *self.catalog;
             cat.cache = cache::ParsedCache::default();
-            cat.models = fixture["models"].as_array().into_iter().flatten().map(|v| {
-                let s = |key: &str| v[key].as_str().unwrap_or("").to_owned();
-                Model { key: format!("{}:{}", s("provider"), s("id")), id: s("id"), provider: s("provider"),
-                    group: s("group"), name: s("name"), variants: v["variants"].as_array().into_iter().flatten()
-                        .filter_map(Value::as_str).map(str::to_owned).collect(), hidden: false, free: false, latest: false,
+            let mut groups: HashMap<String, Arc<str>> = HashMap::new();
+            let mut variant_pool = Vec::new();
+            let parsed: Vec<Model> = fixture["models"].as_array().into_iter().flatten().map(|v| {
+                let s = |key: &str| tight_string(v[key].as_str().unwrap_or(""));
+                let (id, provider) = (s("id"), s("provider"));
+                let raw_group = v["group"].as_str().unwrap_or("");
+                let group = groups.get(raw_group).cloned().unwrap_or_else(|| {
+                    let g: Arc<str> = Arc::from(raw_group);
+                    groups.insert(raw_group.to_owned(), Arc::clone(&g));
+                    g
+                });
+                let variants = Model::intern_variants(
+                    &mut variant_pool,
+                    v["variants"].as_array().into_iter().flatten().filter_map(Value::as_str).map(tight_string).collect(),
+                );
+                Model {
+                    key: format!("{provider}:{id}").into_boxed_str(),
+                    id,
+                    provider,
+                    group,
+                    name: s("name"),
+                    variants,
+                    hidden: false,
+                    free: false,
+                    latest: false,
+                    paid: false,
                     released: v["time"]["released"].as_f64().map_or(0, |r| r as i64),
-                    inputs: inputs(v), tools: v["capabilities"]["tools"].as_bool().unwrap_or(false) }
+                    inputs: {
+                        let input = &v["capabilities"]["input"];
+                        let has = |kind: &str| input.as_array().map_or_else(|| input[kind].as_bool().unwrap_or(false), |list| list.iter().any(|x| x == kind));
+                        Model::inputs_from_flags(has("text"), has("image"), has("pdf"), has("audio"), has("video"))
+                    },
+                    tools: v["capabilities"]["tools"].as_bool().unwrap_or(false),
+                }
             }).collect();
+            cat.set_models_arc(Arc::new(shared::ParsedModels::from_models_with_limits(parsed, &fixture["models"], 0)));
         }
-        self.load_limits(&fixture["models"]);
         // A fixture may name its providers too, as the server's `/api/provider` does.
         self.load_providers(&fixture["providers"]);
+        let agents: Vec<String> = fixture["agents"].as_array().into_iter().flatten().filter_map(Value::as_str).map(tight_string).collect();
+        let has_custom_agent = agents.iter().any(|id| !is_builtin_agent(id));
         let cat = &mut *self.catalog;
-        cat.agents = fixture["agents"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        cat.has_custom_agent = cat.agents.iter().any(|id| !is_builtin_agent(id));
+        cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models: HashMap::new(), has_custom_agent }));
     }
 
     /// The server's `/api/provider`: the name a model's group header says, where `/api/model`
@@ -375,18 +409,23 @@ impl Pickers {
     /// the headers as they are, and a fixture may give one too.
     pub fn load_providers(&mut self, providers: &Value) {
         let (names, order, integrations) = parse_providers_parts(providers);
+        let empty = names.is_empty();
         let cat = &mut *self.catalog;
-        cat.provider_order = order;
-        cat.providers = names;
-        cat.provider_integrations = integrations;
+        cat.set_providers_arc(Arc::new(shared::ParsedProviders {
+            providers: names,
+            provider_order: order,
+            provider_integrations: integrations,
+        }));
         cat.cache.active_providers = 0;
-        if cat.providers.is_empty() {
+        if empty || cat.models.is_empty() {
             return;
         }
         // The provider list may land after the models do.
-        for m in &mut cat.models {
-            m.group = cat.providers.get(&m.provider).cloned().unwrap_or_else(|| m.provider.clone());
-        }
+        let mut arc = cat.take_models_arc();
+        let inner = Arc::make_mut(&mut arc);
+        intern_model_groups(&mut inner.models, &cat.providers);
+        inner.providers_cid = 0;
+        cat.set_models_arc(arc);
         cat.cache.active_models_providers = 0;
     }
 
@@ -405,21 +444,18 @@ impl Pickers {
 
     pub fn load_models(&mut self, models: &Value) {
         let now = wall_ms();
-        {
-            let cat = &mut *self.catalog;
-            cat.models = parse_model_list(models, &cat.providers, now);
-            cat.cache.active_models = 0;
-            cat.cache.active_models_providers = cat.cache.active_providers;
-        }
-        self.load_limits(models);
+        let cat = &mut *self.catalog;
+        let parsed = parse_model_list(models, &cat.providers, now);
+        let p_cid = cat.cache.active_providers;
+        cat.set_models_arc(Arc::new(shared::ParsedModels::from_models_with_limits(parsed, models, p_cid)));
+        cat.cache.active_models = 0;
+        cat.cache.active_models_providers = p_cid;
     }
 
     pub fn load_agents(&mut self, agents: &Value) {
-        let (list, agent_models, has_custom_agent) = parse_agents_parts(agents);
+        let (agents, agent_models, has_custom_agent) = parse_agents_parts(agents);
         let cat = &mut *self.catalog;
-        cat.agents = list;
-        cat.agent_models = agent_models;
-        cat.has_custom_agent = has_custom_agent;
+        cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models, has_custom_agent }));
         cat.cache.active_agents = 0;
     }
 
@@ -458,10 +494,14 @@ impl Pickers {
             })
     }
 
-    /// Reads `limit.context` from a list of models, keyed by `provider` or `providerID`.
+    /// Reads `limit.context`, input pricing, and paid flags from a list of models, keyed by
+    /// `provider` or `providerID`, updating the active models slice copy-on-write.
     pub fn load_limits(&mut self, models: &Value) {
         let cat = &mut *self.catalog;
-        accumulate_limits(models, &mut cat.limits, &mut cat.input_costs, &mut cat.paid);
+        let mut arc = cat.take_models_arc();
+        Arc::make_mut(&mut arc).accumulate_limits(models);
+        cat.set_models_arc(arc);
+        cat.cache.active_models = 0;
     }
 
     /// Lights the row `key` (Desktop's `list.setActive`).
@@ -499,8 +539,15 @@ impl Pickers {
     /// for a model the server doesn't list.
     pub fn attachment_input(&self, m: &ModelRef) -> AttachmentInput {
         let models = &self.catalog.models;
-        let has = |kind: &str| models.iter().any(|x| x.id == m.id && x.provider == m.provider && x.inputs.iter().any(|i| i == kind));
-        AttachmentInput { image: has("image"), pdf: has("pdf") }
+        let mut image = false;
+        let mut pdf = false;
+        for x in models {
+            if x.id == m.id && x.provider == m.provider {
+                image |= x.inputs.supports_image();
+                pdf |= x.inputs.supports_pdf();
+            }
+        }
+        AttachmentInput { image, pdf }
     }
 
     pub fn model_name(&self, m: &ModelRef) -> String {
@@ -533,29 +580,66 @@ fn parse_providers_parts(
     (names, order, integrations)
 }
 
+fn tight_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    out.push_str(s);
+    out
+}
+
+fn intern_group(cache: &mut HashMap<String, Arc<str>>, label: &str) -> Arc<str> {
+    if let Some(shared) = cache.get(label) {
+        return Arc::clone(shared);
+    }
+    let shared: Arc<str> = Arc::from(label);
+    cache.insert(label.to_owned(), Arc::clone(&shared));
+    shared
+}
+
+fn intern_model_groups(models: &mut [Model], names: &HashMap<String, String>) {
+    let mut cache: HashMap<String, Arc<str>> = HashMap::with_capacity(names.len().max(8));
+    for m in models {
+        let label = names.get(&m.provider).map_or(m.provider.as_str(), String::as_str);
+        m.group = intern_group(&mut cache, label);
+    }
+}
+
 fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -> Vec<Model> {
-    let s = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_owned();
+    let s = |v: &Value, key: &str| tight_string(v[key].as_str().unwrap_or(""));
     let listed: Vec<&Value> = models.as_array().into_iter().flatten()
         .filter(|v| v["enabled"].as_bool().unwrap_or(true) && v["status"].as_str() != Some("deprecated")).collect();
     let shown = shown_models(&listed, now);
+    let mut groups: HashMap<String, Arc<str>> = HashMap::with_capacity(names.len().max(8));
+    let mut variant_pool = Vec::new();
     listed.iter().map(|v| {
         let (id, provider) = (s(v, "id"), s(v, "providerID"));
         let key = format!("{provider}:{id}");
-        let name = s(v, "name");
+        let raw_name = v["name"].as_str().unwrap_or("");
+        let latest = raw_name.contains("(latest)");
+        let name = if latest { tight_string(raw_name.replace("(latest)", "").trim()) } else { tight_string(raw_name.trim()) };
+        let group_label = names.get(&provider).map_or(provider.as_str(), String::as_str);
+        let group = intern_group(&mut groups, group_label);
+        let input = &v["capabilities"]["input"];
+        let has_in = |kind: &str| input.as_array().map_or_else(|| input[kind].as_bool().unwrap_or(false), |list| list.iter().any(|x| x == kind));
+        let variants = Model::intern_variants(
+            &mut variant_pool,
+            v["variants"].as_array().into_iter().flatten()
+                .filter_map(|x| x["id"].as_str().or(x.as_str())).map(tight_string).collect(),
+        );
+        let hidden = !shown.contains(&key);
         Model {
-            hidden: !shown.contains(&key),
+            hidden,
             free: is_free(v),
-            latest: name.contains("(latest)"),
+            latest,
+            paid: false,
             released: v["time"]["released"].as_f64().map_or(0, |r| r as i64),
-            inputs: inputs(v),
+            inputs: Model::inputs_from_flags(has_in("text"), has_in("image"), has_in("pdf"), has_in("audio"), has_in("video")),
             tools: v["capabilities"]["tools"].as_bool().unwrap_or(false),
-            key,
+            key: key.into_boxed_str(),
             id,
-            group: names.get(&provider).cloned().unwrap_or_else(|| provider.clone()),
+            group,
             provider,
-            name: name.replace("(latest)", "").trim().to_owned(),
-            variants: v["variants"].as_array().into_iter().flatten()
-                .filter_map(|x| x["id"].as_str().or(x.as_str())).map(str::to_owned).collect(),
+            name,
+            variants,
         }
     }).collect()
 }
@@ -596,39 +680,6 @@ fn parse_config_value(config: &Value) -> Option<ModelRef> {
             variant: m["variant"].as_str().unwrap_or("").to_owned(),
         }),
     })
-}
-
-fn accumulate_limits(
-    models: &Value,
-    limits: &mut HashMap<String, u64>,
-    input_costs: &mut HashMap<String, f64>,
-    paid: &mut HashSet<String>,
-) {
-    for m in models.as_array().into_iter().flatten() {
-        let Some(id) = m["id"].as_str() else { continue };
-        let provider = m["providerID"].as_str().or(m["provider"].as_str()).unwrap_or("");
-        if let Some(n) = m["limit"]["context"].as_u64() {
-            limits.insert(format!("{provider}:{id}"), n);
-        }
-        // Desktop's `showCost`: any tier's input, output or cache costs something.
-        let cost = &m["cost"];
-        let costs = cost.as_array().map_or(std::slice::from_ref(cost), Vec::as_slice);
-        if let Some(input) = costs.iter().find(|c| c.get("tier").is_none()).or(costs.first()).and_then(|c| c["input"].as_f64()) {
-            input_costs.insert(format!("{provider}:{id}"), input);
-        }
-        let is_paid = costs.iter().any(|c| [&c["input"], &c["output"], &c["cache"]["read"], &c["cache"]["write"]].iter().any(|v| v.as_f64().is_some_and(|x| x > 0.0)));
-        if is_paid {
-            paid.insert(format!("{provider}:{id}"));
-        }
-    }
-}
-
-/// The server's `capabilities.input` (a list, or Desktop's `{ text: true, … }`) in Desktop's
-/// order (`details.tsx:13`).
-fn inputs(m: &Value) -> Vec<String> {
-    let input = &m["capabilities"]["input"];
-    let has = |kind: &str| input.as_array().map_or_else(|| input[kind].as_bool().unwrap_or(false), |list| list.iter().any(|v| v == kind));
-    ["text", "image", "pdf", "audio", "video"].into_iter().filter(|k| has(k)).map(str::to_owned).collect()
 }
 
 /// OpenCode's models that cost nothing (Desktop's `isFreeModel`): the untiered cost's input is 0.

@@ -192,7 +192,7 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
 }
 
 const FLAT_CALLS_CAP: usize = 8;
-const FLAT_CALLS_MAX_BYTES: usize = 4 << 20;
+const FLAT_CALLS_MAX_BYTES: usize = 2 << 20;
 type PlanKey = (Box<str>, u64, usize);
 
 thread_local! {

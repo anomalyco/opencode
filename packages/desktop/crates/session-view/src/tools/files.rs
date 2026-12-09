@@ -11,7 +11,8 @@ use std::hash::{Hash, Hasher};
 
 use rune::{El, Span, col, icon, rich, row, rule, text};
 use rune_kit::diff::{FileDiff, parse};
-use serde_json::Value;
+
+use crate::turn_diff::{TurnDiffFile, TurnDiffStatus};
 
 use super::{Call, Ctx, Display, Press, TEXT_CONTEXT, Trigger, still, sub_key, trigger};
 use crate::TimelineHost;
@@ -327,17 +328,15 @@ fn entries<'a>(c: &Call<'a>) -> Vec<Entry<'a>> {
         .collect()
 }
 
-/// One of `metadata.files`, when it is a change (`changedFileDiff`).
-fn changed<'a>(c: &Call<'a>, f: &'a Value) -> Option<Entry<'a>> {
-    let (path, patch) = (f["file"].as_str()?, f["patch"].as_str()?);
-    // A count is a whole number of lines: `1.0` counts (`rules::count`).
-    let present = |k: &str| f.get(k).filter(|v| v.is_number()).map(crate::activity::rules::count);
-    let (additions, deletions) = (present("additions")?, present("deletions")?);
-    let kind = match f["status"].as_str()? {
-        "added" => Kind::Add,
-        "deleted" => Kind::Delete,
-        "modified" => Kind::Update,
-        _ => return None,
+/// One typed `FileDiff.Info` entry, when it is a change (`changedFileDiff`).
+fn changed<'a>(c: &Call<'a>, f: &'a TurnDiffFile) -> Option<Entry<'a>> {
+    let (path, patch) = (f.file.as_deref()?, f.patch.as_deref()?);
+    let (additions, deletions) = (f.additions_count()?, f.deletions_count()?);
+    let kind = match f.status? {
+        TurnDiffStatus::Added => Kind::Add,
+        TurnDiffStatus::Deleted => Kind::Delete,
+        TurnDiffStatus::Modified => Kind::Update,
+        TurnDiffStatus::Other => return None,
     };
     (additions > 0 || deletions > 0).then_some(Entry {
         call: *c,
@@ -384,9 +383,9 @@ pub fn shut_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], show
     group_with(s, p, cx, calls, false, (shown, closing), (true, true), false)
 }
 
-/// Like [`shut_group`] directly over a borrowed slice of `FileDiff.Info` JSON objects (for
-/// `turn_diff`), avoiding cloning the slice into a synthetic `serde_json::Value` each frame.
-pub fn shut_files<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files: &[Value], shown: usize, closing: bool) -> El {
+/// Like [`shut_group`] directly over a borrowed slice of compact typed [`TurnDiffFile`] entries
+/// (for `turn_diff`), avoiding `serde_json::Value` retention per file.
+pub fn shut_files<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files: &[TurnDiffFile], shown: usize, closing: bool) -> El {
     let empty = opencode_kit::model::ToolPayload::default();
     let call = Call::from_payload(
         call_id,

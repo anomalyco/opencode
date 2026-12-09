@@ -11,8 +11,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use serde_json::{Map, Value};
-use session_view::turn_diff::State as View;
+use serde_json::Value;
+use session_view::turn_diff::{State as View, TurnDiffFile};
 
 use crate::App;
 
@@ -23,7 +23,7 @@ const READY_CAP: usize = 16;
 const READY_MAX_BYTES: usize = 8 << 20;
 /// Cap on remembered `State::Failed` entries so offline/error runs cannot grow `states` forever.
 const FAILED_CAP: usize = 64;
-/// Drop evicted or forgotten `Vec<Value>` trees off the UI thread at or above this size.
+/// Drop evicted or forgotten `Box<[TurnDiffFile]>` slices off the UI thread at or above this size.
 #[cfg(not(target_arch = "wasm32"))]
 const OFF_THREAD_DROP_BYTES: usize = 1 << 20;
 /// Minimum `HashMap` capacity kept before `shrink_to_fit` runs on `states`.
@@ -91,72 +91,25 @@ impl PromptKey for KeyRef<'_> {
 
 enum State {
     Loading,
-    Ready { diffs: Vec<Value>, bytes: usize, seq: Cell<u64>, seen_epoch: Cell<u64> },
+    Ready { diffs: Box<[TurnDiffFile]>, bytes: usize, seq: Cell<u64>, seen_epoch: Cell<u64> },
     Failed { seq: Cell<u64> },
 }
 
-/// Only the fields consumed by `session_view::turn_diff` and `session_view::tools::files::changed`.
-fn is_used_diff_field(key: &str) -> bool {
-    matches!(key, "file" | "status" | "additions" | "deletions" | "patch")
+/// Converts raw `FileDiff.Info` JSON objects into exact-fit typed `TurnDiffFile` entries on the
+/// worker thread so `serde_json` `IndexMap`s are dropped before touching `TurnDiffs`.
+fn parse_turn_diffs(raw: Vec<Value>) -> Box<[TurnDiffFile]> {
+    raw.into_iter().map(TurnDiffFile::from_value).collect::<Vec<_>>().into_boxed_slice()
 }
 
-/// Strips any `FileDiff.Info` keys not read by `session_view::turn_diff` or
-/// `session_view::tools::files::changed`, and trims excess `String`/`Map`/`Vec` growth slack on
-/// the worker thread before storing in `TurnDiffs`.
-fn compact_diffs(diffs: &mut Vec<Value>) {
-    for entry in diffs.iter_mut() {
-        if let Value::Object(map) = entry {
-            let before = map.len();
-            map.retain(|k, _| is_used_diff_field(k));
-            if map.len() < before {
-                let mut tight = Map::with_capacity(map.len());
-                for (k, v) in std::mem::take(map) {
-                    tight.insert(k, v);
-                }
-                *map = tight;
-            }
-            for v in map.values_mut() {
-                if let Value::String(s) = v {
-                    s.shrink_to_fit();
-                }
-            }
-        }
-    }
-    diffs.shrink_to_fit();
+/// Exact heap bytes owned by the typed `TurnDiffFile` slice and its boxed strings.
+fn diffs_heap_bytes(diffs: &[TurnDiffFile]) -> usize {
+    diffs
+        .len()
+        .saturating_mul(size_of::<TurnDiffFile>())
+        .saturating_add(diffs.iter().fold(0usize, |acc, f| acc.saturating_add(f.heap_bytes())))
 }
 
-/// Iterative estimate of heap bytes held by `diffs` (accounts for `serde_json` `preserve_order`
-/// `IndexMap` buckets, hash index slots, and `String`/`Vec` capacities).
-fn diffs_heap_bytes(diffs: &[Value], cap: usize) -> usize {
-    // Per IndexMap slot: u64 hash + String key + Value + hashbrown index + ctrl byte.
-    const MAP_SLOT_BYTES: usize = size_of::<u64>() + size_of::<String>() + size_of::<Value>() + size_of::<usize>() + 1;
-    let mut total = cap.saturating_mul(size_of::<Value>());
-    let mut stack: Vec<&Value> = Vec::with_capacity(diffs.len());
-    stack.extend(diffs.iter());
-    while let Some(v) = stack.pop() {
-        match v {
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-            Value::String(s) => total = total.saturating_add(s.capacity()),
-            Value::Array(arr) => {
-                total = total.saturating_add(arr.capacity().saturating_mul(size_of::<Value>()));
-                stack.extend(arr.iter());
-            }
-            Value::Object(map) => {
-                if !map.is_empty() {
-                    let slots = map.len().next_power_of_two().max(4);
-                    total = total.saturating_add(slots.saturating_mul(MAP_SLOT_BYTES));
-                    for (k, val) in map {
-                        total = total.saturating_add(k.capacity());
-                        stack.push(val);
-                    }
-                }
-            }
-        }
-    }
-    total
-}
-
-fn retire_diffs(evicted: Vec<Vec<Value>>, bytes: usize) {
+fn retire_diffs(evicted: Vec<Box<[TurnDiffFile]>>, bytes: usize) {
     if evicted.is_empty() {
         return;
     }
@@ -216,7 +169,7 @@ impl TurnDiffs {
         true
     }
 
-    fn evict_ready(&mut self, protect: Option<&Key>, evicted: &mut Vec<Vec<Value>>, evicted_bytes: &mut usize) {
+    fn evict_ready(&mut self, protect: Option<&Key>, evicted: &mut Vec<Box<[TurnDiffFile]>>, evicted_bytes: &mut usize) {
         let (mut ready_count, mut ready_bytes) = self.states.values().fold((0usize, 0usize), |(c, b), s| match s {
             State::Ready { bytes, .. } => (c + 1, b.saturating_add(*bytes)),
             _ => (c, b),
@@ -262,7 +215,7 @@ impl TurnDiffs {
         }
     }
 
-    fn insert_ready(&mut self, key: Key, diffs: Vec<Value>, bytes: usize) {
+    fn insert_ready(&mut self, key: Key, diffs: Box<[TurnDiffFile]>, bytes: usize) {
         let seq = Cell::new(self.next_seq());
         let seen_epoch = Cell::new(self.epoch);
         let mut evicted = Vec::new();
@@ -402,9 +355,9 @@ impl App {
                         .and_then(Value::as_array_mut)
                         .map(std::mem::take)
                         .or_else(|| v.as_array_mut().map(std::mem::take))
-                        .map(|mut diffs| {
-                            compact_diffs(&mut diffs);
-                            let bytes = diffs_heap_bytes(&diffs, diffs.capacity());
+                        .map(|raw| {
+                            let diffs = parse_turn_diffs(raw);
+                            let bytes = diffs_heap_bytes(&diffs);
                             (diffs, bytes)
                         }),
                     Err(_) => None,

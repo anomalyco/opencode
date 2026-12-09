@@ -15,8 +15,8 @@ pub(super) fn same_name(a: &Model, b: &Model) -> bool {
 /// The row to keep when a provider lists one model under two ids: the session's model, then a
 /// favorite, then a recent pick, then the better search match.
 fn row_pref(m: &Model, score: i64, current: &str, prefs: &ModelPrefs) -> (u8, i64) {
-    let rank = if m.key == current { 3 } else if prefs.is_favorite(&m.key) { 2 }
-        else if prefs.recent.contains(&m.key) { 1 } else { 0 };
+    let rank = if m.key.as_ref() == current { 3 } else if prefs.is_favorite(&m.key) { 2 }
+        else if prefs.recent.iter().any(|r| r.as_str() == m.key.as_ref()) { 1 } else { 0 };
     (rank, score)
 }
 

@@ -19,14 +19,14 @@ use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, dimensions, display_scale, is_rece
 /// Maximum decoded CPU pixel bytes kept in `MdStore` (recent-frame images are always pinned).
 pub(super) const MD_PIXEL_BUDGET: usize = 16 << 20;
 /// Tighter decoded pixel budget kept when resting (recent-frame images remain pinned).
-pub(super) const MD_REST_PIXEL_BUDGET: usize = 8 << 20;
+pub(super) const MD_REST_PIXEL_BUDGET: usize = 4 << 20;
 /// Maximum encoded bytes kept in `MdStore` across `Decoding` and `Held` slots while active.
 /// Every `Source` is either `File` or public HTTP(S) `Web` (`image_source` rejects `data:` URIs),
 /// so evicted offscreen bytes cleanly refetch on scroll-back or lightbox `full_load`.
 pub(super) const MD_BYTES_BUDGET: usize = 24 << 20;
 /// Tighter encoded bytes kept in `MdStore` at idle rest (`trim_rest`, keeping recent-frame and
 /// open lightbox entries pinned) and on 0-tab/parked servers (`MdStore::rest`).
-pub(super) const MD_REST_BYTES_BUDGET: usize = 6 << 20;
+pub(super) const MD_REST_BYTES_BUDGET: usize = 4 << 20;
 /// Cap on cached `Slot::Failed` records (e.g. dead favicons / missing paths).
 const MD_MAX_FAILED_ENTRIES: usize = 256;
 /// Maximum simultaneous markdown image fetch+decode worker tasks (bounds peak RAM).

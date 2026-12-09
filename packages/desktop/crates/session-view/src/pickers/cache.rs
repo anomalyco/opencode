@@ -1,40 +1,42 @@
-//! Bounded per-server LRU cache of pre-parsed picker catalog slices keyed by globally unique
-//! `content_id`, backed by process-wide `Weak<V>` tables so identical inactive catalogs share one
-//! `Arc` across all connected servers. Switching between directories swaps the active
-//! [`super::PickerCatalog`] fields with zero JSON re-parsing (and zero cloning when refcount is 1)
-//! and defers `Model::group` relabeling until [`Pickers::sync_model_groups`].
+//! Bounded per-server LRU cache and process-wide `Weak<V>` sharing of immutable pre-parsed picker
+//! catalog slices keyed by globally unique `content_id`. Active [`super::PickerCatalog`] instances
+//! hold `Arc` views directly so identical catalogs stay deduplicated across all simultaneously
+//! connected servers with zero `Arc::unwrap_or_clone` copies. Switching directories swaps `Arc`
+//! handles without JSON re-parsing and defers `Model::group` relabeling until
+//! [`Pickers::sync_model_groups`].
 
 use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use opencode_kit::model::{Model, ModelRef};
 use rune::Tracked;
 use serde_json::Value;
 
+use super::shared::{
+    ParsedAgents, ParsedModels, ParsedProviders, Shrinkable, agents_bytes, empty_agents_arc,
+    empty_models_arc, empty_providers_arc, model_ref_bytes, providers_bytes,
+};
 use super::{
-    Pickers, accumulate_limits, parse_agents_parts, parse_config_value, parse_model_list,
-    parse_providers_parts, wall_ms,
+    PickerCatalog, Pickers, intern_model_groups, parse_agents_parts, parse_config_value,
+    parse_model_list, parse_providers_parts, wall_ms,
 };
 
 /// Inactive per-server LRU slots per list (active + 2 inactive = 3 distinct catalogs per server
 /// before a miss falls back to the cross-server shared table or compact JSON reparsing).
 const KEPT: usize = 2;
 
-trait Shrinkable {
-    fn shrink(&mut self);
-}
+struct GlobalShared<K, V>(Mutex<HashMap<K, Weak<V>>>);
 
-struct GlobalShared<V>(Mutex<HashMap<u64, Weak<V>>>);
-
-impl<V: Shrinkable> GlobalShared<V> {
+impl<K: Copy + Eq + Hash, V: Shrinkable> GlobalShared<K, V> {
     fn new() -> Self {
         Self(Mutex::new(HashMap::new()))
     }
 
-    fn get(&self, cid: u64) -> Option<Arc<V>> {
+    fn get(&self, key: K) -> Option<Arc<V>> {
         let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match map.entry(cid) {
+        match map.entry(key) {
             MapEntry::Occupied(entry) => match entry.get().upgrade() {
                 Some(hit) => Some(hit),
                 None => {
@@ -46,81 +48,101 @@ impl<V: Shrinkable> GlobalShared<V> {
         }
     }
 
-    fn intern(&self, cid: u64, mut value: V) -> Arc<V> {
+    fn intern(&self, key: K, mut value: V) -> Arc<V> {
         {
             let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(hit) = map.get(&cid).and_then(Weak::upgrade) {
+            if let Some(hit) = map.get(&key).and_then(Weak::upgrade) {
                 drop(map);
                 drop(value);
                 return hit;
             }
         }
         value.shrink();
-        let arc = Arc::new(value);
+        self.intern_arc(key, Arc::new(value))
+    }
+
+    fn intern_arc(&self, key: K, arc: Arc<V>) -> Arc<V> {
         let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(hit) = map.get(&cid).and_then(Weak::upgrade) {
+        if let Some(hit) = map.get(&key).and_then(Weak::upgrade) {
             drop(map);
             drop(arc);
             return hit;
         }
         map.retain(|_, w| w.strong_count() > 0);
-        map.insert(cid, Arc::downgrade(&arc));
+        map.insert(key, Arc::downgrade(&arc));
         arc
     }
 }
 
-static GLOBAL_PROVIDERS: OnceLock<GlobalShared<ParsedProviders>> = OnceLock::new();
-static GLOBAL_MODELS: OnceLock<GlobalShared<ParsedModels>> = OnceLock::new();
-static GLOBAL_AGENTS: OnceLock<GlobalShared<ParsedAgents>> = OnceLock::new();
+impl GlobalShared<(u64, u64), ParsedModels> {
+    fn get_any_models(&self, models_cid: u64) -> Option<Arc<ParsedModels>> {
+        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut hit = None;
+        map.retain(|&(m_cid, _), w| match w.upgrade() {
+            Some(arc) => {
+                if m_cid == models_cid && hit.is_none() {
+                    hit = Some(arc);
+                }
+                true
+            }
+            None => false,
+        });
+        hit
+    }
+}
 
-fn global_providers() -> &'static GlobalShared<ParsedProviders> {
+static GLOBAL_PROVIDERS: OnceLock<GlobalShared<u64, ParsedProviders>> = OnceLock::new();
+static GLOBAL_MODELS: OnceLock<GlobalShared<(u64, u64), ParsedModels>> = OnceLock::new();
+static GLOBAL_AGENTS: OnceLock<GlobalShared<u64, ParsedAgents>> = OnceLock::new();
+
+fn global_providers() -> &'static GlobalShared<u64, ParsedProviders> {
     GLOBAL_PROVIDERS.get_or_init(GlobalShared::new)
 }
 
-fn global_models() -> &'static GlobalShared<ParsedModels> {
+fn global_models() -> &'static GlobalShared<(u64, u64), ParsedModels> {
     GLOBAL_MODELS.get_or_init(GlobalShared::new)
 }
 
-fn global_agents() -> &'static GlobalShared<ParsedAgents> {
+fn global_agents() -> &'static GlobalShared<u64, ParsedAgents> {
     GLOBAL_AGENTS.get_or_init(GlobalShared::new)
 }
 
-struct Entry<V> {
-    cid: u64,
+struct Entry<K, V> {
+    key: K,
     value: V,
     last_used: u64,
 }
 
-struct ParsedLru<V> {
+struct ParsedLru<K, V> {
     tick: u64,
-    entries: Vec<Entry<V>>,
+    entries: Vec<Entry<K, V>>,
 }
 
-impl<V> Default for ParsedLru<V> {
+impl<K, V> Default for ParsedLru<K, V> {
     fn default() -> Self {
         Self { tick: 0, entries: Vec::new() }
     }
 }
 
-impl<V> ParsedLru<V> {
-    fn contains(&self, cid: u64) -> bool {
-        self.entries.iter().any(|e| e.cid == cid)
+impl<K: Copy + Eq, V> ParsedLru<K, V> {
+    fn contains(&self, key: K) -> bool {
+        self.entries.iter().any(|e| e.key == key)
     }
 
-    fn take(&mut self, cid: u64) -> Option<V> {
-        let idx = self.entries.iter().position(|e| e.cid == cid)?;
+    fn take(&mut self, key: K) -> Option<V> {
+        let idx = self.entries.iter().position(|e| e.key == key)?;
         Some(self.entries.swap_remove(idx).value)
     }
 
-    fn insert(&mut self, cid: u64, value: V) {
+    fn insert(&mut self, key: K, value: V) {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        if let Some(slot) = self.entries.iter_mut().find(|e| e.cid == cid) {
+        if let Some(slot) = self.entries.iter_mut().find(|e| e.key == key) {
             slot.value = value;
             slot.last_used = tick;
             return;
         }
-        let entry = Entry { cid, value, last_used: tick };
+        let entry = Entry { key, value, last_used: tick };
         if self.entries.len() >= KEPT {
             let victim = self
                 .entries
@@ -135,62 +157,26 @@ impl<V> ParsedLru<V> {
     }
 }
 
-#[derive(Clone)]
-struct ParsedProviders {
-    providers: HashMap<String, String>,
-    provider_order: Vec<String>,
-    provider_integrations: HashMap<String, String>,
-}
+impl<V> ParsedLru<(u64, u64), V> {
+    fn contains_models(&self, models_cid: u64) -> bool {
+        self.entries.iter().any(|e| e.key.0 == models_cid)
+    }
 
-impl Shrinkable for ParsedProviders {
-    fn shrink(&mut self) {
-        self.providers.shrink_to_fit();
-        self.provider_order.shrink_to_fit();
-        self.provider_integrations.shrink_to_fit();
+    fn take_models(&mut self, models_cid: u64, providers_cid: u64) -> Option<V> {
+        let exact = self.entries.iter().position(|e| e.key == (models_cid, providers_cid));
+        let idx = exact.or_else(|| self.entries.iter().position(|e| e.key.0 == models_cid))?;
+        Some(self.entries.swap_remove(idx).value)
     }
 }
 
-#[derive(Clone)]
-struct ParsedModels {
-    models: Vec<Model>,
-    limits: HashMap<String, u64>,
-    input_costs: HashMap<String, f64>,
-    paid: HashSet<String>,
-    /// `content_id` of `Providers` whose names are currently baked into `models[*].group`.
-    providers_cid: u64,
-}
-
-impl Shrinkable for ParsedModels {
-    fn shrink(&mut self) {
-        self.models.shrink_to_fit();
-        self.limits.shrink_to_fit();
-        self.input_costs.shrink_to_fit();
-        self.paid.shrink_to_fit();
-    }
-}
-
-#[derive(Clone)]
-struct ParsedAgents {
-    agents: Vec<String>,
-    agent_models: HashMap<String, ModelRef>,
-    has_custom_agent: bool,
-}
-
-impl Shrinkable for ParsedAgents {
-    fn shrink(&mut self) {
-        self.agents.shrink_to_fit();
-        self.agent_models.shrink_to_fit();
-    }
-}
-
-fn cache_models_entry(prev_cid: u64, mut prev: ParsedModels) -> Arc<ParsedModels> {
+fn cache_models_entry(cid: u64, mut parsed: ParsedModels) -> Arc<ParsedModels> {
     // Never publish models labeled against uncached (`providers_cid == 0`) provider names into the
     // cross-server table, so another server also at `active_providers == 0` cannot inherit them.
-    if prev.providers_cid != 0 {
-        global_models().intern(prev_cid, prev)
+    if parsed.providers_cid != 0 {
+        global_models().intern((cid, parsed.providers_cid), parsed)
     } else {
-        prev.shrink();
-        Arc::new(prev)
+        parsed.shrink();
+        Arc::new(parsed)
     }
 }
 
@@ -203,10 +189,110 @@ pub(crate) struct ParsedCache {
     pub(crate) active_models: u64,
     pub(crate) active_models_providers: u64,
     pub(crate) active_agents: u64,
-    providers: ParsedLru<Arc<ParsedProviders>>,
-    config: ParsedLru<Option<ModelRef>>,
-    models: ParsedLru<Arc<ParsedModels>>,
-    agents: ParsedLru<Arc<ParsedAgents>>,
+    providers: ParsedLru<u64, Arc<ParsedProviders>>,
+    config: ParsedLru<u64, Option<ModelRef>>,
+    models: ParsedLru<(u64, u64), Arc<ParsedModels>>,
+    agents: ParsedLru<u64, Arc<ParsedAgents>>,
+}
+
+impl PickerCatalog {
+    pub(super) fn set_providers_arc(&mut self, arc: Arc<ParsedProviders>) {
+        self.provider_order.0 = Arc::clone(&arc);
+        self.provider_integrations.0 = Arc::clone(&arc);
+        self.providers.0 = arc;
+    }
+
+    pub(super) fn take_providers_arc(&mut self) -> Arc<ParsedProviders> {
+        let empty = empty_providers_arc();
+        self.provider_order.0 = Arc::clone(&empty);
+        self.provider_integrations.0 = Arc::clone(&empty);
+        std::mem::replace(&mut self.providers.0, empty)
+    }
+
+    pub(super) fn set_models_arc(&mut self, arc: Arc<ParsedModels>) {
+        self.limits.0 = Arc::clone(&arc);
+        self.input_costs.0 = Arc::clone(&arc);
+        self.paid.0 = Arc::clone(&arc);
+        self.models.0 = arc;
+    }
+
+    pub(super) fn take_models_arc(&mut self) -> Arc<ParsedModels> {
+        let empty = empty_models_arc();
+        self.limits.0 = Arc::clone(&empty);
+        self.input_costs.0 = Arc::clone(&empty);
+        self.paid.0 = Arc::clone(&empty);
+        std::mem::replace(&mut self.models.0, empty)
+    }
+
+    pub(super) fn set_agents_arc(&mut self, arc: Arc<ParsedAgents>) {
+        self.has_custom_agent = arc.has_custom_agent;
+        self.agent_models.0 = Arc::clone(&arc);
+        self.agents.0 = arc;
+    }
+
+    pub(super) fn take_agents_arc(&mut self) -> Arc<ParsedAgents> {
+        let empty = empty_agents_arc();
+        self.agent_models.0 = Arc::clone(&empty);
+        self.has_custom_agent = false;
+        std::mem::replace(&mut self.agents.0, empty)
+    }
+
+    /// Replaces the active model list with an uncached slice (used by preview scenes and stories).
+    pub fn set_models(&mut self, models: Vec<Model>) {
+        self.set_models_arc(Arc::new(ParsedModels::from_models(models, self.cache.active_providers)));
+        self.cache.active_models = 0;
+        self.cache.active_models_providers = self.cache.active_providers;
+    }
+
+    /// Mutates the active model list copy-on-write and marks it uncached (used by preview scenes).
+    pub fn mutate_models(&mut self, f: impl FnOnce(&mut Vec<Model>)) {
+        let mut arc = self.take_models_arc();
+        Arc::make_mut(&mut arc).mutate_models(f);
+        self.set_models_arc(arc);
+        self.cache.active_models = 0;
+        self.cache.active_models_providers = 0;
+    }
+
+    /// Replaces the active connected provider id order copy-on-write (used by preview scenes).
+    pub fn set_provider_order(&mut self, mut order: Vec<String>) {
+        order.shrink_to_fit();
+        let mut arc = self.take_providers_arc();
+        Arc::make_mut(&mut arc).provider_order = order;
+        self.set_providers_arc(arc);
+        self.cache.active_providers = 0;
+    }
+
+    /// Approximate heap bytes owned by this server's active picker catalog and cached LRU slices,
+    /// deduplicating shared `Arc` slices (and interned `group`/`variants` handles) across servers
+    /// via `seen_ptrs`.
+    pub fn estimated_bytes(&self, seen_ptrs: &mut HashSet<usize>) -> usize {
+        let mut total = self.configured.as_ref().map_or(0, model_ref_bytes);
+        if seen_ptrs.insert(Arc::as_ptr(&self.providers.0) as usize) {
+            total = total.saturating_add(providers_bytes(&self.providers.0));
+        }
+        if seen_ptrs.insert(Arc::as_ptr(&self.models.0) as usize) {
+            total = total.saturating_add(self.models.0.heap_bytes(seen_ptrs));
+        }
+        if seen_ptrs.insert(Arc::as_ptr(&self.agents.0) as usize) {
+            total = total.saturating_add(agents_bytes(&self.agents.0));
+        }
+        for e in &self.cache.providers.entries {
+            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
+                total = total.saturating_add(providers_bytes(&e.value));
+            }
+        }
+        for e in &self.cache.models.entries {
+            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
+                total = total.saturating_add(e.value.heap_bytes(seen_ptrs));
+            }
+        }
+        for e in &self.cache.agents.entries {
+            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
+                total = total.saturating_add(agents_bytes(&e.value));
+            }
+        }
+        total
+    }
 }
 
 impl Pickers {
@@ -231,13 +317,11 @@ impl Pickers {
             global_providers().get(content_id)
         };
         let Some(hit) = hit else { return false };
-        self.install_providers(content_id, Arc::unwrap_or_clone(hit));
+        self.install_providers_arc(content_id, hit);
         true
     }
 
-    /// Installs `/api/provider` identified by `content_id`, swapping from the 2-slot per-server
-    /// LRU or process-wide shared cache on hit. Non-zero `content_id` values **must be
-    /// process-wide unique** across all servers.
+    /// Installs `/api/provider` identified by `content_id`, sharing one `Arc` across all servers.
     /// Caller must invoke [`Self::sync_model_groups`] after applying a batch of catalog lists.
     pub fn apply_cached_providers(&mut self, content_id: u64, providers: &Value) {
         if content_id == 0 {
@@ -248,20 +332,19 @@ impl Pickers {
             return;
         }
         let (providers, provider_order, provider_integrations) = parse_providers_parts(providers);
-        self.install_providers(content_id, ParsedProviders { providers, provider_order, provider_integrations });
+        let arc = global_providers().intern(content_id, ParsedProviders { providers, provider_order, provider_integrations });
+        self.install_providers_arc(content_id, arc);
     }
 
-    fn install_providers(&mut self, content_id: u64, next: ParsedProviders) {
+    fn install_providers_arc(&mut self, content_id: u64, next: Arc<ParsedProviders>) {
         let cat = &mut *self.catalog;
         let prev_cid = cat.cache.active_providers;
-        let prev = ParsedProviders {
-            providers: std::mem::replace(&mut cat.providers, next.providers),
-            provider_order: std::mem::replace(&mut cat.provider_order, next.provider_order),
-            provider_integrations: std::mem::replace(&mut cat.provider_integrations, next.provider_integrations),
-        };
+        let prev = cat.take_providers_arc();
         if prev_cid != 0 {
-            cat.cache.providers.insert(prev_cid, global_providers().intern(prev_cid, prev));
+            let shared = global_providers().intern_arc(prev_cid, prev);
+            cat.cache.providers.insert(prev_cid, shared);
         }
+        cat.set_providers_arc(next);
         cat.cache.active_providers = content_id;
     }
 
@@ -293,26 +376,28 @@ impl Pickers {
         if content_id == 0 {
             return false;
         }
-        let has_local = {
+        let (has_local, active_providers) = {
             let cat = Tracked::untracked(&self.catalog);
             if cat.cache.active_models == content_id {
                 return true;
             }
-            cat.cache.models.contains(content_id)
+            (cat.cache.models.contains_models(content_id), cat.cache.active_providers)
         };
         let hit = if has_local {
-            self.catalog.cache.models.take(content_id)
+            self.catalog.cache.models.take_models(content_id, active_providers)
+        } else if active_providers != 0 {
+            global_models()
+                .get((content_id, active_providers))
+                .or_else(|| global_models().get_any_models(content_id))
         } else {
-            global_models().get(content_id)
+            global_models().get_any_models(content_id)
         };
         let Some(hit) = hit else { return false };
-        self.install_models(content_id, Arc::unwrap_or_clone(hit));
+        self.install_models_arc(content_id, hit);
         true
     }
 
-    /// Installs `/api/model` identified by `content_id`, swapping from the 2-slot per-server LRU
-    /// or process-wide shared cache on hit. Non-zero `content_id` values **must be process-wide
-    /// unique** across all servers.
+    /// Installs `/api/model` identified by `content_id`, sharing one `Arc` across all servers.
     /// Caller must invoke [`Self::sync_model_groups`] after applying a batch of catalog lists.
     pub fn apply_cached_models(&mut self, content_id: u64, models: &Value) {
         if content_id == 0 {
@@ -326,28 +411,25 @@ impl Pickers {
             let cat = Tracked::untracked(&self.catalog);
             (parse_model_list(models, &cat.providers, wall_ms()), cat.cache.active_providers)
         };
-        let mut limits = HashMap::new();
-        let mut input_costs = HashMap::new();
-        let mut paid = HashSet::new();
-        accumulate_limits(models, &mut limits, &mut input_costs, &mut paid);
-        self.install_models(content_id, ParsedModels { models: parsed, limits, input_costs, paid, providers_cid });
+        let arc = cache_models_entry(content_id, ParsedModels::from_models_with_limits(parsed, models, providers_cid));
+        self.install_models_arc(content_id, arc);
     }
 
-    fn install_models(&mut self, content_id: u64, next: ParsedModels) {
+    fn install_models_arc(&mut self, content_id: u64, next: Arc<ParsedModels>) {
         let cat = &mut *self.catalog;
         let prev_cid = cat.cache.active_models;
         let prev_p_cid = cat.cache.active_models_providers;
         let next_p_cid = next.providers_cid;
-        let prev = ParsedModels {
-            models: std::mem::replace(&mut cat.models, next.models),
-            limits: std::mem::replace(&mut cat.limits, next.limits),
-            input_costs: std::mem::replace(&mut cat.input_costs, next.input_costs),
-            paid: std::mem::replace(&mut cat.paid, next.paid),
-            providers_cid: prev_p_cid,
-        };
+        let prev = cat.take_models_arc();
         if prev_cid != 0 {
-            cat.cache.models.insert(prev_cid, cache_models_entry(prev_cid, prev));
+            let shared = if prev_p_cid != 0 {
+                global_models().intern_arc((prev_cid, prev_p_cid), prev)
+            } else {
+                prev
+            };
+            cat.cache.models.insert((prev_cid, prev_p_cid), shared);
         }
+        cat.set_models_arc(next);
         cat.cache.active_models = content_id;
         cat.cache.active_models_providers = next_p_cid;
     }
@@ -372,13 +454,11 @@ impl Pickers {
             global_agents().get(content_id)
         };
         let Some(hit) = hit else { return false };
-        self.install_agents(content_id, Arc::unwrap_or_clone(hit));
+        self.install_agents_arc(content_id, hit);
         true
     }
 
-    /// Installs `/api/agent` identified by `content_id`, swapping from the 2-slot per-server LRU
-    /// or process-wide shared cache on hit. Non-zero `content_id` values **must be process-wide
-    /// unique** across all servers.
+    /// Installs `/api/agent` identified by `content_id`, sharing one `Arc` across all servers.
     pub fn apply_cached_agents(&mut self, content_id: u64, agents: &Value) {
         if content_id == 0 {
             self.load_agents(agents);
@@ -388,138 +468,63 @@ impl Pickers {
             return;
         }
         let (agents, agent_models, has_custom_agent) = parse_agents_parts(agents);
-        self.install_agents(content_id, ParsedAgents { agents, agent_models, has_custom_agent });
+        let arc = global_agents().intern(content_id, ParsedAgents { agents, agent_models, has_custom_agent });
+        self.install_agents_arc(content_id, arc);
     }
 
-    fn install_agents(&mut self, content_id: u64, next: ParsedAgents) {
+    fn install_agents_arc(&mut self, content_id: u64, next: Arc<ParsedAgents>) {
         let cat = &mut *self.catalog;
         let prev_cid = cat.cache.active_agents;
-        let prev = ParsedAgents {
-            agents: std::mem::replace(&mut cat.agents, next.agents),
-            agent_models: std::mem::replace(&mut cat.agent_models, next.agent_models),
-            has_custom_agent: std::mem::replace(&mut cat.has_custom_agent, next.has_custom_agent),
-        };
+        let prev = cat.take_agents_arc();
         if prev_cid != 0 {
-            cat.cache.agents.insert(prev_cid, global_agents().intern(prev_cid, prev));
+            let shared = global_agents().intern_arc(prev_cid, prev);
+            cat.cache.agents.insert(prev_cid, shared);
         }
+        cat.set_agents_arc(next);
         cat.cache.active_agents = content_id;
     }
 
     /// Relabels `catalog.models[*].group` from `catalog.providers` once when the active models
-    /// slice was parsed against a different (or uncached `0`) provider list. Does not touch
-    /// `Tracked<PickerCatalog>` when already synchronized.
+    /// slice was parsed against a different (or uncached `0`) provider list. Reuses any already
+    /// relabeled shared `Arc` for `(active_models, active_providers)` before cloning on write.
+    /// Does not touch `Tracked<PickerCatalog>` when already synchronized.
     pub fn sync_model_groups(&mut self) {
-        let needs_sync = {
+        let (needs_sync, models_cid, providers_cid) = {
             let cat = Tracked::untracked(&self.catalog);
-            !cat.models.is_empty()
+            let sync = !cat.models.is_empty()
                 && (cat.cache.active_models_providers != cat.cache.active_providers
                     || (cat.cache.active_models_providers == 0 && !cat.providers.is_empty()))
-                && (cat.cache.active_models != 0 || !cat.providers.is_empty())
+                && (cat.cache.active_models != 0 || !cat.providers.is_empty());
+            (sync, cat.cache.active_models, cat.cache.active_providers)
         };
         if !needs_sync {
             return;
         }
+        if models_cid != 0
+            && providers_cid != 0
+            && let Some(hit) = self
+                .catalog
+                .cache
+                .models
+                .take((models_cid, providers_cid))
+                .or_else(|| global_models().get((models_cid, providers_cid)))
+        {
+            let cat = &mut *self.catalog;
+            cat.set_models_arc(hit);
+            cat.cache.active_models_providers = providers_cid;
+            return;
+        }
         let cat = &mut *self.catalog;
-        for m in &mut cat.models {
-            m.group = cat.providers.get(&m.provider).cloned().unwrap_or_else(|| m.provider.clone());
-        }
-        cat.cache.active_models_providers = cat.cache.active_providers;
-    }
-}
-
-fn model_heap_bytes(m: &Model) -> usize {
-    m.key
-        .capacity()
-        .saturating_add(m.id.capacity())
-        .saturating_add(m.provider.capacity())
-        .saturating_add(m.group.capacity())
-        .saturating_add(m.name.capacity())
-        .saturating_add(m.variants.capacity().saturating_mul(std::mem::size_of::<String>()))
-        .saturating_add(m.variants.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
-        .saturating_add(m.inputs.capacity().saturating_mul(std::mem::size_of::<String>()))
-        .saturating_add(m.inputs.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
-}
-
-fn str_map_bytes(map: &HashMap<String, String>) -> usize {
-    map.iter().fold(
-        map.capacity().saturating_mul(std::mem::size_of::<(String, String)>()),
-        |a, (k, v)| a.saturating_add(k.capacity()).saturating_add(v.capacity()),
-    )
-}
-
-fn model_ref_bytes(r: &ModelRef) -> usize {
-    r.id.capacity().saturating_add(r.provider.capacity()).saturating_add(r.variant.capacity())
-}
-
-fn providers_bytes(p: &ParsedProviders) -> usize {
-    str_map_bytes(&p.providers)
-        .saturating_add(p.provider_order.capacity().saturating_mul(std::mem::size_of::<String>()))
-        .saturating_add(p.provider_order.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
-        .saturating_add(str_map_bytes(&p.provider_integrations))
-}
-
-fn models_bytes(m: &ParsedModels) -> usize {
-    m.models
-        .iter()
-        .fold(m.models.capacity().saturating_mul(std::mem::size_of::<Model>()), |a, x| {
-            a.saturating_add(model_heap_bytes(x))
-        })
-        .saturating_add(m.limits.capacity().saturating_mul(std::mem::size_of::<(String, u64)>()))
-        .saturating_add(m.limits.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-        .saturating_add(m.input_costs.capacity().saturating_mul(std::mem::size_of::<(String, f64)>()))
-        .saturating_add(m.input_costs.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-        .saturating_add(m.paid.capacity().saturating_mul(std::mem::size_of::<String>()))
-        .saturating_add(m.paid.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-}
-
-fn agents_bytes(ag: &ParsedAgents) -> usize {
-    ag.agents
-        .iter()
-        .fold(ag.agents.capacity().saturating_mul(std::mem::size_of::<String>()), |a, s| a.saturating_add(s.capacity()))
-        .saturating_add(ag.agent_models.capacity().saturating_mul(std::mem::size_of::<(String, ModelRef)>()))
-        .saturating_add(ag.agent_models.iter().fold(0usize, |a, (k, r)| a.saturating_add(k.capacity()).saturating_add(model_ref_bytes(r))))
-}
-
-impl super::PickerCatalog {
-    /// Approximate heap bytes owned by this server's active picker catalog and cached LRU slices,
-    /// deduplicating shared `Arc` entries across servers via `seen_ptrs`.
-    pub fn estimated_bytes(&self, seen_ptrs: &mut HashSet<usize>) -> usize {
-        let mut total = self
-            .models
-            .iter()
-            .fold(self.models.capacity().saturating_mul(std::mem::size_of::<Model>()), |a, m| {
-                a.saturating_add(model_heap_bytes(m))
-            })
-            .saturating_add(str_map_bytes(&self.providers))
-            .saturating_add(self.provider_order.capacity().saturating_mul(std::mem::size_of::<String>()))
-            .saturating_add(self.provider_order.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
-            .saturating_add(str_map_bytes(&self.provider_integrations))
-            .saturating_add(self.configured.as_ref().map_or(0, model_ref_bytes))
-            .saturating_add(self.limits.capacity().saturating_mul(std::mem::size_of::<(String, u64)>()))
-            .saturating_add(self.limits.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-            .saturating_add(self.input_costs.capacity().saturating_mul(std::mem::size_of::<(String, f64)>()))
-            .saturating_add(self.input_costs.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-            .saturating_add(self.paid.capacity().saturating_mul(std::mem::size_of::<String>()))
-            .saturating_add(self.paid.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())))
-            .saturating_add(self.agents.capacity().saturating_mul(std::mem::size_of::<String>()))
-            .saturating_add(self.agents.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
-            .saturating_add(self.agent_models.capacity().saturating_mul(std::mem::size_of::<(String, ModelRef)>()))
-            .saturating_add(self.agent_models.iter().fold(0usize, |a, (k, r)| a.saturating_add(k.capacity()).saturating_add(model_ref_bytes(r))));
-        for e in &self.cache.providers.entries {
-            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
-                total = total.saturating_add(providers_bytes(&e.value));
-            }
-        }
-        for e in &self.cache.models.entries {
-            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
-                total = total.saturating_add(models_bytes(&e.value));
-            }
-        }
-        for e in &self.cache.agents.entries {
-            if seen_ptrs.insert(Arc::as_ptr(&e.value) as usize) {
-                total = total.saturating_add(agents_bytes(&e.value));
-            }
-        }
-        total
+        let mut arc = cat.take_models_arc();
+        let inner = Arc::make_mut(&mut arc);
+        intern_model_groups(&mut inner.models, &cat.providers);
+        inner.providers_cid = providers_cid;
+        let next = if models_cid != 0 && providers_cid != 0 {
+            global_models().intern_arc((models_cid, providers_cid), arc)
+        } else {
+            arc
+        };
+        cat.set_models_arc(next);
+        cat.cache.active_models_providers = providers_cid;
     }
 }

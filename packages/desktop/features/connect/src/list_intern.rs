@@ -176,8 +176,8 @@ fn slim_providers(raw: &Value) -> Value {
     Value::Array(out)
 }
 
-/// Drops subagents, hidden agents, system prompts, and tool schemas; keeps only `id` and
-/// `model.{id,providerID,variant}` in fixed key order
+/// Drops subagents, hidden agents, system prompts, and tool schemas; keeps only `id` (or fallback
+/// `name`), `native`, and `model.{id,providerID,variant}` in fixed key order
 /// (mirrors `parse_agents_parts` in `crates/session-view/src/pickers/mod.rs`).
 fn slim_agents(raw: &Value) -> Value {
     let items = raw.as_array().map_or(&[][..], Vec::as_slice);
@@ -187,16 +187,25 @@ fn slim_agents(raw: &Value) -> Value {
             continue;
         }
         let id = a["id"].as_str();
+        let name = id.is_none().then(|| a["name"].as_str()).flatten();
+        let native = a["native"].as_bool();
         let model = &a["model"];
         let model_id = model["id"].as_str().filter(|s| !s.is_empty());
-        if id.is_none() && model_id.is_none() {
+        if id.is_none() && name.is_none() && native != Some(false) {
             continue;
         }
-        let mut m = Map::with_capacity(2);
+        let mut m = Map::with_capacity(3);
         if let Some(id) = id {
             m.insert("id".to_owned(), Value::String(id.to_owned()));
+        } else if let Some(name) = name {
+            m.insert("name".to_owned(), Value::String(name.to_owned()));
         }
-        if let Some(mid) = model_id {
+        if let Some(native) = native {
+            m.insert("native".to_owned(), Value::Bool(native));
+        }
+        if (id.is_some() || name.is_some())
+            && let Some(mid) = model_id
+        {
             let mut mm = Map::with_capacity(3);
             mm.insert("id".to_owned(), Value::String(mid.to_owned()));
             if let Some(pid) = model["providerID"].as_str().filter(|s| !s.is_empty()) {

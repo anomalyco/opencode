@@ -91,7 +91,7 @@ pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
         return false;
     };
     let (_, rows) = filtered_rows(host, &id);
-    let keys: Vec<String> = rows.into_iter().map(|r| r.model.key).collect();
+    let keys: Vec<String> = rows.into_iter().map(|r| r.model.key.into_string()).collect();
     let Some(open) = host.connect_mut().dialog_mut() else { return false };
     match ev.key {
         Key::Down | Key::Up if !keys.is_empty() => {
@@ -132,8 +132,8 @@ pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, pro
     let active_key = open
         .active
         .as_deref()
-        .filter(|a| rows.iter().any(|r| r.model.key == *a))
-        .or_else(|| rows.first().map(|r| r.model.key.as_str()));
+        .filter(|a| rows.iter().any(|r| r.model.key.as_ref() == *a))
+        .or_else(|| rows.first().map(|r| r.model.key.as_ref()));
 
     let placeholder = opencode_i18n::t!("provider.connect.models.search", provider = provider_name);
     let list_label = opencode_i18n::t!("provider.connect.models.list", provider = provider_name);
@@ -154,7 +154,7 @@ pub fn view<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, id: &str, pro
             list.header(p, format!("connect-model-group-{}", r.provider.id), &r.provider.name);
             last_group = &r.provider.id;
         }
-        let lit = active_key == Some(r.model.key.as_str());
+        let lit = active_key == Some(r.model.key.as_ref());
         let name_el = match highlight_span(&r.model.name, query) {
             Some(span) => rich(r.model.name.clone(), vec![Span::new(span.start, span.end).color(p.accent)]),
             None => text(r.model.name.clone()),

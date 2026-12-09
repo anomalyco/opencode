@@ -399,7 +399,7 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
             catalog::sync_catalogs_with(host, dir, SyncAfter::ClaudeConfirm { session, check });
         }
         Effect::Reveal(provider) => {
-            let keys: Vec<String> = crate::connection_models(host, &provider).into_iter().map(|m| m.key).collect();
+            let keys: Vec<String> = crate::connection_models(host, &provider).into_iter().map(|m| m.key.into_string()).collect();
             host.reveal_models(&keys);
         }
         Effect::Connected(_) => {}
@@ -614,7 +614,7 @@ fn sign_in_model(host: &dyn ConnectHost, provider: &str) -> Option<crate::dialog
         .flat_map(|(_, models)| models)
         .find(|m| m.provider == provider && m.id == model_id)?;
     let variant = model.variants.iter().any(|v| v == preset_variant).then(|| preset_variant.to_owned());
-    Some(crate::dialog::ModelChoice { key: model.key, variant })
+    Some(crate::dialog::ModelChoice { key: model.key.into_string(), variant })
 }
 
 /// Whether the catalog sync that just landed (integrations, providers and models read together

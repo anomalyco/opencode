@@ -161,7 +161,7 @@ fn build_menu(s: &dyn SettingsHost) -> Menu {
     }
 
     for (provider, items) in groups {
-        let group_label = items.first().map_or_else(|| provider.clone(), |m| m.group.clone());
+        let group_label = items.first().map_or_else(|| provider.clone(), |m| m.group.to_string());
         let mut sub = Menu::new(group_label.clone());
         for m in items {
             let base = format!("{}/{}", m.provider, m.id);
@@ -207,7 +207,7 @@ pub fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let mut trigger_label = row().center_y().gap(4.0).shrink().min_w(0.0);
     if let Some(m) = selected {
         trigger_label = trigger_label
-            .child(text(m.group.clone()).font(CTRL).color(p.faint).truncate())
+            .child(text(m.group.to_string()).font(CTRL).color(p.faint).truncate())
             .child(text("/").font(CTRL).color(p.faint));
     }
     trigger_label = trigger_label.child(text(label_text).font(CTRL).color(p.text).truncate());

@@ -217,7 +217,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
 
     for (idx, m) in models.iter().enumerate() {
         let display = display_model_name(&m.name);
-        let is_current = current_key.as_deref() == Some(m.key.as_str());
+        let is_current = current_key.as_deref() == Some(m.key.as_ref());
         let is_active = active == Some(idx);
         let (provider, id) = (m.provider.clone(), m.id.clone());
         let mut r = row()

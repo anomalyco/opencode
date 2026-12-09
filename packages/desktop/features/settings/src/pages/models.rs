@@ -185,7 +185,7 @@ fn groups(s: &dyn SettingsHost) -> Vec<(String, Vec<&Model>)> {
     let mut models: Vec<&Model> = s
         .models()
         .iter()
-        .filter(|m| query.is_empty() || opencode_search::model_search::score(&query, &[m.group.as_str(), m.name.as_str(), m.id.as_str()]).is_some())
+        .filter(|m| query.is_empty() || opencode_search::model_search::score(&query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
         .collect();
     let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
         Some(at) => (at, String::new()),
@@ -251,7 +251,7 @@ fn paint_model_drag(s: &mut dyn SettingsHost, key: &str, shown: bool, d: &Drag, 
         }
     };
     if let Some(eff) = effect {
-        let cur = s.models().iter().find(|m| m.key == eff.key).map(|m| s.model_visible(m));
+        let cur = s.models().iter().find(|m| m.key.as_ref() == eff.key).map(|m| s.model_visible(m));
         if cur != Some(eff.visible) {
             tx.instant();
             s.set_model_visibility(&eff.key, eff.visible);
@@ -269,7 +269,7 @@ fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bo
         .models()
         .iter()
         .filter(|m| m.provider == provider && m.free == free)
-        .map(|m| m.key.clone())
+        .map(|m| m.key.to_string())
         .collect();
     for key in keys {
         s.set_model_visibility(&key, visible);
@@ -430,7 +430,7 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
     open: bool,
     searching: bool,
 ) -> El {
-    let name = models.first().map_or_else(|| provider.to_owned(), |m| m.group.clone());
+    let name = models.first().map_or_else(|| provider.to_owned(), |m| m.group.to_string());
     let fold = provider.to_owned();
     let anchor = format!("settings-models-group-menu-{provider}");
     let menu_open = s.popup().open_at(&anchor);
@@ -541,7 +541,7 @@ fn group<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, category: &str, 
     let name = if free {
         t!("provider.connect.opencode.freeName").to_owned()
     } else {
-        models.first().map_or_else(|| category.to_owned(), |m| m.group.clone())
+        models.first().map_or_else(|| category.to_owned(), |m| m.group.to_string())
     };
     let trigger = section_header_trigger::<H>(p, &format!("settings-models-trigger-{category}"), category.to_owned(), widgets::provider_mark(provider_id, p.icon), name, None, open, searching);
     let dots = provider_visibility_menu(s, p, format!("settings-models-group-menu-{category}"), provider_id, free);
@@ -570,7 +570,7 @@ fn group<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, category: &str, 
 
 fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
     let shown = s.model_visible(m);
-    let key = m.key.clone();
+    let key = m.key.to_string();
     let press_key = key.clone();
     let layout_key = key.clone();
     let drag_key = key.clone();

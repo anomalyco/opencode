@@ -203,7 +203,7 @@ pub trait PickerHost: ComposerHost {
     /// when it has no efforts to choose.
     fn model_effort(&self, key: &str) -> Option<String> {
         let pk = self.pickers();
-        let m = pk.catalog.models.iter().find(|m| m.key == key).filter(|m| !m.variants.is_empty())?;
+        let m = pk.catalog.models.iter().find(|m| m.key.as_ref() == key).filter(|m| !m.variants.is_empty())?;
         let s = self.selection();
         let current = s.model.id == m.id && s.model.provider == m.provider;
         let effort = pk.staged.get(key).cloned()
@@ -218,7 +218,7 @@ pub trait PickerHost: ComposerHost {
     /// has none.
     fn step_effort(&mut self, key: &str, step: i64) -> bool {
         let Some(now) = self.model_effort(key) else { return false };
-        let Some(m) = self.pickers().catalog.models.iter().find(|m| m.key == key) else { return false };
+        let Some(m) = self.pickers().catalog.models.iter().find(|m| m.key.as_ref() == key) else { return false };
         let options: Vec<String> = std::iter::once(String::new()).chain(m.variants.iter().cloned()).collect();
         let at = options.iter().position(|v| *v == now);
         let next = options[cycle(options.len(), at, step)].clone();
@@ -368,7 +368,7 @@ pub trait PickerHost: ComposerHost {
         let pk = self.pickers_mut();
         match kind {
             Kind::Model => {
-                let Some(m) = pk.catalog.models.iter().find(|m| m.key == key).cloned() else { return false };
+                let Some(m) = pk.catalog.models.iter().find(|m| m.key.as_ref() == key).cloned() else { return false };
                 pk.prefs.picked(key);
                 let same = selected.model.key() == key;
                 selected.model.id = m.id.clone();
@@ -525,8 +525,8 @@ fn group_by_provider<'a>(models: Vec<&'a Model>) -> Vec<(String, Vec<&'a Model>)
 fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
     // Rows are grouped by the provider's id; the header says its name as sent.
     let item = |m: &Model, group: &str, heading: &str, note: bool| Item {
-        key: m.key.clone(), label: m.name.clone(), group: group.to_owned(), heading: heading.to_owned(),
-        note: if note { m.group.clone() } else { String::new() }, free: m.free, latest: m.latest,
+        key: m.key.to_string(), label: m.name.clone(), group: group.to_owned(), heading: heading.to_owned(),
+        note: if note { m.group.to_string() } else { String::new() }, free: m.free, latest: m.latest,
         workspace: None,
     };
     let searching = !pk.search.text.trim().is_empty();
@@ -534,7 +534,7 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         let hits = pk.catalog.models.iter()
             .filter(|m| pk.visible(m))
             .filter_map(|m| {
-                let fields = [m.name.as_str(), m.group.as_str(), m.provider.as_str(), m.id.as_str()];
+                let fields = [m.name.as_str(), m.group.as_ref(), m.provider.as_str(), m.id.as_str()];
                 search::score(&pk.search.text, &fields).map(|score| (score, m))
             });
         let mut kept = collapse_aliases(hits, current, &pk.prefs);
@@ -543,7 +543,7 @@ fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
     } else {
         let prefs = &pk.prefs;
         // Hidden models stay out of Favorites and Recent (`picker-sections.ts`, `select-dialog.tsx`, `opencode#67756`).
-        let find = |k: &str| pk.catalog.models.iter().find(|m| m.key == k && pk.visible(m));
+        let find = |k: &str| pk.catalog.models.iter().find(|m| m.key.as_ref() == k && pk.visible(m));
         let cur = find(current);
         // A provider may list one model under two ids (an alias and its version, as Claude's
         // `opus` and `claude-opus-5-5`): keep Favorites keys intact so ⌘F unstars them, swap a
@@ -713,7 +713,7 @@ fn flyout_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use super::flyout::EffortFlyout;
     let Some(index) = s.pickers().hover.option() else { return false };
     let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
-    let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key == id) else { return false };
+    let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == id) else { return false };
     let count = model.variants.len() + 2;
     let backward = if opencode_i18n::direction() == opencode_i18n::Direction::Ltr { Key::Left } else { Key::Right };
     let option = match &ev.key {
