@@ -1,15 +1,25 @@
 //! Privacy-safe, export-time approximate heap byte breakdown (`memory.breakdown` in `rune.perf.v1`).
 //!
 //! - Runs strictly on demand inside `start_export` (zero per-frame cost; runs on the export click
-//!   turn outside exported frames, where `Script::memory()` may scan dirty VMs).
+//!   turn outside exported frames, where `Script::allocated_bytes_dedup` walks live VMs).
 //! - Emits strictly compile-time `&'static str` keys and non-zero byte counts (no paths, URLs,
 //!   session IDs, or non-byte counts) so callers can compare `sum(app.* + rune.*)` against `heapLive`.
-//! - **Frozen captures:** `app.*` entries are sampled live at export time even when exporting a
-//!   frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
-//! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.storage.cache`, `app.plugins.vm_app`,
-//!   `app.model.interners`, and `PickerReads`'s `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide);
-//!   the remaining `app.*` keys reflect the exporting window (including its active and parked server halves
-//!   in `App::checkout`).
+//! - **Off-allocator rows:** `native.storage.sqlite` (C `malloc`, falling back to SQLite's page-cache
+//!   ceiling up to `2 MiB` when `alloc-sites` memstatus is off) and `app.office.shared_surfaces`
+//!   (macOS IOSurfaces) live outside Rust `GlobalAlloc` (`heapLive`) and should be excluded when
+//!   comparing against `heapLive` (they reconcile against OS `rss`/`footprint`).
+//! - **Plugin VM accounting:** `app.plugins.vm_window` and `app.plugins.vm_app` report
+//!   `Script::allocated_bytes_dedup().total()` (full VM capacity, unlike `Script::memory()`'s logical
+//!   JS quota meter), with shared `BootImage`/`Arc<ProtoMeta>` bytes attributed to the first visited
+//!   VM (`vm_window` then `vm_app`), so `vm_window + vm_app` is the exact deduplicated VM total.
+//! - **Frozen captures:** `app.*` and `native.*` entries are sampled live at export time even when
+//!   exporting a frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
+//! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.storage.cache`,
+//!   `native.storage.sqlite`, `app.plugins.vm_app`, `app.model.interners`, and `PickerReads`'s
+//!   `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); `app.terminal` combines window-owned
+//!   terminal workspaces with process-wide `persist::CACHE` and UI-thread-wide `GRID_ROWS`; the
+//!   remaining `app.*` keys reflect the exporting window (including its active and parked server
+//!   halves in `App::checkout`).
 //! - **Calling VM:** because `start_export` runs synchronously inside `Diagnostics.PerfExportAsync`,
 //!   the calling `perf` plugin window VM is currently borrowed and reports `0` safely via `try_borrow`.
 //! - Walks active and parked server halves without swapping or bumping `Tracked` cells,
@@ -28,9 +38,9 @@ use rune::Tracked;
 
 use crate::App;
 
-/// Collects disjoint, non-zero `("app.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
+/// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
 pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
-    let mut out = Vec::with_capacity(30);
+    let mut out = Vec::with_capacity(36);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -97,7 +107,12 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
         push("app.office.shared_surfaces", crate::office::gpu_lane::host_shared_surface_bytes());
     }
 
-    push("app.storage.cache", crate::storage::cache_bytes());
+    let (storage_cache, storage_sqlite) = crate::storage::memory_bytes();
+    push("app.storage.cache", storage_cache);
+    push("native.storage.sqlite", storage_sqlite);
+    if let Some(terminal) = app.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {
+        push("app.terminal", terminal.estimated_bytes());
+    }
     push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
     push("app.turn_diffs", Tracked::untracked(&app.turn_diffs).estimated_bytes());
 
@@ -231,9 +246,13 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
         }
     };
 
+    // One shared dedup set across all window and app VMs so shared `BootImage`, `Arc<ProtoMeta>`,
+    // compiled modules, and runtime host globals are counted once instead of multiplied per VM.
+    let mut seen_vm_shared: HashSet<usize> = HashSet::new();
+
     for plugin in &plugins.list {
         if let Some(script) = plugin.script() {
-            vm_window = vm_window.saturating_add(script.memory());
+            vm_window = vm_window.saturating_add(script.allocated_bytes_dedup(&mut seen_vm_shared).total());
             completions = completions.saturating_add(script.completion_usage().bytes);
         }
         add_half(&plugin.half);
@@ -241,7 +260,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
 
     let mut vm_app = 0usize;
     let _ = crate::plugin_host::runtime::app_half::each(|half| {
-        vm_app = vm_app.saturating_add(half.script.memory());
+        vm_app = vm_app.saturating_add(half.script.allocated_bytes_dedup(&mut seen_vm_shared).total());
         completions = completions.saturating_add(half.script.completion_usage().bytes);
         add_half(&half.half);
         None::<()>

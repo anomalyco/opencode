@@ -789,8 +789,8 @@ pub fn close() {
     let storage = match &*lock() { Some(Phase::Ready(s) | Phase::Early { storage: s, .. }) => s.clone(), _ => return };
     storage.close();
 }
-/// Non-blocking approximate heap bytes in the storage read cache (`0` if unready or contended).
-pub fn cache_bytes() -> usize {
-    let Ok(g) = PHASE.try_lock() else { return 0 };
-    match &*g { Some(Phase::Ready(s) | Phase::Memory(s) | Phase::Early { storage: s, .. }) => s.cache_estimated_bytes(), _ => 0 }
+/// Non-blocking approximate bytes in the storage read cache and SQLite (`(0, 0)` if unready/contended).
+pub fn memory_bytes() -> (usize, usize) {
+    let Ok(g) = PHASE.try_lock() else { return (0, 0) };
+    match &*g { Some(Phase::Ready(s) | Phase::Memory(s) | Phase::Early { storage: s, .. }) => (s.cache_estimated_bytes(), s.sqlite_memory_bytes()), _ => (0, 0) }
 }
