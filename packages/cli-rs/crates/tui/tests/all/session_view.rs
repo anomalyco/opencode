@@ -595,8 +595,9 @@ fn a_session_view_lets_go_of_its_settings_listeners() {
 }
 
 /// A finished turn of 24 commands and an answer of `lines` paragraphs, if any, summarized at Low verbosity, after
-/// `earlier` prompts, in the system theme, whose page background is transparent, and with no toast on screen.
-fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
+/// `earlier` prompts of `prompt` lines, in the system theme, whose page background is transparent, and with no toast on
+/// screen.
+fn mount_tall(earlier: usize, prompt: usize, lines: usize, theme: Value) -> Harness {
     let mut content: Vec<Value> = (0..24)
         .map(|index| {
             json!({
@@ -623,8 +624,8 @@ fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
         json!({ "type": "user", "id": "user-tall", "text": "Tall prompt", "time": { "created": 200 } }),
     ];
     tall.extend((0..earlier).rev().map(|index| {
-        let id = format!("user-{index:02}");
-        json!({ "type": "user", "id": id, "text": format!("Earlier {index}"), "time": { "created": index } })
+        let (id, text) = (format!("user-{index:02}"), format!("Earlier {index}{}", "\nmore".repeat(prompt - 1)));
+        json!({ "type": "user", "id": id, "text": text, "time": { "created": index } })
     }));
     let mut routes = location_routes("/a", None, 0.0);
     routes.extend([
@@ -658,17 +659,21 @@ fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
 /// ridden off the top, is pinned on the first line in that same frame; a click there closes it back where it was.
 #[test]
 fn toggling_a_summary_never_moves_it() {
-    let h = mount_tall(48, 0, json!({ "name": "system" }));
-    let (x, y) = support::at(&h.app.text(), "+ 24 commands").unwrap();
-    h.app.click(x, y);
-    let text = h.app.render().text();
-    let pinned = text.lines().nth(1).is_some_and(|line| line.contains("− 24 commands") && line.ends_with('─'));
-    assert!(pinned && text.contains("tall step 23 output") && !text.contains("Jump to latest"), "{text}");
-    h.app.click(x, 1);
-    h.app.advance(Duration::from_millis(600));
-    let text = h.app.text();
-    assert!(support::at(&text, "+ 24 commands") == Some((x, y)) && !text.contains("Jump to latest"), "{text}");
-    let h = mount_tall(48, 9, json!({ "name": "system" }));
+    // Prompts of three lines are as tall as the commands, so the rows that mount above as it closes take up exactly the
+    // rows its body gives back, and the content keeps its size.
+    for prompt in [1, 3] {
+        let h = mount_tall(48, prompt, 0, json!({ "name": "system" }));
+        let (x, y) = support::at(&h.app.text(), "+ 24 commands").unwrap();
+        h.app.click(x, y);
+        let text = h.app.render().text();
+        let pinned = text.lines().nth(1).is_some_and(|line| line.contains("− 24 commands") && line.ends_with('─'));
+        assert!(pinned && text.contains("tall step 23 output") && !text.contains("Jump to latest"), "{text}");
+        h.app.click(x, 1);
+        h.app.advance(Duration::from_millis(600));
+        let text = h.app.text();
+        assert!(support::at(&text, "+ 24 commands") == Some((x, y)) && !text.contains("Jump to latest"), "{text}");
+    }
+    let h = mount_tall(48, 1, 9, json!({ "name": "system" }));
     for _ in 0..10 {
         let Some(at) = support::at(&h.app.text(), "+ 24 commands") else { return };
         for label in ["− 24 commands", "+ 24 commands"] {
@@ -689,7 +694,7 @@ fn toggling_a_summary_never_moves_it() {
 #[test]
 fn an_open_group_shows_its_header_on_the_first_line() {
     for theme in ["system", "opencode"] {
-        let h = mount_tall(48, 9, json!({ "name": theme }));
+        let h = mount_tall(48, 1, 9, json!({ "name": theme }));
         let (x, top) = support::at(&h.app.text(), "+ 24 commands").unwrap();
         for (steps, command) in [1, 10, 30, 60].into_iter().flat_map(|steps| [(steps, false), (steps, true)]) {
             h.app.click(x, top);
@@ -721,7 +726,7 @@ fn an_open_group_shows_its_header_on_the_first_line() {
 /// shows none.
 #[test]
 fn a_layout_change_keeps_the_header_pinned() {
-    let h = mount_tall(48, 9, json!({ "name": "opencode" }));
+    let h = mount_tall(48, 1, 9, json!({ "name": "opencode" }));
     let (x, top) = support::at(&h.app.text(), "+ 24 commands").unwrap();
     h.app.click(x, top);
     h.app.render();
@@ -744,7 +749,7 @@ fn a_layout_change_keeps_the_header_pinned() {
 
 #[test]
 fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
-    let h = mount_tall(0, 1, json!({ "name": "system" }));
+    let h = mount_tall(0, 1, 1, json!({ "name": "system" }));
     assert!(!h.app.text().contains("Jump to latest"), "{}", h.app.text());
 
     let click_group = || {
