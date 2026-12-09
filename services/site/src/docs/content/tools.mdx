@@ -247,7 +247,8 @@ tools enforce the permissions they assert.
 ### Sessions
 
 The `opencode.session` Code Mode namespace contains session utilities. Without Code
-Mode they are listed as `opencode_session_rename` and `opencode_session_move`.
+Mode they are listed as `opencode_session_rename`, `opencode_session_move` and
+`opencode_session_create`.
 
 - `rename` changes the title of the current session, or another session
   selected by `sessionID`.
@@ -258,6 +259,27 @@ Mode they are listed as `opencode_session_rename` and `opencode_session_move`.
 ```text
 Rename this session to "Timeout cleanup", then move it to the new worktree.
 ```
+
+- `create` starts an independent session, with an optional `title`,
+  `directory`, `model` and first `prompt`. It runs the current agent with the
+  current session's permissions, and opens as a background tab in connected
+  desktop windows and TUIs. Set `tab` to `"focus"` to switch to it, or `"none"`
+  for no tab. Use `subagent` for delegated work that should report back.
+
+```text
+Start a new session in ~/repos/app to investigate the login timeout.
+```
+
+### Tabs
+
+The `opencode.tab` Code Mode namespace opens and closes session tabs in every
+connected desktop window, and in TUIs with session tabs on:
+
+- `open` opens a session's tab in the background, or switches to it with
+  `focus: true`. It succeeds once a desktop window or TUI confirms the tab, and
+  fails after five seconds when none does.
+- `close` closes the current session's tab, or another session's by
+  `sessionID`. The conversation and any running agent stay.
 
 ### Worktrees
 

@@ -91,6 +91,7 @@ import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
+import { SessionTabTools } from "../tool/plugin/session-tab.js"
 import { CancelTool } from "../tool/plugin/cancel.js"
 import { SessionSearchTools } from "../tool/plugin/session-search.js"
 import { ShellTool } from "../tool/plugin/shell.js"
@@ -247,6 +248,7 @@ const pre = [
   CdTool.Plugin,
   MachineTools.Plugin,
   SessionInterruptTool.Plugin,
+  SessionTabTools.Plugin,
   SessionSearchTools.Plugin,
   ShellTool.Plugin,
   SkillTool.Plugin,

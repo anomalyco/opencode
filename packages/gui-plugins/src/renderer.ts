@@ -29,6 +29,8 @@ import sources from "./sources"
 import sourcesRenderer from "./sources/renderer"
 import goal from "./goal"
 import mcpApp from "./mcp-app"
+import tabs from "./tabs"
+import tabsRenderer from "./tabs/renderer"
 import goalRenderer from "./goal/renderer"
 import mcpAppRenderer from "./mcp-app/renderer"
 
@@ -55,4 +57,5 @@ export const builtins = compose({
   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
   goal: { ...goal, windowEntry: eager(goalRenderer) },
   "mcp-app": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },
+  tabs: { ...tabs, windowEntry: eager(tabsRenderer) },
 })

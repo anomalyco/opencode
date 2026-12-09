@@ -11,6 +11,7 @@ import Notifications from "../feature-plugins/system/notifications"
 import Plugins from "../feature-plugins/system/plugins"
 import Storybook from "../feature-plugins/system/storybook"
 import Stats from "../feature-plugins/system/stats"
+import SessionTabs from "../feature-plugins/system/tabs"
 import Latex from "@opencode/latex/plugin"
 import Merman from "@opencode/merman/plugin"
 
@@ -24,6 +25,7 @@ export const builtins = [
   SidebarTodo,
   SidebarFooter,
   Notifications,
+  SessionTabs,
   Plugins,
   Stats,
   Merman,
