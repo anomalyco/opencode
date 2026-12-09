@@ -1,9 +1,13 @@
 //! A draft's document: all of it, not only its words. Its text (a plain string when that's all
-//! it holds, as before), shell mode, caret, `@` pills, files named by path, context lines,
+//! it holds, as before), shell mode, `@` pills, files named by path, context lines,
 //! quotes and comment cards, and its images and files by content hash: their bytes go once into
 //! the database's `blob` table (hashed on the storage thread, never the UI's) and the document
 //! names them as Desktop's drafts do (`{ blob: { id } }`, which the blob sweep counts as
 //! referenced). Desktop keeps the same pieces in its `ComposerStore`; Rune kept only the words.
+//!
+//! Volatile `caret` positions stay in memory only (`Parked::caret` / `Restore::edits`) and are
+//! omitted when encoding so arrow-key and click moves never append to the mmap draft journal;
+//! legacy stored `"caret"` fields are still read by [`decode`].
 //!
 //! A restored draft's files read their bytes back on the storage thread and land in the draft
 //! (shown or parked) when they arrive; until then their entries are written through unchanged,
@@ -99,13 +103,16 @@ impl<'a> Parts<'a> {
         }
     }
 
-    /// Anything to keep beside `text`: pills and a caret only mean something with words.
+    /// Anything to keep beside `text`: pills only mean something with words.
+    /// Volatile `caret` is excluded from persisted draft documents so arrow-key and click
+    /// moves never append to the mmap draft journal or wake FTS5; in-memory `Parked::caret`
+    /// and `Restore::edits` still preserve caret position across tab switches.
     pub fn any(&self, text: &str) -> bool {
         !self.files.is_empty()
             || !self.paths.is_empty()
             || !self.context.is_empty()
             || !self.quotes.is_empty()
-            || (!text.trim().is_empty() && (!self.pills.is_empty() || self.caret.is_some_and(|c| c != text.len())))
+            || (!text.trim().is_empty() && !self.pills.is_empty())
     }
 }
 
@@ -115,8 +122,6 @@ struct Doc<'a> {
     text: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    caret: Option<usize>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pills: &'a [(usize, usize, &'a str)],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -155,7 +160,6 @@ pub fn encode(text: &str, shell: bool, parts: Option<Parts<'_>>, blobs: &Blobs, 
     let doc = Doc {
         text,
         mode: shell.then_some("shell"),
-        caret: p.caret.filter(|&c| c != text.len()),
         pills: &p.pills,
         paths: p.paths,
         context: p.context.iter().map(|c| json!({ "path": c.path, "start": c.start, "end": c.end })).collect(),

@@ -45,7 +45,7 @@ pub use parked::{
     land_upload, park_draft, park_shown_draft,
 };
 pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_restore, poll_restore_debounced, poll_restore_now};
-pub use places::{Kept as KeptPlaces, land_place, poll_places, restore_places};
+pub use places::{Kept as KeptPlaces, flush_places, land_place, poll_places, restore_places};
 pub use preview::{
     Previews, clear_boot_preview, encode as encode_preview, hydrate_boot_preview, poll_preview, preview_place,
     stamp as preview_stamp,
@@ -54,7 +54,7 @@ pub use state::{
     Hydration, InboxUi, OrganizeState, Restore, RestoreRoute, RestoreTab, RestoreVersions, StorageNotice, WorkingPlacement, draft_key,
     organize_json, parse_organize,
 };
-pub use undo::{Kept as KeptUndo, poll_undo, undo_document};
+pub use undo::{Kept as KeptUndo, flush_undo, poll_undo, undo_document};
 
 use persist::{closed_json, hot_side_hash, note_written, restore_stamp};
 use state::Written;
@@ -380,6 +380,8 @@ pub fn save_on_close(host: &mut dyn RestoreHost) {
         let _ = show_draft(host);
         hydrate_restore(host);
         poll_restore_now(host);
+        places::flush_places(host);
+        undo::flush_undo(host);
         preview::poll_preview(host, true);
         host.flush_persisted_terminals();
     }
@@ -398,6 +400,8 @@ pub fn save_on_quit(host: &mut dyn RestoreHost) {
         let _ = show_draft(host);
         hydrate_restore(host);
         poll_restore_now(host);
+        places::flush_places(host);
+        undo::flush_undo(host);
         preview::poll_preview(host, true);
         host.flush_persisted_terminals();
     }
