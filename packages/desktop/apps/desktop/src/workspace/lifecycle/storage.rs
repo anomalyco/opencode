@@ -2,9 +2,9 @@
 //! `src/main/storage/index.ts`): `opencode_storage` opens `opencode.sqlite` on its own thread as
 //! the first thing `main` does, hands the first frame its state in one read (the boot packet),
 //! and from then on every read comes from memory and every write goes behind, coalesced on the
-//! storage thread, at its next turn: every state, document and window row set here asks for a
-//! kill-safe commit (`Storage::commit_soon`), so a kill loses at most the change in flight, and
-//! the writes of one turn share one commit. Nothing here names a file: the web build backs the
+//! storage thread by `opencode_storage`'s write-behind timers (`STATE_MS`/`DOCS_MS`/`WINDOWS_MS`).
+//! Unjournaled drafts, draft hand-offs, and forgotten windows still call `Storage::commit_soon`;
+//! hide, close, and quit flush explicitly. Nothing here names a file: the web build backs the
 //! same calls with browser storage.
 //!
 //! The open's two stages meet the windows in [`Phase`]: the first frame is built from the boot
@@ -512,13 +512,9 @@ pub fn delete(name: &str, key: &str) {
 
 fn put(name: &str, key: &str, value: Option<Arc<str>>) {
     with(
-        |s| {
-            let before = s.state().revision(name);
-            let after = match &value {
-                Some(v) => s.state().set(name, key, v.clone()),
-                None => s.state().delete(name, key),
-            };
-            if after != before { s.commit_soon(); }
+        |s| match &value {
+            Some(v) => { s.state().set(name, key, v.clone()); }
+            None => { s.state().delete(name, key); }
         },
         |boot, queued| {
             let current = queued.state(name, key).unwrap_or_else(|| boot.state(name, key).map(Arc::from));
@@ -558,11 +554,11 @@ pub fn doc(key: &str) -> Lookup {
     )
 }
 
-/// Sets or removes a document. An unchanged one writes nothing. A draft goes into the draft
-/// journal first (a memory copy), so a kill keeps it even while the database's commit waits.
+/// Sets or removes a document (unchanged writes nothing). Drafts use the mmap journal first and
+/// only `commit_soon` when unjournaled; non-draft docs coalesce under `DOCS_MS` write-behind.
 pub fn set_doc(key: &str, value: Option<String>) {
     let (rev, journaled) = opencode_storage::journal::record_journaled(key, value.as_deref());
-    put_doc(key, value, rev, !journaled);
+    put_doc(key, value, rev, opencode_storage::journal::is_draft_key(key) && !journaled);
 }
 
 /// A draft whose words a prompt takes (`send_failed`): removed without a journal record, since
@@ -615,11 +611,11 @@ pub fn frame(id: &str) -> Option<WindowFrame> {
     with(|s| s.windows().frame(id), |boot, queued| queued.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id)))
 }
 
-/// Records window `id`'s frame (coalesced; call when a move or resize settles and on close).
+/// Records window `id`'s frame (coalesced under `WINDOWS_MS`; call when a move or resize settles and on close).
 pub fn set_frame(id: &str, frame: WindowFrame) {
     with(
         |s| {
-            if s.windows().set_frame(id, frame) { s.commit_soon(); }
+            s.windows().set_frame(id, frame);
         },
         |boot, queued| {
             if queued.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id)) != Some(frame) {

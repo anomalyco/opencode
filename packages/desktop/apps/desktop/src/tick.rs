@@ -80,6 +80,10 @@ const DRAG_BG_INTERVAL_SECS: f64 = 0.10;
 /// (`now.to_bits() == prev.to_bits()`) defers background work, guaranteeing deferred systems run
 /// promptly if the window goes idle after that frame without spinning at the same clock.
 const SAME_FRAME_FLUSH_DELAY_SECS: f64 = 0.016;
+/// Minimum interval (seconds) between launch first-screen snapshot writes (`saved_list`,
+/// `saved_catalog`, `saved_gutters`) triggered by window hide / occlusion (`Cmd+Tab`).
+/// `save_on_close` and `save_on_quit` always save unconditionally.
+const HIDE_SNAPSHOT_COOLDOWN_SECS: f64 = 180.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PollMode {
@@ -98,6 +102,7 @@ struct TickFrame {
     was_dragging: std::cell::Cell<bool>,
     last_bg_srv_at: std::cell::Cell<Option<f64>>,
     bg_srv_was_dragging: std::cell::Cell<bool>,
+    last_hide_save_at: std::cell::Cell<Option<f64>>,
 }
 
 static TICK_FRAME: opencode_kernel::Slot<TickFrame> = opencode_kernel::Slot::new();
@@ -456,8 +461,22 @@ pub(crate) fn setup(s: &mut App, waker: Waker) {
     launch::setup(s);
 }
 
-/// A window shown or hidden: hidden, what it changed lands at once, without waiting for it
-/// (Desktop flushes its stores on `visibilitychange` to hidden, `renderer/platform/storage.ts`).
+fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
+    let tf = ensure_tick_frame(s);
+    if tf
+        .last_hide_save_at
+        .get()
+        .is_some_and(|prev| now >= prev && now - prev < HIDE_SNAPSHOT_COOLDOWN_SECS)
+    {
+        return false;
+    }
+    tf.last_hide_save_at.set(Some(now));
+    true
+}
+
+/// A window shown or hidden: hidden, dirty restore and draft state flushes asynchronously
+/// without waiting for it, launch snapshots obey [`HIDE_SNAPSHOT_COOLDOWN_SECS`], and active
+/// streams skip forced mid-turn preview rewrites (close and quit still save unconditionally).
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
@@ -465,10 +484,13 @@ pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
         let _ = s.show_draft();
         let _ = s.hydrate_restore();
         s.poll_restore(true);
-        s.poll_preview(true);
-        launch::saved_list::save(s);
-        launch::saved_catalog::save(s);
-        launch::saved_gutters::save(s);
+        s.poll_preview(false);
+        let now = *s.clock;
+        if hide_snapshot_due(s, now) {
+            launch::saved_list::save(s);
+            launch::saved_catalog::save(s);
+            launch::saved_gutters::save(s);
+        }
         storage::flush(opencode_storage::FlushReason::Hide, false);
     }
 }
