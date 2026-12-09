@@ -8,7 +8,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { Database } from "@opencode/core/database/database"
 import catalog from "../src/database/migration/20261130201611_blob_catalog"
-import hashes from "../src/database/migration/20261202041631_blob_hash"
+import hashes, { HashFile } from "../src/database/migration/20261202041631_blob_hash"
 import cleanup from "../src/database/migration/20261202051500_blob_hash_cleanup"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -246,9 +246,8 @@ describe.skipIf(process.platform === "win32")("blob hash upgrade", () => {
   )
 })
 
-// Only Windows lets another process hold a file so that opening it fails (with EBUSY), the lock #69191 is about.
-describe.skipIf(process.platform !== "win32")("blob hash upgrade on Windows", () => {
-  it.live("the upgrade waits for a blob another process has locked, and hashes it on the next run", () =>
+describe("blob hash upgrade after a transient read error", () => {
+  it.effect("the upgrade waits for a blob it could not read for now, and hashes it on the next run", () =>
     Effect.gen(function* () {
       const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
       const blobs = path.join(dir, "data", BlobStore.DIRECTORY)
@@ -257,6 +256,14 @@ describe.skipIf(process.platform !== "win32")("blob hash upgrade on Windows", ()
         await fs.mkdir(blobs, { recursive: true })
         await fs.writeFile(path.join(blobs, id), png)
       })
+      // The first read fails the way opening a file another process holds does on Windows; later ones read it.
+      const reads = { count: 0 }
+      const hashFile = (file: string) => {
+        reads.count++
+        if (reads.count === 1)
+          return Promise.reject(Object.assign(new Error("resource busy or locked"), { code: "EBUSY" }))
+        return fs.readFile(file).then((bytes) => createHash("sha256").update(bytes).digest("hex"))
+      }
       yield* Effect.gen(function* () {
         const db = (yield* Database.Service).db
         const global = Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })
@@ -266,29 +273,14 @@ describe.skipIf(process.platform !== "win32")("blob hash upgrade on Windows", ()
             yield* catalog.up(tx)
           }).pipe(Effect.provide(global)),
         )
-        // PowerShell opens the file without sharing it and holds it until its stdin closes.
-        const holder = Bun.spawn(
-          [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            `$file = [IO.File]::Open('${path.join(blobs, id)}', 'Open', 'Read', 'None'); 'locked'; [Console]::In.ReadLine() | Out-Null; $file.Close()`,
-          ],
-          { stdin: "pipe", stdout: "pipe" },
-        )
-        yield* Effect.promise(async () => {
-          for await (const chunk of holder.stdout) if (new TextDecoder().decode(chunk).includes("locked")) break
-        })
-        expect(
-          Exit.isFailure(yield* Effect.exit(db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global)))),
-        ).toBe(true)
-        yield* Effect.promise(async () => {
-          holder.stdin.end()
-          await holder.exited
-        })
-        yield* db.transaction((tx) => hashes.up(tx)).pipe(Effect.provide(global))
+        const upgrade = db
+          .transaction((tx) => hashes.up(tx))
+          .pipe(Effect.provide(global), Effect.provideService(HashFile, hashFile))
+        expect(Exit.isFailure(yield* Effect.exit(upgrade))).toBe(true)
+        yield* upgrade
         yield* db.transaction((tx) => cleanup.up(tx)).pipe(Effect.provide(global))
         const store = yield* BlobStore.Service
+        expect(reads.count).toBe(2)
         expect(yield* store.get(id)).toMatchObject({ id, mime: "image/png", bytes: 24 })
       }).pipe(Effect.provide(app(dir)))
     }),

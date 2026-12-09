@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs"
 import { copyFile, link, rename } from "node:fs/promises"
 import path from "node:path"
 import { sql } from "drizzle-orm"
-import { Effect } from "effect"
+import { Context, Effect } from "effect"
 import { Global } from "@opencode/util/global"
 import type { DatabaseMigration } from "../migration.js"
 
@@ -12,6 +12,7 @@ const migration: DatabaseMigration.Imperative = {
   up(tx) {
     return Effect.gen(function* () {
       const directory = path.join((yield* Global.Service).data, "blobs")
+      const hash = yield* HashFile
       yield* tx.run(`
         CREATE TABLE \`__new_blob_v2\` (
           \`id\` text PRIMARY KEY,
@@ -31,7 +32,7 @@ const migration: DatabaseMigration.Imperative = {
       const rows = yield* tx.all<{ id: string }>(sql`SELECT id FROM blob_v2`)
       const hashed = yield* Effect.forEach(rows, (row) =>
         Effect.tryPromise({
-          try: () => hashFile(path.join(directory, row.id)),
+          try: () => hash(path.join(directory, row.id)),
           catch: (error) => error as NodeJS.ErrnoException,
         }).pipe(
           Effect.map((hash) => [{ id: row.id, hash }]),
@@ -75,6 +76,12 @@ const migration: DatabaseMigration.Imperative = {
 export default migration
 
 const transient = new Set(["EBUSY", "EAGAIN", "EMFILE", "ENFILE"])
+
+/** How the upgrade hashes a blob's file. A test swaps it to fail a read the way a file another process holds does. */
+export const HashFile = Context.Reference<(file: string) => Promise<string>>(
+  "@opencode/Database/Migration/BlobHash/HashFile",
+  { defaultValue: () => hashFile },
+)
 
 async function hashFile(file: string) {
   const hash = createHash("sha256")
