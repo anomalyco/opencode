@@ -671,6 +671,21 @@
         "@opencode/plugin": "^2.0.27 || ^0.0.0-dev",
       },
     },
+    "packages/plugins/gimble": {
+      "name": "@opencode/plugin-gimble",
+      "version": "2.4.6",
+      "devDependencies": {
+        "@opencode/core": "workspace:*",
+        "@opencode/plugin": "workspace:*",
+        "@tsconfig/bun": "1.0.9",
+        "@types/bun": "1.4.3",
+        "@typescript/native": "npm:typescript@7.1.0-beta",
+        "effect": "catalog:",
+      },
+      "peerDependencies": {
+        "@opencode/plugin": "^2.0.27 || ^0.0.0-dev",
+      },
+    },
     "packages/plugins/s3-artifacts": {
       "name": "@opencode/plugin-s3-artifacts",
       "version": "2.4.6",
@@ -1964,6 +1979,8 @@
     "@opencode/plugin-cloudflare-artifacts": ["@opencode/plugin-cloudflare-artifacts@workspace:packages/plugins/cloudflare-artifacts"],
 
     "@opencode/plugin-figma": ["@opencode/plugin-figma@workspace:packages/plugins/figma"],
+
+    "@opencode/plugin-gimble": ["@opencode/plugin-gimble@workspace:packages/plugins/gimble"],
 
     "@opencode/plugin-s3-artifacts": ["@opencode/plugin-s3-artifacts@workspace:packages/plugins/s3-artifacts"],
 
