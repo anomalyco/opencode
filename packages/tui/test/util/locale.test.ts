@@ -13,6 +13,12 @@ test("takes whole graphemes within terminal width", () => {
   expect(Locale.graphemes("a👨‍👩‍👧‍👦b")).toEqual(["a", "👨‍👩‍👧‍👦", "b"])
 })
 
+test("formats local timestamps with seconds", () => {
+  const value = new Date(2026, 10, 6, 21, 41, 7).getTime()
+  expect(Locale.clock(value)).toBe("21:41:07")
+  expect(Locale.clock(new Date(2026, 0, 1, 0, 0, 0).getTime())).toBe("00:00:00")
+})
+
 test("rolls the compact form over at the rounding boundary", () => {
   expect(Locale.number(999949)).toBe("999.9K")
   expect(Locale.number(999950)).toBe("1.0M")
