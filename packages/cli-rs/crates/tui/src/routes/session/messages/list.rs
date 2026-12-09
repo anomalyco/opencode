@@ -178,8 +178,8 @@ struct Model {
     resize_gen: u64,
     /// Counts the times a toggle stopped following, so only the latest one's release after layout follows again.
     holds: u64,
-    /// The height of the rows dropped since the last layout, and the frame number then. The content's rect still
-    /// counts them, so a pin set before the next layout takes them off.
+    /// The height of the rows dropped and of the bodies of groups closed since the last layout, and the frame number
+    /// then. The content's rect still counts them, so a pin set before the next layout takes them off.
     dropped: Option<(u64, f32)>,
     /// The height of the rows dropped above the view since the last layout, and the frame number then, so a same-frame
     /// resize anchors against the kept rows' future positions.
@@ -228,8 +228,9 @@ pub enum RowEvent {
     Switched(MessageKey),
     /// A claimed row whose top is at `top` on screen changed height by `grown`.
     Reflowed { top: f64, grown: f32 },
-    /// The reader opened or closed a group, whose header keeps its line if it is given.
-    Toggled(Option<grouping::GroupId>),
+    /// The reader opened or closed a group, whose header keeps its line if `held` gives it. A group that closed takes
+    /// `closed` rows of body with it.
+    Toggled { held: Option<grouping::GroupId>, closed: f32 },
     /// A top-level group's body was laid out, so the group's header and body have their places in this layout round.
     Placed,
 }
@@ -1087,10 +1088,12 @@ impl Inner {
                     self.scroll.scroll_by(0.0, f64::from(grown));
                 }
             }
-            RowEvent::Toggled(held) => {
+            RowEvent::Toggled { held, closed } => {
                 if let Some(session) = self.model.borrow().session.as_ref() {
                     tui.tabs.set_expanded_groups(&session.0, self.groups.expanded.borrow().clone());
                 }
+                // The closed body leaves in this render, which may also mount rows above as the group's weight falls.
+                self.dropped(&tui, closed);
                 if let Some(group) = held {
                     self.keep_header(&tui, group);
                 }

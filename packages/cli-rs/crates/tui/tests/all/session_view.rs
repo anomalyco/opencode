@@ -655,7 +655,7 @@ fn mount_tall(earlier: usize, lines: usize, theme: Value) -> Harness {
 /// Toggling the summary never moves it, wherever the view is: on the first line at the tail, where the window's start
 /// moves as the group opens, then a wheel step further down the screen each time. No position here clamps on closing.
 /// The one exception is a summary that ends the transcript: it opens at the bottom, still followed, and its header,
-/// ridden off the top, is pinned on the first line in that same frame.
+/// ridden off the top, is pinned on the first line in that same frame; a click there closes it back where it was.
 #[test]
 fn toggling_a_summary_never_moves_it() {
     let h = mount_tall(48, 0, json!({ "name": "system" }));
@@ -664,6 +664,10 @@ fn toggling_a_summary_never_moves_it() {
     let text = h.app.render().text();
     let pinned = text.lines().nth(1).is_some_and(|line| line.contains("− 24 commands") && line.ends_with('─'));
     assert!(pinned && text.contains("tall step 23 output") && !text.contains("Jump to latest"), "{text}");
+    h.app.click(x, 1);
+    h.app.advance(Duration::from_millis(600));
+    let text = h.app.text();
+    assert!(support::at(&text, "+ 24 commands") == Some((x, y)) && !text.contains("Jump to latest"), "{text}");
     let h = mount_tall(48, 9, json!({ "name": "system" }));
     for _ in 0..10 {
         let Some(at) = support::at(&h.app.text(), "+ 24 commands") else { return };
@@ -679,14 +683,15 @@ fn toggling_a_summary_never_moves_it() {
 
 /// Anywhere inside an open group whose header is above the view, the first line shows the header and a rule, nothing
 /// of the row beneath, on a background none of the rows below it has, also on a transparent page; and a click there or
-/// "Collapse group" closes the group with the header on that line. At the tail the header is on that line, and below
-/// it the rows fill the view exactly, so no offset here clamps on closing.
+/// "Collapse group" closes the group with the header on that line, also from the tail, whose start the open group moved
+/// on. At the tail the header is on that line, and below it the rows fill the view exactly, so no offset here clamps on
+/// closing.
 #[test]
 fn an_open_group_shows_its_header_on_the_first_line() {
     for theme in ["system", "opencode"] {
         let h = mount_tall(48, 9, json!({ "name": theme }));
         let (x, top) = support::at(&h.app.text(), "+ 24 commands").unwrap();
-        for (steps, command) in [1, 10, 30].into_iter().flat_map(|steps| [(steps, false), (steps, true)]) {
+        for (steps, command) in [1, 10, 30, 60].into_iter().flat_map(|steps| [(steps, false), (steps, true)]) {
             h.app.click(x, top);
             h.app.render();
             (0..steps).for_each(|_| h.app.scroll(30, 10, true));
