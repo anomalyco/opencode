@@ -12,7 +12,7 @@ type Entry<Tab> = {
   description?: Label
   section?: Label
   subtab?: "mcps" | "plugins" | "skills" | "lsps"
-  available?: "desktop" | "linux" | "browser" | "mobile" | "classic-questions"
+  available?: "desktop" | "linux" | "browser" | "mobile" | "classic-questions" | "model-roles" | "no-model-roles"
 }
 
 export const clientSettings: Entry<SettingsRootTab>[] = [
@@ -233,6 +233,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "experimental",
+    label: "settings.experimental.row.modelRoles.title",
+    target: "settings-model-roles",
+    description: "settings.experimental.row.modelRoles.description",
+    keywords: "roles subagents general explore title model overrides",
+  },
+  {
+    tab: "experimental",
     label: "settings.experimental.row.tabGroups.title",
     target: "settings-tab-groups",
     description: "settings.experimental.row.tabGroups.description",
@@ -369,6 +376,40 @@ export const serverSettings: Entry<SettingsServerTab | "servers">[] = [
     target: "settings-title-model",
     description: "settings.models.titleModel.description",
     keywords: "title name thread regenerate ai model automatic small",
+    available: "no-model-roles",
+  },
+  {
+    tab: "roles",
+    label: "settings.roles.title",
+    keywords: "subagents agents general explore title model",
+    available: "model-roles",
+  },
+  {
+    tab: "roles",
+    label: "settings.roles.subagent.general.title",
+    target: "settings-subagent-model-general",
+    section: "settings.roles.section.subagents",
+    description: "settings.roles.subagent.general.description",
+    keywords: "subagent general agent model override default session",
+    available: "model-roles",
+  },
+  {
+    tab: "roles",
+    label: "settings.roles.subagent.explore.title",
+    target: "settings-subagent-model-explore",
+    section: "settings.roles.section.subagents",
+    description: "settings.roles.subagent.explore.description",
+    keywords: "subagent explore search agent model override default session",
+    available: "model-roles",
+  },
+  {
+    tab: "roles",
+    label: "settings.models.titleModel.title",
+    target: "settings-title-model",
+    section: "settings.roles.section.background",
+    description: "settings.models.titleModel.description",
+    keywords: "title name thread regenerate ai model automatic small",
+    available: "model-roles",
   },
   { tab: "extensions", label: "settings.tab.extensions" },
   {

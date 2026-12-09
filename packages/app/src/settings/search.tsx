@@ -280,6 +280,7 @@ export function createSettingsSearchCatalog() {
       browser: platform.platform === "desktop",
       mobile: mobile(),
       classicQuestions: !settings.general.questionComposer(),
+      modelRoles: settings.general.modelRoles(),
       translate: language.t,
       plugins: surface.plugins.items(),
     }),

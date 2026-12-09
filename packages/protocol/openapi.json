@@ -21549,25 +21549,26 @@
           },
           "agents": {
             "type": "object",
-            "properties": {
-              "title": {
-                "type": "object",
-                "properties": {
-                  "model": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/Config.ModelShort"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  }
-                },
-                "additionalProperties": false
-              }
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1
             },
-            "additionalProperties": false
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Config.ModelShort"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
           },
           "experimental": {
             "type": "object",
