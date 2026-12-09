@@ -487,6 +487,8 @@ const allowlist = [
   { action: "plugin.use" as const, resource: "acme-*", effect: "allow" as const },
   { action: "plugin.use" as const, resource: "git+https://github.com/acme/repo.git", effect: "allow" as const },
   { action: "plugin.use" as const, resource: "git+https://*.corp.com/*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://github.com/acme/rep?.git", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "/opt/plugins/*", effect: "allow" as const },
 ]
 
 for (const target of [
@@ -499,6 +501,8 @@ for (const target of [
   "acme-evil/pwn",
   "git+https://github.com/acme/../evil/repo.git",
   "git+https://evil.com/.corp.com/x.git",
+  "git+https://github.com/acme/repx.git",
+  "/opt/plugins/../../tmp/evil",
   "@acme/approved@bad tag",
 ]) {
   it.live(`does not let ${target} pass as an allowed plugin`, () =>
@@ -523,6 +527,7 @@ for (const target of ["@acme/approved", "@acme/approved@1.2.3", "alias@npm:@acme
 for (const [target, resource] of [
   ["file:/tmp/evil", path.resolve("/tmp/evil")],
   ["pwn@./x", path.resolve("x")],
+  ["/opt/plugins/../../tmp/evil", path.resolve("/tmp/evil")],
 ]) {
   it.live(`blocks ${target} by a deny on its absolute path`, () =>
     Effect.gen(function* () {

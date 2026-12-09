@@ -44,11 +44,10 @@ export const make = Effect.fn("PluginModule.make")(function* () {
     (sources) => Effect.sync(() => sources.dispose()),
   )
   return {
-    load: (
-      operation: Extract<ConfigPluginSource.Operation, { type: "add" }>,
-      options?: { readonly install?: boolean },
-    ) =>
+    load: (input: Extract<ConfigPluginSource.Operation, { type: "add" }>, options?: { readonly install?: boolean }) =>
       Effect.gen(function* () {
+        // Resolve `..` in a local path so the policy check and the load see the same directory.
+        const operation = path.isAbsolute(input.target) ? { ...input, target: path.resolve(input.target) } : input
         const policies = ManagedPolicy.statements(yield* config.entries())
         const target = path.isAbsolute(operation.target)
           ? operation.target
@@ -70,7 +69,7 @@ export const make = Effect.fn("PluginModule.make")(function* () {
 // or path, is only allowed by its exact source or a bare `*`, since a wildcard over a URL is not a safe boundary.
 function matches(policy: ConfigPolicy.Info, target: string, spec: string) {
   if (policy.effect === "deny") return Wildcard.match(target, policy.resource) || Wildcard.match(spec, policy.resource)
-  if (policy.resource !== "*" && policy.resource.includes("*") && !path.isAbsolute(target) && target.includes(":"))
+  if (policy.resource !== "*" && /[*?]/.test(policy.resource) && !path.isAbsolute(target) && target.includes(":"))
     return false
   return Wildcard.match(target, policy.resource)
 }
