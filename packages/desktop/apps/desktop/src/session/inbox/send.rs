@@ -226,14 +226,18 @@ impl App {
             self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if queue {
                 // Sent in place, the reader stays where they are.
-                if session_view::TimelineHost::smooth_timeline(self) {
+                if session_view::TimelineHost::smooth_timeline(self)
+                    && !session_view::TimelineHost::reduced_motion(self)
+                {
                     tx.animated();
                     if !stay_in_place {
                         tx.follow_edge();
                     }
+                    tx.motion(opencode_ui::roll::SLIDE);
+                    tx.launch(from.as_str(), format!("queued-{local}"));
+                } else {
+                    tx.instant();
                 }
-                tx.motion(opencode_ui::roll::SLIDE);
-                tx.launch(from.as_str(), format!("queued-{local}"));
             } else if stay_in_place {
                 session_view::composer::land_in_place(self, &id, &local, &from, tx);
             } else {

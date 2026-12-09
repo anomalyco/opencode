@@ -63,8 +63,7 @@ pub enum RowContent {
     User { message: usize, above: bool, below: bool, top: f32 },
     /// An undelivered steer: the bubble it becomes once delivered, muted and marked Pending,
     /// under the same row key so delivery keeps it in place.
-    /// `pending_key`: what its Pending matches by (`span`), one per run of joined steers.
-    Pending { id: String, pending_key: String, above: bool, below: bool, top: f32 },
+    Pending { id: String, above: bool, below: bool, top: f32 },
     /// The single right-aligned "Pending" footer sitting in its own row below all undelivered
     /// steers so new steers inserting above push it smoothly downward without ever clipping or
     /// remounting it.

@@ -143,6 +143,9 @@ impl session_view::TimelineHost for App {
     fn is_session_live(&self, session: &str) -> bool {
         self.subtree_busy(session)
     }
+    fn is_session_executing(&self, session: &str) -> bool {
+        self.session_executing(session)
+    }
     fn timeline_busy(&self, t: &Transcript) -> bool {
         // Unified busy definition (`App::subtree_busy` / `App::session_busy`): covers server
         // running set (with `/api/session/active` retry and SSE overlay), queued/steered/compaction

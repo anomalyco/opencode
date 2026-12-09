@@ -443,20 +443,13 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
     let items = reply.map_or_else(Vec::new, |i| reply_meta(s, t, i));
     let hover_id = t.messages[reply.unwrap_or(anchor)].id();
     let button = reply.map(|i| copy_button(s, p, &t.session, t.messages[i].id(), true));
-    use rune::AnimExt as _;
     let wrapper = row()
         .key("reply-footer")
         .h(COPY)
         .mt(footer_top(last_text, sources.is_some()))
         .gap(4.0)
         .center_y()
-        .opacity(1.0)
-        .opacity_motion(rune::Anim::from(rune::Curve::tween(0.14, rune::Easing::EASE_OUT)).delay(0.09))
-        .transition(
-            rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::identity())
-                .springs(rune::SpringPair::new(rune::Spring::new(0.14, 0.0), rune::Spring::NONE)),
-        )
-        .enter_delay(0.09);
+        .frame_motion(INSTANT);
     let footer = if interrupted {
         let copy = button.map(|b| {
             let b = b.ml(COPY_AT.0);
@@ -467,7 +460,7 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
     } else {
         let Some(button) = button else { return col() };
         let copy = button.ml(if sources.is_some() { 4.0 } else { COPY_AT.0 });
-        let items_row = row().key("reply-footer-items").h(COPY).gap(4.0).center_y().child(copy).children((!items.is_empty()).then(|| meta_row(p, items)));
+        let items_row = row().key("reply-footer-items").h(COPY).gap(4.0).center_y().frame_motion(INSTANT).child(copy).children((!items.is_empty()).then(|| meta_row(p, items)));
         let trailing = if keep_copy { items_row } else { crate::style::hover_reveal(items_row) };
         wrapper.children(sources.as_ref().map(|c| crate::sources_chip::chip(s, p, c))).child(trailing)
     };
@@ -482,9 +475,8 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
         // Under `lane`, as `turn_tail` holds it (`wrap_tail`), so sealing a run's tail into
-        // this footer keeps the lane and its Copy row: only the status line leaves, on its own
-        // 90 ms fade, rather than the whole lane fading slowly as it collapses.
-        .child(col().key("lane").w_full().child(footer))
+        // this footer keeps the lane and its Copy row at rest with zero re-fade.
+        .child(col().key("lane").w_full().frame_motion(INSTANT).child(footer))
         .children((!plugin_footer.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(plugin_footer)))
 }
 

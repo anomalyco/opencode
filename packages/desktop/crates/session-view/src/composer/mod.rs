@@ -45,20 +45,15 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
         let gate = s.working_state().fades.launch(local);
         tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     } else {
-        // Re-attach follow immediately alongside the instant scroll jump so a same-tick settle
-        // cannot snap back to the old scrolled-up anchor (`interaction.ts:183-199`), while keeping
-        // the commit animated so a multi-line composer shrinks smoothly on `SLIDE` and
-        // `Fades::cut` keeps `working-status` from flying across the scroll cut.
+        // Re-attach follow immediately alongside an instant jump to the end (`interaction.ts:183-199`).
+        // `scroll_to_y(..., f32::MAX)` under `tx.instant()` clamps to `st.max`, pins `stick_bottom`,
+        // and remounts culled tail rows under `Commit::Instant`, whereas `scroll_to_bottom_instant`
+        // remounts with `Tx::default()` (`cut = false`) while `keys_fresh` is set and would re-grow
+        // offscreen settled rows from 0.
         s.ends_mut().set_at_end(session, true);
-        tx.scroll_to_bottom_instant(format!("scroll-{session}"));
-        if s.smooth_timeline() && !s.reduced_motion() {
-            s.working_state().fades.cut();
-            tx.animated();
-            tx.motion(opencode_ui::roll::SLIDE);
-            tx.follow_edge();
-        } else {
-            tx.instant();
-        }
+        s.working_state().fades.cut();
+        tx.instant();
+        tx.scroll_to_y(format!("scroll-{session}"), f32::MAX);
     }
 }
 

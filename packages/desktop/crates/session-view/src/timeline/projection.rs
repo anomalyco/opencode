@@ -206,7 +206,7 @@ struct Global {
 struct Tail {
     older: bool,
     busy: bool,
-    stopped: bool,
+    flags: [bool; 6],
     actions: Option<usize>,
     queued: Option<String>,
     inbox: u64,
@@ -360,14 +360,9 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
 }
 
 fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
-    Tail {
-        older: inp.older,
-        busy: inp.busy,
-        stopped: inp.stopped,
-        actions: inp.actions,
-        queued: inp.queued.map(str::to_owned),
-        inbox: inbox_hash(s, &t.session),
-    }
+    let sid = &t.session;
+    let flags = [inp.stopped, inp.executing, !inp.pending.is_empty(), s.working_label_for(sid).is_some(), s.session_waiting(sid).is_some(), s.subagents_awaited(sid) > 0];
+    Tail { older: inp.older, busy: inp.busy, flags, actions: inp.actions, queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, sid) }
 }
 
 /// A session's projection afresh: its newest span, then older ones, all of them, or (`partial`)

@@ -99,20 +99,17 @@ pub fn prompt_meta<S: TimelineHost>(s: &S, t: &Transcript, message: Option<usize
 /// sits 4 apart with the trailing corners tightened where they meet (`above`, `below`).
 ///
 /// Its actions open from a chevron in its top trailing corner, shown while the bubble is
-/// hovered (or its menu is open) over a 16 pt fade of the bubble's colour; under it a 20 pt
-/// line 8 below names the model (`meta`) while the bubble is hovered. A run's earlier prompts
-/// fold that line away.
+/// hovered (or its menu is open) over a 16 pt fade of the bubble's colour.
 ///
-/// `steer` (the key its Pending matches by, `RowContent::Pending`) draws an undelivered steer: on `layer-01`, with Pending in view at
-/// all times under it. Pending sits in the meta room, outside the bubble, so it never rides the
-/// bubble's flight in from the composer.
+/// `pending` (`RowContent::Pending`) draws an undelivered steer on `layer-01`, while the shared
+/// `RowContent::PendingFooter` renders "Pending" below the run so it never rides the bubble's
+/// flight in from the composer.
 ///
 /// `quotes` are the prompt's comment cards: inside the bubble under its words (`message-content.tsx:697-699`,
 /// `message-part.css:1931-1967`), or in its place when it has none.
 #[allow(clippy::too_many_arguments)]
-pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, body: &str, place: Place, glow: f32, steer: Option<&str>, quotes: Option<El>, meta: &[(String, bool)]) -> El {
+pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, body: &str, place: Place, glow: f32, pending: bool, quotes: Option<El>) -> El {
     let Place { above, below, top: over, fold } = place;
-    let pending = steer.is_some();
     let menu = s.user_menu(p, session, id, body, pending);
     let open = s.user_menu_open_on(id);
     let (top, end) = (if above { 4.0 } else { 10.0 }, if below { 4.0 } else { 10.0 });
@@ -242,14 +239,10 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     // A right-click anywhere on the bubble opens the chevron's menu, at the pointer.
     let face = crate::images::menu::on_message::<S>(face, session, id);
     let status = s.user_status(p, id);
-    // User prompts don't show the assistant model name (and don't reserve 28 pt of dead space
-    // underneath them); only an undelivered pending steer reserves room for "Pending".
-    let _ = meta;
     let c = col()
         .w_full()
         .pt(over)
         .child(row().w_full().justify_end().child(row().w_frac(0.82).justify_end().child(face)));
-    let _ = (below, steer);
     match status {
         Some(status) => c.child(row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status)),
         None => c,

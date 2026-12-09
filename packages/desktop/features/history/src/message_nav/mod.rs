@@ -274,7 +274,7 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     let scroll = format!("scroll-{sid}");
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
-        tx.scroll_to_bottom_instant(scroll);
+        tx.scroll_to_y(scroll, f32::MAX);
         return;
     }
     let (prompt, row) = list[target as usize].clone();

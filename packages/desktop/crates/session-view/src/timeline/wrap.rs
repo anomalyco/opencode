@@ -276,8 +276,9 @@ impl RowSpec {
             // Moves on the exact same SLIDE spring as the steer bubbles above it; soft 12 pt
             // feather ensures delivery unmount never hard-slices the label while collapsing.
             row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(12.0)
-        } else if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) {
-            // Joined steers collapse meta-room 28 -> 0 pt smoothly on the house glide spring.
+        } else if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. } | RowContent::TurnFooter { .. }) {
+            // User/Pending prompts and sealed TurnFooters (growing their bottom `under` room when
+            // a new prompt lands below) glide on SLIDE with zero feather mask over Copy/meta.
             row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(0.0)
         } else if self.folds() {
             // A fold glides on its own quick spring, however long it is. Shutting, what it showed

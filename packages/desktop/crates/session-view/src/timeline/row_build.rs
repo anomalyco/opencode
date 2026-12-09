@@ -5,6 +5,8 @@
 //! span, eliminating whole-turn `turns::fold_with_flags` on row build, and keys its `rune::memo` on
 //! its own slice rather than the growing turn's `*end`.
 
+mod pending;
+
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
@@ -20,9 +22,8 @@ use super::row_height::{
     FLAG_VIDEO, text_scan,
 };
 use super::{
-    EAGER_ROWS, Place, Projection, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments,
-    entries, footer_text, parts, prompt_dir, reply_hover, rhythm, settled_tail,
-    turn_of, turn_tail, user_bubble,
+    EAGER_ROWS, Projection, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments,
+    entries, footer_text, parts, prompt_dir, reply_hover, rhythm, settled_tail, turn_tail,
 };
 use crate::TimelineHost;
 use crate::detail::Category;
@@ -73,9 +74,10 @@ impl RowSpec {
         let prompt = prompt_dir(t, mi);
         let paced = s.line_hold().paced(&t.session, message, part);
         let body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
-        let reveal = if live || paced.is_some() { fade } else { 0.0 };
+        let streaming = live || paced.is_some();
+        let reveal = if streaming { fade } else { 0.0 };
         let trim_bottom = rhythm::prose_bottom_trim(body);
-        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, live, Some(message), prompt);
+        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, streaming, Some(message), prompt);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
         let row = self.wrap_at(s, max_w, pl, col().w_full().pt(pt).child(md_el));
         match reply_hover(t, mi, part, live, footer) {
@@ -120,13 +122,10 @@ impl RowSpec {
                         }
                         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
                         let footer = footer_text(t, *message, *part);
-                        let favicons = footer
-                            && k.get(&crate::knobs::SOURCES_ENABLED) > 0.5
-                            && k.get(&crate::knobs::SOURCES_ICONS) > 0.5;
-                        let pictures = (scan.has(FLAG_IMG) || scan.has(FLAG_LINK) || favicons).then(|| {
+                        let pictures = (scan.has(FLAG_IMG) || scan.has(FLAG_LINK)).then(|| {
                             let m = s.media_store();
                             let directory = s.active_session_id().and_then(|id| s.session_directory(id));
-                            (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str()), directory, favicons)
+                            (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str()), directory)
                         });
                         let own = parts::has_reply_hover(t, *message, *part, *live, footer).then(|| t.messages[*message].id());
                         let chips = scan.has(FLAG_SES).then(|| crate::session_chips::version(s, body));
@@ -146,7 +145,7 @@ impl RowSpec {
                             dw,
                             s.diagrams().hidden_in(body),
                             line,
-                            (copied, wrap, math_gen, pictures, footer, chips, own, (code, videos)),
+                            (copied, wrap, math_gen, pictures, chips, own, (code, videos)),
                         );
                         return self.memo_row(p, shell, ver, || {
                             if has_math {
@@ -384,46 +383,19 @@ impl RowSpec {
                     }
                 }
                 RowContent::User { message, above, below, top } => {
-                    if let Message::User { id, text, .. } = &t.messages[*message]
-                        && s.user_glow_at(id).is_none()
-                        && !s.user_menu_open_on(id)
-                        && model::user_comments(id).is_empty()
-                        && opencode_kit::mention::user_mentions(id).is_empty()
-                        && !text.contains("ses_")
-                    {
-                        let expanded = s.expanded();
-                        let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
-                        let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
-                        let fold_user = s.fold_user_messages();
-                        let past = fold_user && open && crate::fold::is_past(&t.session, id);
-                        let viewport = if fold_user && crate::fold::needs_viewport(text) {
-                            crate::fold::viewport_for(s, &t.session, text)
-                        } else {
-                            crate::fold::default_viewport()
-                        };
-                        let resolved_fold = crate::fold::Fold { viewport, past };
-                        let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
-                        let quotes = expanded.stamp_parts("quote-open:", id, ":");
-                        let (turn, more) = if s.assistive() {
-                            (turn_of(t, *message), s.more_above(&t.session))
-                        } else {
-                            ((0, 0), false)
-                        };
-                        let ver = (
-                            cx.base,
-                            id.as_str(),
-                            text.as_str(),
-                            [*above, *below, past, fold_user, open, shutting, s.smooth_timeline(), s.assistive()],
-                            quotes,
-                            [viewport.to_bits(), top.to_bits()],
-                            s.user_status_version(id),
-                            (turn, more),
-                        );
-                        return self.memo_row(p, shell, ver, || {
-                            let run = Place { above: *above, below: *below, top: *top, fold: resolved_fold };
-                            self.wrap_turn(s, turn, more, text, user_bubble(s, p, &t.session, id, text, run, 0.0, None, None, &[]))
-                        });
+                    let layout = pending::PromptLayout { above: *above, below: *below, top: *top };
+                    if let Some(el) = self.memo_user_row(s, p, t, &cx, shell, (*message, layout)) {
+                        return el;
                     }
+                }
+                RowContent::Pending { id, above, below, top } => {
+                    let layout = pending::PromptLayout { above: *above, below: *below, top: *top };
+                    if let Some(el) = self.memo_pending_row(s, p, t, &cx, shell, (id, layout)) {
+                        return el;
+                    }
+                }
+                RowContent::PendingFooter => {
+                    return self.memo_pending_footer_row(s, p, &cx, shell);
                 }
                 RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
                     let keep_copy = reply.is_some() && latest_copy == *reply;
@@ -590,65 +562,13 @@ impl RowSpec {
 
     #[allow(clippy::too_many_lines)]
     fn build_unmemoized<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
-        let k = s.knobs();
         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
         let el = match &self.content {
-            RowContent::User { message, above, below, top } => match &t.messages[*message] {
-                Message::User { id, text, .. } => {
-                    let glow = s.user_glow_at(id).map_or(0.0, |at| crate::knobs::glow(k, s.clock() - at));
-                    let fold_user = s.fold_user_messages();
-                    let past = fold_user
-                        && s.expanded().contains(&crate::fold::key(id))
-                        && crate::fold::is_past(&t.session, id);
-                    let viewport = if fold_user && (!opencode_kit::mention::user_mentions(id).is_empty() || text.contains("ses_")) {
-                        0.0 // deferred to `user_bubble` against badge-expanded `shown`
-                    } else if fold_user && crate::fold::needs_viewport(text) {
-                        crate::fold::viewport_for(s, &t.session, text)
-                    } else {
-                        crate::fold::default_viewport()
-                    };
-                    let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport, past } };
-                    let bubble = user_bubble(
-                        s,
-                        p,
-                        &t.session,
-                        id,
-                        text,
-                        run,
-                        glow,
-                        None,
-                        crate::user_parts::quotes_on_message(s, p, &t.session, id, text, false),
-                        &[],
-                    );
-                    if !s.assistive() {
-                        return self.wrap(s, bubble);
-                    }
-                    return self.wrap_turn(s, turn_of(t, *message), s.more_above(&t.session), text, bubble);
-                }
-                _ => unreachable!(),
-            },
-            RowContent::Pending { id, pending_key, above, below, top } => {
-                let item = s.inbox_for(&t.session).and_then(|i| i.items.iter().find(|i| &i.id == id));
-                match item {
-                    Some(item) => {
-                        let cards = crate::user_parts::quotes_on_message(s, p, &t.session, id, &item.text, true);
-                        let label = if cards.is_some() { item.text.clone() } else { s.pending_steer_label(item) };
-                        let fold_user = s.fold_user_messages();
-                        let past = fold_user
-                            && s.expanded().contains(&crate::fold::key(id))
-                            && crate::fold::is_past(&t.session, id);
-                        let viewport = if fold_user && (!opencode_kit::mention::user_mentions(id).is_empty() || label.contains("ses_")) {
-                            0.0 // deferred to `user_bubble` against badge-expanded `shown`
-                        } else if fold_user && crate::fold::needs_viewport(&label) {
-                            crate::fold::viewport_for(s, &t.session, &label)
-                        } else {
-                            crate::fold::default_viewport()
-                        };
-                        let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport, past } };
-                        user_bubble(s, p, &t.session, id, &label, run, 0.0, Some(pending_key), cards, &[])
-                    }
-                    None => col(),
-                }
+            RowContent::User { message, above, below, top } => {
+                return self.build_user_unmemoized(s, p, t, *message, pending::PromptLayout { above: *above, below: *below, top: *top });
+            }
+            RowContent::Pending { id, above, below, top } => {
+                return self.build_pending_unmemoized(s, p, t, id, pending::PromptLayout { above: *above, below: *below, top: *top });
             }
             RowContent::Notice { message, alongside, from, run, pt } => match &t.messages[*message] {
                 Message::Notice(n) => {

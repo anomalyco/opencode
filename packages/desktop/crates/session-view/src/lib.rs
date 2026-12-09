@@ -221,6 +221,12 @@ pub trait TimelineHost: Sized + 'static {
     fn is_session_live(&self, session: &str) -> bool {
         Self::with_transcript(self, session, Transcript::busy).unwrap_or(false)
     }
+    /// Whether `session`'s own server execution is currently active (matching official
+    /// `data.session.status(id) === "running"`), excluding undelivered local inbox prompts and
+    /// descendant subagents.
+    fn is_session_executing(&self, session: &str) -> bool {
+        !self.is_session_stopped(session) && self.is_session_live(session)
+    }
     fn is_session_stopped(&self, _session: &str) -> bool {
         false
     }

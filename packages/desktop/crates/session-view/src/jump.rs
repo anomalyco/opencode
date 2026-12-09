@@ -532,7 +532,8 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
             // moves focus to the composer before this button becomes inert (`virtualizer.tsx:1171`).
             if s.reduced_motion() {
                 s.ends_mut().set_at_end(&session, true);
-                tx.scroll_to_bottom_instant(target.clone());
+                tx.instant();
+                tx.scroll_to_y(target.clone(), f32::MAX);
             } else {
                 tx.scroll_to_bottom(target.clone());
             }
