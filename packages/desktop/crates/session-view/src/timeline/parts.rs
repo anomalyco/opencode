@@ -673,16 +673,16 @@ fn table_bleed_style<S: TimelineHost>(s: &S, p: &Pal, body: &str, allow_bleed: b
 // Public markdown row helper kept stable for callers across apps and features.
 #[allow(clippy::too_many_arguments)]
 pub fn markdown_view_find<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>) -> El {
-    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, false, None, &[]).0
+    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, false, None, &[], None).0
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn markdown_view_top<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, scan: Option<super::row_height::TextScan>, media_skip: &[String]) -> (El, f32, f32) {
-    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, true, scan, media_skip)
+pub(super) fn markdown_view_top<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, scan: Option<super::row_height::TextScan>, media_skip: &[String], stream_key: Option<rune_kit::markdown::StreamSourceKey>) -> (El, f32, f32) {
+    markdown_view_inner(s, p, row_key, src, fade, streaming, message, prompt, true, scan, media_skip, stream_key)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, allow_bleed: bool, scan: Option<super::row_height::TextScan>, media_skip: &[String]) -> (El, f32, f32) {
+fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, allow_bleed: bool, scan: Option<super::row_height::TextScan>, media_skip: &[String], stream_key: Option<rune_kit::markdown::StreamSourceKey>) -> (El, f32, f32) {
     use super::row_height::{FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_PIPE, FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO};
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
@@ -690,6 +690,7 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str
     let tips = if chips.is_some() { crate::session_chips::tips(s, src) } else { Vec::new() };
     let src = chips.as_deref().unwrap_or(src);
     let scan = if chips.is_some() { None } else { scan };
+    let stream_key = if chips.is_some() { None } else { stream_key };
     let links = if !streaming && scan.is_none_or(|sc| sc.has(FLAG_TICK)) { s.code_links(src, false) } else { None };
     let col_w = crate::style::content_w().max(0.0);
     let msg_rc: Option<std::rc::Rc<str>> = message.map(std::rc::Rc::from);
@@ -717,7 +718,7 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, row_key: &str, src: &str
             .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
         let el = crate::style::markdown_styled_wrap_scanned::<S, _>(
             p, body, fade, streaming, style, highlights, crate::copied::current(s),
-            msg_rc.clone(), make_media, &tips, prompt, links.clone(), wrap, hints,
+            msg_rc.clone(), make_media, &tips, prompt, links.clone(), wrap, hints, stream_key,
         );
         (el, row_max_w, row_pl)
     };

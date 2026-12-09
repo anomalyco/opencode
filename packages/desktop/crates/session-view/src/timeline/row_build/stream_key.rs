@@ -1,0 +1,71 @@
+//! Per-view [`StreamSourceKey`] derivation linking `opencode-kit`'s verified `TextAppendProof`
+//! into `rune-kit`'s zero-copy verified-append Markdown streaming cache.
+
+use std::any::TypeId;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use opencode_kit::model::TextAppendProof;
+use rune_kit::markdown::StreamSourceKey;
+
+use crate::TimelineHost;
+
+/// Derives a view-isolated `StreamSourceKey::source_id` for one `(view/pane, session, message, part)`.
+///
+/// Mixes the host type, heap-pinned `MdStore` address (`Rc::as_ptr` — unique per `ViewState` and
+/// move-stable across host moves), `transcript_source_id()`, `timeline_frame()`, and
+/// `(session, message, part, row_key)` so two windows, split panes, or servers rendering the same
+/// part (potentially at different Adaptive Drip reveal lengths) occupy independent `VerifiedCache`
+/// slots and never alternate through `ShorterPrefix`.
+pub(super) fn source_id<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    message: &str,
+    part: usize,
+    row_key: &str,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    TypeId::of::<S>().hash(&mut h);
+    Rc::as_ptr(&s.media_store().markdown).addr().hash(&mut h);
+    s.transcript_source_id().hash(&mut h);
+    s.timeline_frame().hash(&mut h);
+    session.hash(&mut h);
+    message.hash(&mut h);
+    part.hash(&mut h);
+    row_key.hash(&mut h);
+    h.finish()
+}
+
+/// Builds a verified [`StreamSourceKey`] for a live/draining `Part::Text` slice when `proof`
+/// certifies append-only lineage on the backing transcript part.
+///
+/// - Settled non-streaming parts (`!streaming`), missing proofs (`None` on reconnect/rewrite/clone
+///   or non-assistant messages), and out-of-range slices omit the key so `rune-kit` takes the
+///   normal content-checked path.
+/// - Both full unpaced streaming text (`displayed_len == full_len`) and monotonically advancing
+///   Adaptive Drip prefixes (`displayed_len < full_len`) share `proof.epoch`; any rewind within
+///   the same epoch hits `rune-kit`'s `StreamResolution::ShorterPrefix` fallback, and any
+///   transcript replacement advances `proof.epoch` (`EpochMismatch`) or drops `proof` (`None`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn for_text_part<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    message: &str,
+    part: usize,
+    row_key: &str,
+    displayed_len: usize,
+    full_len: usize,
+    streaming: bool,
+    proof: Option<TextAppendProof>,
+) -> Option<StreamSourceKey> {
+    if !streaming {
+        return None;
+    }
+    let proof = proof?;
+    if displayed_len > full_len || proof.prev_len > full_len {
+        return None;
+    }
+    let id = source_id(s, session, message, part, row_key);
+    Some(StreamSourceKey::new(id, proof.epoch.get(), displayed_len))
+}

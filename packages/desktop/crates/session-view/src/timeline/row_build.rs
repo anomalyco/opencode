@@ -6,6 +6,7 @@
 //! its own slice rather than the growing turn's `*end`.
 
 mod pending;
+mod stream_key;
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -80,20 +81,20 @@ impl RowSpec {
     /// (`reply_hover`), the tail being a row of its own under it.
     #[allow(clippy::too_many_arguments)]
     fn text_row<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, mi: usize, part: usize, body: &str, fade: f32, live: bool, pt: f32, footer: bool, scan: Option<TextScan>) -> El {
-        let message = t.messages[mi].id();
-        let prompt = prompt_dir(t, mi);
-        let full_len = body.len();
+        let (message, prompt, full_len) = (t.messages[mi].id(), prompt_dir(t, mi), body.len());
         let paced = s.line_hold().paced(&t.session, message, part);
         let body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
-        let body_scan = text_scan_prefix(scan, (body.len() < full_len).then(|| t.text_append_proof(mi, part)).flatten(), body, full_len);
         let streaming = live || paced.is_some();
+        let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
+        let body_scan = text_scan_prefix(scan, (body.len() < full_len).then_some(proof).flatten(), body, full_len);
+        let stream_key = stream_key::for_text_part(s, &t.session, message, part, &self.key, body.len(), full_len, streaming, proof);
         let reveal = if streaming { fade } else { 0.0 };
         let trim_bottom = rhythm::prose_bottom_trim(body);
         let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| body.contains('`'), |sc| sc.has(FLAG_TICK))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
-        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, streaming, Some(message), prompt, body_scan, &media_skip);
+        let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
         let row = self.wrap_at(s, max_w, pl, col().w_full().pt(pt).child(md_el));
         match reply_hover(t, mi, part, live, footer) {

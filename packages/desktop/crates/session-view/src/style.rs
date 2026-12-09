@@ -498,7 +498,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     code_wrap: CodeWrap,
 ) -> El {
     markdown_styled_wrap_scanned::<S, H>(
-        p, src, fade, streaming, style, highlights, copied, None, || media, chips, tentative, code_links, code_wrap, None,
+        p, src, fade, streaming, style, highlights, copied, None, || media, chips, tentative, code_links, code_wrap, None, None,
     )
 }
 
@@ -518,6 +518,7 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
     code_links: Option<std::rc::Rc<std::collections::HashMap<String, Option<String>>>>,
     code_wrap: CodeWrap,
     hints: Option<MarkdownHints>,
+    stream_key: Option<rune_kit::markdown::StreamSourceKey>,
 ) -> El {
     // Its texts join the timeline's selection group rather than forming one of their own, so
     // a drag runs on out of this reply into the rest of the timeline.
@@ -547,21 +548,20 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
             session: None,
             message: message.or_else(|| media.as_ref().and_then(|m| m.message.clone())),
         };
+        // Only attach `StreamSourceKey` on unmodified, identity-text streaming Markdown so any
+        // host rewrite or `table_fmt` in-place edit falls back cleanly to exact content checks.
+        let verified_key = stream_key.filter(|k| streaming && rewritten.is_none() && !enhanced.is_edited() && k.len == md_src.len());
+        let base = verified_key.map_or_else(|| Markdown::borrowed().streaming(streaming), Markdown::for_stream);
         let mut md = configure_markdown::<S, _>(
-            p, Markdown::new(md_src).streaming(streaming), style, remapped_highlights,
+            p, base, style, remapped_highlights,
             copied, chips.to_vec(), has_session_refs, code_links, code_wrap, link_opts,
         );
-        // Leave `Markdown::new`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
+        // Leave `Markdown`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
         // replies never register word-reveal state (`rune-kit/src/markdown/render/inline.rs:247`).
-        if fade > 0.0 {
-            md = md.reveal(fade);
-        }
+        if fade > 0.0 { md = md.reveal(fade); }
         // Each block reads the way its own words do, code always left to right; until a reply's
         // first words arrive it reads the way its prompt does.
-        let md = match tentative {
-            Some(d) => md.dir_tentative(d),
-            None => md,
-        };
+        if let Some(d) = tentative { md = md.dir_tentative(d); }
         let md = match media {
             Some(m) if has_img => crate::images::markdown_pictures::<S>(p, md, m),
             Some(m) if has_link => {
@@ -571,7 +571,7 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
             }
             _ => md,
         };
-        md.build(&crate::palette::kit(p)).selection_group(false)
+        md.build_str(&crate::palette::kit(p), md_src).selection_group(false)
     };
     if hints.is_some_and(|h| !h.has_pipe) {
         build(&crate::table_fmt::EnhancedView::borrowed(raw_src))
