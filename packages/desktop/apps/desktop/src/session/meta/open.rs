@@ -5,6 +5,13 @@ use crate::pickers::PickerHost as _;
 use crate::tabs::Tab;
 use crate::{App, Route, Source, flag};
 
+/// How [`App::open_with`] commits motion on the frame a route switches to a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenCommit {
+    Settle,
+    KeepMotion,
+}
+
 impl App {
     /// Opens a session: lands at the bottom on the first frame with nothing animating in. It
     /// leaves Settings, as any page the sidebar opens does.
@@ -91,8 +98,14 @@ impl App {
         self.save_tabs();
     }
 
-    /// Commits the input destination immediately; the transcript can still be loading.
+    /// Commits the input destination immediately, settling incoming layout and flights.
     pub(crate) fn open_now(&mut self, id: &str, tx: &mut Tx) {
+        self.open_with(id, OpenCommit::Settle, tx);
+    }
+
+    /// Like [`Self::open_now`], choosing whether to settle (`Settle`, for tab/session switches) or
+    /// preserve the caller's launch/send motion (`KeepMotion`, for `Route::Draft` first-message sends).
+    pub(crate) fn open_with(&mut self, id: &str, commit: OpenCommit, tx: &mut Tx) {
         // What the session's screen draws from plugins is there in its first frame.
         if *self.route != Route::here(id.to_owned()) {
             crate::plugin_host::dormant::wake_for_route(self, id);
@@ -156,7 +169,9 @@ impl App {
             self.touch_project(&pid);
         }
         crate::plugin_host::native::diff::prepare_route(self, id);
-        session_view::jump::settle(self, tx);
+        if commit == OpenCommit::Settle {
+            session_view::jump::settle(self, tx);
+        }
         match &*self.source {
             // A session still starting has nothing to read yet (`new_session.rs`).
             Source::Live { .. } if self.queue.starts.has(id) => {}

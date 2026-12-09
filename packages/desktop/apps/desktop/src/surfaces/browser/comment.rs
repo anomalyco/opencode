@@ -387,7 +387,7 @@ fn step_field(app: &mut App, event: FieldEvent, tx: &mut Tx) -> bool {
 
 fn submit_overlay(app: &mut App, send: bool, tx: &mut Tx) {
     let prev = std::mem::take(&mut app.workspace_panes.browser.overlay.state);
-    let note = match prev {
+    let (note, from) = match prev {
         Overlay::Idle => return,
         Overlay::Commenting { tab_id, url, element, draft, .. } => {
             let live = app
@@ -396,15 +396,16 @@ fn submit_overlay(app: &mut App, send: bool, tx: &mut Tx) {
                 .host
                 .tab(tab_id)
                 .is_some_and(|t| t.url == url);
-            super::comment_describe::element_note(tab_id, &url, &element, live, draft.text.trim())
+            let src = if draft.text.trim().is_empty() { "browser-comment-editor" } else { "browser-comment-field" };
+            (super::comment_describe::element_note(tab_id, &url, &element, live, draft.text.trim()), src)
         }
         Overlay::Noting { tab_id, url, title, draft, .. } => {
-            super::comment_describe::page_note(tab_id, &url, &title, draft.text.trim())
+            (super::comment_describe::page_note(tab_id, &url, &title, draft.text.trim()), "browser-note-field")
         }
     };
     let key = app.quotes_mut().push(note);
     if send {
-        if app.send_comment(key, false, tx).is_some() {
+        if app.send_comment(key, false, Some(from), tx).is_some() {
             app.quotes_mut().remove(key);
         }
     } else if !session_view::style::touch_controls() {

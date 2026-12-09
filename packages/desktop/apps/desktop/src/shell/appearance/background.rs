@@ -207,6 +207,10 @@ impl App {
         }
     }
 
+    pub fn steer_reverted(&mut self, session: &str, id: &str) {
+        self.appearance_state.background.awaiting.remove(&(session.to_owned(), id.to_owned()));
+    }
+
     /// ⌃B and the hint: moves the open session's blocking work, reporting a failure.
     pub fn move_to_background(&mut self, tx: &mut Tx) -> bool {
         let Route::Session { id, .. } = (*self.route).clone() else { return false };

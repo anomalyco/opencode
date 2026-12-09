@@ -47,6 +47,10 @@ impl Runs {
         }
     }
 
+    pub(crate) fn has(&self, session: &str, attempt: Attempt) -> bool {
+        self.0.contains_key(&(session.to_owned(), attempt.0))
+    }
+
     pub(crate) fn insert(&mut self, session: String, attempt: Attempt, run: Arc<Mutex<Run>>) {
         self.0.insert((session, attempt.0), run);
     }
@@ -111,8 +115,7 @@ pub fn execute_rewrite(srv: &Server, task: RewriteTask, on_progress: impl Fn(Que
             srv.rewrite_queue(&session, None, Some(&replace), &abort, &mut progress)
         }
         Operation::Edit(e) => {
-            let id = moved_id(e);
-            srv.steer_edit(&session, &e.original, &id, &e.admission, &abort, &mut progress)
+            srv.steer_edit(&session, &e.original, &e.moved_id, &e.admission, &abort, &mut progress)
         }
         _ => Ok(()),
     };
@@ -133,8 +136,18 @@ pub fn apply_reply(host: &mut dyn QueueHost, reply: QueueReply) {
         QueueReply::Progress { session, attempt, progress } => queue_progress(host, &session, attempt, progress),
         QueueReply::Finished { session, attempt, ok, hidden, why, listed } => {
             host.queue_runs_mut().remove(&session, attempt);
+            let active = host
+                .queue_ops()
+                .get(&session)
+                .and_then(|q| q.running())
+                .filter(|(a, _)| *a == attempt)
+                .map(|(_, o)| o.clone());
+            let had_listed = listed.is_some();
             if let Some(items) = listed {
                 super::inbox_listed(host, &session, &items);
+            }
+            if !ok && let Some(op) = &active {
+                rollback_optimistic_op(host, &session, op, had_listed);
             }
             let now = host.clock();
             let event = if ok { Event::Succeeded { attempt, now } } else { Event::Failed { attempt, hidden, why, now } };
@@ -162,7 +175,15 @@ pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Att
     let ticket = Ticket { kind: TicketKind::Inbox, session: session.to_owned(), attempt: attempt.0 };
     // The write says nothing itself when it can't go: `step_queue`'s one toast does.
     if host.write_quiet(Write::Tracked { ticket, write: Box::new(write) }) != super::Offered::Sent {
-        super::queue_settled(host, session, attempt.0, Err(None));
+        return super::queue_settled(host, session, attempt.0, Err(None));
+    }
+    // Promote `Operation::Steer` into the timeline on Frame 0 so `tx.launch_gated` mounts its
+    // target immediately; `rollback_optimistic_op` reverts to `Delivery::Queue` if refused.
+    if let Operation::Steer { id } = &operation {
+        if let Some(inbox) = host.inboxes_mut().get_mut(session) {
+            inbox.set_delivery(id, Delivery::Steer);
+        }
+        host.on_steered(session, id);
     }
 }
 
@@ -177,6 +198,11 @@ fn run_rewrite(host: &mut dyn QueueHost, session: &str, attempt: Attempt, operat
         let now = host.clock();
         host.spawn_queue_job(QueueJob::DeferFailed { session: session.to_owned(), attempt, now });
         return;
+    }
+    if let Operation::Edit(e) = &operation
+        && e.delivery == Delivery::Steer
+    {
+        optimistic_steer_edit(host, session, e, false);
     }
     let run = Arc::new(Mutex::new(Run::default()));
     let abort = run.lock().unwrap_or_else(std::sync::PoisonError::into_inner).abort.clone();
@@ -195,7 +221,7 @@ fn queue_progress(host: &mut dyn QueueHost, session: &str, attempt: Attempt, pro
                 .get(session)
                 .and_then(|q| q.running())
                 .and_then(|(a, o)| match o {
-                    Operation::Edit(e) if a == attempt && e.delivery == Delivery::Steer => Some(moved_id(e)),
+                    Operation::Edit(e) if a == attempt && e.delivery == Delivery::Steer => Some(e.moved_id.clone()),
                     _ => None,
                 });
             if let Some(id) = steered_id {
@@ -237,25 +263,76 @@ fn fixture_rewrite(host: &mut dyn QueueHost, session: &str, operation: &Operatio
                 }
                 inbox.items.extend(queued);
             }
-            Operation::Edit(e) => {
+            Operation::Edit(e) if e.delivery == Delivery::Queue => {
                 if let Some(item) = inbox.items.iter_mut().find(|i| i.id == e.original) {
                     item.text.clone_from(&e.text);
                     item.files.clone_from(&e.prompt.files);
                     item.delivery = e.delivery;
                 }
-                if e.delivery == Delivery::Steer {
-                    steered_id = Some(e.original.clone());
-                }
+            }
+            Operation::Edit(e) => {
+                steered_id = Some(e.as_ref().clone());
             }
             _ => {}
         }
     }
-    if let Some(id) = steered_id {
-        host.on_steered(session, &id);
+    if let Some(e) = steered_id {
+        optimistic_steer_edit(host, session, &e, true);
     }
 }
 
-/// The id a steered edit's replacement goes under.
-fn moved_id(e: &EditOp) -> String {
-    e.moved.iter().find(|(o, _)| *o == e.original).map_or_else(opencode_kit::client::message_id, |(_, n)| n.clone())
+fn optimistic_steer_edit(host: &mut dyn QueueHost, session: &str, e: &EditOp, remove_original: bool) {
+    let id = &e.moved_id;
+    opencode_kit::model::set_user_files(id, e.prompt.files.clone());
+    opencode_kit::mention::set_user_path_attachments(id, e.prompt.paths.clone());
+    let comments = opencode_kit::model::user_comments(&e.original).to_vec();
+    if !comments.is_empty() {
+        opencode_kit::model::set_user_comments(id, comments);
+    }
+    {
+        let inbox = host.inboxes_mut().entry(session.to_owned()).or_default();
+        if remove_original {
+            inbox.remove(&e.original);
+        }
+        inbox.upsert(InboxItem {
+            id: id.clone(),
+            text: e.text.clone(),
+            delivery: Delivery::Steer,
+            files: e.prompt.files.clone(),
+        });
+    }
+    host.on_steered(session, id);
+}
+
+pub(super) fn rollback_optimistic_op(
+    host: &mut dyn QueueHost,
+    session: &str,
+    op: &Operation,
+    keep_listed: bool,
+) {
+    match op {
+        Operation::Steer { id } if !keep_listed => {
+            if let Some(inbox) = host.inboxes_mut().get_mut(session) {
+                inbox.set_delivery(id, Delivery::Queue);
+            }
+            if !host.transcripts().get(session).is_some_and(|t| t.contains_id(id)) {
+                host.on_steer_reverted(session, id);
+            }
+        }
+        Operation::Edit(e) if e.delivery == Delivery::Steer && !e.admitted => {
+            let id = e.moved_id.clone();
+            if !keep_listed && let Some(inbox) = host.inboxes_mut().get_mut(session) {
+                inbox.remove(&id);
+            }
+            let still_present = host.transcripts().get(session).is_some_and(|t| t.contains_id(&id))
+                || host.inboxes().get(session).is_some_and(|ib| ib.items.iter().any(|i| i.id == id));
+            if !still_present {
+                opencode_kit::model::set_user_files(&id, Vec::new());
+                opencode_kit::mention::set_user_path_attachments(&id, Vec::new());
+                opencode_kit::model::set_user_comments(&id, Vec::new());
+                host.on_steer_reverted(session, &id);
+            }
+        }
+        _ => {}
+    }
 }

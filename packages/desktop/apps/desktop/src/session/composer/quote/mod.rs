@@ -45,12 +45,12 @@ impl QuoteHost for App {
             && self.opening.is_none()
     }
 
-    fn send_quote(&mut self, key: u64, tx: &mut Tx) -> Option<Option<String>> {
-        App::send_quote(self, key, tx)
+    fn send_quote(&mut self, key: u64, from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
+        App::send_quote(self, key, from, tx)
     }
 
-    fn send_comment(&mut self, key: u64, tx: &mut Tx) -> Option<Option<String>> {
-        App::send_comment(self, key, false, tx)
+    fn send_comment(&mut self, key: u64, from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
+        App::send_comment(self, key, false, from, tx)
     }
 
     fn quote_send_result(&self, id: &str) -> Option<SendResult> {

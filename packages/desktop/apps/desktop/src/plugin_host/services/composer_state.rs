@@ -429,7 +429,7 @@ pub fn apply_send_attachment(app: &mut App, plugin: &str, id: String, tx: &mut T
         .and_then(|q| q.comment.file())
         .and_then(|f| f.id.clone());
     tx.instant();
-    if app.send_comment(key, false, tx).is_some() {
+    if app.send_comment(key, false, None, tx).is_some() {
         if let (Some(lc_id), Some(sid)) = (linked_lc_id, app.active_session_id().map(str::to_owned)) {
             crate::line_comments::remove_line_comment(app, &sid, &lc_id);
         }

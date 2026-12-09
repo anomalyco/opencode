@@ -217,9 +217,9 @@ fn on_grip_drag(host: &mut dyn LineCommentsHost, spot: &Spot, height: f32, d: &D
     }
 }
 
-fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
+fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
     session_view::style::field(&draft.text, style)
-        .key("line-comment-field")
+        .key(spot.field_key())
         .label_static(opencode_i18n::t!("ui.lineComment.submit"))
         .color(p.text)
         .w_full()
@@ -238,7 +238,7 @@ fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, draft: &Draft, style:
 fn field_input<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
     let mention = spot.surface != Surface::Review;
     let (edit, change, key) = (spot.clone(), spot.clone(), spot.clone());
-    field_input_shell(s, p, draft, style, placeholder)
+    field_input_shell(s, p, spot, draft, style, placeholder)
         .on_edit(move |s: &mut H| on_edit_draft(s, &edit))
         .on_input_change(move |s: &mut H, tx: &mut Tx| on_input_change(s, &change, mention, tx))
         .on_input_key(move |s: &mut H, ev, tx| on_input_key(s, &key, ev, tx))

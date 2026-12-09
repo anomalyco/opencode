@@ -78,15 +78,15 @@ pub trait QuoteHost: opencode_kernel::AppEnv {
     /// - `None` when nothing went (immediate failure),
     /// - `Some(None)` when it went locally with no server prompt id to wait on (fixture/story),
     /// - `Some(Some(id))` when it went out under prompt id `id` (settled via [`send_result`]).
-    fn send_quote(&mut self, key: u64, tx: &mut Tx) -> Option<Option<String>> {
-        let _ = (key, tx);
+    fn send_quote(&mut self, key: u64, from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
+        let _ = (key, from, tx);
         None
     }
 
     /// Sends a standalone browser, file, or review comment using the composer's default delivery
     /// (Send when idle; Steer or Queue matching the user's follow-up setting when busy; `UP-137`).
-    fn send_comment(&mut self, key: u64, tx: &mut Tx) -> Option<Option<String>> {
-        let _ = (key, tx);
+    fn send_comment(&mut self, key: u64, from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
+        let _ = (key, from, tx);
         None
     }
 

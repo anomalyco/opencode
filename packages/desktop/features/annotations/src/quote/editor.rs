@@ -136,10 +136,11 @@ fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
     };
     for effect in effects {
         let comment::Effect::Send { attempt, key, comment } = effect;
+        let from = if comment.trim().is_empty() { "quote-comment" } else { "quote-comment-field" };
         if let Some(quote) = host.quotes_mut().items.iter_mut().find(|q| q.key == key).and_then(|q| q.comment.quote_mut()) {
             quote.comment = Some(comment);
         }
-        let result = match host.send_quote(key, tx) {
+        let result = match host.send_quote(key, Some(from), tx) {
             None => Some(SendResult::Failed),
             Some(None) => Some(SendResult::Accepted),
             Some(Some(id)) => {
@@ -553,7 +554,7 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
         .stable_gutter()
         .build::<H>(p, col().w_full().min_h(20.0).max_h(160.0), field);
     let mentions = mention_rows::<H>(p, &f.mention, Rc::new(|s: &mut H, e: FieldEvent, tx: &mut Tx| on_field_event(s, e, tx)));
-    let field_col = col().key("line-comment-field").grow(1.0).shrink().min_w(0.0).child(input).children(mentions);
+    let field_col = col().key("quote-editor-field").grow(1.0).shrink().min_w(0.0).child(input).children(mentions);
     let (action_el, enabled) = action_shell(s, p, draft.text.trim().is_empty(), f.alternate, sending, key);
     let action = if enabled {
         action_el.on_press(|s: &mut H, tx: &mut Tx| on_action_press(s, tx))

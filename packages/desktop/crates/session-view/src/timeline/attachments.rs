@@ -52,7 +52,7 @@ fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<
     let (w, h) = THUMB;
     let ring = el().key("ring").absolute(0.0, 0.0).size(w, h).radius(6.0).box_shadow(Pal::ring_in(p.border)).inert();
     let tile = el().key(key.clone()).label(f.name.clone()).size(w, h).radius(6.0).fill(p.layer2);
-    match image {
+    let inner = match image {
         Some(img) => {
             let thumb = tile.pixels_fit(img.pixels(), SurfaceFit::Fill).child(ring);
             let held = el().key(format!("{key}-held")).size(w, h);
@@ -71,7 +71,15 @@ fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<
                 .child(icon(&OUTLINE_PHOTO, 20.0).color(p.icon_faint))
                 .child(ring)
         }
-    }
+    };
+    let shell = el().key(format!("thumb-flight-{i}")).size(w, h).radius(6.0);
+    let shell = match s.working_state().fades.launched_epoch(message) {
+        Some(epoch) => shell
+            .matched(format!("composer-att-{epoch}-{}", crate::images::identity(f)))
+            .matched_motion(opencode_ui::roll::SLIDE),
+        None => shell,
+    };
+    shell.child(inner)
 }
 
 /// Anything else: its card, titled by its file name with its type under it, that shows the

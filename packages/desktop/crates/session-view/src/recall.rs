@@ -159,6 +159,15 @@ impl Marks {
         (vh > 0.0).then_some(vh)
     }
 
+    /// Whether the drawn `stack` bottom (plus `reserve` points for extra rows added ahead of the
+    /// destination bubble) sits within `overscan_vp` viewports below `view`'s bottom, so newly
+    /// appended tail rows mount in `commit_for` without widening `virtual_overscan`.
+    pub fn tail_in_overscan(&self, overscan_vp: f32, reserve: f32) -> bool {
+        let [_, vy, _, vh] = self.view.get();
+        let [_, sy, _, sh] = self.stack.get();
+        vh > 0.0 && sh > 0.0 && (sy + sh) + reserve <= (vy + vh) + overscan_vp * vh
+    }
+
     /// Records the first mounted step key for staged tall-group `group_key`.
     pub fn set_tail_anchor(&self, group_key: &str, step_key: &str) {
         let mut anchors = self.tail_anchors.borrow_mut();

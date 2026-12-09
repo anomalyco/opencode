@@ -34,6 +34,8 @@ pub const UNDO_DOUBT_SECS: f64 = 60.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditOp {
     pub original: String,
+    /// Minted replacement inbox id for `original`, fixed once at confirm time.
+    pub moved_id: String,
     pub delivery: Delivery,
     /// The composer's content, which a failure hands back.
     pub prompt: Draft,
@@ -91,9 +93,15 @@ impl Operation {
         }
     }
 
-    /// The strip hides its row while it runs or waits.
-    fn hides(&self) -> bool {
-        matches!(self, Operation::Steer { .. } | Operation::Remove { .. })
+    /// Removals leave the strip immediately; steers hide only once active (or already admitted) so
+    /// a steer waiting in `pending` stays visible in the strip until promoted onto the timeline.
+    fn hides(&self, active: bool) -> bool {
+        match self {
+            Operation::Remove { .. } => true,
+            Operation::Steer { .. } => active,
+            Operation::Edit(e) if e.delivery == Delivery::Steer => active || e.admitted,
+            _ => false,
+        }
     }
 
     /// Leaves the composer free, so a row can be edited while it runs (`isConcurrent`).
@@ -117,8 +125,6 @@ pub struct Active {
     pub operation: Operation,
     due: Option<f64>,
 }
-
-
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum State {
@@ -332,7 +338,8 @@ impl Queue {
     /// dropped.
     pub fn rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
         let operations: Vec<&Operation> = self.operations().collect();
-        let hidden: Vec<&str> = self.gone.iter().map(|(g, _)| g.as_str()).chain(operations.iter().filter(|o| o.hides()).map(|o| o.id())).collect();
+        let has_active = self.active().is_some();
+        let hidden: Vec<&str> = self.gone.iter().map(|(g, _)| g.as_str()).chain(operations.iter().enumerate().filter(|(k, o)| o.hides(has_active && *k == 0)).map(|(_, o)| o.id())).collect();
         let edits: Vec<&EditOp> = operations.iter().filter_map(|o| if let Operation::Edit(e) = o { Some(&**e) } else { None }).collect();
         let queued: Vec<&&InboxItem> = items.iter().filter(|i| !hidden.contains(&i.id.as_str())).collect();
         let listed = |id: &str| queued.iter().any(|i| i.id == id);
@@ -342,11 +349,8 @@ impl Queue {
             .filter_map(|item| {
                 let id = item.id.as_str();
                 // A re-admitted copy stays hidden while the row it replaces is listed, so the strip
-                // keeps its order; a steered edit leaves the strip once the server admits it.
+                // keeps its order; an active steered edit's original is hidden by `Operation::hides`.
                 if moves.iter().any(|(old, next)| next == id && listed(old)) {
-                    return None;
-                }
-                if edits.iter().any(|e| e.original == id && e.admitted && e.delivery == Delivery::Steer) {
                     return None;
                 }
                 let edit = edits.iter().rev().find(|e| e.original == id || e.moved.iter().any(|(o, n)| *o == e.original && n == id));
@@ -355,10 +359,12 @@ impl Queue {
                     |e| {
                         let base = label(item);
                         let quotes = if e.text.is_empty() { 0 } else { base.quotes + usize::from(base.preview.is_some()) };
-                        RowLabel { text: e.text.clone(), preview: None, quotes, files: e.files }
+                        RowLabel { text: e.text.clone(), preview: None, quotes, files: e.files, comments: base.comments }
                     },
                 );
-                Some(l.into_row(id.to_owned(), moves.iter().any(|(old, next)| old == id || next == id)))
+                let pending = moves.iter().any(|(old, next)| old == id || next == id)
+                    || operations.iter().any(|o| matches!(o, Operation::Steer { id: sid } if sid == id));
+                Some(l.into_row(id.to_owned(), pending))
             })
             .collect();
         match self.active().map(|a| &a.operation) {
@@ -434,6 +440,9 @@ impl Queue {
             }
             Event::Moved { attempt, moved } => {
                 if let Some(Operation::Edit(e)) = self.current_mut(attempt) {
+                    if let Some((_, n)) = moved.iter().find(|(o, _)| *o == e.original) {
+                        e.moved_id.clone_from(n);
+                    }
                     e.moved = moved;
                 } else if let Some(Operation::Reorder { moved: m, .. }) = self.current_mut(attempt) {
                     *m = moved;
@@ -480,20 +489,28 @@ impl Queue {
 
     fn synced(&mut self, ids: &[String], show: Option<&str>) -> Effects<Effect> {
         self.gone.retain(|(g, _)| ids.contains(g) && show != Some(g.as_str()));
-        // A replacement in flight can continue a finished one's chain.
+        // A replacement in flight (including an optimistic steer not listed in `queued()`) can
+        // continue a finished edit/reorder chain and must stay intact across mid-flight syncs.
+        let in_steer = |t: &str| {
+            self.operations().any(|op| match op {
+                Operation::Steer { id } => id == t,
+                Operation::Edit(e) if e.delivery == Delivery::Steer => e.original == t || e.moved_id == t || e.moved.iter().any(|(o, n)| o == t || n == t),
+                _ => false,
+            })
+        };
         let chains = self.moved();
         let reaches = |start: &str| {
             let mut at = start;
             for _ in 0..chains.len() {
                 match chains.iter().find(|(o, _)| o == at) {
-                    Some((_, next)) if ids.contains(next) => return true,
+                    Some((_, next)) if ids.contains(next) || in_steer(next) => return true,
                     Some((_, next)) => at = next,
                     None => return false,
                 }
             }
             false
         };
-        let kept: Vec<(String, String)> = self.moved.iter().filter(|(_, next)| ids.contains(next) || reaches(next)).cloned().collect();
+        let kept: Vec<(String, String)> = self.moved.iter().filter(|(_, next)| ids.contains(next) || in_steer(next) || reaches(next)).cloned().collect();
         self.moved = kept;
         let Some(edit) = self.edit().filter(|e| !ids.contains(&e.id)) else { return Effects::none() };
         // The server delivered or cancelled the prompt being edited: the composer gets its
@@ -506,17 +523,10 @@ impl Queue {
     fn start_edit(&mut self, id: String, reverted: bool, draft: Draft, loaded: Draft, rows: &[Row]) -> Effects<Effect> {
         // Other rows stay editable while an edit, steer or removal runs; the row it's changing
         // ignores clicks and shows pending until the server catches up.
-        if self.active().is_some_and(|a| !a.operation.concurrent()) || !rows.iter().any(|r| r.id == id && !r.pending) {
-            return Effects::none();
-        }
-        // Re-admitting a queued prompt commits a staged revert, which drops every prompt queued
-        // after its boundary.
-        if reverted {
-            return Effects::one(Effect::Reverted);
-        }
-        if self.editing() == Some(id.as_str()) {
-            return Effects::none();
-        }
+        if self.active().is_some_and(|a| !a.operation.concurrent()) || !rows.iter().any(|r| r.id == id && !r.pending) { return Effects::none(); }
+        // Re-admitting a queued prompt commits a staged revert, dropping prompts after its boundary.
+        if reverted { return Effects::one(Effect::Reverted); }
+        if self.editing() == Some(id.as_str()) { return Effects::none(); }
         let stash = self.edit().map_or(draft, |e| e.stash.clone());
         let edit = Edit { id, loaded: loaded.clone(), draft: loaded.clone(), stash };
         self.state = match std::mem::take(&mut self.state) {
@@ -530,10 +540,7 @@ impl Queue {
         let (edit, next) = match std::mem::take(&mut self.state) {
             State::Editing { edit } => (edit, State::Idle),
             State::EditingWhileMutating { edit, active, pending } => (edit, State::Mutating { active, pending }),
-            other => {
-                self.state = other;
-                return None;
-            }
+            other => { self.state = other; return None; }
         };
         self.state = next;
         Some(edit)
@@ -568,10 +575,12 @@ impl Queue {
             (Delivery::Queue, Some(at)) => rows[at + 1..].iter().collect(),
             _ => Vec::new(),
         };
-        let moved = std::iter::once(edit.id.clone()).chain(after.iter().map(|r| r.id.clone())).zip(ids).collect();
+        let mut ids = ids.into_iter();
+        let moved_id = ids.next().unwrap_or_else(opencode_kit::client::message_id);
+        let moved = std::iter::once((edit.id.clone(), moved_id.clone())).chain(after.iter().map(|r| r.id.clone()).zip(ids)).collect();
         let text = prompt.entry.text.trim().to_owned();
         let files = prompt.files.len() + prompt.paths.len();
-        let op = EditOp { original: edit.id, delivery, prompt, admission, text, files, moved, admitted: false };
+        let op = EditOp { original: edit.id, moved_id, delivery, prompt, admission, text, files, moved, admitted: false };
         effects.extend(self.enqueue(Operation::Edit(Box::new(op)), base_rows, now));
         effects
     }
@@ -763,18 +772,7 @@ impl Queue {
 
 /// Target index for moving `id` ahead of queued prompts, immediately after any still-queued `after` IDs.
 fn after_index(rows: &[Row], id: &str, after: &[String]) -> usize {
-    let mut at = 0;
-    let mut k = 0;
-    for r in rows {
-        if r.id == id {
-            continue;
-        }
-        k += 1;
-        if after.iter().any(|a| a == &r.id) {
-            at = k;
-        }
-    }
-    at
+    rows.iter().filter(|r| r.id != id).enumerate().fold(0, |at, (k, r)| if after.iter().any(|a| a == &r.id) { k + 1 } else { at })
 }
 
 /// Turns a waiting [`Operation::First`] into an active [`Operation::Reorder`] against `base_rows`.
@@ -787,5 +785,3 @@ fn activate(operation: Operation, base_rows: &[Row]) -> Operation {
     }
     Operation::Reorder { kind: ReorderKind::First { id, after }, rows, moved: Vec::new() }
 }
-
-

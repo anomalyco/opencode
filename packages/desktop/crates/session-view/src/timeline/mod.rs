@@ -270,6 +270,8 @@ pub fn turn_of(t: &Transcript, message: usize) -> (usize, usize) {
 /// composer gap. The run's turn's tail (`tail::turn_tail`) holds the Working lane, and
 /// activity pills float inside the rest so they never push rows above or double-count the lane.
 const TAIL: f32 = 92.0;
+/// Viewport multiplier kept mounted either side of the timeline's virtual window.
+pub(crate) const BOTTOM_OVERSCAN: f32 = 0.5;
 
 /// The timeline, running down to the composer under the pills' `lane` (`jump::over`): at its end
 /// its last row stands over the lane, clear of the fade into the composer. A session `header`
@@ -402,7 +404,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
             // Rune's generic pinned-list default forces at least 32 rows to mount. A chat
             // row can be many screens of Markdown, making every tab visit shape and lay out
             // dozens of invisible replies. Use a viewport budget instead, including at end.
-            .virtual_overscan(0.5, 0.25)
+            .virtual_overscan(BOTTOM_OVERSCAN, 0.25)
             // Switching back starts from the heights this tab already drew, rather than
             // mounting a screenful of 80 pt estimates that may each be 2,000 pt replies.
             .virtual_row_heights(move |s: &S, i| s.with_transcript(&height_id, |t| {

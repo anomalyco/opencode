@@ -228,6 +228,50 @@ pub fn push_unique(list: &mut Vec<Attachment>, a: Attachment) -> bool {
     true
 }
 
+/// Launches prompt `local`'s text bubble (when present) and text-bearing attachment cards from the
+/// composer into the timeline, while pairing image thumbnails across the bumped `Fades::launch`
+/// epoch for `El::matched` morphing.
+pub(super) fn launch_prompt<S: crate::TimelineHost>(
+    s: &mut S,
+    session: &str,
+    local: &str,
+    from: &str,
+    tx: &mut Tx,
+) {
+    let gate = s.working_state().fades.launch(local);
+    let refs = opencode_kit::mention::user_path_attachments(local);
+    for (i, r) in refs.iter().enumerate() {
+        tx.launch_gated(
+            format!("attachments-strip/path-{}", r.path),
+            format!("ui-{local}/attachments/ref-{i}"),
+            gate.clone(),
+        );
+    }
+    let files = opencode_kit::model::user_files(local);
+    for (i, f) in files.iter().enumerate().filter(|(_, f)| !f.is_image()) {
+        tx.launch_gated(
+            format!("attachments-strip/chip-{}", identity(f)),
+            format!("ui-{local}/attachments/file-{i}"),
+            gate.clone(),
+        );
+    }
+    let has_text = s
+        .with_transcript(session, |t| {
+            t.messages.iter().rev().find(|m| m.id() == local).is_some_and(|m| match m {
+                Message::User { text, .. } => !text.trim().is_empty(),
+                _ => false,
+            })
+        })
+        .unwrap_or(false)
+        || s.inbox_for(session)
+            .and_then(|i| i.items.iter().find(|i| i.id == local))
+            .is_some_and(|i| !i.text.trim().is_empty());
+    let has_bubble = has_text || !opencode_kit::model::user_comments(local).is_empty() || (refs.is_empty() && files.is_empty());
+    if has_bubble {
+        tx.launch_gated(from, format!("u-{local}/bubble"), gate);
+    }
+}
+
 /// Settles local prompt echoes against freshly fetched server messages.
 pub fn reconcile(echoes: &mut Vec<(String, String, String)>, t: &mut Transcript, fresh: &[Message]) {
     echoes.retain(|(session, id, body)| {
@@ -263,6 +307,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     }
     let active_att = s.composer_active_attachment();
     let alt_held = s.composer_alt_held();
+    let att_epoch = s.working_state().fades.launches();
     let focus_ring = rune::Shadow { spread: 2.0, color: p.v2.border_focus, ..rune::Shadow::default() };
     let mut r = row().key("attachments-strip").px(8.0).pt(8.0).pb(4.0).gap(8.0).children(quotes);
     for f in files {
@@ -289,20 +334,33 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                             .box_shadow(Pal::ring_in(p.border)),
                     );
                 }
-                if alt_held {
+                let inner = if alt_held {
                     let mk = att_key.clone();
-                    (
-                        THUMB.0,
-                        thumb.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
-                            s.composer_mention_attachment(&mk, tx);
-                        }),
-                    )
+                    thumb.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
+                        s.composer_mention_attachment(&mk, tx);
+                    })
                 } else {
                     let held = el().key("held").size(THUMB.0, THUMB.1);
-                    (THUMB.0, opens(s, thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img, None))
-                }
+                    opens(s, thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img, None)
+                };
+                (
+                    THUMB.0,
+                    el().key("thumb-flight")
+                        .size(THUMB.0, THUMB.1)
+                        .radius(6.0)
+                        .matched(format!("composer-att-{att_epoch}-{id}"))
+                        .matched_motion(opencode_ui::roll::SLIDE)
+                        .child(inner),
+                )
             }
-            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, el().size(THUMB.0, THUMB.1)),
+            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (
+                THUMB.0,
+                el().key("thumb-flight")
+                    .size(THUMB.0, THUMB.1)
+                    .radius(6.0)
+                    .matched(format!("composer-att-{att_epoch}-{id}"))
+                    .matched_motion(opencode_ui::roll::SLIDE),
+            ),
             None => {
                 let mut c = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
                 if alt_held {

@@ -100,6 +100,12 @@ impl Fades {
     pub fn launched(&self, prompt: &str) -> bool {
         self.launched.borrow().prompt == prompt
     }
+    /// Takeoff epoch for `prompt` when it is the active launched prompt, pairing composer and
+    /// timeline `El::matched` image thumbnails without colliding across consecutive turns.
+    pub fn launched_epoch(&self, prompt: &str) -> Option<u64> {
+        let l = self.launched.borrow();
+        (l.prompt == prompt).then(|| l.count.saturating_sub(1))
+    }
     /// Bumps the status-line match epoch without holding [`Self::pending_gate`]: for a
     /// scrolled-up submit that cuts the timeline straight to the bottom while the composer
     /// shrinks smoothly.

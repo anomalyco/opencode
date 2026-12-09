@@ -322,7 +322,7 @@ impl App {
             self.queue.starts.cancelled.remove(id);
             self.queue.starts.starts.insert(id.to_owned(), Start::Creating { directory, draft, created: false, held, reconcile: Reconcile::Idle, due });
         }
-        self.open_now(id, tx);
+        self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
     }
 
     /// Send on the new-session page, live: the session shows and its start runs its phases,
@@ -349,7 +349,7 @@ impl App {
             let due = *self.clock + SESSION_SECS;
             self.queue.starts.cancelled.remove(id);
             self.queue.starts.starts.insert(id.to_owned(), Start::Creating { directory, draft, created: false, held: Some(held), reconcile: Reconcile::Idle, due });
-            self.open_now(id, tx);
+            self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
             return true;
         }
         // Its row first: a start that has to wait keeps its words in the outbox from now on.
@@ -362,10 +362,10 @@ impl App {
         }
         let draft = self.prepare_start(id, &directory);
         let now = *self.clock;
-        // Register in `queue.starts` before `open_now` so `open_now`'s pending-start guard skips
+        // Register in `queue.starts` before `open_with` so its pending-start guard skips
         // server reads while the worktree or MCP setup is still running.
         let effects = self.queue.starts.step(id, Event::Begin { place, draft, held, toggling, now });
-        self.open_now(id, tx);
+        self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
         self.start_effects(id, effects, tx);
         true
     }

@@ -164,11 +164,28 @@ fn edit_first_queued(host: &mut dyn QueueHost) -> bool {
     edit_queued(host, &id, &first.id)
 }
 
+/// Destination mounted on Frame 0 when [`confirm_edit`] closes an open queue edit, so the caller
+/// can launch the composer's words/attachments into the timeline or back into the queue strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfirmedEdit {
+    None,
+    Queued { row_key: String, also_full: bool },
+    Steered { id: String },
+}
+
 /// Return (`queue`) or the other delivery (`steer`) while a queued prompt is open: it goes
 /// back as the composer has it (`edit.confirm`).
-pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) {
-    let Some(session) = host.active_session_id().map(str::to_owned) else { return };
-    let Some(original) = host.queue_ops().get(&session).and_then(|q| q.editing()).map(str::to_owned) else { return };
+pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit {
+    let Some(session) = host.active_session_id().map(str::to_owned) else {
+        return ConfirmedEdit::None;
+    };
+    let Some(original) = host.queue_ops().get(&session).and_then(|q| q.editing()).map(str::to_owned) else {
+        return ConfirmedEdit::None;
+    };
+    let origin = host
+        .queue_ops()
+        .get(&session)
+        .map_or_else(|| original.clone(), |q| q.origin(&original));
     let wire = host.edit_wire();
     let mut refs = host.composer_paths().to_vec();
     for r in &mut refs {
@@ -193,16 +210,46 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) {
             "text": host.inboxes().get(&session).and_then(|i| i.items.iter().find(|i| i.id == original)).map(|i| i.text.clone()).unwrap_or_default()
         })
     });
-    let ids = (0..host.inboxes().get(&session).map_or(0, |i| i.queued().count())).map(|_| message_id()).collect();
+    let ids: Vec<String> = (0..host.inboxes().get(&session).map_or(0, |i| i.queued().count()).max(1))
+        .map(|_| message_id())
+        .collect();
+    let first_new_id = ids.first().cloned();
+    let draft = composer_draft(host);
+    let was_empty = draft.is_empty();
     let event = Event::EditConfirm {
         delivery: if alternate { Delivery::Steer } else { Delivery::Queue },
         reverted: host.has_staged_revert(&session),
-        prompt: composer_draft(host),
+        prompt: draft,
         admission: edited_admission(&session, &payload, &prompt),
         ids,
         now: host.clock(),
     };
     super::step_queue(host, &session, event);
+    if was_empty || host.queue_ops().get(&session).and_then(|q| q.editing()).is_some() {
+        return ConfirmedEdit::None;
+    }
+    if alternate {
+        let is_steered = |cid: &str| {
+            host.inboxes()
+                .get(&session)
+                .is_some_and(|i| i.items.iter().any(|it| it.id == cid && it.delivery == Delivery::Steer))
+        };
+        if let Some(nid) = first_new_id.as_ref().filter(|nid| is_steered(nid)) {
+            return ConfirmedEdit::Steered { id: nid.clone() };
+        }
+        if is_steered(&original) {
+            return ConfirmedEdit::Steered { id: original };
+        }
+    }
+    let current = rows(host, &session);
+    let Some((k, _)) = current.iter().enumerate().find(|(_, r)| {
+        r.id == original || first_new_id.as_deref().is_some_and(|nid| r.id == nid)
+    }) else {
+        return ConfirmedEdit::None;
+    };
+    let parked = !host.queue_can_wait(&session) && k == 0;
+    let also_full = !parked && !opencode_ui::style::hover_none();
+    ConfirmedEdit::Queued { row_key: format!("queued-{origin}"), also_full }
 }
 
 /// Parks an open edit in `session` when its composer swaps out (`show_draft`): saves the user's

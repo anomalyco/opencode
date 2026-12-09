@@ -20,10 +20,10 @@ pub mod restore;
 pub mod run;
 pub mod view;
 
-pub use edit::{base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edit, leave_edits, park_edit, resume_edit, rows};
+pub use edit::{ConfirmedEdit, base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edit, leave_edits, park_edit, resume_edit, rows};
 pub use restore::{Removed, RestoreTask, execute_restore, unwithdraw};
 pub use run::{QueueJob, QueueReply, RewriteTask, Run, Runs, apply_reply, execute_rewrite};
-pub use view::{alternate_hint, alternate_hint_for_room, panel, pending_label, row_key};
+pub use view::{alternate_hint, alternate_hint_for_room, launch_row_steer, panel, pending_label, row_key};
 
 use crate::send_failed::{self, SendFailedHost, Sent, State as SendState};
 use machine::{Effect, Event, Operation, Stage};
@@ -190,6 +190,10 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// Notified when a steer prompt or steered edit is admitted for `session`.
     fn on_steered(&mut self, session: &str, id: &str) {
+        let _ = (session, id);
+    }
+    /// Notified when an optimistic steer or steered edit is rolled back before server admission.
+    fn on_steer_reverted(&mut self, session: &str, id: &str) {
         let _ = (session, id);
     }
     /// Notified when an own user prompt is enqueued via SSE (for recent-session recency).
@@ -466,12 +470,15 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
         if let Operation::Remove { id } | Operation::Undo { id, .. } | Operation::Delete { id } = &active {
             model::set_user_files(id, Vec::new());
         }
-        if let Operation::Steer { id } = &active {
+        if host.is_fixture()
+            && let Operation::Steer { id } = &active
+        {
             host.on_steered(session, id);
         }
         host.on_peer_touch();
         return step_queue(host, session, Event::Succeeded { attempt, now });
     }
+    run::rollback_optimistic_op(host, session, &active, false);
     step_queue(host, session, Event::Failed { attempt, hidden: Vec::new(), why: why.flatten(), now });
 }
 
@@ -486,13 +493,20 @@ pub fn poll_timers(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
         .collect();
     let changed = !due.is_empty();
     for session in due {
-        let (stage, hidden) = match host.queue_ops().get(&session).and_then(|q| q.running()) {
+        let running = host.queue_ops().get(&session).and_then(|q| q.running()).map(|(a, o)| (a, o.clone()));
+        let (stage, hidden) = match &running {
             // An undo's cancel goes out at once, so it waits for its answer (`committed`).
             Some((_, Operation::Undo { .. })) => (Stage::Committed, Vec::new()),
-            Some((attempt, _)) => host.queue_runs().progress(&session, attempt),
+            Some((attempt, _)) => host.queue_runs().progress(&session, *attempt),
             None => (Stage::Running, Vec::new()),
         };
         step_queue(host, &session, Event::Tick { now, stage, hidden });
+        if !matches!(stage, Stage::Committed | Stage::Settled)
+            && let Some((attempt, op)) = running
+            && host.queue_ops().get(&session).and_then(|q| q.running()).is_none_or(|(a, _)| a != attempt)
+        {
+            run::rollback_optimistic_op(host, &session, &op, false);
+        }
     }
     if let Some(next) = host.queue_ops().values().filter_map(machine::Queue::due).reduce(f64::min) {
         tx.wake_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
@@ -585,10 +599,34 @@ pub fn inbox_landed(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value
 
 /// Replaces `sid`'s inbox with a freshly listed server snapshot and reconciles pending sends.
 pub fn inbox_listed(host: &mut dyn QueueHost, sid: &str, rows: &[serde_json::Value]) {
+    let inflight = host.queue_ops().get(sid).and_then(|q| q.running()).map(|(a, o)| (a, o.clone()));
+    let rewrite_live = inflight.as_ref().is_some_and(|(a, _)| host.queue_runs().has(sid, *a));
+    let already_delivered = |id: &str| host.transcripts().get(sid).is_some_and(|t| t.contains_id(id));
+    let mut keep_steer_edit = None;
+    if rewrite_live
+        && let Some((_, Operation::Edit(e))) = &inflight
+        && e.delivery == Delivery::Steer
+    {
+        let id = e.moved_id.clone();
+        if !already_delivered(&id) {
+            keep_steer_edit = Some(InboxItem {
+                id,
+                text: e.text.clone(),
+                delivery: Delivery::Steer,
+                files: e.prompt.files.clone(),
+            });
+        }
+    }
     let dropped: Vec<InboxItem> = {
         let inbox = host.inboxes_mut().entry(sid.to_owned()).or_default();
         let previous = std::mem::take(&mut inbox.items);
         inbox.replace(rows);
+        if let Some((_, Operation::Steer { id })) = &inflight {
+            inbox.set_delivery(id, Delivery::Steer);
+        }
+        if let Some(item) = keep_steer_edit {
+            inbox.upsert(item);
+        }
         previous.into_iter().filter(|o| !inbox.items.iter().any(|i| i.id == o.id)).collect()
     };
     let kept = host.send_failed().map(|sf| sf.unsent().keep_in_inbox(sid, dropped)).unwrap_or_default();
