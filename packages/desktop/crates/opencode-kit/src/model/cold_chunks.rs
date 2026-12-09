@@ -395,11 +395,6 @@ fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
-    zstd::bulk::decompress(bytes, raw_len).ok().filter(|out| out.len() == raw_len)
-}
-
 #[cfg(target_arch = "wasm32")]
 fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {
     use std::io::Write as _;
@@ -408,6 +403,11 @@ fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {
         return ChunkPayload::Compressed(c.into_boxed_slice());
     }
     ChunkPayload::Raw(raw.into_boxed_slice())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    zstd::bulk::decompress(bytes, raw_len).ok().filter(|out| out.len() == raw_len)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -642,13 +642,14 @@ fn write_notice(w: &mut W, Notice { id, kind }: &Notice) {
         }
         NoticeKind::Text(t) => { w.push(6); w.s(t); }
         NoticeKind::Idle => w.push(7),
-        NoticeKind::Job { id, description, script, required } => {
+        NoticeKind::Job { id, description, script, required, body } => {
             w.push(8); w.s(id); w.s(description);
             match script {
                 None => w.push(0), Some(Outcome::Completed) => w.push(1),
                 Some(Outcome::Error) => w.push(2), Some(Outcome::Cancelled) => w.push(3),
             }
             w.b(*required);
+            w.os(body.as_deref());
         }
     }
 }
@@ -673,7 +674,9 @@ fn read_notice(r: &mut R<'_>) -> Option<Notice> {
                 0 => None, 1 => Some(Outcome::Completed), 2 => Some(Outcome::Error), 3 => Some(Outcome::Cancelled),
                 _ => return None,
             };
-            NoticeKind::Job { id, description, script, required: r.b()? }
+            let required = r.b()?;
+            let body = if r.b()? { super::notice::cap_job_body(r.str_slice()?) } else { None };
+            NoticeKind::Job { id, description, script, required, body }
         }
         _ => return None,
     };

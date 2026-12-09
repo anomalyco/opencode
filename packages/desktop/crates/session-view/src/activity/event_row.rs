@@ -299,7 +299,7 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
 
 /// An interactive event row's hover: a quiet fill that comes and goes at once, 6 past its words
 /// each side with a 4 radius, and the shared ring 2 outside it while the keyboard has it. No underline.
-fn hoverable(p: &Pal, row: El) -> El {
+pub(super) fn hoverable(p: &Pal, row: El) -> El {
     row.ml(-6.0).px(6.0).radius(4.0).hover(p.hover).hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
         .focus_default(p)
@@ -467,31 +467,20 @@ fn view_tiles<S: TimelineHost>(
         label.push(words_failed.clone());
         words_failed
     });
-    let mut trigger = row()
-        .key("trigger")
-        .h(28.0)
-        .gap(tiles::TILE_GAP)
-        .center_y()
-        .self_start()
-        .shrink()
-        .min_w(0.0)
-        .transition(rune::Transition::none())
-        .child(slot_el)
-        .child(words);
+    let mut left = row().key("left").gap(tiles::TILE_GAP).center_y().shrink().min_w(0.0).child(words);
     if let Some(fw) = fail_word {
-        trigger = trigger.child(text(fw).key("failed").font(UI.features("'tnum' 1")).color(p.danger).transition(rune::Transition::none()));
+        left = left.child(text(fw).key("failed").font(UI.features("'tnum' 1")).color(p.danger).transition(rune::Transition::none()));
     }
-    if items.is_empty() {
-        trigger = trigger.role("group").label(label.join(" · "));
+    let trigger = if items.is_empty() {
+        tiles::row_line("trigger", slot_el, left, None).role("group").label(label.join(" · "))
     } else {
-        let a = el().key("arrow").w(16.0).h(24.0).center().transition(rune::Transition::none()).child(arrow(p, open));
-        trigger = hoverable(p, trigger)
+        let left = left.child(super::script_notice::disclosure_arrow(p, open, 24.0));
+        tiles::hoverable_row_line(p, "trigger", slot_el, left, None)
             .role("button")
             .label(label.join(" · "))
             .expanded(open)
             .on_press(press)
-            .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
-    }
+    };
     let c = col().w_full().child(trigger);
     let shutting = crate::disclosure::is_shutting(s, key);
     if items.is_empty() || (!open && !shutting) {
@@ -692,25 +681,25 @@ fn subagent_tile<S: TimelineHost>(
         .copied()
         .collect::<Vec<_>>()
         .join(" ");
-    let line = tiles::row_line("subagent-tile", slot_el, left, right)
-        .label(said)
-        .hover_motion(INSTANT, INSTANT);
     let Some(child) = resolved.filter(|_| s.can_open_subagent()) else {
-        return row().w_full().child(line.role("group").hover_group());
+        let line = tiles::row_line("subagent-tile", slot_el, left, right)
+            .label(said)
+            .role("group")
+            .hover_group()
+            .hover_motion(INSTANT, INSTANT);
+        return col().w_full().child(line);
     };
     let (parent, agent) = (session.to_owned(), e.agent.clone().unwrap_or_default());
-    let line = line
+    let line = tiles::hoverable_row_line(p, "subagent-tile", slot_el, left, right)
+        .label(said)
         .role("link")
-        .radius(4.0)
-        .hover_group_focus()
-        .focus_default(p)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if crate::plain_click(tx) {
                 tx.instant();
                 s.open_subagent(&parent, &child, &title, &agent, tx);
             }
         });
-    row().w_full().child(line)
+    col().w_full().child(line)
 }
 
 fn subagent_classic<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -> El {

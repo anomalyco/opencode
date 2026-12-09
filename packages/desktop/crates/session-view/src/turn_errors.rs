@@ -289,7 +289,7 @@ pub fn notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, run: crate::compactio
 
 /// Compact bare-mark notice row rendered inside an expanded `ContextGroup`'s `14 pt` nested rail.
 pub fn grouped_notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
-    notice_classic(s, p, n)
+    notice_classic(s, p, n, &format!("notice-{}", n.id))
 }
 
 /// Like [`notice`], supporting paired agent+model switch dividers (`alongside`) and multi-switch
@@ -298,6 +298,18 @@ pub fn grouped_notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
 pub fn notice_with<S: TimelineHost>(
     s: &S,
     p: &Pal,
+    n: &Notice,
+    alongside: Option<&Notice>,
+    from: Option<&Notice>,
+    run: crate::compaction::Run,
+) -> El {
+    notice_in_row(s, p, &format!("n-{}", n.id), n, alongside, from, run)
+}
+
+pub(crate) fn notice_in_row<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    row_key: &str,
     n: &Notice,
     alongside: Option<&Notice>,
     from: Option<&Notice>,
@@ -326,8 +338,8 @@ pub fn notice_with<S: TimelineHost>(
             let key = format!("ev-{}", n.id);
             let open = s.expanded().contains(&key);
             let events: Vec<_> = crate::activity::events::notice_event(n).into_iter().collect();
-            // The row its trigger draws in (`n-{id}`): a press holds that while the list folds.
-            let hold = format!("n-{}/trigger", n.id);
+            // The row its trigger draws in (`n-{id}` or pending `c-ev-{id}`): a press holds that while the list folds.
+            let hold = format!("{row_key}/trigger");
             crate::activity::event_row::view(
                 s,
                 p,
@@ -335,22 +347,22 @@ pub fn notice_with<S: TimelineHost>(
                 &key,
                 &events,
                 open,
-                crate::disclosure::set::<S>(key.clone(), false, hold.clone()),
-                crate::disclosure::collapse::<S>(key.clone(), false, hold),
+                crate::disclosure::set_in_row::<S>(key.clone(), false, row_key.to_owned(), hold.clone(), 0.0),
+                crate::disclosure::collapse_in_row::<S>(key.clone(), false, row_key.to_owned(), hold, 0.0),
             )
         }
         NoticeKind::Idle => col(),
         NoticeKind::Instructions { .. } | NoticeKind::Restart | NoticeKind::Job { .. } | NoticeKind::Text(_) => {
             if s.timeline_tiles() {
-                notice_tile(s, p, n)
+                notice_tile(s, p, n, row_key)
             } else {
-                notice_classic(s, p, n)
+                notice_classic(s, p, n, row_key)
             }
         }
     }
 }
 
-fn notice_tile<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
+fn notice_tile<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, row_key: &str) -> El {
     use crate::activity::tiles::{self, RightWord, TileKind, TileOpts, TileState};
     let opts = TileOpts::from_knobs(s.knobs(), 0, s.reduced_motion());
     let rule_row = |st: TileState, left: El, right: Option<El>, said: String| {
@@ -377,42 +389,8 @@ fn notice_tile<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
             let left = text(label).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
             rule_row(TileState::Done, left, None, label.to_owned())
         }
-        NoticeKind::Job { id, script: Some(outcome), .. } => {
-            use opencode_kit::model::Outcome;
-            let (st, word, full_label) = match outcome {
-                Outcome::Error => (
-                    TileState::Failed,
-                    Some(RightWord::Alert(opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)),
-                    opencode_i18n::t!("ui.sessionTimeline.notice.failed", actor = "Script"),
-                ),
-                Outcome::Cancelled => (
-                    TileState::Stopped,
-                    Some(RightWord::Status(opencode_i18n::t!("ui.timeline.event.stopped"), p.muted)),
-                    opencode_i18n::t!("ui.sessionTimeline.notice.cancelled", actor = "Script"),
-                ),
-                Outcome::Completed => (
-                    TileState::Done,
-                    None,
-                    opencode_i18n::t!("ui.sessionTimeline.notice.finished", actor = "Script"),
-                ),
-            };
-            let command = script_line(s, id);
-            let words = command.as_ref().map_or_else(|| full_label.clone(), |c| format!("{full_label} {c}"));
-            let left = if let Some(c) = command {
-                let code_font = tiles::CODE_LINE;
-                let line = text(c).key("command").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
-                crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, code_font)
-            } else {
-                let fallback = if word.is_some() {
-                    opencode_i18n::t!("ui.timeline.script.title").to_owned()
-                } else {
-                    full_label
-                };
-                text(fallback).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
-            };
-            let slot_el = tiles::slot(p, opts, TileKind::Script, st);
-            let right = tiles::right_meta(p, word, None, None);
-            tiles::row_line("notice-tile", slot_el, left, right).role("status").label(words)
+        NoticeKind::Job { id, script: Some(outcome), body, .. } => {
+            crate::activity::script_notice::tile(s, p, opts, session_of(s), row_key, n, id, *outcome, body.as_deref())
         }
         NoticeKind::Job { description: t, script: None, required, .. } => {
             let (st, word, ink) = if *required {
@@ -431,7 +409,7 @@ fn notice_tile<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
     }
 }
 
-fn notice_classic<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
+fn notice_classic<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, row_key: &str) -> El {
     let faint_med = |key: &'static str, words: String| text(words).key(key).font(UI_MED).color(p.faint).truncate_fade().shrink().min_w(0.0);
     let faint = |key: &'static str, words: String| text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
     // A notice that only tells leads with a faint bare mark, as the timeline's events do (t1582);
@@ -460,23 +438,8 @@ fn notice_classic<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
         // `yellow-900` in light and `state-fg-warning` in dark, matching `outcomeNoticeColor`),
         // then the script's first line as the activity list names it. Official shows the job's
         // `cm_…` id there, which tells a reader nothing; the id stays out of the row.
-        NoticeKind::Job { id, script: Some(outcome), .. } => {
-            use opencode_kit::model::Outcome;
-            let (label, m, ink) = match outcome {
-                Outcome::Error => (opencode_i18n::t!("ui.sessionTimeline.notice.failed", actor = "Script"), Mark::Failed, p.danger),
-                Outcome::Cancelled => (opencode_i18n::t!("ui.sessionTimeline.notice.cancelled", actor = "Script"), Mark::Stopped, p.cancelled),
-                Outcome::Completed => (opencode_i18n::t!("ui.sessionTimeline.notice.finished", actor = "Script"), Mark::Completed, p.v2.text_code_accent),
-            };
-            let command = script_line(s, id);
-            let words = command.as_ref().map_or_else(|| label.clone(), |c| format!("{label} {c}"));
-            // The label keeps its width; a long command gives way, cut by its fade.
-            let mut kids = vec![text(label).key("label").font(UI_MED).color(ink)];
-            if let Some(c) = command {
-                let code_font = crate::activity::tiles::CODE_LINE;
-                let c = text(c).key("command").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
-                kids.push(crate::style::align_baseline(readable(p, c).shrink().min_w(0.0), UI_MED, code_font));
-            }
-            line(m, &words, kids)
+        NoticeKind::Job { id, script: Some(outcome), body, .. } => {
+            crate::activity::script_notice::classic(s, p, session_of(s), row_key, n, id, *outcome, body.as_deref())
         }
         NoticeKind::Text(t) | NoticeKind::Job { description: t, .. } => line(Mark::Info, t, vec![faint_med("label", t.clone())]),
         _ => col(),
@@ -547,27 +510,6 @@ fn switched_divider<S: TimelineHost>(
         words = words.child(dot("dot")).child(text(effort_label(v)).key("variant").font(UI).color(p.faint));
     }
     crate::compaction::divider_of(s, p, words, run)
-}
-
-/// The first non-blank line of the `execute` call that started script job `id`, on one line, as
-/// the activity list names a running script (`subagents::jobs::scripts`). The notice carries only
-/// the job's id and output; the call that went to the background holds the code, `metadata.jobID`.
-fn script_line<S: TimelineHost>(s: &S, id: &str) -> Option<String> {
-    use opencode_kit::model::{Message, Part};
-    if id.is_empty() {
-        return None;
-    }
-    s.with_transcript(session_of(s), |t| {
-        t.messages.iter().rev().filter_map(|m| match m {
-            Message::Assistant(a) => Some(a),
-            _ => None,
-        }).flat_map(|a| a.parts.iter().rev()).find_map(|p| match p {
-            Part::Tool { name, payload, .. } if name == "execute" && payload.summary().job_id_str() == Some(id) => {
-                payload.summary().input.code_first_line().map(crate::tools::plain::one_line)
-            }
-            _ => None,
-        })
-    }).flatten()
 }
 
 /// The session a notice row draws in: the open one.

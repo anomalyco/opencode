@@ -104,6 +104,23 @@ pub fn present_subagent(
     }
 }
 
+/// Resolved presentation for a finished background Code Mode script notice row under `status`,
+/// matching subagent `Done` / `Failed` / `Stopped` rules across `Today`, `Right label`,
+/// `Inline verb`, and `Check pip`.
+pub fn present_script(
+    p: &Pal,
+    outcome: opencode_kit::model::Outcome,
+    status: TileStatus,
+) -> SubagentPresentation {
+    use opencode_kit::model::Outcome;
+    let stage = match outcome {
+        Outcome::Completed => SubagentStage::Done,
+        Outcome::Error => SubagentStage::Failed,
+        Outcome::Cancelled => SubagentStage::Stopped,
+    };
+    present_subagent(p, stage, status, "")
+}
+
 fn format_duration(ms: i64, running: bool) -> String {
     let ms = ms.max(0);
     if !running && (100..10_000).contains(&ms) && (ms / 100) % 10 != 0 {

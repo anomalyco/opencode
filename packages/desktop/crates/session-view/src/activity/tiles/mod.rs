@@ -13,7 +13,7 @@ use rune::{Color, El, TextStyle, Transition, el, icon, row};
 use rune_knobs::{Knob, Knobs};
 
 pub use icons::{ANTENNA_TWIN_O_14, BOLT_SF_F_14, PROMPT_O_14, SHIELD_CHECK_O_14, glyph_of};
-pub use meta::{RightWord, SubagentPresentation, TimeSpec, present_subagent, right_meta, time_slot};
+pub use meta::{RightWord, SubagentPresentation, TimeSpec, present_script, present_subagent, right_meta, time_slot};
 
 use crate::palette::Pal;
 
@@ -231,12 +231,15 @@ pub fn slot(p: &Pal, opts: TileOpts, kind: TileKind, state: TileState) -> El {
         .children(motion::corner_badge(p, opts, kind, state, top))
 }
 
-/// Full-width standalone event tile row (`slot` + `left` + flexible spacer + optional `right`).
-pub fn row_line(key: &'static str, slot_el: El, left: El, right: Option<El>) -> El {
+/// Symmetric horizontal overhang (pt) for an interactive tile row's hover highlight so the
+/// `22 pt` icon tile sits comfortably inside the tint with zero horizontal layout shift.
+pub const HOVER_INSET: f32 = 6.0;
+pub const HOVER_RADIUS: f32 = 6.0;
+
+fn row_line_raw(key: &'static str, slot_el: El, left: El, right: Option<El>) -> El {
     let mut r = row()
         .key(key)
         .h(ROW_H)
-        .w_full()
         .gap(TILE_GAP)
         .center_y()
         .transition(Transition::none())
@@ -246,4 +249,32 @@ pub fn row_line(key: &'static str, slot_el: El, left: El, right: Option<El>) -> 
         r = r.child(el().grow(1.0)).child(right);
     }
     r
+}
+
+/// Full-width standalone event tile row (`slot` + `left` + flexible spacer + optional `right`).
+pub fn row_line(key: &'static str, slot_el: El, left: El, right: Option<El>) -> El {
+    row_line_raw(key, slot_el, left, right).w_full()
+}
+
+/// Interactive standalone event tile row placed inside `col().w_full()`: omits `.w_full()` so the
+/// symmetric `HOVER_INSET` negative horizontal margins widen the instant `p.hover` highlight across
+/// both edges without shifting the `22 pt` icon tile or trailing metadata.
+pub fn hoverable_row_line(
+    p: &Pal,
+    key: &'static str,
+    slot_el: El,
+    left: El,
+    right: Option<El>,
+) -> El {
+    use crate::focus::FocusExt;
+    row_line_raw(key, slot_el, left, right)
+        .self_stretch()
+        .ml(-HOVER_INSET)
+        .mr(-HOVER_INSET)
+        .px(HOVER_INSET)
+        .radius(HOVER_RADIUS)
+        .hover(p.hover)
+        .hover_group_focus()
+        .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
+        .focus_default(p)
 }

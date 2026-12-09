@@ -107,38 +107,15 @@ const RADIUS: f32 = 6.0;
 /// sections sit inside it, rounded concentrically.
 const RING: f32 = 0.5;
 
-/// Desktop's console card (`ConsoleOutput`, `message-part.css:801-918`): the command over its
-/// result, each with a copy button, scrolling together inside one region capped at [`MAX_H`]
-/// (`bash-scroll`, no scroll bar). The ring stays whole round all four corners, the scroll
-/// viewport clipped concentrically inside it.
-pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<&str>, out: &str) -> El {
+const MAX_JSON_FORMAT_BYTES: usize = 256 * 1024;
+const MAX_SYNTAX_BYTES: usize = 64 * 1024;
+
+fn console_shell(p: &Pal, stack: El) -> El {
     // A terminal reads left to right in any window; its Copy buttons stay at its right.
     // `border: 0.5px solid border-base` (`message-part.css:806`) takes its device pixel in layout, as
     // Chromium's does, so the sections' fills never round onto it at a fractional offset.
     let ring = crate::scroller::border_width(RING);
-    let card = col()
-        .key("console")
-        .dir(rune::Direction::Ltr)
-        .w_full()
-        .max_h(MAX_H + 2.0 * ring)
-        .radius(RADIUS)
-        .border(RING, p.border)
-        .border_layout()
-        .fill(p.bg_base)
-        .hover_group_focus()
-        .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE);
     let inner = (RADIUS - ring).max(0.0);
-    let result = !out.is_empty();
-    let mut stack = col().key("bash-body").w_full();
-    if let Some(cmd) = command {
-        let words = text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
-        stack = stack.child(section(s, p, session, id, Part { name: "command", fill: p.bg_base, label: opencode_i18n::t!("ui.message.copy"), rule: false }, words));
-    }
-    if result {
-        // A line break that ends the output opens no empty line, as in a `pre`.
-        let words = output_view::<S>(p, session, id, out, true);
-        stack = stack.child(section(s, p, session, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule: command.is_some() }, words));
-    }
     // `bash-scroll`: one region at most `MAX_H` tall scrolling command and output together, with
     // no scroll bar (`message-part.css:727-730,815-824`, `tool-renderer.tsx:1988`, `opencode#65785`):
     // click-focusable for keyboard scrolling (`tab_index(-1)`), not a Tab stop, and draws no ring.
@@ -157,7 +134,93 @@ pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command
             .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel")),
         stack,
     );
-    card.child(viewport)
+    col()
+        .key("console")
+        .dir(rune::Direction::Ltr)
+        .w_full()
+        .max_h(MAX_H + 2.0 * ring)
+        .radius(RADIUS)
+        .border(RING, p.border)
+        .border_layout()
+        .fill(p.bg_base)
+        .hover_group_focus()
+        .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE)
+        .child(viewport)
+}
+
+fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &str, limit: usize) -> El {
+    if raw.len() > MAX_SYNTAX_BYTES {
+        return log::visible::<S>(p, raw, TOOL_CODE, p.text, false, 20.0);
+    }
+    let theme = super::diff::syntax(p);
+    let prefix = &raw[..raw.floor_char_boundary(limit.min(raw.len()))];
+    let hl = rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix);
+    text(raw.to_owned()).font(TOOL_CODE).color(p.text).spans(theme.spans(&hl, 0)).wrap_anywhere()
+}
+
+/// Desktop's console card (`ConsoleOutput`, `message-part.css:801-918`): the command over its
+/// result, each with a copy button, scrolling together inside one region capped at [`MAX_H`]
+/// (`bash-scroll`, no scroll bar). The ring stays whole round all four corners, the scroll
+/// viewport clipped concentrically inside it.
+pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<&str>, out: &str) -> El {
+    let mut stack = col().key("bash-body").w_full();
+    if let Some(cmd) = command {
+        let words = text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
+        let (sess, cid) = (session.to_owned(), id.to_owned());
+        let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| c.summary().command().unwrap_or("").to_owned());
+        stack = stack.child(section(s, p, id, Part { name: "command", fill: p.bg_base, label: opencode_i18n::t!("ui.message.copy"), rule: false }, words, copy));
+    }
+    if !out.is_empty() {
+        // A line break that ends the output opens no empty line, as in a `pre`.
+        let words = output_view::<S>(p, session, id, out, true);
+        let (sess, cid) = (session.to_owned(), id.to_owned());
+        let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| super::plain::clean(current_output(s, &c)).into_owned());
+        stack = stack.child(section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule: command.is_some() }, words, copy));
+    }
+    console_shell(p, stack)
+}
+
+/// Reuses [`console`]'s card, hairline border, scroll viewport, and hover-reveal copy buttons
+/// to display an expanded background Code Mode script's JS code over its returned output or error
+/// (with JS/JSON syntax highlighting and JSON pretty-printing from `details`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn script_console<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    session: &str,
+    notice_id: &str,
+    call_id: Option<&str>,
+    code: Option<&str>,
+    result: Option<(&str, bool)>,
+    copy_code: impl Fn(&mut S) -> Option<String> + 'static,
+    copy_result: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
+    let mut stack = col().key("bash-body").w_full();
+    if let Some(src) = code {
+        let words = highlighted_code::<S>(p, src, "js", src.len());
+        stack = stack.child(section(s, p, notice_id, Part { name: "code", fill: p.bg_base, label: opencode_i18n::t!("ui.tool.execute.copyCode"), rule: false }, words, copy_code));
+    }
+    if let Some((raw, is_error)) = result {
+        let (fill, label, words) = if is_error {
+            let tint = opencode_ui::palette::over(p.layer1, p.danger, if p.dark { 0.08 } else { 0.05 });
+            let w = log::visible::<S>(p, raw, TOOL_CODE, p.danger, true, 20.0);
+            (tint, opencode_i18n::t!("ui.toolErrorCard.copyError"), w)
+        } else {
+            let (formatted, json_len) = if raw.len() <= MAX_JSON_FORMAT_BYTES {
+                super::details::format_execute_output(raw)
+            } else {
+                (String::new(), None)
+            };
+            let shown = if formatted.is_empty() { raw } else { formatted.as_str() };
+            let w = match json_len {
+                Some(n) if shown.len() <= MAX_SYNTAX_BYTES => highlighted_code::<S>(p, shown, "json", n),
+                _ => output_view_opt::<S>(p, session, call_id, shown, true),
+            };
+            (p.layer1, opencode_i18n::t!("ui.tool.execute.copyOutput"), w)
+        };
+        stack = stack.child(section(s, p, notice_id, Part { name: "result", fill, label, rule: code.is_some() }, words, copy_result));
+    }
+    console_shell(p, stack)
 }
 
 /// Resolve by identity on a user action; mounting the card never clones a whole raw output.
@@ -181,19 +244,29 @@ pub fn current_output<'a, S: TimelineHost>(s: &'a S, c: &Call<'a>) -> &'a str {
 }
 
 pub fn output_view<S: TimelineHost>(p: &Pal, session: &str, id: &str, raw: &str, shell: bool) -> El {
+    output_view_opt::<S>(p, session, Some(id), raw, shell)
+}
+
+fn output_view_opt<S: TimelineHost>(p: &Pal, session: &str, id: Option<&str>, raw: &str, shell: bool) -> El {
     let (font, ink, lh) = if shell { (TOOL_CODE, p.muted, 20.0) } else { (crate::style::MD, p.text, 22.4) };
     let view = |t: &str| log::visible::<S>(p, t, font, ink, shell, lh);
     match Excerpt::new(raw) {
         Excerpt::Whole(t) => view(t),
         Excerpt::Ends { first, last, bytes } => {
-            let (session, id) = (session.to_owned(), id.to_owned());
-            let save = opencode_i18n::t!("rune.scale.save");
             let notice = opencode_i18n::t!("rune.scale.tooLarge", size = format!("{} B", opencode_i18n::integer(bytes as i64)));
-            col().w_full().padding(12.0).radius(6.0).fill(p.bg_base).border(0.5,p.ring).gap(4.0)
-                .child(row().w_full().gap(8.0).center_y().child(text(notice).font(crate::style::UI).color(p.muted).wrap())
-                    .child(row().key("save-raw").role("button").focusable(true).focus_default(p).label_static(save).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
-                        .on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &id, tx)).child(text(save).font(crate::style::UI_MED).color(p.text))))
-                .child(log::visible::<S>(p, &format!("{first}\n…\n{last}"),font,ink,shell,lh))
+            let mut head = row().w_full().gap(8.0).center_y().child(text(notice).font(crate::style::UI).color(p.muted).wrap());
+            if let Some(id) = id {
+                let (session, id) = (session.to_owned(), id.to_owned());
+                let save = opencode_i18n::t!("rune.scale.save");
+                head = head.child(
+                    row().key("save-raw").role("button").focusable(true).focus_default(p).label_static(save).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
+                        .on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &id, tx))
+                        .child(text(save).font(crate::style::UI_MED).color(p.text)),
+                );
+            }
+            col().w_full().padding(12.0).radius(6.0).fill(p.bg_base).border(0.5, p.ring).gap(4.0)
+                .child(head)
+                .child(view(&format!("{first}\n…\n{last}")))
         }
     }
 }
@@ -228,9 +301,16 @@ struct Part {
 /// One section of the console: its text on its fill, 12 pt in from each edge, and its copy
 /// button 4 pt in from the top right. A backdrop of the section's fill sits behind the button,
 /// fading out to its left, top and bottom, so text under it softens rather than being cut.
-fn section<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, part: Part, words: El) -> El {
+fn section<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    id: &str,
+    part: Part,
+    words: El,
+    copy: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
     let copy_key = format!("copy-tool-{id}-{}", part.name);
-    let (session, id, field_name, fill, label) = (session.to_owned(), id.to_owned(), part.name, part.fill, part.label);
+    let (fill, label) = (part.fill, part.label);
     let done = crate::copied::is_copied(s, &copy_key);
     let button = row()
         .key("copy")
@@ -249,11 +329,10 @@ fn section<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, part: Part,
         .on_press({
             let copy_key = copy_key.clone();
             move |s: &mut S, tx: &mut Tx| {
-                let copied = with_call(s, &session, &id, |c| match field_name {
-                    "command" => c.summary().command().unwrap_or("").to_owned(),
-                    _ => super::plain::clean(current_output(s, &c)).into_owned(),
-                });
-                if let Some(copied) = copied { tx.copy(copied); crate::copied::mark_copied(s, copy_key.clone(), tx); }
+                if let Some(copied) = copy(s) {
+                    tx.copy(copied);
+                    crate::copied::mark_copied(s, copy_key.clone(), tx);
+                }
             }
         })
         .child(crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted));

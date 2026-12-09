@@ -343,8 +343,8 @@ pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut i
         NoticeKind::Finished(Finished { agent, subagent, outcome, data, required, shell, child }) => {
             (agent, subagent, std::mem::discriminant(outcome), data, required, shell, child).hash(h);
         }
-        NoticeKind::Job { id, description, script, required } => {
-            (id, description, script.map(|o| std::mem::discriminant(&o)), required).hash(h);
+        NoticeKind::Job { id, description, script, required, body } => {
+            (id, description, script.map(|o| std::mem::discriminant(&o)), required, body).hash(h);
         }
         NoticeKind::Text(text) => text.hash(h),
     }
@@ -640,7 +640,7 @@ pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, bo
 pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 3], bool);
 pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 3], crate::detail::Detail, [bool; 6], u16);
 pub(super) type SubagentRowStamp = (Option<String>, bool, Option<(u8, Option<i64>, bool)>);
-pub(super) type GroupInnerStamp = (u64, u64, u64);
+pub(super) type GroupInnerStamp = (u64, u64, u64, u64);
 pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, Option<GroupInnerStamp>, u64, u64);
 
 /// Shared memo-key context computed once per [`super::RowSpec::build`] so `TurnText`, `Group`,
@@ -708,6 +708,7 @@ impl<'a> RowMemoContext<'a> {
             (
                 expanded.stamp("r-"),
                 expanded.stamp_parts(gk, ":events:", ""),
+                expanded.stamp("ev-"),
                 s.shell_output_version(),
             )
         });

@@ -499,6 +499,7 @@ fn closing_step<S: TimelineHost>(s: &S, group: &str, steps: &[Step], output_afte
     match steps.first() {
         Some(Step::Thought { msg, index, .. }) => crate::disclosure::is_shutting(s, &format!("r-{msg}-{index}")),
         Some(st) if is_work(st) => crate::disclosure::is_shutting(s, &format!("{group}:events:{}", work_key(st))),
+        Some(Step::Notice(n)) => crate::disclosure::is_shutting(s, &format!("ev-{}", n.id)),
         Some(st) if file_like(st) || matches!(st, Step::Change { .. }) => steps.iter().any(|st| match st {
             Step::Change { msg, script, index, .. } => output_after.get(&crate::tools::script::change_id(msg, script, *index)).is_some_and(|(e, _)| tool(e)),
             _ => st.tool_ref().is_some_and(|t| tool(t.id) || output_after.get(t.id).is_some_and(|(e, _)| tool(e))),

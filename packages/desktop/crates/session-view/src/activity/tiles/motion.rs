@@ -170,13 +170,13 @@ pub(super) fn corner_badge(p: &Pal, opts: TileOpts, kind: TileKind, state: TileS
             )),
             TileRunning::SheenSweep | TileRunning::BorderBreath | TileRunning::Calm => None,
         },
-        TileState::Done if opts.status == TileStatus::CheckPip && kind == TileKind::Subagent => {
+        TileState::Done if opts.status == TileStatus::CheckPip && matches!(kind, TileKind::Subagent | TileKind::Script) => {
             Some(pip_wrap(icon(&DONE_CHECK, PIP).key("done-check").color(p.icon).opacity(0.78)))
         }
         TileState::Updated if opts.status == TileStatus::CheckPip && kind == TileKind::Subagent => {
             Some(pip_wrap(icon(&UPDATE_RING, PIP).key("upd-ring").color(p.icon).opacity(0.78)))
         }
-        TileState::Stopped if opts.status == TileStatus::CheckPip && kind == TileKind::Subagent => {
+        TileState::Stopped if opts.status == TileStatus::CheckPip && matches!(kind, TileKind::Subagent | TileKind::Script) => {
             let sq = el().key("stop-sq").size(5.0, 5.0).radius(1.1).fill(p.icon_muted);
             Some(badge_wrap(p, top, PIP_CENTER, 5.0, 2.2, sq))
         }

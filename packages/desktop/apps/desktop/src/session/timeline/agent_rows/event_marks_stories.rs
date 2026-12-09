@@ -26,6 +26,7 @@ pub const VARIANTS: &[(&str, usize)] = &[
     ("Icon tiles", 5),
     ("Running stack", 6),
     ("Lifecycle & rhythm", 7),
+    ("Script expand", 8),
 ];
 pub const KEYS: &[Trigger] = &[
     replay(open),
@@ -36,6 +37,14 @@ pub const KEYS: &[Trigger] = &[
             tx.instant();
             let next = !s.settings.timeline_tiles();
             s.settings.timeline_tiles = Some(next);
+        },
+    },
+    Trigger {
+        key: 'e',
+        label: "Toggle script expand",
+        run: |s, tx| {
+            tx.instant();
+            session_view::disclosure::toggle_expanded(s, "ev-msg_story_mark_notice_00");
         },
     },
 ];
@@ -138,10 +147,10 @@ fn notices() -> (Vec<Part>, Vec<NoticeKind>) {
         NoticeKind::Moved { directory: "examples/parser".into(), previous: None },
         NoticeKind::Instructions { sources: vec!["AGENTS.md".into()] },
         NoticeKind::Restart,
-        NoticeKind::Job { id: "cm_story_done".into(), description: "Script".into(), script: Some(Outcome::Completed), required: false },
-        NoticeKind::Job { id: "cm_story_fail".into(), description: "Script".into(), script: Some(Outcome::Error), required: true },
-        NoticeKind::Job { id: "cm_story_stop".into(), description: "Script".into(), script: Some(Outcome::Cancelled), required: false },
-        NoticeKind::Job { id: "job_story".into(), description: "Background job reported progress".into(), script: None, required: false },
+        NoticeKind::Job { id: "cm_story_done".into(), description: "Script".into(), script: Some(Outcome::Completed), required: false, body: None },
+        NoticeKind::Job { id: "cm_story_fail".into(), description: "Script".into(), script: Some(Outcome::Error), required: true, body: None },
+        NoticeKind::Job { id: "cm_story_stop".into(), description: "Script".into(), script: Some(Outcome::Cancelled), required: false, body: None },
+        NoticeKind::Job { id: "job_story".into(), description: "Background job reported progress".into(), script: None, required: false, body: None },
         NoticeKind::Text("Session notice".into()),
     ];
     (parts, notices)
@@ -154,7 +163,11 @@ fn script(k: usize, job: &str, code: &str) -> Part {
 }
 
 fn job(id: &str, outcome: Outcome) -> NoticeKind {
-    NoticeKind::Job { id: id.into(), description: "Script".into(), script: Some(outcome), required: outcome == Outcome::Error }
+    NoticeKind::Job { id: id.into(), description: "Script".into(), script: Some(outcome), required: outcome == Outcome::Error, body: None }
+}
+
+fn job_with(id: &str, outcome: Outcome, body: &str) -> NoticeKind {
+    NoticeKind::Job { id: id.into(), description: "Script".into(), script: Some(outcome), required: outcome == Outcome::Error, body: Some(body.into()) }
 }
 
 /// Scripts reporting back, each named by its code's first line: one line, one over several
@@ -169,10 +182,10 @@ fn scripts() -> (Vec<Part>, Vec<NoticeKind>) {
         script(3, "cm_story_stops", "await tools.shell({ command: \"bun run watch\" })"),
     ];
     let notices = vec![
-        job("cm_story_one", Outcome::Completed),
-        job("cm_story_many", Outcome::Completed),
-        job("cm_story_fails", Outcome::Error),
-        job("cm_story_stops", Outcome::Cancelled),
+        job_with("cm_story_one", Outcome::Completed, "0 errors in 1.4s"),
+        job_with("cm_story_many", Outcome::Completed, "{\"files\":6,\"totalLines\":1420}"),
+        job_with("cm_story_fails", Outcome::Error, "Error: test parser::roundtrip failed (exit 101)"),
+        job_with("cm_story_stops", Outcome::Cancelled, "Cancelled by user."),
         job("cm_story_gone", Outcome::Completed),
     ];
     (parts, notices)
@@ -183,7 +196,7 @@ fn scripts() -> (Vec<Part>, Vec<NoticeKind>) {
 fn scripts_grouped(s: &mut App) -> (Vec<Part>, Vec<NoticeKind>) {
     s.timeline_fx.expanded.insert("c-call_story_mark_00".into());
     let parts = vec![script(0, "cm_story_grouped", "const r = await tools.shell({ command: \"bun run typecheck\" })\nreturn r.output")];
-    (parts, vec![job("cm_story_grouped", Outcome::Completed)])
+    (parts, vec![job_with("cm_story_grouped", Outcome::Completed, "typecheck passed (0 errors)")])
 }
 
 fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
@@ -247,8 +260,8 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
         bg_script(18, "cm_tiles_err", r#"await tools.shell({ command: "cargo check -p parser" })"#),
     ];
     let notices = vec![
-        job("cm_tiles_ok", Outcome::Completed),
-        job("cm_tiles_err", Outcome::Error),
+        job_with("cm_tiles_ok", Outcome::Completed, "typecheck passed (0 errors)"),
+        job_with("cm_tiles_err", Outcome::Error, "Error: error[E0425]: cannot find value `tok` in this scope"),
         NoticeKind::Instructions { sources: vec!["AGENTS.md".into()] },
     ];
     (parts, notices)
@@ -404,6 +417,51 @@ fn lifecycle_and_rhythm(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind
     (parts, Vec::new())
 }
 
+/// Interactive hover + expandable finished background Code Mode script showcase alongside
+/// running/completed subagent tiles, a grouped expandable shell row, and failed/stopped/orphan
+/// script notices. Press `e` to expand/collapse the primary script row, `t` to toggle icon tiles.
+fn script_expand(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
+    let base = anchor_now(s);
+    let from = s.session(parent).cloned().unwrap_or_default();
+    push_story_child(s, parent, &from, 40, "explore", "Trace auth token refresh", base - 12_000, None, base);
+    push_story_child(s, parent, &from, 41, "general", "Draft the session-store migration", base - 6_200, Some(base - 2_000), base);
+    s.running.insert(child(40));
+    let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {
+        tool(k, "subagent", status, json!({ "agent": agent, "description": title, "background": true }), metadata)
+    };
+    let bg_script = |k: usize, job_id: &str, code: &str| {
+        let placeholder = format!("Script {job_id} is still running; its result will arrive in this session.");
+        let calls = json!([{ "tool": "read", "status": "completed", "input": { "path": "package.json" } }]);
+        tool(k, "execute", ToolStatus::Completed, json!({ "code": code, "background": true }), json!({ "jobID": job_id, "output": placeholder, "toolCalls": calls }))
+    };
+    let multi_code = concat!(
+        "const [manifest, diff] = await Promise.allSettled([\n",
+        "  tools.read({ path: \"Cargo.toml\" }),\n",
+        "  tools.shell({ command: \"git diff --stat origin/dev\" }),\n",
+        "]);\n",
+        "return {\n",
+        "  manifestOk: manifest.status === \"fulfilled\",\n",
+        "  changedFiles: diff.status === \"fulfilled\" ? 4 : 0,\n",
+        "};",
+    );
+    let parts = vec![
+        sub(40, "explore", "Trace auth token refresh", ToolStatus::Completed, json!({ "sessionID": child(40), "status": "running" })),
+        sub(41, "general", "Draft the session-store migration", ToolStatus::Completed, json!({ "sessionID": child(41), "status": "completed" })),
+        tool(42, "shell", ToolStatus::Completed, json!({ "command": "cargo check -p session-view" }), json!({ "exit": 0 })),
+        tool(43, "shell", ToolStatus::Completed, json!({ "command": "bun run lint" }), json!({ "exit": 0 })),
+        bg_script(44, "cm_expand_ok", multi_code),
+        bg_script(45, "cm_expand_err", "const res = await tools.shell({ command: \"cargo check -p parser\" });\nif (res.exitCode !== 0) throw new Error(res.output);"),
+        bg_script(46, "cm_expand_stop", "await tools.shell({ command: \"bun run watch --filter ui\" });"),
+    ];
+    let notices = vec![
+        job_with("cm_expand_ok", Outcome::Completed, "{\"manifestOk\":true,\"changedFiles\":4,\"durationMs\":1840}"),
+        job_with("cm_expand_err", Outcome::Error, "Error: error[E0308]: mismatched types\n  --> crates/parser/src/expr.rs:142:9\n   | expected `Token`, found `Option<Token>`"),
+        job_with("cm_expand_stop", Outcome::Cancelled, "Cancelled by user after 14.2s."),
+        job("cm_expand_gone", Outcome::Completed),
+    ];
+    (parts, notices)
+}
+
 fn open(s: &mut App, _tx: &mut Play<App>) {
     setup_open(s);
 }
@@ -412,14 +470,14 @@ fn setup_open(s: &mut App) {
     s.finish_stream();
     let parent = sid(s);
     let variant = *s.fixture_run.variant;
-    let tiled = matches!(variant, 5..=7);
+    let tiled = matches!(variant, 5..=8);
     s.settings.timeline_tiles = tiled.then_some(true);
     s.pending.clear();
     s.running.clear();
     s.kernel.slots.get_mut(&crate::subagents::SHELLS).set_running(Vec::new());
     // The Scripts and tiled variants give each report its own row; the others keep Compact's places.
     let mut detail = session_view::detail::Detail::default();
-    if matches!(variant, 3 | 5 | 6 | 7) {
+    if matches!(variant, 3 | 5 | 6 | 7 | 8) {
         detail.set(session_view::detail::Category::Notices, session_view::detail::Activity { placement: session_view::detail::Placement::Separate, expanded: false });
     }
     if tiled {
@@ -452,10 +510,21 @@ fn setup_open(s: &mut App) {
         4 => scripts_grouped(s),
         5 => icon_tiles(s, &parent),
         6 => running_stack(s, &parent),
+        8 => script_expand(s, &parent),
         _ => notices(),
     };
     let answer = Assistant { id: "msg_story_marks".into(), completed: Some(*s.now_ms).into(), parts: parts.into(), ..Default::default() };
     let Some(t) = s.transcripts.get_mut(&parent) else { return };
+    if variant == 8 {
+        t.messages = vec![
+            Message::User { id: "msg_story_expand_u".into(), text: "Run checks and collect the manifest and diff in the background.".into() },
+            Message::Assistant(answer),
+        ];
+        for (k, kind) in kinds.into_iter().enumerate() {
+            t.messages.push(Message::Notice(Notice { id: format!("msg_story_mark_notice_{k:02}"), kind }));
+        }
+        return;
+    }
     if variant == 6 {
         t.messages = vec![
             Message::User { id: "msg_story_stack_u".into(), text: "Run the four wave-2 workers in parallel.".into() },

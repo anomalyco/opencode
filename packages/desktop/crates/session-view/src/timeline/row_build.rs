@@ -567,13 +567,13 @@ impl RowSpec {
                         _ => None,
                     };
                     let top = if crate::turn_errors::is_divider(n) { 0.0 } else { *pt };
-                    col().w_full().pt(top).child(crate::turn_errors::notice_with(s, p, n, alongside.and_then(notice_at), from.and_then(notice_at), *run))
+                    col().w_full().pt(top).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, alongside.and_then(notice_at), from.and_then(notice_at), *run))
                 }
                 _ => unreachable!(),
             },
             RowContent::PendingNotice(id, _, pt) => {
                 match s.inbox_for(&t.session).and_then(|i| i.waiting_notices().find(|n| n.id == **id)) {
-                    Some(n) => col().w_full().pt(*pt).child(crate::turn_errors::notice(s, p, n, crate::compaction::Run::default())),
+                    Some(n) => col().w_full().pt(*pt).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, None, None, crate::compaction::Run::default())),
                     None => col(),
                 }
             }

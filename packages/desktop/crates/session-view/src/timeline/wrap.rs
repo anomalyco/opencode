@@ -60,6 +60,9 @@ impl RowSpec {
         {
             return Cow::Borrowed(fold);
         }
+        if let RowContent::PendingNotice(id, _, _) = &self.content {
+            return Cow::Owned(format!("ev-{id}"));
+        }
         let fit = |head: &str, next: &str| self.key.strip_prefix(head).map(|rest| Cow::Owned(format!("{next}{rest}")));
         fit("th-", "r-")
             .or_else(|| fit("q-", "question-"))

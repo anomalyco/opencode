@@ -7,6 +7,7 @@ pub mod event_row;
 pub mod events;
 pub mod label;
 pub mod rules;
+pub(crate) mod script_notice;
 pub mod tiles;
 
 use rune::{Color, El, TextStyle, row, text};

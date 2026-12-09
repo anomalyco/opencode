@@ -76,7 +76,9 @@ pub enum NoticeKind {
     /// A background tool report, linked to the initiating call by its job ID. `script`: a
     /// finished background Code Mode script's outcome (`source == "codemode"`,
     /// anomalyco/opencode#64741). `required`: true when the job errored (`timelineNoticeRequired`).
-    Job { id: String, description: String, script: Option<Outcome>, required: bool },
+    /// `body`: trimmed report output/error for a finished Code Mode script (bounded at
+    /// `MAX_JOB_BODY_BYTES`; stays smaller than `Finished` so `size_of::<NoticeKind>()` is unchanged).
+    Job { id: String, description: String, script: Option<Outcome>, required: bool, body: Option<Box<str>> },
     Text(String),
     /// The run ended (an `idle` message): never shown, it closes the turn whose changed files
     /// Changed files lists.
@@ -98,6 +100,40 @@ pub struct Finished {
     /// The shell (`metadata.shellID`) or child session (`metadata.childID`) it came from.
     pub shell: Option<String>,
     pub child: Option<String>,
+}
+
+/// Hard ceiling on retained background Code Mode script notice output bytes in memory.
+const MAX_JOB_BODY_BYTES: usize = 256 * 1024;
+const JOB_BODY_ELLIPSIS: &str = "\n\u{2026}";
+
+pub(super) fn cap_job_body(raw: &str) -> Option<Box<str>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "undefined" {
+        return None;
+    }
+    if trimmed.len() <= MAX_JOB_BODY_BYTES {
+        return Some(trimmed.into());
+    }
+    let end = trimmed.floor_char_boundary(MAX_JOB_BODY_BYTES - JOB_BODY_ELLIPSIS.len());
+    let prefix = trimmed[..end].trim_end();
+    let mut capped = String::with_capacity(prefix.len() + JOB_BODY_ELLIPSIS.len());
+    capped.push_str(prefix);
+    capped.push_str(JOB_BODY_ELLIPSIS);
+    Some(capped.into_boxed_str())
+}
+
+fn script_notice_body(bg: Option<&super::BackgroundResult>, raw_text: Option<&str>) -> Option<Box<str>> {
+    let raw = match bg {
+        Some(b) => b.body.as_str(),
+        None => {
+            let t = raw_text?.trim();
+            if matches!(t, "" | "Script finished" | "Script failed" | "Script cancelled") {
+                return None;
+            }
+            t
+        }
+    };
+    cap_job_body(raw)
 }
 
 /// How a background shell or subagent ended (`metadata.state`).
@@ -219,11 +255,13 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                     .or_else(|| bg.as_ref().and_then(super::BackgroundResult::target_id))
                     .unwrap_or("");
                 let outcome = outcome_of(m["metadata"]["state"].as_str().or_else(|| bg.as_ref().and_then(|b| b.state.as_deref())));
+                let body = script_notice_body(bg.as_ref(), m["text"].as_str());
                 return Some(NoticeKind::Job {
                     id: id.to_owned(),
                     description: description.unwrap_or("Script").to_owned(),
                     script: Some(outcome),
                     required: outcome == Outcome::Error,
+                    body,
                 });
             }
             // Image, video, or unknown future `<background-result kind="...">` notices: tolerated
@@ -239,7 +277,7 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                     .map(str::to_owned)
                     .or_else(|| bg.as_ref().and_then(super::BackgroundResult::fallback_description))
                     .unwrap_or_else(|| id.to_owned());
-                return Some(NoticeKind::Job { id: id.to_owned(), description: label, script: None, required });
+                return Some(NoticeKind::Job { id: id.to_owned(), description: label, script: None, required, body: None });
             }
             let text = description
                 .map(str::to_owned)

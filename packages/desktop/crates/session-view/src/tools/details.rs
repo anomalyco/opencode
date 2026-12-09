@@ -666,7 +666,7 @@ fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout)
 /// Pretty-prints compact JSON results from Code Mode `execute` output while preserving any
 /// trailing `Warnings:` / `Logs:` section (`packages/util/src/execute-output.ts`), returning
 /// the byte length of the JSON prefix when valid JSON was formatted.
-fn format_execute_output(output: &str) -> (String, Option<usize>) {
+pub(super) fn format_execute_output(output: &str) -> (String, Option<usize>) {
     let split_at = output.find("\n\nWarnings:\n").into_iter().chain(output.find("\n\nLogs:\n")).min();
     let (result, rest) = match split_at {
         Some(at) => (&output[..at], Some(output[at..].trim())),

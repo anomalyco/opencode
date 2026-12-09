@@ -473,7 +473,10 @@ fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
             .saturating_add(f.data.as_ref().map_or(0, String::capacity))
             .saturating_add(f.shell.as_ref().map_or(0, String::capacity))
             .saturating_add(f.child.as_ref().map_or(0, String::capacity)),
-        NoticeKind::Job { id, description, .. } => id.capacity().saturating_add(description.capacity()),
+        NoticeKind::Job { id, description, body, .. } => id
+            .capacity()
+            .saturating_add(description.capacity())
+            .saturating_add(body.as_deref().map_or(0, str::len)),
         NoticeKind::Text(s) => s.capacity(),
         NoticeKind::Restart | NoticeKind::Idle => 0,
     };

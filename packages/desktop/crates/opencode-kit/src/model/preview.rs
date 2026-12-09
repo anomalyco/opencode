@@ -704,11 +704,7 @@ fn notice(w: &mut W, n: &Notice) {
             w.0.push(5);
             w.os(f.agent.as_deref());
             w.b(f.subagent);
-            w.0.push(match f.outcome {
-                Outcome::Completed => 0,
-                Outcome::Error => 1,
-                Outcome::Cancelled => 2,
-            });
+            w.0.push(outcome_byte(f.outcome));
             w.os(f.data.as_deref());
             w.b(f.required);
             w.os(f.shell.as_deref());
@@ -719,27 +715,35 @@ fn notice(w: &mut W, n: &Notice) {
             w.s(t);
         }
         NoticeKind::Idle => w.0.push(7),
-        NoticeKind::Job { id, description, script: None, required: false } => {
+        NoticeKind::Job { id, description, script: None, required: false, .. } => {
             w.0.push(8);
             w.s(id);
             w.s(description);
         }
-        NoticeKind::Job { id, description, script: Some(outcome), .. } => {
-            w.0.push(9);
+        NoticeKind::Job { id, description, script: Some(outcome), body, .. } => {
+            w.0.push(if body.is_some() { 12 } else { 9 });
             w.s(id);
             w.s(description);
-            w.0.push(match outcome {
-                Outcome::Completed => 0,
-                Outcome::Error => 1,
-                Outcome::Cancelled => 2,
-            });
+            w.0.push(outcome_byte(*outcome));
+            if let Some(body) = body {
+                let cap = body.len().min(INLINE_MAX);
+                w.s(&body[..body.floor_char_boundary(cap)]);
+            }
         }
-        NoticeKind::Job { id, description, script: None, required: true } => {
+        NoticeKind::Job { id, description, script: None, required: true, .. } => {
             w.0.push(10);
             w.s(id);
             w.s(description);
         }
     }
+}
+
+fn outcome_byte(o: Outcome) -> u8 {
+    match o { Outcome::Completed => 0, Outcome::Error => 1, Outcome::Cancelled => 2 }
+}
+
+fn byte_outcome(b: u8) -> Outcome {
+    match b { 0 => Outcome::Completed, 1 => Outcome::Error, _ => Outcome::Cancelled }
 }
 
 fn read_notice(r: &mut R<'_>) -> Option<Notice> {
@@ -754,11 +758,7 @@ fn read_notice(r: &mut R<'_>) -> Option<Notice> {
         5 => NoticeKind::Finished(Finished {
             agent: r.os()?,
             subagent: r.b()?,
-            outcome: match r.u8()? {
-                0 => Outcome::Completed,
-                1 => Outcome::Error,
-                _ => Outcome::Cancelled,
-            },
+            outcome: byte_outcome(r.u8()?),
             data: r.os()?,
             required: r.b()?,
             shell: r.os()?,
@@ -766,18 +766,13 @@ fn read_notice(r: &mut R<'_>) -> Option<Notice> {
         }),
         6 => NoticeKind::Text(r.s()?),
         7 => NoticeKind::Idle,
-        8 => NoticeKind::Job { id: r.s()?, description: r.s()?, script: None, required: false },
-        9 => {
-            let id = r.s()?;
-            let description = r.s()?;
-            let outcome = match r.u8()? {
-                0 => Outcome::Completed,
-                1 => Outcome::Error,
-                _ => Outcome::Cancelled,
-            };
-            NoticeKind::Job { id, description, script: Some(outcome), required: outcome == Outcome::Error }
+        8 => NoticeKind::Job { id: r.s()?, description: r.s()?, script: None, required: false, body: None },
+        tag @ (9 | 12) => {
+            let (id, description, outcome) = (r.s()?, r.s()?, byte_outcome(r.u8()?));
+            let body = if tag == 12 { super::notice::cap_job_body(r.str_slice()?) } else { None };
+            NoticeKind::Job { id, description, script: Some(outcome), required: outcome == Outcome::Error, body }
         }
-        10 => NoticeKind::Job { id: r.s()?, description: r.s()?, script: None, required: true },
+        10 => NoticeKind::Job { id: r.s()?, description: r.s()?, script: None, required: true, body: None },
         _ => return None,
     };
     Some(Notice { id, kind })
