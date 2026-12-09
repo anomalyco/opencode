@@ -586,10 +586,12 @@ pub fn reset_gc_cursor(app: &mut crate::App) {
     });
 }
 
-/// `App::rest`: every running VM (window halves and app halves) collects its garbage in full.
+/// `App::rest`: every running VM (window halves and app halves) collects its garbage in full,
+/// and retired dynamic plugin SVG icon bodies queued by earlier reloads/unloads are reclaimed.
 pub fn collect_garbage(app: &crate::App) {
     for p in app.plugins.list.iter() { if let Some(s) = p.script() { s.collect_garbage(); } }
     super::app_half::each(|a| { a.script.collect_garbage(); None::<()> });
+    crate::plugin_host::icons::reclaim_retired();
 }
 
 /// Notes each running VM's JS heap (window halves and app halves), for [`register_reports`].

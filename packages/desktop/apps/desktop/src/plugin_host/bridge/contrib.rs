@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::client_mcp::{McpCall, McpTool};
-use rune::{El, Icon, Tx, icon, row};
+use rune::{El, Tx, icon, row};
 
 use crate::App;
 use crate::palette::Pal;
@@ -17,7 +17,8 @@ use crate::plugin_host::icons::resolve;
 struct CodeAction {
     key: &'static str,
     label: String,
-    icon: &'static Icon,
+    plugin: String,
+    icon: String,
     languages: Vec<String>,
 }
 
@@ -56,7 +57,7 @@ pub fn sync(app: &App) {
     let mut all = Vec::new();
     for (_, p) in app.plugins.listed() {
         for c in &p.half.contribs.borrow().code_block_actions {
-            all.push(CodeAction { key: c.key, label: c.spec.title.clone(), icon: resolve(&p.manifest.id, &c.spec.icon), languages: c.spec.languages.clone() });
+            all.push(CodeAction { key: c.key, label: c.spec.title.clone(), plugin: p.manifest.id.clone(), icon: c.spec.icon.clone(), languages: c.spec.languages.clone() });
         }
     }
     CODE_ACTIONS.with(|a| *a.borrow_mut() = all);
@@ -127,7 +128,7 @@ pub fn code_block_actions(p: &Pal, language: Option<&str>, source: &str) -> Vec<
                     .press(p.pressed)
                     .hover_motion(crate::view::INSTANT, crate::view::INSTANT)
                     .on_press_tx(move |s: &mut App, tx: &mut Tx| super::commands::run_code_block_action(s, key, &code, &lang, tx))
-                    .child(icon(a.icon, 16.0).color(p.icon_muted))
+                    .child(icon(resolve(&a.plugin, &a.icon), 16.0).color(p.icon_muted))
             })
             .collect()
     })
