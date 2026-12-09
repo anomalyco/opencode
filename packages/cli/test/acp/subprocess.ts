@@ -258,6 +258,8 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     }
     buffered += decoder.decode()
     if (buffered.trim()) dispatch(parseMessage(buffered.trim()))
+    // Read the last stderr lines, which usually name the crash, before reporting it.
+    await errors.catch(() => undefined)
     fail(new Error(`ACP exited before another response${stderr ? `: ${stderr}` : ""}`))
   })().catch((error) => fail(asError(error)))
 
