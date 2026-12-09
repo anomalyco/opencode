@@ -6,6 +6,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { displayName } from "@opencode/ui/project-avatar"
 import { Tooltip } from "@opencode/ui/tooltip"
+import { getFilename } from "@opencode/util/path"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useGlobal } from "@/runtime/server/runtime"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
@@ -681,7 +682,8 @@ function RowLines(props: {
       return (
         <Meta
           icon="outline-worktree"
-          text={session().worktree ?? ""}
+          text={getFilename(session().worktree ?? "")}
+          tooltip={session().worktree}
           form={form("worktree")}
           class={inBranchRun(line, "worktree") ? "max-w-[40%]" : undefined}
         />
@@ -743,13 +745,29 @@ function RowLines(props: {
   )
 }
 
-/** An item with an icon, and its name unless it shows as an icon only; then the name is its tooltip. */
-function Meta(props: { icon: string; text: string; form: ItemForm; class?: string }) {
+/**
+ * An item with an icon, and its name unless it shows as an icon only. The tooltip, the name by default, shows on hover
+ * of the icon alone, or of the icon and name when it says more than the name.
+ */
+function Meta(props: { icon: string; text: string; form: ItemForm; tooltip?: string; class?: string }) {
+  const named = (cls = props.class) => (
+    <span
+      data-slot="navigation-row-meta"
+      data-form="name"
+      class={`flex min-w-0 shrink items-center gap-1 ${cls ?? ""}`}
+    >
+      <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
+      <span dir="auto" class="min-w-0 truncate">
+        {props.text}
+      </span>
+    </span>
+  )
+
   return (
     <Show
       when={props.form !== "icon"}
       fallback={
-        <Tooltip placement="top" value={props.text}>
+        <Tooltip placement="top" value={props.tooltip ?? props.text}>
           <span data-slot="navigation-row-meta" data-form="icon" class="flex shrink-0 items-center">
             <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
             <span class="sr-only">{props.text}</span>
@@ -757,16 +775,11 @@ function Meta(props: { icon: string; text: string; form: ItemForm; class?: strin
         </Tooltip>
       }
     >
-      <span
-        data-slot="navigation-row-meta"
-        data-form="name"
-        class={`flex min-w-0 shrink items-center gap-1 ${props.class ?? ""}`}
-      >
-        <Icon name={props.icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
-        <span dir="auto" class="min-w-0 truncate">
-          {props.text}
-        </span>
-      </span>
+      <Show when={props.tooltip && props.tooltip !== props.text} fallback={named()}>
+        <Tooltip placement="top" value={props.tooltip} class={`min-w-0 shrink ${props.class ?? ""}`}>
+          {named("w-full")}
+        </Tooltip>
+      </Show>
     </Show>
   )
 }
