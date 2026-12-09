@@ -78,7 +78,7 @@ const openrouter = opencode.connection("conn_...")
 await generateText({ model: openrouter("moonshotai/kimi-k3"), prompt: "Say hi" })
 ```
 
-## Cost
+## Usage
 
 Every response carries what the request cost at `providerMetadata.opencode.usage`, with the same fields as the
 [Inference API's cost](/console/api/inference#cost) in camelCase. A stream reports it when it finishes.
