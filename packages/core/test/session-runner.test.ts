@@ -66,6 +66,7 @@ import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { Tool } from "@opencode/core/tool"
+import { ToolOutput } from "@opencode/core/tool-output"
 import type { Info as ToolInfo } from "@opencode/schema/tool"
 import {
   InstructionStateTable,
@@ -545,6 +546,7 @@ const layer = Layer.unwrap(
         Agent.node,
         Model.node,
         Tool.node,
+        ToolOutput.node,
         PluginHooks.node,
         Job.node,
         echoNode,
@@ -6112,6 +6114,38 @@ describe("SessionRunnerLLM", () => {
         Expected.failedTool({ id: "call-blocked" }, { error: { message: "Permission blocked" } }),
       ]),
       { type: "assistant", finish: "stop" },
+    ])
+  })
+
+  scenario("bounds a failed tool's message in the next model request", function* (s) {
+    const output = yield* ToolOutput.Service
+    yield* output.transform((editor) => editor.configure({ maxLines: 2 }))
+    const diagnostic = "first\nsecond\nlast"
+    yield* transformTools(yield* Tool.Service, {
+      diagnostic: {
+        name: "diagnostic",
+        description: "Return a diagnostic",
+        input: Schema.Struct({}),
+        execute: () => Effect.fail(new Tool.Error({ message: diagnostic })),
+        options: { codemode: false },
+      },
+    })
+    yield* s.llm.push(TestLLM.toolCall("call-diagnostic", "diagnostic", {}), TestLLM.stop())
+    yield* s.runPrompt("Run the diagnostic")
+
+    const tool = requireAssistant(yield* s.context).content.find((part) => part.type === "tool")
+    if (tool?.state.status !== "error") throw new Error("Missing failed tool")
+    const path = tool.state.metadata?.outputPath
+    expect(typeof path).toBe("string")
+    if (typeof path !== "string") return
+    expect(yield* Effect.promise(() => Bun.file(path).text())).toBe(diagnostic)
+    const error = {
+      type: "tool.execution",
+      message: `first\nsecond\n[showing lines 1-2 of 3; full output saved to ${path}]`,
+    }
+    expect(tool.state.error).toEqual(error)
+    expect(s.requests[1]?.messages.find((m) => m.role === "tool")?.content).toMatchObject([
+      { type: "tool-result", result: { type: "error", value: { error } } },
     ])
   })
 

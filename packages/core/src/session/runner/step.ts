@@ -21,6 +21,7 @@ import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
+import { SessionRecentText } from "../recent-text.js"
 import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
@@ -170,7 +171,19 @@ export const make = Effect.gen(function* () {
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
                 Effect.catchTag("Tool.Error", (error) =>
-                  publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+                  Effect.gen(function* () {
+                    const failure = toSessionError(error)
+                    const preview = yield* toolOutput.truncate({ content: [{ type: "text", text: failure.message }] })
+                    if (!preview.metadata?.truncated) {
+                      yield* publisher.failTool(event.id, failure, error.metadata)
+                      return
+                    }
+                    yield* publisher.failTool(
+                      event.id,
+                      { ...failure, message: SessionRecentText.serializeToolContent(preview.content) },
+                      { ...error.metadata, ...preview.metadata },
+                    )
+                  }),
                 ),
               ),
             ).pipe(Effect.forkScoped),
