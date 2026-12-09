@@ -10,6 +10,7 @@ import {
   type SessionInfo,
   type SessionMessageInfo,
 } from "../src/promise"
+import { turn, until } from "./fixture/turn"
 
 const session = (viewed: number): SessionInfo => ({
   id: "ses_refresh",
@@ -675,7 +676,7 @@ test("revalidates after an event overtakes an active session read", async () => 
       data: { sessionID: "ses_refresh", idle: 2 },
     }
     listeners.forEach((listener) => listener({ name: viewed.type, details: viewed }))
-    await Bun.sleep(20)
+    await turn()
     release()
     await initial
 
@@ -732,7 +733,7 @@ test("preserves a live session rename across concurrent session and family reads
     await wait(() => setup.data.session.get(stale.id) !== undefined)
     family.resolve()
     await initial
-    await Bun.sleep(0)
+    await turn()
 
     expect(setup.data.session.get(stale.id)?.title).toBe("Generated title")
   } finally {
@@ -1167,7 +1168,7 @@ test("ignores catalog updates for unloaded locations while refreshing loaded loc
         emit({ id: `evt_${type}_${location.directory}`, created: 1, type, location, data: {} })
       }
     }
-    await Bun.sleep(20)
+    await turn()
     expect(requests).toEqual([])
 
     for (const type of ["provider.updated", "model.updated", "command.updated", "agent.updated"] as const) {
@@ -2145,7 +2146,7 @@ test("ignores activity snapshots from an older connection", async () => {
     reads[1]?.resolve(Response.json({ data: { ses_new: { type: "running" } } }))
     await wait(() => setup.data.session.status("ses_new") === "running")
     reads[0]?.resolve(Response.json({ data: { ses_old: { type: "running" } } }))
-    await Bun.sleep(20)
+    await turn()
     expect(setup.data.session.status("ses_new")).toBe("running")
     expect(setup.data.session.status("ses_old")).toBe("idle")
   } finally {
@@ -2290,13 +2291,7 @@ function transcript(messages: SessionMessageInfo[]) {
   })
 }
 
-async function wait(check: () => boolean) {
-  const started = Date.now()
-  while (!check()) {
-    if (Date.now() - started > 2_000) throw new Error("Timed out waiting for condition")
-    await Bun.sleep(10)
-  }
-}
+const wait = until
 
 test("a text or reasoning part already open when its message was read waits for its full text", async () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
