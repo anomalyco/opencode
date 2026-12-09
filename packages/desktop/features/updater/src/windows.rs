@@ -384,7 +384,7 @@ impl Windows {
             log(&format!("updater: downloaded {version} ({} bytes, SHA-256 {} matches)", target.size, target.sha256));
             std::fs::create_dir_all(&unpack).map_err(|e| format!("could not create unpack dir: {e}"))?;
             match target.format {
-                ArchiveFormat::TarZst => tar_zst::unpack_file(&archive, &unpack, tar_zst::Policy { symlinks: false })?,
+                ArchiveFormat::TarZst => tar_zst::unpack_file(&archive, &unpack, tar_zst::Policy { symlinks: false, ..Default::default() })?,
                 ArchiveFormat::Zip => unpack_zip(&archive, &unpack)?,
             }
             let app = locate(&unpack)?;

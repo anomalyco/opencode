@@ -137,7 +137,7 @@ fn unpack(staging: &Path) -> Result<PathBuf, String> {
     win_install::remove_dir(staging);
     std::fs::create_dir_all(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     if tar_zst::is_zstd(PAYLOAD) {
-        tar_zst::unpack_slice(PAYLOAD, staging, tar_zst::Policy { symlinks: false })?;
+        tar_zst::unpack_slice(PAYLOAD, staging, tar_zst::Policy { symlinks: false, ..Default::default() })?;
     } else {
         let zip = staging.join("payload.zip");
         std::fs::write(&zip, PAYLOAD).map_err(|e| format!("couldn't write the app: {e}"))?;

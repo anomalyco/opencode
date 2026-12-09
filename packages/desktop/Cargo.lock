@@ -618,10 +618,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar-zst",
  "uds_windows",
  "ureq",
  "windows",
- "zstd",
 ]
 
 [[package]]
@@ -3490,11 +3490,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar-zst",
  "ureq",
  "ureq-web",
  "wgpu",
  "windows",
- "zstd",
 ]
 
 [[package]]

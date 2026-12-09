@@ -1,7 +1,7 @@
 [package]
 name = "tar-zst"
 version = "0.0.1"
-description = "Safe streaming .tar.zst archive unpacker for desktop updates and Windows setup"
+description = "Safe streaming .tar.zst archive unpacker for desktop updates, Windows setup, and engine sidecars"
 edition.workspace = true
 license.workspace = true
 publish = false

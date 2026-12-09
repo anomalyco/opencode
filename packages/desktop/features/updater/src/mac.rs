@@ -502,7 +502,7 @@ fn first_run(exe: &Path) {
 }
 
 fn unpack_tar_zst(archive: &Path, into: &Path) -> Result<PathBuf, String> {
-    tar_zst::unpack_file(archive, into, tar_zst::Policy { symlinks: true })?;
+    tar_zst::unpack_file(archive, into, tar_zst::Policy { symlinks: true, ..Default::default() })?;
     find_app_bundle(into)
 }
 

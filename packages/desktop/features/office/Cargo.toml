@@ -24,7 +24,7 @@ wgpu = { version = "30", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { workspace = true, features = ["rustls", "platform-verifier"] }
-zstd = { version = "0.13", default-features = false }
+tar-zst = { path = "../../crates/tar-zst" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

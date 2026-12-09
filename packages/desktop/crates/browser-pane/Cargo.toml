@@ -11,7 +11,7 @@ default = []
 # Download, start and talk to the CEF engine over a Unix socket (AF_UNIX on Windows too). Without it,
 # the pane keeps its tab model and reports `EngineStatus::Unsupported`. The app turns it on for macOS,
 # Windows, and Linux.
-engine = ["dep:authenticode", "dep:libc", "dep:memchr", "dep:net-trust", "dep:ring", "dep:rusqlite", "dep:rusty-leveldb", "dep:security-framework", "dep:sha2", "dep:ureq", "dep:uds_windows", "dep:windows", "dep:zstd"]
+engine = ["dep:authenticode", "dep:libc", "dep:memchr", "dep:net-trust", "dep:ring", "dep:rusqlite", "dep:rusty-leveldb", "dep:security-framework", "dep:sha2", "dep:tar-zst", "dep:ureq", "dep:uds_windows", "dep:windows"]
 # Harness builds: injected faults (`unpack.rs`), never in a release.
 faults = ["engine"]
 
@@ -29,9 +29,8 @@ serde_json.workspace = true
 sha2 = { version = "0.10", optional = true }
 # The system's certificate store, so a network that inspects TLS with its own root still works.
 ureq = { workspace = true, features = ["rustls", "platform-verifier"], optional = true }
-# The engine archive unpacks as it downloads (zstd around ustar): libzstd, 2.5x the pure-Rust
-# decoder's speed, so a fast connection isn't held up by it.
-zstd = { version = "0.13", default-features = false, optional = true }
+# The engine archive unpacks as it downloads (zstd around ustar) via shared `tar-zst`.
+tar-zst = { path = "../tar-zst", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ring = { version = "0.17", optional = true }
