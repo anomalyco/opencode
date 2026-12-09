@@ -2,6 +2,7 @@ export * as ClaudeIO from "./io.js"
 
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import { readdir, stat } from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { which } from "../../../../util/which.js"
 import { ClaudeFork } from "./fork.js"
@@ -20,7 +21,11 @@ export interface Interface {
 }
 
 export const real: Interface = {
-  which: () => process.env.OPENCODE_CLAUDE_PATH || which("claude") || undefined,
+  which: () =>
+    process.env.OPENCODE_CLAUDE_PATH ||
+    which("claude") ||
+    which(path.join(os.homedir(), ".local", "bin", "claude")) ||
+    undefined,
   env: () => process.env,
   sessionExists: async (sessionID, configDir) => {
     if (configDir) {
