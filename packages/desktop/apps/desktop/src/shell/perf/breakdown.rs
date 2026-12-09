@@ -395,7 +395,8 @@ fn transcripts_bytes(map: &HashMap<String, Transcript>, seen_bytes: &mut HashSet
         total = total
             .saturating_add(k.capacity())
             .saturating_add(t.session.capacity())
-            .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()));
+            .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()))
+            .saturating_add(t.append_proof_bytes());
         for msg in &t.messages {
             total = total.saturating_add(message_heap_bytes(msg, seen_bytes));
         }

@@ -2,6 +2,7 @@
 //! cost; folding tool, footer and Working rows deliberately use Rune's estimate until laid out.
 //! Never key a historical row on the transcript revision or another tab's disclosures.
 mod text_scan;
+mod text_scan_bytes;
 
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -12,7 +13,7 @@ use super::{RowContent, RowSpec};
 
 pub(super) use text_scan::{
     FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
-    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, text_scan,
+    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, text_scan, text_scan_prefix,
 };
 
 /// Minimum column width (pt) below which cold estimation bails out rather than clamping upward.
@@ -248,7 +249,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         if is_turn_text_settling(s, t, *message) { return None; }
     }
     let Part::Text { text: body } = a.parts.get(*part)? else { return None };
-    let scan = text_scan(a.part_gen(*part), body, false);
+    let scan = text_scan(a.part_gen(*part), t.text_append_proof(*message, *part), body, false);
     let mut h = DefaultHasher::new();
     let hidden_diagram = scan.has(FLAG_FENCE).then(|| s.diagrams().hidden_in(body)).flatten();
     (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),

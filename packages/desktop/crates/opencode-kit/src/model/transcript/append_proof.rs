@@ -1,0 +1,319 @@
+//! Verified append-only lineage proofs for streaming `Part::Text` slots on a [`super::Transcript`].
+//!
+//! Stored as a tiny, strictly bounded sidecar on [`super::Transcript`] (never on `Part`,
+//! `Assistant`, `Message`, or `SessionInfo` — `0 B` growth on historical parts and `0 B` heap
+//! allocation on settled/loaded transcripts).
+//!
+//! # Soundness invariant
+//! Every returned [`TextAppendProof`] guarantees that the `Part::Text` at `(msg_id, part_idx)`
+//! reached its current `(part_gen, len)` strictly through zero or more in-place
+//! `String::push_str` appends since `epoch` began:
+//! - Any non-append mutation (initial part creation, overwrite, `session.text.ended` replacement,
+//!   snapshot `merge_from` replacement, step retry/restamp, revert, cold-chunk packing, or
+//!   `Transcript` clone) assigns a fresh monotonic `epoch` or drops the sidecar entry.
+//! - Any out-of-band `Parts` mutation (`update`/`set`/`restamp`/`retain`; `Parts::update_each`
+//!   callers must return `true` when mutating text) assigns a fresh `NonZeroU64` `part_gen` (or
+//!   shifts slot indices), so the `part_gen` + `len` check on lookup fails and returns `None`.
+
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::super::Message;
+
+/// Maximum concurrently tracked streaming text slots per `Transcript`.
+const MAX_TRACKED_SLOTS: usize = 8;
+
+fn next_append_epoch() -> NonZeroU64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    loop {
+        let raw = NEXT.fetch_add(1, Ordering::Relaxed);
+        if let Some(nz) = NonZeroU64::new(raw) {
+            return nz;
+        }
+    }
+}
+
+/// Verified append-only lineage proof for a `Part::Text` slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextAppendProof {
+    /// Globally unique monotonic epoch shared strictly across consecutive verified in-place
+    /// appends of one `Part::Text`. Advances or disappears on any replacement, rewrite, snapshot
+    /// merge, retry, or new part.
+    pub epoch: NonZeroU64,
+    /// Verified byte length immediately preceding the latest append (or initial length on start).
+    pub prev_len: usize,
+}
+
+#[derive(Debug)]
+struct AppendSlot {
+    msg_id: Box<str>,
+    part_idx: u32,
+    epoch: NonZeroU64,
+    part_gen: NonZeroU64,
+    len: usize,
+    prev_len: usize,
+}
+
+#[derive(Debug)]
+pub(in crate::model) struct AppendSlots {
+    entries: Vec<AppendSlot>,
+}
+
+/// Explicit state machine for per-transcript verified append tracking (`0 B` heap when `Empty`).
+#[derive(Debug, Default)]
+pub(in crate::model) enum TextAppendTracker {
+    #[default]
+    Empty,
+    Active(Box<AppendSlots>),
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<TextAppendTracker>() == 8);
+    assert!(size_of::<TextAppendProof>() == 16);
+};
+
+impl Clone for TextAppendTracker {
+    /// Cloned transcripts start with an empty tracker so two independent clones can never diverge
+    /// with different deltas under the same `append_epoch`.
+    fn clone(&self) -> Self {
+        Self::Empty
+    }
+}
+
+/// Events driving [`TextAppendTracker::step`].
+pub(in crate::model) enum AppendEvent<'a> {
+    /// A text part was freshly created or overwritten (always begins a new epoch).
+    Start {
+        msg_id: &'a str,
+        part_idx: usize,
+        part_gen: NonZeroU64,
+        len: usize,
+    },
+    /// A text part was mutated strictly by in-place `String::push_str(delta)`.
+    /// Preserves `epoch` only when `(msg_id, part_idx, before_gen, before_len)` matches the
+    /// tracked slot; otherwise begins a fresh epoch.
+    Append {
+        msg_id: &'a str,
+        part_idx: usize,
+        before_gen: Option<NonZeroU64>,
+        before_len: usize,
+        after_gen: NonZeroU64,
+        after_len: usize,
+    },
+    /// A text part's `part_gen` bumped without modifying its bytes (`session.text.ended` without
+    /// replacement text). Preserves `epoch` only on exact `(before_gen, len)` match.
+    NoopGenBump {
+        msg_id: &'a str,
+        part_idx: usize,
+        before_gen: Option<NonZeroU64>,
+        after_gen: NonZeroU64,
+        len: usize,
+    },
+    /// One text part was replaced or rewritten.
+    InvalidatePart { msg_id: &'a str, part_idx: usize },
+    /// An entire assistant message was replaced, retried, or restamped.
+    InvalidateMessage { msg_id: &'a str },
+    /// A slice of messages was truncated or packed into cold chunks.
+    InvalidateMessages(&'a [Message]),
+    /// The entire transcript was replaced.
+    ClearAll,
+}
+
+impl TextAppendTracker {
+    fn entries_mut(&mut self) -> &mut Vec<AppendSlot> {
+        if matches!(self, Self::Empty) {
+            *self = Self::Active(Box::new(AppendSlots {
+                entries: Vec::with_capacity(2),
+            }));
+        }
+        match self {
+            Self::Active(b) => &mut b.entries,
+            Self::Empty => unreachable!(),
+        }
+    }
+
+    fn collapse_if_empty(&mut self) {
+        if matches!(self, Self::Active(b) if b.entries.is_empty()) {
+            *self = Self::Empty;
+        }
+    }
+
+    fn push_bounded(slots: &mut Vec<AppendSlot>, entry: AppendSlot) {
+        if slots.len() >= MAX_TRACKED_SLOTS {
+            slots.remove(0);
+        }
+        if slots.len() == slots.capacity() {
+            let next = slots.len().saturating_mul(2).clamp(2, MAX_TRACKED_SLOTS);
+            slots.reserve_exact(next - slots.len());
+        }
+        slots.push(entry);
+    }
+
+    fn find_slot(slots: &[AppendSlot], msg_id: &str, idx: u32) -> Option<usize> {
+        slots
+            .iter()
+            .rposition(|s| s.part_idx == idx && s.msg_id.as_ref() == msg_id)
+    }
+
+    pub(in crate::model) fn step(&mut self, event: AppendEvent<'_>) {
+        match event {
+            AppendEvent::ClearAll => *self = Self::Empty,
+            AppendEvent::Start {
+                msg_id,
+                part_idx,
+                part_gen,
+                len,
+            } => {
+                let Ok(idx) = u32::try_from(part_idx) else {
+                    return;
+                };
+                let slots = self.entries_mut();
+                if let Some(pos) = Self::find_slot(slots, msg_id, idx) {
+                    slots.remove(pos);
+                }
+                Self::push_bounded(
+                    slots,
+                    AppendSlot {
+                        msg_id: msg_id.into(),
+                        part_idx: idx,
+                        epoch: next_append_epoch(),
+                        part_gen,
+                        len,
+                        prev_len: len,
+                    },
+                );
+            }
+            AppendEvent::Append {
+                msg_id,
+                part_idx,
+                before_gen,
+                before_len,
+                after_gen,
+                after_len,
+            } => {
+                let Ok(idx) = u32::try_from(part_idx) else {
+                    return;
+                };
+                let slots = self.entries_mut();
+                if let Some(pos) = Self::find_slot(slots, msg_id, idx) {
+                    let s = &mut slots[pos];
+                    if Some(s.part_gen) == before_gen
+                        && s.len == before_len
+                        && after_len >= before_len
+                    {
+                        s.part_gen = after_gen;
+                        s.prev_len = before_len;
+                        s.len = after_len;
+                        let last = slots.len() - 1;
+                        if pos != last {
+                            let entry = slots.remove(pos);
+                            slots.push(entry);
+                        }
+                        return;
+                    }
+                    slots.remove(pos);
+                }
+                if after_len >= before_len {
+                    Self::push_bounded(
+                        slots,
+                        AppendSlot {
+                            msg_id: msg_id.into(),
+                            part_idx: idx,
+                            epoch: next_append_epoch(),
+                            part_gen: after_gen,
+                            len: after_len,
+                            prev_len: before_len,
+                        },
+                    );
+                }
+            }
+            AppendEvent::NoopGenBump {
+                msg_id,
+                part_idx,
+                before_gen,
+                after_gen,
+                len,
+            } => {
+                let Ok(idx) = u32::try_from(part_idx) else {
+                    return;
+                };
+                if let Self::Active(b) = self
+                    && let Some(pos) = Self::find_slot(&b.entries, msg_id, idx)
+                {
+                    let s = &mut b.entries[pos];
+                    if Some(s.part_gen) == before_gen && s.len == len {
+                        s.part_gen = after_gen;
+                        s.prev_len = len;
+                    } else {
+                        b.entries.remove(pos);
+                        self.collapse_if_empty();
+                    }
+                }
+            }
+            AppendEvent::InvalidatePart { msg_id, part_idx } => {
+                let Ok(idx) = u32::try_from(part_idx) else {
+                    return;
+                };
+                if let Self::Active(b) = self {
+                    if let Some(pos) = Self::find_slot(&b.entries, msg_id, idx) {
+                        b.entries.remove(pos);
+                    }
+                    self.collapse_if_empty();
+                }
+            }
+            AppendEvent::InvalidateMessage { msg_id } => {
+                if let Self::Active(b) = self {
+                    b.entries.retain(|s| s.msg_id.as_ref() != msg_id);
+                    self.collapse_if_empty();
+                }
+            }
+            AppendEvent::InvalidateMessages(slice) => {
+                if let Self::Active(b) = self {
+                    b.entries.retain(|s| {
+                        !slice.iter().any(
+                            |m| matches!(m, Message::Assistant(a) if a.id == s.msg_id.as_ref()),
+                        )
+                    });
+                    self.collapse_if_empty();
+                }
+            }
+        }
+    }
+
+    pub(in crate::model) fn proof_for(
+        &self,
+        msg_id: &str,
+        part_idx: usize,
+        part_gen: NonZeroU64,
+        len: usize,
+    ) -> Option<TextAppendProof> {
+        let Self::Active(b) = self else {
+            return None;
+        };
+        let idx = u32::try_from(part_idx).ok()?;
+        b.entries.iter().rev().find_map(|s| {
+            (s.part_idx == idx
+                && s.part_gen == part_gen
+                && s.len == len
+                && s.msg_id.as_ref() == msg_id)
+                .then_some(TextAppendProof {
+                    epoch: s.epoch,
+                    prev_len: s.prev_len,
+                })
+        })
+    }
+
+    pub(in crate::model) fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Active(b) => size_of::<AppendSlots>()
+                .saturating_add(b.entries.capacity().saturating_mul(size_of::<AppendSlot>()))
+                .saturating_add(
+                    b.entries
+                        .iter()
+                        .fold(0usize, |acc, s| acc.saturating_add(s.msg_id.len())),
+                ),
+        }
+    }
+}

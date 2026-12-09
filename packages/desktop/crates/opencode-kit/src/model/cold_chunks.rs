@@ -213,7 +213,7 @@ impl Packing {
 
 impl Transcript {
     /// Creates a hot transcript with no cold chunks.
-    pub fn new(session: String, messages: Vec<Message>) -> Self { Self { session, messages, cold: Packing::Hot } }
+    pub fn new(session: String, messages: Vec<Message>) -> Self { Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty } }
     #[inline] pub fn has_cold(&self) -> bool { self.cold.is_tiered() }
     #[inline] pub fn cold_chunks(&self) -> &[ColdChunk] { self.cold.chunks() }
     pub fn cold_bytes(&self) -> usize { self.cold.chunks().iter().map(ColdChunk::stored_bytes).sum() }
@@ -318,6 +318,7 @@ impl Transcript {
             user_ids, msg_count: count as u16, raw_len, payload,
         }));
         self.cold.step(PackEvent::PushChunk(chunk));
+        self.append_proofs.step(super::transcript::AppendEvent::InvalidateMessages(&self.messages[..count]));
         self.messages.drain(..count);
         if self.messages.capacity() > self.messages.len().saturating_add(32) { self.messages.shrink_to_fit(); }
         true

@@ -1,6 +1,11 @@
 //! Live session transcript state, page merging, gap barrier, and `/api/event` application.
 
+mod append_proof;
+mod eq;
 mod streaming;
+
+pub use self::append_proof::TextAppendProof;
+pub(super) use self::append_proof::{AppendEvent, TextAppendTracker};
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,8 +16,9 @@ use self::streaming::{
     mark_streaming, retain_streaming_parts, stream_ordinal, unmark_streaming,
 };
 
+use self::eq::message_eq;
 use super::{
-    Assistant, AssistantCold, Compaction, CompactionStatus, Message, OptTimestamp, Part, Retry, StepError, Tokens, ToolPayload, ToolStatus,
+    Assistant, CompactionStatus, Message, OptTimestamp, Part, Retry, StepError, Tokens, ToolPayload, ToolStatus,
     compaction, intern_agent, model_of, notice, parse_attachments, s, set_user_created, strings, tool,
 };
 
@@ -27,9 +33,24 @@ pub struct Transcript {
     pub messages: Vec<Message>,
     /// Explicit packing state for older off-viewport messages (`Hot` or `Tiered` cold chunks).
     pub cold: super::Packing,
+    /// Tiny bounded sidecar tracking verified append-only epochs for streaming `Part::Text` slots.
+    pub(super) append_proofs: TextAppendTracker,
 }
 
 impl Transcript {
+    /// Verified append-only lineage proof for `Part::Text` at `(message, part)`.
+    pub fn text_append_proof(&self, message: usize, part: usize) -> Option<TextAppendProof> {
+        let Message::Assistant(a) = self.messages.get(message)? else { return None };
+        let Some(Part::Text { text }) = a.parts.get(part) else { return None };
+        let part_gen = a.part_gen(part)?;
+        self.append_proofs.proof_for(&a.id, part, part_gen, text.len())
+    }
+
+    /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (`0` when idle).
+    pub fn append_proof_bytes(&self) -> usize {
+        self.append_proofs.heap_bytes()
+    }
+
     fn assistant_at(&mut self, id: &str) -> Option<(usize, &mut Assistant)> {
         self.messages.iter_mut().enumerate().rev().find_map(|(i, m)| match m {
             Message::Assistant(a) if a.id == id => Some((i, a)),
@@ -134,6 +155,7 @@ impl Transcript {
                 restamp_message(m);
             }
             fresh.shrink_to_fit();
+            self.append_proofs.step(AppendEvent::ClearAll);
             self.messages = fresh;
             return 0;
         }
@@ -197,11 +219,17 @@ impl Transcript {
                     retain_streaming_parts(m.id(), &keep_streaming);
                 }
                 if message_eq(slot, &m) { continue; }
+                if is_assistant || matches!(*slot, Message::Assistant(_)) {
+                    self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: m.id() });
+                }
                 restamp_message(&mut m);
                 *slot = m;
                 changed = changed.min(index);
             } else {
-                if is_assistant { clear_streaming_message(m.id()); }
+                if is_assistant {
+                    clear_streaming_message(m.id());
+                    self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: m.id() });
+                }
                 // After the page's previous message, so a steered prompt stays where the server put it.
                 let at = after.map_or_else(|| self.messages.partition_point(|o| o.id() < m.id()), |a| a + 1);
                 if let Some(map) = &mut index_map {
@@ -385,6 +413,7 @@ impl Transcript {
                         a.model = model.or(a.model.take());
                         a.agent = agent.or(a.agent.take());
                         a.restamp_parts();
+                        self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: &mid });
                         Some(at)
                     }
                     None => {
@@ -438,6 +467,7 @@ impl Transcript {
                 // The run ends, as the idle message the server records says (a shutdown resumes it).
                 let before = self.messages.len();
                 clear_streaming_transcript(&self.messages);
+                self.append_proofs.step(AppendEvent::ClearAll);
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
                 let idle = ending && self.apply_idle(d);
                 let mut low = idle.then_some(before);
@@ -476,6 +506,10 @@ impl Transcript {
                 if is_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
                     a.set_text_phase(idx, phase);
                 }
+                let text_gen = is_text.then(|| a.part_gen(idx)).flatten();
+                if let Some(part_gen) = text_gen {
+                    self.append_proofs.step(AppendEvent::Start { msg_id: &mid, part_idx: idx, part_gen, len: 0 });
+                }
                 Some(msg_at)
             }
             "session.text.delta" | "session.reasoning.delta" => {
@@ -491,11 +525,17 @@ impl Transcript {
                         if !is_streaming(&mid, want_text, ord) && text.is_empty() {
                             return None;
                         }
+                        let (before_gen, before_len) = (a.part_gen(k), text.len());
                         a.parts.update(k, |part| {
                             if let Part::Text { text } = part {
                                 text.push_str(delta);
                             }
                         });
+                        if let Some(after_gen) = a.part_gen(k) {
+                            self.append_proofs.step(AppendEvent::Append {
+                                msg_id: &mid, part_idx: k, before_gen, before_len, after_gen, after_len: before_len + delta.len(),
+                            });
+                        }
                     }
                     Some((k, Part::Reasoning { text, .. })) => {
                         if !is_streaming(&mid, want_text, ord) && text.is_empty() {
@@ -511,12 +551,16 @@ impl Transcript {
                         if !is_streaming(&mid, want_text, ord) {
                             return None;
                         }
+                        let idx = a.parts.len();
                         let part = if want_text {
                             Part::Text { text: delta.to_owned() }
                         } else {
                             Part::Reasoning { text: delta.to_owned(), started: now, completed: OptTimestamp::NONE }
                         };
                         a.push_part(part);
+                        if want_text && let Some(part_gen) = a.part_gen(idx) {
+                            self.append_proofs.step(AppendEvent::Start { msg_id: &mid, part_idx: idx, part_gen, len: delta.len() });
+                        }
                     }
                 }
                 Some(msg_at)
@@ -530,11 +574,19 @@ impl Transcript {
                 let idx = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
                 match idx.and_then(|k| a.parts.get(k).map(|p| (k, p))) {
                     Some((k, Part::Text { .. })) => {
+                        let (before_gen, had_full) = (a.part_gen(k), full.is_some());
+                        let mut final_len = 0usize;
                         a.parts.update(k, |part| if let Part::Text { text } = part {
                             if let Some(f) = full { *text = f; } else { super::shrink_string_slack(text); }
+                            final_len = text.len();
                         });
                         if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
                             a.set_text_phase(k, phase);
+                        }
+                        if had_full {
+                            self.append_proofs.step(AppendEvent::InvalidatePart { msg_id: &mid, part_idx: k });
+                        } else if let Some(after_gen) = a.part_gen(k) {
+                            self.append_proofs.step(AppendEvent::NoopGenBump { msg_id: &mid, part_idx: k, before_gen, after_gen, len: final_len });
                         }
                     }
                     Some((k, Part::Reasoning { .. })) => {
@@ -552,8 +604,11 @@ impl Transcript {
                             Part::Reasoning { text: f, started: now, completed: OptTimestamp::some(now) }
                         };
                         a.push_part(part);
-                        if want_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
-                            a.set_text_phase(idx, phase);
+                        if want_text {
+                            if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
+                                a.set_text_phase(idx, phase);
+                            }
+                            self.append_proofs.step(AppendEvent::InvalidatePart { msg_id: &mid, part_idx: idx });
                         }
                     }
                 }
@@ -665,6 +720,7 @@ impl Transcript {
                     return unpacked.then_some(0);
                 };
                 clear_streaming_transcript(&self.messages[at..]);
+                self.append_proofs.step(AppendEvent::InvalidateMessages(&self.messages[at..]));
                 self.messages.truncate(at);
                 if self.messages.capacity() > self.messages.len().saturating_add(32) { self.messages.shrink_to_fit(); }
                 Some(0)
@@ -704,57 +760,6 @@ fn find_message_index(messages: &[Message], index_map: &mut Option<HashMap<Strin
     let found = map.get(id).copied();
     *index_map = Some(map);
     found
-}
-
-fn message_eq(a: &Message, b: &Message) -> bool {
-    match (a, b) {
-        (Message::User { id: ai, text: at }, Message::User { id: bi, text: bt }) => ai == bi && at == bt,
-        (Message::Assistant(a), Message::Assistant(b)) => assistant_eq(a, b),
-        (Message::Note { id: ai, text: at, failed: af, step: as_ }, Message::Note { id: bi, text: bt, failed: bf, step: bs }) => {
-            ai == bi && at == bt && af == bf && assistant_eq(as_, bs)
-        }
-        (
-            Message::Compaction(Compaction { id: ai, status: ast, manual: am, summary: asu, tokens: at, native: an, error: ae, created: ac }),
-            Message::Compaction(Compaction { id: bi, status: bst, manual: bm, summary: bsu, tokens: bt, native: bn, error: be, created: bc }),
-        ) => ai == bi && ast == bst && am == bm && asu == bsu && at == bt && an == bn && ae == be && ac == bc,
-        (Message::Notice(a), Message::Notice(b)) => a == b,
-        _ => false,
-    }
-}
-
-fn assistant_cold_eq(a: Option<&AssistantCold>, b: Option<&AssistantCold>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(c), None) | (None, Some(c)) => {
-            let AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: _ } = c;
-            text_phases.is_empty() && error.is_none() && failure.is_none() && retry.is_none() && changed.is_empty()
-        }
-        (
-            Some(AssistantCold { text_phases: atp, error: ae, failure: af, retry: ar, changed: ach, tokens_overflow: _ }),
-            Some(AssistantCold { text_phases: btp, error: be, failure: bf, retry: br, changed: bch, tokens_overflow: _ }),
-        ) => atp == btp && ae == be && af == bf && ar == br && ach == bch,
-    }
-}
-
-fn assistant_eq(a: &Assistant, b: &Assistant) -> bool {
-    let Assistant { id: ai, completed: ac, parts: ap, cost: aco, tokens: _, created: acr, first_token: aft, streamed: as_, model: am, agent: aag, cold: acold } = a;
-    let Assistant { id: bi, completed: bc, parts: bp, cost: bco, tokens: _, created: bcr, first_token: bft, streamed: bs, model: bm, agent: bag, cold: bcold } = b;
-    ai == bi && ac == bc && acr == bcr && aft == bft && as_ == bs && aco.to_bits() == bco.to_bits()
-        && a.tokens() == b.tokens()
-        && assistant_cold_eq(acold.as_deref(), bcold.as_deref())
-        && am == bm && aag == bag
-        && ap.len() == bp.len() && ap.iter().zip(bp.iter()).all(|(x, y)| part_eq(x, y))
-}
-
-fn part_eq(a: &Part, b: &Part) -> bool {
-    match (a, b) {
-        (Part::Text { text: x }, Part::Text { text: y }) => x == y,
-        (Part::Reasoning { text: xt, started: xs, completed: xc }, Part::Reasoning { text: yt, started: ys, completed: yc }) => xt == yt && xs == ys && xc == yc,
-        (Part::Tool(x), Part::Tool(y)) => {
-            x.id == y.id && x.name == y.name && x.status == y.status && x.files() == y.files() && x.payload == y.payload
-        }
-        _ => false,
-    }
 }
 
 fn restamp_message(m: &mut Message) {

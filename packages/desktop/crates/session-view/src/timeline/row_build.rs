@@ -20,7 +20,7 @@ use super::group_hash::{
 use super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK, FLAG_UI,
-    FLAG_VIDEO, TextScan, text_scan,
+    FLAG_VIDEO, TextScan, text_scan, text_scan_prefix,
 };
 use super::{
     EAGER_ROWS, Projection, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments,
@@ -85,14 +85,14 @@ impl RowSpec {
         let full_len = body.len();
         let paced = s.line_hold().paced(&t.session, message, part);
         let body = paced.filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
-        let body_scan = (body.len() == full_len).then_some(scan).flatten();
+        let body_scan = text_scan_prefix(scan, (body.len() < full_len).then(|| t.text_append_proof(mi, part)).flatten(), body, full_len);
         let streaming = live || paced.is_some();
         let reveal = if streaming { fade } else { 0.0 };
         let trim_bottom = rhythm::prose_bottom_trim(body);
-        let media_skip = (!streaming && s.transcript_media() && body.contains('`')
-            && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools)
-            .then(|| crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail()))
-            .unwrap_or_default();
+        let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| body.contains('`'), |sc| sc.has(FLAG_TICK))
+            && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
+            crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
+        } else { Vec::new() };
         let (md_el, max_w, pl) = super::markdown_view_top(s, p, &self.key, body, reveal, streaming, Some(message), prompt, body_scan, &media_skip);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
         let row = self.wrap_at(s, max_w, pl, col().w_full().pt(pt).child(md_el));
@@ -140,7 +140,7 @@ impl RowSpec {
                     if let Message::Assistant(a) = &t.messages[*message]
                         && let Some(Part::Text { text: body }) = a.parts.get(*part)
                     {
-                        let scan = text_scan(a.part_gen(*part), body, *live);
+                        let scan = text_scan(a.part_gen(*part), t.text_append_proof(*message, *part), body, *live);
                         let may_ui = scan.has(FLAG_UI)
                             || (*live && scan.has(FLAG_FENCE) && !body.ends_with('\n') && {
                                 let tail = body.rfind('\n').map_or(0, |i| i + 1);
@@ -707,7 +707,7 @@ impl RowSpec {
             RowContent::TurnText { message, part, live, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => match &a.parts[*part] {
                     Part::Text { text: body } => {
-                        let scan = text_scan(a.part_gen(*part), body, *live);
+                        let scan = text_scan(a.part_gen(*part), t.text_append_proof(*message, *part), body, *live);
                         return self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer_text(t, *message, *part), Some(scan));
                     }
                     _ => unreachable!(),
