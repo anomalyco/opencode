@@ -309,7 +309,7 @@ impl Feed {
         self.event_seq = rt.state.diag.motion_events.seq;
         self.seq += 1;
         let at_end = match &*rt.state.route { Route::Session { id, .. } => rt.state.timeline_fx.ends.at_end(id), _ => false };
-        let window = Window { size: rt.viewport, zoom: *rt.state.zoom, at_end };
+        let window = Window { size: rt.viewport(), zoom: *rt.state.zoom, at_end };
         Frame { seq: self.seq, els, paths, reset, window, input, load: rt.settled, events, ms }
     }
 }
