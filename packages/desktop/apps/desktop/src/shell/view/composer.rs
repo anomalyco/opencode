@@ -662,7 +662,7 @@ fn folds(
         let whole = chip(model_w[usize::from(picker_chev)], picker_chev);
         push(if t.model_whole { whole } else { whole.min(narrow::MODEL_FLOOR) });
         if let Some(w) = effort_w.filter(|_| t.effort) {
-            push(chip(w, t.chevrons));
+            push(chip(w, picker_chev));
         }
         sum + 2.0 * (count - 1) as f32
     };

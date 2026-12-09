@@ -237,9 +237,9 @@ pub const USAGE_SPACING: Knob = Knob::choice("Ring and cost", &["Dot", "Airy", "
         "12 pt of breathing room (X3)",
         "The cost in a faint pill (X4)",
     ]);
-/// How the down chevron after the composer's model and agent picker labels shows.
+/// How the down chevron after the composer's agent, model and effort picker labels shows.
 pub const CARET: Knob = Knob::choice("Caret", &["Always", "On hover", "Never"], 0)
-    .about("Down chevron on model and agent pickers")
+    .about("Down chevron on composer pickers")
     .hints(&[
         "Always shown after the label, as today",
         "Hidden at rest; appears on hover without shifting",

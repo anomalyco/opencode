@@ -89,8 +89,8 @@ pub fn caret_for(k: &rune_knobs::Knobs, kind: Kind, chevron: bool) -> crate::kno
         return crate::knobs::Caret::Never;
     }
     match kind {
-        Kind::Agent | Kind::Model => crate::knobs::Caret::from_knob(k.get(&crate::knobs::CARET)),
-        Kind::Effort | Kind::Project => crate::knobs::Caret::Always,
+        Kind::Agent | Kind::Model | Kind::Effort => crate::knobs::Caret::from_knob(k.get(&crate::knobs::CARET)),
+        Kind::Project => crate::knobs::Caret::Always,
     }
 }
 
