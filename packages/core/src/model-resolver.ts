@@ -545,7 +545,11 @@ export const layer = Layer.effect(
           ? { ...selectedVariant, headers, settings }
           : {
               ...selectedVariant,
-              headers: Identity.bearer(headers, token),
+              // A header that already carries the identity's token replaces the bearer header.
+              headers:
+                named !== undefined && Identity.referenced(selectedVariant.headers).has(named)
+                  ? headers
+                  : Identity.bearer(headers, token),
               // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
               // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
               settings: {
