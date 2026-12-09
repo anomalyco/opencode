@@ -54,13 +54,30 @@ pub(super) struct Found {
 }
 
 pub(super) struct Region {
-    pub base: *mut u8,
+    map: memmap2::MmapMut,
     /// Segment 0 holds the header; the rest split into the two halves.
-    pub segs: Vec<Seg>,
+    segs: Vec<Seg>,
 }
 
-#[allow(unsafe_code)]
 impl Region {
+    /// Owns `map` and validates that every segment is 4-byte aligned and strictly within `map`.
+    pub fn new(map: memmap2::MmapMut, segs: Vec<Seg>) -> Result<Self, &'static str> {
+        if segs.len() < 3 {
+            return Err("too few pages");
+        }
+        if segs[0].len < 2 * SLOT {
+            return Err("header segment too small");
+        }
+        if !map.as_ptr().cast::<u32>().is_aligned() {
+            return Err("journal mapping is not 4-byte aligned");
+        }
+        let map_len = map.len();
+        if segs.iter().any(|s| !s.at.is_multiple_of(4) || !s.len.is_multiple_of(4) || s.at.checked_add(s.len).is_none_or(|end| end > map_len)) {
+            return Err("journal segment out of bounds or unaligned");
+        }
+        Ok(Self { map, segs })
+    }
+
     /// The halves' segment ranges.
     pub fn half(&self, h: usize) -> std::ops::Range<usize> {
         let m = 1 + (self.segs.len() - 1) / 2;
@@ -69,11 +86,6 @@ impl Region {
 
     pub fn start(&self, h: usize) -> Pos {
         Pos { seg: self.half(h).start, off: 0 }
-    }
-
-    fn ptr(&self, p: Pos) -> *mut u8 {
-        // SAFETY: callers keep `p` inside segment `p.seg`, which lies inside the mapping.
-        unsafe { self.base.add(self.segs[p.seg].at + p.off) }
     }
 
     /// Where a record of `len` bytes starting at or after `p` goes in half `h`, and where it ends;
@@ -102,7 +114,7 @@ impl Region {
     }
 
     /// Copies `bytes` to `p` onward, across segments; returns the position after them.
-    fn put(&self, mut p: Pos, mut bytes: &[u8]) -> Pos {
+    fn put(&mut self, mut p: Pos, mut bytes: &[u8]) -> Pos {
         while !bytes.is_empty() {
             let room = self.segs[p.seg].len - p.off;
             if room == 0 {
@@ -110,8 +122,8 @@ impl Region {
                 continue;
             }
             let n = room.min(bytes.len());
-            // SAFETY: `n` bytes fit in segment `p.seg` at `p.off`; the source is a live slice.
-            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr(p), n) };
+            let at = self.segs[p.seg].at + p.off;
+            self.map[at..at + n].copy_from_slice(&bytes[..n]);
             p.off += n;
             bytes = &bytes[n..];
         }
@@ -130,8 +142,8 @@ impl Region {
                 continue;
             }
             let n = room.min(out.len() - done);
-            // SAFETY: as in `put`, reading.
-            unsafe { std::ptr::copy_nonoverlapping(self.ptr(p), out[done..].as_mut_ptr(), n) };
+            let at = self.segs[p.seg].at + p.off;
+            out[done..done + n].copy_from_slice(self.map.get(at..at + n)?);
             p.off += n;
             done += n;
         }
@@ -139,7 +151,7 @@ impl Region {
     }
 
     /// Writes one record at `start` (from [`Region::place`]); the magic goes last.
-    pub fn write_record(&self, start: Pos, gen_: u64, seq: u64, key: &str, text: &str) {
+    pub fn write_record(&mut self, start: Pos, gen_: u64, seq: u64, key: &str, text: &str) {
         let len = record_len(key.len(), text.len());
         let mut head = [0u8; REC_HEAD];
         head[4..8].copy_from_slice(&(len as u32).to_le_bytes());
@@ -156,7 +168,7 @@ impl Region {
     }
 
     /// Copies the record at `from` (`len` bytes) to `to`, giving it generation `gen_`.
-    pub fn copy_record(&self, from: Pos, len: usize, to: Pos, gen_: u64) {
+    pub fn copy_record(&mut self, from: Pos, len: usize, to: Pos, gen_: u64) {
         let mut buf = [0u8; 4096];
         let (mut src, mut dst, mut left) = (Pos { seg: from.seg, off: from.off + 4 }, Pos { seg: to.seg, off: to.off + 4 }, len - 4);
         let mut first = true;
@@ -175,11 +187,21 @@ impl Region {
         self.publish(to);
     }
 
-    fn publish(&self, start: Pos) {
+    fn publish(&mut self, start: Pos) {
+        let seg = self.segs[start.seg];
+        assert!(start.off.checked_add(4).is_some_and(|end| end <= seg.len), "journal record head out of segment bounds");
+        let at = seg.at + start.off;
+        let slot = &mut self.map[at..at + 4];
+        let ptr = slot.as_mut_ptr().cast::<u32>();
+        assert!(ptr.is_aligned(), "journal record head must be 4-byte aligned");
         fence(Ordering::Release);
-        // SAFETY: record heads start 4-byte aligned inside one segment (segments start 4 bytes
-        // into a page, and every record length is a multiple of 4).
-        unsafe { AtomicU32::from_ptr(self.ptr(start).cast()).store(RECORD_MAGIC, Ordering::Release) };
+        // SAFETY: `slot` exclusively borrows 4 live bytes of `self.map` (`at..at + 4` is
+        // bounds-checked above within a segment validated by `Region::new`), and `ptr.is_aligned()`
+        // asserts `AtomicU32`'s 4-byte alignment requirement. No other thread in this process
+        // accesses `self.map` while `&mut self` is held (serialized by `Journal::inner`), and
+        // `slot` is not touched again after `ptr` is derived.
+        #[allow(unsafe_code)]
+        unsafe { AtomicU32::from_ptr(ptr).store(RECORD_MAGIC, Ordering::Release) };
     }
 
     /// Every valid record of half `h` written under generation `gen_`, in order.
@@ -231,7 +253,7 @@ impl Region {
     }
 
     /// Writes `h` into the slot the current header isn't in.
-    pub fn write_header(&self, h: &Header) {
+    pub fn write_header(&mut self, h: &Header) {
         let current = |i: usize| self.slot(i).map_or(0, |s| s.hseq + 1);
         let i = usize::from(current(0) >= current(1));
         let mut b = [0u8; SLOT];

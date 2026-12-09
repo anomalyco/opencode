@@ -3,8 +3,9 @@
 //! writer is stuck behind a busy disk. It's the `journal` row's overflow pages, reserved once
 //! (a zeroed 1 MiB blob, written without a sync) and checkpointed, so they're in the main file
 //! and never in the WAL; SQLite never writes them again. Recorded on the UI thread with a
-//! memory copy (no system call, lock or allocation for a draft it has seen); read back before the
-//! first frame, where a record newer than the database's (`draft_rev`) is the draft shown.
+//! memory copy (non-blocking `try_lock`, no system call on the uncontended path, and no
+//! allocation for a draft it has seen); read back before the first frame, where a record newer
+//! than the database's (`draft_rev`) is the draft shown.
 //!
 //! Lifetime: [`attach`] maps it on the open's thread after the instance claim (before any key),
 //! or, on the first launch after the update that brought it, on the writer's thread once the first
@@ -15,7 +16,6 @@
 
 mod layout;
 
-use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -85,7 +85,6 @@ struct Entry {
 }
 
 struct Inner {
-    _map: memmap2::MmapMut,
     region: Region,
     header: Header,
     gen_counter: u64,
@@ -94,24 +93,18 @@ struct Inner {
 }
 
 pub(crate) struct Journal {
-    /// The UI thread's one writer at a time: a write that finds it taken is skipped, never waited.
-    busy: AtomicBool,
     open: AtomicBool,
     seq: AtomicU64,
-    inner: UnsafeCell<Inner>,
+    /// Exclusive access to the mapped journal and index. Hot paths use `try_lock()` so the UI
+    /// thread never blocks; shutdown paths (`finish`, `is_clean`) use `lock()`. `MutexGuard`'s
+    /// `Drop` releases the lock on panic (never wedging shutdown) and poisons it so callers fall
+    /// back safely to SQLite rather than inspecting partially mutated state.
+    inner: Mutex<Inner>,
     /// What the writer has committed: key → the newest seq in the database.
     settled: Mutex<HashMap<String, u64>>,
     /// Its place's instance (`Location::instance`).
     instance: u64,
 }
-
-// SAFETY: `inner` is only touched by whoever holds `busy` (or the open's thread before the
-// journal is published).
-#[allow(unsafe_code)]
-unsafe impl Sync for Journal {}
-// SAFETY: the mapping's pointer stays valid wherever the journal is; see `Sync`.
-#[allow(unsafe_code)]
-unsafe impl Send for Journal {}
 
 static JOURNAL: OnceLock<Journal> = OnceLock::new();
 
@@ -133,8 +126,8 @@ pub fn record(key: &str, text: Option<&str>) -> u64 {
 
 /// Like [`record`], also reporting whether `text`'s bytes landed in the memory-mapped journal
 /// (so a kill preserves this exact draft without an immediate SQLite WAL commit). Clears
-/// (`None`), oversized drafts, and unavailable/contended journals return `false` so the caller
-/// still commits promptly via `Storage::commit_soon`.
+/// (`None`), oversized drafts, and unavailable/contended/poisoned journals return `false` so the
+/// caller still commits promptly via `Storage::commit_soon`.
 pub fn record_journaled(key: &str, text: Option<&str>) -> (u64, bool) {
     if !is_draft_key(key) {
         return (0, false);
@@ -144,20 +137,19 @@ pub fn record_journaled(key: &str, text: Option<&str>) -> (u64, bool) {
     }
     let Some(j) = JOURNAL.get().filter(|j| j.open.load(Ordering::Acquire)) else { return (0, false) };
     let seq = j.seq.fetch_add(1, Ordering::AcqRel) + 1;
-    if j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    let Ok(mut inner) = j.inner.try_lock() else {
+        return (seq, false);
+    };
+    if !j.open.load(Ordering::Acquire) {
         return (seq, false);
     }
-    // SAFETY: `busy` is ours.
-    #[allow(unsafe_code)]
-    let inner = unsafe { &mut *j.inner.get() };
-    let written = inner.write(j, key, seq, text);
-    j.busy.store(false, Ordering::Release);
+    let written = inner.write(&j.seq, &j.settled, key, seq, text);
     (seq, written)
 }
 
 /// Whether the live mmap journal currently holds `key`'s bytes at revision `rev` (or newer).
-/// Returns `false` on clears, oversized drafts, evicted entries, closed journals, or lock
-/// contention so callers fall back to immediate SQLite commits when unsure.
+/// Returns `false` on clears, oversized drafts, evicted entries, closed journals, lock
+/// contention, or a poisoned lock so callers fall back to immediate SQLite commits when unsure.
 pub(crate) fn holds(key: &str, rev: u64) -> bool {
     if rev == 0 {
         return false;
@@ -165,29 +157,24 @@ pub(crate) fn holds(key: &str, rev: u64) -> bool {
     let Some(j) = JOURNAL.get().filter(|j| j.open.load(Ordering::Acquire)) else {
         return false;
     };
-    if j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    let Ok(inner) = j.inner.try_lock() else {
+        return false;
+    };
+    if !j.open.load(Ordering::Acquire) {
         return false;
     }
-    // SAFETY: `busy` was acquired with `Acquire`, giving exclusive access to `j.inner` until `busy` is released below.
-    #[allow(unsafe_code)]
-    let kept = unsafe { &*j.inner.get() }.index.get(key).is_some_and(|e| e.at.is_some() && e.seq >= rev);
-    j.busy.store(false, Ordering::Release);
-    kept
+    inner.index.get(key).is_some_and(|e| e.at.is_some() && e.seq >= rev)
 }
 
 /// The revision of draft `key`'s newest change (what a send that takes its words settles).
-/// On lock contention returns the journal's monotonic sequence counter (`>= key`'s latest rev)
-/// instead of `0`, so callers such as `hand_off_doc` never skip `put_rev`/`settle`.
+/// On lock contention or poison returns the journal's monotonic sequence counter (`>= key`'s
+/// latest rev) instead of `0`, so callers such as `hand_off_doc` never skip `put_rev`/`settle`.
 pub fn latest(key: &str) -> u64 {
     let Some(j) = JOURNAL.get() else { return 0 };
-    if j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+    let Ok(inner) = j.inner.try_lock() else {
         return j.seq.load(Ordering::Acquire);
-    }
-    // SAFETY: `busy` was acquired with `Acquire`, giving exclusive access to `j.inner` until `busy` is released below.
-    #[allow(unsafe_code)]
-    let seq = unsafe { &*j.inner.get() }.index.get(key).map_or(0, |e| e.seq);
-    j.busy.store(false, Ordering::Release);
-    seq
+    };
+    inner.index.get(key).map_or(0, |e| e.seq)
 }
 
 /// The database now holds these drafts at these revisions (the writer, after a commit).
@@ -205,15 +192,10 @@ pub(crate) fn forget_window(namespace: &str) {
     let Some(j) = JOURNAL.get() else { return };
     let prefix = format!("{namespace}:draft:");
     let keys: Vec<(String, u64)> = {
-        if j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        let Ok(inner) = j.inner.try_lock() else {
             return;
-        }
-        // SAFETY: `busy` was acquired with `Acquire`, giving exclusive access to `j.inner` until `busy` is released below.
-        #[allow(unsafe_code)]
-        let inner = unsafe { &*j.inner.get() };
-        let keys = inner.index.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, e)| (k.clone(), e.seq)).collect();
-        j.busy.store(false, Ordering::Release);
-        keys
+        };
+        inner.index.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, e)| (k.clone(), e.seq)).collect()
     };
     settle(keys.iter().map(|(k, seq)| (k.as_str(), *seq)));
 }
@@ -226,19 +208,17 @@ pub(crate) fn finish(saved: bool) {
     if !j.open.swap(false, Ordering::AcqRel) {
         return;
     }
-    while j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        std::hint::spin_loop();
-    }
-    // SAFETY: the CAS loop acquired `busy` with `Acquire`, giving exclusive mutable access to `j.inner` until `busy` is released below.
-    #[allow(unsafe_code)]
-    let inner = unsafe { &mut *j.inner.get() };
+    let Ok(mut inner) = j.inner.lock() else {
+        // Poisoned by an earlier panic: leave the journal dirty so the next launch recovers any
+        // committed records rather than discarding them based on a possibly torn index.
+        return;
+    };
     let settled = j.settled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let all = inner.index.iter().all(|(k, e)| e.at.is_none() || settled.get(k).is_some_and(|s| *s >= e.seq));
     drop(settled);
     if saved && all {
         inner.reset(j.seq.load(Ordering::Acquire));
     }
-    j.busy.store(false, Ordering::Release);
 }
 
 /// Whether the draft journal is closed and clean (or not attached), so `repage()` may safely drop
@@ -248,19 +228,15 @@ pub(crate) fn is_clean() -> bool {
     if j.open.load(Ordering::Acquire) {
         return false;
     }
-    while j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        std::hint::spin_loop();
-    }
-    // SAFETY: the CAS loop acquired `busy` with `Acquire`, giving exclusive access to `j.inner` until `busy` is released below.
-    #[allow(unsafe_code)]
-    let clean = unsafe { &*j.inner.get() }.header.clean;
-    j.busy.store(false, Ordering::Release);
-    clean
+    let Ok(inner) = j.inner.lock() else {
+        return false;
+    };
+    inner.header.clean
 }
 
 impl Inner {
-    fn write(&mut self, j: &Journal, key: &str, seq: u64, text: Option<&str>) -> bool {
-        let at = text.and_then(|t| self.append(j, key, seq, t));
+    fn write(&mut self, seq_counter: &AtomicU64, settled: &Mutex<HashMap<String, u64>>, key: &str, seq: u64, text: Option<&str>) -> bool {
+        let at = text.and_then(|t| self.append(seq_counter, settled, key, seq, t));
         let written = at.is_some();
         match self.index.get_mut(key) {
             Some(e) => *e = Entry { seq, at },
@@ -272,7 +248,7 @@ impl Inner {
     }
 
     /// Appends a record in the active half, moving to the other half when it's full.
-    fn append(&mut self, j: &Journal, key: &str, seq: u64, text: &str) -> Option<(usize, Pos, usize)> {
+    fn append(&mut self, seq_counter: &AtomicU64, settled: &Mutex<HashMap<String, u64>>, key: &str, seq: u64, text: &str) -> Option<(usize, Pos, usize)> {
         let len = layout::record_len(key.len(), text.len());
         if self.header.clean {
             self.header.clean = false;
@@ -283,7 +259,7 @@ impl Inner {
         let (start, end) = match self.region.place(active, self.head, len) {
             Some(p) => p,
             None => {
-                self.switch(j, key);
+                self.switch(seq_counter, settled, key);
                 let active = self.header.active as usize;
                 self.region.place(active, self.head, len)?
             }
@@ -297,13 +273,13 @@ impl Inner {
 
     /// The other half becomes active under a new generation; the newest record of every draft
     /// the database may not hold yet is copied into it (`except`: the one being written now).
-    fn switch(&mut self, j: &Journal, except: &str) {
+    fn switch(&mut self, seq_counter: &AtomicU64, settled: &Mutex<HashMap<String, u64>>, except: &str) {
         let to = 1 - self.header.active as usize;
         self.gen_counter += 1;
         self.header.gens[to] = self.gen_counter;
         self.header.active = to as u32;
         self.header.hseq += 1;
-        self.header.seq_hint = j.seq.load(Ordering::Acquire);
+        self.header.seq_hint = seq_counter.load(Ordering::Acquire);
         self.region.write_header(&self.header);
         self.head = self.region.start(to);
         // Clear pointers into the overwritten half so `holds()` never inspects an entry whose
@@ -313,7 +289,7 @@ impl Inner {
                 e.at = None;
             }
         }
-        let settled = j.settled.try_lock().ok();
+        let settled = settled.try_lock().ok();
         let mut keep: Vec<(&String, &mut Entry)> = self.index.iter_mut().filter(|(k, e)| e.at.is_some() && *k != except && settled.as_ref().is_none_or(|s| s.get(*k).is_none_or(|r| *r < e.seq))).collect();
         keep.sort_by_key(|(_, e)| std::cmp::Reverse(e.seq));
         for (_, e) in keep {
@@ -358,17 +334,20 @@ pub(crate) fn attach(db: &Path, loc: &Location, fresh: bool, now_us: u64) -> Res
     let file = super::dbfile::get(db).map_err(|e| e.to_string())?;
     let ps = u64::from(loc.page_size);
     let (lo, hi) = (loc.pages.iter().min().copied().ok_or("no pages")?, loc.pages.iter().max().copied().ok_or("no pages")?);
+    if lo == 0 || !(512..=65536).contains(&loc.page_size) || !loc.page_size.is_power_of_two() {
+        return Err("invalid journal page geometry".into());
+    }
     let from = (u64::from(lo) - 1) * ps;
-    let len = (u64::from(hi) * ps - from) as usize;
+    let len = usize::try_from(u64::from(hi) * ps - from).map_err(|_| "journal mapping too large")?;
     if file.metadata().map_err(|e| e.to_string())?.len() < u64::from(hi) * ps {
         return Err("the file is shorter than the journal".into());
     }
     // SAFETY: the pages are the journal row's overflow pages, which nothing else in this process
     // writes; other processes don't write them either (only the profile's lease holder maps them:
-    // `lease`).
+    // `lease`). `still_the_row` borrows `&map` strictly before `map` moves into `Region`, so no
+    // mutable raw pointer aliases that shared borrow.
     #[allow(unsafe_code)]
-    let mut map = unsafe { memmap2::MmapOptions::new().offset(from).len(len).map_mut(file) }.map_err(|e| e.to_string())?;
-    let base = map.as_mut_ptr();
+    let map = unsafe { memmap2::MmapOptions::new().offset(from).len(len).map_mut(file) }.map_err(|e| e.to_string())?;
     rune::marks::mark("journal.mapped");
     // Still the row's pages: its table's root holds row 1 pointing at the first, and each page
     // points at the next (SQLite's overflow chain, the pages' first 4 bytes). A row an outside tool
@@ -387,10 +366,7 @@ pub(crate) fn attach(db: &Path, loc: &Location, fresh: bool, now_us: u64) -> Res
             Seg { at, len: if i + 1 == n { (loc.last as usize).min(full) / 4 * 4 } else { full / 4 * 4 } }
         })
         .collect();
-    if segs.len() < 3 {
-        return Err("too few pages".into());
-    }
-    let region = Region { base, segs };
+    let mut region = Region::new(map, segs)?;
     let (header, found) = match region.read_header() {
         Some(h) if !fresh && h.instance == loc.instance => {
             let mut found = Vec::new();
@@ -416,30 +392,28 @@ pub(crate) fn attach(db: &Path, loc: &Location, fresh: bool, now_us: u64) -> Res
         }
     }
     let gen_counter = header.gens[0].max(header.gens[1]);
-    let mut inner = Inner { _map: map, head: region.start(header.active as usize), region, header, gen_counter, index: HashMap::new() };
+    let head = region.start(header.active as usize);
+    let mut inner = Inner { region, header, gen_counter, head, index: HashMap::new() };
     let recovered: Vec<Recovered> = newest.values().filter_map(|f| Some(Recovered { key: f.key.clone(), seq: f.seq, text: f.text.clone()? })).collect();
     for f in newest.into_values() {
         inner.index.insert(f.key, Entry { seq: f.seq, at: Some((f.half, f.at, f.len)) });
     }
-    let j = Journal { busy: AtomicBool::new(false), open: AtomicBool::new(true), seq: AtomicU64::new(top), inner: UnsafeCell::new(inner), settled: Mutex::new(HashMap::new()), instance: loc.instance };
+    let seq = AtomicU64::new(top);
+    let settled = Mutex::new(HashMap::new());
     // A journal that held records starts this run on a fresh half: they're copied forward.
     if !recovered.is_empty() {
-        // SAFETY: `j` is local and not yet published to `JOURNAL`, and `switch` only reads `j.seq` and `j.settled`, never `j.inner`.
-        #[allow(unsafe_code)]
-        unsafe { &mut *j.inner.get() }.switch(&j, "");
+        inner.switch(&seq, &settled, "");
     }
     // What the windows typed while this was decided goes in first, then it's published (under the
     // lock `hold` takes, so no key falls between the two and every later key has a later seq).
     let mut e = early();
     if let Early::Holding(held) = std::mem::replace(&mut *e, Early::Decided) {
-        // SAFETY: `j` is still unpublished in `JOURNAL`, and `Inner::write` only accesses `j.seq` and `j.settled`, never `j.inner`.
-        #[allow(unsafe_code)]
-        let inner = unsafe { &mut *j.inner.get() };
         for (key, text) in held {
-            let seq = j.seq.fetch_add(1, Ordering::AcqRel) + 1;
-            inner.write(&j, &key, seq, text.as_deref());
+            let rev = seq.fetch_add(1, Ordering::AcqRel) + 1;
+            inner.write(&seq, &settled, &key, rev, text.as_deref());
         }
     }
+    let j = Journal { open: AtomicBool::new(true), seq, inner: Mutex::new(inner), settled, instance: loc.instance };
     HOLDING.store(false, Ordering::Release);
     let published = JOURNAL.set(j).map_err(|_| "the journal is already open".to_owned());
     drop(e);
