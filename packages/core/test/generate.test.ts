@@ -310,6 +310,13 @@ describe("image and decision generation", () => {
       type: "decision",
       package: "@opencode/ai/providers/openai-compatible/decisions",
     }),
+    // A Gemini image model on a provider that config names as canonically Google's.
+    Info.make({
+      ...Info.default(Provider.ID.make("gateway-google"), ID.make("gemini-image")),
+      canonical: Provider.ID.google,
+      type: "image",
+      package: "@opencode/ai/providers/google/images",
+    }),
   ].concat(
     decisionCatalog(),
     (() => {
@@ -655,6 +662,19 @@ describe("image and decision generation", () => {
         .pipe(Effect.flip)
       expect(JSON.stringify(requests[0]?.body)).toContain("thinkingLevel")
       expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", reason: "invalid_request", status: 400 })
+    }),
+  )
+
+  mediaIt.effect("sends a canonically Google image model's request with only Gemini's own fields", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      yield* generate
+        .image({ model: ref("gateway-google", "gemini-image"), prompt: "A black circle" })
+        .pipe(Effect.flip)
+      // Gemini refuses an unknown field, such as `provider`, anywhere in generationConfig.
+      expect(requests[0]?.body).toMatchObject({ generationConfig: { responseModalities: ["IMAGE"] } })
+      expect(JSON.stringify(requests[0]?.body)).not.toContain('"provider"')
     }),
   )
 

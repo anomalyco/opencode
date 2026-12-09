@@ -323,6 +323,11 @@ const defaultEncoding = (
     : undefined
 }
 
+// The compatible packages report the provider their `provider` setting names. Any other package takes an unknown setting
+// as a provider option and sends it to the host, such as `generationConfig.provider` to Gemini, which refuses it.
+const NAMED_PROVIDER_PACKAGE =
+  /^@opencode\/ai\/providers\/(?:openai-compatible(?:-responses)?|anthropic-compatible)(?:\/|$)/
+
 /** Settings and package loading shared by every model type: credentials, variables, canonical provider, overlays. */
 const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(function* (
   model: RuntimeInfo,
@@ -339,7 +344,9 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   )
   const settings = {
     ...(credential ? Struct.omit(mapped, ["accessToken", "apiKey", "authToken"]) : mapped),
-    ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
+    ...(resolved.canonical === undefined || !NAMED_PROVIDER_PACKAGE.test(specifier)
+      ? {}
+      : { provider: resolved.canonical }),
     ...nativeCredentialSettings(resolved, specifier, credential),
     headers: resolved.headers,
     body: resolved.body,

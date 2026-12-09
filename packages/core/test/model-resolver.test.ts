@@ -530,6 +530,30 @@ describe("ModelResolver", () => {
     ),
   )
 
+  it.effect("names a canonical provider only to the compatible packages that take one", () =>
+    Effect.gen(function* () {
+      const settings = { apiKey: "secret", baseURL: "https://gateway.example/v1" }
+      const native = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/google", { canonical: Provider.ID.google, settings, body: {} }),
+      )
+      const compatible = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/openai-compatible", {
+          canonical: Provider.ID.make("deepseek"),
+          settings,
+          body: {},
+        }),
+      )
+
+      // Google's own package takes no `provider` setting, so it would send one to Google as a provider option.
+      expect(String(native.provider)).toBe("google")
+      expect(native.options?.native).toBeUndefined()
+      expect(
+        JSON.stringify((yield* compileRequest(ai.request({ model: native, prompt: "Hello" }))).body),
+      ).not.toContain('"provider"')
+      expect(String(compatible.provider)).toBe("deepseek")
+    }),
+  )
+
   it.effect("uses merged API settings for OpenAI-compatible auth and request defaults", () =>
     Effect.gen(function* () {
       const resolved = yield* ModelResolver.fromCatalogModel(
