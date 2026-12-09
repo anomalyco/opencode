@@ -435,7 +435,10 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             pc
         },
     );
-    app_changed || perf_changed
+    if app_changed {
+        return true;
+    }
+    perf_changed && !crate::plugin_host::invalidate_perf_window_slots(s, tx)
 }
 
 pub(crate) fn setup(s: &mut App, waker: Waker) {

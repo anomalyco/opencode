@@ -300,11 +300,13 @@ fn take<S: Clone>(list: &[Contrib<S>], f: &str) -> Vec<(&'static str, S, Option<
 // ---- Slots, titlebar, composer -----------------------------------------------------------------
 
 pub use super::slots::{
-    WindowSlotRender, draft_composer_after_slots, has_running_slot, has_slot, home_main_slots,
+    draft_composer_after_slots, has_running_slot, has_slot, home_main_slots,
     message_footer_slots, message_footer_version, message_menu_slots, pill_views,
     sidebar_header_slots, sidebar_items, sidebar_section_slots, slot_with, titlebar_items,
-    window_overlay_slots, window_slot,
+    window_overlay_slots,
 };
+pub(crate) use super::window_slots::{WINDOW_SLOT_REGIONS, finish_window_slots};
+pub use super::window_slots::{WindowSlotRender, invalidate_perf_window_slots, window_slot};
 
 // ---- Popovers and dialogs ----------------------------------------------------------------------
 

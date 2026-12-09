@@ -15,7 +15,6 @@ use rune_psychoscript::{Data, JsFn, Script};
 use super::surfaces::{hash_dep_scoped, render_opt_lazy, stamp_surface_deps};
 use crate::App;
 use crate::palette::Pal;
-use crate::plugin_host::Tier;
 use crate::plugin_host::services::map;
 use crate::plugin_host::{Half, Overlay, Plugin, commands, cx, dormant, epoch, requests};
 use crate::route::Route;
@@ -31,15 +30,15 @@ pub(crate) struct CachedView<T> {
 pub(crate) type TitlebarAnswerCache = Vec<(&'static str, CachedView<opencode_plugin_spec::TitlebarItemView>)>;
 pub(crate) type PillAnswerCache = Vec<((&'static str, String), CachedView<opencode_plugin_spec::ComposerPillView>)>;
 
-type SlotHit = (usize, i64, Cow<'static, str>, Option<JsFn>);
+pub(super) type SlotHit = (usize, i64, Cow<'static, str>, Option<JsFn>);
 
-fn hash_of(v: &impl Hash) -> u64 {
+pub(super) fn hash_of(v: &impl Hash) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
 }
 
-fn hash_f64_bits(n: f64) -> u64 {
+pub(super) fn hash_f64_bits(n: f64) -> u64 {
     if n == 0.0 {
         0.0f64.to_bits()
     } else if n.is_nan() {
@@ -71,35 +70,6 @@ pub fn has_running_slot(app: &App, at: SlotName) -> bool {
         .any(|(_, p)| p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
 }
 
-/// Output of rendering a global window edge slot (`window.bottom` or `window.right`).
-pub struct WindowSlotRender {
-    pub elements: Vec<El>,
-    /// True strictly when the live bundled `"perf"` plugin returned a non-null element on this
-    /// pass (including memo hits), distinguishing it from other edge-slot contributors (`debug`).
-    pub perf_rendered: bool,
-}
-
-/// Bundled `perf` renders window-global telemetry using only `props.width` / `props.height`;
-/// skipping `(server, directory, sessionId)` keeps tab switches from rebuilding `plugin:perf`.
-#[inline]
-fn window_slot_needs_context(pl: &Plugin) -> bool {
-    !(pl.tier == Tier::Bundled && pl.manifest.id == "perf")
-}
-
-/// Bundled `debug` returns `null` before reading `props.sessionId` while hidden (`empty`), so
-/// once its deps are recorded it does not need session-context hashing until shown again.
-#[inline]
-fn window_slot_hashes_context(pl: &Plugin, is_empty: bool, has_deps: bool) -> bool {
-    window_slot_needs_context(pl) && !(pl.tier == Tier::Bundled && pl.manifest.id == "debug" && is_empty && has_deps)
-}
-
-fn window_slot_context<'a>(app: &'a App, session_id: Option<&'a str>) -> (Option<&'a str>, Option<Cow<'a, str>>, Option<&'a str>) {
-    let (server, active_dir) = active_context(app);
-    let sid = norm_opt_str(session_id);
-    let dir = sid.and_then(|id| app.session(id).map(|s| Cow::Borrowed(s.directory.as_str()))).or(active_dir).filter(|d| !d.is_empty());
-    (norm_opt_str(Some(server)), dir, sid)
-}
-
 /// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`).
 pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
@@ -115,120 +85,6 @@ pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
         }
     }
     h.finish()
-}
-
-/// Renders a window-level edge slot (`window.bottom` or `window.right`) inside its own
-/// `rune::region_with` boundary with a session-independent surface key (`slot:{name}:{spec.id}`),
-/// forwarding active `sessionId`, `directory`, and optional `dims` lazily only when needed.
-pub fn window_slot(app: &App, p: &Pal, at: SlotName, session_id: Option<&str>, dims: Option<[f32; 2]>) -> WindowSlotRender {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let name = at.as_str();
-    let mut vh = std::hash::DefaultHasher::new();
-    let (mut any_live, mut any_visible, mut perf_visible, mut needs_context) = (false, false, false, false);
-    for (_, pl) in plugins.listed() {
-        let c = pl.half.contribs.borrow();
-        let mut matched = false;
-        let adopted = pl.adopted_script().is_some();
-        let reads = pl.half.reads.borrow();
-        let empty = pl.half.empty.borrow();
-        let failed = pl.half.failed.borrow();
-        for s in c.slots.iter().filter(|s| s.spec.at == at) {
-            matched = true;
-            if adopted && s.f("render").is_some() {
-                any_live = true;
-                (pl.half.id.as_ref(), pl.half.surface_version(pl.script()), s.spec.id.as_str(), s.spec.order).hash(&mut vh);
-                let surf = format!("slot:{name}:{}", s.spec.id);
-                let deps = reads.get(&surf);
-                deps.is_some().hash(&mut vh);
-                if let Some(deps) = deps {
-                    for dep in deps { hash_dep_scoped(app, plugins, dep, &mut vh); }
-                }
-                let is_empty = empty.contains(&surf);
-                if window_slot_hashes_context(pl, is_empty, deps.is_some()) { needs_context = true; }
-                if !is_empty && !failed.contains(&surf) {
-                    any_visible = true;
-                    if pl.tier == Tier::Bundled && pl.manifest.id == "perf" { perf_visible = true; }
-                }
-            }
-        }
-        drop((failed, empty, reads, c));
-        if matched && !pl.running() { dormant::want_now(app, &pl.manifest.id); }
-    }
-    if !any_live {
-        return WindowSlotRender { elements: Vec::new(), perf_rendered: false };
-    }
-    let tip_prefix = match at {
-        SlotName::WindowBottom => "slot:window.bottom:",
-        SlotName::WindowRight => "slot:window.right:",
-        _ => "slot:window.",
-    };
-    (epoch(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, tip_prefix)).hash(&mut vh);
-    let ctx = needs_context.then(|| window_slot_context(app, session_id));
-    let ctx_refs = ctx.as_ref().map(|(s, d, id)| (*s, d.as_deref(), *id));
-    let norm_dim = |v: f32| (v.is_finite() && v > 0.0).then(|| hash_f64_bits(f64::from(v)));
-    let dims_key = dims.map(|[w, h]| (norm_dim(w), norm_dim(h)));
-    let region_key = match at {
-        SlotName::WindowBottom => "region-window-bottom",
-        SlotName::WindowRight => "region-window-right",
-        _ => "region-window-slot",
-    };
-    let inputs = ((p.theme, p.generation, p.dark), opencode_i18n::locale().id(), ctx_refs, dims_key, vh.finish());
-    let built = rune::region_with(region_key, inputs, || {
-        let found = find_slots(app, name);
-        let is_bottom = at == SlotName::WindowBottom;
-        let base_ph = hash_of(&(is_bottom, dims_key));
-        let ctx_ph = ctx_refs.map(|(srv, dir_ref, sid)| hash_of(&(srv, dir_ref, sid, is_bottom, dims_key)));
-        let mut perf_hit = false;
-        let mut all = found
-            .into_iter()
-            .filter_map(|(i, order, id, f)| {
-                let key = format!("slot:{name}:{id}");
-                let plugin = &plugins.list[i];
-                let slot_ctx = window_slot_needs_context(plugin);
-                let hash_ctx = window_slot_hashes_context(
-                    plugin,
-                    plugin.half.empty.borrow().contains(&key),
-                    plugin.half.reads.borrow().contains_key(&key),
-                );
-                let ph = if hash_ctx {
-                    ctx_ph.unwrap_or_else(|| {
-                        let (srv, dir, sid) = window_slot_context(app, session_id);
-                        hash_of(&(srv, dir.as_deref(), sid, is_bottom, dims_key))
-                    })
-                } else {
-                    base_ph
-                };
-                let built = render_opt_lazy(app, p, i, &key, &f?, ph, || {
-                    let mut props = if !slot_ctx {
-                        map([("server", Data::Nil), ("directory", Data::Nil), ("sessionId", Data::Nil)])
-                    } else if let Some((srv, dir_ref, sid)) = ctx_refs {
-                        map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid))])
-                    } else {
-                        let (srv, dir, sid) = window_slot_context(app, session_id);
-                        map([("server", opt_str(srv)), ("directory", opt_str(dir.as_deref())), ("sessionId", opt_str(sid))])
-                    };
-                    if is_bottom && let Data::Map(m) = &mut props {
-                        m.insert("active".into(), Data::Bool(true));
-                        m.insert("compact".into(), Data::Bool(false));
-                        m.insert("shown".into(), Data::Bool(true));
-                    }
-                    if let (Some([w, h]), Data::Map(m)) = (dims, &mut props) {
-                        if w.is_finite() && w > 0.0 { m.insert("width".into(), Data::Number(f64::from(w))); }
-                        if h.is_finite() && h > 0.0 { m.insert("height".into(), Data::Number(f64::from(h))); }
-                    }
-                    props
-                })?;
-                if plugin.tier == Tier::Bundled && plugin.manifest.id == "perf" { perf_hit = true; }
-                Some((order, built))
-            })
-            .collect::<Vec<_>>();
-        if all.len() > 1 { all.sort_by_key(|(order, _)| *order); }
-        any_visible = !all.is_empty();
-        perf_visible = perf_hit;
-        let box_el = if is_bottom { col().w_full() } else { row().h_full() };
-        box_el.key(region_key).children(all.into_iter().map(|(_, el)| el))
-    });
-    WindowSlotRender { elements: if any_visible { vec![built] } else { Vec::new() }, perf_rendered: perf_visible }
 }
 
 /// Scoped memo version for `session.message.footer` rows: `0` when no plugin registers that slot
@@ -268,7 +124,7 @@ pub fn message_footer_version(app: &App) -> u64 {
     h.finish().max(1)
 }
 
-fn find_slots(app: &App, name: &str) -> Vec<SlotHit> {
+pub(super) fn find_slots(app: &App, name: &str) -> Vec<SlotHit> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let mut found = Vec::new();
     for (i, p) in plugins.listed() {
@@ -308,16 +164,16 @@ fn render_ordered(
     all.into_iter().map(|(_, built)| built).collect()
 }
 
-fn opt_str(v: Option<&str>) -> Data {
+pub(super) fn opt_str(v: Option<&str>) -> Data {
     v.filter(|s| !s.is_empty()).map_or(Data::Nil, |s| Data::String(s.to_owned()))
 }
 
-fn norm_opt_str(v: Option<&str>) -> Option<&str> {
+pub(super) fn norm_opt_str(v: Option<&str>) -> Option<&str> {
     v.filter(|s| !s.is_empty())
 }
 
 /// Active `(server, directory)` derived directly from the current route.
-fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
+pub(super) fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
     match &*app.route {
         Route::Session { id, .. } => {
             let server = app.tab(id).map(|t| t.server.as_str()).unwrap_or_else(|| crate::servers::runtime::active(app).as_str());

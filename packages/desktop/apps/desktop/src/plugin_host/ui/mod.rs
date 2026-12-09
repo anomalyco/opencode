@@ -18,3 +18,4 @@ pub mod surfaces;
 pub mod titlebar_pill;
 pub(crate) mod tooltip;
 pub(crate) mod view;
+pub(crate) mod window_slots;

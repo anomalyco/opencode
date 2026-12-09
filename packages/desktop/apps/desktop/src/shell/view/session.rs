@@ -124,10 +124,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         (header_meta, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_ver_id)));
-    let debug_health = (*s.diag.debug).then(crate::servers::health::version);
-    let page_inputs = (min_h_zero, debug_health, &timeline_area_inputs, composer_hash);
-    rune::region_with(page_key, page_inputs, || {
-        let info = s.session(id);
+    let page_inputs = (min_h_zero, &timeline_area_inputs, composer_hash);
+    let page = rune::region_with(page_key, page_inputs, || {
         let timeline = rune::region_with("timeline-area", &timeline_area_inputs, || {
             let area = match displayed {
                 Some(shown) => {
@@ -224,7 +222,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         if min_h_zero {
             page = page.min_h(0.0);
         }
-        page = page
+        page
             .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                 let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
                 if nav.page.get() != Some(r) {
@@ -234,9 +232,17 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             })
             .children(narrow_find)
             .child(timeline)
-            .child(composer_dock_with(s, p, composer_hash));
-        page.children(s.diag.debug.then(|| status_bar(s, p, info)))
-    })
+            .child(composer_dock_with(s, p, composer_hash))
+    });
+    if *s.diag.debug {
+        let mut wrap = col().key("session-debug-wrap").grow(1.0).w_full();
+        if min_h_zero {
+            wrap = wrap.min_h(0.0);
+        }
+        wrap.child(page).child(status_bar(s, p, s.session(id)))
+    } else {
+        page
+    }
 }
 
 /// Full-width inline Find bar row shown under `narrow-location` in narrow windows so Find works

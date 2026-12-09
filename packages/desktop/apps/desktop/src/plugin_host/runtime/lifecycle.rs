@@ -671,7 +671,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, tx: &mut Tx) -> 
             || crate::plugin_host::contrib::sync(app),
         );
     }
-    changed || asked
+    (changed || asked) && !(only_perf_self_img && crate::plugin_host::invalidate_perf_window_slots(app, tx))
 }
 
 /// Fires `signal` of plugin `i`'s running VM with `args` (a list is spread).

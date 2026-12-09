@@ -41,8 +41,60 @@ fn ancestors<'a>(s: &'a App, info: &'a SessionInfo) -> Vec<&'a SessionInfo> {
     trail
 }
 
+/// Hashes session identity and ancestor crumb labels directly from borrowed `&str` slices so
+/// `session-header` avoids per-call `Vec<(String, String)>` and `String` clones on every build.
+fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    let dir = s.queue.starts.directory(&i.id).unwrap_or(&i.directory);
+    let generating = s
+        .kernel
+        .slots
+        .get(&crate::session_menu::MENUS)
+        .generating(crate::servers::runtime::active(s), &i.id);
+    (
+        i.id.as_str(),
+        i.parent.as_deref(),
+        i.title.as_str(),
+        dir,
+        i.project.as_str(),
+        crate::plugin_host::services::session_version(s, &i.id),
+        generating,
+    )
+        .hash(&mut h);
+    if let Some(mut pid) = i.parent.as_deref() {
+        let mut seen: [&str; 8] = [""; 8];
+        let mut seen_len = 1usize;
+        seen[0] = i.id.as_str();
+        let mut overflow: Vec<&str> = Vec::new();
+        let mut count = 0usize;
+        loop {
+            if seen[..seen_len].contains(&pid) || overflow.contains(&pid) {
+                break;
+            }
+            if seen_len < seen.len() {
+                seen[seen_len] = pid;
+                seen_len += 1;
+            } else {
+                overflow.push(pid);
+            }
+            let Some(parent) = s.session(pid) else { break };
+            (parent.id.as_str(), parent.title.as_str()).hash(&mut h);
+            count += 1;
+            let Some(next) = parent.parent.as_deref() else { break };
+            pid = next;
+        }
+        count.hash(&mut h);
+    }
+    h.finish()
+}
+
 pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, toggle_in_strip: bool) -> El {
     let c = super::chrome::chrome();
+    // Stays `region_with` (not `RetainedRegion`) because it mounts inside `timeline-fade`'s
+    // scrollable timeline (`.sticky_top(0.0)` + `below_sticky` fade); embedding a `RetainedRegion`
+    // there propagates `has_retained` / `reusable = false` onto `timeline-fade`, `timeline-area`,
+    // and `session`, defeating flattened-node reuse on composer keystrokes.
     let inputs = (
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
@@ -52,12 +104,7 @@ pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Tr
         opencode_kit::model::project_sandboxes_version(),
         s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
         crate::servers::version(),
-        info.map(|i| {
-            let dir = s.queue.starts.directory(&i.id).unwrap_or(&i.directory);
-            let trail: Vec<_> = ancestors(s, i).into_iter().map(|a| (a.id.clone(), a.title.clone())).collect();
-            let generating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(crate::servers::runtime::active(s), &i.id);
-            (i.id.clone(), i.parent.clone(), i.title.clone(), dir.to_owned(), i.project.clone(), trail, crate::plugin_host::services::session_version(s, &i.id), generating)
-        }),
+        info.map(|i| header_info_hash(s, i)),
         toggle_in_strip,
         crate::plugin_host::header_surfaces_version(s),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.header:"]),

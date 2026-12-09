@@ -301,6 +301,7 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::popup::FALLBACK_SEQ)
         .register_slot(&crate::tick::NOW_MINUTE)
         .register_slot(&crate::tick::NOW_SECOND)
+        .register_slot(&crate::plugin_host::WINDOW_SLOT_REGIONS)
         .register_slot(&crate::knobs::SAVED_KNOBS);
     #[cfg(feature = "stories")]
     b.register_slot(&crate::stories::prototypes::status_activity::LAB);
