@@ -23,7 +23,8 @@ impl Version {
     pub fn parse(text: &str) -> Option<Version> {
         let text = text.strip_prefix("cli-rs-v").or_else(|| text.strip_prefix('v')).unwrap_or(text);
         let (text, build) = text.split_once('+').map_or((text, None), |(text, build)| (text, Some(build)));
-        if build.is_some_and(|build| !build.split('.').all(|part| identifier(part).is_some())) {
+        // Build identifiers may have leading zeros, and need not fit a number.
+        if build.is_some_and(|build| !build.split('.').all(alphanumeric)) {
             return None;
         }
         let (core, pre) = text.split_once('-').map_or((text, None), |(core, pre)| (core, Some(pre)));
@@ -42,13 +43,17 @@ impl Version {
 
 // A dot-separated identifier: ASCII alphanumerics and hyphens, and a number without leading zeros.
 fn identifier(part: &str) -> Option<Identifier> {
-    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
+    if !alphanumeric(part) {
         return None;
     }
     if !part.bytes().all(|byte| byte.is_ascii_digit()) {
         return Some(Identifier::Text(part.to_owned()));
     }
     (part == "0" || !part.starts_with('0')).then(|| part.parse().ok().map(Identifier::Number))?
+}
+
+fn alphanumeric(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 impl Ord for Version {
@@ -100,6 +105,7 @@ mod tests {
             }
         }
         assert_eq!(Version::parse("cli-rs-v0.1.0-preview.5+abc").unwrap().to_string(), "0.1.0-preview.5");
+        assert_eq!(Version::parse("1.0.0+001.99999999999999999999"), Version::parse("1.0.0"));
     }
 
     #[test]
