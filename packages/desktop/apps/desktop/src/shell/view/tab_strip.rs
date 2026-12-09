@@ -13,6 +13,20 @@ pub(crate) const MATCHED: &str = "shell-tab";
 /// The active session's tab or Inbox card, the same element in every layout.
 pub(crate) const ACTIVE: &str = "shell-active";
 
+/// The routed session's shared-element id (`El::matched`): its tab and its Inbox card fly as one
+/// element across a layout switch. A card on the Working shelf has its own, so a prompt that moves
+/// the card between the list and the shelf doesn't fly it across the sidebar: it leaves one and
+/// enters the other in place, on [`place_change`]. The tab takes its card's.
+pub(crate) fn active_flight(id: &str, on_shelf: bool) -> String {
+    if on_shelf { format!("{ACTIVE}-shelf-{id}") } else { format!("{ACTIVE}-{id}") }
+}
+
+/// How an Inbox card enters and leaves the list or the Working shelf (`view::inbox`): it shrinks
+/// out of one and grows into the other, each where it stands, as its row closes and opens.
+pub(crate) fn place_change() -> rune::Transition {
+    rune::Transition::scale(0.9)
+}
+
 /// A draft tab's pencil, drawn inline in `DraftTabItem` (not the catalog's `edit`).
 pub(crate) static DRAFT_PENCIL: Icon = Icon {
     name: "draft-pencil",
@@ -284,6 +298,7 @@ fn item<'a>(
     let spring = s.switch_spring();
     // The routed session's, Settings open over it or not: Interface layout switches there.
     let active = !draft && matches!(&*s.route, Route::Session { id: r, server } if *server == t.server && s.root_of(r) == t.id);
+    let flight = active.then(|| active_flight(&id, s.inbox_on_shelf(&t.server, &t.id)));
     let bell = muted.then(|| super::sidebar::pins::muted_mark(p));
     item.decorate(move |slot, _| {
         let slot = if let Some(bell_el) = bell { super::sidebar::pins::marked_slot(slot, bell_el, mark) } else { slot };
@@ -297,11 +312,11 @@ fn item<'a>(
         // A layout switch flies the tab between the titlebar and the sidebar on GLIDE.
         let slot = if switching { slot.motion(GLIDE) } else { slot };
         // The active tab is the session's place in every layout: it flies into its Inbox card,
-        // and back, as one element (`shell-active-{id}`), on SETTLE between the sidebar's two.
-        let slot = match (active, spring) {
-            (true, Some(spring)) => slot.matched(format!("{ACTIVE}-{id}")).motion(spring),
-            (true, None) => slot.matched(format!("{ACTIVE}-{id}")),
-            (false, _) => slot,
+        // and back, as one element (`active_flight`), on SETTLE between the sidebar's two.
+        let slot = match (flight, spring) {
+            (Some(flight), Some(spring)) => slot.matched(flight).motion(spring),
+            (Some(flight), None) => slot.matched(flight),
+            (None, _) => slot,
         };
         crate::session_menu::on(slot, target)
     })

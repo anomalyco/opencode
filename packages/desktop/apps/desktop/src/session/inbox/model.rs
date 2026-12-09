@@ -162,14 +162,15 @@ impl App {
         list
     }
 
-    /// The row `shown` names as it stands now (`inbox_order`): one lookup, not the whole list.
-    pub fn inbox_entry_of<'a>(&'a self, shown: &crate::inbox_order::Shown) -> Option<Entry<'a>> {
+    /// The row of root session `id` on `server` as it stands now (a row of `inbox_order`): one
+    /// lookup, not the whole list.
+    pub fn inbox_entry_of<'a>(&'a self, server: &ServerKey, id: &str) -> Option<Entry<'a>> {
         let here = crate::servers::runtime::active(self);
-        if shown.server == *here {
-            return self.session(&shown.id).or_else(|| self.inbox_archived().iter().find(|a| a.id == shown.id)).map(|s| self.inbox_entry(here, s));
+        if server == here {
+            return self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).map(|s| self.inbox_entry(here, s));
         }
-        let (server, rows) = self.sidebar_inbox.servers.iter().find(|(key, _)| *key == shown.server)?;
-        let r = rows.iter().find(|r| r.session.id == shown.id)?;
+        let (server, rows) = self.sidebar_inbox.servers.iter().find(|(key, _)| key == server)?;
+        let r = rows.iter().find(|r| r.session.id == id)?;
         Some(Entry { server, session: &r.session, active_ms: r.session.updated, status: r.status, since: r.since, project: r.project.as_ref(), worktree: r.worktree, branch: r.branch.as_deref() })
     }
 

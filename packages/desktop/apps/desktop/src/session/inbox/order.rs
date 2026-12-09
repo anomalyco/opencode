@@ -323,6 +323,22 @@ impl App {
         false
     }
 
+    /// Whether the inbox shows root session `id` of `server` on its Working shelf: Working is
+    /// placed there and the session is in `inbox_sections`' Working group (running, and not
+    /// archived, pinned or an automation's). One session's lookup rather than the whole order, so
+    /// the tab strip can ask in any layout.
+    pub(crate) fn inbox_on_shelf(&self, server: &ServerKey, id: &str) -> bool {
+        if self.kernel.slots.get(&crate::restore::RESTORE).inbox.working_placement != crate::restore::WorkingPlacement::Shelf {
+            return false;
+        }
+        if crate::tabs::pins::state(self).doc.is_pinned(&crate::tabs::pins::PinRef::new(server.clone(), id)) {
+            return false;
+        }
+        self.inbox_entry_of(server, id).is_some_and(|e| {
+            e.status == crate::inbox_model::InboxStatus::Working && e.session.archived.is_none() && !crate::view::is_automation(&e.session.title)
+        })
+    }
+
     /// The inbox's rows in order (`inbox_sections`), read again only when something they're read
     /// from changed.
     pub fn inbox_order(&self) -> Rc<Order> {
