@@ -295,7 +295,7 @@ export function SessionUIProvider(
         toolFile={toolFile}
         mcpApp={mcpApp()}
         openExternal={(url) => platform.openExternal(url)}
-        openLink={(href) => links.open({ href, session: attachment.current() })}
+        openLink={(href, origin) => links.open({ href, origin, session: attachment.current() })}
         turnDiff={turnDiff()}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
