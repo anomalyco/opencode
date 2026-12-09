@@ -560,6 +560,42 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("an abort during a tool rejects the loop instead of sending the tool's abort to the model", async () => {
+    const bodies: Array<string> = []
+    const ai = AI.make({
+      fetch: handlerFetch((input) => {
+        bodies.push(input.text)
+        return Effect.succeed(
+          input.respond(sseEvents(toolCallChunk("call-1", "wait", "{}"), finishChunk("tool_calls")), {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        )
+      }),
+    })
+    const controller = new AbortController()
+    const wait = tool({
+      name: "wait",
+      description: "Wait until aborted.",
+      input: Schema.Struct({}),
+      execute: (_input, context) =>
+        new Promise((_resolve, reject) => {
+          context.signal.addEventListener("abort", () => reject(context.signal.reason))
+          controller.abort()
+        }),
+    })
+
+    const rejected = await Array.fromAsync(
+      ai.loop(
+        { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Wait.", tools: [wait] },
+        { signal: controller.signal },
+      ),
+    ).catch((error: unknown) => error)
+
+    expect(rejected).toBe(controller.signal.reason)
+    expect(bodies).toHaveLength(1)
+    await ai.dispose()
+  })
+
   test("collects a stream and a loop into their final results", async () => {
     const ai = AI.make({
       fetch: handlerFetch((input) =>
