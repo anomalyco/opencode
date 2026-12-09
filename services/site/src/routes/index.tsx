@@ -535,6 +535,11 @@ function Announcement() {
     return index < 0 ? undefined : announcementText()[index]
   }
   const shown = () => (local() ? `${local()!.text} ${local()!.link}` : message())
+  // The chosen announcement's shorter phone line, when it has one (announcement.ts).
+  const phone = () => {
+    const entry = item()
+    return entry && "phone" in entry ? entry.phone : undefined
+  }
 
   return (
     <aside
@@ -559,7 +564,14 @@ function Announcement() {
               <Show when={item()} fallback={message()}>
                 {(entry) => (
                   <a href={language.route(entry().href)}>
-                    {shown()}
+                    <Show when={phone()} fallback={shown()}>
+                      {(short) => (
+                        <>
+                          <span data-slot="full">{shown()}</span>
+                          <span data-slot="phone">{short()}</span>
+                        </>
+                      )}
+                    </Show>
                     <ChevronRight />
                   </a>
                 )}
