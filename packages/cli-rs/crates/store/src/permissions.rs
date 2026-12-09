@@ -44,8 +44,14 @@ impl State {
         }
     }
 
-    pub(crate) fn remove_permission(&mut self, session: &SessionID, request: &PermissionID) {
-        if self.permissions.remove(&request.0) {
+    pub(crate) fn remove_permission(
+        &mut self,
+        session: &SessionID,
+        location: Option<Location>,
+        request: &PermissionID,
+    ) {
+        let location = self.settled_at(&self.permissions, location, session.as_str(), &request.0);
+        if self.permissions.remove(&location, &request.0) {
             self.touch(session, Touched::PERMISSIONS);
         }
     }

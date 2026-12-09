@@ -152,29 +152,28 @@ describe("Google Vertex Interactions", () => {
   })
 
   it.effect("rejects conflicting credentials", () =>
-    Effect.gen(function* () {
+    Effect.sync(() => {
       const models = [
+        () =>
+          // @ts-expect-error Exercise invalid credentials from untyped callers.
+          GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" }).model("gemini-3.8-flash", {
+            api: "interactions",
+          }),
         // @ts-expect-error Exercise invalid credentials from untyped callers.
-        GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" }).model("gemini-3.8-flash", {
-          api: "interactions",
-        }),
-        // @ts-expect-error Exercise invalid credentials from untyped callers.
-        GoogleVertex.model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" }),
+        () => GoogleVertex.model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" }),
       ]
-      for (const model of models) {
-        const error = yield* compileRequest(ai.request({ model, prompt: "Hi" })).pipe(Effect.flip)
-        expect(error.message).toContain("Google Vertex apiKey cannot be combined with accessToken or auth")
-      }
+      for (const model of models)
+        expect(model).toThrow("Google Vertex apiKey cannot be combined with accessToken or auth")
     }),
   )
 
   it.effect("requires a project unless a custom base URL or API key is provided", () =>
-    Effect.gen(function* () {
-      const model = GoogleVertex.googleVertex({ project: "", accessToken: "token" }).model("gemini-3.8-flash", {
-        api: "interactions",
-      })
-      const error = yield* compileRequest(ai.request({ model, prompt: "Hi" })).pipe(Effect.flip)
-      expect(error.message).toContain("Google Vertex requires a project when baseURL is not configured")
+    Effect.sync(() => {
+      expect(() =>
+        GoogleVertex.googleVertex({ project: "", accessToken: "token" }).model("gemini-3.8-flash", {
+          api: "interactions",
+        }),
+      ).toThrow("Google Vertex requires a project when baseURL is not configured")
     }),
   )
 

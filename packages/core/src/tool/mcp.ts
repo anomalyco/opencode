@@ -150,7 +150,6 @@ export const layer = Layer.effect(
                             metadata: {
                               mcpApp: {
                                 server: tool.server,
-                                tool: tool.name,
                                 resourceUri: view,
                                 // Text, links and text resources only: binary data is already kept once for the model, and the
                                 // view can fetch it through the server.

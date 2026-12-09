@@ -690,14 +690,14 @@ async fn keeps_global_forms_per_location_and_settles_them_with_the_location_head
             "data": { "form": { "id": id, "sessionID": "global", "title": "Sign in", "fields": [] } },
         })
     };
-    // Form IDs are unique across locations: a repeated ID is dropped.
+    // A repeated ID is dropped where it waits; another location holds its own form under the same ID.
     emit(&data, form("frm_project", "/project"));
     emit(&data, form("frm_global", "/other dir"));
     emit(&data, form("frm_global", "/other dir"));
     emit(&data, form("frm_project", "/other dir"));
     let count = |directory: &str| data.read(|state| state.forms("global", Some(&at(directory))).len());
     assert_eq!(count("/project"), 1);
-    assert_eq!(count("/other dir"), 1);
+    assert_eq!(count("/other dir"), 2);
     assert!(data.read(|state| state.forms("global", None).is_empty()));
     assert_eq!(data.read(|state| state.form_sessions().count()), 0);
 

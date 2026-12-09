@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
 use opencode_ui::path::Flavor;
@@ -230,6 +231,8 @@ struct State {
     sent: bool,
     server: Option<Value>,
     last_zed_key: Option<String>,
+    /// Counts `clear_selection` calls; the task reads Zed afresh when it changes.
+    zed_reset: Arc<AtomicU64>,
     preserve: bool,
     /// Whether a session's directory has been followed; the first follow completes startup, later ones are
     /// session prompts that mount in a directory, perhaps the same one.
@@ -285,7 +288,7 @@ pub fn start(tui: &Tui, source: Source) {
     let source = Arc::new(source);
     let proxy = tui.app.proxy();
     state.generation += 1;
-    let task = spawn(tui, &source, &state.directory, state.generation, &proxy);
+    let task = spawn(tui, &source, &state.directory, state.generation, &state.zed_reset, &proxy);
     state.started = Some(Started { source, proxy, task });
 }
 
@@ -294,9 +297,10 @@ fn spawn(
     source: &Arc<Source>,
     directory: &str,
     generation: u64,
+    reset: &Arc<AtomicU64>,
     proxy: &AppProxy,
 ) -> tokio::task::JoinHandle<()> {
-    tui.app.runtime().spawn(worker(source.clone(), directory.to_owned(), generation, proxy.clone()))
+    tui.app.runtime().spawn(worker(source.clone(), directory.to_owned(), generation, reset.clone(), proxy.clone()))
 }
 
 impl Context {
@@ -323,7 +327,10 @@ impl Context {
     }
 
     pub fn clear_selection(&self) {
-        self.0.borrow_mut().last_zed_key = None;
+        let mut state = self.0.borrow_mut();
+        state.last_zed_key = None;
+        state.zed_reset.fetch_add(1, Ordering::Relaxed);
+        drop(state);
         self.set_selection(None);
     }
 
@@ -368,11 +375,11 @@ impl Context {
         state.status = Status::Disabled;
         state.server = None;
         state.generation += 1;
-        let generation = state.generation;
+        let (generation, reset) = (state.generation, state.zed_reset.clone());
         let directory = state.directory.clone();
         if let Some(started) = &mut state.started {
             started.task.abort();
-            started.task = spawn(tui, &started.source, &directory, generation, &started.proxy);
+            started.task = spawn(tui, &started.source, &directory, generation, &reset, &started.proxy);
         }
     }
 
@@ -541,11 +548,11 @@ fn contains(parent: &Path, child: &Path) -> bool {
     relative.is_empty() || !Flavor::NATIVE.outside(&relative)
 }
 
-async fn worker(source: Arc<Source>, directory: String, generation: u64, proxy: AppProxy) {
+async fn worker(source: Arc<Source>, directory: String, generation: u64, reset: Arc<AtomicU64>, proxy: AppProxy) {
     let post = |event: Event| proxy.send(Posted { generation, event }).is_ok();
     let mut attempt: u32 = 0;
     let mut request_id: i64 = 0;
-    let (mut disabled, mut seen) = (false, zed::Seen::default());
+    let (mut disabled, mut seen, mut epoch) = (false, zed::Seen::default(), 0);
     loop {
         let connection = {
             let (source, directory) = (source.clone(), directory.clone());
@@ -573,6 +580,11 @@ async fn worker(source: Arc<Source>, directory: String, generation: u64, proxy: 
                 backoff(attempt)
             }
             None if source.zed_terminal => {
+                // A cleared selection, as on Home, takes the active Zed selection again even when it is unchanged.
+                let cleared = reset.load(Ordering::Relaxed);
+                if cleared != epoch {
+                    (seen, epoch) = (zed::Seen::default(), cleared);
+                }
                 let (source, directory) = (source.clone(), directory.clone());
                 let (read, last) = tokio::task::spawn_blocking(move || {
                     let db = source.zed_db.iter().find(|path| path.is_file());
@@ -716,9 +728,17 @@ pub mod zed {
     #[derive(Default)]
     pub struct Seen(Option<Option<Read>>);
 
-    /// An editor, its buffer, the buffer's [`version`] and its selections.
+    /// An editor, its buffer, the buffer's [`Version`] and its selections.
     type Read = (i64, String, Version, Vec<(usize, usize)>);
-    type Version = (i64, Option<std::time::SystemTime>);
+
+    #[derive(Clone, PartialEq)]
+    enum Version {
+        /// A saved buffer's file size and modification time, which tell a change without reading the file.
+        File(u64, Option<std::time::SystemTime>),
+        /// An unsaved buffer's selection, as [`Selection::key`]: Zed keeps the whole buffer in the database, so
+        /// the text is read at each poll, and only a change to the selection is told.
+        Selected(String),
+    }
 
     impl Seen {
         /// Records `read`; whether it is new.
@@ -748,17 +768,28 @@ pub mod zed {
         if ranges.is_empty() {
             return None;
         }
-        let version = version(&db, editor_id, editor.workspace_id, &buffer)?;
-        if !seen.read(Some((editor_id, buffer.clone(), version, ranges.clone()))) {
+        let unsaved = contents(&db, editor_id, editor.workspace_id)?;
+        let file = match unsaved {
+            Some(_) => None,
+            None => {
+                let file = std::fs::metadata(&buffer).ok()?;
+                Some(Version::File(file.len(), file.modified().ok()))
+            }
+        };
+        let read = |version| Some((editor_id, buffer.clone(), version, ranges.clone()));
+        // Seen is recorded only once the text is read, so a failed read is tried again at the next poll.
+        if let Some(file) = &file
+            && seen.0 == Some(read(file.clone()))
+        {
             return None;
         }
-        let text = match contents(&db, editor_id, editor.workspace_id) {
-            Some(Some(text)) => text,
-            _ => std::fs::read_to_string(&buffer).ok()?,
+        let text = match unsaved {
+            Some(text) => text,
+            None => std::fs::read_to_string(&buffer).ok()?,
         };
-        let ranges = ranges
-            .into_iter()
-            .map(|(start, end)| {
+        let selected = ranges
+            .iter()
+            .map(|&(start, end)| {
                 let (start, end) = (char_end(&text, start), char_end(&text, end));
                 Range {
                     text: text[start..end].to_owned(),
@@ -766,7 +797,9 @@ pub mod zed {
                 }
             })
             .collect();
-        Some(Some(Selection { file_path: buffer, source: Some(SourceKind::Zed), ranges }))
+        let selection = Selection { file_path: buffer.clone(), source: Some(SourceKind::Zed), ranges: selected };
+        let version = file.unwrap_or_else(|| Version::Selected(selection.key()));
+        seen.read(read(version)).then_some(Some(selection))
     }
 
     fn active_editor(db: &Connection, cwd: &Path) -> Option<Option<Editor>> {
@@ -864,20 +897,6 @@ pub mod zed {
                 })
                 .collect(),
         )
-    }
-
-    /// The buffer's version without reading it: the length of the contents Zed keeps, else the file's size and time.
-    fn version(db: &Connection, editor: i64, workspace: i64, buffer: &str) -> Option<Version> {
-        let rows = db.rows(
-            "select length(contents) from editors where item_id = ?1 and workspace_id = ?2",
-            &[editor, workspace],
-            1,
-        )?;
-        match rows.into_iter().next()?.into_iter().next()? {
-            Sql::Integer(length) => Some((length, None)),
-            Sql::Null => std::fs::metadata(buffer).ok().map(|file| (file.len() as i64, file.modified().ok())),
-            _ => None,
-        }
     }
 
     fn contents(db: &Connection, editor: i64, workspace: i64) -> Option<Option<String>> {
@@ -1201,6 +1220,9 @@ mod tests {
         assert!(context.selection().is_none());
         context.apply(&posted(selection("/w/a.ts")));
         assert!(context.selection().is_none());
+        // Home clears the selection and has the task read Zed afresh, so the unchanged selection comes back.
+        context.clear_selection();
+        assert_eq!(context.0.borrow().zed_reset.load(Ordering::Relaxed), 1);
         // The editor's next selection comes through.
         context.apply(&posted(selection("/w/b.ts")));
         assert_eq!(context.selection().map(|selection| selection.label()), Some("b.ts#2-3".to_owned()));
@@ -1241,6 +1263,9 @@ mod tests {
         assert_eq!(zed::resolve(&db, Path::new(&cwd), &mut seen).unwrap().unwrap().ranges[0].text, "ab");
         // The same editor, buffer and selections again: nothing new to read.
         assert_eq!(zed::resolve(&db, Path::new(&cwd), &mut seen), None);
+        // An unsaved edit that keeps the buffer's length.
+        zed::exec(&db, "update editors set contents = 'xbc'").unwrap();
+        assert_eq!(zed::resolve(&db, Path::new(&cwd), &mut seen).unwrap().unwrap().ranges[0].text, "xb");
         let missing = sqlite::Sqlite::load("libsqlite3-missing.so.0");
         assert!(missing.is_none());
         // The caller keeps the last selection and polls again, as for a database it cannot read.

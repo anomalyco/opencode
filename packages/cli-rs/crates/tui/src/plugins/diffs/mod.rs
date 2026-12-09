@@ -149,7 +149,11 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     let waker = setup.waker();
     for (name, place) in [(PANEL, Place::Panel(PANEL.to_owned())), (PAGE, Place::Route(ROUTE.to_owned()))] {
         let (viewed, handled, laid, waker) = (diffs.clone(), diffs.clone(), diffs.clone(), waker.clone());
-        let notify = vec![Notify::Group { scroll: FILES.to_owned(), group: "file".to_owned() }];
+        // The scroll's own notice lays the cards out again when its view grows, which moves no card.
+        let notify = vec![
+            Notify::Group { scroll: FILES.to_owned(), group: "file".to_owned() },
+            Notify::Scroll { id: FILES.to_owned() },
+        ];
         let surface = Surface::new(name, place, move |cx| view::view(&viewed, cx))
             .palette()
             .mounts()
@@ -207,9 +211,9 @@ impl Diffs {
             .iter()
             .filter(|anchor| rows.contains(&anchor.row))
             .filter_map(|anchor| viewer.files().get(viewer.file_of(&anchor.id)?))
-            .filter(|file| viewer.previewed(file))
             .collect();
-        let unread = near.iter().any(|file| !viewer.previews.contains_key(&file.file));
+        // All of them, as a switch of source may preview them without laying them out again.
+        let unread = near.iter().any(|file| viewer.previewed(file) && !viewer.previews.contains_key(&file.file));
         *self.shown.borrow_mut() = near.into_iter().map(|file| file.file.clone()).collect();
         unread
     }

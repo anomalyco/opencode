@@ -180,7 +180,16 @@ const make = (options: ClientOptions = {}) => {
     Tools extends LoopTools = LoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
+    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: undefined },
+    options?: PromiseOptions<StreamOptions>,
+  ): AsyncIterable<ObjectEvent<OutputType<S>>>
+  function loop<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends LoopTools = LoopTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: LLMLoopInput["until"] },
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
   function loop<

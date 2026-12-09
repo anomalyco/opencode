@@ -1,5 +1,7 @@
 import { Effect, Schema } from "effect"
 import {
+  AIError,
+  InvalidProviderOutputError,
   StreamEvent,
   type ToolCallPart,
   ToolFailure,
@@ -21,8 +23,12 @@ export interface DispatchResult extends ToolSettlement {
   readonly events: ReadonlyArray<StreamEvent>
 }
 
-/** Execute one canonical tool call without owning provider IO or continuation. */
-export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect.Effect<DispatchResult> => {
+/**
+ * Execute one canonical tool call without owning provider IO or continuation. The model gets back an error result for
+ * a call it got wrong or a `ToolFailure`; a value that breaks the tool's own `output` schema is a bug in the tool, so
+ * it fails with an `AIError` instead.
+ */
+export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect.Effect<DispatchResult, AIError> => {
   const name = call.namespace === undefined ? call.name : `${call.namespace}.${call.name}`
   const tool = tools.find((item) => item.name === name)
   if (!tool)
@@ -60,7 +66,7 @@ export const runTools = (tools: ReadonlyArray<Tool>, calls: ReadonlyArray<Pendin
     { concurrency: "unbounded" },
   )
 
-const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSettlement, ToolFailure> => {
+const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSettlement, ToolFailure | AIError> => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
@@ -74,8 +80,10 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
           codecs.encode(value).pipe(
             Effect.mapError(
               (error) =>
-                new ToolFailure({
-                  message: `Tool returned an invalid value for its output schema: ${error.message}`,
+                new AIError({
+                  reason: new InvalidProviderOutputError({
+                    message: `Tool ${tool.name} returned a value that doesn't match its output schema: ${error.message}`,
+                  }),
                 }),
             ),
           ),

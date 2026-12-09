@@ -90,12 +90,19 @@ const Interaction = Schema.Struct({
   ),
 })
 
-// `incomplete` is terminal ("completed, but contains incomplete results"); the result read decides whether a video
-// came back. `requires_action` and `requires_continuation` are not documented for video and stay running.
+// `incomplete` is terminal ("completed, but contains incomplete results"), as are `idle` (all processing done), the
+// deprecated `requires_action` it replaces, and the deprecated `budget_exceeded` (now sent as `incomplete`); the
+// result read decides whether a video came back. `queued` waits for off-peak capacity (the flex tier).
+// `requires_continuation` is not documented for video and stays running.
 const STATUS = {
+  queued: "running",
   in_progress: "running",
+  requires_continuation: "running",
+  requires_action: "completed",
   completed: "completed",
   incomplete: "completed",
+  idle: "completed",
+  budget_exceeded: "completed",
   failed: "failed",
   cancelled: "cancelled",
 } as const satisfies Record<string, MediaProtocol.State>
@@ -169,18 +176,47 @@ const fromRequest = Effect.fn("GoogleInteractionsVideo.fromRequest")(function* (
 // 6. Response decoding
 // ---------------------------------------------------------------------------
 
-const decodeStart = route.decodeStarted(Interaction, (value) => ({
-  token: value.id,
-  status: MediaProtocol.status(STATUS, value.status),
-}))
-
 const decodeInteraction = route.decodeJson(Interaction)
+
+type Output = Effect.Success<ReturnType<typeof decodeInteraction>>
+
+const reported = (output: Output) => {
+  const errors = output.value.errors ?? []
+  return {
+    codes: errors.flatMap((error) => {
+      const code = errorCode(error.code)
+      return code === undefined ? [] : [code]
+    }),
+    messages: errors.flatMap((error) => (error.message?.trim() ? [error.message.trim()] : [])),
+  }
+}
+
+const blocked = (codes: ReadonlyArray<string>) =>
+  codes.some((code) => code === "CONTENT_BLOCKED" || GeminiGenerateContent.contentFiltered(code))
+
+const jobStatus = (output: Output) =>
+  output.status(STATUS, output.value.status, () => {
+    const { codes, messages } = reported(output)
+    const message = `${route.name} generation failed${codes.length === 0 ? "" : ` (${codes.join(", ")})`}${messages.length === 0 ? "" : `: ${messages.join("\n")}`}`
+    if (blocked(codes)) return output.contentPolicy(message)
+    return output.failed(message, MediaProtocol.failure(FAILURE, codes[0]))
+  })
+
+const decodeStart = Effect.fn("GoogleInteractionsVideo.decodeStart")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  const output = yield* decodeInteraction(response)
+  // Google has already started (and charges for) a job it gave an ID, so a status this table doesn't know yet reads as
+  // running: the ID is kept, and the next status read decides.
+  if (!Object.hasOwn(STATUS, output.value.status))
+    return { token: output.value.id, status: { status: "running" as const } }
+  return { token: output.value.id, status: yield* jobStatus(output) }
+})
 
 const decodeStatus = Effect.fn("GoogleInteractionsVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
-  const output = yield* decodeInteraction(response)
-  return MediaProtocol.status(STATUS, output.value.status)
+  return yield* jobStatus(yield* decodeInteraction(response))
 })
 
 const decodeResult = Effect.fn("GoogleInteractionsVideo.decodeResult")(function* (
@@ -189,22 +225,9 @@ const decodeResult = Effect.fn("GoogleInteractionsVideo.decodeResult")(function*
 ) {
   const output = yield* decodeInteraction(response)
   const decoded = output.value
-  const status = MediaProtocol.state(STATUS, decoded.status)
-  if (status === "running") return yield* output.pending(context.token)
-  const errors = decoded.errors ?? []
-  const codes = errors.flatMap((error) => {
-    const code = errorCode(error.code)
-    return code === undefined ? [] : [code]
-  })
-  const messages = errors.flatMap((error) => (error.message?.trim() ? [error.message.trim()] : []))
-  if (status === "cancelled")
-    return yield* output.ended("cancelled", `${route.name} interaction ${context.token} was cancelled`)
-  if (status === "failed") {
-    const message = `${route.name} generation failed${codes.length === 0 ? "" : ` (${codes.join(", ")})`}${messages.length === 0 ? "" : `: ${messages.join("\n")}`}`
-    if (codes.some((code) => code === "CONTENT_BLOCKED" || GeminiGenerateContent.contentFiltered(code)))
-      return yield* output.contentPolicy(message)
-    return yield* output.ended("failed", message, MediaProtocol.failure(FAILURE, codes[0]))
-  }
+  const status = yield* jobStatus(output)
+  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
+  const { codes, messages } = reported(output)
   const contents = (decoded.steps ?? []).flatMap((step) => (step.type === "model_output" ? (step.content ?? []) : []))
   const videos = yield* Effect.forEach(
     contents.filter((content) => content.type === "video"),
@@ -219,7 +242,7 @@ const decodeResult = Effect.fn("GoogleInteractionsVideo.decodeResult")(function*
     },
   )
   if (videos.length === 0) {
-    if (codes.some((code) => code === "CONTENT_BLOCKED" || GeminiGenerateContent.contentFiltered(code)))
+    if (blocked(codes))
       return yield* output.contentPolicy(
         `${route.name} withheld the video${messages.length === 0 ? "" : `: ${messages.join("\n")}`}`,
       )

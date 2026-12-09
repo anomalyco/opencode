@@ -16,6 +16,7 @@ pub const FLAGS: &[&str] = &[
     "mcp_skills",
     "compaction_jobs",
     "sqlite_fts",
+    "google_ai_plan",
     "kong",
     "browser_stream_tunnel",
     "rich_media",
@@ -30,4 +31,5 @@ pub const OPT_IN_ONLY: &[&str] = &[
 /// Flags that stay off outside local and dev builds, whatever turns them on.
 pub const LOCAL_ONLY: &[&str] = &[
     "opencode_api",
+    "google_ai_plan",
 ];

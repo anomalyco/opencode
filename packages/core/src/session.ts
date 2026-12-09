@@ -392,9 +392,8 @@ const layer = Layer.effect(
             }),
           )
           .pipe(Effect.orDie)
-        // The fork adopts the parent's newest instruction values rather than the
-        // values in effect at the boundary; copied history may contain frozen
-        // instruction-update text the initial baseline already reflects.
+        // The projector seeds the fork from the parent's instruction state at the boundary when it can; these newest
+        // values are its fallback.
         // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
         const media = yield* mediaBlob(parent)
         yield* bus

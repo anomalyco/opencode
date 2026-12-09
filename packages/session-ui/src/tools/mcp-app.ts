@@ -18,13 +18,9 @@ function lenient<S extends Schema.Top>(schema: S) {
 /** A call of a tool with an MCP App, as the server records it in the call's metadata (`mcpApp`). */
 const Call = Schema.Struct({
   server: Schema.String,
-  tool: Schema.String,
   resourceUri: Schema.String,
-  /**
-   * The result's text, link and text resource blocks as the server sent them; binary ones are left out. Calls recorded
-   * before these were kept have none.
-   */
-  content: lenient(Schema.Array(JsonRecord)),
+  /** The result's text, link and text resource blocks as the server sent them; binary ones are left out. */
+  content: Schema.Array(JsonRecord),
   structuredContent: lenient(Schema.Json),
   meta: lenient(JsonRecord),
 })
@@ -32,6 +28,16 @@ const Call = Schema.Struct({
 export type McpAppCall = typeof Call.Type
 
 const decodeCall = Schema.decodeUnknownOption(Schema.Struct({ mcpApp: Call }))
+
+const decodeScriptCalls = Schema.decodeUnknownOption(Schema.Struct({ toolCalls: Schema.Array(Schema.Unknown) }))
+
+const decodeScriptCall = Schema.decodeUnknownOption(
+  Schema.Struct({
+    status: Schema.Literal("completed"),
+    metadata: Schema.Struct({ mcpApp: Call }),
+    input: lenient(JsonRecord),
+  }),
+)
 
 const Domains = lenient(Schema.Array(Schema.String))
 
@@ -132,6 +138,32 @@ export function mcpAppCall(metadata: ToolProps["metadata"]) {
   return Option.getOrUndefined(decodeCall(metadata))?.mcpApp
 }
 
+/**
+ * The views a tool part shows, by key: a finished MCP tool call's own, or a Code Mode script's, by the row of the call
+ * that attached each in the execute call's `toolCalls`. A script's row gets its view once the call completes, which may
+ * be while the script still runs.
+ */
+export function mcpAppViews(
+  tool: Pick<ToolProps, "tool" | "status" | "metadata" | "input">,
+): Map<number, { call: McpAppCall; input: ToolProps["input"] }> {
+  if (tool.tool !== "execute") {
+    const call = tool.status === "completed" ? mcpAppCall(tool.metadata) : undefined
+
+    return new Map(call ? [[0, { call, input: tool.input }]] : [])
+  }
+
+  const rows = Option.getOrUndefined(decodeScriptCalls(tool.metadata))?.toolCalls ?? []
+
+  return new Map(
+    rows.flatMap((row, index) =>
+      Option.match(decodeScriptCall(row), {
+        onNone: () => [],
+        onSome: (call) => [[index, { call: call.metadata.mcpApp, input: call.input ?? {} }] as const],
+      }),
+    ),
+  )
+}
+
 /** The view in a `resources/read` result, or undefined when the server sent no HTML for it. */
 export function mcpAppDocument(content: McpResourceContent, uri: string): McpAppDocument | undefined {
   const part = content.contents.find((part) => part.uri === uri) ?? content.contents[0]
@@ -154,13 +186,10 @@ export function mcpAppDocument(content: McpResourceContent, uri: string): McpApp
   }
 }
 
-/**
- * The result a view reads in `ui/notifications/tool-result`: the server's own blocks without binary data, or for a call
- * recorded before they were kept, the call's text.
- */
-export function mcpAppToolResult(call: McpAppCall, output: string | undefined) {
+/** The result a view reads in `ui/notifications/tool-result`: the server's own blocks without binary data. */
+export function mcpAppToolResult(call: McpAppCall) {
   return {
-    content: call.content ?? (output ? [{ type: "text", text: output }] : []),
+    content: call.content,
     structuredContent: call.structuredContent,
     _meta: call.meta,
   }
