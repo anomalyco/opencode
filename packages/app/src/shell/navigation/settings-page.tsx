@@ -194,22 +194,21 @@ function SessionListRows() {
           <Show when={navigation().show === "custom"}>
             <TextInput
               data-action="settings-navigation-show-days"
-              type="number"
+              inputMode="numeric"
               numeric
-              min={SHOW_DAYS.min}
-              max={SHOW_DAYS.max}
+              maxLength={3}
               appearance="small"
               class="!w-24 shrink-0"
-              trailing={
-                <span class="pe-2 text-v2-text-text-faint">{language.t("navigation.setting.show.days.unit")}</span>
-              }
+              trailing={<span class="text-v2-text-text-faint">{language.t("navigation.setting.show.days.unit")}</span>}
               aria-label={language.t("navigation.setting.show.days.title")}
               value={navigation().showDays}
               onChange={(event) => {
-                const days = Math.round(event.currentTarget.valueAsNumber)
+                const days = Number.parseInt(event.currentTarget.value, 10)
 
-                if (!Number.isFinite(days)) return
-                settings.navigation.set({ showDays: Math.min(SHOW_DAYS.max, Math.max(SHOW_DAYS.min, days)) })
+                // Anything that isn't a whole number goes back to the saved value; others clamp to the range.
+                if (Number.isFinite(days))
+                  settings.navigation.set({ showDays: Math.min(SHOW_DAYS.max, Math.max(SHOW_DAYS.min, days)) })
+                event.currentTarget.value = String(navigation().showDays)
               }}
             />
           </Show>

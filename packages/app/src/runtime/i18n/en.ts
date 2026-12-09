@@ -1110,7 +1110,7 @@ export const dict = {
   "navigation.setting.rowDetails.custom": "Custom",
   "navigation.setting.show.title": "Sessions to show",
   "navigation.setting.show.description": "How far back each group reaches. Sessions that need you and running ones always show",
-  "navigation.setting.show.day": "Today",
+  "navigation.setting.show.day": "Last 24 hours",
   "navigation.setting.show.week": "Last 7 days",
   "navigation.setting.show.month": "Last 30 days",
   "navigation.setting.show.all": "All",
