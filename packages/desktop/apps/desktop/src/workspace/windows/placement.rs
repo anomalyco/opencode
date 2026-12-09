@@ -1,9 +1,10 @@
 //! Where a window is, and where it opens again (Desktop's `window-state.ts`): one machine per
-//! window, stepped each time the app reads the window's placement (`App::poll_window`, at close
-//! and at quit), whose effect is the frame to save. The frame saved is what restoring returns to
-//! (the window's own frame while restored, the system's record while maximized, the frame from
-//! before full screen while full screen), how it was shown, and the display it was on; `fit`
-//! turns it into where a launch opens it on the displays there are then.
+//! window, stepped on Rune's coalesced placement callback (`App::on_window_placement`, plus a
+//! final sample at close and at quit), whose effect is the frame to save. The frame saved is
+//! what restoring returns to (the window's own frame while restored, the system's record while
+//! maximized, the frame from before full screen while full screen), how it was shown, and the
+//! display it was on; `fit` turns it into where a launch opens it on the displays there are
+//! then.
 
 use rune::{Display, WindowPlacement};
 
@@ -69,15 +70,30 @@ impl Placement {
             Placement::Opening { mode, normal } => (mode, normal),
             Placement::Placed { mode, normal, .. } => (mode, Some(normal)),
         };
-        let current = Normal { position: p.position, size: p.content_size };
-        let restore = p.restore.map(|(position, size)| Normal { position, size });
+        let current = (p.content_size.0 > 0 && p.content_size.1 > 0)
+            .then_some(Normal { position: p.position, size: p.content_size });
+        let restore = p
+            .restore
+            .filter(|(_, (w, h))| *w > 0 && *h > 0)
+            .map(|(position, size)| Normal { position, size });
+        // Win32 can transiently report a zero-extent client rect without `minimized`:
+        // never clobber the saved restored frame with one.
         let (mode, normal) = match (p.full_screen, p.maximized) {
             // Full screen hides the frame it came from: keep the one from before it.
-            (true, _) => (Mode::FullScreen { maximized: was_maximized(was) }, before.or(restore).unwrap_or(current)),
+            (true, _) => {
+                let Some(normal) = before.or(restore).or(current) else { return (self, None) };
+                (Mode::FullScreen { maximized: was_maximized(was) }, normal)
+            }
             // The system's record follows the window across displays; ours only as a fallback.
-            (false, true) => (Mode::Maximized, restore.or(before).unwrap_or(current)),
+            (false, true) => {
+                let Some(normal) = restore.or(before).or(current) else { return (self, None) };
+                (Mode::Maximized, normal)
+            }
             // Restored, or snapped: where it is on screen, as Desktop saves `getBounds()`.
-            (false, false) => (Mode::Restored, current),
+            (false, false) => {
+                let Some(normal) = current else { return (self, None) };
+                (Mode::Restored, normal)
+            }
         };
         let display = p.display.map(|((x, y), (w, h))| [x, y, w as i32, h as i32]);
         let next = Placement::Placed { mode, normal, display };
@@ -165,4 +181,143 @@ fn default_size(d: &Display) -> (u32, u32) {
 fn size_on(d: &Display, points: (f32, f32)) -> (u32, u32) {
     let px = |v: f32| (f64::from(v) * d.scale) as u32;
     (px(points.0).min(d.size.0), px(points.1).min(d.size.1))
+}
+
+/// Delay after the last `App::on_placement` change before persisting the window frame.
+const PLACEMENT_SETTLE_SECS: f64 = 0.5;
+/// Sub-millisecond float tolerance when checking whether a keyed debounce deadline is due.
+const PLACEMENT_DUE_EPS_SECS: f64 = 1e-4;
+/// Replaceable, cancellable per-window wake key for debounced frame persistence (`"place_sv"`).
+pub(super) const PLACEMENT_SAVE_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x706c_6163_655f_7376);
+
+/// Explicit debounce state machine for persisting settled frames delivered by `App::on_placement`.
+///
+/// Live moves and resizes slide one keyed wake (`PLACEMENT_SAVE_WAKE_KEY`) instead of flushing to
+/// storage at drag frequency. Stationary windows remain in `Unsaved` or `Saved` with zero armed
+/// wakes and zero synchronous OS `placement()` queries.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum PlacementSave {
+    #[default]
+    Unsaved,
+    Saved(Frame),
+    Pending {
+        saved: Option<Frame>,
+        pending: Frame,
+        due: f64,
+    },
+    /// Terminal state after `App::window_closed`: ignores later visibility, rest, or poll events
+    /// so a post-close `on_visibility(false)` cannot write back a forgotten window's row.
+    Closed,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PlacementSaveEvent {
+    Observed { frame: Frame, now: f64 },
+    Poll { now: f64 },
+    Flush,
+    RecordSaved(Frame),
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PlacementSaveEffect {
+    None,
+    WakeAt(f64),
+    CancelWake,
+    Save { frame: Frame, cancel_wake: bool },
+}
+
+impl PlacementSave {
+    pub(super) fn latest(self) -> Option<Frame> {
+        match self {
+            Self::Unsaved | Self::Closed => None,
+            Self::Saved(frame) => Some(frame),
+            Self::Pending { pending, .. } => Some(pending),
+        }
+    }
+
+    pub(super) fn pending(self) -> Option<Frame> {
+        match self {
+            Self::Pending { pending, .. } => Some(pending),
+            Self::Unsaved | Self::Saved(_) | Self::Closed => None,
+        }
+    }
+
+    pub(super) fn step(&mut self, event: PlacementSaveEvent) -> PlacementSaveEffect {
+        match (*self, event) {
+            (Self::Closed, _) => PlacementSaveEffect::None,
+            (Self::Pending { .. }, PlacementSaveEvent::Close) => {
+                *self = Self::Closed;
+                PlacementSaveEffect::CancelWake
+            }
+            (_, PlacementSaveEvent::Close) => {
+                *self = Self::Closed;
+                PlacementSaveEffect::None
+            }
+            (cur, PlacementSaveEvent::Observed { frame, now }) => {
+                let due = now
+                    .is_finite()
+                    .then(|| now.max(0.0) + PLACEMENT_SETTLE_SECS)
+                    .filter(|d| d.is_finite());
+                match cur {
+                    Self::Unsaved => match due {
+                        Some(due) => {
+                            *self = Self::Pending { saved: None, pending: frame, due };
+                            PlacementSaveEffect::WakeAt(due)
+                        }
+                        None => {
+                            *self = Self::Saved(frame);
+                            PlacementSaveEffect::Save { frame, cancel_wake: false }
+                        }
+                    },
+                    Self::Saved(saved) if saved == frame => PlacementSaveEffect::None,
+                    Self::Saved(saved) => match due {
+                        Some(due) => {
+                            *self = Self::Pending { saved: Some(saved), pending: frame, due };
+                            PlacementSaveEffect::WakeAt(due)
+                        }
+                        None => {
+                            *self = Self::Saved(frame);
+                            PlacementSaveEffect::Save { frame, cancel_wake: false }
+                        }
+                    },
+                    Self::Pending { saved, pending, .. } => {
+                        if saved == Some(frame) {
+                            *self = Self::Saved(frame);
+                            PlacementSaveEffect::CancelWake
+                        } else if pending == frame {
+                            PlacementSaveEffect::None
+                        } else if let Some(due) = due {
+                            *self = Self::Pending { saved, pending: frame, due };
+                            PlacementSaveEffect::WakeAt(due)
+                        } else {
+                            *self = Self::Saved(frame);
+                            PlacementSaveEffect::Save { frame, cancel_wake: true }
+                        }
+                    }
+                    Self::Closed => PlacementSaveEffect::None,
+                }
+            }
+            (Self::Pending { pending, due, .. }, PlacementSaveEvent::Poll { now })
+                if !now.is_finite() || now + PLACEMENT_DUE_EPS_SECS >= due =>
+            {
+                *self = Self::Saved(pending);
+                PlacementSaveEffect::Save { frame: pending, cancel_wake: !now.is_finite() || now < due }
+            }
+            (_, PlacementSaveEvent::Poll { .. }) => PlacementSaveEffect::None,
+            (Self::Pending { pending, .. }, PlacementSaveEvent::Flush) => {
+                *self = Self::Saved(pending);
+                PlacementSaveEffect::Save { frame: pending, cancel_wake: true }
+            }
+            (_, PlacementSaveEvent::Flush) => PlacementSaveEffect::None,
+            (Self::Pending { .. }, PlacementSaveEvent::RecordSaved(frame)) => {
+                *self = Self::Saved(frame);
+                PlacementSaveEffect::CancelWake
+            }
+            (_, PlacementSaveEvent::RecordSaved(frame)) => {
+                *self = Self::Saved(frame);
+                PlacementSaveEffect::None
+            }
+        }
+    }
 }

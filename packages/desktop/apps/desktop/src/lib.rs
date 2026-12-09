@@ -299,6 +299,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             .turn_scope(servers::runtime::enter, servers::runtime::leave)
             .on_modifiers(view::home_modifiers)
             .on_visibility(visibility)
+            .on_placement(App::on_window_placement)
             // Tab reaches every control on a Mac whatever its Keyboard navigation setting says,
             // as official's page does in Chromium: with the setting off (macOS's default), shipped
             // 2.2.7 Tabs through Home, Search sessions, New session, a reply's buttons and the

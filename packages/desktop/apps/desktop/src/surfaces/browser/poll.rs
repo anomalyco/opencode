@@ -582,7 +582,7 @@ impl App {
         self.sync_visible_browser_tabs();
     }
 
-    /// Updates minimized state from `App::poll_window`'s throttled OS placement check.
+    /// Updates minimized state from `App::on_window_placement` (and close/quit placement samples).
     pub fn set_browser_window_minimized(&mut self, minimized: bool) {
         let mut next = self.workspace_panes.browser.visibility.window;
         next.step(WindowVisEvent::Placement { minimized });

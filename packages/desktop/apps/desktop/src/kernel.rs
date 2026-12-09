@@ -628,7 +628,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // ── Phase 4: Persist ─────────────────────────────────────────────────────────────────────────
     // Known: `restore.persist` runs `hydrate_restore` mutating `tabs`/`route`/`window` before
     // window, taskbar, and jump-list persistence.
-    b.schedule(stage::PERSIST_FLUSH, "windows.persist", |s, _, _| {
+    b.schedule(stage::PERSIST_FLUSH, "windows.persist", |s, now, tx| {
         if !s.persists() {
             return false;
         }
@@ -638,7 +638,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
             s.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).hydrate((*s.waker).clone());
         }
         crate::knobs::persist(s);
-        s.poll_window();
+        s.poll_window(now, tx);
         s.poll_taskbar();
         crate::jump_list::poll(s);
         // A window with its own id saves its frame itself (`windows`), as AppKit's one autosave
