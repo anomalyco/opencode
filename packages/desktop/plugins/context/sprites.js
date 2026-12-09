@@ -32,14 +32,19 @@ function evictIfNeeded(images, cache) {
     }
 }
 
-function cachedSvg(images, cache, key, make) {
+const EMPTY_INFO = Object.freeze({ id: null, loaded: false });
+
+// Single `images.State` call per sprite lookup; returns a reused `{ id, loaded }` record
+// so callers do not cross the JS-Rust bridge a second time to check readiness.
+function cachedSvgState(images, cache, key, make) {
     const hit = cache.map[key];
     if (hit) {
         const st = images.State(hit.id);
         if (st && st.status !== "failed") {
             cache.tick += 1;
             hit.tick = cache.tick;
-            return hit.id;
+            hit.info.loaded = st.status === "loaded";
+            return hit.info;
         }
         // Host evicted or decode failed: drop stale entry and regenerate.
         delete cache.map[key];
@@ -49,48 +54,62 @@ function cachedSvg(images, cache, key, make) {
     if (id) {
         evictIfNeeded(images, cache);
         cache.tick += 1;
-        cache.map[key] = { id, tick: cache.tick };
+        const st = images.State(id);
+        const info = { id, loaded: !!(st && st.status === "loaded") };
+        cache.map[key] = { id, tick: cache.tick, info };
         cache.count += 1;
+        return info;
     }
-    return id || null;
+    return EMPTY_INFO;
+}
+
+function makeSheen(pal) {
+    const topOp = pal.dark ? "0.065" : "0.24";
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="64" viewBox="0 0 4 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="${topOp}"/><stop offset="55%" stop-color="#ffffff" stop-opacity="0"/></linearGradient></defs><rect width="4" height="64" fill="url(#g)"/></svg>`;
 }
 
 // Single shared transparent vertical top sheen (`opencode-console` inset-stroked bar motif).
 // Stretched horizontally via `fit: "fill"` — 1D vertical gradient looks identical at any tile width!
+function sheenState(images, cache, pal) {
+    return cachedSvgState(images, cache, `sh:${pal.key}`, () => makeSheen(pal));
+}
+
 function sheenSvg(images, cache, pal) {
-    const key = `sh:${pal.key}`;
-    return cachedSvg(images, cache, key, () => {
-        const topOp = pal.dark ? "0.065" : "0.24";
-        return `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="64" viewBox="0 0 4 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="${topOp}"/><stop offset="55%" stop-color="#ffffff" stop-opacity="0"/></linearGradient></defs><rect width="4" height="64" fill="url(#g)"/></svg>`;
-    });
+    return sheenState(images, cache, pal).id;
 }
 
 // Single shared transparent 45° 6x6 diagonal hatch (`opencode-console` unattributed residual motif).
-function hatchSvg(images, cache, pal) {
-    const key = `uh:${pal.key}`;
+function hatchState(images, cache, pal) {
     const w = 600, h = 144;
-    return cachedSvg(images, cache, key, () => {
+    return cachedSvgState(images, cache, `uh:${pal.key}`, () => {
         return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><pattern id="p" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1,1 l2,-2 M0,6 l6,-6 M5,7 l2,-2" stroke="${pal.textFaintRgb}" stroke-width="0.95" opacity="0.38"/></pattern></defs><rect width="${w}" height="${h}" fill="url(#p)"/></svg>`;
     });
 }
 
+function hatchSvg(images, cache, pal) {
+    return hatchState(images, cache, pal).id;
+}
+
 // Single shared transparent 2x2px square dot-matrix on 6x6px pitch (`opencode.ai/data` headroom motif).
-function dotMatrixSvg(images, cache, pal) {
-    const key = `dm:${pal.key}`;
+function dotMatrixState(images, cache, pal) {
     const w = 720, h = 64;
-    return cachedSvg(images, cache, key, () => {
+    return cachedSvgState(images, cache, `dm:${pal.key}`, () => {
         const dotCol = pal.dark ? pal.layer3Rgb : pal.borderBaseRgb;
         return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><pattern id="d" width="6" height="6" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="1.6" height="1.6" fill="${dotCol}" opacity="${pal.dark ? "0.72" : "0.58"}"/></pattern></defs><rect width="${w}" height="${h}" fill="url(#d)"/></svg>`;
     });
 }
 
+function dotMatrixSvg(images, cache, pal) {
+    return dotMatrixState(images, cache, pal).id;
+}
+
 // Cumulative growth polyline curve (`opencode-console` `activity/chart.tsx` motif).
 // Uses fixed canonical width (480) stretched cleanly with `fit: "fill"` so dragging a resize
 // handle NEVER allocates new VM images!
-function totalCurveSvg(images, cache, pal, steps, limit, trigger, dataSig) {
+function totalCurveState(images, cache, pal, steps, limit, trigger, dataSig) {
     const w = 480, h = 44;
     const key = `utc:${pal.key}:${limit || 0}:${trigger || 0}:${dataSig}`;
-    return cachedSvg(images, cache, key, () => {
+    return cachedSvgState(images, cache, key, () => {
         const padL = 2, padR = 5, padT = 6, padB = 3;
         const pw = w - padL - padR;
         const ph = h - padT - padB;
@@ -139,4 +158,18 @@ function totalCurveSvg(images, cache, pal, steps, limit, trigger, dataSig) {
     });
 }
 
-module.exports = { newCache, sheenSvg, hatchSvg, dotMatrixSvg, totalCurveSvg };
+function totalCurveSvg(images, cache, pal, steps, limit, trigger, dataSig) {
+    return totalCurveState(images, cache, pal, steps, limit, trigger, dataSig).id;
+}
+
+module.exports = {
+    newCache,
+    sheenSvg,
+    hatchSvg,
+    dotMatrixSvg,
+    totalCurveSvg,
+    sheenState,
+    hatchState,
+    dotMatrixState,
+    totalCurveState,
+};

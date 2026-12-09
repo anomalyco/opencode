@@ -11,6 +11,10 @@ const CAT_SET = new Set(CATS);
 const MAX_TEXT = 120000;
 const MAX_IMG_BYTES = 4 * 1024 * 1024;
 const ENCRYPTED_THINKING = "(Encrypted provider thinking \u2014 no readable text.)";
+const NON_IMG_MIME_RE = /^(application\/pdf|pdf|audio|video)/i;
+const NON_IMG_EXT_RE = /\.(pdf|mp3|wav|m4a|ogg|flac|mp4|webm|mov)$/i;
+const REF_PREFIX_RE = /^ref:\s*/i;
+const IMG_PREFIX_RE = /^image\//;
 
 // Bounded caches: active + recent sessions stay warm for instant tab switches without unbounded growth.
 const MAX_CACHED_SESSIONS = 6;
@@ -18,6 +22,7 @@ const MAX_KNOWN_SEQ = 32;
 // 1-entry cache for `usage?includeText=true` keyed by `${sessionID}:${throughSeq}`.
 let usageTextCache = null;
 let activeSid = "";
+let snapRevSeq = 0;
 const knownSeq = Object.create(null);
 const knownSeqOrder = [];
 const dbOrder = [];
@@ -45,6 +50,9 @@ function recordSeq(sid, seq) {
 
 function touchDbSession(dbStates, sid) {
     if (!sid) return;
+    if (activeSid === sid && dbOrder.length > 0 && dbOrder[dbOrder.length - 1] === sid && dbOrder.length <= MAX_CACHED_SESSIONS) {
+        return;
+    }
     activeSid = sid;
     moveToBack(dbOrder, sid);
     for (let i = 0; i < dbOrder.length && dbOrder.length > MAX_CACHED_SESSIONS; ) {
@@ -103,8 +111,16 @@ function bucketLabel(b, fb, mediaInfo) {
     if (b.id === "agents_local") return b.count > 1 ? `AGENTS.md (${b.count} dirs)` : "AGENTS.md (project)";
     if (b.id === "media") {
         const mimes = mediaInfo && Array.isArray(mediaInfo.mimes) ? mediaInfo.mimes : [];
-        const hasNonImg = mimes.some((m) => /^(application\/pdf|pdf|audio|video)/i.test(String(m || "")))
-            || (Array.isArray(b.items) && b.items.some((it) => /\.(pdf|mp3|wav|m4a|ogg|flac|mp4|webm|mov)$/i.test(String((it && it.label) || ""))));
+        let hasNonImg = false;
+        for (let i = 0; i < mimes.length; i++) {
+            if (NON_IMG_MIME_RE.test(String(mimes[i] || ""))) { hasNonImg = true; break; }
+        }
+        if (!hasNonImg && Array.isArray(b.items)) {
+            for (let i = 0; i < b.items.length; i++) {
+                const it = b.items[i];
+                if (NON_IMG_EXT_RE.test(String((it && it.label) || ""))) { hasNonImg = true; break; }
+            }
+        }
         return hasNonImg ? "Media" : "Images";
     }
     return fb || b.id;
@@ -124,12 +140,18 @@ function computeReconcile(measured, estTotal) {
     return { reconcile: { kind: "mismatch", overPct }, scale: 0, unattributedTok: 0 };
 }
 
-function finalizeSnapshot(o, win, session, models) {
+// Resolves context limit with a host `Models.Get` call only when the server omitted `win.limit`.
+// Called on every `load()` before checking the snapshot cache so `Dep::Model` stays registered.
+function resolveLimit(win, session, models) {
+    const srvLimit = win ? num(win.limit, 0) : 0;
+    if (srvLimit > 0) return srvLimit;
     const provider = (win && win.model && win.model.providerID) || (session && (session.usageProviderId || session.providerId)) || null;
     const modelId = (win && win.model && win.model.id) || (session && (session.usageModelId || session.modelId)) || null;
     const catalog = provider && modelId ? models.Get(provider, modelId) : null;
-    const srvLimit = win ? num(win.limit, 0) : 0;
-    const limit = srvLimit > 0 ? srvLimit : (catalog && catalog.contextLimit > 0 ? catalog.contextLimit : null);
+    return catalog && catalog.contextLimit > 0 ? catalog.contextLimit : null;
+}
+
+function finalizeSnapshot(o, win, limit) {
     const srvTrig = win ? num(win.compactionTrigger, 0) : 0;
     const srvRes = win ? num(win.reserve, 0) : 0;
     const compactionTrigger = srvTrig > 0 ? srvTrig : limit ? Math.max(1, limit - (srvRes > 0 ? srvRes : Math.max(16000, Math.round(limit * 0.15)))) : null;
@@ -162,29 +184,51 @@ function finalizeSnapshot(o, win, session, models) {
         overflow: limit != null && measured > limit,
         compacted: !!o.compacted, baseEstTok: o.baseEstTok || 0,
         estTotal, reconcile, buckets, unattributedTok, media: o.media, steps: o.steps,
+        rev: (snapRevSeq += 1),
         sig: `${o.sid}:${o.source}:${measured}:${estTotal}:${o.steps.length}:${o.media.count}:${limit || 0}`,
     };
 }
 
 // Direct single-pass mapping from slim `anomalyco/opencode#68429` `/context/usage` JSON.
-function snapshotFromServer(sid, srv, session, models) {
+function snapshotFromServer(sid, srv, limit) {
     const byId = Object.create(null);
-    const getOrCreate = (id) => (byId[id] || (byId[id] = { id, estTok: 0, count: 0, inTok: null, outTok: null, items: [] }));
+    const rawBuckets = [];
+    const getOrCreate = (id) => {
+        let e = byId[id];
+        if (!e) {
+            e = { id, estTok: 0, count: 0, inTok: null, outTok: null, items: [] };
+            byId[id] = e;
+            rawBuckets.push(e);
+        }
+        return e;
+    };
 
-    for (const b of srv.buckets) {
+    for (let bi = 0; bi < srv.buckets.length; bi++) {
+        const b = srv.buckets[bi];
         if (!b || !CAT_SET.has(b.id)) continue;
         const e = getOrCreate(b.id);
         e.estTok = Math.max(0, num(b.tokens, 0));
         e.count = Math.max(0, num(b.count, 0));
         if (b.inTok != null || b.outTok != null) { e.inTok = num(b.inTok, 0); e.outTok = num(b.outTok, 0); }
-        e.items = (Array.isArray(b.items) ? b.items : []).map((it) => ({
-            id: it.id, cat: b.id,
-            label: b.id === "baseline" ? String(it.label || "").replace(/^ref:\s*/i, "") : it.label,
-            tokens: num(it.tokens, 0), chars: num(it.chars, 0),
-            inTok: it.inTok != null ? num(it.inTok, 0) : undefined,
-            outTok: it.outTok != null ? num(it.outTok, 0) : undefined,
-            ref: it.ref && typeof it.ref === "object" ? it.ref : null,
-        }));
+        const srcItems = Array.isArray(b.items) ? b.items : null;
+        if (srcItems && srcItems.length > 0) {
+            const isBase = b.id === "baseline";
+            const items = new Array(srcItems.length);
+            for (let ii = 0; ii < srcItems.length; ii++) {
+                const it = srcItems[ii];
+                items[ii] = {
+                    id: it.id, cat: b.id,
+                    label: isBase ? String(it.label || "").replace(REF_PREFIX_RE, "") : it.label,
+                    tokens: num(it.tokens, 0), chars: num(it.chars, 0),
+                    inTok: it.inTok != null ? num(it.inTok, 0) : undefined,
+                    outTok: it.outTok != null ? num(it.outTok, 0) : undefined,
+                    ref: it.ref && typeof it.ref === "object" ? it.ref : null,
+                };
+            }
+            e.items = items;
+        } else {
+            e.items = [];
+        }
     }
 
     // Derive prompt totals from arrays and fold request-time `system[0]` / `tools[]` if missing from `buckets`.
@@ -208,16 +252,19 @@ function snapshotFromServer(sid, srv, session, models) {
         t.items.push({ id: "srv-tool-schemas", cat: "cm_catalog", label: `Native tool schemas (${toolArr.length || "core"})`, tokens: toolTokens, chars: toolChars, ref: { kind: "tools" } });
     }
 
-    const rawBuckets = Object.values(byId);
-    const bucketSum = rawBuckets.reduce((a, b) => a + b.estTok, 0);
+    let bucketSum = 0;
+    for (let i = 0; i < rawBuckets.length; i++) bucketSum += rawBuckets[i].estTok;
     const estTotal = Math.max(bucketSum, num(srv.estimatedTotal, 0));
 
-    const steps = (Array.isArray(srv.steps) ? srv.steps : []).map((s, i) => {
+    const rawSteps = Array.isArray(srv.steps) ? srv.steps : [];
+    const steps = new Array(rawSteps.length);
+    for (let i = 0; i < rawSteps.length; i++) {
+        const s = rawSteps[i];
         const inp = num(s.input, 0), cr = num(s.cacheRead, 0), cw = num(s.cacheWrite, 0);
         const prompt = num(s.prompt, inp + cr + cw);
         const denom = inp + cr + cw || prompt;
-        return { index: i + 1, prompt, delta: num(s.delta, 0), cacheRead: cr, cachePct: denom > 0 ? Math.round((cr / denom) * 100) : 0, primaryCat: s.primary || "codemode", label: s.label || "" };
-    });
+        steps[i] = { index: i + 1, prompt, delta: num(s.delta, 0), cacheRead: cr, cachePct: denom > 0 ? Math.round((cr / denom) * 100) : 0, primaryCat: s.primary || "codemode", label: s.label || "" };
+    }
 
     const w = srv.window || {}, c = srv.cache || {}, cl = c.last || {}, cs = c.session || {};
     const lastStep = steps.length ? steps[steps.length - 1] : null;
@@ -228,11 +275,18 @@ function snapshotFromServer(sid, srv, session, models) {
     const measured = rawMeasured > 0 ? rawMeasured : (lastIn + lastRead + lastWrite || (lastStep ? lastStep.prompt : 0));
 
     const md = srv.media || {}, dims = Array.isArray(md.dims) ? md.dims : [];
-    const media = {
-        count: num(md.count, 0), bytes: num(md.bytes, 0),
-        sampleDims: dims.slice(0, 4).map((d) => `${d.width}x${d.height}`),
-        mimes: [...new Set(dims.map((d) => String(d.mime || "").replace(/^image\//, "")).filter(Boolean))].slice(0, 4),
-    };
+    const sampleDims = [];
+    const mimes = [];
+    for (let i = 0; i < dims.length; i++) {
+        const d = dims[i];
+        if (sampleDims.length < 4) sampleDims.push(`${d.width}x${d.height}`);
+        if (mimes.length < 4) {
+            const m = String(d.mime || "").replace(IMG_PREFIX_RE, "");
+            if (m && !mimes.includes(m)) mimes.push(m);
+        }
+        if (sampleDims.length >= 4 && mimes.length >= 4) break;
+    }
+    const media = { count: num(md.count, 0), bytes: num(md.bytes, 0), sampleDims, mimes };
 
     return finalizeSnapshot({
         sid, source: "server", note: "server /context/usage", measured, estTotal, rawBuckets, steps, media,
@@ -240,18 +294,16 @@ function snapshotFromServer(sid, srv, session, models) {
         sessIn: num(cs.input, lastIn), sessRead: num(cs.cacheRead, lastRead), sessWrite: num(cs.cacheWrite, lastWrite),
         cacheMissCount: num(c.misses, 0), cacheStepCount: steps.length,
         compacted: !!srv.compacted,
-    }, w, session, models);
+    }, w, limit);
 }
 
-function emptySnapshot(sid, source, note, session, models) {
-    const su = session && session.usage;
-    const lastIn = su ? num(su.input, 0) : 0, lastRead = su ? num(su.cacheRead, 0) : 0, lastWrite = su ? num(su.cacheWrite, 0) : 0;
+function emptySnapshot(sid, source, note, lastIn, lastRead, lastWrite, limit) {
     return finalizeSnapshot({
         sid, source, note, measured: lastIn + lastRead + lastWrite, estTotal: 0, rawBuckets: [], steps: [],
         media: { count: 0, bytes: 0, sampleDims: [], mimes: [] },
         lastIn, lastRead, lastWrite, sessIn: lastIn, sessRead: lastRead, sessWrite: lastWrite,
         cacheMissCount: 0, cacheStepCount: 0, compacted: false,
-    }, null, session, models);
+    }, null, limit);
 }
 
 async function tryServerGet(env, path, timeout) {
@@ -301,20 +353,46 @@ function startUsageFetch(env, dbStates, sid, key, prev) {
     });
 }
 
+let lastEmptyKey = "";
+let lastEmptySnap = null;
+
+function cachedEmptySnapshot(sid, source, note, session, models) {
+    const su = session && session.usage;
+    const lastIn = su ? num(su.input, 0) : 0;
+    const lastRead = su ? num(su.cacheRead, 0) : 0;
+    const lastWrite = su ? num(su.cacheWrite, 0) : 0;
+    const limit = resolveLimit(null, session, models);
+    const eKey = `${sid}:${source}:${note || ""}:${lastIn}:${lastRead}:${lastWrite}:${limit || 0}`;
+    if (lastEmptySnap && lastEmptyKey === eKey) return lastEmptySnap;
+    lastEmptyKey = eKey;
+    lastEmptySnap = emptySnapshot(sid, source, note, lastIn, lastRead, lastWrite, limit);
+    return lastEmptySnap;
+}
+
 function load(env, dbStates, sid, session) {
     touchDbSession(dbStates, sid);
     const key = `${sid}:${session ? session.messagesVersion : 0}`;
     const cur = dbStates[sid];
     if (sid && (!cur || cur.key !== key)) {
-        const prev = cur ? (cur.kind === "ready" ? { srv: cur.srv } : cur.prev) : null;
+        const prev = cur
+            ? (cur.kind === "ready" ? { srv: cur.srv, _snap: cur._snap, _snapKey: cur._snapKey } : cur.prev)
+            : null;
         startUsageFetch(env, dbStates, sid, key, prev);
     }
     const st = dbStates[sid];
     const entry = st && st.kind === "ready" ? st : st && st.prev;
-    if (entry && entry.srv) return snapshotFromServer(sid, entry.srv, session, env.Models);
-    if (sid && st && st.kind === "loading") return emptySnapshot(sid, "loading", null, session, env.Models);
-    if (sid && st && st.kind === "error") return emptySnapshot(sid, "error", st.reason || UPGRADE_SERVER_ERR, session, env.Models);
-    return emptySnapshot(sid, "empty", null, session, env.Models);
+    if (entry && entry.srv) {
+        const limit = resolveLimit(entry.srv.window, session, env.Models);
+        const sKey = `${sid}:${limit || 0}`;
+        if (entry._snap && entry._snapKey === sKey) return entry._snap;
+        const snap = snapshotFromServer(sid, entry.srv, limit);
+        entry._snap = snap;
+        entry._snapKey = sKey;
+        return snap;
+    }
+    if (sid && st && st.kind === "loading") return cachedEmptySnapshot(sid, "loading", null, session, env.Models);
+    if (sid && st && st.kind === "error") return cachedEmptySnapshot(sid, "error", st.reason || UPGRADE_SERVER_ERR, session, env.Models);
+    return cachedEmptySnapshot(sid, "empty", null, session, env.Models);
 }
 
 async function fetchRawIndex(env, sid) {
