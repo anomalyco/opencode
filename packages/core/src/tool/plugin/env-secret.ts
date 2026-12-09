@@ -1,5 +1,6 @@
 export * as EnvSecretTool from "./env-secret.js"
 
+import { lstat } from "node:fs/promises"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
@@ -13,6 +14,7 @@ import { EnvSecret } from "../../env-secret.js"
 import type { EnvSecretRedact } from "../../env-secret/redact.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
+import { FileWrite } from "../../file-write.js"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
 import { Location } from "../../location.js"
@@ -86,6 +88,7 @@ export const Plugin = {
     const agents = yield* Agent.Service
     const shellSelect = yield* ShellSelect.Service
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
+    const fileWrite = yield* FileWrite.Service
 
     yield* ctx.tool.hook("execute.after", (event) =>
       Effect.gen(function* () {
@@ -119,17 +122,26 @@ export const Plugin = {
       }),
     )
 
-    // Checked before the user is asked anything: a path outside the project fails here.
-    const prepareDotenv = (file: string, key: string) =>
+    // Checked before the user is asked anything: the file must be inside the project, also after following symlinks,
+    // and the agent needs the same `edit` permission the write tool asks for. No diff preview: it would show the value.
+    const prepareDotenv = (file: string, key: string, context: Tool.Context) =>
       Effect.gen(function* () {
-        const absolute = path.resolve(location.directory, file)
-        const inside = [location.directory, location.project.directory].some(
-          (root) => root !== path.parse(root).root && FSUtil.contains(root, absolute),
+        const target = yield* access
+          .resolve({ path: file, kind: "file" })
+          .pipe(Effect.mapError((error) => new ToolFailure({ message: `Could not resolve ${file}`, error })))
+        const absolute = target.absolute
+        const roots = yield* Effect.forEach([location.directory, location.project.directory], (root) =>
+          fs.resolve(root),
         )
-        if (!inside || absolute === location.directory)
-          return yield* new ToolFailure({
-            message: `Refusing to write a secret outside the project: ${file}`,
-          })
+        const real = path.join(yield* fs.resolve(path.dirname(absolute)), path.basename(absolute))
+        const linked = (yield* fs.existsSafe(absolute)) ? yield* fs.resolve(absolute) : real
+        const inside = (candidate: string) =>
+          roots.some((root) => root !== path.parse(root).root && FSUtil.contains(root, candidate) && candidate !== root)
+        if (target.externalDirectory || !inside(real) || !inside(linked) || (yield* dangling(absolute)))
+          return yield* new ToolFailure({ message: `Refusing to write a secret outside the project: ${file}` })
+        yield* fileWrite
+          .authorize(target, context)
+          .pipe(Effect.mapError((error) => new ToolFailure({ message: `Permission denied: edit ${file}`, error })))
         const label = path.relative(location.directory, absolute)
         return {
           label,
@@ -292,7 +304,7 @@ export const Plugin = {
                 )
               const destination =
                 input.destination.type === "dotenv"
-                  ? yield* prepareDotenv(input.destination.file, input.name)
+                  ? yield* prepareDotenv(input.destination.file, input.name, context)
                   : yield* prepareCommand(input.destination.command, input.name, context)
               const value = yield* askValue(forms, context, {
                 name: input.name,
@@ -361,6 +373,19 @@ const askValue = Effect.fnUntraced(function* (
     })
   return value
 })
+
+// A symlink whose target doesn't exist would be followed to wherever it points when the file is written.
+const dangling = (file: string) =>
+  Effect.promise(() =>
+    lstat(file).then(
+      (stat) =>
+        stat.isSymbolicLink() &&
+        Bun.file(file)
+          .exists()
+          .then((exists) => !exists),
+      () => false,
+    ),
+  )
 
 /** Sets `key` in dotenv text: every existing line for it is replaced, other lines are left alone. */
 export function upsertDotenv(text: string, key: string, value: string) {

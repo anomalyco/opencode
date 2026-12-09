@@ -11,6 +11,7 @@ import { EnvSecret } from "@opencode/core/env-secret"
 import { EnvSecretRedact } from "@opencode/core/env-secret/redact"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
+import { FileWrite } from "@opencode/core/file-write"
 import { Flag } from "@opencode/core/flag"
 import { Form } from "@opencode/core/form"
 import { Location } from "@opencode/core/location"
@@ -131,6 +132,7 @@ describe("request_secret", () => {
         Agent.node,
         ShellSelect.node,
         Environment.node,
+        FileWrite.node,
       ],
     })
     return AppNodeBuilder.build(
@@ -238,7 +240,9 @@ describe("request_secret", () => {
         expect(yield* Effect.promise(() => fs.readFile(path.join(dir, ".env"), "utf8"))).toBe(
           `STRIPE_API_KEY=${value}\n`,
         )
-        expect(permissions.map((item) => item.action)).toEqual(["request_secret"])
+        expect(permissions.map((item) => item.action)).toEqual(["request_secret", "edit"])
+        expect(permissions[1]?.resources).toEqual([".env"])
+        expect(permissions[1]?.metadata).toBeUndefined()
         const field = asked[0]?.fields[0]
         expect(field?.type === "string" && field.experimental?.sensitive).toBe(true)
         expect(asked[0]?.metadata).toMatchObject({
@@ -332,6 +336,57 @@ describe("request_secret", () => {
         expect(yield* Effect.promise(() => fs.readdir(dir))).toEqual(["project"])
       }).pipe(
         Effect.provide(setup({ dir: project, answer: answered, asked, permissions: [] })),
+        Effect.provideService(Flag.Overrides, "env_secrets"),
+      )
+    }),
+  )
+
+  it.live("refuses a symlinked dotenv file that points outside the project", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-request-secret-")).path
+      const project = path.join(dir, "project")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project)
+        await fs.writeFile(path.join(dir, "outside.env"), "")
+        await fs.symlink(path.join(dir, "outside.env"), path.join(project, ".env"))
+        await fs.symlink(path.join(dir, "missing.env"), path.join(project, ".env.local"))
+      })
+      const asked: Form.CreateInput[] = []
+      yield* Effect.gen(function* () {
+        for (const file of [".env", ".env.local"]) {
+          const result = yield* call("call_symlink", {
+            name: "KEY",
+            reason: "r",
+            destination: { type: "dotenv", file },
+          })
+          expect(result.status).toBe("error")
+          expect(JSON.stringify(result.error)).toContain("Refusing to write a secret outside the project")
+        }
+        expect(asked).toEqual([])
+        expect(yield* Effect.promise(() => fs.readFile(path.join(dir, "outside.env"), "utf8"))).toBe("")
+        expect((yield* Effect.promise(() => fs.readdir(dir))).toSorted()).toEqual(["outside.env", "project"])
+      }).pipe(
+        Effect.provide(setup({ dir: project, answer: answered, asked, permissions: [] })),
+        Effect.provideService(Flag.Overrides, "env_secrets"),
+      )
+    }),
+  )
+
+  it.live("never asks for the value when editing the dotenv file is denied", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-request-secret-")).path
+      const asked: Form.CreateInput[] = []
+      yield* Effect.gen(function* () {
+        const result = yield* call("call_edit_denied", {
+          name: "KEY",
+          reason: "r",
+          destination: { type: "dotenv", file: "src/config.ts" },
+        })
+        expect(result.status).toBe("error")
+        expect(asked).toEqual([])
+        expect(yield* Effect.promise(() => fs.readdir(dir))).toEqual([])
+      }).pipe(
+        Effect.provide(setup({ dir, answer: answered, asked, permissions: [], deny: "edit" })),
         Effect.provideService(Flag.Overrides, "env_secrets"),
       )
     }),
