@@ -235,7 +235,7 @@ export default function Home() {
       <style>{carouselCss()}</style>
       {/* Rendered while the default settings keep it on: production folds settings to their defaults, so a
           later "off" leaves it out of the build, as it was before. */}
-      {(import.meta.env.DEV || siteSettings.homeAnnouncement === "on") && <Announcement />}
+      {siteSettings.homeAnnouncement === "on" && <Announcement />}
       <section
         data-component="hero"
         data-section="hero"
