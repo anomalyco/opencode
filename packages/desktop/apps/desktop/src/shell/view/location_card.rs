@@ -92,10 +92,15 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
         let srv_key = server.clone();
         s.job(move |srv| {
             let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
-            let branch = srv.get(&path).ok().map(|v| v["data"]["branch"]["current"].as_str().or_else(|| v["branch"]["current"].as_str()).map(str::to_owned));
+            let vcs = srv.get(&path).ok().map(|v| {
+                let data = v.get("data").unwrap_or(&v);
+                let branch = data["branch"]["current"].as_str().filter(|b| !b.is_empty()).map(str::to_owned);
+                let detached = branch.is_none() && data["provider"].as_str() == Some("git");
+                (branch, detached)
+            });
             Box::new(move |s: &mut App, tx: &mut Tx| {
-                let Some(branch) = branch else { return };
-                s.sidebar_inbox.branches.updated(&srv_key, &dir, branch.clone());
+                let Some((branch, detached)) = vcs else { return };
+                s.sidebar_inbox.branches.updated_vcs(&srv_key, &dir, branch.clone(), detached);
                 s.location.branches.insert(branch_key(&srv_key, &dir), branch);
                 reshow(s, tx);
             }) as Apply

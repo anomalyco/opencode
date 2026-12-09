@@ -17,7 +17,7 @@ use rune_theme_opencode::icons as ic;
 use super::groups;
 use super::row::{render_row, render_section_rows};
 use super::view_model::{
-    HiddenMark, ListView, Section, SectionHeading, SectionKind, StatusBucket, more_step,
+    HiddenMark, ListView, Section, SectionHeading, SectionKind, StatusBucket,
 };
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -149,6 +149,15 @@ fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
     if running_at_bottom
         && let Some(sec) = view.sections.iter().find(|s| s.kind == SectionKind::Working)
     {
+        if sec.heading.is_some() {
+            let hk = format!("nav-sec-hdr-{}", sec.id);
+            out.push(FocusStop {
+                scroll_key: SHELF_SCROLL_KEY,
+                vkey: hk.clone(),
+                elem_key: hk,
+                is_row: false,
+            });
+        }
         for r in &sec.rows {
             let ek = r.element_key();
             out.push(FocusStop {
@@ -402,9 +411,7 @@ pub fn view(s: &App, p: &Pal) -> El {
 
     let shelf = shelf_idx.map(|idx| {
         let sec = &list_view.sections[idx];
-        let label = plural!("navigation.running", sec.total);
-        let rows = render_section_rows(s, p, sec, layout.as_ref(), &input.servers, &settings.row_actions);
-        col()
+        let mut tray = col()
             .key("nav-running-shelf")
             .w_full()
             .shrink()
@@ -412,19 +419,15 @@ pub fn view(s: &App, p: &Pal) -> El {
             .pt(6.0)
             .border_sides([0.5, 0.0, 0.0, 0.0], p.border_muted)
             .gap(4.0)
-            .child(
-                row()
-                    .w_full()
-                    .h(22.0)
-                    .px(8.0)
-                    .gap(6.0)
-                    .center_y()
-                    .child(text(label).font(SECTION_HEAD).color(p.muted)),
-            )
-            .child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
+            .child(render_section_header(s, p, sec));
+        if !sec.rows.is_empty() {
+            let rows = render_section_rows(s, p, sec, layout.as_ref(), &input.servers, &settings.row_actions);
+            tray = tray.child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
                 col().w_full().shrink().min_h(0.0),
                 rows,
-            ))
+            ));
+        }
+        tray
     });
 
     let panes = col()
@@ -518,20 +521,24 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             .children(leading)
             .child(groups::rename_field(p, field, SECTION_HEAD));
     }
+    let tray = matches!(heading, SectionHeading::Running);
+    let tray_label = (tray && sec.collapsed && sec.running > 0).then(|| plural!("navigation.running", sec.running));
+    let label = tray_label.clone().unwrap_or(title);
     let has_leading = leading.is_some();
-    let hidden_dot = sec.hidden_mark.map(|m| {
-        let col = match m { HiddenMark::Attention => p.v1_icon_warning, HiddenMark::Unread => p.bg_accent };
-        el().size(6.0, 6.0).radius(3.0).fill(col)
+    let hidden_mark = (!tray).then_some(sec.hidden_mark).flatten().map(|m| match m {
+        HiddenMark::Attention => el().size(7.0, 7.0).radius(3.5).fill(p.v1_icon_warning),
+        HiddenMark::Unread => el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent),
+        HiddenMark::Working => session_view::style::activity_ring_sized(p, 12.0),
     });
     let title_el = if has_leading {
-        text(title.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate().ml(4.0)
+        text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate().ml(4.0)
     } else {
-        text(title.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate()
+        text(label.clone()).font(SECTION_HEAD).color(p.faint).shrink().min_w(0.0).truncate()
     };
     let mut hdr = row()
         .key(format!("nav-sec-hdr-{}", sec.id))
         .role("button")
-        .label(title)
+        .label(label)
         .expanded(!sec.collapsed)
         .w_full()
         .h(24.0)
@@ -547,49 +554,118 @@ fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             if !c.remove(&sec_id) {
                 c.insert(sec_id.clone());
             }
-        })
-        .children(leading)
-        .child(title_el)
-        .child(
-            icon(&ic::CHEVRON_DOWN, 12.0)
-                .color(p.icon_muted)
-                .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-                .mirror_in_rtl(),
-        )
-        .child(spacer())
-        .children(hidden_dot);
-    if let SectionHeading::Group(g) = heading {
-        let gid = g.id.clone();
-        let rename_id = g.id.clone();
+        });
+    if tray {
         hdr = hdr
-            .on_double_press(move |s: &mut App, tx: &mut Tx| {
-                groups::start_rename(s, &rename_id, tx);
-            })
-            .on_secondary_press(move |s: &mut App, press, tx| {
-                groups::open_group_options(s, &gid, press.into(), tx);
-            });
-    } else if let SectionHeading::Project { project_id: Some(pid), .. } = heading {
-        let pid = pid.clone();
+            .child(title_el)
+            .children(tray_label.is_some().then(|| session_view::style::activity_ring_sized(p, 12.0).ml(4.0)))
+            .child(spacer())
+            .child(
+                icon(&ic::CHEVRON_DOWN, 12.0)
+                    .color(p.icon_muted)
+                    .icon_rotation(if sec.collapsed { std::f32::consts::PI } else { 0.0 }),
+            );
+    } else {
+        hdr = hdr
+            .children(leading)
+            .child(title_el)
+            .child(
+                icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
+                    .color(p.icon_muted)
+                    .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                    .mirror_in_rtl(),
+            )
+            .child(spacer())
+            .children(hidden_mark);
+    }
+    let has_marks = !sec.unread.is_empty() || !sec.read.is_empty();
+    let group_id = match heading {
+        SectionHeading::Group(g) => Some(g.id.clone()),
+        _ => None,
+    };
+    let project_id = match heading {
+        SectionHeading::Project { project_id: Some(pid), .. } => Some(pid.clone()),
+        _ => None,
+    };
+    if let Some(rename_id) = group_id.clone() {
+        hdr = hdr.on_double_press(move |s: &mut App, tx: &mut Tx| {
+            groups::start_rename(s, &rename_id, tx);
+        });
+    }
+    if group_id.is_some() || project_id.is_some() || has_marks {
+        let unread = sec.unread.clone();
+        let read = sec.read.clone();
         let server = crate::servers::runtime::active(s).clone();
         hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
-            let menu = Menu::new(t!("common.moreOptions"))
-                .item(Item::new("edit", t!("dialog.project.edit.title")))
-                .separator()
-                .item(Item::new("close", t!("common.close")));
-            let (srv, id) = (server.clone(), pid.clone());
-            popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| match picked {
-                Some("edit") => s.open_project_settings(&srv, &id, tx),
-                Some("close") => s.close_project(&srv, &id, tx),
-                _ => {}
+            let mut has_base = false;
+            let mut menu = if let Some(gid) = &group_id {
+                has_base = true;
+                groups::group_options_menu(s, gid).unwrap_or_else(|| Menu::new(t!("navigation.group.options")))
+            } else if project_id.is_some() {
+                has_base = true;
+                Menu::new(t!("common.moreOptions"))
+                    .item(Item::new("edit", t!("dialog.project.edit.title")))
+                    .separator()
+                    .item(Item::new("close", t!("common.close")))
+            } else {
+                Menu::new(t!("common.moreOptions"))
+            };
+            if !unread.is_empty() || !read.is_empty() {
+                if has_base {
+                    menu = menu.separator();
+                }
+                if !unread.is_empty() {
+                    menu = menu.item(Item::new("sec:mark-read", t!("navigation.section.markAllRead")));
+                }
+                if !read.is_empty() {
+                    menu = menu.item(Item::new("sec:mark-unread", t!("navigation.section.markAllUnread")));
+                }
+            }
+            let (gid, pid, srv, unread, read) = (group_id.clone(), project_id.clone(), server.clone(), unread.clone(), read.clone());
+            popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
+                let Some(picked) = picked else { return };
+                tx.instant();
+                if let Some(g) = &gid
+                    && groups::handle_group_option(s, g, picked, tx)
+                {
+                    return;
+                }
+                match picked {
+                    "edit" => {
+                        if let Some(id) = &pid {
+                            s.open_project_settings(&srv, id, tx);
+                        }
+                    }
+                    "close" => {
+                        if let Some(id) = &pid {
+                            s.close_project(&srv, id, tx);
+                        }
+                    }
+                    "sec:mark-read" => mark_section_read(s, &unread, true),
+                    "sec:mark-unread" => mark_section_read(s, &read, false),
+                    _ => {}
+                }
             });
         });
     }
     hdr
 }
 
+fn mark_section_read(s: &mut App, keys: &[(opencode_kit::servers::ServerKey, String)], read: bool) {
+    for (server, id) in keys {
+        let _ = crate::servers::runtime::with_server(s, server, |s| {
+            if read {
+                crate::session_menu::unread::read(s, id);
+            } else {
+                let root = s.root_of(id).to_owned();
+                crate::session_menu::unread::set(s, server, &root, true);
+            }
+        });
+    }
+}
+
 fn render_more_row(p: &Pal, sec: &Section) -> El {
     let sec_id = sec.id.clone();
-    let kind = sec.kind;
     row()
         .key(format!("nav-more-{}", sec.id))
         .role("button")
@@ -603,8 +679,7 @@ fn render_more_row(p: &Pal, sec: &Section) -> El {
         .focus_inset(p)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
-            let step = more_step(kind, &s.settings.new_navigation);
-            *super::state_mut(s).expanded.entry(sec_id.clone()).or_insert(0) += step;
+            *super::state_mut(s).expanded.entry(sec_id.clone()).or_insert(0) += 1;
         })
         .child(text(t!("navigation.section.showMore")).font(UI_SMALL).color(p.faint))
 }

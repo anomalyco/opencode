@@ -1,7 +1,7 @@
 //! List options menu for New navigation's Sessions sidebar
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`).
 
-use opencode_feature_settings::new_navigation::{GroupBy, RowDetails, ShowCount};
+use opencode_feature_settings::new_navigation::{GroupBy, RowDetails, ShowWindow};
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
@@ -33,9 +33,9 @@ fn build_menu(s: &App) -> Menu {
             .item(Item::new("navv:editLayout", t!("navigation.setting.rowDetails.edit")));
     }
 
-    let sessions = ShowCount::ALL.iter().fold(
+    let sessions = ShowWindow::ALL.iter().fold(
         Menu::new(t!("navigation.view.sessions")).min_width(160.0),
-        |m, &c| m.item(Item::new(format!("navv:show:{}", c.name()), c.label()).radio(c == nav.show)),
+        |m, &w| m.item(Item::new(format!("navv:show:{}", w.name()), w.menu_label(nav.show_days)).radio(w == nav.show)),
     );
 
     let show = Menu::new(t!("navigation.view.show"))
@@ -58,7 +58,7 @@ fn build_menu(s: &App) -> Menu {
             nav.row_details.label(),
             row_details,
         )
-        .submenu_value("navv:sessions", t!("navigation.view.sessions"), nav.show.label(), sessions)
+        .submenu_value("navv:sessions", t!("navigation.view.sessions"), nav.show.menu_label(nav.show_days), sessions)
         .submenu("navv:show", t!("navigation.view.show"), show)
 }
 
@@ -80,7 +80,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         return;
     }
     if let Some(v) = rest.strip_prefix("show:") {
-        let next = ShowCount::parse(Some(v));
+        let next = ShowWindow::parse(Some(v));
         s.change_settings(|x| x.new_navigation.show = next);
         return;
     }

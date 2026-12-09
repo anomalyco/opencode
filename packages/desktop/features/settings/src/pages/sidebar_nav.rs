@@ -6,14 +6,15 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
 use opencode_ui::style::UI_SMALL;
-use rune::{Align, Color, El, Tx, icon, row, text};
+use rune::{Align, Color, El, Key, TextEdit, Tx, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::select;
 use crate::host::SettingsHost;
 use crate::mode_card::{GAP, Sketch, card};
 use crate::new_navigation::{
-    AutoArchive, GroupBy, NavMode, RowAction, RowDetails, ShowCount, TabPosition, toggle_row_action,
+    AutoArchive, GroupBy, NavMode, RowAction, RowDetails, SHOW_DAYS_MAX, SHOW_DAYS_MIN, ShowWindow, TabPosition,
+    clamp_show_days, toggle_row_action,
 };
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::{Settings, change_settings, setting, setting_at};
@@ -92,18 +93,111 @@ const GROUP_BY: PreferenceRow = PreferenceRow::select(
 .keywords("group status project server")
 .visible(nav_sessions);
 
-const SHOW: PreferenceRow = PreferenceRow::select(
-    PreferencePage::General,
-    PreferenceKey::new("settings-navigation-show", "settings-navigation-show"),
-    key!("navigation.setting.show.title"),
-    RowDescription::Static(key!("navigation.setting.show.description")),
-    |_| map_options(&ShowCount::ALL, ShowCount::name, ShowCount::label),
-    ChoiceCurrent::Static(|s| s.new_navigation.show.name()),
-    ChoiceWrite::Setting(|x, id| x.new_navigation.show = ShowCount::parse(Some(id))),
-)
-.section(NAV_SECTION)
-.keywords("show count sessions week all")
-.visible(nav_sessions);
+/// Syncs the Custom days input text with the saved `show_days` value.
+pub(crate) fn sync_show_days_field(s: &mut dyn SettingsHost) {
+    let saved = s.settings().new_navigation.show_days.to_string();
+    let field = &mut s.settings_pages_mut().nav_show_days;
+    if field.text != saved {
+        let focused = field.focused;
+        *field = TextEdit::new(&saved);
+        field.focused = focused;
+    }
+}
+
+fn show_days_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    let raw = s.settings_pages().nav_show_days.text.clone();
+    let filtered: String = raw.chars().filter(char::is_ascii_digit).take(3).collect();
+    if filtered != raw {
+        let focused = s.settings_pages().nav_show_days.focused;
+        let field = &mut s.settings_pages_mut().nav_show_days;
+        *field = TextEdit::new(&filtered);
+        field.focused = focused;
+    }
+    if let Ok(days) = filtered.parse::<i64>()
+        && (i64::from(SHOW_DAYS_MIN)..=i64::from(SHOW_DAYS_MAX)).contains(&days)
+        && s.settings().new_navigation.show_days != days as u16
+    {
+        change_settings(s, |x| x.new_navigation.show_days = days as u16);
+    }
+    tx.instant();
+}
+
+fn commit_show_days(s: &mut dyn SettingsHost) {
+    let raw = s.settings_pages().nav_show_days.text.trim().to_owned();
+    if let Ok(days) = raw.parse::<i64>() {
+        let clamped = clamp_show_days(days);
+        if s.settings().new_navigation.show_days != clamped {
+            change_settings(s, |x| x.new_navigation.show_days = clamped);
+        }
+    }
+    sync_show_days_field(s);
+}
+
+/// Flushes an uncommitted Custom days input when leaving Preferences or closing Settings.
+pub(crate) fn commit_show_days_on_leave(s: &mut dyn SettingsHost) {
+    if s.settings().new_navigation_enabled() && s.settings().new_navigation.show == ShowWindow::Custom {
+        commit_show_days(s);
+    }
+}
+
+fn pick_show(host: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
+    tx.instant();
+    let show = ShowWindow::parse(Some(id));
+    change_settings(host, |x| x.new_navigation.show = show);
+    if show == ShowWindow::Custom {
+        sync_show_days_field(host);
+    }
+}
+
+fn show_days_input<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+    let edit = &s.settings_pages().nav_show_days;
+    let mut box_el = row()
+        .key("settings-navigation-show-days")
+        .w(96.0)
+        .h(28.0)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(6.0)
+        .border(0.5, p.border_muted)
+        .fill(p.layer2)
+        .child(
+            opencode_ui::style::field(edit, UI_SMALL)
+                .key("settings-navigation-show-days-input")
+                .single_line()
+                .spellcheck(false)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .color(p.text)
+                .caret(p.text, p.selection)
+                .selection_style(p.field_selection)
+                .label(t!("navigation.setting.show.days.title"))
+                .on_edit(|s: &mut H| &mut s.settings_pages_mut().nav_show_days)
+                .on_input_change(|s: &mut H, tx: &mut Tx| show_days_changed(s, tx))
+                .on_input_key(|s: &mut H, ev, tx| {
+                    if ev.key == Key::Enter {
+                        commit_show_days(s);
+                        tx.instant();
+                        tx.blur();
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .on_focus_change(|s: &mut H, focused, tx: &mut Tx| {
+                    if !focused {
+                        commit_show_days(s);
+                        tx.instant();
+                    }
+                }),
+        )
+        .child(text(t!("navigation.setting.show.days.unit")).font(UI_SMALL).color(p.faint));
+    if edit.focused {
+        box_el = box_el.box_shadow(rune::Shadow { spread: 1.0, color: p.v2.border_focus, inset: true, ..rune::Shadow::default() });
+    }
+    box_el
+}
 
 const SUBAGENTS: PreferenceRow = PreferenceRow::switch(
     PreferencePage::General,
@@ -156,7 +250,7 @@ const AUTO_ARCHIVE: PreferenceRow = PreferenceRow::select(
 
 const SESSIONS_TAIL: &[PreferenceRow] = &[SUBAGENTS, ARCHIVED, RUNNING_AT_BOTTOM, AUTO_ARCHIVE];
 
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[TAB_POSITION, GROUP_BY, SHOW, SUBAGENTS, ARCHIVED, RUNNING_AT_BOTTOM, AUTO_ARCHIVE];
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[TAB_POSITION, GROUP_BY, SUBAGENTS, ARCHIVED, RUNNING_AT_BOTTOM, AUTO_ARCHIVE];
 
 fn row_actions_picker<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     const ANCHOR: &str = "settings-navigation-row-actions";
@@ -263,7 +357,15 @@ pub(crate) fn rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec
             "settings-navigation-row-details",
             setting(p, "settings-navigation-row-details", d_title, t!("navigation.setting.rowDetails.description"), d_ctrl),
         ));
-        preferences::push_row(s, p, &SHOW, &mut out);
+        let show_title = t!("navigation.setting.show.title");
+        let show_opts = map_options(&ShowWindow::ALL, ShowWindow::name, ShowWindow::label);
+        let show_select = select(s, p, "settings-navigation-show", show_title, show_opts, nav.show.name(), pick_show);
+        let show_days = (nav.show == ShowWindow::Custom).then(|| show_days_input(s, p));
+        let show_ctrl = row().gap(8.0).center_y().children(show_days).child(show_select);
+        out.push((
+            "settings-navigation-show",
+            setting(p, "settings-navigation-show", show_title, t!("navigation.setting.show.description"), show_ctrl),
+        ));
         out.push((
             "settings-navigation-row-actions",
             setting(

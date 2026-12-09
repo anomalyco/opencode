@@ -206,6 +206,8 @@ pub struct State {
     pub server: servers::Scope,
     /// Preferences' Timeline section.
     pub timeline: timeline::State,
+    /// New navigation Sessions to show custom days input.
+    pub nav_show_days: TextEdit,
     /// A project's own pages.
     pub project: project::State,
 }
@@ -230,6 +232,7 @@ impl State {
         self.project.name.focused = false;
         self.project.startup.focused = false;
         self.project.rename.focused = false;
+        self.nav_show_days.focused = false;
     }
 }
 
@@ -248,6 +251,9 @@ pub const LINE: TextStyle = TextStyle::new(13.0, 440.0).lh(24.0);
 pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     if host.settings_pages().page == Page::Appearance {
         appearance::commit_terminal_font_on_leave(host);
+    }
+    if host.settings_pages().page == Page::General {
+        sidebar_nav::commit_show_days_on_leave(host);
     }
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
     let _ = host.settings_pages_mut().accounts.step(providers::Event::Close);
@@ -272,6 +278,9 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         }
         Page::Extensions => {
             extensions::load(host);
+        }
+        Page::General => {
+            sidebar_nav::sync_show_days_field(host);
         }
         Page::Appearance => {
             let fields = appearance::Fields::from(host.settings());

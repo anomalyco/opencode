@@ -31,16 +31,43 @@ fn branch_key(server: &ServerKey, dir: &str) -> BranchKey {
     (server.clone(), opencode_servers::home::same_directory_key(dir))
 }
 
-/// Reads the checked-out Git branch of a local folder directly from `.git/HEAD` (or a worktree's
+/// Checked-out Git HEAD state for a folder: named branch, detached HEAD, or not a git checkout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GitHead {
+    None,
+    Branch(String),
+    Detached,
+}
+
+impl GitHead {
+    fn from_vcs(branch: Option<String>, detached: bool) -> Self {
+        match branch.filter(|b| !b.is_empty()) {
+            Some(b) => Self::Branch(b),
+            None if detached => Self::Detached,
+            None => Self::None,
+        }
+    }
+}
+
+/// Reads the checked-out Git HEAD of a local folder directly from `.git/HEAD` (or a worktree's
 /// `gitdir:` target) without calling `/api/vcs` or booting a server project location. Matches
 /// official's `git symbolic-ref --quiet --short HEAD` (`packages/core/src/plugin/vcs/git.ts`):
-/// returns `Some(branch)` for `ref: refs/heads/<branch>` and `None` for detached HEAD or non-git.
-fn read_local_git_branch(dir: &Path) -> Option<String> {
-    let head = find_git_head(dir)?;
-    let content = read_bounded(&head)?;
-    let target = content.trim().strip_prefix("ref:")?.trim();
-    let branch = target.strip_prefix("refs/heads/")?.trim();
-    (!branch.is_empty()).then(|| branch.to_owned())
+/// returns `Branch(name)` for `ref: refs/heads/<branch>`, `Detached` for a git detached HEAD,
+/// and `None` for non-git folders.
+fn read_local_git_head(dir: &Path) -> GitHead {
+    let Some(head) = find_git_head(dir) else { return GitHead::None };
+    let Some(content) = read_bounded(&head) else { return GitHead::None };
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return GitHead::None;
+    }
+    if let Some(target) = trimmed.strip_prefix("ref:") {
+        if let Some(branch) = target.trim().strip_prefix("refs/heads/").map(str::trim).filter(|b| !b.is_empty()) {
+            return GitHead::Branch(branch.to_owned());
+        }
+        return GitHead::Detached;
+    }
+    GitHead::Detached
 }
 
 fn find_git_head(dir: &Path) -> Option<PathBuf> {
@@ -84,11 +111,11 @@ enum Branch {
     Queued { failures: u32, since: Option<f64>, skeleton: bool },
     Loading { failures: u32, since: f64, skeleton: bool },
     Retrying { failures: u32, due: f64, since: f64, skeleton: bool, dir: String },
-    Ok(Option<String>),
+    Ok(GitHead),
     Failed,
 }
 
-type BranchResult = (ServerKey, String, Result<Option<String>, ()>);
+type BranchResult = (ServerKey, String, Result<GitHead, ()>);
 
 /// The rows' branches by `(server, folder)`: passive local Inbox/Home rows read `.git/HEAD`
 /// off-thread without booting server project locations (preserving Home project recency order),
@@ -145,9 +172,14 @@ impl Branches {
 
     pub fn get(&self, server: &ServerKey, dir: &str) -> Option<&str> {
         match self.by_dir.get(&branch_key(server, dir)) {
-            Some(Branch::Ok(b)) => b.as_deref(),
+            Some(Branch::Ok(GitHead::Branch(b))) => Some(b.as_str()),
             _ => None,
         }
+    }
+
+    /// Whether `dir` on `server` is a Git checkout with a detached HEAD (`opencode#69404`).
+    pub fn is_detached(&self, server: &ServerKey, dir: &str) -> bool {
+        matches!(self.by_dir.get(&branch_key(server, dir)), Some(Branch::Ok(GitHead::Detached)))
     }
 
     /// Whether `dir`'s branch lookup on `server` has settled (`Ok` or `Failed`), rather than loading.
@@ -262,10 +294,10 @@ impl Branches {
 
     /// A folder's branch changed on `server` (`packages/client/src/solid/data.ts:1478-1481`):
     /// store unconditionally scoped by `server` so events received before a draft opens are never dropped.
-    pub fn updated(&mut self, server: &ServerKey, dir: &str, branch: Option<String>) {
+    pub fn updated_vcs(&mut self, server: &ServerKey, dir: &str, branch: Option<String>, detached: bool) {
         if !dir.is_empty() {
             let k = branch_key(server, dir);
-            let next = Branch::Ok(branch);
+            let next = Branch::Ok(GitHead::from_vcs(branch, detached));
             if self.by_dir.get(&k) != Some(&next) {
                 self.by_dir.insert(k, next);
                 self.version = self.version.wrapping_add(1);
@@ -370,7 +402,7 @@ impl Branches {
         let Source::Live { server, .. } = s else {
             // A fixture has no git: its rows show none.
             for (k, _) in self.queue.drain(..) {
-                self.by_dir.insert(k, Branch::Ok(None));
+                self.by_dir.insert(k, Branch::Ok(GitHead::None));
                 self.version = self.version.wrapping_add(1);
                 changed = true;
             }
@@ -399,7 +431,7 @@ impl Branches {
                 let results: Vec<BranchResult> = local_batch
                     .into_iter()
                     .map(|(srv, dir)| {
-                        let branch = read_local_git_branch(Path::new(&dir));
+                        let branch = read_local_git_head(Path::new(&dir));
                         (srv, dir, Ok(branch))
                     })
                     .collect();
@@ -436,7 +468,9 @@ impl Branches {
                 // SSE populates it via `Branches::updated` (`packages/client/src/solid/data.ts:1475-1478`).
                 let result = server.get(&path).map_err(|_| ()).map(|v| {
                     let data = v.get("data").unwrap_or(&v);
-                    data["branch"]["current"].as_str().map(str::to_owned)
+                    let branch = data["branch"]["current"].as_str().map(str::to_owned);
+                    let detached = branch.as_deref().is_none_or(str::is_empty) && data["provider"].as_str() == Some("git");
+                    GitHead::from_vcs(branch, detached)
                 });
                 landed.lock().unwrap_or_else(|e| e.into_inner()).push((srv_spawn, dir_spawn, result));
                 if let Some(w) = wake {

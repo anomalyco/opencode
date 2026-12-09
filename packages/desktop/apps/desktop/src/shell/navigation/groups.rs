@@ -461,30 +461,51 @@ pub fn run_group_menu(s: &mut App, key: &str, menu_id: &str) -> bool {
 }
 
 /// Builds the group options menu (Rename + Color submenu + Ungroup) for a manual group header.
-pub fn open_group_options(s: &mut App, group_id: &str, at: rune::PopupAnchor, tx: &mut rune::Tx) {
-    let Some(cur_color) = super::state(s).groups.doc.groups.iter().find(|g| g.id == group_id).map(|g| g.color) else { return };
+pub fn group_options_menu(s: &App, group_id: &str) -> Option<Menu> {
+    let cur_color = super::state(s).groups.doc.groups.iter().find(|g| g.id == group_id).map(|g| g.color)?;
     let mut color_sub = Menu::new(t!("navigation.tabGroup.colorMenu"));
     for c in [PinColor::Gray, PinColor::Blue, PinColor::Green, PinColor::Orange, PinColor::Purple, PinColor::Pink, PinColor::Cyan] {
         color_sub = color_sub.item(Item::new(format!("gopt:color:{}", c.name()), c.label()).checked(c == cur_color));
     }
-    let menu = Menu::new(t!("navigation.group.options"))
-        .item(Item::new("gopt:rename", t!("common.rename")))
-        .submenu("gopt:sub:color", t!("navigation.tabGroup.colorMenu"), color_sub)
-        .separator()
-        .item(Item::new("gopt:ungroup", t!("navigation.tabGroup.ungroup")));
+    Some(
+        Menu::new(t!("navigation.group.options"))
+            .item(Item::new("gopt:rename", t!("common.rename")))
+            .submenu("gopt:sub:color", t!("navigation.tabGroup.colorMenu"), color_sub)
+            .separator()
+            .item(Item::new("gopt:ungroup", t!("navigation.tabGroup.ungroup"))),
+    )
+}
+
+/// Applies a picked item from [`group_options_menu`]; returns true if handled.
+pub fn handle_group_option(s: &mut App, group_id: &str, id: &str, tx: &mut rune::Tx) -> bool {
+    match id {
+        "gopt:rename" => {
+            start_rename(s, group_id, tx);
+            true
+        }
+        "gopt:ungroup" => {
+            update(s, |d| d.ungroup(group_id));
+            true
+        }
+        _ => {
+            if let Some(col) = id.strip_prefix("gopt:color:").and_then(|c| PinColor::parse(Some(c))) {
+                update(s, |d| d.recolor_group(group_id, col));
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// Opens the group options menu (Rename + Color submenu + Ungroup) for a manual group header.
+pub fn open_group_options(s: &mut App, group_id: &str, at: rune::PopupAnchor, tx: &mut rune::Tx) {
+    let Some(menu) = group_options_menu(s, group_id) else { return };
     let gid = group_id.to_owned();
     crate::popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
         let Some(id) = picked else { return };
         tx.instant();
-        match id {
-            "gopt:rename" => start_rename(s, &gid, tx),
-            "gopt:ungroup" => update(s, |d| d.ungroup(&gid)),
-            _ => {
-                if let Some(col) = id.strip_prefix("gopt:color:").and_then(|c| PinColor::parse(Some(c))) {
-                    update(s, |d| d.recolor_group(&gid, col));
-                }
-            }
-        }
+        handle_group_option(s, &gid, id, tx);
     });
 }
 

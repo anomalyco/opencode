@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use opencode_feature_settings::new_navigation::{NavigationSettings, ShowCount};
 use opencode_kit::servers::ServerKey;
 
 use super::groups::{GroupsDoc, NavGroup};
@@ -38,6 +37,7 @@ pub struct NavSession {
     pub project_id: Option<String>,
     pub project_name: String,
     pub branch: Option<String>,
+    pub detached: bool,
     pub worktree: Option<String>,
     pub running_children: usize,
     pub status: Status,
@@ -136,6 +136,7 @@ pub enum SectionHeading {
 pub enum HiddenMark {
     Attention,
     Unread,
+    Working,
 }
 
 /// Most subagents a parent shows directly in the list (`SUBAGENT_LIMIT`, `opencode#68891`).
@@ -209,23 +210,17 @@ pub struct Section {
     pub heading: Option<SectionHeading>,
     pub collapsed: bool,
     pub rows: Vec<Row>,
-    pub total: usize,
     pub more: usize,
     pub hidden_mark: Option<HiddenMark>,
+    /// Every session the section holds, shown or not, by read state (`opencode#69404`).
+    pub unread: Vec<(ServerKey, String)>,
+    pub read: Vec<(ServerKey, String)>,
+    /// Running sessions the section holds; a collapsed Running tray says how many.
+    pub running: usize,
 }
 
 pub struct ListView {
     pub sections: Vec<Section>,
     pub order: Vec<String>,
     pub empty: bool,
-}
-
-pub fn more_step(_kind: SectionKind, settings: &NavigationSettings) -> usize {
-    match settings.show {
-        ShowCount::N5 => 5,
-        ShowCount::N10 => 10,
-        ShowCount::N30 => 30,
-        ShowCount::Week => 10,
-        ShowCount::All => usize::MAX / 4,
-    }
 }

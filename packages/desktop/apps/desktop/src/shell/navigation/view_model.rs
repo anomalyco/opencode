@@ -5,13 +5,61 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, ShowCount};
+use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, ShowWindow};
 
 use super::groups::nav_key;
 pub use super::model::*;
 pub use super::source::collect_input;
 
-const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The windows Show more widens through, in days (`SHOW_STEPS`, `view.ts`, `opencode#69404`).
+const SHOW_STEPS: [Option<i64>; 4] = [Some(1), Some(7), Some(30), None];
+
+pub fn show_window_days(settings: &NavigationSettings) -> Option<i64> {
+    match settings.show {
+        ShowWindow::Day => Some(1),
+        ShowWindow::Week => Some(7),
+        ShowWindow::Month => Some(30),
+        ShowWindow::Custom => Some(i64::from(settings.show_days)),
+        ShowWindow::All => None,
+    }
+}
+
+/// Where a section's time window starts, or `None` when it shows everything (`sectionSince`,
+/// `view.ts`, `opencode#69404`). Each Show more click widens to the next step that adds a row.
+fn section_since(
+    section_id: &str,
+    entries: &[SessionEntry],
+    input: &ViewInput,
+    settings: &NavigationSettings,
+    is_forced: &dyn Fn(usize, &NavSession) -> bool,
+) -> Option<i64> {
+    let base = show_window_days(settings)?;
+    let inside = |days: Option<i64>| -> usize {
+        entries
+            .iter()
+            .filter(|e| {
+                let s = &input.sessions[e.idx];
+                is_forced(e.idx, s)
+                    || days.is_none_or(|d| s.activity >= input.now.saturating_sub(d.saturating_mul(DAY_MS)))
+            })
+            .count()
+    };
+    let mut reveals: Vec<Option<i64>> = Vec::with_capacity(SHOW_STEPS.len());
+    for step in SHOW_STEPS {
+        let wider = step.is_none_or(|d| d > base);
+        if wider {
+            let prev = reveals.last().copied().unwrap_or(Some(base));
+            if inside(step) > inside(prev) {
+                reveals.push(step);
+            }
+        }
+    }
+    let clicks = input.expanded.get(section_id).copied().unwrap_or(0).min(reveals.len());
+    let days = if clicks == 0 { Some(base) } else { reveals[clicks - 1] };
+    days.map(|d| input.now.saturating_sub(d.saturating_mul(DAY_MS)))
+}
 
 fn family_requests(sessions: &[Rc<NavSession>], subagents: bool) -> HashMap<usize, FamilyRequest> {
     if !sessions.iter().any(|s| matches!(s.status, Status::Approval | Status::Question)) {
@@ -423,13 +471,37 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         })
     };
 
-    let mut sections = Vec::with_capacity(specs.len());
+    let mut finished = Vec::with_capacity(specs.len());
     for item in specs {
         if item.entries.is_empty() && !matches!(item.heading, Some(SectionHeading::Group(_))) {
             continue;
         }
-        sections.push(finish(item, input, settings, &requests, &status_of, &make_session_row));
+        finished.push(finish(item, input, settings, &requests, &status_of, &make_session_row));
     }
+    // A project or server with nothing inside Show's window drops out, and projects get no Show
+    // more, unless none of them would keep a row; then they all stay with Show more so older
+    // sessions stay reachable (`view.ts`, `opencode#69404`).
+    let headed = |sec: &Section| matches!(sec.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }));
+    let has_headed_rows = finished.iter().any(|sec| headed(sec) && !sec.rows.is_empty());
+    let sections: Vec<Section> = if has_headed_rows {
+        finished
+            .into_iter()
+            .filter_map(|mut sec| {
+                if !headed(&sec) {
+                    return Some(sec);
+                }
+                if !sec.collapsed && sec.rows.is_empty() {
+                    return None;
+                }
+                if matches!(sec.heading, Some(SectionHeading::Project { .. })) {
+                    sec.more = 0;
+                }
+                Some(sec)
+            })
+            .collect()
+    } else {
+        finished
+    };
     let total_rows: usize = sections.iter().map(|sec| sec.rows.len()).sum();
     let mut order = Vec::with_capacity(total_rows);
     for sec in &sections {
@@ -457,7 +529,6 @@ fn finish(
 
     match item.entries {
         SpecEntries::Drafts(drafts) => {
-            let total = drafts.len();
             let rows: Vec<Row> = if collapsed {
                 drafts.into_iter().filter(|d| d.selected).map(Row::Draft).collect()
             } else {
@@ -472,12 +543,31 @@ fn finish(
                 collapsed,
                 more: 0,
                 rows,
-                total,
                 hidden_mark: None,
+                unread: Vec::new(),
+                read: Vec::new(),
+                running: 0,
             }
         }
         SpecEntries::Sessions(entries) => {
             let total = entries.len();
+            let mut unread = Vec::new();
+            let mut read = Vec::new();
+            let mut running = 0usize;
+            for e in &entries {
+                let s = &input.sessions[e.idx];
+                match status_of(e.idx, s) {
+                    Status::Unread | Status::Failed => unread.push((s.server.clone(), s.id.clone())),
+                    Status::Idle => read.push((s.server.clone(), s.id.clone())),
+                    Status::Working => running += 1,
+                    Status::Approval | Status::Question => {}
+                }
+            }
+            let is_forced = |idx: usize, s: &NavSession| -> bool {
+                selected_key == Some(s.key.as_str())
+                    || requests.contains_key(&idx)
+                    || status_of(idx, s) == Status::Working
+            };
             let mut keep = vec![false; total];
             if collapsed {
                 for (pos, e) in entries.iter().enumerate() {
@@ -486,32 +576,22 @@ fn finish(
                     }
                 }
             } else if matches!(item.kind, SectionKind::Group | SectionKind::Main) {
-                let extra = input.expanded.get(&item.id).copied().unwrap_or(0);
-                let base = match settings.show {
-                    ShowCount::N5 => 5,
-                    ShowCount::N10 => 10,
-                    ShowCount::N30 => 30,
-                    ShowCount::Week | ShowCount::All => usize::MAX / 2,
-                };
-                let count_limit = base.saturating_add(extra);
-                let since_limit = if extra == 0 && settings.show == ShowCount::Week {
-                    input.now.saturating_sub(WEEK_MS)
-                } else {
-                    i64::MIN
-                };
-                for (pos, e) in entries.iter().enumerate() {
-                    let s = &input.sessions[e.idx];
-                    let forced = selected_key == Some(s.key.as_str()) || requests.contains_key(&e.idx);
-                    if (pos < count_limit && s.activity >= since_limit) || forced {
-                        let mut cur = Some(pos);
-                        while let Some(p) = cur {
-                            if keep[p] {
-                                break;
+                if let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced) {
+                    for (pos, e) in entries.iter().enumerate() {
+                        let s = &input.sessions[e.idx];
+                        if s.activity >= since || is_forced(e.idx, s) {
+                            let mut cur = Some(pos);
+                            while let Some(p) = cur {
+                                if keep[p] {
+                                    break;
+                                }
+                                keep[p] = true;
+                                cur = entries[p].parent_pos;
                             }
-                            keep[p] = true;
-                            cur = entries[p].parent_pos;
                         }
                     }
+                } else {
+                    keep.fill(true);
                 }
             } else {
                 keep.fill(true);
@@ -520,14 +600,18 @@ fn finish(
             let mut kept_count = 0usize;
             let mut hidden_attn = false;
             let mut hidden_unread = false;
+            let mut hidden_working = false;
             for (pos, e) in entries.iter().enumerate() {
                 if keep[pos] {
                     kept_count += 1;
                 } else if collapsed {
+                    let st = status_of(e.idx, &input.sessions[e.idx]);
                     if requests.contains_key(&e.idx) {
                         hidden_attn = true;
-                    } else if matches!(status_of(e.idx, &input.sessions[e.idx]), Status::Unread | Status::Failed) {
+                    } else if matches!(st, Status::Unread | Status::Failed) {
                         hidden_unread = true;
+                    } else if st == Status::Working {
+                        hidden_working = true;
                     }
                 }
             }
@@ -537,6 +621,8 @@ fn finish(
                 Some(HiddenMark::Attention)
             } else if hidden_unread {
                 Some(HiddenMark::Unread)
+            } else if hidden_working {
+                Some(HiddenMark::Working)
             } else {
                 None
             };
@@ -555,8 +641,10 @@ fn finish(
                 collapsed,
                 more: if collapsed { 0 } else { total - kept_count },
                 rows,
-                total,
                 hidden_mark,
+                unread,
+                read,
+                running,
             }
         }
     }

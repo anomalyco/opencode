@@ -662,6 +662,9 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
     if was_open && host.settings_pages().page == pages::Page::Appearance {
         pages::appearance::commit_terminal_font_on_leave(host);
     }
+    if was_open && host.settings_pages().page == pages::Page::General {
+        pages::sidebar_nav::commit_show_days_on_leave(host);
+    }
     pages::theme_picker::dispose(host);
     host.settings_pages_mut().blur_fields();
     if was_open { host.on_overlay_closed(OVERLAY_ID); }

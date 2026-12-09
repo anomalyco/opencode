@@ -58,10 +58,19 @@ struct SampleRow<'a> {
 fn sample_item_el(s: &App, p: &Pal, item: RowItem, layout: &RowLayout, sample: &SampleRow<'_>) -> Option<El> {
     match item {
         // Match `packages/app/src/shell/navigation/layout-editor.tsx` preview rows (`directory: "/opencode"`).
-        RowItem::ProjectIcon => Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, None, "opencode"))),
         RowItem::Title => Some(text(sample.title.to_owned()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate()),
         RowItem::Time => Some(text(sample.age.to_owned()).font(SUB_META).color(p.faint)),
-        RowItem::ProjectName => Some(text("opencode".to_owned()).font(SUB_META).color(p.faint).truncate()),
+        RowItem::ProjectName => match layout.form(FormItem::ProjectName) {
+            ItemForm::Icon => Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, None, "opencode"))),
+            ItemForm::Name => Some(
+                row()
+                    .gap(4.0)
+                    .center_y()
+                    .child(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, None, "opencode")))
+                    .child(text("opencode".to_owned()).font(SUB_META).color(p.faint).truncate()),
+            ),
+            ItemForm::Text => Some(text("opencode".to_owned()).font(SUB_META).color(p.faint).truncate()),
+        },
         RowItem::Branch => {
             let mut r = row().gap(3.0).center_y().child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
             if layout.form(FormItem::Branch) == ItemForm::Name {
@@ -138,10 +147,10 @@ fn build_item_menu(layout: &RowLayout, item: RowItem) -> Menu {
     }
     if let Some(fi) = item.form_item() {
         let cur = layout.form(fi);
-        menu = menu
-            .separator()
-            .item(Item::new("nle:form:icon", t!("navigation.layout.form.icon")).checked(cur == ItemForm::Icon))
-            .item(Item::new("nle:form:name", t!("navigation.layout.form.name")).checked(cur == ItemForm::Name));
+        menu = menu.separator();
+        for &form in fi.allowed_forms() {
+            menu = menu.item(Item::new(format!("nle:form:{}", form.name()), form.label()).checked(cur == form));
+        }
     }
     menu
 }
@@ -157,6 +166,7 @@ fn apply_item_menu(s: &mut App, item: RowItem, picked: &str) {
         "nle:to:hidden" => cur.move_item(item, Lane::Hidden, None),
         "nle:form:icon" => item.form_item().map_or(cur.clone(), |fi| cur.set_form(fi, ItemForm::Icon)),
         "nle:form:name" => item.form_item().map_or(cur.clone(), |fi| cur.set_form(fi, ItemForm::Name)),
+        "nle:form:text" => item.form_item().map_or(cur.clone(), |fi| cur.set_form(fi, ItemForm::Text)),
         _ => cur,
     };
     super::state_mut(s).layout_editor = Some(next);
@@ -229,7 +239,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let Some(layout) = super::state(s).layout_editor.as_ref() else {
         return Vec::new();
     };
-    let is_default = *layout == RowLayout::default_custom();
+    let is_default = *layout == RowLayout::default();
 
     let preview = col()
         .key("navigation-layout-preview")
@@ -263,23 +273,25 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         col().w_full().px(20.0).pb(16.0).gap(16.0).child(preview).child(lanes),
     );
 
-    let reset_btn = row()
-        .key("nle-reset")
-        .role("button")
-        .label_static(t!("navigation.layout.reset"))
-        .h(28.0)
-        .px(10.0)
-        .radius(6.0)
-        .center()
-        .hover(if is_default { Color::TRANSPARENT } else { p.hover })
-        .focus_inset(p)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if !is_default {
+    let reset_btn = (!is_default).then(|| {
+        row()
+            .key("nle-reset")
+            .role("button")
+            .label_static(t!("navigation.layout.reset"))
+            .h(28.0)
+            .px(10.0)
+            .gap(6.0)
+            .radius(6.0)
+            .center_y()
+            .hover(p.hover)
+            .focus_inset(p)
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 tx.instant();
-                super::state_mut(s).layout_editor = Some(RowLayout::default_custom());
-            }
-        })
-        .child(text(t!("navigation.layout.reset")).font(UI).color(if is_default { p.faint } else { p.muted }));
+                super::state_mut(s).layout_editor = Some(RowLayout::default());
+            })
+            .child(icon(&ic::RESET, 14.0).color(p.icon_muted))
+            .child(text(t!("navigation.layout.reset")).font(UI).color(p.muted))
+    });
 
     let k = &kit(p);
     let cancel_btn = button(t!("common.cancel"), ButtonVariant::Ghost).on_press(close).build(k).key("nle-cancel");
@@ -291,7 +303,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .gap(8.0)
         .center_y()
         .border_sides([0.5, 0.0, 0.0, 0.0], p.border_muted)
-        .child(reset_btn)
+        .children(reset_btn)
         .child(spacer())
         .child(cancel_btn)
         .child(done_btn);

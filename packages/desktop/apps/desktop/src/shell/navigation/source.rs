@@ -206,6 +206,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         let hidden_at = crate::session_menu::preferences::hidden_at(&here, &info.id);
         let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
         let branch = s.sidebar_inbox.branches.get(&here, &info.directory).map(str::to_owned);
+        let detached = branch.is_none() && s.sidebar_inbox.branches.is_detached(&here, &info.directory);
 
         if let Some(c) = cache.by_id.get_mut(info.id.as_str())
             && c.projects_stamp == projects_stamp
@@ -221,6 +222,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             if c.nav.title.as_str() == &*info.title
                 && c.nav.parent_id.as_deref() == info.parent.as_deref()
                 && c.nav.branch == branch
+                && c.nav.detached == detached
                 && c.nav.running_children == running_children
                 && c.nav.status == st
                 && c.nav.request_since == request_since
@@ -245,6 +247,7 @@ pub fn collect_input(s: &App) -> ViewInput {
                 project_id: c.nav.project_id.clone(),
                 project_name: c.nav.project_name.clone(),
                 branch,
+                detached,
                 worktree: c.nav.worktree.clone(),
                 running_children,
                 status: st,
@@ -274,8 +277,8 @@ pub fn collect_input(s: &App) -> ViewInput {
             .map(|p| p.name.clone())
             .unwrap_or_else(|| path::basename(&info.directory).to_owned());
         let worktree = project
-            .filter(|p| p.directory != info.directory)
-            .map(|_| path::basename(&info.directory).to_owned());
+            .filter(|p| !path::same(path::trim(&p.directory), path::trim(&info.directory)))
+            .map(|_| info.directory.clone());
         let key = nav_key(&here, &info.id);
         let uid = crate::tabs::session_uid(&here, &info.id);
         let vkey = format!("nav-vrow-{uid}");
@@ -291,6 +294,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             project_id,
             project_name,
             branch,
+            detached,
             worktree,
             running_children,
             status: st,
