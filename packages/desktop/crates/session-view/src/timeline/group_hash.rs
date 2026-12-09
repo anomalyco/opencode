@@ -14,31 +14,31 @@ use std::ops::Range;
 
 use opencode_kit::model::{Message, Part, TextPhase, ToolStatus, Transcript};
 
-use super::lru::SessionLru;
+use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use crate::TimelineHost;
 use crate::turns::{self, Step};
 
-/// Sessions kept hot in the thread-local cache (matches `projection::KEPT`) and kept across rest.
+/// Sessions kept hot in the thread-local cache (matches `projection::KEPT`).
 const KEPT: usize = 12;
-const REST_KEPT: usize = 4;
 /// Settled tool-part detail hashes kept per session, keyed by authoritative `Assistant::part_gen`.
 const PART_KEPT: usize = 256;
+const PART_REST_KEPT: usize = 64;
 
-struct SessionCache {
+pub(super) struct SessionCache {
     version: u64,
     edits: bool,
     script_diffs: bool,
     flatten_cm: bool,
     len: usize,
-    first_id: Option<String>,
-    last_id: Option<String>,
-    per_msg: Vec<Option<u64>>,
-    per_msg_detail: Vec<Option<u64>>,
-    part_detail: SessionLru<NonZeroU64, u64, PART_KEPT>,
+    pub(super) first_id: Option<String>,
+    pub(super) last_id: Option<String>,
+    pub(super) per_msg: Vec<Option<u64>>,
+    pub(super) per_msg_detail: Vec<Option<u64>>,
+    pub(super) part_detail: SessionLru<NonZeroU64, u64, PART_KEPT>,
     /// Cached summary range hash keyed by `(range.start, range.end, group) -> hash`.
-    ranges: HashMap<(usize, usize, bool), u64>,
+    pub(super) ranges: HashMap<(usize, usize, bool), u64>,
     /// Cached content-complete range hash keyed by `(range.start, range.end) -> hash`.
-    detail_ranges: HashMap<(usize, usize), u64>,
+    pub(super) detail_ranges: HashMap<(usize, usize), u64>,
 }
 
 impl SessionCache {
@@ -101,45 +101,6 @@ impl SessionCache {
     fn get_range(&self, range: &Range<usize>, group: bool) -> Option<u64> {
         self.ranges.get(&(range.start, range.end, group)).copied()
     }
-}
-
-#[derive(Clone)]
-struct OwnedSessionKey(u64, String);
-
-trait SessionKey {
-    fn parts(&self) -> (u64, &str);
-}
-
-impl SessionKey for OwnedSessionKey {
-    fn parts(&self) -> (u64, &str) { (self.0, &self.1) }
-}
-
-impl SessionKey for (u64, &str) {
-    fn parts(&self) -> (u64, &str) { *self }
-}
-
-impl PartialEq for OwnedSessionKey {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-
-impl Eq for OwnedSessionKey {}
-
-impl Hash for OwnedSessionKey {
-    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
-}
-
-impl<'a> std::borrow::Borrow<dyn SessionKey + 'a> for OwnedSessionKey {
-    fn borrow(&self) -> &(dyn SessionKey + 'a) { self }
-}
-
-impl PartialEq for dyn SessionKey + '_ {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-
-impl Eq for dyn SessionKey + '_ {}
-
-impl Hash for dyn SessionKey + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
 }
 
 fn sync_opt_str(slot: &mut Option<String>, next: Option<&str>) {
@@ -216,14 +177,37 @@ fn with_entry<S: TimelineHost, R>(
     f(entry)
 }
 
-pub(super) fn rest_trim(kept: &[(u64, String)]) {
+pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     CACHE.with(|cell| {
         let Ok(mut m) = cell.try_borrow_mut() else { return };
-        if !kept.is_empty() {
-            m.retain(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+        if kept.is_empty() {
+            m.trim_to(0);
+            return;
         }
-        m.trim_to(REST_KEPT);
+        m.retain_and_shrink(|k, sc| {
+            let keep = kept.iter().any(|(src, id)| *src == k.0 && id == &k.1);
+            if keep && full_rest {
+                sc.part_detail.trim_to(PART_REST_KEPT);
+                if sc.ranges.capacity() > sc.ranges.len().max(8).saturating_mul(2) {
+                    sc.ranges.shrink_to(sc.ranges.len());
+                }
+                if sc.detail_ranges.capacity() > sc.detail_ranges.len().max(8).saturating_mul(2) {
+                    sc.detail_ranges.shrink_to(sc.detail_ranges.len());
+                }
+            }
+            keep
+        });
     });
+}
+
+pub(super) fn cache_bytes() -> usize {
+    CACHE.with(|cell| {
+        cell.try_borrow().map_or(0, |m| {
+            m.table_bytes().saturating_add(m.iter().fold(0usize, |acc, (k, sc)| {
+                acc.saturating_add(k.1.capacity()).saturating_add(super::tls::group_hash_entry_bytes(sc))
+            }))
+        })
+    })
 }
 
 /// Summary hash of the turn slice `range` of `t` for collapsed `c-*` groups, `Events`, and closed

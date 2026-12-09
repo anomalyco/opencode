@@ -74,15 +74,48 @@ thread_local! {
     static REST_REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+const MAINT_KEPT: usize = 32;
+const MAINT_MAX_BYTES: usize = 256 << 10;
+
 fn rest_cache() {
+    rest_trim(true);
+}
+
+pub(crate) fn rest_trim(full_rest: bool) {
     CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else { return };
-        cache.parts.clear();
-        cache.parts.shrink_to_fit();
-        cache.order.clear();
-        cache.order.shrink_to_fit();
-        cache.total_payload_bytes = 0;
-        cache.total_weight = 0;
+        if full_rest {
+            cache.parts.clear();
+            cache.parts.shrink_to_fit();
+            cache.order.clear();
+            cache.order.shrink_to_fit();
+            cache.total_payload_bytes = 0;
+            cache.total_weight = 0;
+            return;
+        }
+        while cache.parts.len() > MAINT_KEPT
+            || (cache.parts.len() > 1 && cache.total_weight > MAINT_MAX_BYTES)
+        {
+            let Some(old) = cache.order.pop_front() else { break };
+            if let Some(removed) = cache.parts.remove(&old) {
+                cache.total_payload_bytes = cache.total_payload_bytes.saturating_sub(removed.payload_bytes);
+                cache.total_weight = cache.total_weight.saturating_sub(removed.weight);
+            }
+        }
+        if cache.parts.is_empty() {
+            cache.parts.shrink_to_fit();
+            cache.order.clear();
+            cache.order.shrink_to_fit();
+        } else {
+            if cache.parts.capacity() > cache.parts.len().max(8).saturating_mul(2) {
+                let len = cache.parts.len();
+                cache.parts.shrink_to(len);
+            }
+            if cache.order.capacity() > cache.order.len().max(8).saturating_mul(2) {
+                let len = cache.order.len();
+                cache.order.shrink_to(len);
+            }
+        }
     });
 }
 

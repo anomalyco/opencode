@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
-use super::lru::SessionLru;
+use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use super::span::{self, Inputs, SpanOut};
 use super::{RowSpec, dividers, rhythm};
 use crate::TimelineHost;
@@ -38,14 +38,14 @@ pub struct TurnMeta {
 /// chunks meet spaced against each other (`seams`).
 #[derive(Default)]
 pub struct Projection {
-    spans: Vec<Rc<[RowSpec]>>,
+    pub(super) spans: Vec<Rc<[RowSpec]>>,
     /// The index of each chunk's first row.
-    starts: Vec<usize>,
+    pub(super) starts: Vec<usize>,
     len: usize,
     /// The rows where chunks meet, spaced against their neighbours, by index.
-    seams: Vec<(usize, Rc<RowSpec>)>,
+    pub(super) seams: Vec<(usize, Rc<RowSpec>)>,
     /// Per-turn `(start, end, live)` sorted ascending by `start`.
-    turns: Vec<TurnMeta>,
+    pub(super) turns: Vec<TurnMeta>,
     older: bool,
     /// Which projection made the rows: a virtual list keeps the keys of the last commit given
     /// the same one (`El::virtual_rows_version`).
@@ -184,7 +184,7 @@ impl Projection {
 
 /// What every span reads besides its messages.
 #[derive(PartialEq)]
-struct Global {
+pub(super) struct Global {
     extras: u64,
     detail: crate::detail::Detail,
     turn_diffs: bool,
@@ -192,7 +192,7 @@ struct Global {
     flatten_code_mode: bool,
     timeline_tiles: bool,
     fold_user: bool,
-    revert: Option<String>,
+    pub(super) revert: Option<String>,
     /// The Sources experiment, whose chip leads finished turns' footers (`RowContent::TurnFooter`).
     sources: bool,
     /// The device scale the rows were spaced at (`rhythm::prose_insets`): a projection filled
@@ -203,48 +203,48 @@ struct Global {
 /// What only the newest span reads: whether the turn runs or was stopped, its tail, and what
 /// waits to send.
 #[derive(PartialEq)]
-struct Tail {
+pub(super) struct Tail {
     older: bool,
     busy: bool,
     flags: [bool; 7],
     actions: Option<usize>,
-    queued: Option<String>,
+    pub(super) queued: Option<String>,
     inbox: u64,
 }
 
 /// A span above the newest: its messages, their stamp, and its projected chunks/turns.
-struct Kept {
+pub(super) struct Kept {
     range: Range<usize>,
     stamp: u64,
-    out: SpanOut,
+    pub(super) out: SpanOut,
 }
 
 /// A session's projection as it stands.
-struct Session {
-    global: Global,
+pub(super) struct Session {
+    pub(super) global: Global,
     /// The transcript's version and the newest span's inputs the rows were projected at.
     version: u64,
-    tail: Tail,
+    pub(super) tail: Tail,
     /// The spans above the newest, oldest first, running to `newest`'s start; the first starts
     /// below the transcript's start until they're all projected.
-    spans: Vec<Kept>,
-    newest: (Range<usize>, SpanOut),
+    pub(super) spans: Vec<Kept>,
+    pub(super) newest: (Range<usize>, SpanOut),
     /// Structural revisions of the active span, updated only from the host's first edit.
-    newest_shapes: Vec<u64>,
+    pub(super) newest_shapes: Vec<u64>,
     /// The first projected message's id: where it stands now says how many messages landed
     /// above it (an older page).
-    top: Option<String>,
-    rows: Rc<Projection>,
+    pub(super) top: Option<String>,
+    pub(super) rows: Rc<Projection>,
     heights_generation: u64,
     /// A partial projection's spans above, projected a span a frame and landed at once ([`poll`]).
-    fill: Fill,
+    pub(super) fill: Fill,
 }
 
 /// The spans above a partial projection on their way: each landing costs the timeline's list a
 /// pass over all its keys, so they land at once, but a long transcript's take many frames of
 /// work to project, so each frame projects one span ([`SPAN`] messages) of them.
 #[derive(Default)]
-enum Fill {
+pub(super) enum Fill {
     #[default]
     Idle,
     /// Projected above `top`, newest first, each stamped as it was projected.
@@ -257,48 +257,9 @@ impl Session {
     }
 }
 
-/// The sessions whose projections are kept hot, and the subset preserved across idle rest.
+/// The sessions whose projections are kept hot, and the subset preserved across unhinted idle rest.
 const KEPT: usize = 12;
 const REST_KEPT: usize = 4;
-
-#[derive(Clone)]
-struct OwnedSessionKey(u64, String);
-
-trait SessionKey {
-    fn parts(&self) -> (u64, &str);
-}
-
-impl SessionKey for OwnedSessionKey {
-    fn parts(&self) -> (u64, &str) { (self.0, &self.1) }
-}
-
-impl SessionKey for (u64, &str) {
-    fn parts(&self) -> (u64, &str) { *self }
-}
-
-impl PartialEq for OwnedSessionKey {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-
-impl Eq for OwnedSessionKey {}
-
-impl Hash for OwnedSessionKey {
-    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state) }
-}
-
-impl<'a> std::borrow::Borrow<dyn SessionKey + 'a> for OwnedSessionKey {
-    fn borrow(&self) -> &(dyn SessionKey + 'a) { self }
-}
-
-impl PartialEq for dyn SessionKey + '_ {
-    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
-}
-
-impl Eq for dyn SessionKey + '_ {}
-
-impl Hash for dyn SessionKey + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state) }
-}
 
 thread_local! {
     static SESSIONS: RefCell<SessionLru<OwnedSessionKey, Session, KEPT>> = RefCell::new(SessionLru::new());
@@ -752,8 +713,14 @@ fn inbox_hash<S: TimelineHost>(s: &S, t: &Transcript, shown: usize) -> u64 {
     h.finish()
 }
 
-pub(super) fn rest_trim() -> Vec<(u64, String)> {
-    SESSIONS.with(|c| c.try_borrow_mut().map(|mut m| { m.trim_to(REST_KEPT); m.keys().map(|k| (k.0, k.1.clone())).collect() }).unwrap_or_default())
+pub(super) fn rest_trim_for(keep_sessions: Option<&[&str]>) -> Option<Vec<(u64, String)>> {
+    SESSIONS.with(|c| c.try_borrow_mut().ok().map(|mut m| {
+        match keep_sessions { Some([]) => m.trim_to(0), Some(ids) => m.retain_and_shrink(|k, _| ids.contains(&k.1.as_str())), None => m.trim_to(REST_KEPT) }
+        m.keys().map(|k| (k.0, k.1.clone())).collect()
+    }))
+}
+pub(super) fn cache_bytes(seen_rc: &mut std::collections::HashSet<usize>) -> usize {
+    SESSIONS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes().saturating_add(m.iter().fold(0, |a, (k, s)| a.saturating_add(k.1.capacity()).saturating_add(super::tls::session_bytes(s, seen_rc))))))
 }
 
 /// Where the timeline's region learns a partial projection was filled in: an input of the

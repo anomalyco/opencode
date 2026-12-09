@@ -14,7 +14,7 @@
 //!   VM (`vm_window` then `vm_app`), so `vm_window + vm_app` is the exact deduplicated VM total.
 //! - **Frozen captures:** `app.*` and `native.*` entries are sampled live at export time even when
 //!   exporting a frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
-//! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.storage.cache`,
+//! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.session_view.timeline_tls`, `app.storage.cache`,
 //!   `native.storage.sqlite`, `app.plugins.vm_app`, `app.model.interners`, and `PickerReads`'s
 //!   `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); `app.terminal` combines window-owned
 //!   terminal workspaces with process-wide `persist::CACHE` and UI-thread-wide `GRID_ROWS`; the
@@ -40,7 +40,7 @@ use crate::App;
 
 /// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
 pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
-    let mut out = Vec::with_capacity(36);
+    let mut out = Vec::with_capacity(37);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -63,6 +63,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     push("app.media.md_pixels", media.md_pixels);
     push("app.media.md_bytes", media.md_bytes);
     push("app.session_view.tls", session_view::tools::tls_cache_bytes());
+    push("app.session_view.timeline_tls", session_view::timeline::tls_cache_bytes());
 
     let plugins = collect_plugins(app, &mut seen_bytes);
     push("app.plugins.vm_window", plugins.vm_window);
@@ -115,6 +116,10 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     }
     push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
     push("app.turn_diffs", Tracked::untracked(&app.turn_diffs).estimated_bytes());
+    push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes());
+    if let Some(find) = app.kernel.slots.try_untracked(&crate::find::FIND) {
+        push("app.find", find.estimated_bytes());
+    }
 
     let connect_catalogs = picker_catalogs
         .saturating_add(crate::connect::PickerReads::global_interned_bytes())

@@ -194,6 +194,52 @@ impl Find {
         let active = self.open().map_or(0, |o| o.active);
         active.min(self.count().saturating_sub(1))
     }
+
+    /// Approximate owned heap bytes retained by Find (query input, open source copy, transcript
+    /// search index, and current match results, deduplicating shared `Arc<Source>`).
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self.input.text.capacity();
+        let Some(open) = self.open() else { return total };
+        total = total
+            .saturating_add(std::mem::size_of::<OpenFind>())
+            .saturating_add(open.session.capacity())
+            .saturating_add(open.checked.as_ref().map_or(0, |((s, _, _), _)| s.capacity()));
+        match &open.copying {
+            Copying::Idle => {}
+            Copying::Running { next, .. } | Copying::Done(next) => {
+                total = total.saturating_add(next.estimated_bytes());
+            }
+        }
+        if let Some(idx) = &open.index {
+            total = total
+                .saturating_add(std::mem::size_of::<Index>())
+                .saturating_add(idx.estimated_bytes());
+        }
+        if let Some(src) = &open.source
+            && !open.index.as_ref().is_some_and(|idx| Arc::ptr_eq(src, &idx.source))
+        {
+            total = total
+                .saturating_add(std::mem::size_of::<Source>())
+                .saturating_add(src.estimated_bytes());
+        }
+        match &open.answer {
+            Answer::None => {}
+            Answer::Waiting { query, .. } => total = total.saturating_add(query.capacity()),
+            Answer::Partial { query, results, .. } | Answer::Complete { query, results, .. } => {
+                total = total
+                    .saturating_add(query.capacity())
+                    .saturating_add(std::mem::size_of::<Results>())
+                    .saturating_add(results.estimated_bytes());
+            }
+        }
+        if let scan::Matching::Running { query, .. } = &open.matching {
+            total = total.saturating_add(query.capacity());
+        }
+        if let Target::Message(m) = &open.target {
+            total = total.saturating_add(m.capacity());
+        }
+        total
+    }
 }
 
 /// Connects the window waker to Find's background index and match workers.

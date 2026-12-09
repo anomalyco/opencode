@@ -52,6 +52,14 @@ pub mod turn_errors;
 pub mod turns;
 pub mod usage;
 pub use timeline::user_markdown;
+
+/// Trims UI-thread timeline and tool TLS caches to active session(s) (`keep_sessions`), shrinking
+/// map/buffer capacities while keeping active sessions warm for 0 ms resume.
+/// Pass `full_rest = true` on `App::on_rest` idle passes and `false` on periodic maintenance.
+pub fn trim_caches_at_rest(keep_sessions: Option<&[&str]>, full_rest: bool) {
+    timeline::rest_trim(keep_sessions, full_rest);
+    tools::rest_trim(keep_sessions, full_rest);
+}
 pub mod user_parts;
 pub mod user_quotes;
 pub mod working;

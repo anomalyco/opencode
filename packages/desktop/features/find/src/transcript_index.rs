@@ -104,6 +104,14 @@ impl Source {
             Kind::Reply | Kind::Outline => format!("t-{}-{}", self.id(row), self.rows[row].n),
         }
     }
+
+    /// Approximate owned heap bytes retained by this copied transcript source.
+    pub fn estimated_bytes(&self) -> usize {
+        self.text
+            .capacity()
+            .saturating_add(self.ids.capacity())
+            .saturating_add(self.rows.capacity().saturating_mul(std::mem::size_of::<SourceRow>()))
+    }
 }
 
 /// Incremental full-transcript search index for a session's visible rows.
@@ -254,6 +262,39 @@ impl Index {
             (!ranges.is_empty()).then(|| (self.source.key(r), ranges))
         }))
     }
+
+    /// Approximate owned heap bytes retained by this index (including its `Arc<Source>`).
+    pub fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Source>()
+            .saturating_add(self.source.estimated_bytes())
+            .saturating_add(self.estimated_bytes_without_source())
+    }
+
+    /// Approximate owned heap bytes retained by this index excluding its `Arc<Source>`
+    /// (for callers deduplicating a separately held `Arc<Source>` handle).
+    pub(crate) fn estimated_bytes_without_source(&self) -> usize {
+        let rendered_slots = self.rendered.capacity().saturating_mul(std::mem::size_of::<Option<Arc<Rendered>>>());
+        let rendered_entries = self.rendered.iter().flatten().fold(0usize, |acc, r| {
+            let blocks = r.texts().fold(0usize, |b, t| {
+                b.saturating_add(std::mem::size_of::<(String, Vec<(usize, usize)>)>())
+                    .saturating_add(t.len())
+                    .saturating_add(32)
+            });
+            acc.saturating_add(std::mem::size_of::<Rendered>()).saturating_add(blocks)
+        });
+        let by_key_table = self
+            .by_key
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<u32>() + 1);
+        let by_key_strs = self.by_key.keys().fold(0usize, |a, k| a.saturating_add(k.len()));
+        self.letters
+            .capacity()
+            .saturating_add(self.ends.capacity().saturating_mul(std::mem::size_of::<usize>()))
+            .saturating_add(rendered_slots)
+            .saturating_add(rendered_entries)
+            .saturating_add(by_key_table)
+            .saturating_add(by_key_strs)
+    }
 }
 
 /// One row's matches.
@@ -311,5 +352,25 @@ impl Results {
     /// Where match `local` of row `key` is among all of them.
     pub fn place(&self, key: &str, local: usize) -> Option<usize> {
         self.get(key).filter(|h| local < h.ranges.len()).map(|h| h.first + local)
+    }
+
+    /// Approximate owned heap bytes retained by these match results.
+    pub fn estimated_bytes(&self) -> usize {
+        let hits = self.hits.iter().fold(
+            self.hits.capacity().saturating_mul(std::mem::size_of::<RowHit>()),
+            |acc, h| {
+                let ranges = h.ranges.iter().fold(
+                    h.ranges.capacity().saturating_mul(std::mem::size_of::<Vec<Range<usize>>>()),
+                    |a, r| a.saturating_add(r.capacity().saturating_mul(std::mem::size_of::<Range<usize>>())),
+                );
+                acc.saturating_add(h.key.len()).saturating_add(ranges)
+            },
+        );
+        let by_key = self
+            .by_key
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<usize>() + 1)
+            .saturating_add(self.by_key.keys().fold(0usize, |a, k| a.saturating_add(k.len())));
+        hits.saturating_add(by_key)
     }
 }

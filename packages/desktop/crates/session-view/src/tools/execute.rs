@@ -218,11 +218,32 @@ thread_local! {
     static FLAT_CALLS_REST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+const FLAT_CALLS_MAINT_CAP: usize = 2;
+const FLAT_CALLS_MAINT_BYTES: usize = 256 << 10;
+
 fn rest_flat_calls_cache() {
+    rest_trim(true);
+}
+
+pub(super) fn rest_trim(full_rest: bool) {
     FLAT_CALLS_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else { return };
-        cache.clear();
-        cache.shrink_to_fit();
+        if full_rest {
+            cache.clear();
+            cache.shrink_to_fit();
+            return;
+        }
+        let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
+        while cache.len() > FLAT_CALLS_MAINT_CAP || (cache.len() > 1 && total > FLAT_CALLS_MAINT_BYTES) {
+            let (_, old_b, _) = cache.remove(0);
+            total = total.saturating_sub(old_b);
+        }
+        if cache.is_empty() {
+            cache.shrink_to_fit();
+        } else if cache.capacity() > cache.len().max(2).saturating_mul(2) {
+            let len = cache.len();
+            cache.shrink_to(len);
+        }
     });
 }
 
@@ -502,4 +523,109 @@ pub(super) fn view_code_button<S: TimelineHost>(p: &Pal, session: &str, id: &str
             })
             .child(icon(&rune_theme_opencode::icons::CODE_SLASH, 14.0).color(p.text)),
     )
+}
+
+const VIEWABLE_KEPT: usize = 4;
+type ViewableEntry = ((u64, String), u64, std::collections::HashSet<String>);
+
+thread_local! {
+    static VIEWABLE: RefCell<Vec<ViewableEntry>> = const { RefCell::new(Vec::new()) };
+    static VIEWABLE_REST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn is_viewable_execute(part: &opencode_kit::model::Part) -> Option<&str> {
+    match part {
+        opencode_kit::model::Part::Tool(t)
+            if t.name == "execute" && t.status != ToolStatus::Pending && t.payload.summary().input.has_code =>
+        {
+            Some(&t.id)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn viewable_rest_trim(keep_sessions: Option<&[&str]>) {
+    VIEWABLE.with(|cell| {
+        let Ok(mut c) = cell.try_borrow_mut() else { return };
+        match keep_sessions {
+            Some([]) => c.clear(),
+            Some(ids) => {
+                c.retain_mut(|((_, sid), _, set)| {
+                    let keep = ids.contains(&sid.as_str());
+                    if keep && set.capacity() > set.len().max(16).saturating_mul(2) {
+                        set.shrink_to(set.len());
+                    }
+                    keep
+                });
+            }
+            None => {
+                if c.len() > VIEWABLE_KEPT {
+                    let drop_n = c.len() - VIEWABLE_KEPT;
+                    c.drain(..drop_n);
+                }
+            }
+        }
+        c.shrink_to_fit();
+    });
+}
+
+pub(super) fn viewable_cache_bytes() -> usize {
+    VIEWABLE.with(|cell| {
+        cell.try_borrow().map_or(0, |v| {
+            v.iter().fold(v.capacity().saturating_mul(std::mem::size_of::<ViewableEntry>()), |acc, ((_, sid), _, set)| {
+                let set_bytes = set
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<String>() + 1)
+                    .saturating_add(set.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())));
+                acc.saturating_add(sid.capacity()).saturating_add(set_bytes)
+            })
+        })
+    })
+}
+
+/// Whether parent `execute` call `id` has finished streaming non-empty code (`canViewExecuteCode`,
+/// `packages/session-ui/src/timeline-next/tools/script.tsx:52-56`, `opencode#67515`).
+/// Indexed once per `(source_id, session, transcript_version)` so groups with dozens of flattened
+/// Code Mode calls pay `O(1)` per lookup instead of `O(calls × messages)`.
+pub(super) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+    const KEPT: usize = VIEWABLE_KEPT;
+    VIEWABLE_REST.with(|d| {
+        if !d.get() {
+            d.set(true);
+            rune::register_thread_rest_hook(|| viewable_rest_trim(None));
+        }
+    });
+    let source = s.transcript_source_id();
+    let Some(ver) = s.transcript_version(session).filter(|_| source != 0) else {
+        return s.with_transcript(session, |t| super::details::assistant_parts(t).any(|p| is_viewable_execute(p) == Some(id))).unwrap_or(false);
+    };
+    if let Some(hit) = VIEWABLE.with_borrow_mut(|cache| {
+        let pos = cache.iter().position(|((src, sid), _, _)| *src == source && sid == session)?;
+        if cache[pos].1 == ver {
+            let hit = cache[pos].2.contains(id);
+            if pos + 1 < cache.len() {
+                let entry = cache.remove(pos);
+                cache.push(entry);
+            }
+            return Some(hit);
+        }
+        cache.remove(pos);
+        None
+    }) {
+        return hit;
+    }
+    let Some(ids) = s.with_transcript(session, |t| {
+        super::details::assistant_parts(t).filter_map(is_viewable_execute).map(str::to_owned).collect::<std::collections::HashSet<_>>()
+    }) else {
+        return false;
+    };
+    let hit = ids.contains(id);
+    VIEWABLE.with_borrow_mut(|cache| {
+        cache.retain(|((src, sid), _, _)| !(*src == source && sid == session));
+        if cache.len() >= KEPT {
+            cache.remove(0);
+        }
+        cache.push(((source, session.to_owned()), ver, ids));
+    });
+    hit
 }

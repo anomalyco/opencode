@@ -7,7 +7,7 @@
 
 mod cache;
 
-pub(crate) use cache::cache_bytes;
+pub(crate) use cache::{cache_bytes, rest_trim};
 pub(super) use cache::flatten as shared_execute_parts;
 
 use std::rc::Rc;

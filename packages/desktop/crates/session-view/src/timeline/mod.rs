@@ -21,6 +21,7 @@ pub mod rhythm;
 mod row_build;
 mod row_height;
 mod span;
+mod tls;
 mod turn_cache;
 pub mod tail;
 pub mod user_markdown;
@@ -31,6 +32,8 @@ pub use parts::*;
 pub use tail::*;
 pub use projection::{Projection, TurnMeta, poll as projection_poll, rows, wanted as projection_wanted};
 pub(crate) use row_height::{math_version_tracked, note_math_changed};
+pub(crate) use tls::rest_trim;
+pub use tls::tls_cache_bytes;
 
 thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -244,14 +247,42 @@ pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> Stri
 /// Prompt `message`'s place among the transcript's prompts, 1-based, and how many there are,
 /// for its turn heading. Counted once per transcript as it stands (its session, length and last
 /// message), not per row build.
+type TurnOfKey = (String, usize, Option<String>);
+type TurnOfCache = (Option<TurnOfKey>, Vec<usize>);
+
+thread_local! {
+    static TURN_OF: std::cell::RefCell<TurnOfCache> = const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+pub(super) fn rest_turn_of(kept: &[(u64, String)]) {
+    TURN_OF.with(|c| {
+        let Ok(mut g) = c.try_borrow_mut() else { return };
+        let keep = g.0.as_ref().is_some_and(|(sid, _, _)| kept.iter().any(|(_, id)| id == sid));
+        if !keep {
+            g.0 = None;
+            g.1.clear();
+            g.1.shrink_to_fit();
+        } else if g.1.capacity() > g.1.len().max(16).saturating_mul(2) {
+            let len = g.1.len();
+            g.1.shrink_to(len);
+        }
+    });
+}
+
+pub(super) fn turn_of_cache_bytes() -> usize {
+    TURN_OF.with(|c| {
+        c.try_borrow().map_or(0, |g| {
+            let key = g.0.as_ref().map_or(0, |(s, _, l)| {
+                s.capacity().saturating_add(l.as_ref().map_or(0, String::capacity))
+            });
+            key.saturating_add(g.1.capacity().saturating_mul(std::mem::size_of::<usize>()))
+        })
+    })
+}
+
 pub fn turn_of(t: &Transcript, message: usize) -> (usize, usize) {
-    type TurnsKey = (String, usize, Option<String>);
-    type TurnsCache = (Option<TurnsKey>, Vec<usize>);
-    thread_local! {
-        static TURNS: std::cell::RefCell<TurnsCache> = const { std::cell::RefCell::new((None, Vec::new())) };
-    }
     let last = t.messages.last().map(|m| m.id());
-    TURNS.with(|c| {
+    TURN_OF.with(|c| {
         let mut c = c.borrow_mut();
         let same = c.0.as_ref().is_some_and(|(s, n, l)| *s == t.session && *n == t.messages.len() && l.as_deref() == last);
         if !same {

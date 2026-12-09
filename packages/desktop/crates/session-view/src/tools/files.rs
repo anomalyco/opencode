@@ -104,11 +104,13 @@ impl<'a> Source<'a> {
     }
 }
 
+type CountsCache = Vec<((Box<str>, u64), Option<(u64, u64)>)>;
+thread_local! {
+    static EDIT_COUNTS: RefCell<CountsCache> = const { RefCell::new(Vec::new()) };
+    static CHAINED_COUNTS: RefCell<Vec<(u64, (u64, u64))>> = const { RefCell::new(Vec::new()) };
+}
+
 fn cached_edit_counts(c: &Call, path: &str) -> Option<(u64, u64)> {
-    type CountsCache = Vec<((Box<str>, u64), Option<(u64, u64)>)>;
-    thread_local! {
-        static EDIT_COUNTS: RefCell<CountsCache> = const { RefCell::new(Vec::new()) };
-    }
     let hash = c.summary().input.input_hash;
     super::fifo_cache(&EDIT_COUNTS, 64, |(id, h)| *h == hash && id.as_ref() == c.id, || {
         let inp = c.payload.input();
@@ -133,12 +135,38 @@ thread_local! {
     static OPEN_DIFFS_REST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn rest_open_diffs() {
+const OPEN_DIFFS_MAINT_CAP: usize = 2;
+const OPEN_DIFFS_MAINT_BYTES: usize = 512 << 10;
+
+fn rest_open_diffs() { rest_trim(true); }
+
+pub(super) fn rest_trim(full_rest: bool) {
     OPEN_DIFFS.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else { return };
-        cache.clear();
-        cache.shrink_to_fit();
+        if full_rest {
+            cache.clear();
+            cache.shrink_to_fit();
+        } else {
+            let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
+            while cache.len() > OPEN_DIFFS_MAINT_CAP || (cache.len() > 1 && total > OPEN_DIFFS_MAINT_BYTES) {
+                let (_, old_b, _) = cache.remove(0);
+                total = total.saturating_sub(old_b);
+            }
+            if cache.is_empty() { cache.shrink_to_fit(); } else if cache.capacity() > cache.len().max(2).saturating_mul(2) { let len = cache.len(); cache.shrink_to(len); }
+        }
     });
+    if full_rest {
+        EDIT_COUNTS.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); });
+        CHAINED_COUNTS.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); });
+    }
+}
+
+pub(super) fn counts_cache_bytes() -> usize {
+    let edit = EDIT_COUNTS.with(|c| c.try_borrow().map_or(0, |v| {
+        v.iter().fold(v.capacity().saturating_mul(std::mem::size_of::<((Box<str>, u64), Option<(u64, u64)>)>()), |a, ((id, _), _)| a.saturating_add(id.len()))
+    }));
+    let chained = CHAINED_COUNTS.with(|c| c.try_borrow().map_or(0, |v| v.capacity().saturating_mul(std::mem::size_of::<(u64, (u64, u64))>())));
+    edit.saturating_add(chained)
 }
 
 pub(super) fn open_diffs_cache_bytes() -> usize {
@@ -243,9 +271,6 @@ impl Item<'_> {
     fn collapsed_update_counts(&self) -> (u64, u64) {
         if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
             return self.counts(None);
-        }
-        thread_local! {
-            static CHAINED_COUNTS: RefCell<Vec<(u64, (u64, u64))>> = const { RefCell::new(Vec::new()) };
         }
         let mut h = std::hash::DefaultHasher::new();
         self.path.hash(&mut h);

@@ -374,10 +374,19 @@ fn cached_markdown_estimate(part_gen: Option<NonZeroU64>, body: &str, col_w_tent
     }
     let est = estimate_markdown(body, col_w_tenths, wrap_code);
     EST_CACHE.with_borrow_mut(|s| {
-        if s.is_empty() { s.resize(EST_CACHE_SLOTS, EstSlot::default()); }
+        if s.is_empty() { super::lru::ensure_rest_hook(); s.resize(EST_CACHE_SLOTS, EstSlot::default()); }
         s[idx] = EstSlot { part_gen: raw_gen, cfg, height: est.unwrap_or(0.0) };
     });
     est
+}
+
+pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
+    TEXT_SCANS.with(|c| if let Ok(mut m) = c.try_borrow_mut() { m.trim_to(if !has_active { 0 } else if full_rest { 64 } else { 128 }); });
+    if full_rest || !has_active { EST_CACHE.with(|c| if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); }); }
+}
+pub(super) fn cache_bytes() -> usize {
+    TEXT_SCANS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+        .saturating_add(EST_CACHE.with(|c| c.try_borrow().map_or(0, |v| v.capacity().saturating_mul(std::mem::size_of::<EstSlot>()))))
 }
 
 fn has_unwrap_override<S: TimelineHost>(s: &S, row_key: &str) -> bool {

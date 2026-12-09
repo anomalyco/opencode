@@ -267,6 +267,22 @@ pub fn other_windows_shown(exclude_id: &str, server: &opencode_kit::servers::Ser
     })
 }
 
+/// Every session id open in a tab or active route of any OTHER live window, across all servers.
+pub(crate) fn other_windows_all_shown(exclude_id: &str) -> Vec<String> {
+    OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.id != exclude_id && w.life != life::Life::Kept)
+            .flat_map(|w| w.shown.iter().map(|(_, sid)| sid.clone()))
+            .collect()
+    })
+}
+
+/// Whether any OTHER live window besides `exclude_id` is currently open.
+pub(crate) fn any_other_live_window(exclude_id: &str) -> bool {
+    OPEN.with(|o| o.borrow().iter().any(|w| w.id != exclude_id && w.life != life::Life::Kept))
+}
+
 /// User message ids held by every OTHER open window's per-window `Pages` prefetch cache.
 pub fn other_windows_cached_user_messages(exclude_id: &str) -> Vec<String> {
     OPEN.with(|o| {

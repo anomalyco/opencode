@@ -44,11 +44,21 @@ pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool
 pub use execute::script_output_text;
 
 /// Approximate UI-thread heap bytes retained in tool-view TLS caches
-/// (`FLAT_CALLS_CACHE` + `OPEN_DIFFS` + `turns::codemode::cache::CACHE`).
+/// (`FLAT_CALLS_CACHE` + `OPEN_DIFFS` + `EDIT_COUNTS`/`CHAINED_COUNTS` + `VIEWABLE` +
+/// `turns::codemode::cache::CACHE`).
 pub fn tls_cache_bytes() -> usize {
     execute::flat_calls_cache_bytes()
         .saturating_add(files::open_diffs_cache_bytes())
+        .saturating_add(files::counts_cache_bytes())
+        .saturating_add(execute::viewable_cache_bytes())
         .saturating_add(crate::turns::codemode::cache_bytes())
+}
+
+pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
+    execute::viewable_rest_trim(keep_sessions);
+    execute::rest_trim(full_rest);
+    files::rest_trim(full_rest);
+    crate::turns::codemode::rest_trim(full_rest);
 }
 pub(crate) use lists::{column_below, column_min};
 pub use lists::{read_group, skill_group, skill_name};
@@ -354,7 +364,7 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
         if flat && c.name == "execute" {
             execute::shown_calls(s, c.id).hash(&mut h);
         } else if flatten && let Some(sid) = c.summary().source_call_id() {
-            details::can_view_code(s, cx.session, sid).hash(&mut h);
+            execute::can_view_code(s, cx.session, sid).hash(&mut h);
         }
         // The output the host read from the call's shell (`console::follow`). Include
         // `shell_output_version` so rolling tails capped at 64 KiB still invalidate inner memos.
@@ -500,7 +510,7 @@ pub(super) fn source_execute_code_action<S: TimelineHost>(s: &S, p: &Pal, sessio
         return None;
     }
     let source_id = c.summary().source_call_id()?;
-    let viewable = details::can_view_code(s, session, source_id);
+    let viewable = execute::can_view_code(s, session, source_id);
     viewable.then(|| execute::view_code_button::<S>(p, session, source_id).ml(4.0))
 }
 

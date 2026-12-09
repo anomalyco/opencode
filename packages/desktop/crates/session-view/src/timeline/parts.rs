@@ -410,15 +410,35 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
+thread_local! {
+    static ABS_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
+        std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
+}
+
+pub(super) fn rest_trim() {
+    ABS_CACHE.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            g.2.clear();
+            g.2.shrink_to_fit();
+        }
+    });
+}
+
+pub(super) fn cache_bytes() -> usize {
+    ABS_CACHE.with(|c| {
+        c.try_borrow().map_or(0, |g| {
+            let map = g.2.capacity().saturating_mul(std::mem::size_of::<i64>() + std::mem::size_of::<String>() + 1);
+            let vals = g.2.values().fold(0usize, |a, s| a.saturating_add(s.capacity()));
+            g.1.capacity().saturating_add(map).saturating_add(vals)
+        })
+    })
+}
+
 /// Sent-time tooltip on response duration (`SentTimeTooltip`, `message-content.tsx:130-163`, `opencode#67995`).
 /// Caches formatted absolute timestamps per `(at_minute, now_minute, locale)` so repeated row/tail
 /// builds within a minute skip `rune::LocalTime::at` (`localtime_r` / `tzsetwall_basic` on macOS)
 /// while still picking up OS timezone changes at the next minute boundary.
 fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
-    thread_local! {
-        static ABS_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
-            std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
-    }
     let rel = relative_age(at_ms, now_ms);
     let at_min = at_ms.div_euclid(60_000);
     let now_min = now_ms.div_euclid(60_000);

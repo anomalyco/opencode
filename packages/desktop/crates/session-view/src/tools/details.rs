@@ -685,63 +685,7 @@ pub(super) fn format_execute_output(output: &str) -> (String, Option<usize>) {
     (text, json_len)
 }
 
-fn is_viewable_execute(part: &Part) -> Option<&str> {
-    match part {
-        Part::Tool(t)
-            if t.name == "execute" && t.status != ToolStatus::Pending && t.payload.summary().input.has_code =>
-        {
-            Some(&t.id)
-        }
-        _ => None,
-    }
-}
-
-/// Whether parent `execute` call `id` has finished streaming non-empty code (`canViewExecuteCode`,
-/// `packages/session-ui/src/timeline-next/tools/script.tsx:52-56`, `opencode#67515`).
-/// Indexed once per `(source_id, session, transcript_version)` so groups with dozens of flattened
-/// Code Mode calls pay `O(1)` per lookup instead of `O(calls × messages)`.
-pub(super) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
-    type Entry = ((u64, String), u64, std::collections::HashSet<String>);
-    const KEPT: usize = 4;
-    thread_local! {
-        static VIEWABLE: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let source = s.transcript_source_id();
-    let Some(ver) = s.transcript_version(session).filter(|_| source != 0) else {
-        return s.with_transcript(session, |t| assistant_parts(t).any(|p| is_viewable_execute(p) == Some(id))).unwrap_or(false);
-    };
-    if let Some(hit) = VIEWABLE.with_borrow_mut(|cache| {
-        let pos = cache.iter().position(|((src, sid), _, _)| *src == source && sid == session)?;
-        if cache[pos].1 == ver {
-            let hit = cache[pos].2.contains(id);
-            if pos + 1 < cache.len() {
-                let entry = cache.remove(pos);
-                cache.push(entry);
-            }
-            return Some(hit);
-        }
-        cache.remove(pos);
-        None
-    }) {
-        return hit;
-    }
-    let Some(ids) = s.with_transcript(session, |t| {
-        assistant_parts(t).filter_map(is_viewable_execute).map(str::to_owned).collect::<std::collections::HashSet<_>>()
-    }) else {
-        return false;
-    };
-    let hit = ids.contains(id);
-    VIEWABLE.with_borrow_mut(|cache| {
-        cache.retain(|((src, sid), _, _)| !(*src == source && sid == session));
-        if cache.len() >= KEPT {
-            cache.remove(0);
-        }
-        cache.push(((source, session.to_owned()), ver, ids));
-    });
-    hit
-}
-
-fn assistant_parts(t: &opencode_kit::model::Transcript) -> impl Iterator<Item = &Part> {
+pub(super) fn assistant_parts(t: &opencode_kit::model::Transcript) -> impl Iterator<Item = &Part> {
     t.messages
         .iter()
         .filter_map(|m| match m {

@@ -164,6 +164,35 @@ impl Windows {
             by_id.remove(id);
         }
     }
+
+    /// Approximate owned heap bytes retained across per-session Desktop context windows.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .map
+            .capacity()
+            .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<HashMap<String, Window>>() + 1);
+        for (srv, by_id) in &self.map {
+            total = total
+                .saturating_add(srv.capacity())
+                .saturating_add(by_id.capacity().saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<Window>() + 1));
+            for (sid, w) in by_id {
+                let stubs = w.stubs.iter().fold(
+                    w.stubs.capacity().saturating_mul(std::mem::size_of::<Stub>()),
+                    |a, st| a.saturating_add(st.id.capacity()),
+                );
+                let places = w
+                    .places
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<usize>() + 1)
+                    .saturating_add(w.places.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+                total = total.saturating_add(sid.capacity()).saturating_add(stubs).saturating_add(places);
+            }
+        }
+        match &self.reader {
+            Reader::Away => total,
+            Reader::Near(id) | Reader::Landed { id, .. } => total.saturating_add(id.capacity()),
+        }
+    }
 }
 
 /// Where the open timeline's reader stands, so each approach of its top counts once.

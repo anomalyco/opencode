@@ -19,7 +19,7 @@ use crate::turns::Entry;
 
 const CHUNK: usize = 64;
 const KEPT: usize = 64;
-const REST_KEPT: usize = 16;
+const REST_KEPT: usize = 4;
 
 type Flags = (Detail, bool, bool, bool, bool, u32);
 
@@ -269,14 +269,37 @@ pub(super) fn rows<S: TimelineHost>(
     });
 }
 
-pub(super) fn rest_trim(kept: &[(u64, String)]) {
+pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     TURNS.with(|cell| {
         let Ok(mut m) = cell.try_borrow_mut() else { return };
-        if !kept.is_empty() {
-            m.retain(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+        if kept.is_empty() {
+            m.trim_to(0);
+            return;
         }
-        m.trim_to(REST_KEPT);
+        m.retain_and_shrink(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+        let per_session = if full_rest { REST_KEPT } else { REST_KEPT * 2 };
+        m.trim_to(per_session.saturating_mul(kept.len().max(1)));
     });
+}
+
+pub(super) fn cache_bytes(seen_rc: &mut std::collections::HashSet<usize>) -> usize {
+    TURNS.with(|cell| {
+        cell.try_borrow().map_or(0, |m| {
+            m.table_bytes().saturating_add(m.iter().fold(0usize, |acc, (k, t)| {
+                let chunks = t.chunks.iter().fold(
+                    t.chunks.capacity().saturating_mul(std::mem::size_of::<Chunk>()),
+                    |a, c| {
+                        let files = c.changed_files.iter().fold(
+                            c.changed_files.capacity().saturating_mul(std::mem::size_of::<String>()),
+                            |f, s| f.saturating_add(s.capacity()),
+                        );
+                        a.saturating_add(super::tls::rc_rows_bytes(&c.rows, seen_rc)).saturating_add(files)
+                    },
+                );
+                acc.saturating_add(k.1.capacity()).saturating_add(k.2.capacity()).saturating_add(chunks)
+            }))
+        })
+    })
 }
 
 fn barrier(entry: &Entry) -> bool {

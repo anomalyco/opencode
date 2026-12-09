@@ -48,8 +48,24 @@ impl<K: Eq + Hash, V, const N: usize> SessionLru<K, V, N> {
         self.map.keys()
     }
 
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.map.iter().map(|(k, s)| (k, &s.value))
+    }
+
+    /// Approximate backing table bytes for the underlying `HashMap` (excluding heap data inside `K`/`V`).
+    pub(crate) fn table_bytes(&self) -> usize {
+        self.map.capacity().saturating_mul(std::mem::size_of::<K>() + std::mem::size_of::<Slot<V>>() + 1)
+    }
+
+    /// Retains entries matching `keep` and shrinks excess map capacity.
+    pub(crate) fn retain_and_shrink(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        let before = self.map.len();
         self.map.retain(|k, s| keep(k, &mut s.value));
+        if self.map.is_empty() {
+            self.map.shrink_to_fit();
+        } else if self.map.len() < before || self.map.capacity() > self.map.len().max(4).saturating_mul(2) {
+            self.map.shrink_to(self.map.len());
+        }
     }
 
     /// Retains at most the `keep` most recently used entries and trims excess map capacity.
@@ -87,10 +103,39 @@ pub(super) fn ensure_rest_hook() {
     });
 }
 
+#[derive(Clone)]
+pub(super) struct OwnedSessionKey(pub(super) u64, pub(super) String);
+
+pub(super) trait SessionKey {
+    fn parts(&self) -> (u64, &str);
+}
+
+impl SessionKey for OwnedSessionKey {
+    fn parts(&self) -> (u64, &str) { (self.0, &self.1) }
+}
+impl SessionKey for (u64, &str) {
+    fn parts(&self) -> (u64, &str) { *self }
+}
+impl PartialEq for OwnedSessionKey {
+    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+}
+impl Eq for OwnedSessionKey {}
+impl Hash for OwnedSessionKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+}
+impl<'a> Borrow<dyn SessionKey + 'a> for OwnedSessionKey {
+    fn borrow(&self) -> &(dyn SessionKey + 'a) { self }
+}
+impl PartialEq for dyn SessionKey + '_ {
+    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+}
+impl Eq for dyn SessionKey + '_ {}
+impl Hash for dyn SessionKey + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+}
+
 fn rest_timeline_caches() {
-    let kept = super::projection::rest_trim();
-    super::group_hash::rest_trim(&kept);
-    super::turn_cache::rest_trim(&kept);
+    super::tls::rest_trim(None, true);
 }
 
 impl<K: Eq + Hash + Clone, V, const N: usize> SessionLru<K, V, N> {
