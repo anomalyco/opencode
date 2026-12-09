@@ -8,7 +8,18 @@ import { Menu } from "@opencode/ui/menu"
 import { showToast } from "@/shell/notifications/toast"
 import { popularProviders, useProviders } from "@/providers/catalog/providers"
 import { useIntegrations } from "@/providers/catalog/integrations"
-import { createEffect, createMemo, createSignal, on, untrack, type Component, For, type JSX, Show } from "solid-js"
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  untrack,
+  type Component,
+  For,
+  type JSX,
+  Show,
+} from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
@@ -16,6 +27,9 @@ import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { SettingsList } from "@/settings/list"
+import { createExtensionLoad } from "@/settings/extension-load"
+import { DialogCustomProvider } from "./custom-provider-dialog"
+import { savedCustomProviders } from "./custom-provider"
 import { activeProviderAccount, identityAccount, providerAccounts, type ProviderAccount } from "./accounts"
 import { AccountNameInput } from "./account-name"
 import { SettingsGoUsage } from "./go-usage"
@@ -166,6 +180,67 @@ export const SettingsProviders: Component<{
             ),
     })
   }
+
+  // Custom providers live in the global config, which Settings reads again whenever it changes.
+  const customLoad = createExtensionLoad({
+    key: () => serverSdk.scope,
+    task: (_, signal) => serverSdk.api.config.get(undefined, { signal }).then(savedCustomProviders),
+  })
+
+  onCleanup(serverSdk.event.on("config.updated", () => customLoad.invalidate()))
+
+  const customProviders = () => {
+    const current = customLoad.view()
+
+    return current.status === "ready" ? current.value : []
+  }
+
+  const takenProviderIDs = () => [
+    ...providers.all().keys(),
+    ...integrations.list().map((item) => item.id),
+    ...customProviders().map((item) => item.id),
+  ]
+
+  const editCustom = (editing?: ReturnType<typeof customProviders>[number]) =>
+    void dialog.show(() => (
+      <DialogCustomProvider directory={props.directory} taken={takenProviderIDs()} editing={editing} />
+    ))
+
+  // The stored key goes first: once the config entry is gone the provider's integration, and its credentials, are too.
+  const removeCustom = (item: ReturnType<typeof customProviders>[number]) =>
+    void dialog.push(() => (
+      <DialogConfirmProviderRemoval
+        title={language.t("settings.providers.custom.remove.title", { provider: item.name })}
+        description={language.t("settings.providers.custom.remove.description")}
+        action={language.t("dialog.provider.accounts.remove")}
+        onConfirm={() =>
+          void serverSdk.api.integration
+            .get({ integrationID: item.id, location: props.directory ? { directory: props.directory } : undefined })
+            .then((current) =>
+              Promise.all(
+                (current.data?.connections ?? [])
+                  .filter((connection) => connection.type === "credential")
+                  .map((credential) => serverSdk.api.credential.remove({ credentialID: credential.id })),
+              ),
+            )
+            .catch(() => undefined)
+            .then(() => serverSdk.api.experimental.config.update({ providers: { [item.id]: null } }))
+            .then(() =>
+              showToast({
+                variant: "success",
+                icon: "circle-check",
+                title: language.t("settings.providers.custom.toast.removed", { provider: item.name }),
+              }),
+            )
+            .catch((error) =>
+              showToast({
+                title: language.t("common.requestFailed"),
+                description: formatServerError(error, language.t),
+              }),
+            )
+        }
+      />
+    ))
 
   // Console-managed providers (`opencode-go`, `console-*`) connect through the `opencode`
   // integration, so the lookup must follow `integrationID` rather than the provider id.
@@ -604,6 +679,73 @@ export const SettingsProviders: Component<{
           <button type="button" class="settings-providers-view-all" onClick={() => connect()}>
             {language.t("dialog.provider.viewAll")}
           </button>
+        </div>
+
+        <div class="settings-section" data-component="custom-providers-section">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 flex-col gap-1">
+              <h3 class="settings-section-title">{language.t("settings.providers.section.custom")}</h3>
+              <span class="text-11-regular text-v2-text-text-muted">
+                {language.t("settings.providers.custom.description")}
+              </span>
+            </div>
+            <Button
+              size="normal"
+              variant="neutral"
+              icon="plus"
+              class="shrink-0"
+              data-action="custom-provider-add"
+              onClick={() => editCustom()}
+            >
+              {language.t("settings.providers.custom.add")}
+            </Button>
+          </div>
+          <SettingsList variant="catalog">
+            <Show
+              when={customProviders().length > 0}
+              fallback={<div class="settings-provider-empty">{language.t("settings.providers.custom.empty")}</div>}
+            >
+              <For each={customProviders()}>
+                {(item) => (
+                  <div class="settings-provider-row" data-provider={item.id}>
+                    <div class="settings-provider-lead">
+                      <ProviderModelIcon provider={item} class="settings-provider-icon shrink-0" />
+                      <div class="settings-provider-copy">
+                        <div class="settings-provider-main">
+                          <span class="settings-provider-name truncate">{item.name}</span>
+                          <Badge>
+                            {language.t(
+                              item.api === "anthropic"
+                                ? "settings.providers.custom.api.anthropic"
+                                : "settings.providers.custom.api.openai",
+                            )}
+                          </Badge>
+                        </div>
+                        <p class="settings-provider-description truncate">
+                          {[
+                            item.baseURL,
+                            language.plural("settings.providers.custom.modelCount", item.models.length, {
+                              count: item.models.length,
+                            }),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <Button size="normal" variant="ghost-muted" onClick={() => editCustom(item)}>
+                        {language.t("common.edit")}
+                      </Button>
+                      <Button size="normal" variant="ghost-muted" onClick={() => removeCustom(item)}>
+                        {language.t("dialog.provider.accounts.remove")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </Show>
+          </SettingsList>
         </div>
       </div>
     </>

@@ -3279,128 +3279,98 @@ export type ExperimentalConfigUpdateInput = {
   readonly providers?:
     | {
         readonly [x: string]: {
-          readonly canonical?: Provider.ID | undefined
-          readonly name?: string | undefined
-          readonly env?: ReadonlyArray<string> | undefined
-          readonly package?: string | undefined
-          readonly compatibility?:
-            | {
-                readonly reasoningField?: Model.ReasoningField | undefined
-                readonly requireReasoning?: boolean | undefined
-                readonly maxTokensField?: Model.MaxTokensField | undefined
-                readonly requireFinishReason?: boolean | undefined
-                readonly requireAssistantAfterTool?: boolean | undefined
-                readonly supportsPromptCacheKey?: boolean | undefined
-                readonly streamUsage?: boolean | undefined
-                readonly cacheFormat?: ("anthropic" | "alibaba") | undefined
-                readonly requireSignature?: boolean | undefined
-                readonly mediaInput?: Model.MediaInput | undefined
+          readonly canonical?: Provider.ID
+          readonly name?: string
+          readonly env?: ReadonlyArray<string>
+          readonly package?: string
+          readonly compatibility?: {
+            readonly reasoningField?: Model.ReasoningField
+            readonly requireReasoning?: boolean
+            readonly maxTokensField?: Model.MaxTokensField
+            readonly requireFinishReason?: boolean
+            readonly requireAssistantAfterTool?: boolean
+            readonly supportsPromptCacheKey?: boolean
+            readonly streamUsage?: boolean
+            readonly cacheFormat?: "anthropic" | "alibaba"
+            readonly requireSignature?: boolean
+            readonly mediaInput?: Model.MediaInput
+          }
+          readonly settings?: {
+            readonly timeout?: number | false
+            readonly headerTimeout?: number | false
+            readonly chunkTimeout?: number | false
+            readonly compaction?: Provider.Compaction
+            readonly cache?: Provider.Cache
+            readonly transport?: Provider.Transport
+            readonly encoding?: Provider.Encoding
+            readonly tls?: Provider.Tls
+          } & { readonly [x: string]: Schema.Json | undefined }
+          readonly headers?: { readonly [x: string]: string }
+          readonly body?: { readonly [x: string]: Schema.Json }
+          readonly identity?: string
+          readonly models?: {
+            readonly [x: string]: {
+              readonly modelID?: string
+              readonly type?: Model.Type
+              readonly family?: string
+              readonly name?: string
+              readonly releaseDate?: string
+              readonly compatibility?: Model.Compatibility
+              readonly package?: string
+              readonly settings?: {
+                readonly compaction?: Provider.Compaction
+                readonly cache?: Provider.Cache
+                readonly encoding?: Provider.Encoding
+              } & { readonly [x: string]: Schema.Json | undefined }
+              readonly headers?: { readonly [x: string]: string }
+              readonly body?: { readonly [x: string]: Schema.Json }
+              readonly capabilities?: {
+                readonly tools?: boolean
+                readonly freeform?: ReadonlyArray<"text" | "regex" | "lark">
+                readonly input?: ReadonlyArray<string>
+                readonly output?: ReadonlyArray<string>
+                readonly temperature?: boolean
+                readonly reasoning?:
+                  | { readonly supported: false }
+                  | {
+                      readonly supported: true
+                      readonly toggle?: boolean
+                      readonly effort?: ReadonlyArray<string>
+                      readonly budget?: { readonly min?: number; readonly max?: number }
+                    }
               }
-            | undefined
-          readonly settings?:
-            | ({
-                readonly timeout?: number | false | undefined
-                readonly headerTimeout?: number | false | undefined
-                readonly chunkTimeout?: number | false | undefined
-                readonly compaction?: Provider.Compaction | undefined
-                readonly cache?: Provider.Cache | undefined
-                readonly transport?: Provider.Transport | undefined
-                readonly encoding?: Provider.Encoding | undefined
-                readonly tls?: Provider.Tls | undefined
-              } & { readonly [x: string]: Schema.Json | undefined })
-            | undefined
-          readonly headers?: { readonly [x: string]: string } | undefined
-          readonly body?: { readonly [x: string]: Schema.Json } | undefined
-          readonly identity?: string | undefined
-          readonly models?:
-            | {
-                readonly [x: string]: {
-                  readonly modelID?: string | undefined
-                  readonly type?: Model.Type | undefined
-                  readonly family?: string | undefined
-                  readonly name?: string | undefined
-                  readonly releaseDate?: string | undefined
-                  readonly compatibility?: Model.Compatibility | undefined
-                  readonly package?: string | undefined
-                  readonly settings?:
-                    | ({
-                        readonly compaction?: Provider.Compaction | undefined
-                        readonly cache?: Provider.Cache | undefined
-                        readonly encoding?: Provider.Encoding | undefined
-                      } & { readonly [x: string]: Schema.Json | undefined })
-                    | undefined
-                  readonly headers?: { readonly [x: string]: string } | undefined
-                  readonly body?: { readonly [x: string]: Schema.Json } | undefined
-                  readonly capabilities?:
-                    | {
-                        readonly tools?: boolean | undefined
-                        readonly freeform?: ReadonlyArray<"text" | "regex" | "lark"> | undefined
-                        readonly input?: ReadonlyArray<string> | undefined
-                        readonly output?: ReadonlyArray<string> | undefined
-                        readonly temperature?: boolean | undefined
-                        readonly reasoning?:
-                          | (
-                              | { readonly supported: false }
-                              | {
-                                  readonly supported: true
-                                  readonly toggle?: boolean | undefined
-                                  readonly effort?: ReadonlyArray<string> | undefined
-                                  readonly budget?:
-                                    | { readonly min?: number | undefined; readonly max?: number | undefined }
-                                    | undefined
-                                }
-                            )
-                          | undefined
-                      }
-                    | undefined
-                  readonly variants?:
-                    | ReadonlyArray<{
-                        readonly id: string
-                        readonly settings?:
-                          | ({
-                              readonly compaction?: Provider.Compaction | undefined
-                              readonly encoding?: Provider.Encoding | undefined
-                            } & { readonly [x: string]: Schema.Json | undefined })
-                          | undefined
-                        readonly headers?: { readonly [x: string]: string } | undefined
-                        readonly body?: { readonly [x: string]: Schema.Json } | undefined
-                      }>
-                    | undefined
-                  readonly cost?:
-                    | {
-                        readonly tier?: { readonly type: "context"; readonly size: number } | undefined
-                        readonly input: Money.USDPerMillionTokens
-                        readonly output: Money.USDPerMillionTokens
-                        readonly cache?:
-                          | {
-                              readonly read?: Money.USDPerMillionTokens | undefined
-                              readonly write?: Money.USDPerMillionTokens | undefined
-                            }
-                          | undefined
-                      }
-                    | ReadonlyArray<{
-                        readonly tier?: { readonly type: "context"; readonly size: number } | undefined
-                        readonly input: Money.USDPerMillionTokens
-                        readonly output: Money.USDPerMillionTokens
-                        readonly cache?:
-                          | {
-                              readonly read?: Money.USDPerMillionTokens | undefined
-                              readonly write?: Money.USDPerMillionTokens | undefined
-                            }
-                          | undefined
-                      }>
-                    | undefined
-                  readonly disabled?: boolean | undefined
-                  readonly limit?:
-                    | {
-                        readonly context?: number | undefined
-                        readonly input?: number | undefined
-                        readonly output?: number | undefined
-                      }
-                    | undefined
-                }
-              }
-            | undefined
+              readonly variants?: ReadonlyArray<{
+                readonly id: string
+                readonly settings?: {
+                  readonly compaction?: Provider.Compaction
+                  readonly encoding?: Provider.Encoding
+                } & { readonly [x: string]: Schema.Json | undefined }
+                readonly headers?: { readonly [x: string]: string }
+                readonly body?: { readonly [x: string]: Schema.Json }
+              }>
+              readonly cost?:
+                | {
+                    readonly tier?: { readonly type: "context"; readonly size: number }
+                    readonly input: Money.USDPerMillionTokens
+                    readonly output: Money.USDPerMillionTokens
+                    readonly cache?: {
+                      readonly read?: Money.USDPerMillionTokens
+                      readonly write?: Money.USDPerMillionTokens
+                    }
+                  }
+                | ReadonlyArray<{
+                    readonly tier?: { readonly type: "context"; readonly size: number }
+                    readonly input: Money.USDPerMillionTokens
+                    readonly output: Money.USDPerMillionTokens
+                    readonly cache?: {
+                      readonly read?: Money.USDPerMillionTokens
+                      readonly write?: Money.USDPerMillionTokens
+                    }
+                  }>
+              readonly disabled?: boolean
+              readonly limit?: { readonly context?: number; readonly input?: number; readonly output?: number }
+            }
+          }
         } | null
       }
     | undefined
