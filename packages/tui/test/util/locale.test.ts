@@ -13,10 +13,14 @@ test("takes whole graphemes within terminal width", () => {
   expect(Locale.graphemes("a👨‍👩‍👧‍👦b")).toEqual(["a", "👨‍👩‍👧‍👦", "b"])
 })
 
-test("formats local timestamps with seconds", () => {
-  const value = new Date(2026, 10, 6, 21, 41, 7).getTime()
-  expect(Locale.clock(value)).toBe("21:41:07")
-  expect(Locale.clock(new Date(2026, 0, 1, 0, 0, 0).getTime())).toBe("00:00:00")
+test("formats local timestamps with adaptive dates", () => {
+  const now = new Date(2026, 11, 9, 22, 0, 0).getTime()
+  expect(Locale.clock(new Date(2026, 11, 9, 21, 41, 7).getTime(), now)).toBe("21:41:07")
+  expect(Locale.clock(new Date(2026, 11, 8, 21, 41, 7).getTime(), now)).toBe("12-08 21:41:07")
+  expect(Locale.clock(new Date(2025, 11, 9, 21, 41, 7).getTime(), now)).toBe("2025-12-09 21:41:07")
+  expect(Locale.clock(new Date(2026, 0, 1, 0, 0, 0).getTime(), new Date(2026, 0, 1, 12, 0, 0).getTime())).toBe(
+    "00:00:00",
+  )
 })
 
 test("rolls the compact form over at the rounding boundary", () => {
