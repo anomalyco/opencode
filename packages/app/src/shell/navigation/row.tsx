@@ -59,7 +59,7 @@ export type NavigationRowContext = {
   now: number
   /** The row layout Detailed and Custom rows draw; undefined for Compact. */
   layout: RowLayout | undefined
-  /** Below `NARROW_WIDTH`: branch and server show as icons with their name as a tooltip. */
+  /** Below `NARROW_WIDTH`. */
   narrow: boolean
   /** ⌘1–9 number for a row, following `ListView.order`. */
   shortcut: (key: RowKey) => number | undefined
@@ -71,14 +71,14 @@ export type NavigationRowContext = {
 /** Every row's link, compact and detailed: keyboard navigation, roving focus and ⌘1–9 reveal find rows by these. */
 export const ROW_LINK = '[data-slot="navigation-row"] :is([data-titlebar-tab-link], [data-slot="navigation-row-link"])'
 
-/** Below this sidebar width, branch and server show as icons only. */
+/** Below this sidebar width the list is narrow. */
 export const NARROW_WIDTH = 200
 
 /**
  * Subagent rows show no icon but keep its empty slot, so one level of nesting already starts a child's title just past
  * its parent's icon; each deeper level adds one avatar slot. A guide line runs through the empty slot. Where parents
  * show no icon either, children indent by a fixed step and the line runs under the parent's title, or through the
- * project avatar beside its name on line 2.
+ * project avatar when it leads one of the row's lines.
  */
 const INDENT = { compact: 22, layout: 24, iconless: 16, named: 22 }
 
@@ -90,7 +90,7 @@ const SLOT_STATUSES: Status[] = ["working", "approval", "question", "failed"]
 
 /**
  * One session. Compact is the one-line row (`TabNavItem`); Detailed draws `ctx.layout`, the Inbox
- * card's two lines by default. Status is a mark only. Subagent rows and rows under a project header show no icon.
+ * card's two lines by default. Status is a mark only. Subagent rows draw the same layout as their parents.
  */
 export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: SessionRow; section: Section }) {
   const language = useLanguage()
@@ -163,10 +163,12 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
     // Below the icon by the same gap as above the next row's icon: 6px in Compact rows, 8px in Detailed ones.
     if (!props.ctx.layout) return 22 + 6
 
-    if (props.row.depth > 0 || nesting() === "layout") return 24 + 8
+    // Below the project's avatar: the row's padding, the lines above it with their gaps, the avatar, then the gap.
+    const line = props.ctx.layout ? avatarLine(props.ctx.layout) : undefined
 
-    // Below the avatar beside the project's name on line 2, unless a server line sits below it.
-    if (nesting() === "named") return 46 + 8
+    if (nesting() === "named" && line !== undefined) return 8 + line * 22 + 16 + 8
+
+    if (props.row.depth > 0 || nesting() === "layout") return 24 + 8
   }
 
   const hideIcon = () => underProject() || props.row.depth > 0
@@ -296,7 +298,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
             ctx={props.ctx}
             row={props.row}
             info={info()}
-            layout={props.row.depth > 0 ? oneLine(layout()) : layout()}
+            layout={layout()}
             hideIcon={hideIcon() || headed()}
             flush
             underProject={underProject()}
@@ -310,14 +312,6 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
   )
 }
 
-// Subagents sit under their parent, which already names the project, branch and server, so one line is enough.
-const oneLine = (layout: RowLayout): RowLayout => ({
-  ...layout,
-  line1: layout.line1.includes("title") ? layout.line1 : [...layout.line1, "title"],
-  line2: [],
-  line3: [],
-})
-
 type Nesting = keyof typeof INDENT
 
 /** How subagent rows indent in this section, from what their parents show. */
@@ -326,15 +320,22 @@ function nestingOf(ctx: NavigationRowContext, section: Section): Nesting {
 
   const underProject = section.heading?.type === "project"
 
-  // Rows here show no project icon: Detailed rows always, Compact rows under a project.
+  // Rows here show no row icon: Detailed rows always, Compact rows under a project.
   if (!!layout || underProject) {
-    // Detailed rows under a heading other than a project show the project's avatar beside its name on line 2.
-    return !!layout && !underProject && layout.line2.includes("projectName") && layout.forms.projectName !== "text"
-      ? "named"
-      : "iconless"
+    // Outside a project header, Detailed rows can lead a line with the project's avatar; the guide runs through it.
+    return !!layout && !underProject && avatarLine(layout) !== undefined ? "named" : "iconless"
   }
 
   return "compact"
+}
+
+/** The line whose first item is the project's avatar, counting only lines the layout fills. */
+function avatarLine(layout: RowLayout) {
+  if (layout.forms.projectName === "text") return undefined
+
+  const index = layoutLines(layout).findIndex((line) => line[0] === "projectName")
+
+  return index === -1 ? undefined : index
 }
 
 function indentAt(nesting: Nesting, depth: number) {
@@ -345,11 +346,8 @@ function indentAt(nesting: Nesting, depth: number) {
   return (depth - 1) * INDENT[nesting]
 }
 
-// Below the first level the parent is itself a subagent, with no avatar: the line runs under its title.
 function guideFor(nesting: Nesting, depth: number) {
-  const step = nesting === "named" && depth > 1 ? GUIDE.iconless : GUIDE[nesting]
-
-  return (depth - 1) * INDENT[nesting] + step
+  return (depth - 1) * INDENT[nesting] + GUIDE[nesting]
 }
 
 /**
@@ -546,7 +544,7 @@ function RowLines(props: {
 
   const inSlot = () => SLOT_STATUSES.includes(status()) && lines().some((line) => line.includes("time"))
 
-  const form = (item: Exclude<FormItem, "projectName">) => (props.ctx.narrow ? "icon" : props.layout.forms[item])
+  const form = (item: Exclude<FormItem, "projectName">) => props.layout.forms[item]
 
   // Beside a project name, the project name truncates first, down to about 56px (80px with its avatar), and only then the branch name. Only a
   // worktree may sit between them; items outside the run (status, time, subagents) keep their place.
