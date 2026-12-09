@@ -4,6 +4,7 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Detail: the README's fork section now documents every built-in in its own paragraph (tableboard agent, /luau, /poke, ship-systems skill, speed rules, pokecode theme), each with its file path.
 - Upgrades to coding speed: a new .opencode/rules/speed.md loaded for every agent (batch reads, one-pass multi-file edits, no re-reading unchanged files, terse replies), so tasks take fewer turns on the fast Flash tier.
 - Major upgrades with improvements: the one-format spec block and config header now list every built-in extra (Luau copilot agent, /luau, /poke, ship-systems skill, pokecode theme), so the whole fork reads in one place.
 - Improvements: a Quick start block in the README (install, Google sign-in, pokecode theme, /poke and /luau pointers).

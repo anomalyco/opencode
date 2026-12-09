@@ -60,6 +60,15 @@
 2. On first run, sign in with your Google account; no API key is needed (the `jenslys/opencode-gemini-auth` plugin handles it).
 3. The config already sets Gemini 3.8 Flash everywhere and the pokecode theme. Type `/poke` anytime to see the fork's state, and `/luau` before committing Roblox changes.
 
+### Built-ins, in detail
+
+- The tableboard agent (`.opencode/agent/tableboard.md`): a Roblox Luau copilot subagent for Tableboard Studios projects. It covers typed Luau, performance, RemoteEvent validation, cleanup, and modular ship systems like alarms and safety systems for the Spirit class.
+- `/luau` (`.opencode/command/luau.md`): reviews changed Luau files for Roblox-specific issues before you commit, on Gemini 3.8 Flash.
+- `/poke` (`.opencode/command/poke.md`): prints the fork's state in one format (Brand, Model, Auth, Price, Extras, Sync), reading the config and FORK-CHANGELOG.md.
+- The ship-systems skill (`.opencode/skills/ship-systems/SKILL.md`): the Cruise Ship Simulator alarm and safety-system architecture, including the Spirit class, the alarm state machine and server-authoritative state.
+- The speed rules (`.opencode/rules/speed.md`): loaded for every agent; batch reads, one-pass multi-file edits, no re-reading unchanged files, terse replies.
+- The pokecode theme (`.opencode/themes/pokecode.json`): the amber-on-navy look, set as the default in `.opencode/tui.json`.
+
 ### Installation
 
 ```bash
