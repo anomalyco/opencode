@@ -2819,7 +2819,7 @@ const goEnded = {
   },
 }
 
-test("a Go usage limit on Go links Extra Usage and Go Plus from the gateway's metadata", async () => {
+test("a Go usage limit on Go links Use balance and Go Plus from the gateway's metadata", async () => {
   const frame = await goNoticeFrame(
     {
       type: "provider.go-limit",
@@ -2833,7 +2833,7 @@ test("a Go usage limit on Go links Extra Usage and Go Plus from the gateway's me
           workspace: "wrk_go",
           limitName: "5 hour",
           product: "go",
-          action: { kind: "extra_usage", url: goPage },
+          action: { kind: "extra_usage", url: `${goPage}?use_balance=1` },
           secondary: { kind: "upgrade", url: `${goPage}?upgrade=1` },
         },
       },
@@ -2843,26 +2843,57 @@ test("a Go usage limit on Go links Extra Usage and Go Plus from the gateway's me
   expect(frame).toContain("OpenCode Go 5-hour limit reached")
   expect(frame).toContain("Resets ")
   expect(frame).toContain("Switch to a free model with")
-  expect(frame).toContain("Turn on Extra Usage:")
+  expect(frame).toContain("Turn on Use balance:")
+  expect(frame).toContain(`${goPage}?use_balance=1`)
   expect(frame).toContain(`${goPage}?upgrade=1`)
   expect(frame).not.toContain("Error:")
 })
 
-test("a Go Teams member at a usage limit hears an owner or admin can turn on Extra Usage", async () => {
-  const frame = await goNoticeFrame(
-    {
-      type: "provider.go-limit",
-      message: "OpenCode Go monthly usage limit reached.",
-      status: 429,
-      body: {
-        type: "error",
-        error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
-        metadata: { workspace: "wrk_go", limitName: "monthly", product: "go-teams" },
+test.each(["go", "go-teams"])(
+  "a %s member at a usage limit hears an owner or admin can turn on Use balance",
+  async (product) => {
+    const frame = await goNoticeFrame(
+      {
+        type: "provider.go-limit",
+        message: "OpenCode Go monthly usage limit reached.",
+        status: 429,
+        body: {
+          type: "error",
+          error: { type: "GoUsageLimitError", message: "OpenCode Go usage limit reached" },
+          metadata: { workspace: "wrk_go", limitName: "monthly", product },
+        },
       },
-    },
-    { goNotices: true, until: "An owner or admin can turn on Extra Usage." },
+      { goNotices: true, until: "An owner or admin can turn on Use balance." },
+    )
+    expect(frame).toContain(`OpenCode ${product === "go-teams" ? "Go Teams" : "Go"} monthly limit reached`)
+    expect(frame).not.toContain("https://")
+  },
+)
+
+const goEmptyBalance = (metadata: unknown) => ({
+  type: "provider.quota",
+  message: "Your OpenCode Go limit is used up. Use balance is on, but your balance is empty.",
+  status: 402,
+  body: { type: "error", error: { type: "CreditsError", message: "Your OpenCode Go limit is used up." }, metadata },
+})
+
+test("an empty balance behind Use balance links Add balance", async () => {
+  const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
+  const frame = await goNoticeFrame(
+    goEmptyBalance({ workspace: "wrk_go", source: "go_balance", action: { kind: "add_balance", url: billing } }),
+    { goNotices: true, until: "Add balance:" },
   )
-  expect(frame).toContain("OpenCode Go Teams monthly limit reached")
+  expect(frame).toContain("OpenCode Go limit used up")
+  expect(frame).toContain("Use balance is on, but the balance is empty.")
+  expect(frame).toContain(billing)
+  expect(frame).not.toContain("Error:")
+})
+
+test("a member at an empty balance hears an owner or admin can add balance", async () => {
+  const frame = await goNoticeFrame(goEmptyBalance({ workspace: "wrk_go", source: "go_balance" }), {
+    goNotices: true,
+    until: "An owner or admin can add balance.",
+  })
   expect(frame).not.toContain("https://")
 })
 

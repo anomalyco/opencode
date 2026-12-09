@@ -114,8 +114,9 @@ export function goActionLabel(kind: GoRefusal.ActionKind, plan = "Go") {
     pay: "Pay for next month",
     update_payment: "Update payment method",
     resume: `Resume ${plan}`,
-    extra_usage: "Turn on Extra Usage",
+    extra_usage: "Turn on Use balance",
     upgrade: "Upgrade to Go Plus",
+    add_balance: "Add balance",
   }[kind]
 }
 

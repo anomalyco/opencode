@@ -326,25 +326,38 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
 }
 
 /**
- * With `go_notices`, a Go refusal or usage limit says what happened, when Go comes back, and links the steps OpenCode
- * Console offers in its metadata. Without an offered step it is left to the notice or error line shown before.
+ * With `go_notices`, a Go refusal, usage limit or empty balance says what happened, when Go comes back, and links the
+ * steps OpenCode Console offers in its metadata. Without an offered step it is left to the notice or error line shown
+ * before, except that a limit or empty balance names who can take the step.
  */
 function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: string, enabled: boolean) {
   if (!enabled) return
-  if (error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
+  const funding = error.status === 402
+  if (!funding && error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
   const refusal = GoRefusal.decode(error.response?.body)
   if (!refusal) return
   const plan = goPlan(refusal.product)
   const links = [refusal.action, refusal.secondary].flatMap((action) =>
     action ? [{ label: `${goActionLabel(action.kind, plan)}:`, href: action.url }] : [],
   )
-  if (error.type === "provider.go-limit") {
-    const title = `OpenCode ${plan} ${[goWindowName(refusal.limitName), "limit reached"].filter(Boolean).join(" ")}`
-    if (links.length > 0) return { title, body: `${resets}Switch to a free model with`, links }
-    if (refusal.product !== "go-teams") return
+  // Console offers no step to a plain member or a service key, only who can take it, so the notice says the same.
+  const admin = (text: string) => (links.length > 0 ? "" : `${text} `)
+  if (funding) {
+    if (refusal.source === undefined || (links.length === 0 && refusal.workspace === undefined)) return
+    const title = refusal.source === "go_balance" ? "OpenCode Go limit used up" : "Your balance is empty"
+    const empty = refusal.source === "go_balance" ? "Use balance is on, but the balance is empty. " : ""
     return {
       title,
-      body: `${resets}An owner or admin can turn on Extra Usage. Switch to a free model with`,
+      body: `${empty}${admin("An owner or admin can add balance.")}Switch to a free model with`,
+      links,
+    }
+  }
+  if (error.type === "provider.go-limit") {
+    const title = `OpenCode ${plan} ${[goWindowName(refusal.limitName), "limit reached"].filter(Boolean).join(" ")}`
+    if (links.length === 0 && refusal.workspace === undefined) return
+    return {
+      title,
+      body: `${resets}${admin("An owner or admin can turn on Use balance.")}Switch to a free model with`,
       links,
     }
   }
