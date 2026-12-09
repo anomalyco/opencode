@@ -231,8 +231,19 @@ pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
             }
         }
     }
-    let revert = host.session_revert(sid);
-    all.retain(|p| !p.text.trim().is_empty() && revert.is_none_or(|r| p.id.as_str() < r));
+    if let Some(r) = host.session_revert(sid) {
+        if let Some(pos) = all.iter().position(|p| p.id == r) {
+            all.truncate(pos);
+        } else if let Some(t) = host.transcript(sid)
+            && t.contains_id(r)
+        {
+            let vis = t.visible_user_message_ids(Some(r));
+            all.retain(|p| vis.contains(&p.id.as_str()) || !t.contains_id(&p.id));
+        } else {
+            all.retain(|p| p.id.as_str() < r);
+        }
+    }
+    all.retain(|p| !p.text.trim().is_empty());
     all
 }
 

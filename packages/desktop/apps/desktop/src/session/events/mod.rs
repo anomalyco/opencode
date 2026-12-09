@@ -111,6 +111,7 @@ pub struct Done {
     pub steer_delivery: bool,
     /// A revert's mark moved.
     pub revert: bool,
+    pub reread_inbox: bool,
     /// The session's agent or model, archive or metadata.
     pub info: bool,
     /// Selection confirmed by this event, before later events in the batch change it.
@@ -325,7 +326,7 @@ impl App {
             }
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() {
-            done.revert = self.apply_revert(ty, data, &sid);
+            (done.revert, done.reread_inbox) = self.apply_revert(ty, data, &sid);
         }
         done.selected = self.apply_selected(ty, data, &sid);
         done.info = done.selected.is_some() | self.apply_created(ty, data, &sid, now) | self.apply_archive(ty, data, &sid);
@@ -494,38 +495,30 @@ impl App {
         }
     }
 
-    /// `session.revert.staged` hides the transcript from its boundary on, `cleared` shows it again,
-    /// and `committed` ends the revert and drops the steers waiting behind it. The transcript's
-    /// own rows go in `Transcript::apply`.
-    fn apply_revert(&mut self, ty: &str, data: &Value, sid: &str) -> bool {
-        // The stream's truth: the window that asked keeps its own mark over a stale echo
-        // (`revert_landed`).
-        let Some(next) = crate::rewind::reported(ty, data) else {
-            return false;
-        };
-        let mut changed = false;
+    /// Applies `session.revert.*` to session info, cold chunks, and pending inbox; returns
+    /// `(changed, reread_inbox)` (`opencode#68219`).
+    fn apply_revert(&mut self, ty: &str, data: &Value, sid: &str) -> (bool, bool) {
+        let Some(next) = crate::rewind::reported(ty, data) else { return (false, false) };
+        let (mut changed, mut reread_inbox) = (false, false);
         let boundary = next.clone();
-        if let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid)
-            && info.revert() != next.as_deref()
-        {
+        if let Some(info) = self.sessions.iter_mut().find(|i| i.id == sid) && info.revert() != next.as_deref() {
             info.set_revert(next);
             changed = true;
         }
-        if let Some(b) = boundary.as_deref() {
-            self.unpack_cold_for_revert(sid, b);
-        }
-        if ty == "session.revert.committed"
-            && let Some(to) = data["to"].as_str()
-            && let Some(inbox) = self.inboxes.get_mut(sid)
-        {
-            let before = inbox.items.len();
-            inbox.items.retain(|i| i.id.as_str() < to);
-            changed |= inbox.items.len() != before;
-        }
+        if let Some(b) = boundary.as_deref() { self.unpack_cold_for_revert(sid, b); }
         if ty == "session.revert.committed" {
+            if let Some(to) = data["to"].as_str() {
+                self.note_unloaded_revert(sid, to);
+                if let Some(inbox) = self.inboxes.get_mut(sid) && !inbox.items.is_empty() {
+                    let before = inbox.items.len();
+                    inbox.items.retain(|i| i.id.as_str() < to);
+                    changed |= inbox.items.len() != before;
+                    reread_inbox = true;
+                }
+            }
             self.prune_empty_inbox(sid);
         }
-        changed
+        (changed, reread_inbox)
     }
 
     /// Drops an empty, unsynced inbox map entry once drained so `self.inboxes` does not grow monotonically.
@@ -578,6 +571,7 @@ impl App {
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() {
             changed |= done.revert | self.revert_landed(ty, data, &sid);
+            if done.reread_inbox { self.reread_inbox(&sid); }
         }
         if !sid.is_empty() { self.pages_on_history_event(ty, &sid); }
         if let Some(selected) = &done.selected {

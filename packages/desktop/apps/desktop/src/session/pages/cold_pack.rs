@@ -227,11 +227,11 @@ impl App {
             > 0
     }
 
-    /// Unpacks cold chunks for `id` if a staged/committed revert `boundary` falls at or before
-    /// the oldest hot message in `Transcript::messages`.
+    /// Unpacks cold chunks for `id` if a staged/committed revert `boundary` is not in the hot
+    /// tail of `Transcript::messages` (IDs do not sort in transcript order, `opencode#68219`).
     pub(crate) fn unpack_cold_for_revert(&mut self, id: &str, boundary: &str) -> bool {
         let needs = Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| {
-            t.has_cold() && t.messages.first().is_none_or(|f| boundary <= f.id())
+            t.has_cold() && !t.messages.iter().any(|m| m.id() == boundary)
         });
         needs && self.unpack_all_cold(id)
     }

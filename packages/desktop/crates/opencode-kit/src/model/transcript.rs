@@ -220,9 +220,17 @@ impl Transcript {
         changed
     }
 
-    /// How many messages show under a staged revert at `boundary`: those before it (ids sort by time).
+    /// How many messages show under a staged revert at `boundary`: those before `boundary`'s place
+    /// in the transcript. Message IDs do not sort in transcript order (queued prompts keep their
+    /// admission ID, automation prompts are `msg_aut_*`), so match the boundary itself first and
+    /// fall back to ID order only when the boundary is not loaded (`opencode#68219`).
     pub fn visible_len(&self, boundary: Option<&str>) -> usize {
-        boundary.map_or(self.messages.len(), |b| self.messages.partition_point(|m| m.id() < b))
+        let Some(b) = boundary else { return self.messages.len() };
+        self.messages
+            .iter()
+            .position(|m| m.id() == b)
+            .or_else(|| self.messages.iter().position(|m| m.id() >= b))
+            .unwrap_or(self.messages.len())
     }
 
     /// Whether event `ty` is handled by [`Transcript::apply`] / [`Transcript::apply_caught`].
@@ -649,10 +657,13 @@ impl Transcript {
                 (compaction::apply(&mut self.messages, ty, d, now) || unpacked).then_some(0)
             }
             "session.revert.committed" => {
-                let to = d["to"].as_str();
-                let unpacked = self.has_cold() && to.is_some_and(|b| self.messages.first().is_none_or(|f| b <= f.id())) && self.unpack_all() > 0;
-                let at = self.visible_len(to);
-                if at == self.messages.len() { return unpacked.then_some(0); }
+                let Some(to) = d["to"].as_str() else { return None };
+                let unpacked = self.has_cold() && !self.messages.iter().any(|m| m.id() == to) && self.unpack_all() > 0;
+                // Message IDs do not sort in transcript order, so cut only at the boundary itself;
+                // an unloaded boundary is replaced on the next head read (`opencode#68219`).
+                let Some(at) = self.messages.iter().position(|m| m.id() == to) else {
+                    return unpacked.then_some(0);
+                };
                 clear_streaming_transcript(&self.messages[at..]);
                 self.messages.truncate(at);
                 if self.messages.capacity() > self.messages.len().saturating_add(32) { self.messages.shrink_to_fit(); }

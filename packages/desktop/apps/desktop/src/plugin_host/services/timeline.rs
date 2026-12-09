@@ -266,12 +266,9 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
         }
     };
 
-    for msg in &t.messages {
+    for msg in &t.messages[..t.visible_len(revert)] {
         match msg {
             Message::User { id, text } => {
-                if revert.is_some_and(|r| id.as_str() >= r) {
-                    break;
-                }
                 flush(&mut cur, &mut out, false);
                 let ts = opencode_kit::model::user_created(id).unwrap_or(0) as f64;
                 out.push(TurnSummary {
@@ -285,9 +282,6 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
                 });
             }
             Message::Assistant(a) => {
-                if revert.is_some_and(|r| a.id.as_str() >= r) {
-                    break;
-                }
                 let entry = cur.get_or_insert_with(|| {
                     let ts = if a.created > 0 { a.created } else { a.completed.unwrap_or(0) };
                     PendingAssistant {
@@ -315,10 +309,7 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
                     }
                 }
             }
-            Message::Note { id, .. } => {
-                if revert.is_some_and(|r| id.as_str() >= r) {
-                    break;
-                }
+            Message::Note { .. } => {
                 flush(&mut cur, &mut out, false);
             }
             Message::Notice(_) | Message::Compaction(_) => {}

@@ -50,8 +50,35 @@ impl crate::App {
         Key { id: id.to_owned(), updated }
     }
 
+    /// Notes an unloaded `session.revert.committed` boundary so the next `ReadOf::Newest` drops
+    /// stale pre-revert messages while preserving local echoes and newly arrived live messages.
+    pub(crate) fn note_unloaded_revert(&mut self, sid: &str, to: &str) {
+        let Some(t) = rune::Tracked::untracked(&self.transcripts).get(sid) else { return };
+        if (t.messages.is_empty() && !t.has_cold()) || t.contains_id(to) {
+            return;
+        }
+        let stale: std::collections::HashSet<Box<str>> = t
+            .messages
+            .iter()
+            .map(opencode_kit::model::Message::id)
+            .filter(|&mid| !self.composer_ext.attach.echoes.iter().any(|(s, id, _)| s.as_str() == sid && id.as_str() == mid))
+            .map(Box::from)
+            .collect();
+        self.pages.revert_replace.insert(sid.to_owned(), stale);
+    }
+
+    /// Requests a fresh inbox listing after `session.revert.committed` when pending items existed:
+    /// non-monotonic IDs (such as automation prompts `msg_aut_*`) may sort past `to` in either
+    /// direction (`opencode#68219`).
+    pub(crate) fn reread_inbox(&self, sid: &str) {
+        if let crate::Source::Live { requests: Some(r), .. } = &*self.source {
+            r.send(opencode_kit::client::Request::Inbox(sid.to_owned())).ok();
+        }
+    }
+
     /// Resets stored pagination cursors after server-confirmed revert or compaction events and
-    /// refreshes the routed session without a cursor so history re-seeds cleanly.
+    /// refreshes the routed session (or any resident session with an unloaded revert boundary)
+    /// without a cursor so history re-seeds cleanly.
     pub(crate) fn pages_on_history_event(&mut self, ty: &str, sid: &str) {
         if !matches!(
             ty,
@@ -63,7 +90,7 @@ impl crate::App {
             return;
         }
         self.pages.invalidate_cursors(sid);
-        if self.route == crate::Route::here(sid.to_owned()) {
+        if self.route == crate::Route::here(sid.to_owned()) || self.pages.revert_replace.contains_key(sid) {
             self.reload_session(sid);
         }
     }

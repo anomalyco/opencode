@@ -246,6 +246,37 @@ impl Transcript {
         out
     }
 
+    /// `Message::User` IDs visible before a staged revert at `boundary` (oldest first).
+    /// Matches `boundary` by position in the transcript first, falling back to ID order only
+    /// when `boundary` is not currently loaded (`opencode#68219`).
+    pub fn visible_user_message_ids(&self, boundary: Option<&str>) -> Vec<&str> {
+        let Some(b) = boundary else { return self.user_message_ids() };
+        if let Some(pos) = self.messages.iter().position(|m| m.id() == b) {
+            let mut out = Vec::new();
+            for c in self.cold.chunks() { out.extend(c.user_ids().iter().map(Box::as_ref)); }
+            for m in &self.messages[..pos] {
+                if let Message::User { id, .. } = m { out.push(id.as_str()); }
+            }
+            return out;
+        }
+        let mut out = Vec::new();
+        let in_cold = self.cold.contains_id(b);
+        for c in self.cold.chunks() {
+            let hit = in_cold && c.contains_id(b);
+            for id in c.user_ids() {
+                if id.as_ref() == b { return out; }
+                if !in_cold && id.as_ref() >= b { continue; }
+                out.push(id.as_ref());
+            }
+            if hit { return out; }
+        }
+        if in_cold { return out; }
+        for m in &self.messages[..self.visible_len(Some(b))] {
+            if let Message::User { id, .. } = m { out.push(id.as_str()); }
+        }
+        out
+    }
+
     /// Packs **at most one** `~64 KiB` chunk of **complete turns** from the oldest end of
     /// `self.messages`, snapping every cut strictly to a `Message::User` boundary so a turn is
     /// never split across cold/hot and the entire newest turn plus at least `keep_tail` hot

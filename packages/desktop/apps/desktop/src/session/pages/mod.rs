@@ -53,6 +53,9 @@ pub struct State {
     bridges: HashMap<String, bridge::Held>,
     /// Sessions that already triggered a one-shot cursor-less fallback after `400 InvalidCursorError`.
     cursor_recovered: HashSet<String>,
+    /// Pre-revert message IDs to drop when the next `ReadOf::Newest` lands after an unloaded
+    /// `session.revert.committed` boundary (`opencode#68219`).
+    revert_replace: HashMap<String, HashSet<Box<str>>>,
     /// Incremental 1-chunk-per-poll cooldown driver for cold transcript compression.
     cold_pack: cold_pack::Driver,
 }
@@ -74,6 +77,7 @@ impl State {
         *self.wake.borrow_mut() = pages.wake.clone();
         self.histories.clear();
         self.cursor_recovered.clear();
+        self.revert_replace.clear();
         for (id, h) in &self.bridges { pages.set_bridge_users(id.clone(), h.user_ids()); }
         self.pool = Some(pages);
     }
@@ -89,6 +93,7 @@ impl State {
         self.gaps.retain(|id, _| keep(id));
         self.bridges.retain(|id, _| keep(id));
         self.cursor_recovered.retain(|id| keep(id));
+        self.revert_replace.retain(|id, _| keep(id));
         self.cold_pack.retain(keep);
     }
 
@@ -103,6 +108,7 @@ impl State {
         self.gaps.remove(id);
         self.bridges.remove(id);
         self.cursor_recovered.remove(id);
+        self.revert_replace.remove(id);
         self.cold_pack.forget(id);
     }
 

@@ -207,7 +207,7 @@ fn has_visible_user_message(host: &dyn ForkHost, session: &str) -> bool {
     let Some(t) = host.transcript(session) else { return false };
     match revert {
         None => t.has_user_message(),
-        Some(b) => t.user_message_ids().into_iter().any(|id| id < b),
+        Some(b) => !t.visible_user_message_ids(Some(b)).is_empty(),
     }
 }
 
