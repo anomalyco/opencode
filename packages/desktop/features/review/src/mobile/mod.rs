@@ -3,19 +3,21 @@
 //! scope, the totals in its middle and Expand all / Collapse all at its end, over every changed
 //! file as one accordion. A file's row opens to its `+N -M` and Open file over its unified diff.
 
+mod flat;
+
 use std::rc::Rc;
 
 use opencode_code_view::notes::LineNotes;
 use opencode_code_view::prepared::drop_off_ui;
-use opencode_code_view::{DiffDocState, DiffViewer, PreparedDiffDoc, scroll_bar, scroll_gutter};
+use opencode_code_view::{DiffDocState, PreparedDiffDoc, scroll_bar, scroll_gutter};
 use opencode_i18n::t;
-use rune::{Color, Direction, El, Icon, ScrollSpec, Shadow, Span, TextStyle, Tx, col, el, icon, rich, row, text};
-use rune_kit::ScrollBar;
-use rune_kit::diff::{FileDiff, FileStatus};
-use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{HOVER_FADE, INSTANT, UI, UI_MED, UI_SMALL};
+use rune::{Direction, El, Icon, ScrollSpec, Shadow, Span, TextStyle, Tx, col, el, icon, rich, row, text};
+use rune_kit::ScrollBar;
+use rune_kit::diff::{FileDiff, FileStatus};
+use rune_theme_opencode::icons as ic;
 
 use crate::data::{ReviewFileMeta, prepare_narrow_paths};
 use crate::{ReviewHost, SessionReview};
@@ -266,7 +268,7 @@ pub fn view<H: ReviewHost + 'static>(
             .on_press(move |s: &mut H, tx: &mut Tx| toggle_all(s, &sid, tx))
     });
     let head = header_shell(p, has, adds, dels, title, toggle);
-    let body = if has { list(s, p, id, sr, notes) } else { empty_state(p, sr) };
+    let body = if has { flat::list(s, p, id, sr, notes) } else { empty_state(p, sr) };
     view_frame(p, head, body)
 }
 
@@ -348,12 +350,11 @@ fn empty_state(p: &Pal, sr: &SessionReview) -> El {
     col().key("narrow-review-empty").w_full().px(8.0).py(8.0).child(text(msg).font(UI).color(p.faint).wrap())
 }
 
-fn list_container(p: &Pal, id: &str, items: El) -> El {
-    let key = format!("narrow-review-scroll-{id}");
+pub(super) fn list_container(p: &Pal, scroll_key: String, items: El) -> El {
     let bar = scroll_bar(p);
-    let items = items.pr(scroll_gutter(&bar, &key, &format!("{key}/narrow-review-list")));
+    let items = items.pr(scroll_gutter(&bar, &scroll_key, &format!("{scroll_key}/narrow-review-list")));
     col()
-        .key(key)
+        .key(scroll_key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -362,35 +363,7 @@ fn list_container(p: &Pal, id: &str, items: El) -> El {
         .scroll_bar_styled(bar)
 }
 
-/// The accordion, edge to edge: 1 px `border-base` rules between rows, none at its ends. Files
-/// keep the server's order, as Desktop's narrow list does.
-fn list<H: ReviewHost + 'static>(
-    s: &H,
-    p: &Pal,
-    id: &str,
-    sr: &SessionReview,
-    notes: Option<Rc<dyn LineNotes<H>>>,
-) -> El {
-    let n = sr.meta.len();
-    let mut listed: Vec<_> = sr.meta.iter().collect();
-    listed.sort_by_key(|m| m.listed);
-    let items = listed.into_iter().enumerate().fold(col().key("narrow-review-list").w_full(), |list, (i, m)| {
-        let open = sr.narrow.is_open(&m.path);
-        let item = col()
-            .key(format!("narrow-review-item-{}", m.path))
-            .w_full()
-            .child(trigger::<H>(p, id, m, open, i + 1 == n && !open));
-        let item = if open {
-            item.child(summary::<H>(p, m)).child(diff(s, p, id, &m.path, i + 1 == n, notes.clone()))
-        } else {
-            item
-        };
-        list.child(item)
-    });
-    list_container(p, id, items)
-}
-
-fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool) -> El {
+fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool, prev_open: bool) -> El {
     let trimmed = opencode_kit::path::trim(&m.path);
     let (dir, name) = opencode_kit::path::split(&m.path);
     let path_label = if !dir.is_empty() && !name.is_empty() {
@@ -421,7 +394,7 @@ fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool) -> El {
         .gap(20.0)
         .center_y()
         .fill(p.bg_base)
-        .border_sides([0.0, 0.0, if last { 0.0 } else { 1.0 }, 0.0], p.border)
+        .border_sides([if prev_open { 1.0 } else { 0.0 }, 0.0, if last { 0.0 } else { 1.0 }, 0.0], p.border)
         // `simple-overlay-hover` under the pointer, eased in and out over 0.15 s
         // (`accordion.css`'s `transition: background-color 0.15s ease`). Desktop's selected file
         // (`session-review.css:53-57`) never fills: Kobalte's item overwrites the
@@ -447,17 +420,24 @@ fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool) -> El {
         .press(p.pressed)
         .hover_motion(HOVER_FADE, HOVER_FADE)
         .child(
-        icon(&ic::CHEVRON_DOWN, 14.0)
-            .key("chevron")
-            .color(p.icon_faint)
-            .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }),
-    )
+            icon(&ic::CHEVRON_DOWN, 14.0)
+                .key("chevron")
+                .color(p.icon_faint)
+                .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }),
+        )
 }
 
 /// An accordion trigger: 32 tall, `8 12` in, the file's icon, its folder in `text-base` (v1)
 /// and its name in `text-strong`, 12 apart; the chevron at its end turns down while open.
-fn trigger<H: ReviewHost + 'static>(p: &Pal, id: &str, m: &ReviewFileMeta, open: bool, last: bool) -> El {
-    let r = trigger_shell(p, m, open, last);
+pub(super) fn trigger<H: ReviewHost + 'static>(
+    p: &Pal,
+    id: &str,
+    m: &ReviewFileMeta,
+    open: bool,
+    last: bool,
+    prev_open: bool,
+) -> El {
+    let r = trigger_shell(p, m, open, last, prev_open);
     if m.additions + m.deletions == 0 {
         return r;
     }
@@ -508,62 +488,10 @@ fn summary_shell(p: &Pal, m: &ReviewFileMeta, open: El) -> El {
 
 /// `session-review-change-summary`: `8 12` in, the file's `+N -M` (Added or Removed for a new or
 /// deleted file), and Open file at its end; a 0.5 pt `border-base` rule under it.
-fn summary<H: ReviewHost + 'static>(p: &Pal, m: &ReviewFileMeta) -> El {
+pub(super) fn summary<H: ReviewHost + 'static>(p: &Pal, m: &ReviewFileMeta) -> El {
     let path = m.path.clone();
     let open = open_file_button_shell(p).on_press(move |s: &mut H, tx: &mut Tx| open_file(s, &path, tx));
     summary_shell(p, m, open)
-}
-
-fn diff_container(p: &Pal, last: bool, body: Option<El>) -> El {
-    col()
-        .key("content")
-        .w_full()
-        .fill(p.layer1)
-        .border_sides([0.0, 0.0, if last { 0.0 } else { 1.0 }, 0.0], if last { Color::TRANSPARENT } else { p.border })
-        .children(body)
-}
-
-/// The file's unified diff, on `layer-01` (`accordion-content`).
-fn diff<H: ReviewHost + 'static>(
-    s: &H,
-    p: &Pal,
-    id: &str,
-    path: &str,
-    last: bool,
-    notes: Option<Rc<dyn LineNotes<H>>>,
-) -> El {
-    let (get_sid, get_path, mut_sid, mut_path) = (id.to_owned(), path.to_owned(), id.to_owned(), path.to_owned());
-    // Wrapped (Settings › Wrap lines), the diff is as tall as its rows come out; unwrapped, it
-    // scrolls sideways at the height of its rows one under another.
-    let doc = s.review().sessions.get(id).and_then(|sr| sr.narrow.diff(path));
-    let body = doc.map(|d| {
-        let mut viewer = DiffViewer::new(
-            format!("narrow-review-diff-{}", path.replace(['/', '\\', ':'], "_")),
-            move |s: &H| {
-                let review = s.review();
-                review
-                    .sessions
-                    .get(&get_sid)
-                    .and_then(|sr| sr.narrow.diff(&get_path))
-                    .unwrap_or(&review.empty_diffs)
-            },
-            move |s: &mut H| {
-                let review = s.review_mut();
-                match review.sessions.get_mut(&mut_sid).and_then(|sr| sr.narrow.diff_mut(&mut_path)) {
-                    Some(d) => d,
-                    None => &mut review.empty_diffs,
-                }
-            },
-        )
-        .sticky_headers(false)
-        .whole(true);
-        if let Some(notes) = notes {
-            viewer = viewer.notes(notes);
-        }
-        let view = viewer.build(s, p);
-        if d.wraps() { view } else { view.h(d.rows_height()) }
-    });
-    diff_container(p, last, body)
 }
 
 /// Refreshes any `Pending` incremental syntax highlight chunks across open review diffs.

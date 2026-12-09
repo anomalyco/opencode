@@ -127,7 +127,7 @@ impl<S: 'static> DiffViewer<S> {
         // Only attach `sticky_left(0.0)` to every visible gutter and chrome row when horizontal
         // scrolling can actually occur; omitting it when content fits keeps rows `PaintKeep`-clean.
         let sticky_x = !wrap && (h_over || !diff_is_ascii(st));
-        let inner = Rc::new(Inner { look, pal: *p, d: self, sticky_x });
+        let inner = Rc::new(Inner { look: Rc::new(look), pal: *p, d: self, sticky_x, key_prefix: None });
         let count = st.rows.len();
         let list = col().key("rows").w_full().selection_group(true).role("list").label_static(opencode_i18n::t!("rune.diff.label"));
         let list = if let Some(notes) = inner.d.notes.clone() {
@@ -195,6 +195,28 @@ impl<S: 'static> DiffViewer<S> {
         }
         root
     }
+
+    /// Borrows this viewer's row builder for an outer virtual list owning the scroll container.
+    pub fn into_row_renderer(self, pal: &Pal, look: Rc<CodeLook>, key_prefix: impl Into<Rc<str>>) -> DiffRowRenderer<S> {
+        let prefix: Rc<str> = key_prefix.into();
+        let key_prefix = (!prefix.is_empty()).then_some(prefix);
+        DiffRowRenderer(Inner { look, pal: *pal, d: self, sticky_x: false, key_prefix })
+    }
+}
+
+/// Reusable row renderer borrowed from [`DiffViewer`] for an outer virtual list.
+pub struct DiffRowRenderer<S>(Inner<S>);
+
+impl<S: 'static> DiffRowRenderer<S> {
+    /// Builds row `i` with [`DiffViewer`]'s exact paint, annotations, selection, and key stop.
+    pub fn row(&self, s: &S, i: usize) -> El { self.0.row(s, i) }
+}
+
+/// Flattened row count, stable key formatting, and conservative lower-bound unmeasured height.
+pub fn row_count(st: &DiffDocState) -> usize { st.rows.len() }
+pub fn row_key_into<'a>(st: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> { st.row_key_at(i).map(|rk| rk.fmt_into(buf)) }
+pub fn row_base_height(st: &DiffDocState, i: usize) -> f32 {
+    match st.rows.get(i) { Some(DiffRow::File(_)) => crate::HEADER_H, Some(DiffRow::Note(_)) => crate::NOTE_H, Some(DiffRow::Gap { .. }) => crate::GAP_H, _ => LINE_H }
 }
 
 fn row_keys<S: 'static>(get: Get<S>) -> impl for<'a> Fn(&'a S, usize) -> Cow<'a, str> + 'static {
@@ -226,10 +248,11 @@ impl CellData<'_> {
 }
 
 pub(super) struct Inner<S> {
-    pub(super) look: CodeLook,
+    pub(super) look: Rc<CodeLook>,
     pub(super) pal: Pal,
     pub(super) d: DiffViewer<S>,
     pub(super) sticky_x: bool,
+    pub(super) key_prefix: Option<Rc<str>>,
 }
 
 pub(super) fn tints(look: &CodeLook, kind: LineKind) -> Option<&DiffTints> {
@@ -456,7 +479,12 @@ impl<S: 'static> Inner<S> {
             return el();
         };
         let mut key_buf = [0u8; 32];
-        let key = st.row_key(r).fmt_into(&mut key_buf);
+        let raw_key = st.row_key(r).fmt_into(&mut key_buf);
+        let memo_key: Cow<'_, str> = match &self.key_prefix {
+            Some(prefix) => Cow::Owned(format!("{prefix}{raw_key}")),
+            None => Cow::Borrowed(raw_key),
+        };
+        let key = memo_key.as_ref();
         match r {
             DiffRow::File(f) if self.d.header_actions.is_none() => {
                 let fu = f as usize;
@@ -464,6 +492,7 @@ impl<S: 'static> Inner<S> {
                 memo(
                     key,
                     (
+                        self.d.key.as_str(),
                         self.look.version,
                         file.path(),
                         file.status,
@@ -482,6 +511,7 @@ impl<S: 'static> Inner<S> {
                 memo(
                     key,
                     (
+                        self.d.key.as_str(),
                         self.look.version,
                         file.path(),
                         st.digits(fu),
@@ -499,6 +529,7 @@ impl<S: 'static> Inner<S> {
                 memo(
                     key,
                     (
+                        self.d.key.as_str(),
                         self.look.version,
                         st.files()[fu].path(),
                         st.digits(fu),
@@ -520,6 +551,7 @@ impl<S: 'static> Inner<S> {
                 });
                 let quiet = self.d.notes.as_ref().is_some_and(|n| n.plus_quiet(s));
                 let version = (
+                    self.d.key.as_str(),
                     self.look.version,
                     self.sticky_x,
                     row_content_hash(st, r),
@@ -532,7 +564,7 @@ impl<S: 'static> Inner<S> {
                 let commented = notes.map_or([false; 2], |(_, c)| c);
                 let get_mut = self.d.get_mut.clone();
                 let cursor = st.cursor_row() == Some(i);
-                let height_key = key.to_owned();
+                let height_key = raw_key.to_owned();
                 memo(key, (version, cursor), || {
                     let line = self.line_row(st, i, commented, quiet);
                     let row = self.line_stop(st, i, cursor, self.with_annotations(s, st, i, line));
@@ -553,9 +585,11 @@ impl<S: 'static> Inner<S> {
     /// the pointer's does, by its fill.
     fn line_stop(&self, st: &DiffDocState, i: usize, cursor: bool, el: El) -> El {
         let f = st.rows[i].file();
+        let row_key = st.row_key(st.rows[i]);
         let (label, at) = line_stop_meta(st, i);
         let get_mut = self.d.get_mut.clone();
         let notes = self.d.notes.clone();
+        let key_prefix = self.key_prefix.clone();
         let path = st.files()[f].path().to_owned();
         // Diff viewer takes focus on click for keyboard scroll/commenting and draws no ring,
         // without being a Tab stop (`packages/session-ui/src/components/file.tsx:904`, `opencode#65785`).
@@ -576,12 +610,18 @@ impl<S: 'static> Inner<S> {
                 let st = get_mut(s);
                 // As in the file viewer: a line focused by a press becomes the cursor's line before
                 // Tab leaves it, so Tab goes from this line, not from the old cursor line.
-                if ev.key == rune::Key::Tab && st.cursor != Some(i as u32) {
-                    st.cursor = Some(i as u32);
+                if ev.key == rune::Key::Tab
+                    && let Some(cur) = st.find_row_key(row_key).and_then(|r| u32::try_from(r).ok())
+                    && st.cursor != Some(cur)
+                {
+                    st.cursor = Some(cur);
                     tx.send_key(ev.clone());
                     return true;
                 }
-                st.line_key(ev, tx)
+                match &key_prefix {
+                    Some(prefix) => line_key_prefixed(st, prefix, ev, tx),
+                    None => st.line_key(ev, tx),
+                }
             })
     }
 
@@ -671,7 +711,7 @@ impl<S: 'static> Inner<S> {
         let digits = st.digits(f);
         let single = st.single_column(f);
         let half = |side: Side, c: Option<CellData<'a>>| -> El {
-            let l = &self.look;
+            let l: &CodeLook = &self.look;
             let k = if side == Side::Old { "old" } else { "new" };
             let mut h = row()
                 .key(k)
@@ -709,4 +749,28 @@ impl<S: 'static> Inner<S> {
             None => line.child(half(Side::Old, old)).child(half(Side::New, new)),
         }
     }
+}
+
+fn line_key_prefixed(st: &mut DiffDocState, prefix: &str, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift { return false; }
+    let Some(at) = tx.focused().and_then(|k| k.strip_prefix(prefix)).and_then(super::nav::RowKey::parse).and_then(|rk| st.find_row_key(rk)).filter(|&r| st.is_line(r)) else {
+        return false;
+    };
+    let to = match ev.key {
+        rune::Key::Down => (at + 1..st.rows.len()).find(|&r| st.is_line(r)),
+        rune::Key::Up => (0..at).rev().find(|&r| st.is_line(r)),
+        rune::Key::Home => (0..st.rows.len()).find(|&r| st.is_line(r)),
+        rune::Key::End => (0..st.rows.len()).rev().find(|&r| st.is_line(r)),
+        rune::Key::PageDown => (at + 1..st.rows.len()).filter(|&r| st.is_line(r)).take(20).last(),
+        rune::Key::PageUp => (0..at).rev().filter(|&r| st.is_line(r)).take(20).last(),
+        _ => return false,
+    };
+    if let Some(to) = to && let Some(key) = st.row_key_string(to) {
+        let target = format!("{prefix}{key}");
+        tx.instant();
+        st.cursor = Some(to as u32);
+        tx.scroll_into_view(target.clone());
+        tx.focus(target, true);
+    }
+    true
 }
