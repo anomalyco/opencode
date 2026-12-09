@@ -1,4 +1,4 @@
-import { internal } from "./api-internal.js"
+import { internal, isCustom } from "./api-internal.js"
 // A request's top-level `tools` is shorthand for a leading `Message.tools({ add: tools })`: tool state is one
 // ordered list of declarations, that leading one and then each marker in message order. Folding the whole list
 // gives the tools a route without in-place changes sends. A protocol that can send some changes in place keeps
@@ -33,8 +33,14 @@ export const addsTools = (request: LLMRequest) =>
 
 /** The changes this route sends in place: the model's `tools.updates` that the protocol's encoding covers. */
 export const toolUpdateKinds = (request: LLMRequest) => {
-  const encoding = internal(request.model.api).protocol.toolUpdates
+  const encoding = toolUpdateEncoding(request)
   return (request.model.capabilities?.tools?.updates ?? []).filter((kind) => encoding?.kinds.includes(kind))
+}
+
+// A custom API gets every change folded into its tools.
+const toolUpdateEncoding = (request: LLMRequest) => {
+  const api = internal(request.model.api)
+  return isCustom(api) ? undefined : api.protocol.toolUpdates
 }
 
 /** Apply one change: removals first, then additions replace a same-named tool in place or append. */
@@ -66,7 +72,7 @@ const plan = (request: LLMRequest, supported: ReadonlyArray<ToolUpdate>): LLMReq
     message.role === "system" && message.tools !== undefined ? [{ index, ...message.tools }] : [],
   )
   if (changes.length === 0) return request
-  const encoding = internal(request.model.api).protocol.toolUpdates
+  const encoding = toolUpdateEncoding(request)
   const declarable = (tool: ToolEntry) => encoding?.declarable?.(tool) ?? true
   const firstTurn = request.messages.findIndex((message) => message.role !== "system")
   const steps = changes.reduce<{

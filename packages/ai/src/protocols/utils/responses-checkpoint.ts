@@ -1,6 +1,11 @@
-import { internal } from "../../api-internal.js"
+import { internal, isCustom } from "../../api-internal.js"
 import { Effect, Schema, Stream } from "effect"
-import { prepareTransport, streamPrepared, type TriggerCompactOperation } from "../../route/client.js"
+import {
+  prepareTransport,
+  streamPrepared,
+  unsupportedCompaction,
+  type TriggerCompactOperation,
+} from "../../route/client.js"
 import { Protocol, type ProtocolBody } from "../../route/protocol.js"
 import { CompactionCheckpointResponse, StreamEvent, type LLMRequest } from "../../schema/index.js"
 import { OpenResponses } from "../open-responses.js"
@@ -48,6 +53,7 @@ const onOutputItem = Effect.fnUntraced(function* (state: State, input: OpenRespo
 export const make = <Body>(body: ProtocolBody<Body>): TriggerCompactOperation =>
   Effect.fn("ResponsesCheckpoint.execute")(function* (request, executor, options) {
     const source = internal(request.model.api)
+    if (isCustom(source)) return yield* unsupportedCompaction(request.model, "trigger")
     let result: CompactionCheckpointResponse | undefined
     // Route registries erase the frame type. The codec validates that boundary before parsing.
     const event: Schema.Codec<OpenResponses.Event, unknown> = OpenResponses.protocol.stream.event

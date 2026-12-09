@@ -136,11 +136,11 @@ describe("Api.make", () => {
   const echo = Api.make({
     name: "echo",
     kind: "language",
-    stream: (request, model) =>
+    stream: (request) =>
       Stream.make(
         StreamEvent.textDelta({
           id: "text-0",
-          text: `${model.id}:${request.messages.length}`,
+          text: `${request.model.id}:${request.messages.length}`,
         }),
         StreamEvent.finish({ reason: "stop" }),
       ),
@@ -160,7 +160,7 @@ describe("Api.make", () => {
     }),
   )
 
-  it.effect("sends the function's HTTP through the executor with the caller's middleware", () =>
+  it.effect("sends the function's fetch through the executor with the caller's middleware", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const fetching = LanguageModel.make({
@@ -169,15 +169,12 @@ describe("Api.make", () => {
         api: Api.make({
           name: "fetching",
           kind: "language",
-          stream: (_request, _model, options) =>
+          stream: (_request, { fetch }) =>
             Stream.unwrap(
-              options.execute(HttpClientRequest.get("https://custom.test/v1/answer")).pipe(
-                Effect.flatMap((response) => response.text),
-                Effect.orDie,
-                Effect.map((text) =>
-                  Stream.make(StreamEvent.textDelta({ id: "text-0", text }), StreamEvent.finish({ reason: "stop" })),
-                ),
-              ),
+              Effect.promise(async () => {
+                const text = await (await fetch("https://custom.test/v1/answer")).text()
+                return Stream.make(StreamEvent.textDelta({ id: "text-0", text }), StreamEvent.finish({ reason: "stop" }))
+              }),
             ),
         }),
       })

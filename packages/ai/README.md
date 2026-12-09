@@ -2084,7 +2084,24 @@ const local = Provider.make({
 const text = await ai.text({ model: local({ apiKey: false }).model("llama-3.3-70b"), prompt: "Hello" })
 ```
 
-`Api.make({ name, kind: "language", stream })` defines an API from one function. From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`, given a `fetch` that sends through the request executor (timeout, TLS and middleware applied) and an abort `signal`; a thrown `AIError` fails the call as is. From `@opencode/ai/effect`, `stream` returns a `Stream` and gets an Effect `execute`.
+`Api.make({ name, kind: "language", stream })` defines a language API from one function, for a client or SDK the
+package doesn't speak natively. A provider serves it like a built-in API, `with` included. `stream` gets the request
+already normalized: tool namespaces flattened (definitions, past calls and results, a forced choice), chronological
+system messages turned into `<system-update>` user text in place, tool updates folded into `request.tools`, and tool
+schemas as given. From `@opencode/ai` it is an async generator of `StreamEvent`s ending in a `finish`, and from
+`@opencode/ai/effect` a `Stream` of them. Either way its context has:
+
+- `fetch`, which behaves like `fetch` and returns every response, failed statuses included. The request's TLS,
+  timeouts and `fetch` apply, and so do the caller's and the client's middleware. Hand it to the SDK the API wraps.
+- `signal`, which aborts when the call is interrupted, and `apiKey`, the request's key.
+
+`stream` may throw (or fail) with anything; the package classifies it. What the call's `fetch` threw, as is or as an
+error's `cause`, keeps its failure, and an `AIError` fails the call as is. An error naming the status of the failed
+response `fetch` last returned is classified from that response, like a built-in API's, until a later request on the
+call succeeds. An SDK that sends some other way reports its failures the same way: throw the failed `Response`, or the
+runtime's network `Error` (one with a code such as `ECONNRESET`). Anything else fails by its message and body. Pass
+`fetch` to `Api.make` to send the API's requests through it instead of the client's HTTP. `StreamEvent.toolCallText`
+builds a tool call from JSON text, and `Media.fromToolFile` reads a tool-result file as an asset.
 
 ```ts
 import { ai, Api, Provider, StreamEvent } from "@opencode/ai"
@@ -2092,10 +2109,10 @@ import { ai, Api, Provider, StreamEvent } from "@opencode/ai"
 const echo = Api.make({
   name: "echo",
   kind: "language",
-  async *stream(request, model, { fetch }) {
+  async *stream(request, { fetch }) {
     const response = await fetch("https://echo.example/v1/answer", {
       method: "POST",
-      body: JSON.stringify({ model: model.id, messages: request.messages }),
+      body: JSON.stringify({ model: request.model.id, messages: request.messages.length }),
     })
     yield StreamEvent.textDelta({ id: "text-0", text: await response.text() })
     yield StreamEvent.finish({ reason: "stop" })

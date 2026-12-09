@@ -245,6 +245,17 @@ export const parseDataUrl = (value: string, options?: AssetOptions) => {
   return match === null ? undefined : base64(match[2], match[1], options)
 }
 
+/**
+ * The asset a tool-result file names: `uri` holds a data URL, a URL or bare base64, and the declared `mime` wins over a
+ * data URL's own type.
+ */
+export const fromToolFile = (file: { readonly uri: string; readonly mime: string }) => {
+  const parsed = parseDataUrl(file.uri)
+  if (parsed) return from({ ...parsed.source, mediaType: file.mime })
+  if (file.uri.includes("://")) return url(file.uri, { mediaType: file.mime })
+  return base64(file.uri, file.mime)
+}
+
 /** Parse a `data:<mime>;base64,<data>` URL. Malformed input throws a typed `AIError` because constructors are sync. */
 export const fromDataUrl = (dataUrl: string, options?: AssetOptions) => {
   const asset = parseDataUrl(dataUrl, options)

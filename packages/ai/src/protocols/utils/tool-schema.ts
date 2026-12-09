@@ -1,4 +1,4 @@
-import { internal } from "../../api-internal.js"
+import { internal, isCustom } from "../../api-internal.js"
 import { ToolDefinition, type JsonSchema, type LanguageModel, type LLMRequest } from "../../schema/index.js"
 import { isRecord } from "../../utils/record.js"
 import { GeminiJsonSchema } from "./gemini-json-schema.js"
@@ -86,9 +86,11 @@ const objectRoot = (schema: JsonSchema): JsonSchema => {
 // endpoints get the same handling.
 const modelCompatibility = (schema: JsonSchema, model: LanguageModel): JsonSchema => {
   const root = objectRoot(schema)
+  const api = internal(model.api)
   switch (
     model.compatibility?.sanitizer ??
-    internal(model.api).protocol.sanitizer ??
+    // A custom API converts tool schemas itself.
+    (isCustom(api) ? "none" : api.protocol.sanitizer) ??
     MODEL_NAMES.find(([name]) => name.test(model.id))?.[1]
   ) {
     case "gemini":

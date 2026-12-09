@@ -1,4 +1,4 @@
-import { internal } from "../../api-internal.js"
+import { internal, isCustom } from "../../api-internal.js"
 import { resolve } from "../../route/credential.js"
 import { Effect, Schema } from "effect"
 import {
@@ -12,7 +12,7 @@ import {
   type TextPart,
   mergeJsonRecords,
 } from "../../schema/index.js"
-import { endpoint, type CompactOperation } from "../../route/client.js"
+import { endpoint, unsupportedCompaction, type CompactOperation } from "../../route/client.js"
 import { stripEffortUpdates } from "../../effort-updates.js"
 import { foldToolUpdates } from "../../tool-updates.js"
 import { Endpoint } from "../../route/endpoint.js"
@@ -92,6 +92,7 @@ export const make = (
 ): CompactOperation =>
   Effect.fn("ResponsesCompaction.execute")(function* (request, executor, options) {
     const api = internal(request.model.api)
+    if (isCustom(api)) return yield* unsupportedCompaction(request.model, "endpoint")
     // The standalone compaction endpoint rejects effort updates (`configuration_update`). Every tool goes in
     // top-level `tools`: after compacting a history whose tools were only in `additional_tools`, small models lost
     // track of them more often.

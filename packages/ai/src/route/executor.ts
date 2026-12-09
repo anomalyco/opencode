@@ -124,15 +124,19 @@ const providerMessage = (request: HttpClientRequest.HttpClientRequest, status: n
   const message = providerErrorMessage(text)
   if (message) return message
   // Gateway and proxy HTML error pages are markup, not an explanation.
-  if (!text || /^<(?:!doctype|html)/i.test(text)) return `${fallback} (${request.method} ${requestTarget(request.url)})`
+  if (!text || /^<(?:!doctype|html)/i.test(text))
+    return request.url ? `${fallback} (${request.method} ${requestTarget(request.url)})` : fallback
   return `${fallback}: ${text.length > MAX_BODY_CHARS ? `${text.slice(0, MAX_BODY_CHARS)}…` : text}`
 }
 
 const statusError = (response: HttpClientResponse.HttpClientResponse) =>
+  response.status < 400 ? Effect.succeed(response) : Effect.flatMap(failedResponse(response), Effect.fail)
+
+/** The failure a failed response reports, classified from its status, headers and body. */
+export const failedResponse = (response: HttpClientResponse.HttpClientResponse) =>
   Effect.gen(function* () {
-    if (response.status < 400) return response
     const result = yield* response.text.pipe(Effect.result)
-    return yield* httpFailure({
+    return httpFailure({
       message: providerMessage(
         response.request,
         response.status,

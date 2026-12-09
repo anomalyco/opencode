@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { LLM } from "@opencode/schema/llm"
 import { ContentBlockID, ToolCallID } from "./ids.js"
 import {
@@ -340,6 +340,7 @@ type WithUsage<Event extends { readonly usage?: Usage }> = Omit<Event, "type" | 
 
 const contentBlockID = (value: ContentBlockID | string) => ContentBlockID.make(value)
 const toolCallID = (value: ToolCallID | string) => ToolCallID.make(value)
+const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
 export const StreamEvent = Object.assign(streamEventTagged, {
   compaction: CompactionPart.make,
@@ -361,6 +362,21 @@ export const StreamEvent = Object.assign(streamEventTagged, {
   toolInputError: (input: WithID<ToolInputError, ToolCallID>) =>
     ToolInputError.make({ ...input, id: toolCallID(input.id) }),
   toolCall: (input: WithID<ToolCall, ToolCallID>) => ToolCall.make({ ...input, id: toolCallID(input.id) }),
+  /**
+   * A tool call whose input arrived as JSON text: a `tool-call` with the parsed input (empty text is `{}`), or a
+   * `tool-input-error` carrying the text when it is not JSON.
+   */
+  toolCallText: (input: Omit<WithID<ToolCall, ToolCallID>, "input"> & { readonly input: string }) =>
+    Option.match(decodeJsonText(input.input || "{}"), {
+      onNone: (): ToolCall | ToolInputError =>
+        ToolInputError.make({
+          id: toolCallID(input.id),
+          name: input.name,
+          namespace: input.namespace,
+          raw: input.input,
+        }),
+      onSome: (parsed) => ToolCall.make({ ...input, id: toolCallID(input.id), input: parsed }),
+    }),
   toolResult: (input: WithID<ToolResult, ToolCallID>) => ToolResult.make({ ...input, id: toolCallID(input.id) }),
   media: MediaEvent.make,
   stepFinish: (input: WithUsage<StepFinish>) =>
