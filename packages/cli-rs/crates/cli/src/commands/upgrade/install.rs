@@ -302,7 +302,7 @@ mod simulation;
 mod tests {
     use super::*;
     use opencode_util::hash::sha256_hex;
-    use opencode_util::temp::tempdir;
+    use opencode_util::temp::{TempDir, tempdir};
 
     const NAME: &str = "opencode-native-1.2.3-test";
 
@@ -398,6 +398,27 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         }
+    }
+
+    // The simulation's file system, on disk: version 2 lands, and the sweep takes only the backup its swap marked.
+    #[test]
+    fn real_files_swap_in_and_only_a_marked_backup_is_swept() {
+        let dir = tempdir().unwrap();
+        let old = [(CLIENT, "1"), (SERVER, "1"), (SERVER_VERSION, "1"), ("licenses/a.txt", "1"), ("notes.txt", "mine")];
+        write(dir.path(), &old);
+        let unmarked = dir.path().join(OLD).join(".opencode-upgrade-unmarked");
+        write(&unmarked, &[(SERVER, "a crashed upgrade's")]);
+        let staging = TempDir::with_prefix(dir.path(), STAGING).unwrap();
+        let new =
+            [(CLIENT, "2"), (SERVER, "2"), (SERVER_VERSION, "2"), ("licenses/a.txt", "2"), ("licenses/b.txt", "2")];
+        write(&staging.path().join("release"), &new);
+        replace(&RealFs, dir.path(), staging.path(), &staging.path().join("release")).unwrap();
+        sweep(&RealFs, dir.path());
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+        assert!(new.iter().all(|(name, _)| read(&dir.path().join(name)) == "2"));
+        assert_eq!(read(&dir.path().join("notes.txt")), "mine");
+        assert!(!dir.path().join(OLD).join(staging.path().file_name().unwrap()).exists(), "the marked backup went");
+        assert_eq!(read(&unmarked.join(SERVER)), "a crashed upgrade's");
     }
 
     #[test]
