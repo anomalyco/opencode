@@ -1,8 +1,12 @@
 //! A titlebar item's pill (Desktop's `TitlebarItemButton`, `titlebar-items.tsx`,
-//! `titlebar-items.css`): a round blue-tinted pill over `bg-deep` holding its icon, which snaps
-//! open and shut on hover or focus to show its label (11/16 at 530). In the titlebar it is 20
-//! across with the label before the icon; in the sidebar's footer (`vertical`) 28 across with the
-//! label after it.
+//! `titlebar-items.css`): a round blue-tinted pill over `bg-deep` holding its icon, which springs
+//! open and shut on hover or focus (Desktop snaps) to show its label (11/16 at 530). In the
+//! titlebar it is 20 across with the label before the icon; in the sidebar's footer (`vertical`)
+//! 28 across with the label after it.
+//!
+//! The label slides out 4 pt from beside the icon (staying clear of the arrow) as the pill widens
+//! and fades before the closing edge reaches it; the hover fill changes immediately. Reduce Motion
+//! lands all of it at once.
 //!
 //! While shut it asks for attention calmly ([`ATTENTION`] and [`REPEAT`], in [`attention`]): a
 //! faint ring leaves the circle three times and rests by default, and the arrow itself never
@@ -12,8 +16,8 @@
 //! their ends, with a ~6 pt gap between them, so the glyph's cell is trimmed on its inner side.
 
 use opencode_ui::focus::FocusExt;
-use rune::{El, Spring, Tx, el, row, text};
-use rune_knobs::Group;
+use rune::{Curve, Easing, El, MotionIntent, Spring, Tx, el, row, text};
+use rune_knobs::{Group, Knob};
 
 #[path = "titlebar_pill_attention.rs"]
 mod attention;
@@ -29,7 +33,11 @@ use crate::plugin_host::{Overlay, PluginHost};
 /// Desktop's default titlebar item icon: a download arrow (`titlebar-items.tsx`).
 pub static DOWNLOAD: rune::Icon = rune::Icon { name: "titlebar-download", view: 14.0, body: r#"<path d="M7 11V3M3.5 7.63128L7 11L10.5 7.63128" stroke="currentColor" fill="none"/>"# };
 
-pub const GROUP: Group = Group::new("Update pill", "window", &[ATTENTION, REPEAT]);
+pub const OPEN: Knob = Knob::new("Pill open", 0.12, 0.6, 0.3).step(0.01).about("Spring seconds to grow out");
+pub const BOUNCE: Knob = Knob::new("Pill bounce", 0.0, 0.4, 0.12).step(0.01).about("Overshoot as it grows out");
+pub const CLOSE: Knob = Knob::new("Pill close", 0.1, 0.5, 0.22).step(0.01).about("Spring seconds to shrink back");
+
+pub const GROUP: Group = Group::new("Update pill", "window", &[OPEN, BOUNCE, CLOSE, ATTENTION, REPEAT]);
 
 /// What a pill shows: its plugin's `show()` answer and popover state.
 pub struct Pill {
@@ -100,8 +108,9 @@ fn mix_srgb(a: rune::Color, b: rune::Color, n: f32) -> rune::Color {
     rune::Color { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: a.a * n + b.a * (1.0 - n) }
 }
 
-/// The pointer entered (`inside`) or left pill `key`: snaps open or shut at once, and entering
-/// dismisses the attention cue for the current update.
+/// The pointer entered (`inside`) or left pill `key`: springs open or shut (keeping the hover
+/// fill crisp; Reduce Motion lands at once), and entering dismisses the attention cue for the
+/// current update.
 pub fn hover(s: &mut App, key: &'static str, inside: bool, tx: &mut Tx) {
     let interacted = inside && attention::interact(s, key);
     let now = inside.then_some(key);
@@ -114,7 +123,12 @@ pub fn hover(s: &mut App, key: &'static str, inside: bool, tx: &mut Tx) {
         return;
     }
     s.plugins.titlebar_hover = now;
-    tx.instant();
+    if *s.appearance_state.reduced_motion {
+        tx.instant();
+    } else {
+        tx.animated();
+        tx.color_motion(Spring::NONE);
+    }
 }
 
 fn identity_for(app: &App, key: &'static str, label: &str, title: Option<&str>) -> attention::Identity {
@@ -131,12 +145,17 @@ fn identity_for(app: &App, key: &'static str, label: &str, title: Option<&str>) 
 
 /// `pill` as a titlebar (`vertical` false) or sidebar footer item; a press runs `press`.
 pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl Fn(&mut App, &mut Tx) + 'static>) -> El {
+    let k = &app.diag.knobs;
     let light_blue = (!p.dark).then(|| session_view::palette::token(false, "blue-700").unwrap_or(p.accent));
     let icon_color = light_blue.unwrap_or(p.v2.icon_accent);
     let label_color = light_blue.unwrap_or_else(|| session_view::palette::token(true, "text-text-accent").unwrap_or(p.accent));
     let tint = if p.dark { p.v2.icon_accent } else { p.bg_accent };
     let rest_fill = mix_srgb(tint, p.bg_deep, if p.dark { 0.20 } else { 0.10 });
     let hover_fill = mix_srgb(tint, p.bg_deep, if p.dark { 0.25 } else { 0.14 });
+    // `El::offset` and `El::ride_trailing` are physical (not mirrored by `Flow::Rtl`).
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let ride_trailing = !vertical && !rtl;
+    let closed_x = if vertical == rtl { 4.0 } else { -4.0 };
     let key = pill.key;
     // Read untracked so unrelated `app.plugins` mutations never subscribe the enclosing titlebar
     // or sidebar region; `titlebar_surfaces_version` / `sidebar_surfaces_version` already hash
@@ -151,6 +170,16 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     let open = hovered || active || focused;
     let side = if vertical { 28.0 } else { 20.0 };
     let busy = pill.busy;
+    let reduced = *app.appearance_state.reduced_motion;
+    // Opening overshoots a touch past the label's optical room; closing never dips under the
+    // circle.
+    let spring = if reduced {
+        Spring::NONE
+    } else if open {
+        Spring::new(k.get(&OPEN), k.get(&BOUNCE))
+    } else {
+        Spring::new(k.get(&CLOSE), 0.0)
+    };
     let identity = identity_for(app, key, &pill.label, pill.title.as_deref());
     let cue = attention::Cue::for_pill(app, key, identity, open, busy);
     let glyph = if busy {
@@ -164,25 +193,37 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     let trim = if vertical { 7.0 } else { 3.0 };
     let glyph_w = if busy { 12.0 } else { 14.0 };
     let pad = (side - glyph_w) / 2.0;
-    let cell = row().w(side - trim).h(side).center_y();
+    let cell = row().key("glyph").w(side - trim).h(side).center_y();
     let cell = if vertical { cell.pl(pad) } else { cell.justify_end().pr(pad) };
     let glyph = cell.child(glyph);
-    let label = open.then(|| {
-        let (gap, end) = if vertical { (2.0, 10.0) } else { (2.0, 5.5) };
-        let l = text(pill.label.clone())
-            .font(rune::TextStyle::new(11.0, 530.0).lh(16.0))
-            .color(label_color)
-            .transition(rune::Transition::none());
-        if vertical { l.ml(gap).mr(end) } else { l.ml(end).mr(gap) }
-    });
-    let inner = match cue.inside(p, side, tint, icon_color) {
+    let (gap, end) = if vertical { (2.0, 10.0) } else { (2.0, 5.5) };
+    let (opacity_anim, offset_anim) = if reduced {
+        (rune::Anim::INSTANT, rune::Anim::INSTANT)
+    } else {
+        let fade = if open {
+            Curve::tween(0.2, Easing::cubic(0.0, 0.0, 0.58, 1.0))
+        } else {
+            Curve::tween(0.08, Easing::cubic(0.42, 0.0, 1.0, 1.0))
+        };
+        (fade.into(), Spring::new(k.get(if open { &OPEN } else { &CLOSE }), 0.0).into())
+    };
+    let label = text(pill.label.clone())
+        .key("label")
+        .font(rune::TextStyle::new(11.0, 530.0).lh(16.0))
+        .color(label_color)
+        .opacity(if open { 1.0 } else { 0.0 })
+        .opacity_motion(opacity_anim)
+        .offset(if open { 0.0 } else { closed_x }, 0.0)
+        .offset_motion(offset_anim);
+    let label = if vertical { label.ml(gap).mr(end) } else { label.ml(end).mr(gap) };
+    let inner = match cue.inside(p, side, tint, icon_color, ride_trailing) {
         Some(layer) => row().child(layer),
         None => row(),
     };
     let inner = if vertical {
-        inner.child(glyph).children(label)
+        inner.child(glyph).child(label)
     } else {
-        inner.justify_end().children(label).child(glyph)
+        inner.justify_end().child(label).child(glyph)
     };
     let mut button = inner
         .key(format!("plugin-titlebar-{key}"))
@@ -194,11 +235,13 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
         .radius(side / 2.0)
         .focus_inset(p)
         .fill(if hovered || active { hover_fill } else { rest_fill })
-        .motion(Spring::NONE)
         .clip_rounded(side / 2.0)
         .no_window_drag();
     if pill.popover_backed {
         button = button.expanded(pill.popover_open);
+    }
+    if !open {
+        button = button.w(side);
     }
     if busy {
         button = button.layer_opacity(0.6).disabled(true);
@@ -208,7 +251,7 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
             press(s, tx);
         });
     }
-    let group = el()
+    let mut group = el()
         .key(format!("plugin-titlebar-wrap-{key}"))
         .h(side)
         .min_w(side)
@@ -216,8 +259,19 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
         .fill(p.bg_deep)
         .clip_rounded(side / 2.0)
         .no_window_drag()
-        .motion(Spring::NONE)
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut Tx| hover(s, key, inside, tx))
         .child(button);
-    attention::halo(key, side, cue.ring(side, icon_color), group)
+    if !open {
+        group = group.w(side);
+    }
+    let mut wrap = attention::halo(key, side, vertical, cue.ring(side, icon_color), group)
+        .motion(spring)
+        .motion_intent(MotionIntent::OVERSHOOT);
+    if ride_trailing {
+        wrap = wrap.ride_trailing();
+    }
+    if !open {
+        wrap = wrap.w(side);
+    }
+    wrap
 }
