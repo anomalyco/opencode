@@ -103,7 +103,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const sitePermsStore = Store.Value("rune.sitePermissions", []);
     const extensionsStore = Store.Value("extensions", []);
     const savedTabsStore = Store.Value("savedTabs", { sessions: [] });
-    const recorder = Contracts.Use("browser.history");
     const extContract = Contracts.Use("browser.extensions");
     const profileContract = Contracts.Use("browser.profile");
 
@@ -147,6 +146,22 @@ module.exports = plugin.defineWindow((ctx) => {
     function visits() {
         const value = stored.Get();
         return value != null && typeof value === "object" && Array.isArray(value.visits) ? value.visits : [];
+    }
+
+    // Direct single-UI-thread writes to the shared global history store (replaces the former
+    // process-wide `browser.history` app_half contract).
+    function rememberVisit(url, title, icon) {
+        if (history.recordable(url)) {
+            stored.Set({ visits: history.remember(visits(), { url, title, icon }) });
+        }
+    }
+
+    function forgetVisit(url) {
+        stored.Set({ visits: history.forget(visits(), url) });
+    }
+
+    function clearVisits() {
+        stored.Set({ visits: [] });
     }
 
     const device = (App.Channel === "local" || App.Channel === "dev") ? require("./device.js")(ctx, I18n, Popover, refresh) : null;
@@ -350,10 +365,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (typeof Browser.HistoryForget === "function") {
                     Browser.HistoryForget(effect.url);
                 }
-                const keeper = recorder.Get();
-                if (keeper != null && typeof keeper.forget === "function") {
-                    keeper.forget(effect.url);
-                }
+                forgetVisit(effect.url);
             } else if (effect.type === "navigate") {
                 if (effect.tab === address.NEW_TAB_ID) {
                     const targetSid = newTabTarget.sessionId;
@@ -711,14 +723,11 @@ module.exports = plugin.defineWindow((ctx) => {
             const liveFav = typeof tab.Favicon === "function" ? tab.Favicon() : null;
             const visit = `${url}\n${title}`;
             const visitWithIcon = `${visit}\n${liveFav || ""}`;
-            const keeper = recorder.Get();
             if (recorded[id] !== visit) {
                 const sameUrl = recordedUrl[id] === url;
                 recorded[id] = visit;
                 recordedUrl[id] = url;
-                if (keeper != null) {
-                    keeper.remember(url, title, liveFav);
-                }
+                rememberVisit(url, title, liveFav);
                 ensureAdopted();
                 if (sameUrl) {
                     if (typeof Browser.HistoryRetitle === "function") {
@@ -741,9 +750,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
             } else if (liveFav != null && liveFav !== "" && recorded[`icon:${id}`] !== visitWithIcon) {
                 recorded[`icon:${id}`] = visitWithIcon;
-                if (keeper != null) {
-                    keeper.remember(url, title, liveFav);
-                }
+                rememberVisit(url, title, liveFav);
             }
         }
         // Sync saved tabs for immediate restore & loading hold (`UP-100` `#65067`).
@@ -1018,10 +1025,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         } else if (what === "history.clear") {
             Popover.Close();
-            const keeper = recorder.Get();
-            if (keeper != null) {
-                keeper.clear();
-            }
+            clearVisits();
             // The list empties at once; a history the app could not clear is said, and the item
             // stays to try again (`panel.tsx` `history.clear.failed`). The web has only the list.
             if (typeof Browser.HistoryClear === "function" && Browser.HistoryClear() === false && App.Platform !== "web") {
@@ -2448,10 +2452,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (typeof Browser.HistoryClear === "function") {
             histOk = Browser.HistoryClear() === true;
         }
-        const keeper = recorder.Get();
-        if (keeper != null) {
-            keeper.clear();
-        }
+        clearVisits();
         clearing = false;
         if (!profOk) {
             clearNoticeText = I18n.T("settings.failed.clear");
