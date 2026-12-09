@@ -20,6 +20,7 @@ export type Checks = [
       | "auth"
       | "content-filter"
       | "provider"
+      | "invalid-output"
       | "timeout"
       | "network"
       | "unsupported"
@@ -51,10 +52,14 @@ export const narrowing = (details: AIErrorDetails) => {
       return [details.status, details.code]
     case "invalid-request":
       return [details.status, details.code, details.parameter]
+    case "invalid-output":
+      // @ts-expect-error output that doesn't decode is not retried, so it carries no `retryAfterMs`
+      details.retryAfterMs
+      return [details.status, details.code, details.route]
     case "timeout":
       // @ts-expect-error a timeout has no HTTP status
       details.status
-      return [details.timeoutMs]
+      return [details.scope, details.timeoutMs]
     case "network":
       // @ts-expect-error a connection failure has no HTTP status
       details.status
