@@ -68,6 +68,12 @@ impl PickerHost for App {
     fn picker_agent_enabled(&self) -> bool {
         self.settings.show_agent || self.subagent_page().is_some()
     }
+    fn picker_model_presets(&self) -> bool {
+        self.settings.model_presets()
+            && !self.narrow()
+            && !self.composer_ext.pickers.catalog.models.is_empty()
+            && self.composer_ext.pickers.has_paid_provider()
+    }
     fn picker_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)
     }

@@ -1,0 +1,216 @@
+//! Keyboard navigation and shortcuts inside the open model preset menu
+//! (`packages/app/src/providers/models/preset-menu.tsx` `onKeyDown`, `opencode#69456`).
+
+use rune::{Key, KeyEvent, Tx};
+
+use super::actions::{
+    apply_preset, flip_speed, move_highlight, next_provider, open_speeds, remove_active_preset,
+    reorder_active_preset, set_effort, set_speed, set_view, toggle_favorite_row,
+};
+use super::state::{Entry, PresetView, active_row, effective_view, entries};
+use super::{effort_scale, ordered_speeds, step_effort};
+use crate::pickers::{PickerHost, menu};
+
+fn is_mod(ev: &KeyEvent) -> bool {
+    if cfg!(target_os = "macos") {
+        ev.mods.cmd && !ev.mods.ctrl
+    } else {
+        ev.mods.ctrl && !ev.mods.cmd
+    }
+}
+
+fn letter_key(ev: &KeyEvent, target: char) -> bool {
+    let lower = target.to_ascii_lowercase();
+    match &ev.key {
+        Key::Command(c) => c.to_ascii_lowercase() == lower,
+        Key::Text(t) => t.len() == 1 && t.as_bytes()[0].to_ascii_lowercase() == lower as u8,
+        _ => false,
+    }
+}
+
+fn digit_key(ev: &KeyEvent) -> Option<usize> {
+    let ch = match &ev.key {
+        Key::Command(c) => Some(*c),
+        Key::Text(t) if t.len() == 1 => t.chars().next(),
+        _ => None,
+    }?;
+    ('1'..='9').contains(&ch).then(|| (ch as u8 - b'0') as usize)
+}
+
+/// Handles a key press while the experimental model preset menu is open.
+pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.pickers().search.is_composing() {
+        return false;
+    }
+    let mod_down = is_mod(ev);
+    let any_mod = ev.mods.cmd || ev.mods.ctrl || ev.mods.alt;
+
+    // The model command closes the menu it opened.
+    if crate::keymap::Bind::Model.matches_tx(ev, tx) {
+        s.close_picker_with(menu::CloseReason::Escape, tx);
+        return true;
+    }
+
+    // While the speed submenu is open, arrows, Enter, and Escape stay in it.
+    if let Some(speed_idx) = s.pickers().preset_menu.speeds_open
+        && !mod_down
+        && !ev.mods.alt
+    {
+        let speeds = active_row(s).map(|row| ordered_speeds(&s.pickers().speeds_for(&row.model.key)));
+        if let Some(speeds) = speeds {
+            match ev.key {
+                Key::Down | Key::Up => {
+                    let delta = if ev.key == Key::Down { 1i32 } else { -1i32 };
+                    let next = (speed_idx as i32 + delta).clamp(0, (speeds.len().saturating_sub(1)) as i32) as usize;
+                    s.pickers_mut().preset_menu.speeds_open = Some(next);
+                    return true;
+                }
+                Key::Enter => {
+                    let chosen = speeds.get(speed_idx).cloned().flatten();
+                    set_speed(s, chosen, false);
+                    return true;
+                }
+                Key::Escape => {
+                    open_speeds(s, false);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Mod+1..9 picks the numbered row and closes immediately.
+    if mod_down
+        && !ev.mods.alt
+        && !ev.mods.shift
+        && let Some(num) = digit_key(ev)
+    {
+        let picked = entries(s).into_iter().find_map(|entry| match entry {
+            Entry::Row { row, number: Some(n), .. } if n == num => Some(row.preset),
+            _ => None,
+        });
+        if let Some(preset) = picked {
+            apply_preset(s, &preset);
+            s.close_picker_with(menu::CloseReason::Picked, tx);
+        }
+        return true;
+    }
+
+    // Mod+Enter toggles between Favorites and All views.
+    if mod_down && !ev.mods.alt && !ev.mods.shift && ev.key == Key::Enter {
+        let next = if effective_view(s.pickers()) == PresetView::All {
+            PresetView::Presets
+        } else {
+            PresetView::All
+        };
+        set_view(s, next, tx);
+        return true;
+    }
+
+    // Mod+F stars or unstars the active row.
+    if mod_down && !ev.mods.alt && !ev.mods.shift && letter_key(ev, 'f') {
+        let active_id = active_row(s).map(|r| r.id);
+        if let Some(id) = active_id {
+            toggle_favorite_row(s, &id);
+        }
+        return true;
+    }
+
+    // Alt+Up / Alt+Down reorders a preset within its account group.
+    if ev.mods.alt && !mod_down && matches!(ev.key, Key::Up | Key::Down) {
+        let delta = if ev.key == Key::Down { 1 } else { -1 };
+        reorder_active_preset(s, delta, tx);
+        return true;
+    }
+
+    // Alt+F toggles fast speed; Alt+Shift+F opens/closes the speed submenu.
+    if ev.mods.alt && !mod_down && letter_key(ev, 'f') {
+        if ev.mods.shift {
+            let was_open = s.pickers().preset_menu.speeds_open.is_some();
+            open_speeds(s, !was_open);
+        } else {
+            flip_speed(s, false);
+        }
+        return true;
+    }
+
+    if any_mod {
+        return false;
+    }
+
+    // Escape clears a search query first, before closing the menu.
+    if ev.key == Key::Escape {
+        if !s.pickers().search.text.is_empty() {
+            let pk = s.pickers_mut();
+            pk.search.text.clear();
+            pk.search.set_selection(0, 0);
+            pk.preset_menu.active.clear();
+            pk.preset_menu.speeds_open = None;
+            tx.scroll_to_y("model-presets-scroll", 0.0);
+        } else {
+            s.close_picker_with(menu::CloseReason::Escape, tx);
+        }
+        return true;
+    }
+
+    if matches!(ev.key, Key::Down | Key::Up) {
+        let delta = if ev.key == Key::Down { 1 } else { -1 };
+        move_highlight(s, delta, tx);
+        return true;
+    }
+
+    if ev.key == Key::Enter {
+        let preset = if s.pickers().search.preedit().is_none() {
+            active_row(s).map(|r| r.preset)
+        } else {
+            None
+        };
+        if let Some(preset) = preset {
+            apply_preset(s, &preset);
+            s.close_picker_with(menu::CloseReason::Picked, tx);
+        }
+        return true;
+    }
+
+    // Tab cycles the provider serving the active preset row.
+    if ev.key == Key::Tab {
+        if !ev.mods.shift {
+            next_provider(s);
+        }
+        return true;
+    }
+
+    // Left/Right step effort when the search caret is at the edge it points toward (RTL-aware).
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
+    let up = if rtl { Key::Left } else { Key::Right };
+    let down = if rtl { Key::Right } else { Key::Left };
+    if ev.key == up || ev.key == down {
+        let search = &s.pickers().search;
+        let len = search.text.len();
+        let at_end = search.anchor == len && search.focus == len;
+        let at_start = search.anchor == 0 && search.focus == 0;
+        if (ev.key == up && at_end) || (ev.key == down && at_start) {
+            let delta = if ev.key == up { 1 } else { -1 };
+            let stepped = active_row(s).and_then(|row| {
+                let scale = effort_scale(row.model.variants.iter().map(String::as_str));
+                let next = step_effort(&scale, &row.model.variants, row.preset.variant.as_deref(), delta);
+                (next != row.preset.variant).then_some(next)
+            });
+            if let Some(next) = stepped {
+                set_effort(s, next, false);
+            }
+            return true;
+        }
+    }
+
+    // Backspace with empty search in Favorites removes the active preset.
+    if ev.key == Key::Backspace
+        && s.pickers().search.text.is_empty()
+        && effective_view(s.pickers()) == PresetView::Presets
+    {
+        remove_active_preset(s);
+        return true;
+    }
+
+    false
+}

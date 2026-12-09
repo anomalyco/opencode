@@ -122,6 +122,15 @@ pub const PREFERENCES: &[PreferenceRow] = &[
     .keywords("media images video audio gallery screenshots timeline transcript"),
     PreferenceRow::switch(
         PreferencePage::Experimental,
+        PreferenceKey::new("settings-model-presets", "model-presets-switch"),
+        key!("settings.experimental.row.modelPresets.title"),
+        key!("settings.experimental.row.modelPresets.description"),
+        Settings::model_presets,
+        |x, on| x.model_presets = Some(on),
+    )
+    .keywords("model picker selector presets effort variant speed fast provider loadout"),
+    PreferenceRow::switch(
+        PreferencePage::Experimental,
         PreferenceKey::new("settings-model-roles", "model-roles-switch"),
         key!("settings.experimental.row.modelRoles.title"),
         key!("settings.experimental.row.modelRoles.description"),

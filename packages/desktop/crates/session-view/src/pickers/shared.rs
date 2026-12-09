@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
-use opencode_kit::model::{Model, ModelRef};
+use opencode_kit::model::{Model, ModelPromotion, ModelRef, ModelSpeed};
 use serde_json::Value;
 
 const META_HAS_LIMIT: u8 = 1 << 0;
@@ -55,6 +55,14 @@ pub(super) struct ParsedModels {
     paid_len: usize,
     /// `content_id` of `Providers` whose names are currently baked into `models[*].group`.
     pub(super) providers_cid: u64,
+    /// Speed metadata (`experimental.speed`) by `provider:id`.
+    speeds: HashMap<Box<str>, ModelSpeed>,
+    /// Indices into `models` of speed-variant models grouped by their base `provider:base_id`.
+    speeds_by_base: HashMap<Box<str>, Vec<u32>>,
+    /// Promotion metadata (`experimental.promotion`) by `provider:id`.
+    promotions: HashMap<Box<str>, ModelPromotion>,
+    /// Model family strings (`family`) by `provider:id`, used for maker icons.
+    families: HashMap<Box<str>, Arc<str>>,
 }
 
 fn cmp_key_parts(key: &str, provider: &str, id: &str) -> Ordering {
@@ -103,6 +111,10 @@ impl ParsedModels {
             input_costs_len: 0,
             paid_len: 0,
             providers_cid,
+            speeds: HashMap::new(),
+            speeds_by_base: HashMap::new(),
+            promotions: HashMap::new(),
+            families: HashMap::new(),
         };
         out.rebuild_index(None);
         out
@@ -111,7 +123,76 @@ impl ParsedModels {
     pub(super) fn from_models_with_limits(models: Vec<Model>, raw_models: &Value, providers_cid: u64) -> Self {
         let mut out = Self::from_models(models, providers_cid);
         out.accumulate_limits(raw_models);
+        out.accumulate_extras(raw_models);
         out
+    }
+
+    /// Reads `experimental.speed`, `experimental.promotion`, and `family` from raw `/api/model`
+    /// or fixture JSON, then flags each speed-variant model whose base exists in `self.models`.
+    fn accumulate_extras(&mut self, models: &Value) {
+        let mut family_pool: HashMap<&str, Arc<str>> = HashMap::new();
+        for m in models.as_array().into_iter().flatten() {
+            let Some(id) = m["id"].as_str() else { continue };
+            let provider = m["providerID"].as_str().or(m["provider"].as_str()).unwrap_or("");
+            let sp = if m["experimental"]["speed"].is_object() { &m["experimental"]["speed"] } else { &m["speed"] };
+            if let (Some(base), Some(sid)) = (
+                sp["base"].as_str().filter(|s| !s.is_empty()),
+                sp["id"].as_str().filter(|s| !s.is_empty()),
+            ) {
+                let key: Box<str> = format!("{provider}:{id}").into_boxed_str();
+                self.speeds.insert(key, ModelSpeed {
+                    base: base.to_owned(),
+                    id: sid.to_owned(),
+                    faster: sp["faster"].as_bool().unwrap_or(false),
+                });
+            }
+            let pr = if m["experimental"]["promotion"].is_object() { &m["experimental"]["promotion"] } else { &m["promotion"] };
+            if let (Some(factor), Some(until)) = (pr["factor"].as_f64(), pr["until"].as_str().filter(|s| !s.is_empty())) {
+                let key: Box<str> = format!("{provider}:{id}").into_boxed_str();
+                self.promotions.insert(key, ModelPromotion { factor, until: until.to_owned() });
+            }
+            if let Some(fam) = m["family"].as_str().filter(|s| !s.is_empty()) {
+                let shared = family_pool.get(fam).cloned().unwrap_or_else(|| {
+                    let s: Arc<str> = Arc::from(fam);
+                    family_pool.insert(fam, Arc::clone(&s));
+                    s
+                });
+                let key: Box<str> = format!("{provider}:{id}").into_boxed_str();
+                self.families.insert(key, shared);
+            }
+        }
+        self.speeds.shrink_to_fit();
+        self.promotions.shrink_to_fit();
+        self.families.shrink_to_fit();
+        self.rebuild_speed_index();
+    }
+
+    fn rebuild_speed_index(&mut self) {
+        self.speeds_by_base.clear();
+        for m in &mut self.models {
+            m.is_speed = false;
+        }
+        if self.speeds.is_empty() {
+            return;
+        }
+        let mut hits: Vec<(usize, Box<str>)> = Vec::new();
+        for (idx, m) in self.models.iter().enumerate() {
+            let Some(sp) = self.speeds.get(m.key.as_ref()) else { continue };
+            if self
+                .by_key
+                .binary_search_by(|&i| cmp_key_parts(&self.models[i as usize].key, &m.provider, &sp.base))
+                .is_ok()
+            {
+                hits.push((idx, format!("{}:{}", m.provider, sp.base).into_boxed_str()));
+            }
+        }
+        for (idx, base_key) in hits {
+            self.models[idx].is_speed = true;
+            if let Ok(u) = u32::try_from(idx) {
+                self.speeds_by_base.entry(base_key).or_default().push(u);
+            }
+        }
+        self.speeds_by_base.shrink_to_fit();
     }
 
     pub(super) fn mutate_models(&mut self, f: impl FnOnce(&mut Vec<Model>)) {
@@ -172,6 +253,7 @@ impl ParsedModels {
             self.meta = next_meta;
         }
         self.recount_meta();
+        self.rebuild_speed_index();
     }
 
     pub(super) fn accumulate_limits(&mut self, models: &Value) {
@@ -333,6 +415,55 @@ impl<'a> IntoIterator for &'a SharedModels {
     type IntoIter = std::slice::Iter<'a, Model>;
     #[inline]
     fn into_iter(self) -> Self::IntoIter { self.0.models.iter() }
+}
+
+impl SharedModels {
+    /// Looks up a model by `provider:id` key in O(log N) time.
+    #[inline]
+    pub fn find_key(&self, key: &str) -> Option<&Model> {
+        self.0
+            .by_key
+            .binary_search_by(|&idx| self.0.models[idx as usize].key.as_ref().cmp(key))
+            .ok()
+            .map(|pos| &self.0.models[self.0.by_key[pos] as usize])
+    }
+
+    /// Looks up a model by `(provider, id)` in O(log N) time without allocating.
+    #[inline]
+    pub fn find_ref(&self, provider: &str, id: &str) -> Option<&Model> {
+        self.0
+            .by_key
+            .binary_search_by(|&idx| cmp_key_parts(&self.0.models[idx as usize].key, provider, id))
+            .ok()
+            .map(|pos| &self.0.models[self.0.by_key[pos] as usize])
+    }
+
+    /// Speed metadata (`experimental.speed`) for `key`, if any.
+    #[inline]
+    pub fn speed(&self, key: &str) -> Option<&ModelSpeed> {
+        self.0.speeds.get(key)
+    }
+
+    /// Speed-variant models registered under standard model `base_key` (`provider:base_id`).
+    pub fn speeds_for_base(&self, base_key: &str) -> Vec<&Model> {
+        self.0
+            .speeds_by_base
+            .get(base_key)
+            .map(|list| list.iter().filter_map(|&i| self.0.models.get(i as usize)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Temporary promotion (`experimental.promotion`) for `key`, if any.
+    #[inline]
+    pub fn promotion(&self, key: &str) -> Option<&ModelPromotion> {
+        self.0.promotions.get(key)
+    }
+
+    /// Model family string for `key`, if known.
+    #[inline]
+    pub fn family(&self, key: &str) -> Option<&str> {
+        self.0.families.get(key).map(AsRef::as_ref)
+    }
 }
 
 /// Zero-map view of per-model context limits backed by the shared [`SharedModels`] `Arc`.

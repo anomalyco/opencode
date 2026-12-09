@@ -212,6 +212,7 @@ impl super::Pickers {
     fn manage_sections(&self) -> Vec<ManageSection<'_>> {
         let query = self.manage.as_ref().map_or("", |m| m.search.text.as_str()).trim().to_owned();
         let mut models: Vec<&Model> = self.catalog.models.iter()
+            .filter(|m| !m.is_speed)
             .filter(|m| query.is_empty() || search::score(&query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
             .collect();
         models.sort_by(|a, b| host::provider_rank(a).cmp(&host::provider_rank(b)).then_with(|| super::order::newest_first(a, b)));
@@ -323,7 +324,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             // `packages/app/src/providers/models/manage.tsx:34-40`: toggling a section's visibility
             // scopes strictly to that provider's paid (`free == false`) or free (`free == true`) models.
             let keys = pk.catalog.models.iter()
-                .filter(|x| x.provider == sec.provider_id && x.free == sec.free)
+                .filter(|x| !x.is_speed && x.provider == sec.provider_id && x.free == sec.free)
                 .map(|x| x.key.to_string())
                 .collect();
             (menu.active, keys)

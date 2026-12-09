@@ -22,6 +22,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     }
     match s.pickers().open() {
         None => super::manage::layer(s, p),
+        Some(Kind::Model) if s.picker_model_presets() => super::presets::view::layer(s, p),
         Some(Kind::Model) => super::dialog::layer(s, p),
         // Kobalte's non-modal menu (`modal={false}`, `editor.tsx:1152`) dismisses on an outside
         // `pointerdown` and leaves focus where that press landed (`outside.interacted`).
@@ -89,7 +90,7 @@ pub fn caret_for(k: &rune_knobs::Knobs, kind: Kind, chevron: bool) -> crate::kno
         return crate::knobs::Caret::Never;
     }
     match kind {
-        Kind::Agent | Kind::Model | Kind::Effort => crate::knobs::Caret::from_knob(k.get(&crate::knobs::CARET)),
+        Kind::Agent | Kind::Model | Kind::Effort | Kind::Speed => crate::knobs::Caret::from_knob(k.get(&crate::knobs::CARET)),
         Kind::Project => crate::knobs::Caret::Always,
     }
 }
@@ -213,7 +214,7 @@ fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
             Kind::Agent => Some(opencode_ui::keymap::Bind::Agent),
             Kind::Model => Some(opencode_ui::keymap::Bind::Model),
             Kind::Effort => Some(opencode_ui::keymap::Bind::Variant),
-            Kind::Project => None,
+            Kind::Speed | Kind::Project => None,
         } {
             button = button.help_keys(bind.keycaps());
         }
@@ -279,14 +280,31 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     if s.picker_show_agent() {
         out.push(trigger(s, p, Kind::Agent, &capitalize(&selected.agent), p.muted, true));
     }
-    let name = s.pickers().model_name(&model);
-    let provider = s.pickers().provider_label(&model);
-    let badge = model_trigger_badge(s, &model.key());
-    out.push(model_trigger(s, p, &model, provider.as_deref(), &name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), true).shrink().min_w(0.0));
-    if s.has_effort() {
-        out.push(effort_trigger(s, p, &model.variant, true));
+    if s.picker_model_presets() {
+        out.push(super::presets::view::trigger(s, p, true).shrink().min_w(0.0));
+    } else {
+        let name = s.pickers().model_name(&model);
+        let provider = s.pickers().provider_label(&model);
+        let badge = model_trigger_badge(s, &model.key());
+        out.push(model_trigger(s, p, &model, provider.as_deref(), &name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), true).shrink().min_w(0.0));
+        if s.has_effort() {
+            out.push(effort_trigger(s, p, &model.variant, true));
+        }
+        if let Some(sp) = speed_trigger(s, p, true) {
+            out.push(sp);
+        }
     }
     out
+}
+
+/// The speed's button when the preset menu is off and a non-standard speed is active
+/// (`packages/app/src/composer/editor/editor.tsx:613-625`, `opencode#69456`).
+pub fn speed_trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> Option<El> {
+    if !s.has_speeds() {
+        return None;
+    }
+    let speed = s.current_speed()?;
+    Some(trigger(s, p, Kind::Speed, &speed, p.muted, chevron))
 }
 
 /// The effort's button. "Default", the absence of a choice, shows only while the pointer is
@@ -319,7 +337,7 @@ pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
         // agent menu is as wide as its longest option, with 24 pt before the check.
         Kind::Agent => hug(24.0),
         // `min-width: 160px` (`packages/ui/src/navigation/menu/menu.css`), wider for a longer option.
-        Kind::Effort | Kind::Model => hug(MENU.gap).max(160.0),
+        Kind::Effort | Kind::Speed | Kind::Model => hug(MENU.gap).max(160.0),
     };
     let mut menu = pop::surface::<S>(p, MENU, format!("picker-{}", kind.key()), kind.choose_label())
         .w(width)

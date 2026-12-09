@@ -313,6 +313,22 @@ impl session_view::TimelineHost for App {
     fn model_name(&self, model: &opencode_kit::model::ModelRef) -> String {
         self.composer_ext.pickers.model_name(model)
     }
+    fn model_speed_switch(
+        &self,
+        model: &opencode_kit::model::ModelRef,
+        previous: &opencode_kit::model::ModelRef,
+    ) -> Option<Option<String>> {
+        if previous.provider != model.provider || previous.id == model.id {
+            return None;
+        }
+        let pk = &self.composer_ext.pickers;
+        let cur_key = model.key();
+        let prev_key = previous.key();
+        pk.catalog.models.find_key(&cur_key)?;
+        pk.catalog.models.find_key(&prev_key)?;
+        (pk.standard_key(&prev_key) == pk.standard_key(&cur_key))
+            .then(|| pk.speed_of(&cur_key).map(str::to_owned))
+    }
     fn tool_row_action(&self, p: &palette::Pal, session: &str, call: &session_view::tools::Call) -> Option<rune::El> {
         tool_open::action(self, p, session, call)
     }

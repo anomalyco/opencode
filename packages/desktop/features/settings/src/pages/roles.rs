@@ -293,7 +293,7 @@ fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_
         .item(Item::new("", default_label.to_owned()).checked(current.is_empty()));
 
     // Allow picking any connected model for title generation or subagents, even ones hidden from the primary coding picker.
-    let mut models: Vec<&Model> = s.models().iter().collect();
+    let mut models: Vec<&Model> = s.models().iter().filter(|m| !m.is_speed).collect();
     let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
         Some(at) => (at, String::new()),
         None => (POPULAR.len(), m.group.to_lowercase()),

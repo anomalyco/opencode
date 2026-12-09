@@ -403,6 +403,11 @@ pub trait TimelineHost: Sized + 'static {
             model.id.clone()
         }
     }
+    /// If switching from `previous` to `model` is a speed change on the same base model, returns
+    /// `Some(Some(speed_id))` for a named speed or `Some(None)` for standard speed (`opencode#69456`).
+    fn model_speed_switch(&self, _model: &ModelRef, _previous: &ModelRef) -> Option<Option<String>> {
+        None
+    }
     /// A button beside call `call`'s row in session `session`: it opens what the call touched in
     /// the host's side panel (a read file at its lines); `None` for none. A press on the row
     /// itself opens the call inline. Rest its glyph hidden with `group_opacity(0.0, 1.0)`, so it

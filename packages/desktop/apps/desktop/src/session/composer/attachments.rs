@@ -154,6 +154,47 @@ impl Feature<App> for ComposerInputFeature {
             .bind_id(Bind::Variant.id())
             .when(|s| s.has_composer() && s.has_effort()),
         );
+        fn run_preset<const N: usize>(s: &mut App, _: &mut Tx) {
+            session_view::pickers::presets::actions::switch_to_slot(s, N);
+        }
+        fn has_preset<const N: usize>(s: &App) -> bool {
+            s.has_composer()
+                && s.picker_model_presets()
+                && session_view::pickers::presets::state::valid_presets(s).len() >= N
+        }
+        builder.add_command(CommandEntry::<App>::new("model.preset.1", "Switch to favorite 1", crate::commands::order::MODEL_PRESET_1, run_preset::<1>).describe("Use favorite 1 at the effort and speed saved with it").keybind("alt+1").section("models").when(has_preset::<1>));
+        builder.add_command(CommandEntry::<App>::new("model.preset.2", "Switch to favorite 2", crate::commands::order::MODEL_PRESET_2, run_preset::<2>).describe("Use favorite 2 at the effort and speed saved with it").keybind("alt+2").section("models").when(has_preset::<2>));
+        builder.add_command(CommandEntry::<App>::new("model.preset.3", "Switch to favorite 3", crate::commands::order::MODEL_PRESET_3, run_preset::<3>).describe("Use favorite 3 at the effort and speed saved with it").keybind("alt+3").section("models").when(has_preset::<3>));
+        builder.add_command(CommandEntry::<App>::new("model.preset.4", "Switch to favorite 4", crate::commands::order::MODEL_PRESET_4, run_preset::<4>).describe("Use favorite 4 at the effort and speed saved with it").keybind("alt+4").section("models").when(has_preset::<4>));
+        builder.add_command(CommandEntry::<App>::new("model.preset.5", "Switch to favorite 5", crate::commands::order::MODEL_PRESET_5, run_preset::<5>).describe("Use favorite 5 at the effort and speed saved with it").keybind("alt+5").section("models").when(has_preset::<5>));
+        builder.add_command(CommandEntry::<App>::new("model.preset.6", "Switch to favorite 6", crate::commands::order::MODEL_PRESET_6, run_preset::<6>).describe("Use favorite 6 at the effort and speed saved with it").keybind("alt+6").section("models").when(has_preset::<6>));
+        builder.add_command(CommandEntry::<App>::new("model.preset.7", "Switch to favorite 7", crate::commands::order::MODEL_PRESET_7, run_preset::<7>).describe("Use favorite 7 at the effort and speed saved with it").keybind("alt+7").section("models").when(has_preset::<7>));
+        builder.add_command(CommandEntry::<App>::new("model.preset.8", "Switch to favorite 8", crate::commands::order::MODEL_PRESET_8, run_preset::<8>).describe("Use favorite 8 at the effort and speed saved with it").keybind("alt+8").section("models").when(has_preset::<8>));
+        builder.add_command(CommandEntry::<App>::new("model.preset.9", "Switch to favorite 9", crate::commands::order::MODEL_PRESET_9, run_preset::<9>).describe("Use favorite 9 at the effort and speed saved with it").keybind("alt+9").section("models").when(has_preset::<9>));
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "model.speed.fast",
+                opencode_i18n::key!("command.model.speed.fast"),
+                crate::commands::order::MODEL_SPEED_FAST,
+                |s, _| s.toggle_fast_speed(),
+            )
+            .describe(opencode_i18n::key!("command.model.speed.fast.description"))
+            .slash("fast")
+            .section("models")
+            .when(|s| s.has_composer() && s.picker_model_presets() && s.has_faster_speed()),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "model.speed.cycle",
+                opencode_i18n::key!("command.model.speed.cycle"),
+                crate::commands::order::MODEL_SPEED_CYCLE,
+                |s, tx| s.cycle_picker(Kind::Speed, false, tx),
+            )
+            .describe(opencode_i18n::key!("command.model.speed.cycle.description"))
+            .slash("speed")
+            .section("models")
+            .when(|s| s.has_composer() && s.has_speeds()),
+        );
         // Offered whenever agent switching is on (`settings.show_agent` or a subagent page), even while `Build`
         // hides with no custom agents, so ⌘. and `/agent` can still switch to `Plan` (`composer/commands.tsx:145-161`).
         builder.add_command(

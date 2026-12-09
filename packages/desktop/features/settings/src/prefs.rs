@@ -257,6 +257,12 @@ impl crate::Settings {
         self.transcript_media.unwrap_or(false)
     }
 
+    /// Experimental › Model favorites (`general.modelPresets`, `opencode#69456`): composer preset
+    /// menu replacing the model dialog on wider screens (off by default).
+    pub fn model_presets(&self) -> bool {
+        self.model_presets.unwrap_or(false)
+    }
+
     /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›
     /// Roles page for subagent and background task models (off by default).
     pub fn model_roles(&self) -> bool {

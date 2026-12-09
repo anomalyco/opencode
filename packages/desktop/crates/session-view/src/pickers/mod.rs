@@ -24,6 +24,7 @@ pub use opencode_ui::provider_mark as mark;
 pub mod menu;
 mod order;
 pub mod prefs;
+pub mod presets;
 pub mod provider_box;
 pub use opencode_search::model_search as search;
 mod shared;
@@ -48,6 +49,7 @@ pub use go_meter::{GoMeterStatus, GoRow, GoUsage, GoWindow, GoWindowKind};
 pub use host::PickerHost;
 pub use hover::ModelHover;
 pub use prefs::ModelPrefs;
+pub use presets::store::ModelPresetsStore;
 pub use shared::{
     SharedAgentModels, SharedAgents, SharedModelInputCosts, SharedModelLimits, SharedModelPaid,
     SharedModels, SharedProviderIntegrations, SharedProviderOrder, SharedProviders,
@@ -55,7 +57,7 @@ pub use shared::{
 pub use workspace::{CONSOLE_INTEGRATION, WorkspaceAccount, WorkspaceHeaderInfo, WorkspaceRole};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Agent, Model, Effort, Project }
+pub enum Kind { Agent, Model, Effort, Speed, Project }
 
 pub const ADD_PROJECT_KEY: &str = "+add";
 
@@ -76,15 +78,16 @@ impl ModelAction {
 
 impl Kind {
     pub fn key(self) -> &'static str {
-        match self { Self::Agent => "agent", Self::Model => "model", Self::Effort => "effort", Self::Project => "project" }
+        match self { Self::Agent => "agent", Self::Model => "model", Self::Effort => "effort", Self::Speed => "speed", Self::Project => "project" }
     }
 
-    /// Its trigger's and menu's name: Choose model, Choose agent, Choose model variant.
+    /// Its trigger's and menu's name: Choose model, Choose agent, Choose model variant, Choose model speed.
     pub fn choose_label(self) -> &'static str {
         match self {
             Self::Agent => opencode_i18n::t!("ui.promptInput.chooseAgent"),
             Self::Model => opencode_i18n::t!("ui.promptInput.chooseModel"),
             Self::Effort => opencode_i18n::t!("ui.promptInput.chooseVariant"),
+            Self::Speed => opencode_i18n::t!("ui.promptInput.chooseSpeed"),
             Self::Project => opencode_i18n::t!("session.new.project.trigger.tooltip"),
         }
     }
@@ -238,6 +241,10 @@ pub struct PickersState {
     /// pointer lights in them.
     pub hover: hover::Hover,
     pub prefs: ModelPrefs,
+    /// Saved presets for the experimental model preset menu (`model.presets`).
+    pub presets_store: ModelPresetsStore,
+    /// Open state of the experimental model preset menu.
+    pub preset_menu: presets::state::PresetMenuState,
     /// Manage models, while it's open.
     pub manage: Option<manage::Manage>,
     /// Whether the pointer is currently over the composer box (used to reveal the default effort
@@ -391,6 +398,7 @@ impl Pickers {
                         Model::inputs_from_flags(has("text"), has("image"), has("pdf"), has("audio"), has("video"))
                     },
                     tools: v["capabilities"]["tools"].as_bool().unwrap_or(false),
+                    is_speed: false,
                 }
             }).collect();
             cat.set_models_arc(Arc::new(shared::ParsedModels::from_models_with_limits(parsed, &fixture["models"], 0)));
@@ -550,8 +558,60 @@ impl Pickers {
         AttachmentInput { image, pdf }
     }
 
+    /// The standard catalog key (`provider:base_id`) standing in for `key` when `key` is a speed variant.
+    pub fn standard_key(&self, key: &str) -> String {
+        if let Some(sp) = self.catalog.models.speed(key)
+            && let Some((prov, _)) = key.split_once(':')
+            && let Some(base) = self.catalog.models.find_ref(prov, &sp.base)
+        {
+            return base.key.to_string();
+        }
+        key.to_owned()
+    }
+
+    /// The speed ID `key` runs at, or `None` for its standard speed.
+    pub fn speed_of(&self, key: &str) -> Option<&str> {
+        let sp = self.catalog.models.speed(key)?;
+        let (prov, _) = key.split_once(':')?;
+        self.catalog.models.find_ref(prov, &sp.base)?;
+        Some(sp.id.as_str())
+    }
+
+    /// Non-standard speeds offered for `key` (and its base model), with price factor and promotion.
+    pub fn speeds_for(&self, key: &str) -> Vec<presets::Speed> {
+        let base_key = self.standard_key(key);
+        let base_cost = self.catalog.input_costs.get(&base_key).copied().filter(|&c| c > 0.0);
+        self.catalog.models.speeds_for_base(&base_key).into_iter().filter_map(|item| {
+            let sp = self.catalog.models.speed(&item.key)?;
+            let factor = base_cost.zip(self.catalog.input_costs.get(item.key.as_ref()).copied().filter(|&c| c > 0.0)).map(|(b, c)| c / b);
+            Some(presets::Speed { id: sp.id.clone(), faster: sp.faster, factor, promotion: self.catalog.models.promotion(&item.key).cloned() })
+        }).collect()
+    }
+
+    /// Resolves `key` at `speed` (`None` for standard) to its catalog `provider:id` key.
+    pub fn speed_model_key(&self, key: &str, speed: Option<&str>) -> Option<String> {
+        let base_key = self.standard_key(key);
+        let Some(target) = speed else { return Some(base_key); };
+        self.catalog.models.speeds_for_base(&base_key).into_iter()
+            .find(|item| self.catalog.models.speed(&item.key).is_some_and(|sp| sp.id == target))
+            .map(|item| item.key.to_string())
+    }
+
+    /// Applies the speed last remembered for `key` when `key` itself is not a speed variant.
+    pub fn remembered_speed_key(&self, key: &str) -> String {
+        if self.speed_of(key).is_some() { return key.to_owned(); }
+        self.prefs.speed(key).and_then(|sp| self.speed_model_key(key, Some(sp))).unwrap_or_else(|| key.to_owned())
+    }
+
+    /// Speed a favorite was originally starred at (for legacy speed-variant favorites).
+    pub fn favorite_speed(&self, std_key: &str) -> Option<String> {
+        self.prefs.favorites.iter().find(|k| self.standard_key(k) == std_key)
+            .and_then(|saved| self.speed_of(saved)).map(str::to_owned)
+    }
+
     pub fn model_name(&self, m: &ModelRef) -> String {
-        self.catalog.models.iter().find(|x| x.id == m.id && x.provider == m.provider).map_or_else(|| m.display(), |x| x.name.clone())
+        let std_key = self.standard_key(&m.key());
+        self.catalog.models.find_key(&std_key).map_or_else(|| m.display(), |x| x.name.clone())
     }
 
     /// The provider before the model's name in the composer (`composerProviderName`): its
@@ -640,6 +700,7 @@ fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -
             provider,
             name,
             variants,
+            is_speed: false,
         }
     }).collect()
 }

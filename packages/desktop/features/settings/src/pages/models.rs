@@ -185,6 +185,7 @@ fn groups(s: &dyn SettingsHost) -> Vec<(String, Vec<&Model>)> {
     let mut models: Vec<&Model> = s
         .models()
         .iter()
+        .filter(|m| !m.is_speed)
         .filter(|m| query.is_empty() || opencode_search::model_search::score(&query, &[m.group.as_ref(), m.name.as_str(), m.id.as_str()]).is_some())
         .collect();
     let rank = |m: &Model| match POPULAR.iter().position(|p| *p == m.provider) {
@@ -268,7 +269,7 @@ fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bo
     let keys: Vec<String> = s
         .models()
         .iter()
-        .filter(|m| m.provider == provider && m.free == free)
+        .filter(|m| !m.is_speed && m.provider == provider && m.free == free)
         .map(|m| m.key.to_string())
         .collect();
     for key in keys {

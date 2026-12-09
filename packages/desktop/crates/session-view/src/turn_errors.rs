@@ -486,11 +486,22 @@ fn switched_divider<S: TimelineHost>(
             })
             .or(own_previous);
         let variant_only = previous.is_some_and(|x| x.provider == model.provider && x.id == model.id);
+        let speed_switch = if variant_only {
+            None
+        } else {
+            previous.and_then(|prev| s.model_speed_switch(model, prev))
+        };
         let (label, variant) = if variant_only {
             let label = if is_default_effort(&model.variant) {
                 opencode_i18n::t!("rune.notice.effortDefault").to_owned()
             } else {
                 opencode_i18n::t!("rune.notice.effortSwitched", effort = effort_label(&model.variant))
+            };
+            (label, None)
+        } else if let Some(speed) = speed_switch {
+            let label = match speed {
+                Some(id) => opencode_i18n::t!("ui.sessionTimeline.notice.speedSwitched", speed = id),
+                None => opencode_i18n::t!("ui.sessionTimeline.notice.speedStandard").to_owned(),
             };
             (label, None)
         } else {

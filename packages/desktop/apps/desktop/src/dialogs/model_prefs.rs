@@ -4,13 +4,22 @@
 //! never writes them back, as it never writes tabs, drafts or settings; the harness standing in
 //! for one (`--harness-writes`) saves them into its own root, as a window does.
 
-pub use session_view::pickers::ModelPrefs;
+pub use session_view::pickers::{ModelPrefs, ModelPresetsStore};
 
 pub fn load() -> ModelPrefs {
     let v = crate::storage::json("opencode.global.dat", "model").unwrap_or_default();
     ModelPrefs::from_json(&v, crate::attended().then_some(write as fn(String)))
 }
 
+pub fn load_presets() -> ModelPresetsStore {
+    let v = crate::storage::json("opencode.global.dat", "model.presets").unwrap_or_default();
+    ModelPresetsStore::from_json(&v, crate::attended().then_some(write_presets as fn(String)))
+}
+
 fn write(body: String) {
     crate::storage::set("opencode.global.dat", "model", body);
+}
+
+fn write_presets(body: String) {
+    crate::storage::set("opencode.global.dat", "model.presets", body);
 }

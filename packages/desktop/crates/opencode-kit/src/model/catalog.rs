@@ -184,6 +184,25 @@ pub struct Model {
     /// bitmask, and whether it calls tools: the flyout's summary under its efforts (`details.tsx:32-43`).
     pub inputs: ModelInputs,
     pub tools: bool,
+    /// True when this entry is another catalog model served faster or slower (`experimental.speed`),
+    /// so model lists and settings show the base model once instead of listing speeds separately.
+    pub is_speed: bool,
+}
+
+/// A model that is another model (`base`) served faster or slower (`experimental.speed`, `opencode#69456`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ModelSpeed {
+    pub base: String,
+    pub id: String,
+    pub faster: bool,
+}
+
+/// A temporary discount on a model (`experimental.promotion`, `opencode#69456`): `factor` is the
+/// share of the regular price (0 is free), valid through `until` (`YYYY-MM-DD`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelPromotion {
+    pub factor: f64,
+    pub until: String,
 }
 
 impl Model {

@@ -566,22 +566,22 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         model::effort_label(&model.variant)
     };
     let agent = s.picker_show_agent().then(|| model::capitalize(&selected.agent));
+    let presets = s.picker_model_presets();
     let model_name = s.composer_ext.pickers.model_name(&model);
     let provider = s.composer_ext.pickers.provider_label(&model);
-    // What the model's button measures to: the provider, its slash's 6 pt either side, the name,
-    // or the glyph and path ⌘⇧K › Composer chrome picks.
-    let model_w = session_view::pickers::view::model_label_w(&s.diag.knobs, &model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI));
+    let model_w = if presets {
+        session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
+    } else {
+        session_view::pickers::view::model_label_w(&s.diag.knobs, &model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
+    };
     let mic = crate::dictation::toolbar(s, p);
     let dictating = crate::dictation::is_active(s);
-    // Desktop's `Default` shows only under the pointer and otherwise keeps its room past the
-    // row's end, which scrolls (`editor.tsx`, `overflow-x-auto`): it folds nothing. The row folds as
-    // if it weren't there, and it shows where it fits without folding anything.
     let default_effort = model.variant.is_empty() || model.variant == "default";
-    let badge = session_view::pickers::view::model_trigger_badge(s, &model.key());
+    let badge = (!presets).then(|| session_view::pickers::view::model_trigger_badge(s, &model.key())).flatten();
     let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
     let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), model_w, badge_text, effort, mic.is_some(), dictating);
-    let fold = fold_with(s.has_effort().then_some(effort.as_str()).filter(|_| !default_effort));
-    let effort_shows = s.has_effort() && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
+    let fold = fold_with((!presets && s.has_effort()).then_some(effort.as_str()).filter(|_| !default_effort));
+    let effort_shows = !presets && s.has_effort() && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
     let agent = agent.and_then(|name| match fold.agent {
         Agent::Name => Some(picker_trigger(s, p, Kind::Agent, &name, p.muted, fold.chevrons)),
         Agent::Icon => Some(agent_icon(s, p, &name)),
@@ -590,9 +590,16 @@ fn toolbar_items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
     let mut out = vec![crate::add_menu::trigger(s, p)];
     out.extend(agent.map(hidden));
-    out.push(hidden(session_view::pickers::view::model_trigger(s, p, &model, provider.as_deref(), &model_name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), fold.chevrons).shrink().min_w(0.0)));
-    if effort_shows {
-        out.push(hidden(session_view::pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
+    if presets {
+        out.push(hidden(session_view::pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
+    } else {
+        out.push(hidden(session_view::pickers::view::model_trigger(s, p, &model, provider.as_deref(), &model_name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), fold.chevrons).shrink().min_w(0.0)));
+        if effort_shows {
+            out.push(hidden(session_view::pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
+        }
+        if let Some(sp) = session_view::pickers::view::speed_trigger(s, p, fold.chevrons) {
+            out.push(hidden(sp));
+        }
     }
     // Shell mode has no other delivery, and its Exit stands where that hint would.
     let actions = if s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {

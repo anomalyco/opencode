@@ -1,0 +1,519 @@
+//! State, list derivation, and row actions for the experimental model preset menu
+//! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
+
+use std::collections::{HashMap, HashSet};
+
+use opencode_kit::model::Model;
+use super::{
+    Offer, OfferFilter, PRESET_SLOTS, Preset, account_name, account_of, offer_of, offer_query, provider_display_name, same_preset,
+    speed_for, speed_query, };
+use crate::pickers::{PickerHost, Pickers, search};
+
+/// Rows the "On offer" group shows in All view before searching for "free" or "deals".
+const OFFER_ROWS: usize = 6;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresetView {
+    #[default]
+    Presets,
+    All,
+}
+
+/// Ephemeral UI state while the composer preset menu is open.
+#[derive(Clone, Debug, Default)]
+pub struct PresetMenuState {
+    pub view: PresetView,
+    pub active: String,
+    pub tweak: HashMap<String, Preset>,
+    pub speeds_open: Option<usize>,
+}
+
+impl PresetMenuState {
+    pub fn reset(&mut self) {
+        self.view = PresetView::Presets;
+        self.active.clear();
+        self.tweak.clear();
+        self.speeds_open = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Preset(usize),
+    Model,
+}
+
+#[derive(Clone)]
+pub struct Row<'a> {
+    pub kind: RowKind,
+    pub id: String,
+    pub preset: Preset,
+    pub model: &'a Model,
+}
+
+impl Row<'_> {
+    pub fn tweak_id(&self) -> &str {
+        self.id.strip_prefix("offer:").unwrap_or(&self.id)
+    }
+
+    pub fn is_offer_row(&self) -> bool {
+        self.id.starts_with("offer:")
+    }
+}
+
+pub enum Entry<'a> {
+    Row {
+        row: Row<'a>,
+        number: Option<usize>,
+        host: Option<String>,
+    },
+    Heading {
+        label: String,
+        count: Option<usize>,
+    },
+    Moved,
+    Found {
+        speed: String,
+        count: usize,
+    },
+    Offered {
+        free: bool,
+        count: usize,
+    },
+}
+
+#[derive(Clone)]
+pub struct ValidPreset<'a> {
+    pub preset: Preset,
+    pub model: &'a Model,
+    pub index: usize,
+}
+
+pub struct OfferEntry<'a> {
+    pub model: &'a Model,
+    pub speed: Option<String>,
+    pub offer: Offer,
+}
+
+/// Integration ID for a model's provider.
+pub fn integration_of<'a>(pk: &'a Pickers, m: &Model) -> Option<&'a str> {
+    pk.catalog.provider_integrations.get(&m.provider).map(String::as_str)
+}
+
+/// Account key (`"go"`, `"console"`, `"free"`, or provider id) for a catalog model.
+pub fn model_account(pk: &Pickers, m: &Model) -> String {
+    account_of(&m.provider, integration_of(pk, m), m.free)
+}
+
+/// Account heading label for a catalog model.
+pub fn model_account_name(pk: &Pickers, m: &Model) -> String {
+    account_name(&m.provider, &m.group, integration_of(pk, m), m.free)
+}
+
+/// Visible non-speed catalog models.
+pub fn listed_models(pk: &Pickers) -> Vec<&Model> {
+    pk.catalog.models.iter().filter(|m| !m.is_speed && pk.visible(m)).collect()
+}
+
+/// Whether any visible model offers non-standard speeds.
+pub fn catalog_offers_speeds(pk: &Pickers) -> bool {
+    listed_models(pk).iter().any(|m| !pk.speeds_for(&m.key).is_empty())
+}
+
+/// Standard catalog model for the current selection.
+pub fn current_model<S: PickerHost>(s: &S) -> Option<&Model> {
+    let sel = s.selection().model;
+    let pk = s.pickers();
+    let std_key = pk.standard_key(&sel.key());
+    pk.catalog.models.find_key(&std_key)
+}
+
+/// Current selection as a `Preset`.
+pub fn current_preset<S: PickerHost>(s: &S) -> Option<Preset> {
+    let sel = s.selection().model;
+    let pk = s.pickers();
+    let std_key = pk.standard_key(&sel.key());
+    let model = pk.catalog.models.find_key(&std_key)?;
+    let variant = crate::pickers::normalized_variant(&sel.variant);
+    Some(Preset {
+        provider_id: model.provider.clone(),
+        model_id: model.id.clone(),
+        variant: (!variant.is_empty()).then(|| variant.to_owned()),
+        speed: pk.speed_of(&sel.key()).map(str::to_owned),
+    })
+}
+
+/// Resolves a preset whose `model_id` names a speed variant into `(standard_model, speed)`.
+fn resolve_preset(pk: &Pickers, preset: &Preset) -> Preset {
+    let key = preset.key();
+    if pk.catalog.models.find_key(&key).is_some_and(|m| !m.is_speed) {
+        return preset.clone();
+    }
+    let std_key = pk.standard_key(&key);
+    let Some(speed) = pk.speed_of(&key) else {
+        return preset.clone();
+    };
+    let Some((prov, model_id)) = std_key.split_once(':') else {
+        return preset.clone();
+    };
+    Preset {
+        provider_id: prov.to_owned(),
+        model_id: model_id.to_owned(),
+        variant: preset.variant.clone(),
+        speed: Some(speed.to_owned()),
+    }
+}
+
+pub(super) fn is_favorite_model(pk: &Pickers, preset: &Preset) -> bool {
+    let target = preset.key();
+    pk.prefs.favorites.iter().any(|k| pk.standard_key(k) == target)
+}
+
+/// All saved favorites with their effort & speed, merging in models starred elsewhere in the app.
+pub fn presets_list<S: PickerHost>(s: &S) -> Vec<Preset> {
+    let pk = s.pickers();
+    let agent = s.selection().agent;
+    let mut saved: Vec<Preset> = pk
+        .presets_store
+        .saved()
+        .unwrap_or(&[])
+        .iter()
+        .map(|p| resolve_preset(pk, p))
+        .filter(|p| is_favorite_model(pk, p))
+        .collect();
+    let mut seen_favs: HashSet<String> = HashSet::new();
+    for raw_key in &pk.prefs.favorites {
+        let std_key = pk.standard_key(raw_key);
+        if !seen_favs.insert(std_key.clone()) {
+            continue;
+        }
+        let Some((prov, id)) = std_key.split_once(':') else { continue };
+        if saved.iter().any(|p| p.provider_id == prov && p.model_id == id) {
+            continue;
+        }
+        let eff = pk.inherited_effort(&agent, &std_key);
+        let variant = (!eff.is_empty()).then_some(eff);
+        let speed = pk.favorite_speed(&std_key);
+        saved.push(Preset {
+            provider_id: prov.to_owned(),
+            model_id: id.to_owned(),
+            variant,
+            speed,
+        });
+    }
+    saved
+}
+
+/// Presets whose model is in the catalog, grouped by `account_of` in first-appearance order.
+pub fn valid_presets<S: PickerHost>(s: &S) -> Vec<ValidPreset<'_>> {
+    let pk = s.pickers();
+    let entries: Vec<ValidPreset<'_>> = presets_list(s)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, saved)| {
+            let preset = resolve_preset(pk, &saved);
+            let model = pk.catalog.models.find_key(&preset.key()).filter(|m| !m.is_speed)?;
+            Some(ValidPreset { preset, model, index })
+        })
+        .collect();
+    let mut accounts: Vec<String> = Vec::new();
+    for e in &entries {
+        let acc = model_account(pk, e.model);
+        if !accounts.contains(&acc) {
+            accounts.push(acc);
+        }
+    }
+    let mut out = Vec::with_capacity(entries.len());
+    for acc in accounts {
+        for e in &entries {
+            if model_account(pk, e.model) == acc {
+                out.push(e.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Offer for a model at `speed` (speed promotion while at a speed, else model's own offer).
+pub fn row_offer(pk: &Pickers, model: &Model, speed: Option<&str>) -> Option<Offer> {
+    if let Some(sp) = speed {
+        let offered = pk.speeds_for(&model.key);
+        if let Some(promo) = offered.iter().find(|s| s.id == sp).and_then(|s| s.promotion.as_ref())
+            && promo.factor < 1.0
+        {
+            return Some(Offer {
+                free: promo.factor == 0.0,
+                off: 1.0 - promo.factor,
+                until: Some(promo.until.clone()),
+            });
+        }
+        return None;
+    }
+    offer_of(model.free, pk.catalog.models.promotion(&model.key))
+}
+
+fn by_provider<'a>(pk: &Pickers, valid: &[ValidPreset<'a>], mut items: Vec<&'a Model>) -> Vec<&'a Model> {
+    let mut order: Vec<String> = Vec::new();
+    for v in valid {
+        let acc = model_account(pk, v.model);
+        if !order.contains(&acc) {
+            order.push(acc);
+        }
+    }
+    let rank = |m: &Model| {
+        let acc = model_account(pk, m);
+        order.iter().position(|a| a == &acc).unwrap_or(order.len())
+    };
+    let place = |m: &Model| {
+        valid.iter().position(|v| v.model.key == m.key).unwrap_or(valid.len())
+    };
+    items.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| place(a).cmp(&place(b)))
+            .then_with(|| crate::pickers::host::provider_rank(a).cmp(&crate::pickers::host::provider_rank(b)))
+            .then_with(|| rune::text::compare_names(&a.name, &b.name))
+    });
+    items
+}
+
+fn offers_list<'a>(pk: &'a Pickers, valid: &[ValidPreset<'a>]) -> Vec<OfferEntry<'a>> {
+    let mut out: Vec<OfferEntry<'a>> = by_provider(pk, valid, listed_models(pk))
+        .into_iter()
+        .filter_map(|model| {
+            if let Some(own) = offer_of(model.free, pk.catalog.models.promotion(&model.key)) {
+                return Some(OfferEntry { model, speed: None, offer: own });
+            }
+            let speeds = pk.speeds_for(&model.key);
+            let sp = speeds.iter().find(|s| s.promotion.as_ref().is_some_and(|p| p.factor < 1.0))?;
+            let offer = row_offer(pk, model, Some(&sp.id))?;
+            Some(OfferEntry { model, speed: Some(sp.id.clone()), offer })
+        })
+        .collect();
+    out.sort_by_key(|e| e.offer.until.is_none());
+    out
+}
+
+fn preset_number(valid: &[ValidPreset<'_>], row: &Row<'_>) -> Option<usize> {
+    let RowKind::Preset(idx) = row.kind else { return None };
+    let place = valid.iter().position(|e| e.index == idx)?;
+    (place < PRESET_SLOTS).then_some(place + 1)
+}
+
+fn group_rows<'a>(pk: &Pickers, valid: &[ValidPreset<'a>], rows: Vec<Row<'a>>, counts: bool) -> Vec<Entry<'a>> {
+    let mut accounts: Vec<String> = Vec::new();
+    for r in &rows {
+        let acc = model_account(pk, r.model);
+        if !accounts.contains(&acc) {
+            accounts.push(acc);
+        }
+    }
+    let mut out = Vec::new();
+    for acc in accounts {
+        let group: Vec<Row<'a>> = rows.iter().filter(|r| model_account(pk, r.model) == acc).cloned().collect();
+        let providers: HashSet<&str> = group.iter().map(|r| r.model.provider.as_str()).collect();
+        let mixed = providers.len() > 1;
+        if let Some(first) = group.first() {
+            out.push(Entry::Heading {
+                label: model_account_name(pk, first.model),
+                count: counts.then_some(group.len()),
+            });
+        }
+        for row in group {
+            let number = preset_number(valid, &row);
+            let host = mixed.then(|| provider_display_name(&row.model.group, integration_of(pk, row.model)));
+            out.push(Entry::Row { row, number, host });
+        }
+    }
+    out
+}
+
+fn renumber_search(entries: Vec<Entry<'_>>) -> Vec<Entry<'_>> {
+    let mut slot = 0usize;
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::Row { row, host, .. } => {
+                slot += 1;
+                Entry::Row { row, number: (slot <= PRESET_SLOTS).then_some(slot), host }
+            }
+            other => other,
+        })
+        .collect()
+}
+
+pub fn effective_view(pk: &Pickers) -> PresetView {
+    if !pk.search.text.trim().is_empty() {
+        PresetView::All
+    } else {
+        pk.preset_menu.view
+    }
+}
+
+/// Complete ordered list of entries (notes, headings, rows) shown in the preset menu.
+pub fn entries<'a, S: PickerHost>(s: &'a S) -> Vec<Entry<'a>> {
+    let pk = s.pickers();
+    let agent = s.selection().agent;
+    let valid = valid_presets(s);
+    let query = pk.search.text.trim();
+
+    let model_row = |model: &'a Model, speed: Option<String>| -> Row<'a> {
+        let id = format!("model:{}", model.key);
+        let preset = pk.preset_menu.tweak.get(&id).cloned().unwrap_or_else(|| {
+            let eff = pk.inherited_effort(&agent, &model.key);
+            Preset {
+                provider_id: model.provider.clone(),
+                model_id: model.id.clone(),
+                variant: (!eff.is_empty()).then_some(eff),
+                speed,
+            }
+        });
+        Row { kind: RowKind::Model, id, preset, model }
+    };
+
+    let catalog_row = |model: &'a Model, speed: Option<String>| -> Row<'a> {
+        let id = format!("model:{}", model.key);
+        if !pk.preset_menu.tweak.contains_key(&id)
+            && let Some(entry) = valid
+                .iter()
+                .find(|v| v.model.key == model.key && (speed.is_none() || v.preset.speed == speed))
+        {
+            return Row {
+                kind: RowKind::Preset(entry.index),
+                id: format!("preset:{}", entry.index),
+                preset: entry.preset.clone(),
+                model: entry.model,
+            };
+        }
+        model_row(model, speed)
+    };
+
+    if !query.is_empty() {
+        let (asked_offer, offer_text) = offer_query(query);
+        if let Some(filter) = asked_offer {
+            let offers = offers_list(pk, &valid);
+            let hits: Vec<Row<'_>> = offers
+                .into_iter()
+                .filter(|e| filter != OfferFilter::Free || e.offer.free)
+                .filter(|e| {
+                    offer_text.is_empty()
+                        || search::score(&offer_text, &[&e.model.name, &e.model.id, &e.model.group]).is_some()
+                })
+                .map(|e| catalog_row(e.model, e.speed))
+                .collect();
+            let count = hits.len();
+            let ordered_models = by_provider(pk, &valid, hits.iter().map(|r| r.model).collect());
+            let mut sorted_hits = Vec::with_capacity(hits.len());
+            for m in ordered_models {
+                for r in &hits {
+                    if r.model.key == m.key && !sorted_hits.iter().any(|x: &Row<'_>| x.id == r.id) {
+                        sorted_hits.push(r.clone());
+                    }
+                }
+            }
+            let mut out = vec![Entry::Offered { free: filter == OfferFilter::Free, count }];
+            out.extend(renumber_search(group_rows(pk, &valid, sorted_hits, true)));
+            return out;
+        }
+
+        let (asked_speeds, speed_text) = speed_query(query);
+        let hits: Vec<Row<'_>> = by_provider(pk, &valid, listed_models(pk))
+            .into_iter()
+            .filter_map(|model| {
+                let fields = [model.name.as_str(), model.id.as_str(), model.group.as_ref()];
+                if search::score(query, &fields).is_some() {
+                    return Some(catalog_row(model, None));
+                }
+                let sp = asked_speeds.and_then(|ids| speed_for(ids, &pk.speeds_for(&model.key)))?;
+                if !speed_text.is_empty() && search::score(&speed_text, &fields).is_none() {
+                    return None;
+                }
+                Some(catalog_row(model, Some(sp)))
+            })
+            .collect();
+        let speed_count = hits.iter().filter(|r| r.preset.speed.is_some()).count();
+        let rows = renumber_search(group_rows(pk, &valid, hits, true));
+        if let Some(ids) = asked_speeds {
+            let mut out = vec![Entry::Found { speed: ids[0].to_owned(), count: speed_count }];
+            out.extend(rows);
+            return out;
+        }
+        return rows;
+    }
+
+    if pk.preset_menu.view == PresetView::All {
+        let mut out = Vec::new();
+        if catalog_offers_speeds(pk) && !pk.presets_store.speeds_noted() {
+            out.push(Entry::Moved);
+        }
+        let offers = offers_list(pk, &valid);
+        if !offers.is_empty() {
+            out.push(Entry::Heading {
+                label: opencode_i18n::t!("model.presets.offers").to_owned(),
+                count: Some(offers.len()),
+            });
+            for entry in offers.into_iter().take(OFFER_ROWS) {
+                let mut row = catalog_row(entry.model, entry.speed);
+                let number = preset_number(&valid, &row);
+                row.id = format!("offer:{}", row.id);
+                out.push(Entry::Row {
+                    row,
+                    number,
+                    host: Some(model_account_name(pk, entry.model)),
+                });
+            }
+        }
+        let all_rows: Vec<Row<'_>> = by_provider(pk, &valid, listed_models(pk))
+            .into_iter()
+            .map(|m| catalog_row(m, None))
+            .collect();
+        out.extend(group_rows(pk, &valid, all_rows, true));
+        return out;
+    }
+
+    let mut rows: Vec<Row<'_>> = valid
+        .iter()
+        .map(|entry| Row {
+            kind: RowKind::Preset(entry.index),
+            id: format!("preset:{}", entry.index),
+            preset: entry.preset.clone(),
+            model: entry.model,
+        })
+        .collect();
+    if let (Some(now), Some(item)) = (current_preset(s), current_model(s))
+        && !rows.iter().any(|r| same_preset(Some(&r.preset), Some(&now)))
+    {
+        let mut row = model_row(item, now.speed.clone());
+        if !pk.preset_menu.tweak.contains_key(&row.id) {
+            row.preset = now;
+        }
+        rows.push(row);
+    }
+    let accounts: HashSet<String> = rows.iter().map(|r| model_account(pk, r.model)).collect();
+    let grouped = group_rows(pk, &valid, rows, false);
+    if accounts.len() > 1 {
+        grouped
+    } else {
+        grouped.into_iter().filter(|e| !matches!(e, Entry::Heading { .. })).collect()
+    }
+}
+
+pub fn rows<S: PickerHost>(s: &S) -> Vec<Row<'_>> {
+    entries(s)
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Row { row, .. } => Some(row),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn active_row<S: PickerHost>(s: &S) -> Option<Row<'_>> {
+    let list = rows(s);
+    let wanted = &s.pickers().preset_menu.active;
+    list.iter()
+        .find(|r| r.id == *wanted)
+        .cloned()
+        .or_else(|| list.into_iter().next())
+}
+

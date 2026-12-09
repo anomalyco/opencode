@@ -22,6 +22,9 @@ pub struct ModelPrefs {
     /// The effort last chosen for each model, by `provider:id`: one of its efforts, or
     /// `default` for none (`ModelState.variant`, keyed `provider/model` there).
     variants: BTreeMap<String, String>,
+    /// The speed last chosen for each model, by `provider:id` (`ModelState.speed`, keyed
+    /// `provider/model` there; absent means standard speed).
+    speeds: BTreeMap<String, String>,
     write: Option<Write>,
 }
 
@@ -46,7 +49,10 @@ impl ModelPrefs {
         let variants = v["variant"].as_object().into_iter().flatten()
             .filter_map(|(k, variant)| Some((k.split_once('/').map(|(p, m)| format!("{p}:{m}"))?, variant.as_str()?.to_owned())))
             .collect();
-        ModelPrefs { favorites: keys(&v["favorite"]), recent, user, variants, write }
+        let speeds = v["speed"].as_object().into_iter().flatten()
+            .filter_map(|(k, speed)| Some((k.split_once('/').map(|(p, m)| format!("{p}:{m}"))?, speed.as_str()?.to_owned())))
+            .collect();
+        ModelPrefs { favorites: keys(&v["favorite"]), recent, user, variants, speeds, write }
     }
 
     pub fn is_favorite(&self, key: &str) -> bool {
@@ -102,6 +108,39 @@ impl ModelPrefs {
         self.save();
     }
 
+    /// The speed last chosen for the standard model `key`; `None` means standard speed.
+    pub fn speed(&self, key: &str) -> Option<&str> {
+        self.speeds.get(key).map(String::as_str)
+    }
+
+    /// Remembers the speed last chosen for standard model `key` (`models.tsx` `speed.remember`).
+    pub fn set_speed(&mut self, key: &str, speed: Option<&str>) {
+        match speed {
+            Some(s) if !s.is_empty() => {
+                if self.speeds.get(key).is_some_and(|cur| cur == s) {
+                    return;
+                }
+                self.speeds.insert(key.to_owned(), s.to_owned());
+            }
+            _ => {
+                if self.speeds.remove(key).is_none() {
+                    return;
+                }
+            }
+        }
+        self.save();
+    }
+
+    /// Stars or unstars `standard_key`, removing any legacy speed-variant entries that map to it.
+    pub fn toggle_favorite_standard(&mut self, standard_key: &str, normalize: impl Fn(&str) -> String) {
+        let had = self.favorites.iter().any(|k| normalize(k) == standard_key);
+        self.favorites.retain(|k| normalize(k) != standard_key);
+        if !had {
+            self.favorites.insert(0, standard_key.to_owned());
+        }
+        self.save();
+    }
+
     fn save(&self) {
         let Some(write) = self.write else { return };
         let user: Vec<Value> = self.user.iter().filter_map(|(k, shown)| {
@@ -111,7 +150,13 @@ impl ModelPrefs {
         let variant: serde_json::Map<String, Value> = self.variants.iter()
             .filter_map(|(k, variant)| Some((k.split_once(':').map(|(p, m)| format!("{p}/{m}"))?, json!(variant))))
             .collect();
-        let body = json!({ "favorite": refs(&self.favorites), "recent": refs(&self.recent), "user": user, "variant": variant }).to_string();
-        write(body);
+        let speed: serde_json::Map<String, Value> = self.speeds.iter()
+            .filter_map(|(k, sp)| Some((k.split_once(':').map(|(p, m)| format!("{p}/{m}"))?, json!(sp))))
+            .collect();
+        let mut obj = json!({ "favorite": refs(&self.favorites), "recent": refs(&self.recent), "user": user, "variant": variant });
+        if !speed.is_empty() {
+            obj["speed"] = Value::Object(speed);
+        }
+        write(obj.to_string());
     }
 }

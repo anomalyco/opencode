@@ -118,7 +118,7 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let pk = s.pickers();
     let items = s.picker_items();
     let active = s.picker_active();
-    let selected = s.picker_current(Kind::Model);
+    let selected = s.pickers().standard_key(&s.picker_current(Kind::Model));
     let mut list = pop::List::new("picker-options", LIST).stuck_headers(p);
     let ws_header = s.picker_workspace_header();
     let mut group = "";
