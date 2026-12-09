@@ -116,7 +116,7 @@ impl Page {
             acc.saturating_add(r.words.capacity())
                 .saturating_add(r.marks.capacity().saturating_mul(std::mem::size_of::<SpanMark>()))
                 .saturating_add(r.words.len())
-                .saturating_add(std::mem::size_of::<usize>())
+                .saturating_add(std::mem::size_of::<u32>())
         });
         let items_bytes = self.items.iter().fold(0usize, |acc, it| {
             let entry = match it {

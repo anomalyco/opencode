@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use memchr::memmem::Finder;
 
-use crate::SearchFold;
+use crate::{MAX_PACKED_BYTES, SearchFold, checked_packed_end};
 
 /// The least score of a row that holds the query as a substring: a subsequence scores less.
 pub const SUBSTRING: i32 = 5_000;
@@ -13,7 +13,10 @@ pub const SUBSTRING: i32 = 5_000;
 #[derive(Default)]
 pub struct SearchArena {
     data: String,
-    ends: Vec<usize>,
+    /// Byte end offset in `data` for each row (`u32` halves end-offset memory and doubles
+    /// cache density; rows that would push `data` past `MAX_PACKED_BYTES` store an empty slice
+    /// so row IDs remain aligned without panicking or wrapping).
+    ends: Vec<u32>,
     masks: Vec<[u64; 64]>,
     // Non-ASCII rows only: a query that specifies accents can ask for the original.
     originals: Vec<(usize, Box<str>)>,
@@ -36,6 +39,16 @@ fn boundary(c: u8) -> bool {
 }
 
 impl SearchArena {
+    pub(crate) fn with_capacity(rows: usize, bytes: usize) -> Self {
+        Self {
+            data: String::with_capacity(bytes.min(MAX_PACKED_BYTES)),
+            ends: Vec::with_capacity(rows),
+            masks: Vec::with_capacity(rows.div_ceil(64)),
+            originals: Vec::new(),
+            first_letters: None,
+        }
+    }
+
     pub fn push(&mut self, text: &str) -> usize {
         self.first_letters = None;
         let id = self.ends.len();
@@ -43,16 +56,29 @@ impl SearchArena {
             self.masks.push([0; 64]);
         }
         let start = self.data.len();
-        if text.is_ascii() {
-            self.data.push_str(text);
-            self.data[start..].make_ascii_lowercase();
-        } else {
-            self.data.push_str(&SearchFold::default().fold(text));
-            if SearchFold::for_query(text) != SearchFold::default() {
-                self.originals.push((id, text.into()));
+        let end = if text.is_ascii() {
+            let end = checked_packed_end(start, text.len());
+            if end.is_some() {
+                self.data.push_str(text);
+                self.data[start..].make_ascii_lowercase();
             }
-        }
-        self.ends.push(self.data.len());
+            end
+        } else {
+            let folded = SearchFold::default().fold(text);
+            let end = checked_packed_end(start, folded.len());
+            if end.is_some() {
+                self.data.push_str(&folded);
+                if SearchFold::for_query(text) != SearchFold::default() {
+                    self.originals.push((id, text.into()));
+                }
+            }
+            end
+        };
+        let Some(end) = end else {
+            self.ends.push(self.ends.last().copied().unwrap_or(0));
+            return id;
+        };
+        self.ends.push(end);
         let mut m = mask(&self.data[start..]);
         while m != 0 {
             self.masks[id / 64][m.trailing_zeros() as usize] |= 1 << (id % 64);
@@ -85,7 +111,7 @@ impl SearchArena {
 
     pub fn allocated_bytes(&self) -> usize {
         self.data.capacity()
-            + self.ends.capacity() * size_of::<usize>()
+            + self.ends.capacity() * size_of::<u32>()
             + self.masks.capacity() * 512
             + self.originals.capacity() * size_of::<(usize, Box<str>)>()
             + self.originals.iter().map(|r| r.1.len()).sum::<usize>()
@@ -193,8 +219,8 @@ impl SearchArena {
                 let Some((boost, updated)) = context(id) else {
                     continue;
                 };
-                let mut hay = &self.data
-                    [self.ends.get(id.wrapping_sub(1)).copied().unwrap_or(0)..self.ends[id]];
+                let start = id.checked_sub(1).map_or(0, |prev| self.ends[prev] as usize);
+                let mut hay = &self.data[start..self.ends[id] as usize];
                 let precise;
                 if mode != SearchFold::default()
                     && let Ok(i) = self.originals.binary_search_by_key(&id, |r| r.0)

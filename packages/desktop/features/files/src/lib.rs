@@ -65,7 +65,7 @@ pub use poll::{key_files, poll_files, poll_reply_links};
 pub struct SessionFiles {
     pub docs: HashMap<String, CodeDocState>,
     /// Shared across open tabs on the same `(server, directory)` (`path_index::SharedDir`).
-    pub known_files: std::sync::Arc<BTreeSet<String>>,
+    pub known_files: std::sync::Arc<path_index::PackedPaths>,
     pub(crate) dir_binding: path_index::DirBinding,
     /// Shared across open tabs on the same `(server, directory)` (`path_index::SharedDir`).
     pub known_dirs: std::sync::Arc<BTreeSet<String>>,
@@ -390,7 +390,7 @@ impl Default for SessionFiles {
     fn default() -> Self {
         Self {
             docs: HashMap::new(),
-            known_files: path_index::empty_path_set(),
+            known_files: path_index::PackedPaths::empty_arc(),
             dir_binding: Default::default(),
             known_dirs: path_index::empty_path_set(),
             expanded_dirs: BTreeSet::new(),
@@ -571,7 +571,7 @@ impl SessionFiles {
                 if let Some(w) = waker {
                     paths.set_waker(w.clone());
                 }
-                paths.changed(self.known_files.iter().cloned().collect());
+                paths.changed_packed(std::sync::Arc::clone(&self.known_files));
             }
             path_index::DirBinding::Shared(dir) => {
                 let mut shared = dir.borrow_mut();
@@ -581,8 +581,8 @@ impl SessionFiles {
                 if let Some(w) = waker {
                     shared.paths.set_waker(w.clone());
                 }
-                let list = shared.known_files.iter().cloned().collect();
-                shared.paths.changed(list);
+                let packed = std::sync::Arc::clone(&shared.known_files);
+                shared.paths.changed_packed(packed);
             }
         }
     }

@@ -14,6 +14,22 @@ pub mod query;
 mod slab;
 pub mod tokenizer;
 
+/// Upper bound on packed `data`/`text` byte length across `PackedPaths`, `PathIndex`,
+/// `SearchArena`, and `SlabFind`: fits in both `u32` end offsets and Rust's `isize::MAX`
+/// allocation limit (so `wasm32` cannot pass a `u32` check and panic in `String::with_capacity`
+/// or `Vec::reserve`).
+pub(crate) const MAX_PACKED_BYTES: usize = if (isize::MAX as u64) < (u32::MAX as u64) {
+    isize::MAX as usize
+} else {
+    u32::MAX as usize
+};
+
+#[inline]
+pub(crate) fn checked_packed_end(current: usize, add: usize) -> Option<u32> {
+    let next = current.checked_add(add)?;
+    (next <= MAX_PACKED_BYTES).then_some(next as u32)
+}
+
 pub use arena::{SUBSTRING, SearchArena};
 pub use fold::{Folded, SearchFold};
 pub use slab::{SlabFind, SlabMatch};

@@ -32,7 +32,7 @@ pub fn prepare(host: &dyn FilesHost) {
         if sc.dir == dir && sc.home == home && sc.known_len == known_len {
             return;
         }
-        let bare = ws.map(|w| w.known_files.iter().filter(|f| is_bare_word(f)).cloned().collect());
+        let bare = ws.map(|w| w.known_files.iter().filter(|f| is_bare_word(f)).map(str::to_owned).collect());
         *sc = Scope { dir, home: home.into_owned(), known_len, bare };
     });
 }
