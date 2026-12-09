@@ -33,7 +33,7 @@ pub use cache::Media;
 use cache::{
     PIXEL_BUDGET, REF_BYTES_BUDGET, REST_PIXEL_BUDGET, REST_REF_BYTES_BUDGET, RefSlot,
     SINGLE_THUMB_MAX_PT, THUMB_MAX_PT, assistant_max_pt, cap_map, dimensions, display_scale,
-    load_thumb, prune_orphan_inline, scaled_weight, slice_max_pt, target_px,
+    load_full, load_thumb, prune_orphan_inline, scaled_weight, slice_max_pt, target_px,
 };
 pub use drag::{Dragged, draggable};
 pub use viewer::{Strip, Viewing, opens, poll, shown, view_image, viewer};
@@ -85,7 +85,7 @@ pub(super) struct InlineEntry {
 
 impl InlineEntry {
     pub(super) fn weight(&self) -> usize {
-        cache::live_weight(&self.prepared.image, self.prepared.weight())
+        self.prepared.weight()
     }
 }
 
@@ -112,8 +112,8 @@ impl PreparedImage {
     }
 
     pub fn weight(&self) -> usize {
-        // Scaled RGBA plus its mip chain; encoded bytes are counted separately.
-        scaled_weight(self.size, self.max_px)
+        // Decoded RGBA mip chain (or pre-decode scaled estimate); encoded bytes are counted separately.
+        cache::live_weight(&self.image, self.bytes.len(), scaled_weight(self.size, self.max_px))
     }
 
     pub fn wait(&self) {
@@ -389,7 +389,7 @@ impl MediaStore {
             return;
         }
         let mut images = self.slot.images.borrow_mut();
-        images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > 1);
+        images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > cache::self_byte_refs(&e.prepared.image));
         let parked = self.slot.residency.get() == Residency::Parked;
         let now = budget::next_tick();
         if !parked {
@@ -519,7 +519,7 @@ impl MediaStore {
         {
             let mut images = self.slot.images.borrow_mut();
             if images.len() >= 4 {
-                images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > 1);
+                images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > cache::self_byte_refs(&e.prepared.image));
             }
             images.insert(key, InlineEntry { prepared, last_used: now, last_frame: cur_frame });
         }
@@ -533,10 +533,10 @@ impl MediaStore {
             return FullLoad::Unavailable;
         }
         if let Some(bytes) = self.bytes(a) {
-            return FullLoad::Image(self.image_cache().load(bytes));
+            return FullLoad::Image(load_full(&self.image_cache(), bytes));
         }
         match a.media.as_deref().map(|h| self.media.get(h, self.waker.as_ref())) {
-            Some(Fetched::Ready(bytes)) => FullLoad::Image(self.image_cache().load(bytes)),
+            Some(Fetched::Ready(bytes)) => FullLoad::Image(load_full(&self.image_cache(), bytes)),
             Some(Fetched::Loading) => FullLoad::Fetching,
             _ => FullLoad::Unavailable,
         }

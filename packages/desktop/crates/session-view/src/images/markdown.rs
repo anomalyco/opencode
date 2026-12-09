@@ -14,7 +14,7 @@ use rune::{Image, ImageCache, Pixels, Waker};
 
 use super::FullLoad;
 use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, GLOBAL_MD_REST_PIXEL_BUDGET, PeerScope, Residency};
-use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, dimensions, display_scale, is_recent_frame, live_weight, load_thumb, md_effective_pt, scaled_weight, shrink_map};
+use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, dimensions, display_scale, is_recent_frame, live_weight, load_full, load_thumb, md_effective_pt, scaled_weight, shrink_map};
 
 /// Maximum decoded CPU pixel bytes kept in `MdStore` (recent-frame images are always pinned).
 pub(super) const MD_PIXEL_BUDGET: usize = 16 << 20;
@@ -259,7 +259,7 @@ impl MdStore {
     pub(super) fn full_load(&self, directory: Option<&str>, src: &str) -> FullLoad {
         let _ = self.land_no_trim();
         if let Some(bytes) = self.bytes(directory, src) {
-            return self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(c.load(bytes)));
+            return self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes)));
         }
         let Some(source) = image_source(directory, src) else { return FullLoad::Unavailable };
         match self.slots.borrow().get(&source) {
@@ -272,7 +272,7 @@ impl MdStore {
             Some(Slot::Fetching) => FullLoad::Fetching,
             Some(Slot::Decoding { bytes, .. } | Slot::Held { bytes, .. }) => {
                 let bytes = bytes.clone();
-                self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(c.load(bytes)))
+                self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes)))
             }
             Some(Slot::Failed(_)) | None => FullLoad::Unavailable,
         }
@@ -595,7 +595,7 @@ fn slot_totals(slots: &HashMap<Source, Slot>) -> (usize, usize) {
     for s in slots.values() {
         match s {
             Slot::Decoding { image, bytes, weight, .. } => {
-                pixels = pixels.saturating_add(live_weight(image, *weight));
+                pixels = pixels.saturating_add(live_weight(image, bytes.len(), *weight));
                 bytes_total = bytes_total.saturating_add(bytes.len());
             }
             Slot::Held { bytes, .. } => bytes_total = bytes_total.saturating_add(bytes.len()),
@@ -629,7 +629,7 @@ fn trim_slots(
         if let Some(slot) = slots.get_mut(&k)
             && let Slot::Decoding { image, bytes, size, weight, last_used, live, .. } = slot
         {
-            pixels = pixels.saturating_sub(live_weight(image, *weight));
+            pixels = pixels.saturating_sub(live_weight(image, bytes.len(), *weight));
             let sz = (*size).or_else(|| image.size());
             *slot = Slot::Held { bytes: bytes.clone(), size: sz, last_used: *last_used, live: live.clone() };
         }
@@ -657,7 +657,7 @@ fn trim_slots(
         if let Some(removed) = slots.remove(&k) {
             match removed {
                 Slot::Decoding { image, bytes, weight, .. } => {
-                    pixels = pixels.saturating_sub(live_weight(&image, weight));
+                    pixels = pixels.saturating_sub(live_weight(&image, bytes.len(), weight));
                     bytes_total = bytes_total.saturating_sub(bytes.len());
                     dropped_bytes = true;
                 }
