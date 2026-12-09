@@ -18,11 +18,20 @@ trained on (commit, Rune rev, rustc, processes, functions that ran).
   a big profile (4,800 sessions, a 10,000-message session open), the launch after an update, and a
   launch from a new copy of the exe. Office previews and the terminal
   aren't in it yet, so they build as cold code.
-- **It goes stale fast:** a profile 58 commits old (a day, with Rune bumps) gave 4-9 % less CPU per
-  frame than a build without one; retrained on the same code, 23-30 %. From 20 app commits on (or
-  when the training commit isn't in the clone), `release.ps1` refuses to build with it unless told
-  `-StaleProfileOk` (or `OPENCODE_RUNE_STALE_PROFILE_OK=1`, which reaches it through
-  `package.ps1`); in the release workflow (`OPENCODE_RUNE_BUILD_CHANNEL` set) it only warns.
+- **Rune pin mismatch guard (orphan protection):** before adding `-Cprofile-use`, `release.ps1`
+  compares the full 40-char `rune` SHA in `<target>.txt` against the unique `anomalyco/rune` pin in
+  `Cargo.lock`. On a confirmed mismatch or unverifiable pin (missing/malformed stamp or lockfile, or
+  multiple lock pins), an implicit checked-in profile warns with both revisions and automatically
+  falls back to `mode=off` (skipping `-Cprofile-use` and `-Cllvm-args=-no-pgo-warn-mismatch`) so
+  releases never ship an orphaned profile. Pass `-StaleProfileOk` (`OPENCODE_RUNE_STALE_PROFILE_OK=1`,
+  which reaches it through `package.ps1`) or an explicit `-PgoProfile` candidate to force use (for
+  example, the `old` A/B baseline).
+- **Commit age at matching pins is separate:** a profile 58 commits old gave 4-9 % less CPU per
+  frame than a build without one; retrained on the same code, 23-30 %. When the Rune pin matches,
+  20 or more app commits (or an unknown/non-ancestor training commit in a shallow clone) does **not**
+  disable PGO in release CI (`GITHUB_ACTIONS=true` with `OPENCODE_RUNE_BUILD_CHANNEL` set)—it emits
+  a refresh warning and keeps `mode=use`. Outside release CI, `release.ps1` still refuses on age
+  alone unless told `-StaleProfileOk` (`OPENCODE_RUNE_STALE_PROFILE_OK=1`).
 - **The instrumented build needs no big machine of your own:** it is whole-program (about 16 GB of
   memory for the one LTO module), and PR CI builds it. Open a draft pull request from a branch named
   `pgo-train/<anything>`: `release.ps1` then builds the Windows x64 exe with `-Cprofile-generate`
@@ -55,8 +64,14 @@ trained on (commit, Rune rev, rustc, processes, functions that ran).
 
 `build-app.sh` builds the `release` profile (fat LTO: every pull request's build and the stable
 channel) with `aarch64-apple-darwin.profdata`. The dev channel builds `release-thin`, whose symbols
-no profile of a fat build names, so it uses none. `OPENCODE_RUNE_PGO_USE=0` (or a pull request from a
-branch with "no-profile" in its name) builds the release without it, to time what it is worth.
+no profile of a fat build names, so it uses none. Before adding `-Cprofile-use`, `build-app.sh`
+compares the full 40-char `rune` SHA in the stamp against `Cargo.lock`: on a confirmed mismatch or
+unverifiable pin, an implicit checked-in profile warns with both revisions and automatically falls
+back to `mode=off` (keeping `startup-order.txt` link ordering active) unless overridden with
+`OPENCODE_RUNE_STALE_PROFILE_OK=1` or `OPENCODE_RUNE_PGO_PROFILE`. At matching Rune pins, commit
+age or shallow history emits a refresh warning only and keeps `mode=use`. `OPENCODE_RUNE_PGO_USE=0`
+(or a pull request from a branch with "no-profile" in its name) explicitly builds without it, to
+time what it is worth.
 
 - **What it is worth (an M4 Air, CI builds of one commit, 24 Nov):** against the profile of 14 Nov, dead by then, the frames of a streaming turn cost 5 % less
   CPU (270 -> 255 ms, strobe `exp_52cd93`) and a scrolled session's 3 % less (`exp_599ca2`); the

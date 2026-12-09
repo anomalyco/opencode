@@ -20,12 +20,21 @@
 #     / `OPENCODE_RUNE_PGO_STAMP`, or `<profile>.txt` beside it) so old/new/off compare on one
 #     unchanged source tree.
 #
-# A profile 20 or more app commits older than the code (or one whose training commit isn't in this
-# clone's history) is stale: it keeps a quarter of its gain (a day of commits gave 4-8 % per frame
-# instead of 23-30 %). Outside the release workflow this refuses to build with one: retrain it first
-# (apps/desktop/scripts/pgo.ps1), or pass
-# -StaleProfileOk (or set OPENCODE_RUNE_STALE_PROFILE_OK=1, which reaches it through package.ps1) for a
-# build whose speed doesn't matter. The release workflow (OPENCODE_RUNE_BUILD_CHANNEL set) only warns.
+# Orphan guard (Rune pin identity): before printing the final mode or adding compiler flags, an
+# implicit checked-in profile compares the full 40-char `rune` SHA in its stamp against the unique
+# `anomalyco/rune` pin in Cargo.lock. On a confirmed mismatch or unverifiable identity (missing or
+# malformed stamp/lockfile, or multiple lock pins), this warns with both revisions and automatically
+# falls back to `off` (omitting both `-Cprofile-use` and `-Cllvm-args=-no-pgo-warn-mismatch`)
+# instead of shipping an orphaned profile. Pass -StaleProfileOk (or OPENCODE_RUNE_STALE_PROFILE_OK=1,
+# which reaches it through package.ps1) or an explicit -PgoProfile / OPENCODE_RUNE_PGO_PROFILE
+# candidate to force use (for example, the `old` A/B baseline). A stamp-only override (-PgoStamp /
+# OPENCODE_RUNE_PGO_STAMP) does not bypass the orphan guard.
+#
+# Commit age is checked separately when the Rune pin matches: a profile 20 or more app commits older
+# than the code (or one whose training commit isn't an ancestor in this clone's history) warns in
+# release CI (GITHUB_ACTIONS=true with OPENCODE_RUNE_BUILD_CHANNEL set) while keeping `mode=use`,
+# and refuses outside release CI unless -StaleProfileOk (OPENCODE_RUNE_STALE_PROFILE_OK=1) or an
+# explicit -PgoProfile is passed.
 #
 # -Cargo runs cargo another way, such as a build throttle ("pwsh tools/cargo.ps1"). The profile
 # rides on CARGO_TARGET_<TRIPLE>_RUSTFLAGS, which cargo joins with .cargo/config.toml's flags for
@@ -141,6 +150,18 @@ function Read-StampLine([string[]] $Lines, [string] $Pattern) {
     return ''
 }
 
+function Write-PgoWarning([string] $Message) {
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        Write-Host "::warning::$Message"
+    } else {
+        Write-Warning $Message
+    }
+}
+
+$isExplicitProfile = [bool]$profileOverride
+$staleOk = $StaleProfileOk -or $env:OPENCODE_RUNE_STALE_PROFILE_OK -eq '1'
+$isReleaseCi = $env:GITHUB_ACTIONS -eq 'true' -and [bool]$env:OPENCODE_RUNE_BUILD_CHANNEL
+
 switch ($pgoMode) {
     'instrument' {
         if ($rawDir -match '\s') {
@@ -149,78 +170,149 @@ switch ($pgoMode) {
         Write-Host "profile-guided: mode=instrument package=$Package target=$triple raw_dir=$rawDir (for training only; not for distribution)"
     }
     'use' {
-        if ($profdata -match '\s') {
-            throw "PGO profile path cannot contain whitespace: $profdata"
-        }
-        # Functions changed since the training run keep no counts and build as without a profile; LLVM
-        # would warn once per such function.
-        $stampLines = if (Test-Path -LiteralPath $stamp -PathType Leaf) { @(Get-Content -LiteralPath $stamp) } else { @() }
-        $trained = (Read-StampLine $stampLines '^commit ') -replace '^commit\s+', ''
-        # Commits to the app since the training commit; none when the stamp or that commit is missing
-        # (a shallow clone, as CI's checkout is, has no history to count).
-        $known = $false
-        if ($trained) { git -C $root cat-file -e "$trained^{commit}" 2>$null; $known = $LASTEXITCODE -eq 0 }
-        $since = if ($known) { [int](git -C $root rev-list --count "$trained..HEAD" -- apps features crates Cargo.toml Cargo.lock ':(exclude)apps/desktop/pgo/**') } else { $null }
-        $age = if ($null -ne $since) { "$since commits to the app since" } else { 'its age unknown (the training commit is not in this clone)' }
-        # The Rune rev the profile was trained at against the one this build pins. A profile names functions by their mangled
-        # symbols, and the symbol hash of every crate from the Rune repo (rune, winit, wgpu, ...) and of every crate depending
-        # on it changes with the pinned rev, so a profile trained at another rev names none of them: about 96 % of its counts.
-        # Measured on Windows (shipping builds of one commit): such a build is as fast as one without a profile, and a profile
-        # trained on the code it ships with is 11-14 % faster per stream commit.
-        $runeTrained = (Read-StampLine $stampLines '^rune ') -replace '^rune\s+', ''
-        $runeNow = @([regex]::Matches((Get-Content (Join-Path $root 'Cargo.lock') -Raw), 'anomalyco/rune\?rev=([0-9a-f]{40})') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-        $orphaned = $runeTrained -and ($runeNow.Count -ne 1 -or $runeNow[0] -ne $runeTrained)
-        $runeTrainedShort = if ($runeTrained.Length -ge 8) { $runeTrained.Substring(0, 8) } elseif ($runeTrained) { $runeTrained } else { '?' }
-        $runeNowShort = ($runeNow | ForEach-Object { if ($_.Length -ge 8) { $_.Substring(0, 8) } else { $_ } }) -join ', '
-        if ($orphaned) { $age = "trained at Rune $runeTrainedShort, but this build pins Rune $runeNowShort, so it names none of Rune's functions or the app's; $age" }
+        # Compare full Rune pin identity BEFORE printing the final mode or adding compiler flags.
+        # A profile names functions by their mangled symbols, and every crate from anomalyco/rune
+        # (and every crate depending on it) changes its crate disambiguator hash when the Rune pin
+        # advances. Applying a mismatched profile orphans ~99% of entries and bloats .text.
+        $stampExists = Test-Path -LiteralPath $stamp -PathType Leaf
+        $stampLines = if ($stampExists) { @(Get-Content -LiteralPath $stamp) } else { @() }
+        $trained = ((Read-StampLine $stampLines '^commit\s+') -replace '^commit\s+', '').Trim()
+        $runeTrainedRaw = ((Read-StampLine $stampLines '^rune\s+') -replace '^rune\s+', '').Trim()
+        $runeTrained = $runeTrainedRaw.ToLowerInvariant()
+        $runeTrainedValid = $runeTrained -match '^[0-9a-f]{40}$'
 
-        $profHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $profdata).Hash.ToLowerInvariant().Substring(0, 12)
-        $trainedShort = if ($trained.Length -ge 12) { $trained.Substring(0, 12) } elseif ($trained) { $trained } else { '?' }
-        $totalFunctions = (Read-StampLine $stampLines '^Total functions:') -replace '^Total functions:\s*', ''
-        $maxFnCount = (Read-StampLine $stampLines '^Maximum function count:') -replace '^Maximum function count:\s*', ''
-        $matchedLine = (Read-StampLine $stampLines '^matched_functions\s+') -replace '^matched_functions\s+', ''
-        $rekeyLine = (Read-StampLine $stampLines '^re-keyed:\s*') -replace '^re-keyed:\s*', ''
-        $profdataTool = Find-LlvmProfdata $hostTriple
-        $llvmSource = 'stamp'
-        if ($profdataTool) {
-            try {
-                $showOut = @(& $profdataTool show $profdata 2>$null)
-                if ($LASTEXITCODE -eq 0 -and $showOut.Count -gt 0) {
-                    $llvmSource = 'llvm-profdata'
-                    $tf = $showOut | Select-String '^Total functions:\s*(\d+)' | Select-Object -First 1
-                    if ($tf) { $totalFunctions = $tf.Matches[0].Groups[1].Value }
-                    $mf = $showOut | Select-String '^Maximum function count:\s*(\d+)' | Select-Object -First 1
-                    if ($mf) { $maxFnCount = $mf.Matches[0].Groups[1].Value }
-                }
-            } catch {
-                # Optional metadata probe; never fail the build if llvm-profdata cannot inspect the file.
-            }
-        }
-        $meta = @(
-            "mode=use"
-            "package=$Package"
-            "target=$triple"
-            "profile=$profdata"
-            "sha256=$profHash"
-            "commit=$trainedShort"
-            "rune=$runeTrainedShort"
-            "rune_now=$runeNowShort"
-            "total_functions=$(if ($totalFunctions) { $totalFunctions } else { '?' })($llvmSource)"
-            if ($maxFnCount) { "max_fn_count=$maxFnCount" }
-            if ($matchedLine) { "matched=$matchedLine" }
-            if ($rekeyLine) { "rekey=[$rekeyLine]" }
-        ) -join ' '
-        Write-Host "profile-guided: $meta ($age)"
-        if ($null -eq $since -or $since -ge 20 -or $orphaned) {
-            $why = "the profile-guided optimisation profile is stale ($age): it no longer names most of the code, so the build keeps a quarter of its speed-up. Retrain it (apps/desktop/scripts/pgo.ps1, apps/desktop/pgo/README.md)"
-            $ok = $StaleProfileOk -or $env:OPENCODE_RUNE_STALE_PROFILE_OK -eq '1'
-            if ($env:GITHUB_ACTIONS -eq 'true' -and $env:OPENCODE_RUNE_BUILD_CHANNEL) {
-                # The release workflow's call (docs/releasing.md); refusing there is its owner's decision.
-                if ($env:GITHUB_ACTIONS) { Write-Host "::warning::$why" } else { Write-Warning $why }
-            } elseif ($ok) {
-                Write-Warning "$why (building anyway: -StaleProfileOk)"
+        $lockPath = Join-Path $root 'Cargo.lock'
+        $lockExists = Test-Path -LiteralPath $lockPath -PathType Leaf
+        [string[]] $runeNow = @(if ($lockExists) {
+            [regex]::Matches((Get-Content -LiteralPath $lockPath -Raw), 'anomalyco/rune\?rev=([0-9a-fA-F]+)') |
+                ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() } |
+                Sort-Object -Unique
+        })
+        $runeNowValid = ($runeNow.Count -eq 1) -and ($runeNow[0] -match '^[0-9a-f]{40}$')
+
+        if ($runeTrainedValid -and $runeNowValid) {
+            if ($runeTrained -eq $runeNow[0]) {
+                $pinStatus = 'match'
+                $pinDetail = ''
             } else {
-                throw "$why; or pass -StaleProfileOk (OPENCODE_RUNE_STALE_PROFILE_OK=1) for a build whose speed doesn't matter"
+                $pinStatus = 'mismatch'
+                $pinDetail = "stamp=$runeTrained != Cargo.lock=$($runeNow[0])"
+            }
+        } else {
+            $pinStatus = 'unverifiable'
+            $reasons = @(
+                if (-not $stampExists) { "stamp missing at $stamp" }
+                elseif (-not $runeTrainedValid) { "stamp rune SHA missing or malformed ('$runeTrainedRaw')" }
+                if (-not $lockExists) { "Cargo.lock missing at $lockPath" }
+                elseif ($runeNow.Count -eq 0) { 'no anomalyco/rune pin in Cargo.lock' }
+                elseif ($runeNow.Count -gt 1) { "multiple anomalyco/rune pins in Cargo.lock ($($runeNow -join ', '))" }
+                elseif ($runeNow[0] -notmatch '^[0-9a-f]{40}$') { "malformed anomalyco/rune pin in Cargo.lock ('$($runeNow[0])')" }
+            )
+            $pinDetail = $reasons -join '; '
+        }
+
+        $runeTrainedDisplay = if ($runeTrained) { $runeTrained } else { '?' }
+        $runeNowDisplay = if ($runeNow.Count -gt 0) { $runeNow -join ',' } else { '?' }
+        $runeTrainedShort = if ($runeTrained.Length -ge 8) { $runeTrained.Substring(0, 8) } elseif ($runeTrained) { $runeTrained } else { '?' }
+        $runeNowShort = if ($runeNow.Count -gt 0) { ($runeNow | ForEach-Object { if ($_.Length -ge 8) { $_.Substring(0, 8) } else { $_ } }) -join ', ' } else { '?' }
+
+        if ($pinStatus -ne 'match' -and -not $isExplicitProfile -and -not $staleOk) {
+            $pgoMode = 'off'
+            if ($pinStatus -eq 'mismatch') {
+                $offReason = "rune pin mismatch ($pinDetail)"
+                Write-PgoWarning "PGO orphan guard: confirmed Rune pin mismatch for $profdata ($pinDetail). Falling back to mode=off (skipping -Cprofile-use) to avoid shipping an orphaned profile. Refresh or re-key the profile (apps/desktop/pgo/README.md), or pass -StaleProfileOk (OPENCODE_RUNE_STALE_PROFILE_OK=1) to force use."
+            } else {
+                $offReason = "unverifiable rune pin ($pinDetail)"
+                Write-PgoWarning "PGO orphan guard: unverifiable Rune pin identity for $profdata ($pinDetail). Falling back to mode=off (skipping -Cprofile-use). Fix the stamp or Cargo.lock, or pass -StaleProfileOk (OPENCODE_RUNE_STALE_PROFILE_OK=1) to force use."
+            }
+            Write-Host "profile-guided: mode=off package=$Package target=$triple profile=$profdata stamp_rune=$runeTrainedDisplay lock_rune=$runeNowDisplay reason=$offReason"
+        } else {
+            if ($profdata -match '\s') {
+                throw "PGO profile path cannot contain whitespace: $profdata"
+            }
+            # Commits to the app since the training commit; unknown when the stamp or commit is
+            # missing (shallow clone) or not an ancestor of HEAD. History alone does not prove
+            # symbol orphaning when the Rune pin matches.
+            $known = $false
+            $isAncestor = $false
+            if ($trained) {
+                git -C $root cat-file -e "$trained^{commit}" 2>$null
+                $known = $LASTEXITCODE -eq 0
+                if ($known) {
+                    git -C $root merge-base --is-ancestor $trained HEAD 2>$null
+                    $isAncestor = $LASTEXITCODE -eq 0
+                }
+            }
+            $since = if ($isAncestor) { [int](git -C $root rev-list --count "$trained..HEAD" -- apps features crates Cargo.toml Cargo.lock ':(exclude)apps/desktop/pgo/**') } else { $null }
+            $age = if ($null -ne $since) {
+                "$since commits to the app since"
+            } elseif ($known) {
+                'its age unknown (the training commit is not an ancestor of HEAD)'
+            } else {
+                'its age unknown (the training commit is not in this clone)'
+            }
+            if ($pinStatus -eq 'mismatch') {
+                $age = "trained at Rune $runeTrainedShort, but this build pins Rune $runeNowShort ($pinDetail); $age"
+            } elseif ($pinStatus -eq 'unverifiable') {
+                $age = "Rune pin unverifiable ($pinDetail); $age"
+            }
+
+            $profHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $profdata).Hash.ToLowerInvariant().Substring(0, 12)
+            $trainedShort = if ($trained.Length -ge 12) { $trained.Substring(0, 12) } elseif ($trained) { $trained } else { '?' }
+            $totalFunctions = (Read-StampLine $stampLines '^Total functions:') -replace '^Total functions:\s*', ''
+            $maxFnCount = (Read-StampLine $stampLines '^Maximum function count:') -replace '^Maximum function count:\s*', ''
+            $matchedLine = (Read-StampLine $stampLines '^matched_functions\s+') -replace '^matched_functions\s+', ''
+            $rekeyLine = (Read-StampLine $stampLines '^re-keyed:\s*') -replace '^re-keyed:\s*', ''
+            $profdataTool = Find-LlvmProfdata $hostTriple
+            $llvmSource = 'stamp'
+            if ($profdataTool) {
+                try {
+                    $showOut = @(& $profdataTool show $profdata 2>$null)
+                    if ($LASTEXITCODE -eq 0 -and $showOut.Count -gt 0) {
+                        $llvmSource = 'llvm-profdata'
+                        $tf = $showOut | Select-String '^Total functions:\s*(\d+)' | Select-Object -First 1
+                        if ($tf) { $totalFunctions = $tf.Matches[0].Groups[1].Value }
+                        $mf = $showOut | Select-String '^Maximum function count:\s*(\d+)' | Select-Object -First 1
+                        if ($mf) { $maxFnCount = $mf.Matches[0].Groups[1].Value }
+                    }
+                } catch {
+                    # Optional metadata probe; never fail the build if llvm-profdata cannot inspect the file.
+                }
+            }
+            $meta = @(
+                "mode=use"
+                "package=$Package"
+                "target=$triple"
+                "profile=$profdata"
+                "sha256=$profHash"
+                "commit=$trainedShort"
+                "rune=$runeTrainedShort"
+                "rune_now=$runeNowShort"
+                "total_functions=$(if ($totalFunctions) { $totalFunctions } else { '?' })($llvmSource)"
+                if ($maxFnCount) { "max_fn_count=$maxFnCount" }
+                if ($matchedLine) { "matched=$matchedLine" }
+                if ($rekeyLine) { "rekey=[$rekeyLine]" }
+            ) -join ' '
+            Write-Host "profile-guided: $meta ($age)"
+
+            if ($pinStatus -ne 'match') {
+                $overrideBy = if ($isExplicitProfile -and $staleOk) { '-PgoProfile + -StaleProfileOk' } elseif ($isExplicitProfile) { '-PgoProfile' } else { '-StaleProfileOk' }
+                if ($pinStatus -eq 'mismatch') {
+                    Write-PgoWarning "PGO orphan guard overridden ($overrideBy): applying $profdata despite Rune pin mismatch ($pinDetail)."
+                } else {
+                    Write-PgoWarning "PGO orphan guard overridden ($overrideBy): applying $profdata despite unverifiable Rune pin ($pinDetail)."
+                }
+            } elseif ($null -eq $since -or $since -ge 20) {
+                $why = "the profile-guided optimisation profile is stale ($age); Rune pin matches ($runeTrainedShort), so symbols may still apply, but retrain it (apps/desktop/scripts/pgo.ps1, apps/desktop/pgo/README.md)"
+                if ($isReleaseCi) {
+                    Write-PgoWarning $why
+                } elseif ($staleOk) {
+                    Write-Warning "$why (building anyway: -StaleProfileOk)"
+                } elseif ($isExplicitProfile) {
+                    Write-Warning "$why (building anyway: -PgoProfile)"
+                } else {
+                    throw "$why; or pass -StaleProfileOk (OPENCODE_RUNE_STALE_PROFILE_OK=1) for a build whose speed doesn't matter"
+                }
             }
         }
     }

@@ -149,7 +149,8 @@ $env:OPENCODE_RUNE_BUNDLE_CLI = '0'
 # 1) PGO-off control (exact same thin loader + DLL layout, PGO disabled via -NoPgo / OPENCODE_NO_PGO=1 / OPENCODE_RUNE_PGO_USE=0)
 pwsh -NoProfile -File apps/installer/scripts/package.ps1 -Out "$work\off" -Arch x64 -NoPgo -StageOnly
 
-# 2) Current checked-in profile (baseline)
+# 2) Current checked-in profile (baseline; -StaleProfileOk explicitly bypasses the Rune pin-mismatch
+#    orphan guard so old-vs-off-vs-new A/B still applies the checked-in profile)
 pwsh -NoProfile -File apps/installer/scripts/package.ps1 -Out "$work\old" -Arch x64 -StaleProfileOk -StageOnly
 
 # 3) Train a candidate profile on the actual shipped DLL layout without touching apps/desktop/pgo/

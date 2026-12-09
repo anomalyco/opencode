@@ -38,6 +38,11 @@
 #                                 `<profile>.txt` beside it. Default lookup is keyed by
 #                                 `apps/desktop/pgo/<triple>-<profile>.{profdata,txt}`, falling back to
 #                                 legacy `<triple>.{profdata,txt}` only when PROFILE=release.)
+#   OPENCODE_RUNE_STALE_PROFILE_OK (1 forces applying a checked-in profile even when its stamped Rune pin
+#                                 mismatches Cargo.lock or is unverifiable, for A/B comparisons. By default,
+#                                 an implicit checked-in profile with a mismatched or unverifiable Rune pin
+#                                 warns and automatically falls back to mode=off; OPENCODE_RUNE_PGO_STAMP
+#                                 alone does not bypass this guard.)
 set -euo pipefail
 OUT=${1:?usage: build-app.sh OUT}
 : "${OPENCODE_RUNE_VERSION:?Set OPENCODE_RUNE_VERSION}"
@@ -123,11 +128,37 @@ cross=0
 # Resolve PGO mode (`train` | `use` | `off`) keyed by `<triple>-<profile>.{profdata,txt}` so
 # `release-thin` never consumes a fat `release` profile (whose mangled symbol hashes differ).
 # When no thin counts exist, `release-thin` stays an unprofiled thin build.
+is_sha40() {
+  case "$1" in
+    *[!0-9a-f]*|"") return 1 ;;
+  esac
+  [ "${#1}" -eq 40 ]
+}
+
+pgo_warn() {
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    echo "::warning::$1"
+  fi
+  echo "WARNING: $1" >&2
+}
+
 keyed_profile="$ROOT/apps/desktop/pgo/$target_triple-$PROFILE.profdata"
 legacy_profile="$ROOT/apps/desktop/pgo/$target_triple.profdata"
+PGO_STALE_OK=${OPENCODE_RUNE_STALE_PROFILE_OK:-0}
 pgo_mode=off
+pgo_explicit_profile=0
+pgo_guard_fallback=0
+pgo_warn_msg=""
+pgo_age_note=""
 profile_path=""
 stamp_path=""
+stamp_commit_full=""
+stamp_rune_full=""
+stamp_rune_display="?"
+lock_rune_unique=""
+lock_rune_display="?"
+pin_status=""
+pin_detail=""
 
 if [ "$TRAIN" = 1 ]; then
   if [ "${OPENCODE_RUNE_PGO_TRAIN:-0}" = 1 ] || [ "$target_triple" = aarch64-apple-darwin ]; then
@@ -144,6 +175,7 @@ elif [ -n "$PGO_PROFILE" ]; then
   esac
   [ -s "$profile_path" ] || { echo "Missing or empty candidate profile: $profile_path" >&2; exit 1; }
   stamp_path=${PGO_STAMP:-${profile_path%.profdata}.txt}
+  pgo_explicit_profile=1
   pgo_mode=use
 elif [ -s "$keyed_profile" ]; then
   profile_path="$keyed_profile"
@@ -160,6 +192,127 @@ else
   off_reason="no profile for $target_triple-$PROFILE"
 fi
 
+# Orphan guard (Rune pin identity): compare full 40-char SHAs before printing the final mode or
+# adding compiler flags. When the pinned anomalyco/rune rev changes, Rust's crate disambiguator
+# hashes rename Rune and app symbols so an implicit checked-in profile becomes orphaned; fall back
+# to mode=off unless explicitly overridden via OPENCODE_RUNE_PGO_PROFILE or
+# OPENCODE_RUNE_STALE_PROFILE_OK=1. Commit age at matching pins warns only and keeps mode=use.
+if [ "$pgo_mode" = use ]; then
+  if [ -f "$stamp_path" ]; then
+    stamp_commit_full=$(awk '/^commit[[:space:]]+/ { sub(/^commit[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$stamp_path" | tr -d '\r' | tr 'A-F' 'a-f')
+    stamp_rune_full=$(awk '/^rune[[:space:]]+/ { sub(/^rune[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print; exit }' "$stamp_path" | tr -d '\r' | tr 'A-F' 'a-f')
+  fi
+  stamp_rune_display=${stamp_rune_full:-?}
+
+  lock_file="$ROOT/Cargo.lock"
+  lock_runes=""
+  lock_rune_count=0
+  if [ -f "$lock_file" ]; then
+    lock_runes=$(
+      awk '
+        {
+          s = $0
+          while (match(s, /anomalyco\/rune\?rev=[0-9a-fA-F]+/)) {
+            tok = substr(s, RSTART, RLENGTH)
+            sub(/^anomalyco\/rune\?rev=/, "", tok)
+            print tolower(tok)
+            s = substr(s, RSTART + RLENGTH)
+          }
+        }
+      ' "$lock_file" | sort -u
+    )
+    if [ -n "$lock_runes" ]; then
+      lock_rune_count=$(printf '%s\n' "$lock_runes" | wc -l | tr -d '[:space:]')
+      lock_rune_display=$(printf '%s\n' "$lock_runes" | paste -sd ',' -)
+      if [ "$lock_rune_count" -eq 1 ]; then
+        lock_rune_unique="$lock_runes"
+      fi
+    fi
+  fi
+
+  stamp_rune_valid=0
+  if is_sha40 "$stamp_rune_full"; then stamp_rune_valid=1; fi
+  lock_rune_valid=0
+  if [ "$lock_rune_count" -eq 1 ] && is_sha40 "$lock_rune_unique"; then lock_rune_valid=1; fi
+
+  if [ "$stamp_rune_valid" = 1 ] && [ "$lock_rune_valid" = 1 ]; then
+    if [ "$stamp_rune_full" = "$lock_rune_unique" ]; then
+      pin_status=match
+    else
+      pin_status=mismatch
+      pin_detail="stamp=$stamp_rune_full != Cargo.lock=$lock_rune_unique"
+    fi
+  else
+    pin_status=unverifiable
+    unverifiable_reasons=""
+    if [ ! -f "$stamp_path" ]; then
+      unverifiable_reasons="stamp missing at $stamp_path"
+    elif [ "$stamp_rune_valid" != 1 ]; then
+      unverifiable_reasons="stamp rune SHA missing or malformed ('$stamp_rune_full')"
+    fi
+    if [ ! -f "$lock_file" ]; then
+      unverifiable_reasons="${unverifiable_reasons:+${unverifiable_reasons}; }Cargo.lock missing at $lock_file"
+    elif [ "$lock_rune_count" -eq 0 ]; then
+      unverifiable_reasons="${unverifiable_reasons:+${unverifiable_reasons}; }no anomalyco/rune pin in Cargo.lock"
+    elif [ "$lock_rune_count" -gt 1 ]; then
+      unverifiable_reasons="${unverifiable_reasons:+${unverifiable_reasons}; }multiple anomalyco/rune pins in Cargo.lock ($lock_rune_display)"
+    elif [ "$lock_rune_valid" != 1 ]; then
+      unverifiable_reasons="${unverifiable_reasons:+${unverifiable_reasons}; }malformed anomalyco/rune pin in Cargo.lock ('$lock_rune_unique')"
+    fi
+    pin_detail="$unverifiable_reasons"
+  fi
+
+  if [ "$pin_status" != match ] && [ "$pgo_explicit_profile" != 1 ] && [ "$PGO_STALE_OK" != 1 ]; then
+    pgo_mode=off
+    pgo_guard_fallback=1
+    if [ "$pin_status" = mismatch ]; then
+      off_reason="rune pin mismatch ($pin_detail)"
+      pgo_warn_msg="PGO orphan guard: confirmed Rune pin mismatch for $profile_path ($pin_detail). Falling back to mode=off (skipping -Cprofile-use) to avoid shipping an orphaned profile. Refresh or re-key the profile (apps/desktop/pgo/README.md), or set OPENCODE_RUNE_STALE_PROFILE_OK=1 to force use."
+    else
+      off_reason="unverifiable rune pin ($pin_detail)"
+      pgo_warn_msg="PGO orphan guard: unverifiable Rune pin identity for $profile_path ($pin_detail). Falling back to mode=off (skipping -Cprofile-use). Fix the stamp or Cargo.lock, or set OPENCODE_RUNE_STALE_PROFILE_OK=1 to force use."
+    fi
+  else
+    since_commits=""
+    age_desc=""
+    if [ -n "$stamp_commit_full" ] && git -C "$ROOT" cat-file -e "${stamp_commit_full}^{commit}" 2>/dev/null; then
+      if git -C "$ROOT" merge-base --is-ancestor "$stamp_commit_full" HEAD 2>/dev/null; then
+        since_commits=$(git -C "$ROOT" rev-list --count "${stamp_commit_full}..HEAD" -- apps features crates Cargo.toml Cargo.lock ':(exclude)apps/desktop/pgo/**' 2>/dev/null | tr -d '\r[:space:]' || true)
+        case "$since_commits" in
+          ""|*[!0-9]*) since_commits="" ;;
+        esac
+        if [ -n "$since_commits" ]; then
+          age_desc="$since_commits commits to the app since"
+        else
+          age_desc="its age unknown (git rev-list unavailable)"
+        fi
+      else
+        age_desc="its age unknown (the training commit is not an ancestor of HEAD)"
+      fi
+    else
+      age_desc="its age unknown (the training commit is not in this clone)"
+    fi
+    pgo_age_note=" ($age_desc)"
+
+    if [ "$pin_status" != match ]; then
+      if [ "$pgo_explicit_profile" = 1 ] && [ "$PGO_STALE_OK" = 1 ]; then
+        override_by="OPENCODE_RUNE_PGO_PROFILE + OPENCODE_RUNE_STALE_PROFILE_OK=1"
+      elif [ "$pgo_explicit_profile" = 1 ]; then
+        override_by="OPENCODE_RUNE_PGO_PROFILE"
+      else
+        override_by="OPENCODE_RUNE_STALE_PROFILE_OK=1"
+      fi
+      if [ "$pin_status" = mismatch ]; then
+        pgo_warn_msg="PGO orphan guard overridden ($override_by): applying $profile_path despite Rune pin mismatch ($pin_detail)."
+      else
+        pgo_warn_msg="PGO orphan guard overridden ($override_by): applying $profile_path despite unverifiable Rune pin ($pin_detail)."
+      fi
+    elif [ -z "$since_commits" ] || [ "$since_commits" -ge 20 ]; then
+      pgo_warn_msg="PGO profile refresh recommended for $profile_path ($age_desc); Rune pin matches ($stamp_rune_full), so keeping mode=use (retrain with apps/desktop/scripts/pgo-train-macos.sh, apps/desktop/pgo/README.md)."
+    fi
+  fi
+fi
+
 # Apple silicon: functions unwind by the linker's compact table instead of a DWARF entry each
 # (rustc-compact-unwind.sh): the exe loses its __eh_frame, 9.5 MiB of a thin-LTO build. Measured
 # and checked there (`--unwind-check` in smoke-app.sh); an Intel build keeps its entries.
@@ -171,7 +324,7 @@ fi
 # Keep named `--target` identical across training, profiled use, and unprofiled off builds so
 # Cargo produces matching crate/symbol hashes and BIN derives from the exact same target/profile.
 use_named_target=0
-if [ -n "${OPENCODE_RUNE_TARGET:-}" ] || [ "$LAYERS" = 1 ] || [ "$target_triple" = aarch64-apple-darwin ] || [ "$pgo_mode" != off ] || [ "$PGO_USE" != 1 ]; then
+if [ -n "${OPENCODE_RUNE_TARGET:-}" ] || [ "$LAYERS" = 1 ] || [ "$target_triple" = aarch64-apple-darwin ] || [ "$pgo_mode" != off ] || [ "$PGO_USE" != 1 ] || [ "$pgo_guard_fallback" = 1 ]; then
   use_named_target=1
 fi
 
@@ -225,26 +378,40 @@ if [ "${OPENCODE_RUNE_SKIP_CARGO_BUILD:-0}" != "1" ]; then
       esac
       stamp_commit="?"
       stamp_rune="?"
+      lock_rune_short="$lock_rune_display"
       total_fns="?"
+      if [ -n "$stamp_commit_full" ]; then
+        stamp_commit=$(printf '%s' "$stamp_commit_full" | cut -c1-12)
+      fi
+      if [ -n "$stamp_rune_full" ]; then
+        stamp_rune=$(printf '%s' "$stamp_rune_full" | cut -c1-8)
+      fi
+      if [ -n "$lock_rune_unique" ]; then
+        lock_rune_short=$(printf '%s' "$lock_rune_unique" | cut -c1-8)
+      fi
       if [ -f "$stamp_path" ]; then
-        stamp_commit=$(sed -n 's/^commit //p' "$stamp_path" | head -n 1 | cut -c1-12 || true)
-        stamp_rune=$(sed -n 's/^rune //p' "$stamp_path" | head -n 1 | cut -c1-8 || true)
-        total_fns=$(sed -n 's/^Total functions: *//p' "$stamp_path" | head -n 1 || true)
+        total_fns=$(sed -n 's/^Total functions: *//p' "$stamp_path" | head -n 1 | tr -d '\r' || true)
       fi
       profdata_tool=${LLVM_PROFDATA:-$(rustc --print sysroot)/lib/rustlib/$host_triple/bin/llvm-profdata}
       fn_src="stamp"
       if [ -x "$profdata_tool" ]; then
-        llvm_fns=$("$profdata_tool" show "$profile_path" 2>/dev/null | sed -n 's/^Total functions: *//p' | head -n 1 || true)
+        llvm_fns=$("$profdata_tool" show "$profile_path" 2>/dev/null | sed -n 's/^Total functions: *//p' | head -n 1 | tr -d '\r' || true)
         if [ -n "$llvm_fns" ]; then
           total_fns="$llvm_fns"
           fn_src="llvm-profdata"
         fi
       fi
-      echo "profile-guided: mode=use target=$target_triple profile=$PROFILE file=$profile_path commit=${stamp_commit:-?} rune=${stamp_rune:-?} total_functions=${total_fns:-?}($fn_src)" >&2
+      echo "profile-guided: mode=use target=$target_triple profile=$PROFILE file=$profile_path commit=${stamp_commit:-?} rune=${stamp_rune:-?} rune_now=${lock_rune_short:-?} total_functions=${total_fns:-?}($fn_src)${pgo_age_note}" >&2
+      [ -z "$pgo_warn_msg" ] || pgo_warn "$pgo_warn_msg"
       # rustc for a dependency may run in that dependency's directory, so profile_path is absolute.
       export "$target_flags_var=${!target_flags_var:+${!target_flags_var} }-Cprofile-use=$profile_path -Cllvm-args=-no-pgo-warn-mismatch"
     else
-      echo "profile-guided: mode=off target=$target_triple profile=$PROFILE (${off_reason:-unprofiled})" >&2
+      [ -z "$pgo_warn_msg" ] || pgo_warn "$pgo_warn_msg"
+      if [ "$pgo_guard_fallback" = 1 ]; then
+        echo "profile-guided: mode=off target=$target_triple profile=$PROFILE file=$profile_path stamp_rune=$stamp_rune_display lock_rune=$lock_rune_display (${off_reason})" >&2
+      else
+        echo "profile-guided: mode=off target=$target_triple profile=$PROFILE (${off_reason:-unprofiled})" >&2
+      fi
     fi
 
     cargo_args=(build --profile "$PROFILE" --locked -p opencode-desktop --manifest-path "$ROOT/Cargo.toml")
