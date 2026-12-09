@@ -60,6 +60,8 @@ const PERMISSION_REJECTED_FEEDBACK =
   "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
 
 export const DEFAULT_BACKGROUND_TIMEOUT_MS = 5 * 60 * 1_000
+// setTimeout stores delays as a signed 32-bit int; larger values overflow to 1ms.
+const MAX_TIMER_MS = 2_147_483_647
 
 /**
  * Runs one prompt to completion:
@@ -234,9 +236,16 @@ export async function runNonInteractivePrompt(input: Input) {
       state.activity = undefined
     }
     const timedOut = new Promise<boolean>((resolve) => {
+      let deadline = 0
+      const schedule = () => {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) return resolve(false)
+        timer = setTimeout(schedule, Math.min(remaining, MAX_TIMER_MS))
+      }
       const arm = () => {
         if (timer !== undefined) clearTimeout(timer)
-        timer = setTimeout(() => resolve(false), timeoutMs)
+        deadline = Date.now() + timeoutMs
+        schedule()
       }
       state.activity = arm
       arm()

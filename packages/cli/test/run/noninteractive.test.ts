@@ -996,14 +996,14 @@ describe("runNonInteractivePrompt", () => {
     const cancelled: Array<{ id: string; quiet?: boolean }> = []
     const output = await capture({
       format: "json",
-      backgroundTimeoutMs: 60,
+      backgroundTimeoutMs: 500,
       jobs: () => jobs,
       cancelJob: async (request) => {
         cancelled.push(request)
       },
       turn: (id) => [prompted(id), settled()],
       onStream: (push) => {
-        // Activity arrives every 25ms (under the 60ms idle timeout) for 100ms total before settling.
+        // Activity arrives every 200ms (well under the 500ms idle timeout) past 500ms total before settling.
         setTimeout(
           () =>
             push({
@@ -1019,7 +1019,7 @@ describe("runNonInteractivePrompt", () => {
                 model: { providerID: "test", id: "test-model" },
               },
             }),
-          25,
+          200,
         )
         setTimeout(
           () =>
@@ -1036,7 +1036,7 @@ describe("runNonInteractivePrompt", () => {
                 model: { providerID: "test", id: "test-model" },
               },
             }),
-          55,
+          400,
         )
         setTimeout(() => {
           jobs = []
@@ -1050,11 +1050,45 @@ describe("runNonInteractivePrompt", () => {
             },
             settled(),
           )
-        }, 85)
+        }, 650)
       },
     })
     expect(output.exitCode).toBe(0)
     expect(output.stdout).toContain("Subagent finished.")
+    expect(output.stdout).not.toContain('"type":"background_timeout"')
+    expect(cancelled).toEqual([])
+  })
+
+  test("does not overflow setTimeout for large backgroundTimeoutMs values", async () => {
+    let jobs: ExperimentalJobListOutput = [shellJob("sh_long", "python train.py")]
+    const cancelled: Array<{ id: string; quiet?: boolean }> = []
+    const output = await capture({
+      format: "json",
+      // Exceeds the signed 32-bit setTimeout maximum (~24.8 days).
+      backgroundTimeoutMs: 3_000_000_000,
+      jobs: () => jobs,
+      cancelJob: async (request) => {
+        cancelled.push(request)
+      },
+      turn: (id) => [prompted(id), settled()],
+      onStream: (push) => {
+        setTimeout(() => {
+          jobs = []
+          push(
+            {
+              id: "evt_reply",
+              created: 2,
+              type: "session.text.ended",
+              durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+              data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "Still waited." },
+            },
+            settled(),
+          )
+        }, 30)
+      },
+    })
+    expect(output.exitCode).toBe(0)
+    expect(output.stdout).toContain("Still waited.")
     expect(output.stdout).not.toContain('"type":"background_timeout"')
     expect(cancelled).toEqual([])
   })
