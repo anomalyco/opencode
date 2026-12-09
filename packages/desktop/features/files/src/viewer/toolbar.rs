@@ -102,7 +102,7 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
     let chevron_key = format!("{key}-menu");
     let anchor = chevron_key.clone();
     let mark = match rune_theme_opencode::app_icons::named(cur.icon, p.dark) {
-        _ if cur.busy => Loader::new().size(14.0).build(kit(p)),
+        _ if cur.busy => Loader::new().size(14.0).build(&kit(p)),
         Some(glyph) => icon(glyph, 16.0),
         None => el().size(16.0, 16.0),
     };

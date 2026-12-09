@@ -240,7 +240,7 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool, armed: bool) -> 
     // the pointer reaches it (`packages/app/src/session/composer/activity-chips.css:101-114`).
     let b = row().key("stop").role("button").label(label).h(20.0).center().radius(4.0);
     if stopping {
-        return b.w(20.0).child(rune_kit::Loader::new().size(14.0).build(kit(p))).disabled(true).busy(true);
+        return b.w(20.0).child(rune_kit::Loader::new().size(14.0).build(&kit(p))).disabled(true).busy(true);
     }
     let word = opencode_i18n::t!("session.activity.shell.stop");
     let (words, ink, fill, hover) = if armed {

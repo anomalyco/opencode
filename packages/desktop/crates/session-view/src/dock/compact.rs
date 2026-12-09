@@ -76,7 +76,7 @@ pub fn button(p: &Pal, key: &str, label: &str, look: Look, press: Press) -> El {
         .fill(if look == Look::Raised { raised_fill(p) } else { Color::TRANSPARENT })
         .hover_motion(INSTANT, INSTANT)
         .child(text(label.to_owned()).font(BUTTON).color(p.text).opacity(if busy { 0.0 } else { 1.0 }))
-        .children(busy.then(|| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(Loader::new().size(14.0).color(p.text).build(kit(p)))));
+        .children(busy.then(|| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(Loader::new().size(14.0).color(p.text).build(&kit(p)))));
     let b = if look == Look::Raised { b.box_shadow(hairline(p)) } else { b };
     match press {
         Press::Live => crate::focus::FocusExt::focus_default(b, p).hover(p.hover).press(p.pressed),

@@ -61,9 +61,9 @@ pub(crate) use session_view::style::{CODE, DOCK_SIDE, H2, INSTANT, UI, UI_MED, U
 pub(crate) const GLIDE: Spring = rune::tok::motion::GLIDE;
 
 /// Syncs per-window DPI, active theme, system contrast, and readability thread-locals for `cx`
-/// and returns the active static palette. Shared between `view::app` and isolated
+/// and returns the active shared palette. Shared between `view::app` and isolated
 /// `RetainedRegion` builders so cross-window UI-thread splices cannot drift.
-pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> &'static Pal {
+pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> std::sync::Arc<Pal> {
     session_view::scroller::set_device_scale(cx.env().scale);
     opencode_ui::keycap::set_scale(cx.env().scale);
     // A system contrast theme paints the app in its colours alone, whatever theme is picked.
@@ -84,7 +84,7 @@ pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> &'static Pal {
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.bump_view_runs();
     cx.zoom(*s.zoom);
-    let p = sync_window_palette(s, cx);
+    let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);
     s.appearance_state.motion.note_system(cx.system_reduced_motion());
     // Pages draw in the app's scheme, as Desktop's follow its `nativeTheme.themeSource`.
@@ -135,7 +135,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     }
     // Tooltips are Desktop's compact `Tooltip` (`tooltip.css`, `opencode#66789`), placed and timed
     // as its Kobalte: 4px 6px padding and `--line-height-compact` (16px) line-height.
-    let tip = rune_kit::TooltipStyle::from_kit(crate::palette::kit(p), rune_kit::TooltipAppearance::Compact);
+    let tip = rune_kit::TooltipStyle::from_kit(&crate::palette::kit(p), rune_kit::TooltipAppearance::Compact);
     let tip_font = opencode_ui::tooltip::compact_text_style(tip.text_style());
     let tip_key_font = rune::TextStyle { family: tip_font.family, ..opencode_ui::keycap::LABEL_SM };
     let (tip_px, tip_py) = opencode_ui::tooltip::COMPACT_PADDING;
@@ -295,7 +295,7 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
 }
 
 fn shell(s: &App, cx: &mut Cx<App>) -> El {
-    let p = pal(s.dark(cx));
+    let p = &pal(s.dark(cx));
     cx.time_scale(crate::knobs::time_scale(s));
     cx.reduced_motion(*s.appearance_state.reduced_motion);
     let w = sidebar::effective_w(s);

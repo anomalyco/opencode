@@ -375,14 +375,14 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.window_overlay")
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     window_overlay_slots(s, p)
                 }),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.popover")
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     popover_view(s, p)
                 })
                 .above("plugin.window_overlay")
@@ -391,7 +391,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.tooltip")
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     ui::tooltip::overlay(s, p)
                 })
                 .above("plugin.popover")
@@ -400,7 +400,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dnd")
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     ui::dnd::overlay(s, p)
                 })
                 .above("plugin.tooltip")
@@ -409,7 +409,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dialog.standard")
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     dialog_view_in(s, p, cx, opencode_plugin_spec::DialogLayer::Standard)
                 })
                 .above(crate::mcp::SIGN_IN_OVERLAY_ID),
@@ -417,7 +417,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new(ui::inspector::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     ui::inspector::view(s, p, cx)
                 })
                 .above("dialog.move_recovery")
@@ -427,7 +427,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.dialog")
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     dialog_view_in(s, p, cx, opencode_plugin_spec::DialogLayer::Elevated)
                 })
                 .above(ui::inspector::OVERLAY_ID)
@@ -438,7 +438,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new(ui::prompt_dialog::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     ui::prompt_dialog::view(s, p, cx)
                 })
                 .above("plugin.dialog")
@@ -448,7 +448,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.trust")
                 .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     trust_dialog(s, p, cx)
                 })
                 .above("plugin.tooltip"),

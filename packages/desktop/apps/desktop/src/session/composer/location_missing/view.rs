@@ -119,6 +119,6 @@ fn moving(p: &Pal, key: &str) -> El {
         .box_shadow(Pal::ring_in(p.border_muted))
         .disabled(true)
         .focusable(false)
-        .child(Loader::new().size(16.0).build(kit(p)))
+        .child(Loader::new().size(16.0).build(&kit(p)))
         .child(text(label).font(BUTTON).color(p.text))
 }

@@ -246,7 +246,7 @@ fn plugins_header_actions<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
             .control_size(ControlSize::Regular)
             .disabled(checking)
             .on_press_tx(|s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::CheckRequested, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key("settings-plugins-check")
             .busy(checking)
     });
@@ -405,7 +405,7 @@ fn plugins_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
                                 .on_press_tx(move |s: &mut H, tx: &mut Tx| {
                                     dispatch_update(s, UpdateEvent::UpdateRequested { target: target_owned.clone() }, tx);
                                 })
-                                .build(kit(p))
+                                .build(&kit(p))
                                 .key(format!("settings-plugin-update-{target}"))
                                 .label(t!("settings.plugins.update.label", name = label))
                                 .busy(v.updating)

@@ -582,7 +582,7 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         })
         // Arrows step the gallery; every other key goes on to the preview's own zoom keys.
         .on_key(arrow::<S>)
-        .build(&store.zoom, crate::palette::kit(p), window, cx.is_reduced_motion())
+        .build(&store.zoom, &crate::palette::kit(p), window, cx.is_reduced_motion())
         .role("dialog")
         .label(v.name.clone());
     vec![scrim, preview]

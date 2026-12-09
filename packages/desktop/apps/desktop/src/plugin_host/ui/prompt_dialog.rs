@@ -528,7 +528,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let PromptDialogState::Open { active, .. } = &s.kernel.slots.get(&PROMPT_DIALOG).state else {
         return Vec::new();
     };
-    let k = kit(p);
+    let k = &kit(p);
     let card = match active {
         ActivePromptDialog::Confirm { title, body, confirm_label, cancel_label, destructive, .. } => {
             let cancel = button(cancel_label.clone(), ButtonVariant::Ghost)

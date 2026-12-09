@@ -32,7 +32,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         stroke_width: a.number("strokeWidth").map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0),
         culprit_key: a.string("culpritKey").and_then(static_stage_key),
     };
-    let theme = crate::shell::perf::perf_theme(crate::palette::pal(a.dark()));
+    let theme = crate::shell::perf::perf_theme(&crate::palette::pal(a.dark()));
 
     let label = kind.accessible_label();
 

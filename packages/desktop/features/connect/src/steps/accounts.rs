@@ -254,11 +254,11 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                     .center_y()
                     .radius(6.0)
                     .child(text(opencode_i18n::t!("dialog.provider.accounts.removeConfirm", account = a.label)).role("alert").font(BODY).color(p.text).grow(1.0).shrink().truncate())
-                    .child(ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted).on_press_tx(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx)).build(kit(p)))
+                    .child(ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::GhostMuted).on_press_tx(|s: &mut H, tx: &mut Tx| cancel_remove(s, tx)).build(&kit(p)))
                     .child(
                         ui::button(opencode_i18n::t!("dialog.provider.accounts.remove"), ButtonVariant::Neutral)
                             .on_press_tx(move |s: &mut H, tx: &mut Tx| confirm_remove(s, &confirm, tx))
-                            .build(kit(p)),
+                            .build(&kit(p)),
                     ),
             );
             continue;
@@ -275,7 +275,7 @@ pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                 .on_edit_opt(|s: &mut H| s.connect_mut().rename_mut())
                 .on_submit(move |s: &mut H, tx: &mut Tx| rename_account(s, &credential, tx))
                 .on_key(|s: &mut H, ev, tx| rename_key(s, ev, tx))
-                .build(kit(p));
+                .build(&kit(p));
             rows = rows.child(
                 row()
                     .key(format!("account-rename-{}", a.id))

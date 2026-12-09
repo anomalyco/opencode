@@ -326,7 +326,7 @@ impl Feature<App> for SubagentsFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.subagents")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     if let crate::Route::Session { id, .. } = &*s.route
                         && let Some(panel) = panel(s, p, id)
                     {

@@ -359,7 +359,7 @@ fn tint(base: Color, hue: Color, t: f32) -> Color {
 
 impl CodeLook {
     pub fn new(p: &Pal) -> Self {
-        let k = kit(p);
+        let k = &kit(p);
         // Desktop draws code on `background-stronger` (session-ui's `--diffs-bg`, `index.ts:33`).
         let bg = p.code_bg;
         let dark = p.dark;

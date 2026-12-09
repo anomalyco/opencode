@@ -329,7 +329,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .child(close);
     let spinning = |label: &str, ink_of: Option<rune::Color>| {
         let label = label.to_owned();
-        let loader = Loader::new().size(16.0).build(kit(p));
+        let loader = Loader::new().size(16.0).build(&kit(p));
         move |style: TextStyle, ink: rune::Color| row().gap(4.0).center_y().child(loader).child(text(label).font(style).color(ink_of.unwrap_or(ink)))
     };
     let danger = p.danger;
@@ -345,9 +345,9 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         again = again.label_with(spinning(t!("plugin.details.retry"), None));
     }
     let actions = row().key("move-recovery-actions").w_full().gap(8.0).justify_end()
-        .child(button(t!("plugin.details.move.recovery.keep"), ButtonVariant::Ghost).on_press_tx(keep).build(kit(p)).key("move-recovery-keep"))
-        .child(delete.build(kit(p)).key("move-recovery-delete"))
-        .child(again.build(kit(p)).key("move-recovery-retry"));
+        .child(button(t!("plugin.details.move.recovery.keep"), ButtonVariant::Ghost).on_press_tx(keep).build(&kit(p)).key("move-recovery-keep"))
+        .child(delete.build(&kit(p)).key("move-recovery-delete"))
+        .child(again.build(&kit(p)).key("move-recovery-retry"));
     let body = match error {
         // `ErrorDetails`: the error in a selectable block above the actions.
         Some(e) => col().key("move-recovery-error").w_full().gap(12.0).px(16.0).pb(16.0)

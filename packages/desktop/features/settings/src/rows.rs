@@ -127,7 +127,7 @@ pub(crate) fn open_external(host: &mut dyn SettingsHost, url: &str, tx: &mut Tx)
 /// Desktop's switch in a settings row (`switch.css`, compact, as the web draws it), with the 4 pt
 /// padding a row gives it, named by the row's `title` and described by `about`.
 pub fn switch(p: &Pal, key: &str, on: bool) -> El {
-    Switch::new(on).web().build(kit(p)).key(key.to_owned()).padding(4.0).labelled_by("title").described_by("about")
+    Switch::new(on).web().build(&kit(p)).key(key.to_owned()).padding(4.0).labelled_by("title").described_by("about")
 }
 
 /// `--v2-elevation-button-neutral`: a drop and the 0.5px ring outside the button, and in dark the

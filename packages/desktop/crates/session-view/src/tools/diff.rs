@@ -161,7 +161,7 @@ fn virtual_view<S: 'static>(look: Look, lang: Option<String>, fd: Rc<FileDiff>, 
 /// The theme a file's code colours by: Desktop's `syntax-*` tokens in every theme, as Pierre's
 /// `OpenCodeTheme` paints them.
 pub(super) fn syntax(p: &Pal) -> SyntaxTheme {
-    p.syntax.syntax(SyntaxTheme::from_kit(crate::palette::kit(p)), p.diff_add, p.diff_del)
+    p.syntax.syntax(SyntaxTheme::from_kit(&crate::palette::kit(p)), p.diff_add, p.diff_del)
 }
 
 

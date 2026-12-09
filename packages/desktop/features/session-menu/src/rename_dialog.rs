@@ -224,7 +224,7 @@ pub fn view<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El>
         State::Editing { .. } => false,
         State::Saving { .. } => true,
     };
-    let k = kit(p);
+    let k = &kit(p);
     let title = t!("command.session.rename");
     let input = TextInput::new(&s.menus().dialog_edit)
         .large()

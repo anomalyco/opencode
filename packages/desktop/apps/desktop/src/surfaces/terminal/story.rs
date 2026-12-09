@@ -78,7 +78,7 @@ pub fn init_story(s: &mut App) {
     term.story.step(StoryStageEvent::Build { variant: *s.fixture_run.variant });
     term.reset_blink(*s.clock);
 
-    let theme = theme_from_pal(pal(s.terminal_dark()));
+    let theme = theme_from_pal(&pal(s.terminal_dark()));
     let (choice, style) = terminal_font_style(&s.diag.knobs);
     let (cw, ch) = cell_metrics(choice, style);
     let (card_w, card_h) = story_card_size(*s.zoom);

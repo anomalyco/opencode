@@ -390,7 +390,7 @@ impl Feature<App> for WorkspaceToolsFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.worktree_picker")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     picker(s, p).into_iter().flatten().collect()
                 })
                 .above(crate::view::home::browse::OVERLAY_ID),

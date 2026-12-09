@@ -27,7 +27,7 @@ fn delegating() -> &'static str {
 pub fn spinner(p: &Pal, starting: bool) -> El {
     let fade = Transition::opacity().springs(WAKE);
     let layer = |key: &'static str, child: El| el().key(key).absolute(0.0, 0.0).size(SIZE, SIZE).child(child).transition(fade);
-    let shown = if starting { layer("boot", dots(busy_ink(crate::palette::kit(p)))) } else { layer("radar", activity_ring_sized(p, SIZE)) };
+    let shown = if starting { layer("boot", dots(busy_ink(&crate::palette::kit(p)))) } else { layer("radar", activity_ring_sized(p, SIZE)) };
     el().key("grid").size(SIZE, SIZE).child(shown)
 }
 

@@ -176,7 +176,7 @@ pub fn tree_status_view<H: FilesHost + 'static>(p: &Pal, session_id: &str, load:
                 tx.instant();
                 ops::retry_workspace_files(s, &sid);
             })
-            .build(opencode_ui::palette::kit(p))
+            .build(&opencode_ui::palette::kit(p))
             .key("files-tree-retry")
             .self_start();
         return col()

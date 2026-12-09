@@ -691,7 +691,7 @@ fn action_shell(host: &dyn QuoteHost, p: &Pal, empty: bool, alternate: bool, sen
     let alt_keys = [opencode_i18n::t!("common.key.ctrl").to_owned(), "⏎".to_owned()];
     let label = if alternate { delivery(host) } else { primary };
     let glyph = if sending {
-        rune_kit::Loader::new().size(16.0).build(kit(p))
+        rune_kit::Loader::new().size(16.0).build(&kit(p))
     } else if alternate {
         icon(&ic::ARROW_UP, 16.0).color(p.q.submit_text)
     } else {

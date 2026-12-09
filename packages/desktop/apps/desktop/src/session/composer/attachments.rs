@@ -255,7 +255,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.slash")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     crate::slash::commands_view(s, p, cx).into_iter().collect()
                 })
                 .above("overlay.mentions"),
@@ -263,7 +263,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.directory")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     opencode_feature_composer_input::suggestions::directory::view::<App>(s, p, cx).into_iter().collect()
                 })
                 .above("overlay.slash"),
@@ -271,7 +271,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.history_suggestions")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     crate::suggestions::history::view(s, p, cx).into_iter().collect()
                 })
                 .above("overlay.directory"),
@@ -279,7 +279,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.add_menu")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     crate::add_menu::menu(s, p).into_iter().flatten().collect()
                 })
                 .above("overlay.history_suggestions"),
@@ -287,7 +287,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.attachments.viewer")
                 .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     viewer(s, p, cx)
                 }),
         );

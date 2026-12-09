@@ -354,7 +354,7 @@ fn knobs_style(p: &Pal) -> rune_knobs::Style {
 
 /// The story's knobs, beside its stage; `active` with the keyboard on them.
 fn side(s: &App, knobs: &'static [Group], active: bool, cx: &mut Cx<App>) -> El {
-    let p = pal(s.dark(cx));
+    let p = &pal(s.dark(cx));
     rune_knobs::inline(&s.diag.knobs, knobs, knobs_style(p), |s: &mut App| &mut s.diag.knobs, active)
 }
 

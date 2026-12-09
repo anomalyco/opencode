@@ -156,7 +156,7 @@ fn view(app: &App, p: &Pal) -> El {
     if let Some(action) = run {
         btn = btn.on_press_tx(move |s: &mut App, tx: &mut Tx| run_action(s, tx, action));
     }
-    let check_control = btn.build(opencode_ui::palette::kit(p)).key("check-updates-button");
+    let check_control = btn.build(&opencode_ui::palette::kit(p)).key("check-updates-button");
 
     let notes_row = crate::settings::setting(p, "settings-release-notes", &notes_title, &notes_desc, notes_control);
     let check_row = crate::settings::setting(p, "settings-check-updates", &check_title, &check_desc, check_control);
@@ -175,7 +175,7 @@ fn view(app: &App, p: &Pal) -> El {
         let mut auto_sw = rune_kit::Switch::new(auto_on)
             .web()
             .disabled(pref_disabled)
-            .build(opencode_ui::palette::kit(p))
+            .build(&opencode_ui::palette::kit(p))
             .key("auto-check-switch")
             .padding(4.0)
             .labelled_by("title")
@@ -205,7 +205,7 @@ fn view(app: &App, p: &Pal) -> El {
             let mut quit_sw = rune_kit::Switch::new(quit_on)
                 .web()
                 .disabled(quit_disabled)
-                .build(opencode_ui::palette::kit(p))
+                .build(&opencode_ui::palette::kit(p))
                 .key("install-on-quit-switch")
                 .padding(4.0)
                 .labelled_by("title")

@@ -239,7 +239,7 @@ impl Feature<App> for HistoryFeature {
             OverlayRegistration::<App>::new(crate::fork::FORK_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                     if s.kernel.slots.get(&crate::fork::FORK).is_open() {
-                        let p = crate::palette::pal(s.dark(cx));
+                        let p = &crate::palette::pal(s.dark(cx));
                         crate::fork::view(s, p, cx).into()
                     } else {
                         Vec::new()
@@ -255,7 +255,7 @@ impl Feature<App> for HistoryFeature {
             OverlayRegistration::<App>::new(JUMP_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                     if s.kernel.slots.get(&JUMP).open() {
-                        let p = crate::palette::pal(s.dark(cx));
+                        let p = &crate::palette::pal(s.dark(cx));
                         jump::view(s, p, cx).into()
                     } else {
                         Vec::new()

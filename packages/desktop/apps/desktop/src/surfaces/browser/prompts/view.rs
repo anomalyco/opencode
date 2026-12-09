@@ -30,7 +30,7 @@ const NOTICE_TARGET: rune::TextStyle = rune::TextStyle::new(12.0, 440.0).lh(20.0
 pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
     let Some(tab) = s.workspace_panes.browser.host.tab(tab_id) else { return Vec::new() };
     let mut out = Vec::new();
-    let k = kit(p);
+    let k = &kit(p);
 
     if let Some(reason) = tab.prompts.blocked_guard_notice.as_ref()
         && (tab.prompts.agent_driven || matches!(reason, browser_pane::BlockedGuardReason::Passkey { .. }))
@@ -314,7 +314,7 @@ pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
 /// Centered in-pane modal (JS dialog or HTTP auth) rendered over the page surface.
 pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     let tab = s.workspace_panes.browser.host.tab(tab_id)?;
-    let k = kit(p);
+    let k = &kit(p);
     let ui = s.kernel.slots.get(&BROWSER_PROMPTS);
 
     if let DialogGate::Open { dialog, queue, repeat, .. } = &tab.prompts.dialog {

@@ -65,7 +65,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     let confirm = ui::button(t!("provider.connect.chatgptWelcome.confirm"), ButtonVariant::Contrast)
         .size(ButtonSize::Large)
         .on_press_tx(|s: &mut H, tx: &mut Tx| close(s, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key("chatgpt-welcome-confirm")
         .w_full()
         .mt(32.0);

@@ -39,7 +39,7 @@ pub fn not_allowed(control: El, disabled: bool) -> El {
 
 pub fn badge(p: &Pal, label: impl Into<String>) -> El {
     // `badge.css:2-13` uses CSS `border: 0.5px` which snaps to 1 device px in layout (`+2 px` width).
-    Badge::new(label).build(kit(p)).border_layout()
+    Badge::new(label).build(&kit(p)).border_layout()
 }
 
 /// Desktop's `Loader` beside muted words: a sign-in or a check under way.
@@ -50,7 +50,7 @@ pub fn status_row(p: &Pal, key: &str, label: &str) -> El {
         .label(label.to_owned())
         .gap(8.0)
         .center_y()
-        .child(crate::style::busy_glyph(kit(p), 16.0))
+        .child(crate::style::busy_glyph(&kit(p), 16.0))
         .child(text(label.to_owned()).font(BODY).color(p.muted))
 }
 

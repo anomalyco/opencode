@@ -66,7 +66,7 @@ Staring at a busy agent timeline mixes **sustained reading** with rapid scanning
 
 ```rust
 pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
-    let mut md = MarkdownStyle::from_kit(kit(p))
+    let mut md = MarkdownStyle::from_kit(&kit(p))
         .body_font(md_font(p.dark))
         .inline_code_font(if p.readable { 0.92 } else { 1.0 }, if p.readable { 400.0 } else { 530.0 });
     if p.readable { md = md.strong_weight(600.0).prose_width(width.min(560.0)); }

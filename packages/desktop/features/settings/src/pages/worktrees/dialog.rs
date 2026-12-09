@@ -85,7 +85,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
         }
         _ => return Vec::new(),
     };
-    let k = kit(p);
+    let k = &kit(p);
     let cancel = widgets::button(t!("common.cancel"), ButtonVariant::Neutral)
         .on_press_tx(move |s: &mut H, tx: &mut Tx| cancel_confirm(s, attempt, tx))
         .build(k)

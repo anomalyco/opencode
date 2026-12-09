@@ -409,7 +409,7 @@ fn missing_card(p: &Pal, plugin_id: &str) -> El {
 }
 
 fn header(p: &Pal, lp: &Plugin) -> El {
-    let k = kit(p);
+    let k = &kit(p);
     let id = lp.manifest.id.clone();
     let (status_key, status_label, status_color) = status_meta(p, &lp.life);
     let status_pill = row()
@@ -582,7 +582,7 @@ fn error_banner(p: &Pal, err: &str) -> El {
 }
 
 fn logs_pane(p: &Pal, plugin_id: &str, lines: &[console::Line], has_error: bool) -> El {
-    let k = kit(p);
+    let k = &kit(p);
     let copy_id = plugin_id.to_owned();
     let copy_btn = button(t!("rune.plugins.inspector.logs.copy").to_owned(), ButtonVariant::Ghost)
         .disabled(lines.is_empty() && !has_error)
@@ -705,7 +705,7 @@ fn can_eval(lp: &Plugin) -> bool {
 }
 
 fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
-    let k = kit(p);
+    let k = &kit(p);
     let can_eval = can_eval(lp);
     let placeholder = if can_eval {
         t!("rune.plugins.inspector.repl.placeholder")

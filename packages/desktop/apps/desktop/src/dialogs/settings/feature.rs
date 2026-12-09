@@ -215,7 +215,7 @@ impl Feature<App> for SettingsFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(ABOUT_NOTICES_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     pages::about::notices_dialog(s, p, cx)
                 })
                 .above(crate::terminal::PASTE_OVERLAY_ID)
@@ -227,7 +227,7 @@ impl Feature<App> for SettingsFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(WORKTREE_DELETE_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     pages::worktrees::dialog(s, p, cx)
                 })
                 .above(crate::terminal::PASTE_OVERLAY_ID)
@@ -272,7 +272,7 @@ impl Feature<App> for SettingsFeature {
             OverlayRegistration::<App>::new(PROVIDER_REMOVAL_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     if s.settings_open() {
-                        let p = crate::palette::pal(s.dark(cx));
+                        let p = &crate::palette::pal(s.dark(cx));
                         pages::providers::confirmation(s, p, cx)
                     } else {
                         Vec::new()

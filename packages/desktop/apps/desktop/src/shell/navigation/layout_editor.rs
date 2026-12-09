@@ -281,7 +281,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         })
         .child(text(t!("navigation.layout.reset")).font(UI).color(if is_default { p.faint } else { p.muted }));
 
-    let k = kit(p);
+    let k = &kit(p);
     let cancel_btn = button(t!("common.cancel"), ButtonVariant::Ghost).on_press_tx(close).build(k).key("nle-cancel");
     let done_btn = button(t!("navigation.layout.done"), ButtonVariant::Submit).on_press_tx(save).build(k).key("nle-done");
     let footer = row()

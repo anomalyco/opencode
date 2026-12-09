@@ -89,7 +89,7 @@ fn cont<H: ConnectHost + 'static>(p: &Pal, enabled: bool) -> El {
     opencode_ui::widgets::not_allowed(ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
         .disabled(!enabled)
         .on_press_tx(|s: &mut H, tx: &mut Tx| submit_continue(s, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key("connect-continue"), !enabled)
 }
 
@@ -108,7 +108,7 @@ fn external<H: ConnectHost + 'static>(p: &Pal, f: &form::Form, url: &str, browse
                 ui::button(label, ButtonVariant::Ghost)
                     .disabled(opening)
                     .on_press_tx(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::ExternalOpen, tx))
-                    .build(kit(p))
+                    .build(&kit(p))
                     .key("connect-open-link")
                     .busy(opening),
             )
@@ -116,7 +116,7 @@ fn external<H: ConnectHost + 'static>(p: &Pal, f: &form::Form, url: &str, browse
                 opencode_ui::widgets::not_allowed(ui::button(opencode_i18n::t!("provider.connect.form.finished"), ButtonVariant::Submit)
                     .disabled(!f.can_finish())
                     .on_press_tx(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Submitted, tx))
-                    .build(kit(p))
+                    .build(&kit(p))
                     .key("connect-finished"), !f.can_finish()),
             ),
     )
@@ -136,7 +136,7 @@ fn multiselect<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form, picked:
         }
         boxes = boxes.child(
             c.on_toggle_tx(move |s: &mut H, tx: &mut Tx| form_input(s, form::Input::OptionToggled(value.clone(), !checked), tx))
-                .build(kit(p)),
+                .build(&kit(p)),
         );
     }
     let mut e = col().w_full().gap(16.0).child(boxes);
@@ -148,7 +148,7 @@ fn multiselect<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form, picked:
             .spellcheck(s.spellcheck())
             .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
             .on_submit(|s: &mut H, tx: &mut Tx| add_custom(s, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .grow(1.0)
             .shrink();
         e = e.child(
@@ -157,7 +157,7 @@ fn multiselect<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form, picked:
                 .gap(8.0)
                 .center_y()
                 .child(field)
-                .child(ui::button(opencode_i18n::t!("provider.connect.form.add"), ButtonVariant::Neutral).on_press_tx(|s: &mut H, tx: &mut Tx| add_custom(s, tx)).build(kit(p))),
+                .child(ui::button(opencode_i18n::t!("provider.connect.form.add"), ButtonVariant::Neutral).on_press_tx(|s: &mut H, tx: &mut Tx| add_custom(s, tx)).build(&kit(p))),
         );
     }
     if let Some(issue) = f.issue() {
@@ -183,7 +183,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
         let key = format!("connect-radio-{value}");
         radios = radios.child(
             r.on_select_tx(move |s: &mut H, tx: &mut Tx| form_input(s, form::Input::ChoiceSelected(value.clone()), tx))
-                .build(kit(p))
+                .build(&kit(p))
                 .key(key),
         );
     }
@@ -192,7 +192,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
         radios = radios.child(
             RadioItem::new(opencode_i18n::t!("ui.messagePart.option.typeOwnAnswer"), custom)
                 .on_select_tx(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::ChoiceSelected("custom".into()), tx))
-                .build(kit(p)),
+                .build(&kit(p)),
         );
         if custom {
             let placeholder = f.step.field.placeholder.clone().unwrap_or_else(|| opencode_i18n::t!("rune.connect.form.placeholder").into());
@@ -206,7 +206,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
                         .spellcheck(s.spellcheck())
                         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
                         .on_change(|s: &mut H, tx: &mut Tx| sync_custom_field(s, tx))
-                        .build(kit(p)),
+                        .build(&kit(p)),
                 ),
             );
         }
@@ -216,7 +216,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
         actions = actions.child(
             ui::button(opencode_i18n::t!("provider.connect.form.skip"), ButtonVariant::Ghost)
                 .on_press_tx(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Skipped, tx))
-                .build(kit(p)),
+                .build(&kit(p)),
         );
     }
     actions = actions.child(cont::<H>(p, f.can_continue()));
@@ -235,7 +235,7 @@ fn text_step<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
         .on_change(|s: &mut H, tx: &mut Tx| sync_text_field(s, tx))
         .on_submit(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::Submitted, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key("connect-field");
     let mut group = col().w_full().gap(8.0).child(text(f.title()).font(ui::LABEL).color(p.text));
     if let Some(d) = &f.step.field.description {

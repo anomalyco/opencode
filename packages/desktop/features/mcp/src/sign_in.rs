@@ -434,13 +434,13 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
         button(t!("provider.connect.oauth.openBrowser"), ButtonVariant::Neutral)
             .icon(&ic::ARROW_UP_RIGHT)
             .on_press_tx(move |s: &mut H, tx: &mut Tx| open_browser(s, &url, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key("mcp-sign-in-open-browser")
     });
     let retry_btn = can_retry.then(|| {
         button(t!("common.retry"), ButtonVariant::Neutral)
             .on_press_tx(|s: &mut H, tx: &mut Tx| retry(s, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key("mcp-sign-in-retry")
     });
     let paste_controls = form.then(|| {
@@ -465,11 +465,11 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
         if let Some(message) = &error {
             field = field.description(message);
         }
-        let field = field.build(kit(p)).key("mcp-sign-in-field");
+        let field = field.build(&kit(p)).key("mcp-sign-in-field");
         let submit_btn = button(t!("common.continue"), ButtonVariant::Contrast)
             .disabled(locked)
             .on_press_tx(|s: &mut H, tx: &mut Tx| submit(s, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key("mcp-sign-in-continue");
         PasteControls { field, submit_btn, error }
     });

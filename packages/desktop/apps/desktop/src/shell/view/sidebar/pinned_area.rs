@@ -206,7 +206,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_hin
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     let avatar = crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, show_hints);
     let mark = match d.status {
-        Some(TabItemStatus::Busy) => Some(session_view::style::tab_busy_glyph(crate::palette::kit(p), 14.0)),
+        Some(TabItemStatus::Busy) => Some(session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)),
         _ if d.muted => Some(super::pins::muted_mark(p)),
         Some(TabItemStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),
         Some(TabItemStatus::Unread) if !d.active => Some(status_dot(p, Dot::Unread, DOT)),
@@ -259,7 +259,7 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_h
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     let avatar = if d.status == Some(TabItemStatus::Busy) && !show_hints {
-        session_view::style::tab_busy_glyph(crate::palette::kit(p), 14.0)
+        session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)
     } else {
         crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, show_hints)
     };

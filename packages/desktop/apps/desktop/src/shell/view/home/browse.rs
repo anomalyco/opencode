@@ -273,7 +273,7 @@ fn option(p: &Pal, key: String, label: String, active: bool) -> El {
 }
 
 pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
-    let kit = crate::palette::kit(p);
+    let kit = &crate::palette::kit(p);
     let home = s.kernel.slots.get(&crate::projects::HOME_STATE);
     let (edit, hint) = match &home.browser {
         Browser::Closed => return vec![],
@@ -383,7 +383,7 @@ pub(crate) fn start(s: &mut App, tx: &mut Tx) {
 pub(super) fn landing(s: &App, p: &Pal) -> El {
     let target = target(s);
     let label = match target { Start::Loading => t!("common.loading"), Start::Add => t!("session.new.project.add"), Start::Reconnect => t!("project.start.reconnect"), Start::New(_) => t!("command.session.new") };
-    let kit = crate::palette::kit(p);
+    let kit = &crate::palette::kit(p);
     let key = runtime::active(s);
     let server = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == *key).map(|v| v.label.as_str()).unwrap_or(key.as_str());
     let caption = match target { Start::New(p) => format!("{} · {server}", p.name), _ => server.to_owned() };

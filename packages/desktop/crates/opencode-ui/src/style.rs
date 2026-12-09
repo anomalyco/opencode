@@ -435,7 +435,7 @@ fn hit_bg(p: &Pal) -> Color {
 /// Selected text, and a quote's source while its comment is written, takes the timeline's
 /// selection colour (`quote-highlight.css`).
 pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
-    let k = crate::palette::kit(p);
+    let k = &crate::palette::kit(p);
     let readable = p.readable;
     let [h1, h2, h3, h4] = md_headings();
     let md = MarkdownStyle::from_kit(k)
@@ -682,7 +682,7 @@ pub fn activity_ring(p: &Pal) -> El {
 
 /// The spinner at `size`: [`busy_glyph`].
 pub fn activity_ring_sized(p: &Pal, size: f32) -> El {
-    busy_glyph(crate::palette::kit(p), size)
+    busy_glyph(&crate::palette::kit(p), size)
 }
 
 /// The one busy glyph, rune-kit's `Spinner` at `size` in [`busy_ink`]: every row, capsule and

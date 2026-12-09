@@ -22,7 +22,7 @@ fn open_external_btn(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     Some(
         crate::widgets::button(label, ButtonVariant::Neutral)
             .on_press_tx(move |s: &mut App, tx: &mut Tx| s.open_browser_tab_externally(tab_id, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key("browser-open-external-btn")
             .focus_default(p),
     )
@@ -51,7 +51,7 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
         EngineStatus::NotInstalled => {
             let dl_btn = crate::widgets::button(opencode_i18n::t!("plugin.file.view.download"), ButtonVariant::Contrast)
                 .on_press(|s: &mut App| s.start_browser_install())
-                .build(kit(p))
+                .build(&kit(p))
                 .key("browser-download-btn")
                 .label_static(opencode_i18n::t!("rune.browser.engine.download"))
                 .focus_default(p);
@@ -70,7 +70,7 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
             let retry_btn = failure.fault.retryable().then(|| {
                 crate::widgets::button(opencode_i18n::t!("rune.home.noServer.retryShort"), ButtonVariant::Neutral)
                     .on_press(|s: &mut App| s.start_browser_install())
-                    .build(kit(p))
+                    .build(&kit(p))
                     .key("browser-retry-btn")
                     .label_static(opencode_i18n::t!("rune.browser.engine.retryDownload"))
                     .focus_default(p)

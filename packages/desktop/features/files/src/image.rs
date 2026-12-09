@@ -302,7 +302,7 @@ fn zoom<H: FilesHost>(s: &mut H) -> &mut StageZoom {
 
 /// The stage for `img`, filling the panel under the toolbar.
 pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, img: &FileImage) -> El {
-    let k = kit(p);
+    let k = &kit(p);
     let natural = img.natural().unwrap_or([1.0, 1.0]);
     let size = s.files().stage_size.get();
     let picture = el().key("artifact-media").pixels_fit(img.shown().pixels(), SurfaceFit::Fill);
@@ -337,7 +337,7 @@ pub fn evicted_stage(p: &Pal) -> El {
         .w_full()
         .fill(p.layer1)
         .center()
-        .child(rune_kit::Loader::new().size(16.0).build(kit(p)))
+        .child(rune_kit::Loader::new().size(16.0).build(&kit(p)))
 }
 
 /// Whether the open file shows as a picture: a decoded image, or an SVG in preview.

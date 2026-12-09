@@ -596,7 +596,7 @@ fn switch<S: PickerHost>(p: &Pal, key: &str, on: bool, flip: impl Fn(&mut S) + '
             tx.instant();
             flip(s);
         })
-        .build(crate::palette::kit(p))
+        .build(&crate::palette::kit(p))
         .key(key.to_owned())
 }
 
@@ -612,7 +612,7 @@ fn connect<S: PickerHost>(p: &Pal) -> El {
             s.pickers_mut().close_manage();
             s.picker_model_action(ModelAction::Connect, tx);
         })
-        .build(crate::palette::kit(p))
+        .build(&crate::palette::kit(p))
         .key("manage-models-connect")
         .mr(-2.0)
 }

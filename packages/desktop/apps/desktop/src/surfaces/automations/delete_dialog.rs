@@ -16,7 +16,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         return vec![];
     };
     let (key, server, id, name) = (key.clone(), server.clone(), id.clone(), name.clone());
-    let k = kit(p);
+    let k = &kit(p);
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
         .on_press_tx(|s: &mut App, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
         .build(k)

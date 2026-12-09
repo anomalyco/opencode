@@ -53,13 +53,13 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         }
         // Along the foot, its controls sit in the row's top 36, 8 clear of the window's edge.
         if chrome.bottom {
-            let row = built.key("titlebar-foot").height(chrome.row_h - 8.0).top_padding(0.0).build(crate::palette::kit(p));
+            let row = built.key("titlebar-foot").height(chrome.row_h - 8.0).top_padding(0.0).build(&crate::palette::kit(p));
             return Some(col().key("titlebar").w_full().h(chrome.row_h).child(row));
         }
-        return Some(built.build(crate::palette::kit(p)));
+        return Some(built.build(&crate::palette::kit(p)));
     }
     if !top {
-        return Some(bar.leading(toggle_button(s, p, *s.sidebar_open)).build(crate::palette::kit(p)));
+        return Some(bar.leading(toggle_button(s, p, *s.sidebar_open)).build(&crate::palette::kit(p)));
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     // Consolidated navigation searches inline on Home (`titlebar.tsx`, #64668).
@@ -107,7 +107,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         };
         bar = bar.trailing(items);
     }
-    Some(bar.tabs(strip).build(crate::palette::kit(p)))
+    Some(bar.tabs(strip).build(&crate::palette::kit(p)))
 }
 
 /// Points before the row's first control: `ps-3.5` on Windows, `ps-[sidebar-inset - 2]` beside

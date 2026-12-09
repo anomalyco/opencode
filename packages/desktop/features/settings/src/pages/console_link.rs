@@ -142,7 +142,7 @@ pub fn console_connect_button<H: SettingsHost + 'static>(p: &Pal, key: String, n
     widgets::button(t!("common.connect"), ButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
         .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key(key)
         .label(a11y)
 }

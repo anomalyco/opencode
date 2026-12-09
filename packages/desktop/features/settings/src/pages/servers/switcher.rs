@@ -40,7 +40,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<El>
                 .child(text(name).font(font).color(color).truncate().shrink().min_w(0.0))
                 .child(rune::icon(&ic::CHEVRON_DOWN, 16.0).color(chevron))
         })
-        .build(kit(p))
+        .build(&kit(p))
         .menu_button("settings-server-switcher", |s: &mut H, tx: &mut Tx| open_menu(s, tx))
         .px(6.0)
         .max_w(240.0)

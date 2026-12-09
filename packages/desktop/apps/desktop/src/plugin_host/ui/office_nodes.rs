@@ -17,7 +17,7 @@ pub fn all() -> Vec<HostNode> {
 fn pages(a: &mut NodeArgs) -> Result<El, String> {
     let id = document(a)?;
     cx::read(Dep::Office(id));
-    let p = pal(a.dark());
+    let p = &pal(a.dark());
     if let Some(snap) = office::registry::snapshot(id) {
         if let Some(status) = snap.engine_status {
             return Ok(office::status::view::<crate::App>(p, &status));
@@ -47,7 +47,7 @@ fn pages(a: &mut NodeArgs) -> Result<El, String> {
 fn sheet(a: &mut NodeArgs) -> Result<El, String> {
     let id = document(a)?;
     cx::read(Dep::Office(id));
-    let p = pal(a.dark());
+    let p = &pal(a.dark());
     if let Some(snap) = office::registry::snapshot(id) {
         if let Some(status) = snap.engine_status {
             return Ok(office::status::view::<crate::App>(p, &status));

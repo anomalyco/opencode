@@ -1,8 +1,9 @@
 //! OpenCode's v2 tokens, resolved once per appearance from `assets/theme.json`
 //! (generated from `@opencode/ui` by `tools/theme.py`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::{Color, El, Shadow, Theme};
 use rune_kit::{Kit, ScrollBarStyle};
@@ -293,29 +294,72 @@ pub struct Question {
 /// OpenCode's default theme, which every other lays its tokens over.
 pub(crate) const THEME: &str = include_str!("../../../apps/desktop/assets/theme.json");
 
+/// Upper bound on cached non-default [`Pal`] and [`Kit`] entries within a single theme generation.
+const MAX_PALETTE_CACHE: usize = 64;
+/// Upper bound on thread-local parsed [`Theme`] entries within a single theme generation.
+const MAX_THEME_CACHE: usize = 16;
+
+type ThemeKey = (usize, bool, bool);
+type PalKey = (usize, u64, bool, bool, bool, bool);
+type KitKey = (usize, u64, bool, bool, bool);
+
+thread_local! {
+    static THEMES: RefCell<(u64, HashMap<ThemeKey, Theme>)> = RefCell::new((0, HashMap::new()));
+}
+
+static THEMED: OnceLock<Mutex<HashMap<PalKey, Arc<Pal>>>> = OnceLock::new();
+static KITS: OnceLock<Mutex<HashMap<KitKey, Arc<Kit>>>> = OnceLock::new();
+
+/// Drops cached non-default [`Pal`], [`Kit`], and current-thread [`Theme`] entries from
+/// superseded theme generations so plugin theme reloads and unloads reclaim memory immediately.
+pub(crate) fn prune_stale() {
+    let current = crate::themes::generation();
+    if let Some(lock) = THEMED.get() {
+        lock.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| k.1 == current);
+    }
+    if let Some(lock) = KITS.get() {
+        lock.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| k.1 == current);
+    }
+    THEMES.with(|cell| {
+        if let Ok(mut cache) = cell.try_borrow_mut()
+            && cache.0 != current
+        {
+            cache.0 = current;
+            cache.1.clear();
+        }
+    });
+}
+
 /// Token `name` of the active theme in this appearance (a Desktop CSS variable without its
 /// `--`: `text-strong`, `background-bg-layer-04`), for what draws by name rather than through
-/// [`Pal`]. Each theme is read once.
+/// [`Pal`]. Each theme is read once per theme generation.
 pub fn token(dark: bool, name: &str) -> Option<Color> {
-    thread_local! {
-        static THEMES: std::cell::RefCell<HashMap<(usize, u64, bool, bool), Theme>> = std::cell::RefCell::new(HashMap::new());
-    }
     let theme = crate::themes::active();
-    let key = (theme, crate::themes::generation(), dark, rune::theme::blends_srgb());
-    THEMES.with(|t| {
-        let mut t = t.borrow_mut();
-        let read = match t.entry(key) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(v) => {
-                let src = crate::themes::json(theme, THEME);
-                v.insert(Theme::from_json(src.as_deref().unwrap_or(THEME), dark).ok()?)
+    let generation = crate::themes::generation();
+    let key = (theme, dark, rune::theme::blends_srgb());
+    THEMES.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.0 != generation {
+            cache.0 = generation;
+            cache.1.clear();
+        }
+        if let Some(read) = cache.1.get(&key) {
+            return read.try_color(name);
+        }
+        let src = crate::themes::json(theme, THEME);
+        let parsed = Theme::from_json(src.as_deref().unwrap_or(THEME), dark).ok()?;
+        let color = parsed.try_color(name);
+        if crate::themes::generation() == generation {
+            if cache.1.len() >= MAX_THEME_CACHE {
+                cache.1.clear();
             }
-        };
-        read.try_color(name)
+            cache.1.insert(key, parsed);
+        }
+        color
     })
 }
 
-fn build(theme: usize, dark: bool, raised: bool, readable: bool) -> Pal {
+fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool) -> Pal {
     let src = crate::themes::json(theme, THEME);
     let t = Theme::from_json(src.as_deref().unwrap_or(THEME), dark).unwrap_or_else(|e| panic!("{e}"));
     let c = |n: &str| t.color(n);
@@ -363,7 +407,7 @@ fn build(theme: usize, dark: bool, raised: bool, readable: bool) -> Pal {
         // theme when the system asks for more contrast.
         forced: raised || crate::themes::all().get(theme).is_some_and(|i| i.id == crate::themes::CONTRAST),
         readable: false,
-        generation: crate::themes::generation(),
+        generation,
         on_fill: Color::WHITE,
         dim: if themed { c("overlay-simple-overlay-scrim") } else { Color::BLACK.alpha(if dark { 0.5 } else { 0.25 }) },
         switch_thumb: if dark { rune::color::hex("#d9d9d9").unwrap_or(Color::WHITE) } else { Color::WHITE },
@@ -629,48 +673,92 @@ pub(crate) fn mix_lab(a: Color, b: Color, t: f32) -> Color {
     let [r, g, b2] = INV.map(|r| (r[0] * xyz[0] + r[1] * xyz[1] + r[2] * xyz[2]).clamp(0.0, 1.0));
     Color { r, g, b: b2, a: a.a + (b.a - a.a) * t }
 }
-/// The tokens for an appearance in this thread's theme (`themes::active`), built once each.
-pub fn pal(dark: bool) -> &'static Pal {
-    type PalKey = (usize, u64, bool, bool, bool, bool);
-    static PALS: [[[[OnceLock<Pal>; 2]; 2]; 2]; 2] = [const { [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2] }; 2];
-    static THEMED: Mutex<Vec<(PalKey, &'static Pal)>> = Mutex::new(Vec::new());
+/// The tokens for an appearance in this thread's theme (`themes::active`), cached per theme
+/// generation and released when themes reload or unload.
+pub fn pal(dark: bool) -> Arc<Pal> {
+    static PALS: [[[[OnceLock<Arc<Pal>>; 2]; 2]; 2]; 2] = [const { [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2] }; 2];
     let srgb = rune::theme::blends_srgb();
     let theme = crate::themes::active();
     let raised = crate::themes::raised_contrast();
     let readable = crate::readability::active();
     if theme == 0 {
-        return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_init(|| rune::theme::with_blend(srgb, || build(0, dark, raised, readable)));
+        return Arc::clone(
+            PALS[dark as usize][srgb as usize][raised as usize][readable as usize]
+                .get_or_init(|| Arc::new(rune::theme::with_blend(srgb, || build(0, crate::themes::generation(), dark, raised, readable)))),
+        );
     }
-    let key = (theme, crate::themes::generation(), dark, srgb, raised, readable);
-    let mut themed = THEMED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, p)) = themed.iter().find(|(k, _)| *k == key) {
-        return p;
+    let generation = crate::themes::generation();
+    let key = (theme, generation, dark, srgb, raised, readable);
+    let cache = THEMED.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let mut themed = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = themed.get(&key) {
+            return Arc::clone(p);
+        }
+        themed.retain(|k, _| k.1 == generation);
     }
-    let p: &'static Pal = Box::leak(Box::new(rune::theme::with_blend(srgb, || build(theme, dark, raised, readable))));
-    themed.push((key, p));
-    p
+    let built = Arc::new(rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable)));
+    let latest = crate::themes::generation();
+    if latest == generation {
+        let mut themed = cache.lock().unwrap_or_else(|e| e.into_inner());
+        themed.retain(|k, _| k.1 == latest);
+        if let Some(existing) = themed.get(&key) {
+            return Arc::clone(existing);
+        }
+        if themed.len() >= MAX_PALETTE_CACHE {
+            themed.clear();
+        }
+        themed.insert(key, Arc::clone(&built));
+    }
+    built
 }
 
 /// The one rune-kit Kit, for markdown, code, diffs and the odometer: OpenCode's kit, its
-/// colours taken from `p` in a chosen theme so it follows the theme (the default keeps it as is). Built once per theme, appearance and blend.
-pub fn kit(p: &Pal) -> &'static Kit {
-    type KitKey = (usize, u64, bool, bool, bool);
-    static KITS: Mutex<Vec<(KitKey, &'static Kit)>> = Mutex::new(Vec::new());
-    let key = (p.theme, p.generation, p.dark, rune::theme::blends_srgb(), p.readable);
-    let mut kits = KITS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, k)) = kits.iter().find(|(k, _)| *k == key) {
-        return k;
+/// colours taken from `p` in a chosen theme so it follows the theme (the default keeps it as is).
+/// Cached per theme generation and released when themes reload or unload.
+pub fn kit(p: &Pal) -> Arc<Kit> {
+    static DEFAULT_KITS: [[[OnceLock<Arc<Kit>>; 2]; 2]; 2] = [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2];
+    let srgb = rune::theme::blends_srgb();
+    if p.theme == 0 {
+        return Arc::clone(
+            DEFAULT_KITS[p.dark as usize][srgb as usize][p.readable as usize]
+                .get_or_init(|| Arc::new(kit_from(p))),
+        );
     }
-    let k: &'static Kit = Box::leak(Box::new(kit_from(p)));
-    kits.push((key, k));
-    k
+    let current = crate::themes::generation();
+    if p.generation != current {
+        return Arc::new(kit_from(p));
+    }
+    let key = (p.theme, p.generation, p.dark, srgb, p.readable);
+    let cache = KITS.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let mut kits = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = kits.get(&key) {
+            return Arc::clone(k);
+        }
+        kits.retain(|k, _| k.1 == current);
+    }
+    let built = Arc::new(kit_from(p));
+    let latest = crate::themes::generation();
+    if latest == p.generation {
+        let mut kits = cache.lock().unwrap_or_else(|e| e.into_inner());
+        kits.retain(|k, _| k.1 == latest);
+        if let Some(existing) = kits.get(&key) {
+            return Arc::clone(existing);
+        }
+        if kits.len() >= MAX_PALETTE_CACHE {
+            kits.clear();
+        }
+        kits.insert(key, Arc::clone(&built));
+    }
+    built
 }
 
 /// The timeline's and Settings' scroll bar thumb, as OpenCode Desktop's ScrollView draws it
 /// (scroll-view.css): an overlay hidden at rest and shown while the pointer is over the area or it
 /// scrolls, a 4 point `border_muted` pill that turns `border_strong` under the pointer.
 pub fn scroll_bar(p: &Pal) -> ScrollBarStyle {
-    ScrollBarStyle::scroll_view(kit(p)).thumb(p.border_muted).thumb_hover(p.q.border_strong)
+    ScrollBarStyle::scroll_view(&kit(p)).thumb(p.border_muted).thumb_hover(p.q.border_strong)
 }
 
 fn kit_from(p: &Pal) -> Kit {

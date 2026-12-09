@@ -418,7 +418,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let d = s.kernel.slots.get(&DIALOG);
     let Some(state) = d.session.state() else { return Vec::new() };
     let v = machine::view(state);
-    let k = kit(p);
+    let k = &kit(p);
     let token = |name: &str, fallback| session_view::palette::token(p.dark, name).unwrap_or(fallback);
     let label = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
     let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();

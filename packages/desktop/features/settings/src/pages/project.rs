@@ -283,7 +283,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
                 .height(28.0)
                 .invalid(failed(Field::Name))
                 .on_edit(|s: &mut H| &mut s.settings_pages_mut().project.name)
-                .build(kit(p))
+                .build(&kit(p))
                 .key("settings-project-name-input"),
         )
         .children(failed(Field::Name).then(|| save_failed::<H>(p, Field::Name)));

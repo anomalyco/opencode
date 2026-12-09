@@ -32,7 +32,7 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         return None;
     }
     let review = s.workspace_panes.browser.active_app_reviews.borrow().get(&tab_id)?.clone();
-    let k = kit(p);
+    let k = &kit(p);
     let origin = match review.source {
         AppSchemeSource::Conversation => "From this conversation",
         AppSchemeSource::Page => "From this page",

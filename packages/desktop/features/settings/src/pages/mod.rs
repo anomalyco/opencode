@@ -454,7 +454,7 @@ fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(
         .current(Some(&shown))
         .label(label.clone())
         .open(open)
-        .trigger(kit(p))
+        .trigger(&kit(p))
         .menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
             let menu = Menu::picker_some(label.clone(), options.clone(), &current).gap(6.0);
             popup::open(s, menu, anchor.clone(), tx, move |s: &mut H, picked, tx| {
@@ -596,7 +596,7 @@ pub fn text_field<H: SettingsHost + 'static>(
         .height(28.0)
         .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
         .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key(key.to_owned())
 }
 

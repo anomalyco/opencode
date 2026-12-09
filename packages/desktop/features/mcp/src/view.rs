@@ -147,7 +147,7 @@ pub fn trailing<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) 
         .hide_label()
         .disabled(pending)
         .on_toggle_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &dir, &name, !on, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key("mcp-switch");
     build_trailing(view_error, row().key("mcp-switch-root").pl(8.0).center_y().child(switch))
 }
@@ -165,15 +165,15 @@ fn detail<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, name: &str, error: &s
     )
     .icon(if copied { &ic::CHECK } else { &ic::COPY })
     .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::copy_error(s, &details, error_text.clone(), tx))
-    .build(kit(p));
+    .build(&kit(p));
     let disable_btn = button(opencode_i18n::t!("dialog.mcp.error.disable"), ButtonVariant::Ghost)
         .disabled(busy)
         .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d1, &n1, false, tx))
-        .build(kit(p));
+        .build(&kit(p));
     let retry_btn = button(opencode_i18n::t!("common.retry"), ButtonVariant::Neutral)
         .disabled(busy)
         .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d2, &n2, true, tx))
-        .build(kit(p));
+        .build(&kit(p));
     build_detail_layout::<H>(p, name, error, DetailButtons { back, close, copy_btn, disable_btn, retry_btn })
 }
 

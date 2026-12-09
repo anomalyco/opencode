@@ -40,8 +40,8 @@ pub fn view(s: &App, _: &Pal) -> El {
     row()
         .key("story-frosted")
         .gap(16.0)
-        .child(column(s, pal(false), "light"))
-        .child(column(s, pal(true), "dark"))
+        .child(column(s, &pal(false), "light"))
+        .child(column(s, &pal(true), "dark"))
 }
 
 fn column(s: &App, p: &Pal, name: &str) -> El {

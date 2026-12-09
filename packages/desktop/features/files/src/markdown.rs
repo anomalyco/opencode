@@ -306,7 +306,7 @@ pub fn rendered<H: FilesHost + 'static>(
                     let found = found.clone();
                     move |code| found.contains(code).then(|| code.to_owned())
                 })
-                .build(kit(p));
+                .build(&kit(p));
             match &split.properties {
                 Some(list) => col().w_full().child(crate::frontmatter::view::<H>(p, sid, path, list, shown)).child(text),
                 None => text,

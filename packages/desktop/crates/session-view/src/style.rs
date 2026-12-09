@@ -490,7 +490,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     match media {
         Some(m) => crate::images::markdown_pictures::<S>(p, md, m),
         None => md,
-    }.build(crate::palette::kit(p)).selection_group(false)
+    }.build(&crate::palette::kit(p)).selection_group(false)
 }
 
 /// A code block with Desktop's hover toolbar (`markdown.css`'s `markdown-code-toolbar`): optional

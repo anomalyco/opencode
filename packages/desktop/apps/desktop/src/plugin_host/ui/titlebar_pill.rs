@@ -183,7 +183,7 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     let identity = identity_for(app, key, &pill.label, pill.title.as_deref());
     let cue = attention::Cue::for_pill(app, key, identity, open, busy);
     let glyph = if busy {
-        rune_kit::Loader::new().size(12.0).color(p.v2.icon_accent).build(crate::palette::kit(p))
+        rune_kit::Loader::new().size(12.0).color(p.v2.icon_accent).build(&crate::palette::kit(p))
     } else {
         rune::icon(pill.icon, 14.0).color(icon_color)
     };

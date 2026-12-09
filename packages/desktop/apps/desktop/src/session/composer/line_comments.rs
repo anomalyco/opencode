@@ -247,14 +247,14 @@ impl Feature<App> for AnnotationsFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.quote_editor")
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     crate::quote::editor::view(s, p, cx).into_iter().collect()
                 }),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.quote_toolbar")
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     crate::quote::toolbar(s, p, cx).into_iter().collect()
                 })
                 .above("overlay.quote_editor"),
@@ -262,7 +262,7 @@ impl Feature<App> for AnnotationsFeature {
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.line_comment_toolbar")
                 .with_render(crate::overlays::layer::FLOATING_CHROME, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     selection::toolbar(s, p, cx).into_iter().collect()
                 })
                 .above("overlay.quote_toolbar"),

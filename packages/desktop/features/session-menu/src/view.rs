@@ -65,7 +65,7 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
         return vec![];
     };
     let name = asked.title.clone();
-    let k = kit(p);
+    let k = &kit(p);
     // Delete closes the dialog at once (the delete waits for its undo toast), so its buttons are
     // never off waiting for the server, as Desktop's are.
     let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)

@@ -526,7 +526,7 @@ impl Feature<App> for SwitcherFeature {
             OverlayRegistration::<App>::new(OVERLAY_ID)
                 .with_render(crate::overlays::layer::SWITCHER, |s, cx| {
                     if s.kernel.slots.get(&SWITCHER).is_open() {
-                        let p = crate::palette::pal(s.dark(cx));
+                        let p = &crate::palette::pal(s.dark(cx));
                         view(s, p, cx).into()
                     } else {
                         Vec::new()
@@ -542,7 +542,7 @@ impl Feature<App> for SwitcherFeature {
             OverlayRegistration::<App>::new(PROJECT_OVERLAY_ID)
                 .with_render(crate::overlays::layer::SWITCHER, |s, cx| {
                     if s.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open() {
-                        let p = crate::palette::pal(s.dark(cx));
+                        let p = &crate::palette::pal(s.dark(cx));
                         project::view(s, p, cx).into()
                     } else {
                         Vec::new()

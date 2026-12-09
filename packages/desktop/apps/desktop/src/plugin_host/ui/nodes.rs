@@ -99,7 +99,7 @@ fn select(a: &mut NodeArgs) -> Result<El, String> {
         .current((!shown.is_empty()).then_some(shown.as_str()))
         .label(label.clone())
         .open(open)
-        .trigger(kit(&pal));
+        .trigger(&kit(&pal));
     if disabled {
         return Ok(opencode_ui::widgets::not_allowed(trigger.disabled(true).layer_opacity(0.5), true));
     }
@@ -284,7 +284,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
                 fire_submit(app, &plugin, index, on_submit_cb.as_ref(), tx);
             });
         }
-        Ok(input.build(kit(&p(a))))
+        Ok(input.build(&kit(&p(a))))
     })
     .ok_or_else(|| "ui.field draws only in a render".to_owned())?
 }
@@ -404,7 +404,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
             .placeholder(placeholder)
             .width(None)
             .height(28.0)
-            .build(kit(&pal))
+            .build(&kit(&pal))
             .key(key);
     }
     let (key_sub, key_clear, key_k) = (key.clone(), key.clone(), key.clone());

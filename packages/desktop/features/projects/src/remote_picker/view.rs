@@ -26,7 +26,7 @@ const INDENT: f32 = 16.0;
 pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let host: &dyn ProjectsHost = s;
     let Some(o) = host.remote_picker().open() else { return Vec::new() };
-    let k = kit(p);
+    let k = &kit(p);
     let titles = header_titles(o, p);
     let close = close_button_shell(p).on_press_tx(|s: &mut H, tx: &mut Tx| super::close(s, tx));
     let header = row().key("directory-picker-header").w_full().padding(16.0).items_start().child(titles).child(close);

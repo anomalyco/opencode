@@ -41,7 +41,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
         .icon(&ic::REFRESH)
         .disabled(retrying)
         .on_press_tx(|s: &mut H, tx: &mut Tx| step(s, RetryEvent::Clicked, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key("settings-server-retry");
     let http = match &server.kind {
         Kind::Http(h) => Some(h.url.clone()),
@@ -49,7 +49,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
     };
     let edit = widgets::button(t!("settings.server.unreachable.edit"), ButtonVariant::GhostMuted)
         .on_press_tx(move |s: &mut H, tx: &mut Tx| edit_unavailable_server(s, http.as_deref(), tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key("settings-server-edit");
     let block = col()
         .key("settings-server-unavailable")

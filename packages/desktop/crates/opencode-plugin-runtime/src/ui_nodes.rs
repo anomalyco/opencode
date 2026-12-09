@@ -120,8 +120,8 @@ pub fn base_nodes<S: 'static>(
         node("iconButton", move |a| icon_button(a, command_chord)),
         node("radio", radio),
         node("checkbox", checkbox),
-        node("badge", |a| Ok(badge_widget(kit(&p(a)), a.string("text").unwrap_or_default()))),
-        node("loader", |a| Ok(Loader::new().size(a.number("size").unwrap_or(16.0) as f32).build(kit(&p(a))))),
+        node("badge", |a| Ok(badge_widget(&kit(&p(a)), a.string("text").unwrap_or_default()))),
+        node("loader", |a| Ok(Loader::new().size(a.number("size").unwrap_or(16.0) as f32).build(&kit(&p(a))))),
         node("serverIndicator", server_indicator),
         node("progressCircle", progress_circle),
         node("segmented", segmented),
@@ -398,7 +398,7 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
             row().gap(6.0).center_y().child(spinner).child(text(words).font(style).color(ink))
         });
     }
-    let el = focus(a, widgets::not_allowed(b.build(k), disabled));
+    let el = focus(a, widgets::not_allowed(b.build(&k), disabled));
     Ok(if disabled || loading { el } else { a.on_press(el, "onPress") })
 }
 
@@ -438,7 +438,7 @@ fn radio(a: &mut NodeArgs) -> Result<El, String> {
         Some("accent") => token(pal.dark, "text-text-accent"),
         _ => None,
     };
-    let r = radio_widget(kit(&pal), a.string("text").unwrap_or_default(), a.string("description").unwrap_or_default(), checked, a.flag("disabled"), tone, a.number("lineHeight").unwrap_or(20.0) as f32);
+    let r = radio_widget(&kit(&pal), a.string("text").unwrap_or_default(), a.string("description").unwrap_or_default(), checked, a.flag("disabled"), tone, a.number("lineHeight").unwrap_or(20.0) as f32);
     Ok(if a.flag("disabled") { r } else { a.on_press_with(r, "onChange", vec![("checked", Data::Bool(true))]) })
 }
 
@@ -455,9 +455,9 @@ fn checkbox(a: &mut NodeArgs) -> Result<El, String> {
     if a.flag("presentation") {
         // `Checkbox presentation` (`site-chooser.tsx:599-604`): draws only the 16x20 box visually
         // inside an `option` row, with no role, focus or click handler.
-        return Ok(checkbox_box(kit(&pal), mark, disabled, layer).a11y_hidden());
+        return Ok(checkbox_box(&kit(&pal), mark, disabled, layer).a11y_hidden());
     }
-    let c = checkbox_widget(kit(&pal), a.string("text").unwrap_or_default(), a.string("description").unwrap_or_default(), mark, disabled, layer);
+    let c = checkbox_widget(&kit(&pal), a.string("text").unwrap_or_default(), a.string("description").unwrap_or_default(), mark, disabled, layer);
     Ok(if disabled { c } else { a.on_press_with(c, "onChange", vec![("checked", Data::Bool(!checked))]) })
 }
 
@@ -622,7 +622,7 @@ fn server_indicator(a: &mut NodeArgs) -> Result<El, String> {
         return Ok(slot().role("status").child(rune_icon(named_icon("lock"), 12.0).color(pal.icon_muted)));
     }
     if a.flag("connecting") || field("checking") == Data::Bool(true) {
-        return Ok(slot().role("status").child(Loader::new().size(12.0).build(kit(&pal))));
+        return Ok(slot().role("status").child(Loader::new().size(12.0).build(&kit(&pal))));
     }
     if field("incompatible") == Data::Bool(true) {
         return Ok(rune_icon(named_icon("warning"), 16.0).color(pal.v1_icon_warning));
@@ -653,7 +653,7 @@ pub fn dialog_header(a: &mut NodeArgs, attach_close: impl FnOnce(El) -> El) -> R
             .gap(6.0)
             .center_y()
             .child(title_el.truncate().shrink().min_w(0.0))
-            .child(badge_widget(kit(&pal), &badge)),
+            .child(badge_widget(&kit(&pal), &badge)),
         None => {
             if a.get("wrapTitle").is_none() || a.flag("wrapTitle") {
                 title_el = title_el.wrap_anywhere().w_full();

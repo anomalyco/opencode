@@ -140,7 +140,7 @@ pub fn status_mark(p: &Pal, ind: Indicator) -> El {
         Indicator::Unreachable => dot(widgets::status_ink(p, "failed")),
         Indicator::Unknown => dot(p.icon_faint),
         Indicator::Auth => slot().label_static(t!("server.status.authentication")).child(icon(&ic::LOCK, 12.0).color(p.icon_muted)),
-        Indicator::Connecting => slot().label_static(t!("server.status.connecting")).child(rune_kit::Loader::new().size(12.0).build(kit(p))),
+        Indicator::Connecting => slot().label_static(t!("server.status.connecting")).child(rune_kit::Loader::new().size(12.0).build(&kit(p))),
         Indicator::Incompatible => icon(&ic::WARNING, 16.0).color(p.v1_icon_warning),
     }
 }
@@ -227,7 +227,7 @@ fn select_for<H: SettingsHost + PopupHost + 'static>(
         .current(Some(&shown))
         .label(label.clone())
         .open(open)
-        .trigger(kit(p))
+        .trigger(&kit(p))
         .menu_button(anchor.clone(), move |s: &mut H, tx: &mut Tx| {
             let menu = Menu::picker(label.clone(), options.clone(), &current).gap(6.0);
             let pick = pick.clone();
@@ -503,7 +503,7 @@ fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSe
         widgets::button(t!("server.action.authenticate"), ButtonVariant::Neutral)
             .size(rune_kit::ButtonSize::Small)
             .on_press_tx(move |s: &mut H, tx: &mut Tx| open_edit_http(s, &url, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key(format!("settings-server-authenticate-{}", server.url))
     });
     row()

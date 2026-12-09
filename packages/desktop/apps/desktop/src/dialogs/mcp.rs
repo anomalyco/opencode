@@ -143,7 +143,7 @@ impl Feature<App> for McpFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     view::layer(s, p, cx)
                 })
                 .above(crate::connect::WELCOME_OVERLAY_ID)
@@ -156,7 +156,7 @@ impl Feature<App> for McpFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(SIGN_IN_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     sign_in::layer(s, p, cx)
                 })
                 .above(OVERLAY_ID)

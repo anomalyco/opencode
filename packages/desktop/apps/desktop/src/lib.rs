@@ -457,7 +457,7 @@ pub fn run_native() {
         .name("theme-warm".into())
         .spawn(|| {
             for dark in [true, false] {
-                session_view::palette::kit(session_view::palette::pal(dark));
+                session_view::palette::kit(&session_view::palette::pal(dark));
             }
         })
         .ok();

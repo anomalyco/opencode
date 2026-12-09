@@ -145,7 +145,7 @@ fn empty_header(s: &App, p: &Pal) -> El {
 
 fn sidebar_header(s: &App, p: &Pal, has_draft: bool, show_toggle: bool) -> El {
     let st = s.kernel.slots.get(&AUTOMATIONS);
-    let k = kit(p);
+    let k = &kit(p);
     let mut title_row = row()
         .key("automations-header")
         .w_full()
@@ -209,7 +209,7 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
         t!("automations.empty.title")
     };
     let glyph = if loading {
-        Loader::new().size(16.0).build(kit(p))
+        Loader::new().size(16.0).build(&kit(p))
     } else {
         icon(&super::CLOCK, 16.0).color(p.icon_muted)
     };
@@ -236,7 +236,7 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
             .control_size(ControlSize::Small)
             .icon(&ic::PLUS)
             .on_press_tx(|s: &mut App, tx: &mut Tx| super::open_new_automation(s, None, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key("automations-empty-cta");
         inner = inner.child(cta);
     }

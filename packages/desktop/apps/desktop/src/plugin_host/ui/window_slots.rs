@@ -360,7 +360,7 @@ pub fn window_slot(
     }
     let visible = state.get().is_shown();
     let mounted = host.retained(region, move |s: &App, cx: &mut Cx<App>| {
-        let p = crate::view::sync_window_palette(s, cx);
+        let p = &crate::view::sync_window_palette(s, cx);
         let sid = include_route_session.then(|| route_session_id(s)).flatten();
         let scan = scan_window_slot(s, at);
         let region_key = region_key_for(at);

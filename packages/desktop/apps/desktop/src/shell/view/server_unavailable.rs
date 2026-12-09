@@ -76,7 +76,7 @@ fn close_tab(p: &Pal, tab: &str) -> El {
     crate::widgets::button(opencode_i18n::t!("session.error.notFound.closeTab"), rune_kit::ButtonVariant::Neutral)
         .icon(&ic::XMARK_SMALL)
         .on_press_tx(move |s: &mut App, tx: &mut Tx| s.close_tab(&tab, tx))
-        .build(crate::palette::kit(p))
+        .build(&crate::palette::kit(p))
         .key("session-state-close")
 }
 
@@ -205,7 +205,7 @@ pub fn signed_out(p: &Pal, server: &ServerKey) -> El {
         heading(p, opencode_i18n::t!("session.error.signedOut").to_owned(), opencode_i18n::t!("session.error.signedOut.description", server = name).to_owned()),
         crate::widgets::button(label, rune_kit::ButtonVariant::Neutral)
             .on_press_tx(move |s: &mut App, tx: &mut Tx| action.run(s, tx))
-            .build(crate::palette::kit(p))
+            .build(&crate::palette::kit(p))
             .key("session-signed-out-sign-in"),
     ];
     frame("session-signed-out", children)

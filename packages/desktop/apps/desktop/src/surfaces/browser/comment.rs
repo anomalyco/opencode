@@ -706,7 +706,7 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             let mentions = mention_rows::<App>(p, &field.mention, act);
             let field_col = col().w_full().gap(8.0).child(input).children(mentions);
 
-            let k = kit(p);
+            let k = &kit(p);
             let empty = draft.text.trim().is_empty();
             let alternate = field.alternate;
             let can_send = s.can_send_comment();

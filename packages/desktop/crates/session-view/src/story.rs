@@ -226,7 +226,7 @@ pub fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     cx.zoom(s.zoom);
     crate::scroller::set_device_scale(cx.env().scale);
     crate::themes::set_active(&s.theme);
-    let p: &Pal = pal(is_dark(cx));
+    let p: &Pal = &pal(is_dark(cx));
     let body = if s.show_composer {
         s.with_transcript(SESSION_ID, |t| crate::timeline_area(s, p, SESSION_ID, Some(t), Vec::new(), None))
             .unwrap_or_else(|| crate::timeline_area(s, p, SESSION_ID, None, Vec::new(), None))

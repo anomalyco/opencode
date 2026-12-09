@@ -41,7 +41,7 @@ fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: 
         let (sid, at) = (session_id.to_owned(), path.to_owned());
         actions.push(
             ui_button(opencode_i18n::t!("plugin.file.view.openInBrowser"), ButtonVariant::Neutral)
-                .build(kit(p))
+                .build(&kit(p))
                 .key("artifact-video-open-browser")
                 .on_press_tx(move |h: &mut H, tx: &mut Tx| {
                     tx.instant();
@@ -55,7 +55,7 @@ fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: 
         let variant = if actions.is_empty() { ButtonVariant::Neutral } else { ButtonVariant::Ghost };
         actions.push(
             ui_button(label, variant)
-                .build(kit(p))
+                .build(&kit(p))
                 .key("artifact-video-reveal")
                 .on_press_tx(move |h: &mut H, tx: &mut Tx| {
                     tx.instant();
@@ -173,7 +173,7 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .center()
                 .inert()
-                .child(rune_kit::Loader::new().size(16.0).build(kit(p)))
+                .child(rune_kit::Loader::new().size(16.0).build(&kit(p)))
         }))
 }
 

@@ -154,7 +154,7 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.pickers")
             .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 session_view::pickers::view::layer(s, p)
             })
             .above("narrow.sheet"),
@@ -162,7 +162,7 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.diagram")
             .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 crate::diagram::view(s, p, cx)
             })
             .above("overlay.attachments.viewer")
@@ -172,7 +172,7 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.tool_details")
             .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 session_view::tools::details_overlay(s, p, cx)
             })
             .above("overlay.diagram")
@@ -181,14 +181,14 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.tab_preview")
             .with_render(crate::overlays::layer::CHROME_POPUP, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 crate::view::tab_preview::view(s, p).into_iter().collect()
             }),
     );
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.popup")
             .with_render(crate::overlays::layer::CHROME_POPUP, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 crate::popup::view(s, p)
             })
             .above("overlay.tab_preview")
@@ -199,7 +199,7 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.status_toast")
             .with_render(crate::overlays::layer::TOAST, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 crate::status_toast::view(s, p).into_iter().collect()
             }),
     );
@@ -207,7 +207,7 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         OverlayRegistration::<App>::new("overlay.key_sequence")
             .with_render(crate::overlays::layer::TOAST, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 crate::key_sequence::view(s, p).into_iter().collect()
             })
             .above("overlay.status_toast"),
@@ -215,7 +215,7 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         OverlayRegistration::<App>::new(crate::view::move_recovery::OVERLAY_ID)
             .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 crate::view::move_recovery::view(s, p, cx)
             })
             .with_key(crate::view::move_recovery::key)
@@ -227,7 +227,7 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         OverlayRegistration::<App>::new(crate::servers::dialog::OVERLAY_ID)
             .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 crate::servers::dialog::view(s, p, cx)
             })
             .above("plugin.dialog")
@@ -430,7 +430,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_overlay(
         OverlayRegistration::<App>::new(crate::deep_links::DEEP_LINK_OVERLAY_ID)
             .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                let p = crate::palette::pal(s.dark(cx));
+                let p = &crate::palette::pal(s.dark(cx));
                 crate::deep_links::dialog(s, p, cx)
             })
             .above(crate::session_menu::RENAME_OVERLAY_ID)

@@ -607,7 +607,7 @@ impl Feature<App> for SessionMenuFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(DELETE_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     view::confirm(s, p, cx)
                 })
                 .with_key(|s, ev, tx| key(s, ev, tx))
@@ -619,7 +619,7 @@ impl Feature<App> for SessionMenuFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(RENAME_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     rename_dialog::view(s, p, cx)
                 })
                 .above(DELETE_OVERLAY_ID)

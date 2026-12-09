@@ -78,7 +78,7 @@ pub(super) fn wait_button(p: &Pal, title: &str) -> El {
             row().gap(6.0).center_y().child(spinner).child(text(label).key("label").font(font.features("\"tnum\"")).color(ink))
         })
         .disabled(true)
-        .build(kit(p))
+        .build(&kit(p))
         .pl(6.0)
         .key("connect-waiting")
         .role("status")
@@ -88,7 +88,7 @@ pub(super) fn wait_button(p: &Pal, title: &str) -> El {
 fn open_browser<H: ConnectHost + 'static>(p: &Pal) -> El {
     ui::button(opencode_i18n::t!("provider.connect.oauth.openBrowser"), ButtonVariant::Ghost)
         .on_press_tx(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key("connect-open-browser")
 }
 
@@ -196,11 +196,11 @@ fn entry_form<H: ConnectHost + 'static>(
         .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
         .on_submit(|s: &mut H, tx: &mut Tx| submit_entry(s, tx));
     let field = if let Some(message) = &error { field.description(message) } else { field };
-    let field = field.build(kit(p)).key("connect-entry");
+    let field = field.build(&kit(p)).key("connect-entry");
     let mut cont = ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
         .disabled(submitting)
         .on_press_tx(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
-        .build(kit(p))
+        .build(&kit(p))
         .key("connect-submit")
         .busy(submitting);
     if console {
@@ -274,7 +274,7 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
         ui::button(opencode_i18n::t!("provider.connect.console.key.signIn"), ButtonVariant::Ghost)
             .disabled(submitting)
             .on_press_tx(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key("console-sign-in")
     });
     col()
@@ -377,7 +377,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                     .on_change(|s: &mut H, tx: &mut Tx| input(s, Input::PasteEdited, tx))
                     .on_submit(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx));
                 let field = if let Some(msg) = message { field.description(msg) } else { field };
-                let field = field.build(kit(p));
+                let field = field.build(&kit(p));
                 let mut expanded_body = col()
                     .w_full()
                     .gap(16.0)
@@ -397,7 +397,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                         ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
                             .disabled(locked)
                             .on_press_tx(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx))
-                            .build(kit(p))
+                            .build(&kit(p))
                             .key("connect-paste-submit")
                             .busy(locked),
                     ),

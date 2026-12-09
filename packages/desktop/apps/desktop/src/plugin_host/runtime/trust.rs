@@ -43,8 +43,8 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .gap(8.0)
                 .mt(14.0)
                 .child(spacer())
-                .child(button("Not now", ButtonVariant::Ghost).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &later, TrustEvent::Later, tx)).build(kit(p)).key("plugin-trust-later").autofocus())
-                .child(button("Enable", ButtonVariant::Contrast).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx)).build(kit(p)).key("plugin-trust-enable")),
+                .child(button("Not now", ButtonVariant::Ghost).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &later, TrustEvent::Later, tx)).build(&kit(p)).key("plugin-trust-later").autofocus())
+                .child(button("Enable", ButtonVariant::Contrast).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx)).build(&kit(p)).key("plugin-trust-enable")),
         );
     // No Desktop counterpart: a confirmation, so the normal size.
     widgets::sized_modal("plugin-trust", p, DialogSize::Normal, Fit::Content, widgets::dialog_window(cx, *s.zoom), card)

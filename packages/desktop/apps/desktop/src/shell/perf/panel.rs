@@ -94,7 +94,7 @@ pub fn render_edge(
         SlotEdge::Right => &slot.right_region,
     };
     Some(host.retained(region, move |s: &App, cx: &mut Cx<App>| {
-        let p = crate::view::sync_window_palette(s, cx);
+        let p = &crate::view::sync_window_palette(s, cx);
         render_edge_inner(s, p, cx, edge, dims, zoom_sz)
     }))
 }

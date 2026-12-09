@@ -642,7 +642,7 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
     let retry = matches!(host.jump().machine, State::Failed { .. }).then(|| {
         button(opencode_i18n::t!("common.retry"), ButtonVariant::Neutral)
             .on_press_tx(|s: &mut H, tx: &mut Tx| on_retry(s, tx))
-            .build(kit(p))
+            .build(&kit(p))
             .key("jump-retry")
     });
     let scroll = scroller("jump-scroll").bar(Bar::MenuScroll).build::<H>(p, col().role("listbox").w_full().h(scroll_h), list);

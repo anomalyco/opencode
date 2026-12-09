@@ -739,7 +739,7 @@ pub fn view<S: TimelineHost>(
 
     let build_el = || {
         let mut root = crate::images::markdown_pictures::<S>(p, md, media)
-            .build(crate::palette::kit(p))
+            .build(&crate::palette::kit(p))
             .selection_group(false)
             .key(format!("text-{id}"));
         if rewritten {

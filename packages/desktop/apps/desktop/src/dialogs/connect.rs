@@ -370,7 +370,7 @@ impl Feature<App> for ConnectFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     view::layer(s, p, cx)
                 })
                 .above(crate::message_nav::JUMP_OVERLAY_ID)
@@ -380,7 +380,7 @@ impl Feature<App> for ConnectFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(WELCOME_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     welcome::layer(s, p, cx)
                 })
                 .above(OVERLAY_ID)
@@ -389,7 +389,7 @@ impl Feature<App> for ConnectFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(USAGE_LIMIT_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     usage_limit::layer(s, p, cx)
                 })
                 .above(WELCOME_OVERLAY_ID)
@@ -398,7 +398,7 @@ impl Feature<App> for ConnectFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(UNPAID_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     unpaid::layer(s, p, cx)
                 })
                 .above(USAGE_LIMIT_OVERLAY_ID)

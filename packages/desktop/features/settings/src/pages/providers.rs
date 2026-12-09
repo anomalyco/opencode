@@ -191,8 +191,8 @@ pub fn confirmation<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
                 .padding(16.0)
                 .gap(8.0)
                 .child(spacer())
-                .child(button(t!("common.cancel"), ButtonVariant::Ghost).on_press_tx(cancel).build(kit(p)).autofocus())
-                .child(button(action, ButtonVariant::Danger).on_press_tx(|s: &mut H, tx| step_accounts(s, Event::Submit, tx)).build(kit(p))),
+                .child(button(t!("common.cancel"), ButtonVariant::Ghost).on_press_tx(cancel).build(&kit(p)).autofocus())
+                .child(button(action, ButtonVariant::Danger).on_press_tx(|s: &mut H, tx| step_accounts(s, Event::Submit, tx)).build(&kit(p))),
         );
     let card = widgets::overlay(p, col())
         .key("provider-removal")
@@ -367,7 +367,7 @@ fn console_row<H: SettingsHost + PopupHost + 'static>(
         let id_owned = id.clone();
         button(t!("common.disconnect"), ButtonVariant::GhostMuted)
             .on_press_tx(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id_owned, display, tx))
-            .build(kit(p))
+            .build(&kit(p))
     };
     let mut header = row()
         .key("settings-provider-console-header")
@@ -450,7 +450,7 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
             let mut btn = button(t!("dialog.provider.needsSignIn"), ButtonVariant::GhostMuted)
                 .label_with(move |font, _| text(t!("dialog.provider.needsSignIn")).font(font).color(warning))
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&again), tx))
-                .build(kit(p))
+                .build(&kit(p))
                 .key("settings-provider-sign-in");
             if !status.message.is_empty() {
                 btn = btn.help(status.message.clone()).help_above();
@@ -462,7 +462,7 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
         let (id, name) = (id.clone(), pi.name.clone());
         button(t!("common.disconnect"), ButtonVariant::GhostMuted)
             .on_press_tx(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx))
-            .build(kit(p))
+            .build(&kit(p))
     } else {
         text(t!("settings.providers.connected.environmentDescription"))
             .key("settings-provider-env-hint")
@@ -511,7 +511,7 @@ fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str) -> El {
             button(t!("common.connect"), ButtonVariant::Neutral)
                 .icon(&ic::PLUS)
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&open), tx))
-                .build(kit(p))
+                .build(&kit(p))
                 .key(format!("settings-connect-{id}")),
         )
 }
@@ -531,7 +531,7 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
             .on_edit_opt(|s: &mut H| s.settings_pages_mut().accounts.field_mut())
             .on_submit(|s: &mut H, tx: &mut Tx| step_accounts(s, Event::Submit, tx))
             .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| rename_key(s, ev, tx))
-            .build(kit(p));
+            .build(&kit(p));
     }
     let label = active.as_ref().map(|a| a.1.clone()).unwrap_or_default();
     let accounts_anchor = format!("settings-provider-accounts-{provider}");
@@ -545,7 +545,7 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
     let trigger = button(label.clone(), ButtonVariant::GhostMuted)
         .label_with(move |font, ink| row().gap(6.0).center_y().child(text(label.clone()).font(font).color(ink).truncate()).child(icon(&ic::CHEVRON_DOWN, 16.0).color(ink)))
         .expanded(accounts_open)
-        .build(kit(p))
+        .build(&kit(p))
         .key(accounts_anchor.clone())
         .menu_button(accounts_anchor, move |s: &mut H, tx: &mut Tx| {
             let items = account_list.iter().enumerate().map(|(at, (cid, clabel))| Item::new(format!("acct:{cid}"), clabel.clone()).checked(at == 0));

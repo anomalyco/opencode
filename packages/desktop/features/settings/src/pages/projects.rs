@@ -126,7 +126,7 @@ fn empty<H: SettingsHost + 'static>(p: &Pal) -> El {
         .child(icon(&ic::FOLDER, 24.0).color(p.icon_muted).mb(8.0))
         .child(text(t!("settings.projects.empty.title")).font(FOLD).color(p.text).wrap().align(Align::Center))
         .child(text(t!("settings.projects.empty.description")).font(super::NAME_REGULAR).color(p.muted).wrap().align(Align::Center))
-        .child(el().mt(24.0).child(widgets::button(t!("home.project.add"), ButtonVariant::Neutral).icon(&ic::PLUS).on_press_tx(|s: &mut H, tx: &mut Tx| open_add_project(s, tx)).build(kit(p))))
+        .child(el().mt(24.0).child(widgets::button(t!("home.project.add"), ButtonVariant::Neutral).icon(&ic::PLUS).on_press_tx(|s: &mut H, tx: &mut Tx| open_add_project(s, tx)).build(&kit(p))))
 }
 
 /// Other projects' fold: the triangle, its title and the count badge.

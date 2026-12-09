@@ -132,7 +132,7 @@ impl Feature<App> for NewNavigationFeature {
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
-                    let p = crate::palette::pal(s.dark(cx));
+                    let p = &crate::palette::pal(s.dark(cx));
                     layout_editor::view(s, p, cx)
                 })
                 .with_dismiss(layout_editor::close),

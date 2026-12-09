@@ -132,16 +132,16 @@ fn specimen(p: &Pal, id: &str, active: usize) -> El {
 fn view(s: &App, p: &Pal) -> El {
     let active = ACTIVE.get();
     match *s.fixture_run.variant {
-        1 => specimen(pal(true), "story-keycaps-dark", active),
-        2 => specimen(pal(false), "story-keycaps-light", active),
+        1 => specimen(&pal(true), "story-keycaps-dark", active),
+        2 => specimen(&pal(false), "story-keycaps-light", active),
         _ => {
             let _ = p;
             row()
                 .key("story-keycaps")
                 .gap(20.0)
                 .items_start()
-                .child(specimen(pal(true), "story-keycaps-dark", active))
-                .child(specimen(pal(false), "story-keycaps-light", active))
+                .child(specimen(&pal(true), "story-keycaps-dark", active))
+                .child(specimen(&pal(false), "story-keycaps-light", active))
         }
     }
 }

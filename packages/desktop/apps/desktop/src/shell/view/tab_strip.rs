@@ -165,7 +165,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
     if let Some(t) = trailing {
         strip = strip.trailing_action(t);
     }
-    strip.build(crate::palette::kit(p))
+    strip.build(&crate::palette::kit(p))
 }
 
 /// Faint trailing label overlay on a vertical tab, matching `tab-nav.tsx:585-594,858-867`

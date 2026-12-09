@@ -44,7 +44,8 @@ const LIST_ROWS: [Line; 6] = [Line::Heading, Line::Session, Line::Session, Line:
 /// and a 1 pt border that takes its room, 78 pt tall. The chosen card has a 2 pt neutral border
 /// and a check outside its corner, so it never reads as the blue keyboard ring.
 pub(crate) fn card(p: &Pal, key: &'static str, label: &'static str, sketch: Sketch, checked: bool) -> El {
-    let c = &kit(p).c;
+    let k = kit(p);
+    let c = &k.c;
     let ease = rune::Curve::tween(0.12, rune::Easing::cubic(0.25, 0.1, 0.25, 1.0));
     let name = text(label).font(NAME).color(if checked { c.text_base } else { c.text_muted }).group_color(c.text_base).truncate();
     let place = |e: El| e.pin(Some(10.0), Some(10.0), Some(10.0), None).h(WINDOW_H);
@@ -101,7 +102,8 @@ pub(crate) fn card(p: &Pal, key: &'static str, label: &'static str, sketch: Sket
 /// with `text-contrast` inked, in a 2 pt ring of `layer-01` (opencode#65757). Official's `-7px` counts from
 /// inside the card's 1 px border, so the badge sits 6 pt outside the card's edge (measured in both apps).
 fn check_badge(p: &Pal) -> El {
-    let c = &kit(p).c;
+    let k = kit(p);
+    let c = &k.c;
     el().key("check")
         .pin(None, Some(-6.0), Some(-6.0), None)
         .size(16.0, 16.0)
@@ -117,7 +119,8 @@ fn check_badge(p: &Pal) -> El {
 /// `layer-01`, its navigation on `layer-02`, the chosen tab or row brightest; hairlines only
 /// finish the edges. Only the chosen card shows accent.
 fn window(p: &Pal, sketch: Sketch, checked: bool) -> El {
-    let c = &kit(p).c;
+    let k = kit(p);
+    let c = &k.c;
     let accent = |f: f32| c.bg_accent.alpha(f * c.bg_accent.a);
     let frame = |inner: El| inner.key("sketch").corners([5.0, 5.0, 0.0, 0.0]).clip_corners([5.0, 5.0, 0.0, 0.0]).fill(c.layer_01).box_shadow(Pal::ring_in(c.border_muted));
     // `[data-active]`: its own fill in a hairline, or 40% accent and no hairline on the chosen card.

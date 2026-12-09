@@ -103,7 +103,7 @@ pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let dir = link.dir.clone();
     let prompt = prompt_preview(link.prompt.as_deref());
     let name = folder_name(&dir);
-    let k = kit(p);
+    let k = &kit(p);
     // Cancel has autofocus so a link cannot open a folder on a stray Enter (`deep-links.tsx:129`).
     let cancel = button(t!("common.cancel"), ButtonVariant::Neutral)
         .on_press_tx(move |s: &mut App, tx: &mut Tx| decline(s, attempt, tx))

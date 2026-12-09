@@ -201,7 +201,7 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         // after the panel's view (`mb-2 !justify-start`), then what the panel draws for it.
         let back = s.narrow_state().more.nested().map(|_| {
             let title = all.iter().find(|v| v.id == view).map(|v| v.title.clone()).unwrap_or_default();
-            let button = opencode_ui::widgets::button(title, rune_kit::ButtonVariant::Ghost).icon(&ic::ARROW_LEFT).build(kit(p));
+            let button = opencode_ui::widgets::button(title, rune_kit::ButtonVariant::Ghost).icon(&ic::ARROW_LEFT).build(&kit(p));
             row().key("narrow-more-back").w_full().mb(8.0).child(
                 button
                     .key("narrow-more-back-button")

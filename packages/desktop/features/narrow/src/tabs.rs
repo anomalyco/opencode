@@ -257,7 +257,7 @@ pub fn wash(over: rune::Color, radius: f32) -> El {
 fn status_mark(p: &Pal, st: NarrowTabStatus) -> El {
     let dot = |c| el().size(7.0, 7.0).radius(3.5).fill(c);
     let mark = match st {
-        NarrowTabStatus::Busy => tab_busy_glyph(kit(p), 14.0),
+        NarrowTabStatus::Busy => tab_busy_glyph(&kit(p), 14.0),
         NarrowTabStatus::Attention => dot(p.warning),
         NarrowTabStatus::Unread => dot(p.bg_accent),
         NarrowTabStatus::Failed => dot(p.danger),
