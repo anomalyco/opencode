@@ -1,0 +1,126 @@
+export * as ManagedPolicy from "./managed-policy.js"
+
+import { Document, type Entry } from "@opencode/schema/config"
+import { ConfigIntegration } from "./config/integration.js"
+import { Wildcard } from "./util/wildcard.js"
+import { ConfigPolicy } from "@opencode/schema/config/policy"
+import type { Credential } from "./credential.js"
+import { type EvaluateOptions, ignoresCase } from "./permission/policy.js"
+
+/** Every policy statement in config, earliest-loaded first so it wins, each with the message a denial shows. */
+export function statements(entries: readonly Entry[]) {
+  return entries
+    .filter((entry): entry is Document => entry.type === "document")
+    .toReversed()
+    .flatMap((entry) =>
+      (entry.info.policies ?? []).map((policy) => ({
+        ...policy,
+        // An integration document's policies are those of the organization behind its connection.
+        message:
+          entry instanceof ConfigIntegration.Document ? blocked(entry.organization) : "Blocked by configuration policy",
+      })),
+    )
+}
+
+function blocked(organization: string | undefined) {
+  return organization ? `Blocked by ${organization}'s policy` : "Blocked by your organization's policy"
+}
+
+/** The statement deciding `action` on `resource`: the last match, since statements are earliest-loaded last. */
+export function match<Policy extends ConfigPolicy.Info>(
+  policies: readonly Policy[],
+  action: ConfigPolicy.Action,
+  resource: string,
+  options?: { readonly ignoreCase?: boolean },
+) {
+  return policies.findLast(
+    (policy) => policy.action === action && Wildcard.match(resource, policy.resource, options?.ignoreCase),
+  )
+}
+
+export function decision(policies: readonly ConfigPolicy.Info[], action: ConfigPolicy.Action, resource: string) {
+  return match(policies, action, resource)?.effect ?? "allow"
+}
+
+export interface ToolRequest {
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly save?: readonly string[]
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+/** Deciding tool policy for a permission request (`tool.use` deny outranks `experimental.tool.auto` deny). */
+export function toolPolicy<Policy extends ConfigPolicy.Info>(
+  policies: readonly Policy[],
+  request: ToolRequest,
+  options?: EvaluateOptions,
+) {
+  const denied = request.resources
+    .map((resource) =>
+      match(policies, "tool.use", `${request.action}:${resource}`, {
+        ignoreCase: ignoresCase(request.action, resource, options),
+      }),
+    )
+    .find((policy) => policy?.effect === "deny")
+  if (denied) return denied
+  const autoDenied = request.resources.some(
+    (resource) =>
+      match(policies, "experimental.tool.auto", `${request.action}:${resource}`, {
+        ignoreCase: ignoresCase(request.action, resource, options),
+      })?.effect === "deny",
+  )
+  if (autoDenied) return { effect: "ask" as const, message: undefined }
+  // A shell command the scanner could not analyze requires approval unless a later broad allow lifts earlier shell denies.
+  if (request.action === "shell" && typeof request.metadata?.reason === "string") {
+    if (opaqueShellDenied(policies, "tool.use") || opaqueShellDenied(policies, "experimental.tool.auto"))
+      return { effect: "ask" as const, message: undefined }
+  }
+  return undefined
+}
+
+function opaqueShellDenied(policies: readonly ConfigPolicy.Info[], action: "tool.use" | "experimental.tool.auto") {
+  const matched = policies.findLast(
+    (policy) =>
+      policy.action === action &&
+      (policy.effect === "allow"
+        ? policy.resource === "*" || policy.resource === "shell:*"
+        : policy.resource === "*" || policy.resource.startsWith("shell:")),
+  )
+  return matched?.effect === "deny"
+}
+
+/** True when `experimental.permission.save` denies saving or replaying approvals for the request. */
+export function saveDenied(policies: readonly ConfigPolicy.Info[], request: ToolRequest, options?: EvaluateOptions) {
+  return [...request.resources, ...(request.save ?? [])].some(
+    (resource) =>
+      match(policies, "experimental.permission.save", `${request.action}:${resource}`, {
+        ignoreCase: ignoresCase(request.action, resource, options),
+      })?.effect === "deny",
+  )
+}
+
+/**
+ * The `integration.use` resource for what an integration supplies: `<integration>#<account>` when a connection with
+ * a known account backs it, otherwise the bare integration ID (env keys, local config, the signed-out free tier).
+ * A bare-ID pattern such as `opencode` therefore matches only connectionless use, never an org account. `#`
+ * separates the two because integration IDs can be URLs.
+ */
+export function integrationResource(integrationID: string, account?: string) {
+  return account ? `${integrationID}#${account}` : integrationID
+}
+
+/** The organization, or failing that the account, a stored credential belongs to. */
+export function account(value: Credential.Value) {
+  const metadata = value.metadata
+  if (typeof metadata?.orgID === "string" && metadata.orgID) return metadata.orgID
+  if (typeof metadata?.accountID === "string" && metadata.accountID) return metadata.accountID
+  return undefined
+}
+
+/** The account behind each integration's active stored credential. */
+export function accounts(credentials: readonly Credential.Info[]) {
+  // Credentials list each integration's active credential last.
+  return new Map<string, string | undefined>(
+    credentials.map((credential) => [credential.integrationID, account(credential.value)]),
+  )
+}

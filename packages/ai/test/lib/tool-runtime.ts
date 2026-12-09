@@ -1,0 +1,155 @@
+import { Effect, Stream } from "effect"
+import { protocolStream } from "./response.js"
+import {
+  StreamEvent,
+  type LLMRequest,
+  Message,
+  type AssistantMessage,
+  type NativeMetadata,
+  type ToolCallPart,
+  ToolResultPart,
+  type Usage,
+} from "../../src/schema/index.js"
+import { type Tool, toDefinitions } from "../../src/tool.js"
+import { ToolRuntime } from "../../src/tool-runtime.js"
+
+interface RunOptions {
+  readonly request: LLMRequest
+  readonly tools: ReadonlyArray<Tool>
+  readonly maxSteps?: number
+}
+
+/** Test-owned continuation loop. Production callers must own durable history. */
+export const runTools = (options: RunOptions) =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const names = new Set(options.tools.map((tool) => tool.name))
+      let request = {
+        ...options.request,
+        tools: [...options.request.tools.filter((tool) => !names.has(tool.name)), ...toDefinitions(options.tools)],
+      }
+      let usage: Usage | undefined
+      const events: StreamEvent[] = []
+
+      for (let step = 0; step < (options.maxSteps ?? 10); step++) {
+        const streamed = Array.from(yield* protocolStream(request).pipe(Stream.runCollect))
+        const state = stepState(streamed)
+        usage = addUsage(usage, state.usage)
+        events.push(
+          StreamEvent.stepStart({ index: step }),
+          ...streamed.filter((event) => event.type !== "finish"),
+          StreamEvent.stepFinish({
+            index: step,
+            reason: state.reason,
+            usage: state.usage,
+            native: state.native,
+          }),
+        )
+
+        if (state.toolCalls.length === 0) {
+          events.push(StreamEvent.finish({ reason: state.reason, usage, native: state.native }))
+          return Stream.fromIterable(events)
+        }
+
+        const dispatched = yield* Effect.forEach(
+          state.toolCalls,
+          (call) => ToolRuntime.dispatch(options.tools, call).pipe(Effect.map((result) => [call, result] as const)),
+          { concurrency: 10 },
+        )
+        events.push(...dispatched.flatMap(([, result]) => result.events))
+
+        if (step + 1 >= (options.maxSteps ?? 10)) {
+          events.push(StreamEvent.finish({ reason: state.reason, usage, native: state.native }))
+          return Stream.fromIterable(events)
+        }
+
+        request = {
+          ...request,
+          messages: [
+            ...request.messages,
+            Message.assistant(state.assistantContent),
+            ...dispatched.map(([call, dispatched]) =>
+              Message.tool({
+                id: call.id,
+                name: call.name,
+                result: dispatched.result,
+                native: call.native,
+              }),
+            ),
+          ],
+        }
+      }
+
+      return Stream.fromIterable(events)
+    }),
+  )
+
+const stepState = (events: ReadonlyArray<StreamEvent>) => {
+  const assistantContent: Array<AssistantMessage["content"][number]> = []
+  const toolCalls: ToolCallPart[] = []
+  let reason: Extract<StreamEvent, { type: "finish" }>["reason"] = "unknown"
+  let usage: Usage | undefined
+  let native: NativeMetadata | undefined
+
+  for (const event of events) {
+    if (event.type === "text-delta" || event.type === "reasoning-delta") {
+      appendText(assistantContent, event.type === "text-delta" ? "text" : "reasoning", event.text)
+    } else if (event.type === "text-end" || event.type === "reasoning-end") {
+      appendText(assistantContent, event.type === "text-end" ? "text" : "reasoning", "", event.native)
+    } else if (event.type === "tool-call") {
+      assistantContent.push(event)
+      if (!event.providerExecuted) toolCalls.push(event)
+    } else if (event.type === "tool-result" && event.providerExecuted && event.result !== undefined) {
+      assistantContent.push(
+        ToolResultPart.make({
+          id: event.id,
+          name: event.name,
+          result: event.result,
+          providerExecuted: true,
+          native: event.native,
+        }),
+      )
+    } else if (event.type === "finish") {
+      reason = event.reason
+      usage = event.usage
+      native = event.native
+    }
+  }
+  return { assistantContent, toolCalls, reason, usage, native }
+}
+
+const appendText = (
+  content: Array<AssistantMessage["content"][number]>,
+  type: "text" | "reasoning",
+  text: string,
+  native?: NativeMetadata,
+) => {
+  const last = content.at(-1)
+  if (last?.type === type) {
+    content[content.length - 1] = {
+      ...last,
+      text: `${last.text}${text}`,
+      native: native ?? last.native,
+    }
+    return
+  }
+  content.push({ type, text, native })
+}
+
+const addUsage = (left: Usage | undefined, right: Usage | undefined): Usage | undefined => {
+  if (!left) return right
+  if (!right) return left
+  const sum = (key: keyof Usage) =>
+    typeof left[key] !== "number" && typeof right[key] !== "number"
+      ? undefined
+      : ((left[key] as number | undefined) ?? 0) + ((right[key] as number | undefined) ?? 0)
+  return {
+    inputTokens: sum("inputTokens"),
+    outputTokens: sum("outputTokens"),
+    nonCachedInputTokens: sum("nonCachedInputTokens"),
+    cacheReadInputTokens: sum("cacheReadInputTokens"),
+    cacheWriteInputTokens: sum("cacheWriteInputTokens"),
+    reasoningTokens: sum("reasoningTokens"),
+    totalTokens: sum("totalTokens"),
+  } as Usage
+}

@@ -4,6 +4,8 @@ Changes from upstream opencode, newest first.
 
 ## December 9, 2026
 
+- Major overhaul: the core is back to opencode, restored from the opencode-base backup branch with the freebuff-core era kept in history (through commit 28285956). The addon is live config again: keyless Google sign-in (jenslys/opencode-gemini-auth), Gemini 3.8 Flash everywhere with warming on, the speed and smarts rules, the tableboard agent, /luau, /poke, /ship, the ship-systems skill and the pokecode theme. README rebuilt with the full this-fork treatment (spec block, built-ins detail with file paths, install, information block), free and unlimited as "no usage limits added by the fork; your Google quotas apply", and main is now the repo's default branch.
+
 - Code base swapped: the fork's source is now the freebuff code base (CodebuffAI/freebuff, Apache-2.0, TypeScript), fetched and reset onto main in one commit. The opencode base is preserved on the `opencode-base` branch, the fork's .opencode/ config, FORK-CHANGELOG.md and README are kept, and Freebuff's own README is kept as FREEBUFF-README.md. The freebuff remote now points the fork's sync at CodebuffAI/freebuff.
 - Freebuff code base: the README's base sections now describe Freebuff Code instead of OpenCode (install with `npm install -g freebuff`, agents on free models with remote sessions and free cloud VMs, docs at freebuff.com/docs, code base and contributing at CodebuffAI/codebuff, community Discord), and the quick start points at the Freebuff install.
 - Updated description with safety and website: the description now names the ship-systems skill's alarm and safety systems, and the repo's website link points to https://freebuff.com/.

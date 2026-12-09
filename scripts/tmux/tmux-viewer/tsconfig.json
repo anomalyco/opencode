@@ -1,8 +1,0 @@
-{
-  "extends": "../../../cli/tsconfig.json",
-  "compilerOptions": {
-    "skipLibCheck": true,
-    "paths": {}
-  },
-  "include": ["**/*.ts", "**/*.tsx"]
-}

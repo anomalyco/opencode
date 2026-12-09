@@ -1,131 +1,40 @@
 .DS_Store
-.idea/
-.vercel
-
-# Exported user lists (PII) - scripts/export-user-emails.ts
-user-emails-*.csv
-
-# Environment files (secrets) - Bun loads .env.* files natively
-.env
-.env.*
-!.env.example
-!.env.local.example
-
-# ctags
-tags
-
 node_modules
-dev
-dist
-# Shared declarations for typechecks (scripts/emit-shared-dts.ts).
-.types
-# The Convex HTTP edge proxies /api/browser-runtime/dist; this is a Next route, not build output.
-!freebuff/web/src/app/api/browser-runtime/dist/
-dist-env
-*.tsbuildinfo
-.manicode
-__mock-projects__
-.aider*
-.codebuff*
-**.log
-
-debug/
-.context/
-docs/bot-detection.md
-# Issue-specific plans/specs belong in Linear, not the repository. Existing
-# tracked historical specs remain tracked; this keeps new local artifacts out.
-docs/specs/
+.worktrees
+.env
+.env.local
+.idea
+.vscode
 .codex
+*~
+playground
+tmp
+dist
+dist-node
+ts-dist
+.turbo
+.typecheck-profiles
+**/.serena
+.serena/
+**/.omo
+.omo/
+/result
+refs
+Session.vim
+/opencode.json
+a.out
+target
+.scripts
+.cache
+.direnv/
 
-# Nx cache directories
-.nx/cache
-.nx/workspace-data
+# Local dev files
+opencode-dev
+RELEASE_REVIEW.md
+logs/
+*.bun-build
+tsconfig.tsbuildinfo
+/artifacts/
 
-# Infisical config (user-specific)
-.infisical.json
-.infisical.yaml
-.gstack/
-
-# Buffbench DEBUG_ERROR dumps
-evals/buffbench/*-error-*.json
-
-# Freebuff Desktop local runtime state in an opened project (SQLite DB, git
-# worktrees, materialized built-in skills) — never source, always regenerated.
-.freebuff/
-
-# Materialized by release package prepack scripts and removed by postpack.
-cli/release/launcher.js
-cli/release/http.js
-cli/release-staging/launcher.js
-cli/release-staging/http.js
-freebuff/cli/release/launcher.js
-freebuff/cli/release/http.js
-xcuserdata/
-.claude/settings.local.json
-
-# QA harness fixture: a snapshot of REAL feedback rows, including the Discord
-# and GitHub handles of real people and what they complained about. Useful
-# locally, must never be committed — this repo is mirrored publicly.
-feedback-lab/src/real-data.json
-
-# Design-tooling scratch.
-freebuff/web/.impeccable/
-
-# Throwaway helper scripts written next to the repo during a task. Never part
-# of the build; one reached a PR before review caught it. At the ROOT so it
-# covers every subdirectory — the file that slipped through was at the root,
-# which a nested .gitignore cannot match.
-scratch-*
-
-# Ad-hoc investigation scripts — scratch, never committed
-scripts/_tmp-*
-
-# The intent-batch orchestrator's resume state. It holds a live approval
-# capability (shown once, at the mint) and the cohort's own references, so it
-# is operator-local and never committed.
-scratch/
-
-# Local operator launch manifests contain real advertiser identifiers. The
-# checked-in example is intentionally non-routable.
-ads-pilot-launch.local.json
-
-# Linked git worktrees created by agent tooling. Each is a full checkout with
-# its own .git file, so committing one nests a second working tree inside this
-# one — and because a worktree carries its own generated migrations, it also
-# drags a DUPLICATE migration index into whichever branch swept it up.
-.claude/worktrees/
-
-# Short-lived GitHub OIDC credentials for the bounded IntentBuff runner.
-gha-creds-*.json
-
-# Isolated Desktop campaign development data and credentials
-.local-agentic-ads/
-
-# Desktop Cloud private credentials (loaded by the API and runner)
-.freebuff-cloud.json
-.freebuff-cloud.json.tmp
-web/.cloud-r2/
-
-# Hosted staging build output and mounted credentials
-.staging/
-web/.cloud-worker/
-freebuff-staging-api.json
-freebuff-staging-auth.json
-# Billboard asset storage credentials and the local R2 emulator's data
-.freebuff-ad-assets.json
-web/.ad-assets-r2/
-
-# Python build artifacts
-__pycache__/
-*.pyc
-*.egg-info/
-
-# Identity bridging pilot output (per-account outcomes; never committed)
-scripts/identity/out/
-
-# Local lifecycle email previews (scripts/lifecycle-email-sync.ts --preview)
-/lifecycle-preview*/
-
-# Ad creative projects (Remotion, npm-only, not Bun workspaces): renders and deps stay local
-ad-creatives/*/out/
-ad-creatives/*/node_modules/
+# Legal drafts pending review are kept outside the repository; never copy them in.
+legal-drafts-private/

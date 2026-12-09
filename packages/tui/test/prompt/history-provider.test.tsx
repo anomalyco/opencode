@@ -1,0 +1,182 @@
+/** @jsxImportSource @opentui/solid */
+import { testRender } from "@opentui/solid"
+import { expect, test } from "bun:test"
+import FastCheck from "fast-check"
+import { mkdir, readdir, utimes } from "node:fs/promises"
+import path from "node:path"
+import { pathToFileURL } from "node:url"
+import { ClientProvider } from "../../src/context/client"
+import { TuiPathsProvider } from "../../src/context/runtime"
+import { persistablePrompt, PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
+import { PromptStashProvider, usePromptStash } from "../../src/prompt/stash"
+import { tmpdir } from "../fixture/fixture"
+import { createApi, createFetch } from "../fixture/tui-client"
+import { TestTuiContexts } from "../fixture/tui-environment"
+
+test("down rejects at the newest history item with an empty prompt", async () => {
+  await using tmp = await tmpdir()
+  const setup = await renderHistory(tmp.path)
+  try {
+    setup.history.append({ text: "previous", files: [], agents: [], pasted: [] })
+
+    expect(setup.history.move(1, "")).toBeUndefined()
+    expect(setup.history.move(-1, "")?.text).toBe("previous")
+    expect(setup.history.move(1, "previous")?.text).toBe("")
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("shares prompt history across sessions and the home composer", async () => {
+  await using tmp = await tmpdir()
+  const setup = await renderHistory(tmp.path)
+  try {
+    setup.history.append({ text: "a-one", files: [], agents: [], pasted: [] })
+    setup.history.append({ text: "b-one", files: [], agents: [], pasted: [] })
+    setup.history.append({ text: "a-two", files: [], agents: [], pasted: [] })
+
+    expect(setup.history.move(-1, "")?.text).toBe("a-two")
+    expect(setup.history.move(-1, "a-two")?.text).toBe("b-one")
+    expect(setup.history.move(-1, "b-one")?.text).toBe("a-one")
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("keeps legacy unscoped history on the home composer", async () => {
+  await using tmp = await tmpdir()
+  const legacy = JSON.stringify({ text: "legacy", files: [], agents: [], pasted: [] }) + "\n"
+  const setup = await renderHistory(tmp.path, legacy)
+  try {
+    expect((await waitForHistory(setup.history))?.text).toBe("legacy")
+
+    expect(setup.history.move(1, "legacy")?.text).toBe("")
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("reset clears browsing position and live draft, and move returns a deep copy", async () => {
+  await using tmp = await tmpdir()
+  const setup = await renderHistory(tmp.path)
+  try {
+    setup.history.append({
+      text: "[Pasted ~3 lines] ",
+      files: [],
+      agents: [],
+      pasted: [{ text: "a\nb\nc", source: { start: 0, end: 17, text: "[Pasted ~3 lines]" } }],
+    })
+
+    const recalled = setup.history.move(-1, "unsent draft")
+    expect(recalled?.text).toBe("[Pasted ~3 lines] ")
+    recalled!.pasted[0]!.source.start = 99
+    recalled!.pasted.push({ text: "extra", source: { start: 0, end: 5, text: "extra" } })
+
+    setup.history.reset()
+    expect(setup.history.move(1, "")).toBeUndefined()
+
+    const again = setup.history.move(-1, "fresh draft")
+    expect(again?.pasted).toEqual([{ text: "a\nb\nc", source: { start: 0, end: 17, text: "[Pasted ~3 lines]" } }])
+    expect(setup.history.move(1, "[Pasted ~3 lines] ")?.text).toBe("fresh draft")
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+async function renderHistory(root: string, persisted?: string) {
+  const state = path.join(root, "state")
+  await mkdir(state, { recursive: true })
+  if (persisted) await Bun.write(path.join(state, "prompt-history.jsonl"), persisted)
+  let history: ReturnType<typeof usePromptHistory>
+
+  function Consumer() {
+    history = usePromptHistory()
+    return <box />
+  }
+
+  const app = await testRender(() => (
+    <TuiPathsProvider value={{ cwd: root, home: root, state, worktree: root }}>
+      <PromptHistoryProvider>
+        <Consumer />
+      </PromptHistoryProvider>
+    </TuiPathsProvider>
+  ))
+  await app.renderOnce()
+  return { app, history: history! }
+}
+
+async function waitForHistory(history: ReturnType<typeof usePromptHistory>) {
+  for (const _ of Array.from({ length: 100 })) {
+    const item = history.move(-1, "")
+    if (item) return item
+    await Bun.sleep(1)
+  }
+}
+
+test("history and the stash save each entry for the client's server, and prune old videos when they load and drop one", async () => {
+  await using tmp = await tmpdir()
+  let run = 0
+  // Nearly full files whose entries each name an old kept video or not; then prompts for the stash or history.
+  const seeded = FastCheck.array(FastCheck.boolean(), { minLength: 45, maxLength: 50 })
+  const added = FastCheck.array(FastCheck.tuple(FastCheck.boolean(), FastCheck.base64String({ maxLength: 8 })), {
+    maxLength: 8,
+  })
+  await FastCheck.assert(
+    FastCheck.asyncProperty(FastCheck.tuple(seeded, seeded, added), async ([historySeed, stashSeed, prompts]) => {
+      const state = path.join(tmp.path, String(run++))
+      const media = path.join(state, "prompt-media")
+      const read = (list: string) => Bun.file(path.join(state, `prompt-${list}.jsonl`)).text()
+      const day = new Date(Date.now() - 25 * 3_600_000)
+      for (const [list, seed] of Object.entries({ history: historySeed, stash: stashSeed })) {
+        const lines = seed.map(async (named, index) => {
+          const file = path.join(media, `${list}-${index}.mp4`)
+          await Bun.write(file, "").then(() => utimes(file, day, day))
+          const prompt = entry(...(named ? [{ uri: pathToFileURL(file).href, path: file }] : []))
+          return JSON.stringify(list === "history" ? prompt : { prompt, timestamp: 1 }) + "\n"
+        })
+        await Bun.write(path.join(state, `prompt-${list}.jsonl`), (await Promise.all(lines)).join(""))
+      }
+      const old = await readdir(media)
+      // An old video is on disk exactly when an entry names it.
+      const pruned = async () => {
+        const [listed, text] = [await readdir(media), (await read("history")) + (await read("stash"))]
+        expect(old.filter((name) => listed.includes(name) !== text.includes(name))).toEqual([])
+      }
+      let history: ReturnType<typeof usePromptHistory> | undefined
+      let stash: ReturnType<typeof usePromptStash> | undefined
+      function Consumer() {
+        history = usePromptHistory()
+        stash = usePromptStash()
+        return <box />
+      }
+      const app = await testRender(() => (
+        <TestTuiContexts paths={{ cwd: tmp.path, home: tmp.path, state, worktree: tmp.path }}>
+          <ClientProvider api={createApi(createFetch().fetch)} url={`${SERVER}/base/`}>
+            <PromptHistoryProvider>
+              <PromptStashProvider>
+                <Consumer />
+              </PromptStashProvider>
+            </PromptHistoryProvider>
+          </ClientProvider>
+        </TestTuiContexts>
+      ))
+      try {
+        await Promise.all([history!.loaded, stash!.loaded])
+        await pruned()
+        for (const [toStash, data] of prompts) {
+          const prompt = entry({ uri: `data:video/mp4;base64,${data}` }, { uri: "file:///srv/a" })
+          await (toStash ? stash!.push({ prompt }) : history!.append(prompt))
+          const last = JSON.parse((await read(toStash ? "stash" : "history")).trimEnd().split("\n").at(-1)!)
+          expect(toStash ? last.prompt : last).toEqual(persistablePrompt(prompt, state, SERVER))
+          await pruned()
+        }
+      } finally {
+        app.renderer.destroy()
+      }
+    }),
+    { numRuns: 20 },
+  )
+})
+
+const SERVER = "https://devbox.example:4096"
+const entry = (...files: { uri: string; path?: string }[]) => ({ text: "", files, agents: [], pasted: [] })

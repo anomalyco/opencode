@@ -1,27 +1,7 @@
 {
-  "extends": "./tsconfig.base.json",
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "@tsconfig/bun/tsconfig.json",
   "compilerOptions": {
-    "noEmit": true,
-    "baseUrl": ".",
-    "paths": {
-      "@codebuff/common/*": ["./common/src/*"],
-      "@codebuff/evals/*": ["./evals/*"],
-      "@codebuff/sdk": ["./sdk/src/index.ts"],
-      "@codebuff/sdk/*": ["./sdk/*"],
-      "@codebuff/agent-runtime/*": ["./packages/agent-runtime/src/*"],
-      "@codebuff/llm-providers/*": ["./packages/llm-providers/src/*"],
-      "@codebuff/code-map/*": ["./packages/code-map/*"]
-    }
-  },
-  "files": [],
-  "references": [
-    { "path": "./common" },
-    { "path": "./agents" },
-    { "path": "./sdk" },
-    { "path": "./cli" },
-    { "path": "./evals" },
-    { "path": "./packages/agent-runtime" },
-    { "path": "./packages/code-map" },
-    { "path": "./packages/llm-providers" }
-  ]
+    "types": ["bun"]
+  }
 }

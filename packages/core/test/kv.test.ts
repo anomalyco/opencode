@@ -1,0 +1,132 @@
+import { describe, expect } from "bun:test"
+import { Effect } from "effect"
+import { Database } from "@opencode/core/database/database"
+import { KV } from "@opencode/core/kv"
+import { LeaderLease } from "@opencode/core/kv/lease"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { testEffect } from "./lib/effect"
+
+const it = testEffect(LayerNode.compile(KV.node))
+// The lease writes the kv table directly, so its test needs the database itself.
+const leaseIt = testEffect(LayerNode.compile(LayerNode.group([KV.node, Database.node])))
+
+describe("KV", () => {
+  it.effect("stores, replaces, and removes JSON values", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      expect(yield* kv.get("wellknown:sources")).toBeUndefined()
+
+      yield* kv.set("wellknown:sources", ["https://example.com"])
+      expect(yield* kv.get("wellknown:sources")).toEqual(["https://example.com"])
+
+      yield* kv.set("wellknown:sources", ["https://example.com", "https://example.org"])
+      expect(yield* kv.get("wellknown:sources")).toEqual(["https://example.com", "https://example.org"])
+
+      yield* kv.remove("wellknown:sources")
+      yield* kv.remove("wellknown:sources")
+      expect(yield* kv.get("wellknown:sources")).toBeUndefined()
+    }),
+  )
+
+  it.effect("scans prefixes in deterministic pages", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const prefix = "scan:%_:/雪/"
+      yield* Effect.forEach(
+        [
+          [`${prefix}beta`, { order: 2 }],
+          [`${prefix}alpha`, { order: 1 }],
+          [`${prefix}éclair`, { order: 3 }],
+          ["scan:other", { order: 0 }],
+        ] as const,
+        ([key, value]) => kv.set(key, value),
+        { discard: true },
+      )
+
+      const first = yield* kv.scan({ prefix, limit: 2 })
+      expect(first).toEqual({
+        entries: [
+          { key: `${prefix}alpha`, value: { order: 1 } },
+          { key: `${prefix}beta`, value: { order: 2 } },
+        ],
+        next: `${prefix}beta`,
+      })
+      expect(yield* kv.scan({ prefix, after: first.next, limit: 2 })).toEqual({
+        entries: [{ key: `${prefix}éclair`, value: { order: 3 } }],
+      })
+      expect(yield* kv.scan({ prefix: `${prefix}%_` })).toEqual({ entries: [] })
+    }),
+  )
+
+  it.effect("scans every entry under a prefix across pages", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const prefix = "scan:all/"
+      yield* Effect.forEach(["delta", "alpha", "charlie", "bravo"], (key) => kv.set(prefix + key, { key }), {
+        discard: true,
+      })
+      yield* kv.set("scan:elsewhere", { key: "elsewhere" })
+
+      expect(yield* KV.scanAll(kv, prefix, 2)).toEqual([
+        { key: `${prefix}alpha`, value: { key: "alpha" } },
+        { key: `${prefix}bravo`, value: { key: "bravo" } },
+        { key: `${prefix}charlie`, value: { key: "charlie" } },
+        { key: `${prefix}delta`, value: { key: "delta" } },
+      ])
+      expect(yield* KV.scanAll(kv, "scan:none/")).toEqual([])
+
+      // An empty key is a valid cursor: the page after it still comes back.
+      yield* kv.set("", { key: "root" })
+      expect(yield* KV.scanAll(kv, "", 1)).toEqual([
+        { key: "", value: { key: "root" } },
+        { key: "scan:all/alpha", value: { key: "alpha" } },
+        { key: "scan:all/bravo", value: { key: "bravo" } },
+        { key: "scan:all/charlie", value: { key: "charlie" } },
+        { key: "scan:all/delta", value: { key: "delta" } },
+        { key: "scan:elsewhere", value: { key: "elsewhere" } },
+      ])
+    }),
+  )
+
+  leaseIt.effect("gives a lease up only while it is ours", () =>
+    Effect.gen(function* () {
+      const lease = (owner: string) => LeaderLease.make({ key: "test:lease", owner, ttl: 60_000 })
+      const a = yield* lease("a")
+      const b = yield* lease("b")
+
+      expect(yield* a.claim(1_000)).toBe(true)
+      expect(yield* a.claim(2_000)).toBe(true)
+      expect(yield* b.claim(2_000)).toBe(false)
+      expect(yield* b.claim(62_001)).toBe(true)
+      yield* a.release
+      expect(yield* b.claim(62_002)).toBe(true)
+      yield* b.release
+      expect(yield* a.claim(62_003)).toBe(true)
+    }),
+  )
+
+  it.effect("defaults, normalizes, and caps scan limits", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const prefix = "scan:limits/"
+      yield* Effect.forEach(
+        Array.from({ length: 1001 }, (_, index) => `${prefix}${index.toString().padStart(4, "0")}`),
+        (key) => kv.set(key, key),
+        { discard: true },
+      )
+
+      const defaultPage = yield* kv.scan({ prefix })
+      expect(defaultPage.entries).toHaveLength(100)
+      expect(defaultPage.next).toBe(`${prefix}0099`)
+
+      const cappedPage = yield* kv.scan({ prefix, limit: 10_000 })
+      expect(cappedPage.entries).toHaveLength(1000)
+      expect(cappedPage.next).toBe(`${prefix}0999`)
+
+      expect((yield* kv.scan({ prefix, limit: 2.9 })).entries).toHaveLength(2)
+      expect((yield* kv.scan({ prefix, limit: 0 })).entries).toHaveLength(1)
+      expect((yield* kv.scan({ prefix, limit: -10 })).entries).toHaveLength(1)
+      expect((yield* kv.scan({ prefix, limit: Number.NaN })).entries).toHaveLength(100)
+    }),
+  )
+})

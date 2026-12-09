@@ -1,112 +1,112 @@
-# Contributing
+# Contributing to OpenCode
 
-This repository is a public mirror of the Freebuff source tree. The private repository is the source of truth, so accepted public contributions are ported into the private repo and then exported back here.
+The changes most likely to be accepted are:
 
-## Public Contributions
+- Bug fixes
+- Additional LSPs and formatters
+- LLM performance improvements
+- Environment-specific fixes
+- Missing standard behavior
+- Documentation improvements
 
-Good public PRs are usually scoped to:
+UI and core product features require design review before implementation. If you are unsure whether a change fits, ask a maintainer or choose an issue labeled [`help wanted`](https://github.com/anomalyco/opencode/issues?q=is%3Aissue%20state%3Aopen%20label%3Ahelp-wanted), [`good first issue`](https://github.com/anomalyco/opencode/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22), [`bug`](https://github.com/anomalyco/opencode/issues?q=is%3Aissue%20state%3Aopen%20label%3Abug), or [`perf`](https://github.com/anomalyco/opencode/issues?q=is%3Aopen%20is%3Aissue%20label%3A%22perf%22).
 
-- `cli/`
-- `sdk/`
-- `common/`
-- `agents/`
-- `packages/agent-runtime/`
-- `packages/code-map/`
-- `packages/llm-providers/`
-- `freebuff/`, excluding the private web app
-- `scripts/tmux/`
-- public docs
+Want to take on an issue? Leave a comment and a maintainer may assign it unless it is already being worked on.
 
-Please do not add backend, database, billing, deployment, or secret-management code to the public repo.
+> [!NOTE]
+> PRs that ignore these guardrails will likely be closed.
+
+## Adding Providers
+
+New providers should rarely require OpenCode changes. Add the provider to [models.dev](https://github.com/anomalyco/models.dev) first.
 
 ## Development
 
-Install dependencies:
+OpenCode requires the Bun version in the `packageManager` field of [`package.json`](./package.json) or newer. From the repository root:
 
 ```bash
 bun install
+bun dev [directory]
 ```
 
-Build the SDK:
+`bun dev` runs the V2 CLI and TUI. Pass a directory to open another project, or `.` to open this repository.
+
+To test a development TUI against your installed OpenCode V2 background service and live sessions:
 
 ```bash
-bun run build:sdk
+bun run dev:live [directory]
 ```
 
-Build the Freebuff binary:
+For web development, run the backend and app in separate terminals. Other interfaces have root scripts:
 
 ```bash
-bun run build:freebuff
+bun dev serve --port 4096
+bun run dev:web
+bun run dev:desktop
+bun run dev:site
 ```
 
-## Pull Request Flow
+### Packages
 
-1. Open the PR against the public repo.
-2. Public CI validates the exported public packages.
-3. An automated reviewer reads the diff, posts a review, and labels the PR with
-   a disposition (see below).
-4. A maintainer reviews the change.
-5. If accepted, a maintainer ports the patch into the private source repo.
-6. The next public export brings the accepted change back into this repo.
+- `packages/schema`: shared wire and storage contracts
+- `packages/core`: domain behavior and persistence
+- `packages/protocol`: public API definitions
+- `packages/server`: HTTP server and runtime composition
+- `packages/client`: generated TypeScript clients
+- `packages/cli`: command-line entrypoint and service lifecycle
+- `packages/tui`: terminal interface
+- `packages/app`: shared web interface
+- `packages/desktop`: Electron desktop application
+- `packages/plugin`: plugin API
 
-Because the private repo is the source of truth, your PR is **not merged here**
-even when it is accepted — the change is ported and returns in the next export.
-So what matters is whether the change is worth porting, not whether it merges
-cleanly.
+### Verification
 
-### Automated checks
+Run typechecks, and tests where defined, from the affected package rather than the repository root:
 
-Every PR gets three structural checks within about ten seconds of opening. They
-block merging but never close anything, and all three are fixable by editing
-the PR:
+```bash
+cd packages/core
+bun run test
+bun typecheck
+```
 
-1. **Title** — must actually describe the change. Branch names pasted in
-   (`Fix/windows-conpty-leak`), one-word stubs, and `WIP` markers are rejected;
-   there is no required prefix format.
-2. **Description** — must say what the change does and why. Accepted changes are
-   ported by hand into a private source tree, so a PR that does not explain
-   itself is expensive to accept.
-3. **Scope** — must not touch `web/`, `freebuff/web/`, `packages/internal/`,
-   `packages/billing/` or `packages/bigquery/`. Those are not part of this
-   repository and a change to them cannot be merged here however good it is.
+Follow package-specific instructions in nearby `AGENTS.md` files. After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client`; never edit generated client files directly.
 
-### What gets a PR accepted
+Follow the repository [style guide](./AGENTS.md).
 
-- It is scoped to one thing, and the diff stays reviewable.
-- It fixes a real problem you can describe, ideally with a repro.
-- It stays inside the paths listed above.
+## Pull Requests
 
-### What gets a PR closed
+### Link Issues When Required
 
-- It touches backend, database, billing, or deployment paths.
-- It changes product direction unilaterally — renaming the project, swapping
-  default models, adding a vendor integration nobody asked for.
-- It is a mass mechanical rewrite with no functional change.
-- It went stale after review feedback with no response.
+Bug fixes, chores, and tests must reference an existing issue. Documentation, refactor, and feature PRs are exempt from the automated linked-issue check. When required, use `Fixes #123` or `Closes #123` in the PR description.
 
-A closed PR is not a door slammed. If you think a close was wrong, say so on
-the thread and a maintainer will take another look.
+Before implementing new functionality, open a feature request describing the problem, why it belongs in OpenCode, and your proposed approach if you have one. Wait for design approval before opening the implementation PR.
 
-## Issue and PR triage
+Base branches on `dev` and complete the provided pull request template.
 
-This repository is triaged daily by an automated bot. It labels issues by type
-and area, reviews pull requests, and closes:
+### Keep It Focused
 
-- duplicates, pointed at the original;
-- provider-outage reports, which are operational rather than defects;
-- posts with no specific problem to act on;
-- **anything, issue or pull request, with no activity for 28 days.** This is the
-  big one. It is not a judgement about your report — the backlog is large and
-  inactivity is the only fair way to bound it. You get a comment 7 days before
-  it happens, and **a single reply keeps it open**. Anything a maintainer has
-  commented on is left alone entirely.
+- Keep PRs small and focused.
+- Explain the problem and why the change fixes it.
+- Check whether the functionality already exists.
+- For UI changes, include before-and-after screenshots or video.
+- For logic changes, explain what you tested and how a reviewer can verify it.
 
-**Anything it closes can be reopened**, and every automated close says so. If
-the bot got you wrong, reopen or reply — a maintainer reads those.
+### Keep It Brief
 
-One thing worth knowing before you file: **model outages and daily limits are
-not tracked here.** If a model is unavailable or you have hit a session cap,
-that is operational and [Discord](https://discord.gg/yXG3w7wxfs) is much faster.
-If you think a limit is being *counted* wrong — the wrong number of sessions
-used, limits not resetting, a premium slot consumed by a free model — that is a
-bug and we do want the issue.
+Long, AI-generated PR descriptions and issues may be ignored. Write a short explanation in your own words. If the change cannot be explained briefly, the PR may be too large.
+
+### Use Conventional Titles
+
+Use `type(scope): summary`. Supported types are `feat`, `fix`, `docs`, `chore`, `refactor`, and `test`. The scope is optional.
+
+Examples:
+
+- `docs: update contributing guide`
+- `fix(tui): restore scroll position`
+- `feat(app): add workspace search`
+
+## Issues
+
+Bug reports and feature requests must use their issue templates. Blank issues are not allowed; ask support and how-to questions in the [Discord community](https://discord.gg/opencode).
+
+Automated checks flag missing templates, placeholder text, AI-generated walls of text, and missing meaningful content. You have two hours to correct a flagged issue before it closes automatically. Ask a maintainer if an issue was flagged incorrectly.
