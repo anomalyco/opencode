@@ -5,7 +5,10 @@
 #   OpenCode-Rune-<version>-windows-<arch>.zip        legacy DEFLATE zip of the same folder (windows-<arch> target)
 #   OpenCode-Rune-<version>-windows-<arch>-setup.exe  the setup, with the .tar.zst payload embedded
 #
-#   pwsh apps/installer/scripts/package.ps1 -Out <folder> [-Profile release|dev] [-Arch x64|arm64] [-Cargo <command>] [-Payload <archive>]
+#   pwsh apps/installer/scripts/package.ps1 -Out <folder> [-Profile release|dev] [-Arch x64|arm64]
+#        [-Cargo <command>] [-Payload <archive>] [-NoPgo] [-StaleProfileOk]
+#        [-PgoTrain dll|one-file] [-PgoProfile <path>] [-PgoStamp <path>] [-PgoRawDir <dir>]
+#        [-StageOnly]
 #
 # -Arch defaults to this machine's. Another arch cross-builds (`--target`), and the app's
 # `--version` check is skipped, because this machine can't run it.
@@ -13,6 +16,20 @@
 # -Payload builds only the setup, around an archive (.tar.zst or .zip) built before: the release
 # workflow's package-windows job wraps the .tar.zst of the install folder that sign-windows signed,
 # so the setup installs the same signed files the updater downloads. It writes the setup alone.
+#
+# PGO A/B & training options (forwarded to apps/desktop/scripts/release.ps1):
+#   -NoPgo / OPENCODE_NO_PGO=1 / OPENCODE_RUNE_PGO_USE=0
+#       Builds the exact same thin loader + DLL layout with PGO disabled (A/B off control).
+#   -PgoProfile <path> / OPENCODE_RUNE_PGO_PROFILE (and optional -PgoStamp / OPENCODE_RUNE_PGO_STAMP)
+#       Applies an explicit local candidate `.profdata` without modifying `apps/desktop/pgo/`.
+#   -PgoTrain dll|one-file (or OPENCODE_RUNE_PGO_TRAIN_LAYOUT=dll with OPENCODE_RUNE_PGO_GENERATE=1)
+#       `dll`: instruments only `opencode-desktop-library` (`opencode-desktop.dll`) while keeping
+#       `opencode-desktop-thin` (`opencode-desktop.exe`) uninstrumented, matching the shipped layout.
+#       `one-file`: retains the existing standalone `opencode-desktop.exe` training mode.
+#       Never distribute or install training artifacts.
+#   -StageOnly
+#       Leaves the staged install folder in `<Out>\stage` and skips creating `.zip`, `.tar.zst`,
+#       and `setup.exe` (intended for local training or local A/B runs).
 #
 # Environment, as the macOS build reads it (every artifact of a build gets the same):
 #   OPENCODE_RUNE_VERSION, OPENCODE_RUNE_BUILD_CHANNEL   required; `opencode-desktop --version` must report them
@@ -32,13 +49,21 @@ param(
     [ValidateSet('release', 'dev')] [string] $Profile = 'release',
     [ValidateSet('', 'x64', 'arm64')] [string] $Arch = '',
     [string] $Cargo = 'cargo',
-    [string] $Payload = ''
+    [string] $Payload = '',
+    [switch] $NoPgo,
+    [switch] $StaleProfileOk,
+    [ValidateSet('', 'dll', 'one-file')] [string] $PgoTrain = '',
+    [string] $PgoProfile = '',
+    [string] $PgoStamp = '',
+    [string] $PgoRawDir = '',
+    [switch] $StageOnly
 )
 $ErrorActionPreference = 'Stop'
 
 $version = $env:OPENCODE_RUNE_VERSION
 $channel = $env:OPENCODE_RUNE_BUILD_CHANNEL
 if (-not $version -or -not $channel) { throw 'Set OPENCODE_RUNE_VERSION and OPENCODE_RUNE_BUILD_CHANNEL.' }
+if ($StageOnly -and $Payload) { throw 'Cannot combine -StageOnly with -Payload.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 $hostArch = if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'arm64' } else { 'x64' }
@@ -61,6 +86,31 @@ function Invoke-Cargo([string[]] $Arguments) {
 if ($Payload) {
     $embed = (Resolve-Path $Payload).Path
 } else {
+    $envTrainLayout = if ($env:OPENCODE_RUNE_PGO_TRAIN_LAYOUT) { $env:OPENCODE_RUNE_PGO_TRAIN_LAYOUT.Trim().ToLowerInvariant() } else { '' }
+    if ($envTrainLayout -and $envTrainLayout -notin @('dll', 'one-file')) {
+        throw "Invalid OPENCODE_RUNE_PGO_TRAIN_LAYOUT '$envTrainLayout' (expected 'dll' or 'one-file')."
+    }
+    $trainLayout = if ($PgoTrain) { $PgoTrain } else { $envTrainLayout }
+    $isTrain = [bool]$PgoTrain -or $env:OPENCODE_RUNE_PGO_GENERATE -eq '1' -or $env:GITHUB_HEAD_REF -match '^pgo-train/'
+    $wantNoPgo = $NoPgo -or $env:OPENCODE_NO_PGO -eq '1' -or $env:OPENCODE_RUNE_PGO_USE -eq '0' -or $env:GITHUB_HEAD_REF -match 'no-profile'
+    $wantOneFile = $env:OPENCODE_RUNE_ONE_FILE -eq '1' -or $env:GITHUB_HEAD_REF -match 'one-file'
+
+    if ($Profile -ne 'release' -and ($PgoTrain -or $NoPgo -or $PgoProfile -or $PgoStamp)) {
+        throw "PGO switches (-PgoTrain, -NoPgo, -PgoProfile, -PgoStamp) require -Profile release (got -Profile $Profile)."
+    }
+    if ($isTrain -and $wantNoPgo) {
+        throw 'Cannot combine PGO training (-PgoTrain / OPENCODE_RUNE_PGO_GENERATE=1) with PGO-off (-NoPgo / OPENCODE_NO_PGO=1 / OPENCODE_RUNE_PGO_USE=0).'
+    }
+    if ($trainLayout -eq 'dll' -and $wantOneFile) {
+        throw 'Cannot combine DLL PGO training (-PgoTrain dll) with one-file layout (OPENCODE_RUNE_ONE_FILE=1).'
+    }
+    if ($isTrain -and $channel -in @('release', 'stable')) {
+        throw "Refusing to build an instrumented PGO training artifact on channel '$channel'."
+    }
+    if ($isTrain) {
+        Write-Warning 'Building an instrumented PGO training artifact: use for training only, never distribute or install.'
+    }
+
     # Externalize non-English locales into i18n/ beside opencode-desktop.exe
     # (crates/opencode-i18n/build.rs, src/bundle.rs) so opencode-desktop.dll embeds English only
     # (~8 MiB removed from .rdata). Local `cargo run` leaves this unset and keeps all locales embedded.
@@ -78,13 +128,33 @@ if ($Payload) {
             # app from opencode-desktop.dll beside it (apps/desktop-library: the same code, allocator and
             # profile as the one-file exe). Windows Defender checks a new exe before its first process
             # exists at 30-36 ms per MiB of the exe, and does not check a library that way
-            # (apps/desktop-thin/src/main.rs has the numbers). A build that records a profile
-            # (release.ps1's `pgo-train/` branches) stays one file, as its training run drives it; so does a
-            # pull request from a branch with "one-file" in its name (or OPENCODE_RUNE_ONE_FILE=1): the same
-            # code in one exe, to time against.
-            $thin = -not ($env:OPENCODE_RUNE_PGO_GENERATE -eq '1' -or $env:GITHUB_HEAD_REF -match '^pgo-train/' -or $env:OPENCODE_RUNE_ONE_FILE -eq '1' -or $env:GITHUB_HEAD_REF -match 'one-file')
-            & (Join-Path $root 'apps/desktop/scripts/release.ps1') -Cargo $Cargo -Target $triple -Package $(if ($thin) { 'opencode-desktop-library' } else { 'opencode-desktop' })
+            # (apps/desktop-thin/src/main.rs has the numbers).
+            #
+            # For PGO training: `-PgoTrain dll` (or `OPENCODE_RUNE_PGO_TRAIN_LAYOUT=dll`) instruments
+            # only `opencode-desktop-library` (`opencode-desktop.dll`) while building `opencode-desktop-thin`
+            # uninstrumented so training exercises the shipped DLL layout. Legacy `pgo-train/` branches
+            # and `-PgoTrain one-file` retain the standalone one-file training mode; `one-file` branches
+            # (or OPENCODE_RUNE_ONE_FILE=1) keep the one-file timing build.
+            if ($isTrain) {
+                $thin = ($trainLayout -eq 'dll')
+            } else {
+                $thin = -not $wantOneFile
+            }
+            $releaseParams = @{
+                Cargo   = $Cargo
+                Target  = $triple
+                Package = if ($thin) { 'opencode-desktop-library' } else { 'opencode-desktop' }
+            }
+            if ($NoPgo) { $releaseParams.NoPgo = $true }
+            if ($StaleProfileOk) { $releaseParams.StaleProfileOk = $true }
+            if ($PgoTrain) { $releaseParams.Instrument = $true }
+            if ($PgoProfile) { $releaseParams.PgoProfile = $PgoProfile }
+            if ($PgoStamp) { $releaseParams.PgoStamp = $PgoStamp }
+            if ($PgoRawDir) { $releaseParams.PgoRawDir = $PgoRawDir }
+            & (Join-Path $root 'apps/desktop/scripts/release.ps1') @releaseParams
             if ($LASTEXITCODE -ne 0) { throw 'the release build failed' }
+            # Always build the thin loader cleanly without PGO instrumentation (`release.ps1` restores
+            # CARGO_TARGET_<TRIPLE>_RUSTFLAGS in its finally block).
             if ($thin) { Invoke-Cargo @('build', '--release', '-p', 'opencode-desktop-thin', '--target', $triple) }
             # release.ps1 always names the target, so the app is under target/<triple>/ even when native.
             $appBin = if ($cross) { $bin } else { Join-Path $target "$triple/release" }
@@ -143,7 +213,24 @@ if ($Payload) {
         throw "zero-byte span tables in ${i18nDst}: $($emptySpans -join ', ')"
     }
     if (-not $cross) {
-        $reported = (& $exe --version | Out-String).Trim()
+        # Redirect any raw profile emitted by the `--version` smoke check of an instrumented build
+        # into a throwaway folder so it never pollutes a training raw directory.
+        $prevLlvmProfile = $env:LLVM_PROFILE_FILE
+        $smokeRaw = if ($isTrain) { Join-Path $env:TEMP ("opencode-pgo-version-" + [guid]::NewGuid().ToString('N')) } else { '' }
+        try {
+            if ($smokeRaw) {
+                New-Item -ItemType Directory -Force $smokeRaw | Out-Null
+                $env:LLVM_PROFILE_FILE = Join-Path $smokeRaw 'version-%m-%p.profraw'
+            }
+            $reported = (& $exe --version | Out-String).Trim()
+        } finally {
+            if ($null -eq $prevLlvmProfile) {
+                Remove-Item Env:LLVM_PROFILE_FILE -ErrorAction SilentlyContinue
+            } else {
+                $env:LLVM_PROFILE_FILE = $prevLlvmProfile
+            }
+            if ($smokeRaw) { Remove-Item -Recurse -Force $smokeRaw -ErrorAction SilentlyContinue }
+        }
         if ($reported -ne "opencode-rune $version ($channel)") { throw "opencode-desktop --version reported '$reported', expected 'opencode-rune $version ($channel)'" }
     }
     if ($env:OPENCODE_RUNE_BUNDLE_CLI -ne '0') {
@@ -154,6 +241,20 @@ if ($Payload) {
     Copy-Item (Join-Path $root 'apps/desktop/assets/icon/art-512.png') (Join-Path $stage 'notification-icon.png')
     Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE')
     Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') (Join-Path $stage 'THIRD_PARTY_NOTICES.md')
+
+    if ($StageOnly) {
+        if ($Profile -eq 'release' -and $symbols) {
+            Copy-Item (Join-Path $appBin $(if ($thin) { 'opencode_desktop_app.pdb' } else { 'opencode_desktop.pdb' })) $Out
+        }
+        $stagedFiles = @(if ($thin) { $exe, (Join-Path $stage 'opencode-desktop.dll') } else { $exe })
+        foreach ($file in $stagedFiles) {
+            $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+            '{0}  {1}  {2:N0} bytes' -f $hash, (Split-Path -Leaf $file), (Get-Item $file).Length
+        }
+        Write-Host "staged: $stage"
+        return
+    }
+
     $zip = Join-Path $Out "$stem.zip"
     Remove-Item -Force $zip -ErrorAction SilentlyContinue
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip

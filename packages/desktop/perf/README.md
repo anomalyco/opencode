@@ -124,3 +124,130 @@ bun perf/linux-launch.ts /usr/bin/opencode-rune        # or the path of an unpac
 - A launch that goes wrong is listed under the table: how long the process ran, how it ended, and the app's last word on stderr. The app writes its trace as the last step of its quit, so a launch whose window came up and whose quit then stalled is counted by the marks it printed and listed as "the quit wrote no trace"; one that printed no mark drew nothing and is not counted.
 - The app's clock on Linux starts at `/proc/self/stat`'s start time, which has 10 ms steps; the script counts from its own spawn call and `main.entered`'s wall-clock time instead.
 - `launch.bench.ts` on Linux: `cold` and `first-new-build` drop the new file's pages (`linux-pages.ts`), `warm` and `first` read the exe into the page cache. Not run under strobe on Linux yet (24 Nov 2026): no Linux machine with a display; the published build starts under headless weston, headless sway and Xvfb, where the GPU is llvmpipe and nothing after `gpu.begin` says anything about a real GPU.
+
+## PGO A/B & held-out verification (Windows x64 & macOS)
+
+Before refreshing any checked-in profile under `apps/desktop/pgo/`, compare **three builds of one unchanged commit** (`PGO-off`, current shipping `old-PGO`, and staged candidate `new-PGO`) with the same toolchain, flags, and artifact layout. Never overwrite `apps/desktop/pgo/*.profdata` until held-out launch and frame metrics confirm a win over both `PGO-off` and current shipping.
+
+### 1. Windows x64 shipped-DLL A/B (`opencode-desktop.exe` + `opencode-desktop.dll`)
+
+Build all three variants through `apps/installer/scripts/package.ps1` using `-StageOnly` (or full archives) on one clean checkout:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$src = (Resolve-Path .).Path
+$triple = 'x86_64-pc-windows-msvc'
+$work = Join-Path $env:TEMP ("opencode\pgo-ab-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force $work | Out-Null
+
+$env:CARGO_TARGET_DIR = "$work\target"
+$env:OPENCODE_RUNE_VERSION = '0.0.0-dev-1'
+$env:OPENCODE_RUNE_BUILD_CHANNEL = 'dev'
+$env:OPENCODE_RUNE_BUNDLE_CLI = '0'
+
+# 1) PGO-off control (exact same thin loader + DLL layout, PGO disabled via -NoPgo / OPENCODE_NO_PGO=1 / OPENCODE_RUNE_PGO_USE=0)
+pwsh -NoProfile -File apps/installer/scripts/package.ps1 -Out "$work\off" -Arch x64 -NoPgo -StageOnly
+
+# 2) Current checked-in profile (baseline)
+pwsh -NoProfile -File apps/installer/scripts/package.ps1 -Out "$work\old" -Arch x64 -StaleProfileOk -StageOnly
+
+# 3) Train a candidate profile on the actual shipped DLL layout without touching apps/desktop/pgo/
+#    Replace `<train-cmd>` with your training driver accepting `--exe <staged exe> --raw <dir>`.
+pwsh -NoProfile -File apps/desktop/scripts/pgo.ps1 -Layout dll -Train "<train-cmd>" `
+    -OutProfile "$work\candidate.profdata" -CoverageReport "$work\candidate-coverage.json"
+
+# 4) Build the candidate package on the same unchanged tree
+pwsh -NoProfile -File apps/installer/scripts/package.ps1 -Out "$work\new" -Arch x64 `
+    -PgoProfile "$work\candidate.profdata" -StageOnly
+
+# Verify identical thin loader across all variants and record DLL hashes/sizes
+$offExe = "$work\off\stage\opencode-desktop.exe"
+$oldExe = "$work\old\stage\opencode-desktop.exe"
+$newExe = "$work\new\stage\opencode-desktop.exe"
+if ((Get-FileHash $offExe).Hash -ne (Get-FileHash $oldExe).Hash -or (Get-FileHash $offExe).Hash -ne (Get-FileHash $newExe).Hash) {
+    throw 'Thin loader mismatch across A/B variants.'
+}
+foreach ($v in 'off', 'old', 'new') {
+    $dll = Get-Item "$work\$v\stage\opencode-desktop.dll"
+    [pscustomobject]@{ variant = $v; dllBytes = $dll.Length; sha256 = (Get-FileHash $dll).Hash.ToLowerInvariant() }
+}
+```
+
+### 2. Exact PE DLL coverage diagnostic
+
+To measure how many functions in the current `opencode-desktop-library` PE DLL match an existing profile (without guessing from commit age):
+
+```powershell
+pwsh -NoProfile -File apps/desktop/scripts/release.ps1 -Target x86_64-pc-windows-msvc -Package opencode-desktop-library -Instrument
+$dll = "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\opencode_desktop_app.dll"
+bun scripts/pgo-rekey.mjs --counts apps/desktop/pgo/x86_64-pc-windows-msvc.profdata --names $dll `
+    --out "$work\diag.profdata" --report "$work\coverage.json" --min-kept 0
+Get-Content "$work\coverage.json"
+```
+
+`--min-kept 0` is diagnostic only; never ship its output without validating held-out performance (and use `--min-kept 90` when evaluating re-keying).
+
+### 3. Held-out launch and fixture frame timing
+
+1. **Cold & warm launch (with loopback fixture server):**
+   ```powershell
+   Push-Location perf
+   try {
+       $env:LOCALAPPDATA = "$work\strobe-state"
+       $env:OPENCODE_LAUNCH_SCRATCH = "$work\launch"
+       foreach ($case in 'cold', 'warm') {
+           bunx --no-install strobe bench launch.bench.ts --base "exe:$offExe" --head "exe:$newExe" --filter $case --target small --pairs 12
+           bunx --no-install strobe bench launch.bench.ts --base "exe:$oldExe" --head "exe:$newExe" --filter $case --target small --pairs 12
+       }
+   } finally { Pop-Location }
+   ```
+2. **Offline first-frame smoke check (no fixture server required; fresh app state, uncontrolled OS page cache):**
+   ```powershell
+   $fixture = Join-Path $src 'apps\desktop\assets\fixture.json'
+   $env:OPENCODE_RUNE_OTEL = '0'
+   $env:OPENCODE_RUNE_HOLD_UPDATER_DORMANT = '1'
+   $rows = foreach ($pair in 1..12) {
+       $order = if ($pair % 2) { 'off', 'new' } else { 'new', 'off' }
+       foreach ($v in $order) {
+           $dir = "$work\offline-$pair-$v"
+           New-Item -ItemType Directory -Force "$dir\home", "$dir\tmp" | Out-Null
+           $env:RUNE_DIRS_ROOT = $dir
+           $env:OPENCODE_RUNE_HOME = $dir
+           $trace = "$dir\launch.jsonl"
+           $p = Start-Process -FilePath "$work\$v\stage\opencode-desktop.exe" -PassThru `
+               -ArgumentList @('--fixture', "`"$fixture`"", '--scene', 'session', '--launch-trace', "`"$trace`"", '--launch-trace-quit', '2000')
+           if (-not $p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw "Trial $pair/$v failed." }
+           $r = Get-Content -Raw -LiteralPath $trace | ConvertFrom-Json
+           [pscustomobject]@{ pair = $pair; variant = $v; firstFrameMs = $r.marks_ns.'frame.first.presented' / 1e6; firstFrameHostCpuMs = $r.io_first_frame.cpu_ns / 1e6 }
+       }
+   }
+   $rows | Export-Csv "$work\offline-first-frame.csv" -NoTypeInformation
+   $rows | Format-Table
+   ```
+3. **Held-out representative fixture frame timing:** replay fixed interactive scripts excluded from the training driver (for example, `--fixture apps/desktop/assets/fixture.json --scene demo --window-script apps/desktop/scripts/send.json` and `apps/desktop/scripts/scroll.json` are held-out only when not run by your training command; note `pgo-train-macos.sh` already runs both in headless macOS training, so macOS evaluations should use separate held-out scripts) against the same packaged loader (`opencode-desktop.exe` + `opencode-desktop.dll`), holding window size, display, and power plan constant. Normalize host UI thread CPU by actual presented frames and record per-frame p50/p95 elapsed work separately from sidecar CPU (Office/CEF).
+4. **Path resolution:** PowerShell script parameters (`-PgoProfile`, `-PgoStamp`, `-OutProfile`, `-CoverageReport`, `-RawDir`) resolve relative paths against the current working directory, whereas `build-app.sh` resolves relative `OPENCODE_RUNE_PGO_PROFILE` / `OPENCODE_RUNE_PGO_STAMP` against the repository root. Pass absolute paths when invoking from outside the repo root.
+
+### 4. macOS `release-thin` thin-vs-thin A/B
+
+`build-app.sh` and `pgo-train-macos.sh` key profiles by `<triple>-<profile>.{profdata,txt}` (so `release-thin` never consumes fat `release` counts, and missing thin counts keep the unprofiled thin build):
+
+```sh
+# 1) Unprofiled thin control (order unchanged)
+OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev OPENCODE_RUNE_BUNDLE_CLI=0 \
+  OPENCODE_RUNE_TARGET=aarch64-apple-darwin OPENCODE_RUNE_PROFILE=release-thin OPENCODE_RUNE_PGO_USE=0 \
+  apps/desktop/scripts/build-app.sh "$WORK/off"
+
+# 2) Instrumented thin training build + staged candidate profile (leaves startup-order.txt untouched)
+OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev OPENCODE_RUNE_BUNDLE_CLI=0 \
+  OPENCODE_RUNE_TARGET=aarch64-apple-darwin OPENCODE_RUNE_PROFILE=release-thin OPENCODE_RUNE_PGO_TRAIN=1 \
+  apps/desktop/scripts/build-app.sh "$WORK/train"
+OPENCODE_RUNE_PROFILE=release-thin OPENCODE_RUNE_PGO_OUT="$WORK/aarch64-apple-darwin-release-thin" \
+  apps/desktop/scripts/pgo-train-macos.sh "$WORK/train/OpenCode (Rune).app"
+
+# 3) Profiled thin candidate build on the same unchanged tree
+OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev OPENCODE_RUNE_BUNDLE_CLI=0 \
+  OPENCODE_RUNE_TARGET=aarch64-apple-darwin OPENCODE_RUNE_PROFILE=release-thin \
+  OPENCODE_RUNE_PGO_PROFILE="$WORK/aarch64-apple-darwin-release-thin.profdata" \
+  apps/desktop/scripts/build-app.sh "$WORK/new"
+```
