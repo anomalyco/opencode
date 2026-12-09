@@ -466,6 +466,13 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           Flag.withDefault(false),
         ),
         thinking: Flag.Boolean("thinking").pipe(Flag.withDescription("Show thinking blocks"), Flag.withDefault(false)),
+        backgroundTimeout: Flag.Int("background-timeout").pipe(
+          Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+          Flag.withDescription(
+            "Seconds to wait for background jobs after the session is idle before stopping them (default: 300; 0 skips waiting)",
+          ),
+          Flag.optional,
+        ),
         ...PermissionParams,
       },
     }),

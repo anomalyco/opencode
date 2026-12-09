@@ -30,6 +30,8 @@ type Input = {
   auto: boolean
   /** The server is private to this run, so MCP input requests in its location are this run's too. */
   standalone: boolean
+  /** Milliseconds to wait while idle for this prompt's background jobs before stopping them. Defaults to 5 minutes; 0 skips waiting. */
+  backgroundTimeoutMs?: number
   /** Aborted on SIGINT or SIGTERM: the run cancels its Session and background jobs, then returns. */
   signal: AbortSignal
   renderTool: (part: SessionMessageAssistantTool) => Promise<void>
@@ -57,6 +59,8 @@ const QUESTION_CANCELLED_FEEDBACK =
 const PERMISSION_REJECTED_FEEDBACK =
   "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
 
+export const DEFAULT_BACKGROUND_TIMEOUT_MS = 5 * 60 * 1_000
+
 /**
  * Runs one prompt to completion:
  *
@@ -79,6 +83,7 @@ export async function runNonInteractivePrompt(input: Input) {
     // Sessions in this run's tree that own jobs; an execution ending in one can change background state.
     jobSessions: new Set([input.sessionID]),
     ended: deferred(),
+    activity: undefined as (() => void) | undefined,
   }
 
   // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
@@ -159,10 +164,19 @@ export async function runNonInteractivePrompt(input: Input) {
         if (await ownsForm(event.data.form, event.location)) await cancelForm(event.data.form)
         continue
       }
+      if (event.type === "experimental.job.updated") {
+        // A quiet cancellation settles the job without waking its session, so wake the background wait here.
+        if (event.data.info.status === "cancelled" && state.jobSessions.has(event.data.info.sessionID)) {
+          state.ended.resolve()
+          state.ended = deferred()
+        }
+        continue
+      }
       if (!("sessionID" in event.data)) continue
       const sessionID = event.data.sessionID
       const terminal = terminalOutcome(event)
       if (state.jobSessions.has(sessionID)) {
+        state.activity?.()
         if (event.type === "session.execution.started" && state.phase === "cancelling")
           void input.client.session.interrupt({ sessionID }).catch(() => {})
         if (terminal) {
@@ -203,9 +217,53 @@ export async function runNonInteractivePrompt(input: Input) {
     if (inboxes.some((inbox) => inbox.length > 0)) return running
     const active = await input.client.session.active()
     for (const sessionID of Object.keys(active)) {
-      if (await ownsSession(sessionID)) return running
+      if (await ownsSession(sessionID)) {
+        state.jobSessions.add(sessionID)
+        return running
+      }
     }
     return undefined
+  }
+
+  // Waits for `ended` or until no activity reaches any tracked session for `timeoutMs`.
+  const waitForNext = (ended: Promise<void>, timeoutMs: number) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const clear = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = undefined
+      state.activity = undefined
+    }
+    const timedOut = new Promise<boolean>((resolve) => {
+      const arm = () => {
+        if (timer !== undefined) clearTimeout(timer)
+        timer = setTimeout(() => resolve(false), timeoutMs)
+      }
+      state.activity = arm
+      arm()
+    })
+    const onAbort = () => clear()
+    input.signal.addEventListener("abort", onAbort, { once: true })
+    return Promise.race([ended.then(() => true), timedOut]).finally(() => {
+      clear()
+      input.signal.removeEventListener("abort", onAbort)
+    })
+  }
+
+  // Stops remaining jobs without waking the session for another turn; falls back for older servers.
+  const stopBackground = async (jobs: Job[]) => {
+    await Promise.all(
+      jobs.map((job) => {
+        if (job.kind === "image" || job.kind === "video") return Promise.resolve()
+        return input.client.experimental.job.cancel({ id: job.id, quiet: true }).catch(() => {
+          if (job.kind === "shell")
+            return input.client.shell
+              .remove({ id: job.shellID, location: { directory: input.location.directory } })
+              .catch(() => {})
+          if (job.kind === "subagent")
+            return input.client.session.interrupt({ sessionID: job.childSessionID }).catch(() => {})
+        })
+      }),
+    )
   }
 
   const lifecycle = async () => {
@@ -237,6 +295,7 @@ export async function runNonInteractivePrompt(input: Input) {
     ])
 
     // running → settling → waiting for this prompt's jobs
+    const waitTimeoutMs = input.backgroundTimeoutMs ?? DEFAULT_BACKGROUND_TIMEOUT_MS
     let waited = false
     let shown = 0
     while (true) {
@@ -247,8 +306,28 @@ export async function runNonInteractivePrompt(input: Input) {
       if (state.failure || state.outcomes.length > 0 || projected.messages.some((item) => item.type === "idle")) {
         const pending = state.failure ? undefined : await background()
         if (!pending) return { ...projected, background: waited }
-        if (pending.length > 0 && pending.length !== shown) render.waiting(pending)
-        shown = pending.length || shown
+        if (pending.length > 0) {
+          if (waitTimeoutMs === 0) {
+            render.backgroundTimeout(pending, false)
+            await stopBackground(pending)
+            return { ...projected, background: waited }
+          }
+          if (pending.length !== shown) render.waiting(pending)
+          shown = pending.length
+          waited = true
+          const woke = await waitForNext(ended, waitTimeoutMs)
+          if (!woke) {
+            if (input.signal.aborted) return
+            const remaining = await background()
+            if (!remaining) return { ...projected, background: waited }
+            if (remaining.length > 0) {
+              render.backgroundTimeout(remaining, true)
+              await stopBackground(remaining)
+              return { ...projected, background: waited }
+            }
+          }
+          continue
+        }
         waited = true
       }
       await ended
@@ -476,6 +555,19 @@ function renderer(input: Input) {
         UI.Style.TEXT_DIM +
           `waiting for ${jobs.length} background job${jobs.length === 1 ? "" : "s"}` +
           UI.Style.TEXT_NORMAL,
+      )
+    },
+
+    backgroundTimeout: (jobs: Job[], timedOut: boolean) => {
+      const list = jobs.map((job) => ({ id: job.id, kind: job.kind, title: job.title }))
+      if (emit("background_timeout", Date.now(), { jobs: list })) return
+      const noun = `background job${jobs.length === 1 ? "" : "s"}`
+      UI.println(
+        UI.Style.TEXT_WARNING_BOLD + "!",
+        UI.Style.TEXT_NORMAL +
+          (timedOut
+            ? `timed out waiting for ${jobs.length} ${noun}; stopping ${jobs.length === 1 ? "it" : "them"}`
+            : `stopping ${jobs.length} ${noun}`),
       )
     },
 

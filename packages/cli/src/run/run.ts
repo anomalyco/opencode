@@ -28,6 +28,7 @@ export type RunCommandInput = {
   title?: string
   archived?: boolean
   thinking?: boolean
+  backgroundTimeout?: number
   auto?: boolean
 }
 
@@ -139,6 +140,7 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
     format: input.format,
     auto: input.auto ?? false,
     standalone: input.server.standalone ?? false,
+    backgroundTimeoutMs: input.backgroundTimeout !== undefined ? input.backgroundTimeout * 1_000 : undefined,
     signal,
     renderTool: (part) => renderTool(part, target.location.directory),
     renderToolError: (part) => renderToolError(part, target.location.directory),

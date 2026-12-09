@@ -2726,7 +2726,7 @@ export type ExperimentalJobListOperation<E = never> = (
   input?: ExperimentalJobListInput,
 ) => Effect.Effect<ExperimentalJobListOutput, E>
 
-export type ExperimentalJobCancelInput = { readonly id: string }
+export type ExperimentalJobCancelInput = { readonly id: string; readonly quiet?: boolean | undefined }
 export type ExperimentalJobCancelOutput = void
 export type ExperimentalJobCancelOperation<E = never> = (
   input: ExperimentalJobCancelInput,

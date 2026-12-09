@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::rc::Rc;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::future::join_all;
@@ -29,6 +30,8 @@ const QUESTION_CANCELLED_FEEDBACK: &str = "This non-interactive run cannot ask t
 
 const PERMISSION_REJECTED_FEEDBACK: &str = "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.";
 
+const DEFAULT_BACKGROUND_TIMEOUT: Duration = Duration::from_secs(300);
+
 pub struct Input {
     pub client: Client,
     pub session_id: String,
@@ -44,6 +47,8 @@ pub struct Input {
     pub auto: bool,
     /// The server is private to this run, so MCP input requests in its location are this run's too.
     pub standalone: bool,
+    /// Time to wait while idle for this prompt's background jobs before stopping them. Defaults to 5 minutes; 0 skips waiting.
+    pub background_timeout: Option<Duration>,
     /// True on SIGINT or SIGTERM: the run cancels its Session and background jobs, then returns.
     pub signal: watch::Receiver<bool>,
     /// `process.exitCode`.
@@ -94,6 +99,8 @@ struct Run {
     // Counts the executions that ended in a job session; an error once the event stream failed, since no
     // further end could be seen.
     ended: watch::Sender<Result<u64, String>>,
+    // Incremented whenever a tracked session emits an event, resetting the idle background wait.
+    activity: watch::Sender<u64>,
     // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
     owned: RefCell<HashMap<String, bool>>,
     consumer: RefCell<Option<AbortHandle>>,
@@ -129,6 +136,7 @@ pub async fn run(input: Input) -> Result<(), String> {
         outcomes: RefCell::default(),
         job_sessions: RefCell::new(vec![session_id.clone()]),
         ended: watch::channel(Ok(0)).0,
+        activity: watch::channel(0).0,
         owned: RefCell::new(HashMap::from([(session_id, true)])),
         consumer: RefCell::default(),
         render,
@@ -252,6 +260,7 @@ impl Run {
         cancelled.into_iter().collect::<Result<Vec<_>, _>>()?;
 
         // running → settling → waiting for this prompt's jobs
+        let wait_timeout = self.input.background_timeout.unwrap_or(DEFAULT_BACKGROUND_TIMEOUT);
         let mut waited = false;
         let mut shown = 0;
         loop {
@@ -265,11 +274,32 @@ impl Run {
             if failed || !self.outcomes.borrow().is_empty() || messages.iter().any(|item| item["type"] == "idle") {
                 let pending = if failed { None } else { self.background().await? };
                 let Some(pending) = pending else { return Ok(Some(Settled { found, messages, background: waited })) };
-                if !pending.is_empty() && pending.len() != shown {
-                    self.render.waiting(&pending);
-                }
                 if !pending.is_empty() {
+                    if wait_timeout.is_zero() {
+                        self.render.background_timeout(&pending, false);
+                        self.stop_background(&pending).await;
+                        return Ok(Some(Settled { found, messages, background: waited }));
+                    }
+                    if pending.len() != shown {
+                        self.render.waiting(&pending);
+                    }
                     shown = pending.len();
+                    waited = true;
+                    if !self.wait_for_next(mark, wait_timeout).await? {
+                        if *self.input.signal.borrow() {
+                            return Ok(None);
+                        }
+                        let remaining = self.background().await?;
+                        let Some(remaining) = remaining else {
+                            return Ok(Some(Settled { found, messages, background: waited }));
+                        };
+                        if !remaining.is_empty() {
+                            self.render.background_timeout(&remaining, true);
+                            self.stop_background(&remaining).await;
+                            return Ok(Some(Settled { found, messages, background: waited }));
+                        }
+                    }
+                    continue;
                 }
                 waited = true;
             }
@@ -344,7 +374,7 @@ impl Run {
                         }
                         "subagent" => interrupt(client, text(&job["childSessionID"])).await,
                         "codemode" => {
-                            let input = ExperimentalJobCancelInput { id: text(&job["id"]).to_owned() };
+                            let input = ExperimentalJobCancelInput { id: text(&job["id"]).to_owned(), quiet: None };
                             let _ = client.experimental_job_cancel(&input).await;
                         }
                         _ => {}
@@ -392,10 +422,25 @@ impl Run {
                 }
                 continue;
             }
+            if kind == "experimental.job.updated" {
+                // A quiet cancellation settles the job without waking its session, so wake the background wait here.
+                let info = &data["info"];
+                if text(&info["status"]) == "cancelled"
+                    && self.job_sessions.borrow().iter().any(|known| known == text(&info["sessionID"]))
+                {
+                    self.ended.send_modify(|ended| {
+                        if let Ok(count) = ended {
+                            *count += 1;
+                        }
+                    });
+                }
+                continue;
+            }
             let Some(session) = data.get("sessionID") else { continue };
             let session = text(session);
             let terminal = terminal_outcome(&event);
             if self.job_sessions.borrow().iter().any(|known| known == session) {
+                self.activity.send_modify(|count| *count += 1);
                 if kind == "session.execution.started" && self.phase.get() == Phase::Cancelling {
                     let client = self.input.client.clone();
                     let session = session.to_owned();
@@ -442,6 +487,54 @@ impl Run {
             Ok(ended) => ended.clone().map(drop),
             Err(_) => Ok(()),
         }
+    }
+
+    /// Waits for `ended_since(mark)` or until no activity reaches any tracked session for `timeout`.
+    async fn wait_for_next(&self, mark: u64, timeout: Duration) -> Result<bool, String> {
+        let mut activity = self.activity.subscribe();
+        let _ = activity.borrow_and_update();
+        loop {
+            tokio::select! {
+                ended = self.ended_since(mark) => return ended.map(|()| true),
+                changed = activity.changed() => {
+                    if changed.is_err() {
+                        return self.ended_since(mark).await.map(|()| true);
+                    }
+                }
+                () = tokio::time::sleep(timeout) => return Ok(false),
+            }
+        }
+    }
+
+    /// Stops remaining jobs without waking the session for another turn; falls back for older servers.
+    async fn stop_background(&self, jobs: &[Value]) {
+        let client = &self.input.client;
+        let directory = self.input.directory.clone();
+        join_all(jobs.iter().map(|job| {
+            let directory = directory.clone();
+            async move {
+                let kind = text(&job["kind"]);
+                if matches!(kind, "image" | "video") {
+                    return;
+                }
+                let input = ExperimentalJobCancelInput { id: text(&job["id"]).to_owned(), quiet: Some(true) };
+                if client.experimental_job_cancel(&input).await.is_ok() {
+                    return;
+                }
+                match kind {
+                    "shell" => {
+                        let input = ShellRemoveInput {
+                            id: ShellID(text(&job["shellID"]).to_owned()),
+                            location: Some(LocationQueryInput { directory: Some(directory) }),
+                        };
+                        let _ = client.shell_remove(&input).await;
+                    }
+                    "subagent" => interrupt(client, text(&job["childSessionID"])).await,
+                    _ => {}
+                }
+            }
+        }))
+        .await;
     }
 
     async fn session_wait(&self) -> Result<(), String> {
@@ -496,6 +589,7 @@ impl Run {
         let active = self.data(Client::session_active_call()).await.map_err(|error| error.error_message())?;
         for session in active.as_object().into_iter().flat_map(|active| active.keys()) {
             if self.owns(session).await {
+                self.add_job_session(session);
                 return Ok(Some(running));
             }
         }
@@ -853,6 +947,26 @@ impl Renderer {
             jobs.len(),
             ui::TEXT_NORMAL
         )]);
+    }
+
+    fn background_timeout(&self, jobs: &[Value], timed_out: bool) {
+        let list: Vec<Value> = jobs
+            .iter()
+            .map(|job| {
+                json_object! { "id"?: job.get("id"), "kind"?: job.get("kind"), "title"?: job.get("title") }
+            })
+            .collect();
+        if self.emit("background_timeout", &now(), json!({ "jobs": list })) {
+            return;
+        }
+        let plural = if jobs.len() == 1 { "" } else { "s" };
+        let pronoun = if jobs.len() == 1 { "it" } else { "them" };
+        let message = if timed_out {
+            format!("timed out waiting for {} background job{plural}; stopping {pronoun}", jobs.len())
+        } else {
+            format!("stopping {} background job{plural}", jobs.len())
+        };
+        ui::println(&[&format!("{}!", ui::TEXT_WARNING_BOLD), &format!("{}{message}", ui::TEXT_NORMAL)]);
     }
 
     fn event(&self, event: &Value) {
@@ -1214,6 +1328,7 @@ mod tests {
                 json: false,
                 auto: true,
                 standalone: false,
+                background_timeout: None,
                 signal,
                 exit: Rc::new(Cell::new(0)),
             },
@@ -1225,6 +1340,7 @@ mod tests {
             outcomes: RefCell::default(),
             job_sessions: RefCell::new(vec![session_id.clone()]),
             ended: watch::channel(Ok(0)).0,
+            activity: watch::channel(0).0,
             owned: RefCell::new(HashMap::from([(session_id.clone(), true)])),
             consumer: RefCell::default(),
             render: Renderer {

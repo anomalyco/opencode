@@ -466,6 +466,13 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 "Create the session archived so it stays out of session lists (useful for scripted or CI runs)",
             )),
             Param::Flag(boolean("thinking", "Show thinking blocks")),
+            Param::Flag(
+                int(
+                    "background-timeout",
+                    "Seconds to wait for background jobs after the session is idle before stopping them (default: 300; 0 skips waiting)",
+                )
+                .check(Check::AtLeast(0)),
+            ),
             AUTO,
             YOLO,
             DANGEROUSLY,
@@ -866,6 +873,7 @@ pub struct RunArgs {
     pub title: Option<String>,
     pub archived: bool,
     pub thinking: bool,
+    pub background_timeout: Option<u32>,
     pub permissions: PermissionFlags,
 }
 
@@ -1134,6 +1142,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             title: v.string("title"),
             archived: v.flag("archived"),
             thinking: v.flag("thinking"),
+            background_timeout: v.int("background-timeout").map(saturate),
             permissions: permissions(v),
         }),
         ["session", rest @ ..] => Command::Session(SessionArgs {

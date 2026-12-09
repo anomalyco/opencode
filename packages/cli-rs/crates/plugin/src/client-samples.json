@@ -157,7 +157,7 @@
 "experimental.secret.set":{"name":"s0","value":"s0","scope":"global","projectID":"s0"},
 "experimental.secret.remove":{"name":"s0","scope":"global","projectID":"s1"},
 "experimental.job.list":{"sessionID":"s1","kind":"shell","status":"running","descendants":true},
-"experimental.job.cancel":{"id":"s0"},
+"experimental.job.cancel":{"id":"s0","quiet":true},
 "experimental.machine.list":{},
 "experimental.machine.add":{"name":"s0","reach":[{"type":"url","url":"s2"}],"replace":true},
 "experimental.machine.remove":{"name":"s0"},

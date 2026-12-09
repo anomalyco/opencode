@@ -260,7 +260,9 @@ async function run(input: {
   auto?: boolean
   standalone?: boolean
   format?: "default" | "json"
+  backgroundTimeoutMs?: number
   cancel?: (input: { sessionID: string; formID: string }) => Promise<void>
+  cancelJob?: (input: { id: string; quiet?: boolean }) => Promise<void>
   renderTool?: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError?: (part: SessionMessageAssistantTool) => Promise<void>
   messages?: (inboxID: string) => SessionMessageInfo[]
@@ -268,6 +270,7 @@ async function run(input: {
   jobs?: () => ExperimentalJobListOutput
   inbox?: (sessionID: string) => SessionInboxListOutput
   active?: () => SessionActiveOutput
+  onStream?: (push: (...events: V2Event[]) => void) => void
   terminalDelay?: number
   signal?: AbortSignal
 }) {
@@ -308,6 +311,9 @@ async function run(input: {
   let promptID = "msg_prompt"
   spyOn(sdk.experimental.session, "wait").mockImplementation(() => input.wait?.() ?? wait.promise)
   spyOn(sdk.experimental.job, "list").mockImplementation((async () => input.jobs?.() ?? []) as never)
+  spyOn(sdk.experimental.job, "cancel").mockImplementation(
+    ((request: { id: string; quiet?: boolean }) => input.cancelJob?.(request) ?? ok(undefined)) as never,
+  )
   spyOn(sdk.session, "active").mockImplementation((async () => input.active?.() ?? {}) as never)
   spyOn(sdk.session.inbox, "list").mockImplementation(
     (async (request: { sessionID: string }) => input.inbox?.(request.sessionID) ?? []) as never,
@@ -324,12 +330,16 @@ async function run(input: {
       cursor: {},
     }),
   )
+  const push = (...events: V2Event[]) => {
+    values.push(...events)
+    wake?.()
+    wake = undefined
+  }
   spyOn(sdk.session, "prompt").mockImplementation((request) => {
     const messageID = request.id ?? "msg_prompt"
     promptID = messageID
-    values.push(...input.turn(messageID))
-    wake?.()
-    wake = undefined
+    push(...input.turn(messageID))
+    input.onStream?.(push)
     return ok({ id: messageID, sessionID: "ses_1", time: { created: 1 } }) as never
   })
   await runNonInteractivePrompt({
@@ -342,6 +352,7 @@ async function run(input: {
     format: input.format ?? "default",
     auto: input.auto ?? false,
     standalone: input.standalone ?? false,
+    backgroundTimeoutMs: input.backgroundTimeoutMs,
     signal: input.signal ?? new AbortController().signal,
     renderTool: input.renderTool ?? (() => Promise.resolve()),
     renderToolError: input.renderToolError ?? (() => Promise.resolve()),
@@ -363,7 +374,7 @@ async function capture(input: Parameters<typeof run>[0]) {
   })
   try {
     await run(input)
-    return { stdout: stdout.join(""), stderr: stderr.join(""), exitCode: process.exitCode }
+    return { stdout: stdout.join(""), stderr: stderr.join(""), exitCode: process.exitCode ?? 0 }
   } finally {
     process.exitCode = exitCode ?? 0
     stdoutWrite.mockRestore()
@@ -933,5 +944,152 @@ describe("runNonInteractivePrompt", () => {
     expect(sdk.permission.reply).toHaveBeenCalledWith(
       expect.objectContaining({ sessionID: "ses_1", requestID: "per_req", decision: "reject" }),
     )
+  })
+
+  test("stops background jobs quietly and exits 0 when the idle background wait times out", async () => {
+    const old = { ...shellJob("sh_dev", "bun dev"), time: { started: 0 } }
+    const hung = shellJob("sh_hung", "grep -RIl pattern /")
+    const cancelled: Array<{ id: string; quiet?: boolean }> = []
+    const output = await capture({
+      format: "json",
+      backgroundTimeoutMs: 40,
+      jobs: () => [old, hung],
+      cancelJob: async (request) => {
+        cancelled.push(request)
+      },
+      turn: (id) => [prompted(id), settled()],
+    })
+    const events = jsonLines(output.stdout)
+    expect(output.exitCode).toBe(0)
+    expect(events.map((event) => event.type)).toEqual(["background_wait", "background_timeout"])
+    expect(events[1]).toMatchObject({
+      type: "background_timeout",
+      jobs: [{ id: "sh_hung", kind: "shell" }],
+    })
+    expect(cancelled).toEqual([{ id: "sh_hung", quiet: true }])
+  })
+
+  test("skips waiting and stops background jobs immediately when backgroundTimeoutMs is 0", async () => {
+    const hung = shellJob("sh_hung", "sleep 3600")
+    const cancelled: Array<{ id: string; quiet?: boolean }> = []
+    const output = await capture({
+      format: "json",
+      backgroundTimeoutMs: 0,
+      jobs: () => [hung],
+      cancelJob: async (request) => {
+        cancelled.push(request)
+      },
+      turn: (id) => [prompted(id), settled()],
+    })
+    const events = jsonLines(output.stdout)
+    expect(output.exitCode).toBe(0)
+    expect(events.map((event) => event.type)).toEqual(["background_timeout"])
+    expect(events[0]).toMatchObject({
+      type: "background_timeout",
+      jobs: [{ id: "sh_hung", kind: "shell" }],
+    })
+    expect(cancelled).toEqual([{ id: "sh_hung", quiet: true }])
+  })
+
+  test("resets the idle background wait while a subagent emits activity", async () => {
+    let jobs: ExperimentalJobListOutput = [subagentJob]
+    const cancelled: Array<{ id: string; quiet?: boolean }> = []
+    const output = await capture({
+      format: "json",
+      backgroundTimeoutMs: 60,
+      jobs: () => jobs,
+      cancelJob: async (request) => {
+        cancelled.push(request)
+      },
+      turn: (id) => [prompted(id), settled()],
+      onStream: (push) => {
+        // Activity arrives every 25ms (under the 60ms idle timeout) for 100ms total before settling.
+        setTimeout(
+          () =>
+            push({
+              id: "evt_child_step_1",
+              created: 2,
+              type: "session.step.started",
+              durable: { aggregateID: "ses_child", seq: 1, version: 1 },
+              data: {
+                started: 2,
+                sessionID: "ses_child",
+                assistantMessageID: "msg_c1",
+                agent: "explore",
+                model: { providerID: "test", id: "test-model" },
+              },
+            }),
+          25,
+        )
+        setTimeout(
+          () =>
+            push({
+              id: "evt_child_step_2",
+              created: 3,
+              type: "session.step.started",
+              durable: { aggregateID: "ses_child", seq: 2, version: 1 },
+              data: {
+                started: 3,
+                sessionID: "ses_child",
+                assistantMessageID: "msg_c2",
+                agent: "explore",
+                model: { providerID: "test", id: "test-model" },
+              },
+            }),
+          55,
+        )
+        setTimeout(() => {
+          jobs = []
+          push(
+            {
+              id: "evt_reply",
+              created: 4,
+              type: "session.text.ended",
+              durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+              data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "Subagent finished." },
+            },
+            settled(),
+          )
+        }, 85)
+      },
+    })
+    expect(output.exitCode).toBe(0)
+    expect(output.stdout).toContain("Subagent finished.")
+    expect(output.stdout).not.toContain('"type":"background_timeout"')
+    expect(cancelled).toEqual([])
+  })
+
+  test("falls back to shell.remove and session.interrupt when job cancel fails on timeout", async () => {
+    const sdk = await run({
+      backgroundTimeoutMs: 0,
+      jobs: () => [shellJob("sh_hung", "sleep 3600"), subagentJob],
+      cancelJob: () => Promise.reject(new ClientError("UnsupportedContentType", { detail: "text/plain" })),
+      turn: (id) => [prompted(id), settled()],
+    })
+    expect(sdk.shell.remove).toHaveBeenCalledWith({ id: "sh_hung", location: { directory: "/work tree" } })
+    expect(sdk.session.interrupt).toHaveBeenCalledWith({ sessionID: "ses_child" })
+  })
+
+  test("exits promptly when a background job is cancelled quietly", async () => {
+    let jobs: ExperimentalJobListOutput = [shellJob("sh_quiet", "sleep 3600")]
+    const output = await capture({
+      format: "json",
+      backgroundTimeoutMs: 5_000,
+      jobs: () => jobs,
+      turn: (id) => [prompted(id), settled()],
+      onStream: (push) => {
+        setTimeout(() => {
+          jobs = []
+          push({
+            id: "evt_job_cancelled",
+            created: 2,
+            type: "experimental.job.updated",
+            data: { info: { ...shellJob("sh_quiet", "sleep 3600"), status: "cancelled" } },
+          })
+        }, 20)
+      },
+    })
+    expect(output.exitCode).toBe(0)
+    expect(output.stdout).not.toContain('"type":"background_timeout"')
   })
 })

@@ -44,6 +44,11 @@ export const JobEndpoints = [
   ),
   HttpApiEndpoint.post("job.cancel", "/api/experimental/job/:id/cancel", {
     params: { id: Schema.String },
+    query: Schema.Struct({
+      quiet: Schema.optional(BooleanFromString).annotate({
+        description: "When true, cancel without sending a completion notice to the owning session.",
+      }),
+    }),
     success: HttpApiSchema.NoContent,
   }).annotateMerge(
     OpenApi.annotations({
