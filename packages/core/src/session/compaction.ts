@@ -174,6 +174,11 @@ const CACHE_MARGIN = 30_000
 const PRECOMPUTED_TAIL_SHARE = 0.4
 /** Failed background summaries after which no new one starts until the next compaction. */
 const PRECOMPUTE_MAX_FAILURES = 2
+/** Stop an automatic compaction cycle after repeated summaries without any observed file changes. */
+const NO_PROGRESS_COMPACTIONS = 3
+const NO_PROGRESS_COMPACTIONS_KEY = "autoNoProgressCompactions"
+const NO_PROGRESS_MESSAGE =
+  "Automatic compaction stopped after repeated compactions without file changes. Reduce repeated reads or increase the available context before continuing."
 
 const SUMMARY_TEMPLATE = `You MUST use this format for your response (you may omit sections that aren't applicable). Do not include the <template> tags in your response.
 <template>
@@ -329,10 +334,20 @@ export const layer = Layer.effect(
           : model.cap
 
       const selected = model.context === context ? trigger : { ...trigger, context: model.context }
+      const detectNoProgress = trigger.reason === "auto" && (yield* flags.enabled("auto_compaction_no_progress"))
+      const noProgressCompactions =
+        detectNoProgress ? autoNoProgressCompactions(context.messages) : 0
       // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
       if (trigger.reason !== "manual")
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
+      if (detectNoProgress && noProgressCompactions > NO_PROGRESS_COMPACTIONS) {
+        const failed = yield* publish(selected, {
+          error: { type: "compaction.no-progress", message: NO_PROGRESS_MESSAGE },
+        })
+        if (held) yield* Fiber.interrupt(held.fiber)
+        return failed
+      }
       const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
       const compaction = swapped
         ? Effect.succeed(swapped)
@@ -343,7 +358,14 @@ export const layer = Layer.effect(
         Effect.matchEffect({
           // A window replays only on the model it is stamped with. One a hook supplied for a summary was not written by
           // the compaction agent's model, so it belongs to the session's model.
-          onSuccess: (result) => publish(result.native === undefined ? selected : trigger, result),
+          onSuccess: (result) =>
+            publish(result.native === undefined ? selected : trigger, {
+              ...result,
+              metadata: {
+                ...result.metadata,
+                ...(detectNoProgress ? { [NO_PROGRESS_COMPACTIONS_KEY]: noProgressCompactions } : {}),
+              },
+            }),
           onFailure: (failure) => publish(selected, failure),
         }),
       )
@@ -1036,6 +1058,24 @@ const tailTokens = (context: SessionContext.Loaded, index: number) =>
   Token.estimate(context.messages.slice(index).map(SessionRecentText.messageToText).filter(Boolean).join("\n\n"))
 
 const tailLimit = (budget: number) => Math.floor(budget * PRECOMPUTED_TAIL_SHARE)
+
+const autoNoProgressCompactions = (messages: ReadonlyArray<SessionMessage.Info>) => {
+  const boundary = messages.findLastIndex(
+    (message) => message.type === "compaction" && message.status === "completed",
+  )
+  const previous = messages[boundary]
+  const cycle = messages.slice(boundary + 1)
+  const assistants = cycle.filter((message) => message.type === "assistant")
+  // A missing snapshot means file progress is unknown, so do not stop the session on incomplete evidence.
+  const files = assistants.flatMap((message) => (message.snapshot?.files === undefined ? [] : [message.snapshot.files]))
+  if (assistants.length === 0 || files.length !== assistants.length) return 0
+  if (files.some((changed) => changed.length > 0)) return 0
+  const stored =
+    previous?.type === "compaction" && previous.reason === "auto"
+      ? Number(previous.metadata?.[NO_PROGRESS_COMPACTIONS_KEY])
+      : 0
+  return (Number.isSafeInteger(stored) && stored >= 0 ? stored : 0) + 1
+}
 
 export const promptTokens = (tokens: { input: number; cache: { read: number; write: number } }) =>
   tokens.input + tokens.cache.read + tokens.cache.write

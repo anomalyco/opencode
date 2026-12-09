@@ -118,6 +118,7 @@ const layer = AppNodeBuilder.build(
     Job.node,
     SessionProjector.node,
     SessionStore.node,
+    Flag.node,
     SessionCompaction.node,
     SessionModelRequest.node,
     PluginHooks.node,
@@ -130,7 +131,9 @@ const layer = AppNodeBuilder.build(
 )
 // Tests channels keep flags off; the subagent tests turn theirs on.
 const it = testEffect(layer)
-const flagged = testEffect(layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "compaction_jobs"))))
+const flagged = testEffect(
+  layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "compaction_jobs,auto_compaction_no_progress"))),
+)
 
 it.effect("compaction describes tool media without embedding base64", () =>
   Effect.gen(function* () {
@@ -1391,6 +1394,61 @@ it.effect("background summaries stay off when disabled", () =>
     })
     expect(requests).toHaveLength(1)
     expect(JSON.stringify(requests[0].messages)).toContain("Third answer")
+  }),
+)
+
+flagged.effect("stops automatic compaction after repeated no-progress cycles and resumes after a file change", () =>
+  Effect.gen(function* () {
+    requests = []
+    const fixture = yield* summaryFixture([])
+    const { compaction, context } = fixture
+    const store = yield* SessionStore.Service
+    const sessionID = context.session.id
+    yield* compaction.transform((editor) => editor.configure({ background: false }))
+    const tracked = (text: string, files: string[] = []) =>
+      Schema.decodeUnknownSync(SessionMessage.Assistant)({
+        ...Schema.encodeSync(SessionMessage.Assistant)(measured(text, summaryCeiling + 1)),
+        snapshot: { files },
+      })
+    const run = (messages: ReadonlyArray<SessionMessage.Info>) =>
+      compaction.compact({ reason: "auto", context: { ...context, messages } })
+
+    for (const count of [1, 2, 3]) {
+      const [previous] =
+        count === 1 ? [textUser("Implement the requested change")] : yield* store.context(sessionID)
+      if (!previous) throw new Error("expected previous compaction")
+      expect(yield* run([previous, textUser(`Continue task ${count}`), tracked(`read cycle ${count}`)])).toEqual({
+        status: "completed",
+      })
+      const [compacted] = yield* store.context(sessionID)
+      expect(compacted).toMatchObject({
+        type: "compaction",
+        status: "completed",
+        metadata: { autoNoProgressCompactions: count },
+      })
+    }
+
+    const [last] = yield* store.context(sessionID)
+    if (!last) throw new Error("expected third compaction")
+    expect(yield* run([last, tracked("read cycle 4")])).toMatchObject({
+      status: "failed",
+      error: {
+        type: "compaction.no-progress",
+        message: expect.stringContaining("without file changes"),
+      },
+    })
+    expect(requests).toHaveLength(3)
+
+    const [compacted] = yield* store.context(sessionID)
+    if (!compacted) throw new Error("expected third compaction after the blocked cycle")
+    const changed = tracked("file changed", ["src/feature.ts"])
+    expect(yield* run([compacted, changed])).toEqual({ status: "completed" })
+    expect((yield* store.context(sessionID))[0]).toMatchObject({
+      type: "compaction",
+      status: "completed",
+      metadata: { autoNoProgressCompactions: 0 },
+    })
+    expect(requests).toHaveLength(4)
   }),
 )
 
