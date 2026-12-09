@@ -415,6 +415,50 @@ describe("InstructionState", () => {
     }),
   )
 
+  it.effect("rebuilds the state at any message after the epoch start from the notices' deltas", () =>
+    Effect.gen(function* () {
+      const sessionID = SessionSchema.ID.make("ses_instruction_at")
+      const { db, events } = yield* setup(sessionID)
+      let value = "one"
+      const instructions = source(
+        "test/context",
+        Effect.sync(() => value),
+      )
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      const start = (yield* InstructionState.epochStart(db, sessionID))!
+      value = "two"
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      value = "three"
+      yield* InstructionState.prepare(db, events, instructions, sessionID)
+      const [second, third] = yield* db
+        .select({ seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.session_id, sessionID))
+        .orderBy(asc(SessionMessageTable.seq))
+        .all()
+        .pipe(Effect.orDie)
+      const initial = { "test/context": Instructions.hash("one") }
+
+      expect(yield* InstructionState.at(db, sessionID, start)).toEqual({
+        epochStart: start,
+        throughSeq: start,
+        initial,
+        current: initial,
+      })
+      expect(yield* InstructionState.at(db, sessionID, third!.seq - 1)).toEqual({
+        epochStart: start,
+        throughSeq: second!.seq,
+        initial,
+        current: { "test/context": Instructions.hash("two") },
+      })
+      expect(yield* InstructionState.at(db, sessionID, third!.seq)).toMatchObject({
+        throughSeq: third!.seq,
+        current: { "test/context": Instructions.hash("three") },
+      })
+      expect(yield* InstructionState.at(db, sessionID, start - 1)).toBeUndefined()
+    }),
+  )
+
   it.effect("assembles initial instructions without persisting a baseline", () =>
     Effect.gen(function* () {
       const sessionID = SessionSchema.ID.make("ses_instruction_generate_initial")

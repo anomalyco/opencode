@@ -2,9 +2,8 @@
 
 use std::collections::HashSet;
 
-use futures_util::FutureExt;
 use opencode_api::generated::SessionMessageAssistantContentItem;
-use opencode_store::{LoadMore, Window};
+use opencode_store::LoadMore;
 
 use super::scroll::{Inner, after_layout};
 
@@ -77,6 +76,9 @@ impl Inner {
     /// (`ensureAllRows` mounted every row first).
     pub(super) fn to_message(&self, tui: &Tui, next: bool, user_only: bool) {
         let Some(session) = self.transcript.session() else { return };
+        if self.first_jump.get() {
+            self.clear_navigation();
+        }
         let (_, top) = self.transcript.scroll().scroll_position();
         let anchors = self.transcript.anchors(tui);
         let current = self.navigation.borrow().clone();
@@ -105,14 +107,21 @@ impl Inner {
         if !more {
             return;
         }
-        // Pages of `PAGE_SIZE` that drop the far pages past the mounted rows, as a scroll's do.
+        // Pages of `PAGE_SIZE` that drop the far pages past the mounted rows, as a scroll's do. A newer page is the
+        // transcript's own read, so no other newer read races it, and it looks again only once that page published.
+        if next {
+            self.transcript.load_newer(
+                tui,
+                bind!(self.this, |inner, _, published| if published {
+                    let Some(tui) = inner.tui.upgrade() else { return };
+                    after_layout(&tui.app.clone(), move || inner.to_message(&tui, next, user_only));
+                }),
+            );
+            return;
+        }
         let keep = self.transcript.keep(tui);
-        let load = match next {
-            true => tui.data.message_window(&session, Window::Newer, keep),
-            false => tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }).boxed().shared(),
-        };
         tui.app.spawn(
-            load,
+            tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
             bind!(self.this, |inner, _, result| {
                 let Some(tui) = inner.tui.upgrade() else { return };
                 match result {
@@ -203,23 +212,39 @@ impl Inner {
     }
 
     /// `alignMessage`: stops following the bottom, adds the slack the target needs, and scrolls once
-    /// that is laid out. Short of the newest row, newer rows mount instead of the slack.
+    /// that is laid out. Short of the newest row, newer rows mount instead of the slack, and short of the tail newer
+    /// pages load (a Timeline jump's page can end at its prompt). The window holds its rows meanwhile; a page that
+    /// does not publish leaves the slack, and a move of the reader's ends the navigation.
     fn align(&self, tui: &Tui, id: String, top: f64) {
-        let slack = slack(top, self.height(), self.rows_height());
-        if slack > 0.0 && self.transcript.mount_newer(tui) {
-            after_layout(
-                &tui.app,
-                bind!(self.this, |inner| {
-                    if let Some(tui) = inner.tui.upgrade() {
-                        inner.align(&tui, id, top);
-                    }
-                }),
-            );
-            return;
+        if self.first_jump.get() {
+            self.clear_navigation();
         }
-        self.transcript.clear_resize_pin();
+        // Holds the window's start and stops following the tail before rows below mount or a page lands.
         self.navigation.replace(Some(id.clone()));
-        self.set_slack(slack);
+        self.set_slack(self.slack_height.get());
+        let (_, at) = self.transcript.scroll().scroll_position();
+        let target = id.clone();
+        let below = slack(top, self.height(), self.rows_height()) > 0.0
+            && self.below(tui, move |inner, tui, more| {
+                if inner.navigation.borrow().as_deref() != Some(target.as_str())
+                    || inner.transcript.scroll().scroll_position().1 != at
+                {
+                    return;
+                }
+                match more {
+                    true => inner.align(tui, target, top),
+                    false => inner.settle(tui, target, top),
+                }
+            });
+        if !below {
+            self.settle(tui, id, top);
+        }
+    }
+
+    /// Ends `align`: adds the slack message `id` needs at `top`, and scrolls there once that is laid out.
+    fn settle(&self, tui: &Tui, id: String, top: f64) {
+        self.transcript.clear_resize_pin();
+        self.set_slack(slack(top, self.height(), self.rows_height()));
         self.update_away();
         after_layout(
             &tui.app,

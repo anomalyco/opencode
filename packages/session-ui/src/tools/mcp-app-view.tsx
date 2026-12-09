@@ -1,4 +1,5 @@
 import { Button } from "@opencode/ui/button"
+import { Icon } from "@opencode/ui/icon"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import { useTheme } from "@opencode/ui/theme/context"
@@ -7,52 +8,115 @@ import { Option } from "effect"
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import { useData, type McpAppSource } from "../context"
-import { currentToolInput, currentToolMetadata, currentToolOutput } from "../message/current-tool-state"
+import { currentToolInput, currentToolMetadata } from "../message/current-tool-state"
 import {
   createMcpAppBridge,
   decodeMcpAppMessage,
   MCP_APP_MAX_HEIGHT,
-  mcpAppCall,
   mcpAppDocument,
   mcpAppErrorMessage,
   mcpAppToolResult,
+  mcpAppViews,
   type McpAppCall,
   type McpAppDocument,
 } from "./mcp-app"
+import { McpAppPanel, type McpAppPanelView } from "./mcp-app-panel"
 import { createMcpAppState, transitionMcpApp, viewMcpApp, type McpAppEffect, type McpAppEvent } from "./mcp-app-machine"
 import type { ToolProps } from "./tool-renderer"
 
 /**
  * The MCP App a finished call of an MCP tool shows under its row, when the server attached a view to the tool and the
- * host can show it (`mcp_apps`).
+ * host can show it (`mcp_apps`). A Code Mode script shows the views of the MCP tools it called. A view moved to the side
+ * panel leaves a placeholder that brings it back.
  */
 export function ToolMcpApp(props: ToolProps) {
   const data = useData()
-  const call = createMemo(() => (props.status === "completed" ? mcpAppCall(props.metadata) : undefined))
+  const views = createMemo(() => mcpAppViews(props))
+  // Keyed: a running script's metadata is replaced on every update, which must not reload the views it shows.
+  const keys = createMemo(() => [...views().keys()])
   const sessionID = () => props.sessionID ?? data.sessionID
   const source = () => (data.flag("mcp_apps") ? data.mcpApp : undefined)
 
+  const panelID = (key: number) => `${props.id}-${key}`
+
+  // The view as the side panel shows it, when the app has one and the call has an id to key its tab by.
+  const panelView = (key: number): McpAppPanelView | undefined => {
+    const view = views().get(key)
+    const app = source()
+    const session = sessionID()
+
+    if (!view || !app || !session || !props.id || !McpAppPanel.available()) return undefined
+
+    return { id: panelID(key), sessionID: session, ...view, source: app }
+  }
+
+  const move = (key: number) => {
+    const target = panelView(key)
+
+    if (target) McpAppPanel.open(target)
+  }
+
   return (
-    <Show when={call()} keyed>
-      {(call) => (
-        <Show when={source()} keyed>
-          {(source) => (
-            <Show when={sessionID()} keyed>
-              {(sessionID) => (
-                <McpApp
-                  call={call}
-                  source={source}
-                  sessionID={sessionID}
-                  input={props.input}
-                  output={props.output}
-                  onContentRendered={props.onContentRendered}
-                />
+    <Show when={source()} keyed>
+      {(source) => (
+        <Show when={sessionID()} keyed>
+          {(sessionID) => (
+            <For each={keys()}>
+              {(key) => (
+                <Show when={views().get(key)}>
+                  {(view) => (
+                    <Show
+                      when={!McpAppPanel.has(panelID(key))}
+                      fallback={<McpAppMoved server={view().call.server} id={panelID(key)} />}
+                    >
+                      <McpApp
+                        call={view().call}
+                        source={source}
+                        sessionID={sessionID}
+                        input={view().input}
+                        onContentRendered={props.onContentRendered}
+                        onPanel={panelView(key) ? () => move(key) : undefined}
+                      />
+                    </Show>
+                  )}
+                </Show>
               )}
-            </Show>
+            </For>
           )}
         </Show>
       )}
     </Show>
+  )
+}
+
+/** Where a view moved to the side panel was: shows its tab, or brings it back. */
+function McpAppMoved(props: { server: string; id: string }) {
+  const i18n = useI18n()
+
+  return (
+    <div data-slot="mcp-app-moved">
+      <Icon name="layout-right" size="small" />
+      <span data-slot="mcp-app-moved-label">{i18n.t("ui.mcpApp.moved", { server: props.server })}</span>
+      <Button size="small" variant="ghost" onClick={() => McpAppPanel.show(props.id)}>
+        {i18n.t("ui.mcpApp.show")}
+      </Button>
+      <Button size="small" variant="ghost" icon="outline-undo" onClick={() => McpAppPanel.close(props.id)}>
+        {i18n.t("ui.mcpApp.return")}
+      </Button>
+    </div>
+  )
+}
+
+/** A view in the side panel, filling it, so it stays put while the timeline scrolls. */
+export function McpAppPanelContent(props: { view: McpAppPanelView }) {
+  return (
+    <McpApp
+      call={props.view.call}
+      source={props.view.source}
+      sessionID={props.view.sessionID}
+      input={props.view.input}
+      fill
+    />
   )
 }
 
@@ -61,17 +125,27 @@ export function ToolMcpApp(props: ToolProps) {
  * images do. Calls drawn inside the group leave their view to it (`grouped`).
  */
 export function GroupMcpApps(props: { tools: readonly SessionMessageAssistantTool[]; onContentRendered?: () => void }) {
-  const apps = createMemo(() => props.tools.filter((tool) => currentToolMetadata(tool).mcpApp !== undefined))
+  const apps = createMemo(() =>
+    props.tools.filter(
+      (tool) =>
+        mcpAppViews({
+          tool: tool.name,
+          status: tool.state.status,
+          input: currentToolInput(tool),
+          metadata: currentToolMetadata(tool),
+        }).size > 0,
+    ),
+  )
 
   return (
     <For each={apps()}>
       {(tool) => (
         <ToolMcpApp
+          id={tool.id}
           tool={tool.name}
           status={tool.state.status}
           input={currentToolInput(tool)}
           metadata={currentToolMetadata(tool)}
-          output={currentToolOutput(tool)}
           onContentRendered={props.onContentRendered}
         />
       )}
@@ -84,8 +158,11 @@ type McpAppProps = {
   source: McpAppSource
   sessionID: string
   input: ToolProps["input"]
-  output?: string
   onContentRendered?: () => void
+  /** Puts the view in the side panel; without it, the view has no such action. */
+  onPanel?: () => void
+  /** Fills its container, as in the side panel, rather than growing with the view. */
+  fill?: boolean
 }
 
 function McpApp(props: McpAppProps) {
@@ -119,7 +196,19 @@ function McpApp(props: McpAppProps) {
   onCleanup(() => controller.abort())
 
   return (
-    <div data-component="mcp-app">
+    <div data-component="mcp-app" data-fill={props.fill ? "" : undefined}>
+      <Show when={props.onPanel && view().document}>
+        <div data-slot="mcp-app-bar">
+          <Button
+            size="small"
+            variant="ghost"
+            icon="outline-arrow-to-corner-top-right"
+            onClick={() => props.onPanel?.()}
+          >
+            {i18n.t("ui.mcpApp.move")}
+          </Button>
+        </div>
+      </Show>
       <Switch>
         <Match when={view().loading}>
           <div data-slot="mcp-app-status">
@@ -167,7 +256,7 @@ function McpAppFrame(props: McpAppProps & { document: McpAppDocument }) {
     // Tool input and metadata are store proxies, which postMessage cannot clone; a JSON copy is plain data.
     post: (message) => frame?.contentWindow?.postMessage(JSON.parse(JSON.stringify(message)), "*"),
     toolInput: props.input,
-    toolResult: mcpAppToolResult(props.call, props.output),
+    toolResult: mcpAppToolResult(props.call),
   })
 
   makeEventListener(window, "message", (event) => {
@@ -190,7 +279,7 @@ function McpAppFrame(props: McpAppProps & { document: McpAppDocument }) {
       srcdoc={props.document.html}
       sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
-      style={{ height: `${height() ?? MCP_APP_INITIAL_HEIGHT}px` }}
+      style={{ height: props.fill ? "100%" : `${height() ?? MCP_APP_INITIAL_HEIGHT}px` }}
     />
   )
 }

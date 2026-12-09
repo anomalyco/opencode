@@ -1134,7 +1134,20 @@ impl State {
         let Some(key) = self.sessions.key(session) else { return };
         let record = &mut self.sessions[key];
         let Some(transcript) = record.transcript.as_mut() else { return };
-        let Some(position) = transcript.items().iter().position(|item| item.id() >= to.as_str()) else { return };
+        // Message IDs do not sort in time order (queued prompts keep their admission ID, automation prompts are
+        // `msg_aut_*`), so find the boundary itself.
+        let Some(position) = transcript.items().iter().position(|item| item.id() == to.as_str()) else {
+            if transcript.items().is_empty() {
+                return;
+            }
+            // The boundary isn't loaded, so where the revert cut is unknown: unanchored, the next head read replaces
+            // what is loaded.
+            (record.anchored, record.cursor, record.cursor_asc) = (Anchor::None, None, false);
+            self.invalidate(crate::reads::Read::Session(session.as_str(), crate::reads::SessionRead::Messages));
+            effects.push(Effect::Messages(session.clone()));
+            self.touch_key(key, Touched::SHAPE);
+            return;
+        };
         transcript.truncate(position);
         if let Anchor::Prefix(n) = &mut record.anchored {
             *n = (*n).min(position);
@@ -1664,6 +1677,16 @@ impl State {
         self.sessions.get(session).is_some_and(|record| record.window_read == token)
     }
 
+    /// Whether a page of the window read `read` publishes: `End`, a later window read, a cancel or a newer page that
+    /// moved the window since ends it.
+    pub(crate) fn window_applies(&self, read: &WindowRead) -> bool {
+        self.sessions.get(&read.session).is_some_and(|record| {
+            record.incarnation == read.incarnation
+                && record.window_read == read.token
+                && read.cursor.as_ref().is_none_or(|cursor| record.newer.as_ref() == Some(cursor))
+        })
+    }
+
     /// Ends the window read of `session` in flight, if any: it publishes nothing.
     pub(crate) fn cancel_window(&mut self, session: &SessionID) {
         if let Some(record) = self.sessions.get_mut(session) {
@@ -1682,12 +1705,8 @@ impl State {
         effects: &mut Vec<Effect>,
     ) {
         let session = &read.session;
-        let Some(key) = self.sessions.key(session) else { return };
+        let Some(key) = self.sessions.key(session).filter(|_| self.window_applies(&read)) else { return };
         let record = &mut self.sessions[key];
-        let moved = read.cursor.as_ref().is_some_and(|cursor| record.newer.as_ref() != Some(cursor));
-        if record.incarnation != read.incarnation || record.window_read != read.token || moved {
-            return;
-        }
         record.window_read = 0;
         let asc = !read.around && read.cursor.as_ref().is_none_or(|(_, asc)| *asc);
         let (older, newer) = (page.cursor.previous.flatten(), page.cursor.next.flatten());

@@ -200,6 +200,18 @@ const until = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
   }
 })
 
+// Online once the link's hello arrives, but the home's Iroh connection reports its paths a moment later, and the route
+// is read from them on each status read: wait for the route, not just for online.
+const routed = (machines: Machines.Interface) =>
+  Effect.map(machines.list(), (list) =>
+    list.some(
+      (machine) =>
+        machine.status.type === "online" &&
+        machine.status.connection?.type === "iroh" &&
+        machine.status.connection.route !== undefined,
+    ),
+  )
+
 it.live("pairs a worker over Iroh, carries its frames, and refuses a bad join with 1008", () =>
   Effect.gen(function* () {
     const server = yield* home(true)
@@ -240,7 +252,7 @@ it.live("pairs a worker over Iroh, carries its frames, and refuses a bad join wi
         ),
     })
     yield* fake.restore
-    yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
+    yield* until(routed(server.machines))
     const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
     const status = listed[0].status
     expect(status).toMatchObject({ type: "online", connection: { type: "iroh", route: { path: "direct" } } })
@@ -282,7 +294,7 @@ it.live("reports the path of a worker that dials again while its old Iroh connec
         ),
     })
     yield* fake.restore
-    yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
+    yield* until(routed(server.machines))
     const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
     const status = listed[0].status
     expect(status).toMatchObject({ type: "online", connection: { type: "iroh", route: { path: "direct" } } })

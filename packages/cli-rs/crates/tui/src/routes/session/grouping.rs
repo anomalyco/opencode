@@ -502,7 +502,7 @@ fn execute_calls(tool: &SessionMessageAssistantTool) -> Vec<String> {
         .iter()
         .filter_map(|call| {
             let tool = call.get("tool")?.as_str()?;
-            matches!(call.get("status")?.as_str()?, "completed" | "error").then(|| tool.to_owned())
+            matches!(call.get("status")?.as_str()?, "completed" | "error" | "interrupted").then(|| tool.to_owned())
         })
         .collect()
 }
@@ -623,7 +623,8 @@ impl GroupView {
             let open = inner.settings.expanded(&id, kind);
             inner.settings.expanded.borrow_mut().insert(id, !open);
             // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
-            inner.events.send(RowEvent::Toggled((kind == Kind::Activity).then_some(group)));
+            let held = (kind == Kind::Activity).then_some(group);
+            inner.events.send(RowEvent::Toggled { held, closed: inner.body_rows() });
         }));
         if level == 0 {
             // Later than the header's, so both have this layout round's places.
@@ -658,7 +659,7 @@ impl GroupView {
         let inner = &self.0;
         let Some((_, id)) = inner.id.borrow().clone() else { return };
         inner.settings.expanded.borrow_mut().insert(id, false);
-        inner.events.send(RowEvent::Toggled(None));
+        inner.events.send(RowEvent::Toggled { held: None, closed: inner.body_rows() });
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -898,6 +899,15 @@ fn instruction_files(cx: &Context<'_>, entries: &[&Spec]) -> usize {
 }
 
 impl Inner {
+    /// The rows below the header that the open body and its margin take, which closing the group takes away.
+    fn body_rows(&self) -> f32 {
+        if !self.open.get() {
+            return 0.0;
+        }
+        let (header, body) = (self.header.rect(), self.body.rect());
+        (body.screen_y - header.screen_y) as f32 + body.height - header.height
+    }
+
     fn paint(&self, header: Option<Header>) {
         self.header.visible(header.is_some());
         let Some(header) = header else {

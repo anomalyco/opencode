@@ -2,6 +2,8 @@ import type { UsageLimitsInfo } from "@opencode/client/promise"
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router"
 import { DialogLabRuntime, LAB_LOCKED_SERVER, LAB_SERVER } from "@/lab/dialog-runtime"
 import { ServerConnection } from "@/runtime/server/registry"
+import { onMount } from "solid-js"
+import { useSettings } from "@/settings/model"
 import { SettingsScreen } from "@/settings/shell"
 import { SettingsSurfaceProvider, type SettingsRootTab } from "@/settings/surface"
 import { LayoutProvider } from "@/shell/state/layout"
@@ -60,7 +62,17 @@ function SettingsLab(props: {
             </LayoutProvider>
           )}
         >
-          <Route path="*all" component={SettingsScreen} />
+          <Route
+            path="*all"
+            component={() => {
+              const settings = useSettings()
+              onMount(() => {
+                if (props.tab === "roles") settings.general.setModelRoles(true)
+              })
+
+              return <SettingsScreen />
+            }}
+          />
         </MemoryRouter>
       </div>
     </DialogLabRuntime>
@@ -85,6 +97,10 @@ export const Providers = {
 
 export const Models = {
   render: () => <SettingsLab tab="models" />,
+}
+
+export const Roles = {
+  render: () => <SettingsLab tab="roles" />,
 }
 
 export const Plugins = {

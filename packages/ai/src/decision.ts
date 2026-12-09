@@ -3,14 +3,7 @@ import { AI } from "./ai.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import {
-  AIError,
-  type BaseRequest,
-  NativeMetadata,
-  NativeOptions,
-  Usage,
-  type OpenString,
-} from "./schema/index.js"
+import { AIError, type BaseRequest, NativeMetadata, NativeOptions, Usage } from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
 // Input
@@ -119,18 +112,17 @@ export const ScoreAnswer = Schema.Struct({
 })
 export type ScoreAnswer = Schema.Schema.Type<typeof ScoreAnswer>
 
-/** Why a question has no answer; hosts may report reasons beyond these. */
-export type DecisionErrorReason = OpenString<"refusal">
-export const DecisionErrorReason: Schema.Codec<DecisionErrorReason> = Schema.Union([
-  Schema.Literal("refusal"),
-  Schema.String,
-])
+/** Why a question has no answer: the host refused it, or gave a reason this package does not recognize (`raw`). */
+export const DecisionErrorReason = Schema.Literals(["refusal", "unknown"])
+export type DecisionErrorReason = typeof DecisionErrorReason.Type
 
 /** This one question has no answer; the other answers still came back. */
 export const DecisionErrorAnswer = Schema.Struct({
   name: Schema.String,
   type: Schema.Literal("error"),
   reason: DecisionErrorReason,
+  /** The host's own reason, when it differs from `reason`. */
+  raw: Schema.optional(Schema.String),
   message: Schema.optional(Schema.String),
 })
 export type DecisionErrorAnswer = Schema.Schema.Type<typeof DecisionErrorAnswer>

@@ -1377,6 +1377,27 @@ declare module "opencode:plugin" {
     extensions?: string[]
   }
 
+  export type ConfigIdentityCommandEncoded = {
+    type: "command"
+    name: string
+    command: string[]
+  }
+
+  export type ConfigIdentityOidcEncoded = {
+    type: "oidc"
+    name: string
+    issuer: string
+    client_id: string
+    client_secret?: string
+    scope?: string
+    token?: ConfigIdentityToken
+    callback_port?: number
+    redirect_uri?: string
+  }
+
+  /** Which token to send: "access" (default), the access token, or "id", the OpenID Connect ID token, for gateways that validate ID tokens. */
+  export type ConfigIdentityToken = "access" | "id"
+
   export type ConfigInfoEncoded = {
     $schema?: string
     shell?: string
@@ -1446,6 +1467,7 @@ declare module "opencode:plugin" {
     worktree?: ConfigWorktree
     warming?: boolean | ConfigWarmingEncoded
     providers?: Record<string, ConfigProviderEncoded>
+    identities?: Record<string, ConfigIdentityOidcEncoded | ConfigIdentityCommandEncoded>
     experimental?: {
       portable_shell_scanner?: boolean
       codemode_vm?: boolean
@@ -1464,7 +1486,9 @@ declare module "opencode:plugin" {
       mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
+      litellm?: boolean
       browser_stream_tunnel?: boolean
+      identities?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
       video_generate?: boolean | {
@@ -1582,6 +1606,7 @@ declare module "opencode:plugin" {
     settings?: ConfigProviderSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
+    identity?: string
     models?: Record<string, ConfigModelEncoded>
   }
 
@@ -1628,6 +1653,9 @@ declare module "opencode:plugin" {
     label: string
     method: "key" | "oauth" | "external"
     status?: ConnectionStatus
+    experimental?: {
+      identity?: string
+    }
   }
 
   export type ConnectionEnvInfo = {
@@ -2192,6 +2220,7 @@ declare module "opencode:plugin" {
     instructions: string
     mode: "auto" | "code"
     paste?: true
+    notice?: string
     time: {
       created: number | "Infinity" | "-Infinity" | "NaN"
       expires: number | "Infinity" | "-Infinity" | "NaN"
@@ -2505,6 +2534,7 @@ declare module "opencode:plugin" {
     url: string
     headers?: Record<string, string>
     oauth?: McpOAuthConfigEncoded | false
+    identity?: string
     disabled?: boolean
     codemode?: boolean
     timeout?: {
@@ -3000,6 +3030,9 @@ declare module "opencode:plugin" {
     settings?: ProviderSettings
     headers?: Record<string, string>
     body?: Record<string, unknown>
+    experimental?: {
+      identity?: string
+    }
   }
 
   export type ProviderRequest = {

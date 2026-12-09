@@ -1,7 +1,10 @@
 import path from "node:path"
 import { Document, Event, Info } from "@opencode/schema/config"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import { ConfigIdentity } from "@opencode/schema/config/identity"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
@@ -79,6 +82,9 @@ export const DIRECTORIES = [import.meta.dir, path.join(import.meta.dir, "fixture
   AbsolutePath.make(item),
 )
 
+const decodeIdentities = Schema.decodeUnknownSync(Schema.Record(Schema.String, ConfigIdentity.Info))
+const decodeExperimental = Schema.decodeUnknownSync(ConfigExperimental.Info)
+
 export const remote = (url: string, fields: Partial<ConfigMCP.Remote> = {}) =>
   new ConfigMCP.Remote({ type: "remote", url, oauth: false, ...fields })
 
@@ -152,6 +158,9 @@ export interface Configuration {
   readonly policies?: ReadonlyArray<ConfigPolicy.Info>
   /** Any other setting, which no MCP server depends on. */
   readonly username?: string
+  readonly identities?: Record<string, unknown>
+  /** Flags set in config, which `configure` can change, as `experimental.<key>`. */
+  readonly experimental?: Record<string, boolean>
 }
 
 export interface Open extends Configuration {
@@ -161,8 +170,8 @@ export interface Open extends Configuration {
   readonly permission?: Layer.Layer<Permission.Service>
   readonly directory?: string
   readonly flags?: string
-  /** Registers OAuth servers as integrations; a stub that accepts every registration by default. */
-  readonly integration?: Layer.Layer<Integration.Service>
+  /** Registers OAuth servers as integrations; a stub that accepts every registration by default, or the real one. */
+  readonly integration?: Layer.Layer<Integration.Service> | "real"
   /** Where local servers run; the host by default. */
   readonly environment?: Layer.Layer<Environment.Service>
   /** Wraps the Location's KV service, for ordering and failure probes. */
@@ -209,6 +218,8 @@ const makeWorld = (options?: { readonly database?: string }) =>
             username: configuration.username,
             policies: [...(configuration.policies ?? [])],
             mcp: new ConfigMCP.Info({ timeout: configuration.timeout, servers: configuration.servers ?? {} }),
+            identities: configuration.identities && decodeIdentities(configuration.identities),
+            experimental: configuration.experimental && decodeExperimental(configuration.experimental),
           }),
         })
       const config = yield* Layer.build(Config.testLayer([document(input)]))
@@ -216,6 +227,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
         AppNodeBuilder.build(
           LayerNode.group([
             Mcp.node,
+            Integration.node,
             KV.node,
             Form.node,
             Skill.node,
@@ -236,10 +248,22 @@ const makeWorld = (options?: { readonly database?: string }) =>
             Credential.node.replace(Layer.succeed(Credential.Service, credentials)),
             McpPool.node.replace(Layer.succeed(McpPool.Service, pool)),
             Config.node.replace(Layer.succeed(Config.Service, Context.get(config, Config.Service))),
-            Flag.node.replace(Flag.testLayer([], { overrides: input.flags ?? "mcp_skills" })),
+            // Flags follow the config, so `configure` can turn one on or off.
+            Flag.node.replace(
+              Flag.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    App.layer(),
+                    Layer.succeed(Bus.Service, bus),
+                    Layer.succeed(Config.Service, Context.get(config, Config.Service)),
+                    Layer.succeed(Flag.Overrides, input.flags ?? "mcp_skills"),
+                  ),
+                ),
+              ),
+            ),
             Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory })))),
             Environment.node.replace(input.environment ?? hostEnvironmentLayer),
-            Integration.node.replace(input.integration ?? integration()),
+            ...(input.integration === "real" ? [] : [Integration.node.replace(input.integration ?? integration())]),
           ],
         ),
         scope,
@@ -259,6 +283,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
       return {
         directory,
         mcp,
+        integrations: Context.get(context, Integration.Service),
         kv: Context.get(context, KV.Service),
         forms: Context.get(context, Form.Service),
         skills: Context.get(context, Skill.Service),

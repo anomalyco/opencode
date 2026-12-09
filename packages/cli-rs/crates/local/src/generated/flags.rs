@@ -16,7 +16,9 @@ pub const FLAGS: &[&str] = &[
     "mcp_skills",
     "compaction_jobs",
     "sqlite_fts",
+    "litellm",
     "browser_stream_tunnel",
+    "identities",
     "rich_media",
     "mcp_apps",
 ];

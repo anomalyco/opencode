@@ -193,6 +193,20 @@ export const SettingsExperimental: Component = () => {
               </div>
             </SettingsRow>
             <SettingsRow
+              title={language.t("settings.experimental.row.transcriptMedia.title")}
+              description={language.t("settings.experimental.row.transcriptMedia.description")}
+            >
+              <div data-action="settings-transcript-media">
+                <Switch
+                  checked={settings.general.transcriptMedia()}
+                  onChange={(checked) => settings.general.setTranscriptMedia(checked)}
+                  hideLabel
+                >
+                  {language.t("settings.experimental.row.transcriptMedia.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
+            <SettingsRow
               title={language.t("settings.experimental.row.questionComposer.title")}
               description={language.t("settings.experimental.row.questionComposer.description")}
             >
@@ -218,6 +232,20 @@ export const SettingsExperimental: Component = () => {
                 </div>
               </SettingsRow>
             </Show>
+            <SettingsRow
+              title={language.t("settings.experimental.row.modelRoles.title")}
+              description={language.t("settings.experimental.row.modelRoles.description")}
+            >
+              <div data-action="settings-model-roles">
+                <Switch
+                  checked={settings.general.modelRoles()}
+                  onChange={(checked) => settings.general.setModelRoles(checked)}
+                  hideLabel
+                >
+                  {language.t("settings.experimental.row.modelRoles.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
           </SettingsList>
         </div>
       </div>
