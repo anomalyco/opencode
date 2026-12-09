@@ -368,8 +368,13 @@ impl session_view::TimelineHost for App {
     fn more_above(&self, session: &str) -> bool {
         // The boot record's preview of a longer session: its older messages land above it once
         // its server answers, so it is drawn as it will stand under them from the first frame.
+        // Read `self.transcripts` untracked so unrelated background session deltas do not
+        // subscribe `timeline-fade` or `VirtualList::row_reads` to the entire transcripts map;
+        // every view caller already keys on `own_transcript_version` / `shown_transcript_stamp`.
         self.pages.more_above(session)
-            || self.transcripts.get(session).is_some_and(opencode_kit::model::Transcript::has_cold)
+            || rune::Tracked::untracked(&self.transcripts)
+                .get(session)
+                .is_some_and(opencode_kit::model::Transcript::has_cold)
             || self.launch.cold_transcripts.get(session).copied().unwrap_or(false)
     }
     fn watch_scroll_top(&self, session: &str) -> Option<Box<dyn Fn(rune::ScrollPos)>> {

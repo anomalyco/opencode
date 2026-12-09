@@ -14,13 +14,14 @@ use super::{RowContent, RowSpec, TurnDiffDetail, TurnMeta, TurnRow, TurnRowKind,
 use crate::turns;
 
 /// Approximate UI-thread owned heap bytes retained across timeline TLS caches
-/// (`projection::SESSIONS`, `turn_cache::TURNS`, `group_hash::CACHE`, `row_height::TEXT_SCANS` +
-/// `EST_CACHE`, `turn_of::TURN_OF`, and `parts::ABS_CACHE`).
+/// (`projection::SESSIONS`, `turn_cache::TURNS`, `group_hash::CACHE`, `stamp_cache::CACHE`,
+/// `row_height::TEXT_SCANS` + `EST_CACHE`, `turn_of::TURN_OF`, and `parts::ABS_CACHE`).
 pub fn tls_cache_bytes() -> usize {
     let mut seen_rc = HashSet::new();
     super::projection::cache_bytes(&mut seen_rc)
         .saturating_add(super::turn_cache::cache_bytes(&mut seen_rc))
         .saturating_add(super::group_hash::cache_bytes())
+        .saturating_add(super::stamp_cache::cache_bytes())
         .saturating_add(super::row_height::cache_bytes())
         .saturating_add(super::turn_of_cache_bytes())
         .saturating_add(super::parts::cache_bytes())
@@ -31,6 +32,7 @@ pub fn tls_cache_bytes() -> usize {
 pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     let Some(kept) = super::projection::rest_trim_for(keep_sessions) else { return };
     super::group_hash::rest_trim(&kept, full_rest);
+    super::stamp_cache::rest_trim(&kept, full_rest);
     super::turn_cache::rest_trim(&kept, full_rest);
     super::row_height::rest_trim(!kept.is_empty(), full_rest);
     super::rest_turn_of(&kept);

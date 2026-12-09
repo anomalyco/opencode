@@ -6,7 +6,8 @@ use rune::{El, col};
 
 use super::RowShell;
 use super::super::group_hash::RowMemoContext;
-use super::super::{Place, RowSpec, parts, turn_of, user_bubble};
+use super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
+use super::super::{Place, Projection, RowSpec, parts, turn_of, user_bubble};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
@@ -44,26 +45,36 @@ fn prompt_viewport<S: TimelineHost>(
     }
 }
 
-fn memo_prompt_fold<S: TimelineHost>(s: &S, session: &str, id: &str, body: &str) -> MemoPromptFold {
+fn memo_prompt_fold<S: TimelineHost>(
+    s: &S,
+    ctx: &TimelineRowCtx,
+    session: &str,
+    id: &str,
+    body: &str,
+) -> (MemoPromptFold, bool) {
     let expanded = s.expanded();
     let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
     let prompt_present = prompt_state.is_some();
     let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
     let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
-    let fold_user = s.fold_user_messages();
+    let fold_user = ctx.fold_user;
     let past = fold_user && open && crate::fold::is_past(session, id);
-    let viewport = prompt_viewport(s, session, id, body, fold_user, false);
+    let needs_vp = fold_user && crate::fold::needs_viewport(body);
+    let viewport = if needs_vp {
+        crate::fold::viewport_for(s, session, body)
+    } else {
+        crate::fold::default_viewport()
+    };
     let quotes = expanded.stamp_parts("quote-open:", id, ":");
-    let springing = crate::disclosure::springing(s);
-    let fold_spring = (fold_user || prompt_present || quotes != 0).then(|| {
-        let sp = crate::disclosure::fold(s.knobs());
-        [sp.duration.to_bits(), sp.bounce.to_bits()]
-    });
-    MemoPromptFold {
-        fold: crate::fold::Fold { viewport, past },
-        flags: [past, fold_user, prompt_present, open, shutting, springing],
-        quotes_spring: (quotes, fold_spring),
-    }
+    let fold_spring = (fold_user || prompt_present || quotes != 0).then_some([ctx.fold[1], ctx.fold_bounce_bits]);
+    (
+        MemoPromptFold {
+            fold: crate::fold::Fold { viewport, past },
+            flags: [past, fold_user, prompt_present, open, shutting, ctx.springing],
+            quotes_spring: (quotes, fold_spring),
+        },
+        needs_vp,
+    )
 }
 
 fn unmemoized_prompt_fold<S: TimelineHost>(s: &S, session: &str, id: &str, body: &str) -> crate::fold::Fold {
@@ -76,13 +87,17 @@ fn unmemoized_prompt_fold<S: TimelineHost>(s: &S, session: &str, id: &str, body:
 }
 
 impl RowSpec {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn memo_user_row<S: TimelineHost>(
         &self,
         s: &S,
         p: &Pal,
         t: &Transcript,
+        proj: &Projection,
+        ctx: &TimelineRowCtx,
         cx: &RowMemoContext<'_>,
         shell: Option<RowShell<'_>>,
+        cache: Option<CacheWrite>,
         (message, layout): (usize, PromptLayout),
     ) -> Option<El> {
         let PromptLayout { above, below, top } = layout;
@@ -97,13 +112,14 @@ impl RowSpec {
         {
             return None;
         }
-        let pf = memo_prompt_fold(s, &t.session, id, text);
+        let (pf, needs_vp) = memo_prompt_fold(s, ctx, &t.session, id, text);
         let md_aux = crate::user_markdown::memo_aux(s, &t.session, &self.key, text);
-        if md_aux != 0 && rune_kit::math::may_have_math(text) && let Some(m) = s.math_client() {
+        let has_math = md_aux != 0 && rune_kit::math::may_have_math(text);
+        if has_math && let Some(m) = s.math_client() {
             m.hold();
         }
-        let (turn, more) = if s.assistive() {
-            (turn_of(t, message), s.more_above(&t.session))
+        let (turn, more) = if ctx.assistive {
+            (turn_of(t, message), ctx.has_more_above)
         } else {
             ((0, 0), false)
         };
@@ -111,23 +127,29 @@ impl RowSpec {
             cx.base,
             id.as_str(),
             text.as_str(),
-            ([above, below, s.smooth_timeline(), s.assistive()], pf.flags),
+            ([above, below, ctx.smooth_timeline, ctx.assistive], pf.flags),
             pf.quotes_spring,
             [pf.fold.viewport.to_bits(), top.to_bits()],
             (s.user_status_version(id), md_aux),
             (turn, more),
         );
-        Some(self.memo_row(p, shell, ver, || {
+        let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
+        if let Some(w) = cache && !ctx.assistive && !pf.flags[3] && !needs_vp {
+            stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, message + 1, has_math, false, None, Box::new([]));
+        }
+        Some(self.memo_row_hashed(p, shell, ver_hash, || {
             let run = Place { above, below, top, fold: pf.fold };
             self.wrap_turn(s, turn, more, text, user_bubble(s, p, &t.session, id, text, run, 0.0, false, None))
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn memo_pending_row<S: TimelineHost>(
         &self,
         s: &S,
         p: &Pal,
         t: &Transcript,
+        ctx: &TimelineRowCtx,
         cx: &RowMemoContext<'_>,
         shell: Option<RowShell<'_>>,
         (id, layout): (&str, PromptLayout),
@@ -144,7 +166,7 @@ impl RowSpec {
         if label.contains("ses_") {
             return None;
         }
-        let pf = memo_prompt_fold(s, &t.session, id, &label);
+        let (pf, _) = memo_prompt_fold(s, ctx, &t.session, id, &label);
         let md_aux = crate::user_markdown::memo_aux(s, &t.session, &self.key, &label);
         if md_aux != 0 && rune_kit::math::may_have_math(&label) && let Some(m) = s.math_client() {
             m.hold();
@@ -153,12 +175,12 @@ impl RowSpec {
             cx.base,
             id,
             label.as_str(),
-            ([above, below, s.smooth_timeline()], pf.flags),
+            ([above, below, ctx.smooth_timeline], pf.flags),
             pf.quotes_spring,
             [pf.fold.viewport.to_bits(), top.to_bits()],
             (s.user_status_version(id), md_aux),
         );
-        Some(self.memo_row(p, shell, ver, || {
+        Some(self.memo_row(p, shell, stamp_cache::TAG_PENDING, ver, || {
             let run = Place { above, below, top, fold: pf.fold };
             self.wrap(s, user_bubble(s, p, &t.session, id, &label, run, 0.0, true, None))
         }))
@@ -168,11 +190,12 @@ impl RowSpec {
         &self,
         s: &S,
         p: &Pal,
+        ctx: &TimelineRowCtx,
         cx: &RowMemoContext<'_>,
         shell: Option<RowShell<'_>>,
     ) -> El {
-        let ver = (cx.base, s.reduced_motion());
-        self.memo_row(p, shell, ver, || self.wrap(s, parts::pending_footer_row(s, p)))
+        let ver = (cx.base, ctx.reduced_motion);
+        self.memo_row(p, shell, stamp_cache::TAG_PENDING_FOOTER, ver, || self.wrap(s, parts::pending_footer_row(s, p)))
     }
 
     pub(super) fn build_user_unmemoized<S: TimelineHost>(

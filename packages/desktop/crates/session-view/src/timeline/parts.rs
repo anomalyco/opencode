@@ -322,6 +322,16 @@ pub const REPLY_HOVER: &str = "reply-hover";
 /// The footer's "Model · 1s" (`text-part-meta`): 12/18 at weight 440 in `text-faint`.
 pub(super) const META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
 
+/// The last non-empty assistant `(message, part)` in `t`, computed once per timeline build so
+/// `footer_text` checks on mounted rows stay `O(1)` instead of scanning `t.messages[message + 1..]`.
+pub(super) fn last_text_part(t: &Transcript) -> Option<(usize, usize)> {
+    let text = |p: &Part| matches!(p, Part::Text { text } if !text.trim().is_empty());
+    t.messages.iter().enumerate().rev().find_map(|(mi, m)| match m {
+        Message::Assistant(a) => a.parts.iter().rposition(text).map(|pi| (mi, pi)),
+        _ => None,
+    })
+}
+
 /// Whether part `part` of message `message` is the reply text the turn's footer copies: the
 /// last text of the last reply with any (`copyContentID`).
 pub fn footer_text(t: &Transcript, message: usize, part: usize) -> bool {
@@ -590,7 +600,10 @@ pub(crate) fn footer_top(last_text: Option<&str>, sources: bool) -> f32 {
 /// Whether a Markdown reply ends with a fenced code block (`pre` inside `[data-component="markdown-code"]`
 /// keeps its `margin-bottom: 24px`, collapsing with `[data-slot="text-part-copy-wrapper"]`'s `margin-top: 8px`
 /// to `24px`, i.e. 16 pt below `COPY_AT.1`, `markdown.css:486-488`).
-fn ends_with_code(src: &str) -> bool {
+pub(super) fn ends_with_code(src: &str) -> bool {
+    if !src.contains("```") && !src.contains("~~~") {
+        return false;
+    }
     let mut fence: Option<(u8, usize)> = None;
     let mut last_code = false;
     for line in src.lines() {

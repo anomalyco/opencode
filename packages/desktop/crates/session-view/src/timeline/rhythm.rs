@@ -226,21 +226,23 @@ pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
         return 0.0;
     }
     // Streaming inside an unclosed fenced block: the final rendered block is a code card, not prose.
-    let mut open_fence: Option<u8> = None;
-    for line in trimmed.lines() {
-        let l = line.trim_start();
-        if let Some(mark) = open_fence {
-            if (mark == b'`' && l.starts_with("```")) || (mark == b'~' && l.starts_with("~~~")) {
-                open_fence = None;
+    if trimmed.contains("```") || trimmed.contains("~~~") {
+        let mut open_fence: Option<u8> = None;
+        for line in trimmed.lines() {
+            let l = line.trim_start();
+            if let Some(mark) = open_fence {
+                if (mark == b'`' && l.starts_with("```")) || (mark == b'~' && l.starts_with("~~~")) {
+                    open_fence = None;
+                }
+            } else if l.starts_with("```") {
+                open_fence = Some(b'`');
+            } else if l.starts_with("~~~") {
+                open_fence = Some(b'~');
             }
-        } else if l.starts_with("```") {
-            open_fence = Some(b'`');
-        } else if l.starts_with("~~~") {
-            open_fence = Some(b'~');
         }
-    }
-    if open_fence.is_some() {
-        return 0.0;
+        if open_fence.is_some() {
+            return 0.0;
+        }
     }
     line_insets(atx_heading(last).unwrap_or_else(|| crate::style::md_font(true))).1
 }

@@ -91,6 +91,16 @@ impl<K: Eq + Hash, V, const N: usize> SessionLru<K, V, N> {
     }
 }
 
+/// Updates `slot` to match `next` without reallocating when already equal or reusing capacity.
+pub(super) fn sync_opt_str(slot: &mut Option<String>, next: Option<&str>) {
+    match (slot, next) {
+        (Some(cur), Some(val)) if cur == val => {}
+        (Some(cur), Some(val)) => { cur.clear(); cur.push_str(val); }
+        (slot, Some(val)) => *slot = Some(val.to_owned()),
+        (slot, None) => *slot = None,
+    }
+}
+
 pub(super) fn ensure_rest_hook() {
     thread_local! {
         static REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

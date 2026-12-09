@@ -351,6 +351,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     let messages = &t.messages[..inp.shown];
     let mut dirty = usize::MAX;
     let mut moved_rows = false;
+    let mut structure_dirty = false;
     if k.version != version {
         // Messages that landed above the projected ones (an older page) move them down.
         let top = k.top();
@@ -361,6 +362,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         let Some(by) = moved else { return Err(k.global) };
         if by > 0 {
             moved_rows = true;
+            structure_dirty = true;
             k.fill = Fill::Idle;
             for sp in &mut k.spans {
                 sp.range = sp.range.start + by..sp.range.end + by;
@@ -387,17 +389,21 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         // into a long transcript compares its own span, not every message above it.
         let from = if by > 0 { 0 } else { s.transcript_changed_from(&t.session, k.version).unwrap_or(0) };
         dirty = from;
-        let mut stamps: Vec<u64> = k.spans.iter().map(|sp| sp.stamp).collect();
-        let ranges: Vec<Range<usize>> = k.spans.iter().map(|s| s.range.clone()).collect();
-        stamps_of(t, inp, &ranges, from, &mut stamps);
-        for (sp, stamp) in k.spans.iter_mut().zip(stamps) {
-            if sp.stamp != stamp {
-                k.heights_generation = next_heights_generation();
-                sp.out = span::project(s, t, inp, sp.range.clone(), false);
-                sp.stamp = stamp;
+        if !k.spans.is_empty() {
+            let mut user_shells = super::UserShells::new(messages);
+            for sp in &mut k.spans {
+                if let Some(stamp) = span_stamp(messages, inp, &sp.range, from, &mut user_shells)
+                    && sp.stamp != stamp
+                {
+                    k.heights_generation = next_heights_generation();
+                    sp.out = span::project(s, t, inp, sp.range.clone(), false);
+                    sp.stamp = stamp;
+                    structure_dirty = true;
+                }
             }
         }
-        k.top = messages.get(k.top()).map(|m| m.id().to_owned());
+        let next_top = messages.get(k.top()).map(Message::id);
+        super::lru::sync_opt_str(&mut k.top, next_top);
     }
     // Whether older messages remain above is the transcript's first span's to read (its first
     // row starts the session, or stands under what is still to land): it projects again when
@@ -405,6 +411,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     if k.tail.older != tail.older && let Some(sp) = k.spans.first_mut().filter(|sp| sp.range.start == 0) {
         sp.out = span::project(s, t, inp, sp.range.clone(), false);
         stamp_all(t, inp, &mut k.spans[..1]);
+        structure_dirty = true;
     }
     // The newest span starts where the spans above end, and splits at each prompt since.
     let mut from = k.spans.last().map_or(k.newest.0.start, |sp| sp.range.end);
@@ -412,14 +419,17 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         return Err(k.global);
     }
     let start = newest_start(messages, from);
-    let mut added = Vec::new();
-    while from < start {
-        let end = (from + 1..=start).find(|&c| c == start || (c - from >= SPAN && span::boundary(messages, c))).unwrap_or(start);
-        added.push(Kept { stamp: 0, out: span::project(s, t, inp, from..end, false), range: from..end });
-        from = end;
+    if from < start {
+        let mut added = Vec::new();
+        while from < start {
+            let end = (from + 1..=start).find(|&c| c == start || (c - from >= SPAN && span::boundary(messages, c))).unwrap_or(start);
+            added.push(Kept { stamp: 0, out: span::project(s, t, inp, from..end, false), range: from..end });
+            from = end;
+        }
+        stamp_all(t, inp, &mut added);
+        k.spans.extend(added);
+        structure_dirty = true;
     }
-    stamp_all(t, inp, &mut added);
-    k.spans.extend(added);
     let range = start..inp.shown;
     let shifted = moved_rows || k.newest.0.start != start;
     // A host without an edit range conservatively reports 0. Historical content edits must
@@ -432,15 +442,20 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     }
     if shifted { k.newest_shapes.clear(); }
     let changed = refresh_shapes(t, inp, range.clone(), if shifted { 0 } else { dirty }, &mut k.newest_shapes);
-    // A reasoning word changes what its row draws, not which rows the turn projects. Reuse
+    // A streamed word changes what its row draws, not which rows the turn projects. Reuse
     // the rows as well as their keys; each mounted row still reads the current transcript.
     if shifted || changed || k.tail != tail {
         k.newest = (range, span::project(s, t, inp, start..inp.shown, true));
+        structure_dirty = true;
     }
     k.version = version;
     k.tail = tail;
     if k.spans.is_empty() {
-        k.top = messages.get(start).map(|m| m.id().to_owned());
+        super::lru::sync_opt_str(&mut k.top, messages.get(start).map(Message::id));
+    }
+    let older = inp.older || k.top() > 0;
+    if !structure_dirty && k.rows.heights_generation == k.heights_generation && k.rows.older == older {
+        return Ok(k);
     }
     Ok(assemble(t, inp, k))
 }
@@ -581,11 +596,12 @@ fn older(messages: &[Message], top: usize, size: usize) -> Range<usize> {
 }
 
 fn stamp_all(t: &Transcript, inp: &Inputs, spans: &mut [Kept]) {
-    let ranges: Vec<Range<usize>> = spans.iter().map(|s| s.range.clone()).collect();
-    let mut stamps = vec![0; ranges.len()];
-    stamps_of(t, inp, &ranges, 0, &mut stamps);
-    for (sp, stamp) in spans.iter_mut().zip(stamps) {
-        sp.stamp = stamp;
+    let messages = &t.messages[..inp.shown];
+    let mut user_shells = super::UserShells::new(messages);
+    for sp in spans {
+        if let Some(stamp) = span_stamp(messages, inp, &sp.range, 0, &mut user_shells) {
+            sp.stamp = stamp;
+        }
     }
 }
 
@@ -593,23 +609,25 @@ fn hasher() -> impl Hasher {
     std::hash::BuildHasherDefault::<rustc_hash::FxHasher>::default().build_hasher()
 }
 
-/// Each span's stamp: everything about its messages its rows show, the prompts that start the
-/// next span, and the run under way where it starts.
-fn stamps_of(t: &Transcript, inp: &Inputs, ranges: &[Range<usize>], from: usize, out: &mut [u64]) {
-    let messages = &t.messages[..inp.shown];
-    let mut user_shells = super::UserShells::new(messages);
-    for (k, r) in ranges.iter().enumerate() {
-        let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
-        if end <= from {
-            continue;
-        }
-        let mut h = hasher();
-        (span::run_at(messages, r.start), (r.start == 0).then_some(inp.older)).hash(&mut h);
-        for m in &messages[r.start..end.min(messages.len())] {
-            shape(m, &inp.detail, inp.full_codemode, inp.flatten_code_mode, &mut user_shells).hash(&mut h);
-        }
-        out[k] = h.finish();
+/// One span's stamp: everything about its messages its rows show, the prompts that start the
+/// next span, and the run under way where it starts. Returns `None` when `end <= from`.
+fn span_stamp(
+    messages: &[Message],
+    inp: &Inputs,
+    r: &Range<usize>,
+    from: usize,
+    user_shells: &mut super::UserShells<'_>,
+) -> Option<u64> {
+    let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
+    if end <= from {
+        return None;
     }
+    let mut h = hasher();
+    (span::run_at(messages, r.start), (r.start == 0).then_some(inp.older)).hash(&mut h);
+    for m in &messages[r.start..end.min(messages.len())] {
+        shape(m, &inp.detail, inp.full_codemode, inp.flatten_code_mode, user_shells).hash(&mut h);
+    }
+    Some(h.finish())
 }
 
 fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize, kept: &mut Vec<u64>) -> bool {
@@ -639,11 +657,14 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
         for p in &a.parts {
             match p {
                 Part::Text { text } => {
+                    // `footer_top(Some(text), sources)` depends only on `ends_with_code` and
+                    // `prose_bottom_trim`, so hashing each once replaces five line scans with one.
                     (
-                        0u8, text.trim().is_empty(), rhythm::prose_top_inset(text).to_bits(),
+                        0u8,
+                        text.trim().is_empty(),
+                        rhythm::prose_top_inset(text).to_bits(),
                         rhythm::prose_bottom_trim(text).to_bits(),
-                        super::parts::footer_top(Some(text), false).to_bits(),
-                        super::parts::footer_top(Some(text), true).to_bits(),
+                        super::parts::ends_with_code(text),
                     ).hash(h);
                     if text.contains("://") {
                         for tok in text.split_whitespace().filter(|w| w.contains("://")) {

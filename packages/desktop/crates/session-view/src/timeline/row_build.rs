@@ -17,6 +17,7 @@ use super::group_hash::{
     self, RowMemoContext, calls_busy, extra_after_for, has_mermaid_fence, steps_from_locs,
     steps_have_mermaid_fence, steps_may_have_math,
 };
+use super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK, FLAG_UI,
     FLAG_VIDEO, text_scan,
@@ -52,7 +53,7 @@ impl RowSpec {
         rune::el().w_full().h(Self::gap_height(s, height, divider)).inert().a11y_hidden().no_scroll_anchor().fold_glide(opencode_ui::roll::SLIDE).fold_feather(0.0)
     }
 
-    fn apply_shell(&self, p: &Pal, shell: Option<RowShell<'_>>, el: El) -> El {
+    pub(super) fn apply_shell(&self, p: &Pal, shell: Option<RowShell<'_>>, el: El) -> El {
         let Some(sh) = shell else { return el };
         let el = if sh.highlighted { el.fill(p.accent.alpha(0.12)).radius(8.0) } else { el };
         sh.marks.attach_row(&self.key, el, sh.shaped).focus_return(sh.focus_key.to_owned())
@@ -61,9 +62,14 @@ impl RowSpec {
     /// Memoizes a row at its own root key (`self.key`) with highlight, `marks.attach_row`, and
     /// `focus_return` applied *inside* the closure so the returned placeholder stays unmodified for
     /// Rune's `same_root_el` flattened-node reuse while preserving exact `{row_key}/{child}` paths.
-    fn memo_row(&self, p: &Pal, shell: Option<RowShell<'_>>, ver: impl Hash, build: impl FnOnce() -> El) -> El {
-        let sv = shell.map(|sh| (sh.highlighted, sh.shaped, sh.mark_id, sh.focus_key));
-        rune::memo(self.key.as_str(), (ver, sv), || {
+    fn memo_row(&self, p: &Pal, shell: Option<RowShell<'_>>, tag: u8, ver: impl Hash, build: impl FnOnce() -> El) -> El {
+        let ver_hash = stamp_cache::hash_content_ver(tag, ver);
+        self.memo_row_hashed(p, shell, ver_hash, build)
+    }
+
+    fn memo_row_hashed(&self, p: &Pal, shell: Option<RowShell<'_>>, ver_hash: u64, build: impl FnOnce() -> El) -> El {
+        let combined = stamp_cache::combine_shell_ver(ver_hash, shell);
+        rune::memo(self.key.as_str(), combined, || {
             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
             self.apply_shell(p, shell, build())
         })
@@ -91,16 +97,26 @@ impl RowSpec {
     }
 
     pub fn build<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
-        self.build_with(s, p, t, proj, fade, latest_copy, None)
+        let ctx = TimelineRowCtx::new(s, p, &t.session, Some(t), crate::style::sticky_top(), 0, fade, latest_copy);
+        self.build_with(s, p, t, proj, &ctx, None, None)
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-    pub(super) fn build_with<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>, shell: Option<RowShell<'_>>) -> El {
+    pub(super) fn build_with<S: TimelineHost>(
+        &self,
+        s: &S,
+        p: &Pal,
+        t: &Transcript,
+        proj: &Projection,
+        ctx: &TimelineRowCtx,
+        shell: Option<RowShell<'_>>,
+        cache: Option<CacheWrite>,
+    ) -> El {
         let eager = EAGER_ROWS.get();
         if let RowContent::Gap { height, divider } = &self.content {
             let h_bits = Self::gap_height(s, *height, *divider).to_bits();
             if !eager {
-                return rune::memo(self.key.as_str(), (h_bits, s.reduced_motion()), || {
+                return rune::memo(self.key.as_str(), (h_bits, ctx.reduced_motion), || {
                     ROW_BUILDS.set(ROW_BUILDS.get() + 1);
                     Self::gap_el(s, *height, *divider)
                 });
@@ -109,7 +125,9 @@ impl RowSpec {
             return Self::gap_el(s, *height, *divider);
         }
         let k = s.knobs();
-        let cx = RowMemoContext::new(self, s, p, t);
+        let fade = ctx.fade;
+        let find_ver = cache.map_or_else(|| s.find_row_version(&self.key), |c| c.find_ver);
+        let cx = RowMemoContext { base: ctx.base(&t.session, find_ver, self.streaming) };
         if !eager {
             match &self.content {
                 RowContent::TurnText { message, part, live, pt } => {
@@ -124,19 +142,18 @@ impl RowSpec {
                             });
                         let ui_on = may_ui && s.code_block_lang("ui");
                         let dw = if ui_on { crate::genui::width(s).to_bits() } else if scan.has(FLAG_MERMAID) { crate::genui::diagram_width(s).to_bits() } else { 0 };
-                        let line = (
-                            crate::experiments::version_key(k),
-                            s.line_hold().paced(&t.session, &a.id, *part),
-                        );
+                        let hold = s.line_hold();
+                        let paced = (!hold.is_empty()).then(|| hold.paced(&t.session, &a.id, *part)).flatten();
+                        let line = (ctx.experiments_ver, paced);
                         let has_fence = scan.has(FLAG_FENCE);
                         let copied = has_fence.then(|| crate::copied::stamp(s));
-                        let wrap = has_fence.then(|| (s.wrap_code_blocks(), group_hash::code_wrap_stamp(s.code_wrap_overrides(), &self.key)));
+                        let wrap = has_fence.then(|| (ctx.wrap_code, group_hash::code_wrap_stamp(s.code_wrap_overrides(), &self.key)));
                         let has_math = scan.has(FLAG_MATH);
                         if has_math && let Some(m) = s.math_client() {
                             m.hold();
                         }
                         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
-                        let footer = footer_text(t, *message, *part);
+                        let footer = ctx.last_text_part == Some((*message, *part));
                         let pictures = (scan.has(FLAG_IMG) || scan.has(FLAG_LINK)).then(|| {
                             let m = s.media_store();
                             let directory = s.active_session_id().and_then(|id| s.session_directory(id));
@@ -162,7 +179,11 @@ impl RowSpec {
                             line,
                             (copied, wrap, math_gen, pictures, chips, own, (code, videos)),
                         );
-                        return self.memo_row(p, shell, ver, || {
+                        let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
+                        if let Some(w) = cache && !*live && !scan.has(FLAG_UI) && !scan.has(FLAG_MERMAID) && !scan.has(FLAG_SES) {
+                            stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, stamp_cache::turn_dep_end(t, *message), has_math, has_math, None, Box::new([]));
+                        }
+                        return self.memo_row_hashed(p, shell, ver_hash, || {
                             if has_math {
                                 rune_kit::math::collect(&self.key, || self.text_row(s, p, t, *message, *part, body, reveal, *live, *pt, footer))
                             } else {
@@ -175,11 +196,9 @@ impl RowSpec {
                     let block = row.block as usize;
                     let (end, live) = proj.turn_bounds(*start, *end, row.live);
                     let shimmers = row.shimmers && live;
-                    let detail = s.timeline_detail();
-                    let script_diffs = s.full_codemode(&t.session);
-                    let flatten_cm = s.flatten_code_mode();
+                    let (detail, script_diffs, flatten_cm) = (ctx.detail, ctx.script_diffs, ctx.flatten_cm);
                     let flat_exec = script_diffs && !flatten_cm;
-                    let turn_cx = cx.turn(s, detail, script_diffs, flatten_cm);
+                    let turn_cx = ctx.turn(cx.base);
                     match &row.kind {
                         TurnRowKind::Group { after_changes, group, .. } if !shimmers => {
                             let disclosure = self.disclosure();
@@ -194,10 +213,12 @@ impl RowSpec {
                                 });
                             let mut can_memo = true;
                             let mut cached_steps = None;
+                            let mut group_has_math = false;
                             let open_aux = if open || shutting {
                                 match (!group.is_empty()).then(|| steps_from_locs(group, &t.messages[*start..range.end], script_diffs)).flatten() {
                                     Some(steps) => {
                                         let has_math = steps_may_have_math(&steps);
+                                        group_has_math = has_math;
                                         if has_math && let Some(m) = s.math_client() {
                                             m.hold();
                                         }
@@ -240,7 +261,13 @@ impl RowSpec {
                                     [pt.to_bits(), fade.to_bits()],
                                     (open_aux, tile_ver),
                                 );
-                                return self.memo_row(p, shell, ver, || {
+                                let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_GROUP, ver);
+                                if let Some(w) = cache && !live && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) {
+                                    let ids = cached_steps.as_deref().map_or_else(|| Box::new([]) as Box<[Box<str>]>, stamp_cache::collect_action_ids);
+                                    let shell_ver = (open || shutting).then(|| s.shell_output_version());
+                                    stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, range.end, group_has_math, false, shell_ver, ids);
+                                }
+                                return self.memo_row_hashed(p, shell, ver_hash, || {
                                     if !group.is_empty()
                                         && let Some(steps) = cached_steps.or_else(|| steps_from_locs(group, &t.messages[*start..range.end], script_diffs))
                                     {
@@ -266,7 +293,11 @@ impl RowSpec {
                                     pt.to_bits(),
                                     ([open, shutting], tile_ver),
                                 );
-                                return self.memo_row(p, shell, ver, || {
+                                let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_EVENTS, ver);
+                                if let Some(w) = cache && !live && !ctx.tiles() {
+                                    stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, range.end, false, false, None, Box::new([]));
+                                }
+                                return self.memo_row_hashed(p, shell, ver_hash, || {
                                     let Some(steps) = steps_from_locs(group, &t.messages[*start..range.end], script_diffs) else { return self.wrap(s, col()) };
                                     self.wrap(s, turns::events_row(s, p, &t.session, &self.key, &steps).pt(*pt))
                                 });
@@ -283,7 +314,7 @@ impl RowSpec {
                                     sub_ver,
                                     pt.to_bits(),
                                 );
-                                return self.memo_row(p, shell, ver, || {
+                                return self.memo_row(p, shell, stamp_cache::TAG_SUBAGENT, ver, || {
                                     self.wrap(s, turns::subagent_row(s, p, &t.session, &step, block).pt(*pt))
                                 });
                             }
@@ -304,7 +335,11 @@ impl RowSpec {
                                     pt.to_bits(),
                                     (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::stamp(s)),
                                 );
-                                return self.memo_row(p, shell, ver, || {
+                                let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_QUESTION, ver);
+                                if let Some(w) = cache && !live {
+                                    stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, mi + 1, false, false, None, Box::from([Box::<str>::from(id)]));
+                                }
+                                return self.memo_row_hashed(p, shell, ver_hash, || {
                                     self.wrap_question(s, id, status, payload, crate::question_row::view(s, p, &t.session, id, status, payload).pt(*pt))
                                 });
                             }
@@ -346,7 +381,11 @@ impl RowSpec {
                                     let copied = (open || shutting).then(|| crate::copied::stamp(s));
                                     let async_ver = (has_math.then(|| super::row_height::math_row_version_tracked(&self.key)), has_mermaid.then(|| s.diagrams().open_id()));
                                     let ver = (turn_cx, group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm), group.as_ref(), [live, *thinking, open, shutting], [pt.to_bits(), fade.to_bits()], copied, async_ver);
-                                    return self.memo_row(p, shell, ver, || {
+                                    let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_THOUGHT, ver);
+                                    if let Some(w) = cache && !live {
+                                        stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, range.end, has_math, has_math, None, Box::new([]));
+                                    }
+                                    return self.memo_row_hashed(p, shell, ver_hash, || {
                                         let Some(steps) = cached_steps.or_else(|| steps_from_locs(group, slice, script_diffs)) else { return self.wrap(s, col()) };
                                         let build = || self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt));
                                         if has_math { rune_kit::math::collect(&self.key, build) } else { build() }
@@ -374,7 +413,11 @@ impl RowSpec {
                                         pt.to_bits(),
                                         aux,
                                     );
-                                    return self.memo_row(p, shell, ver, || {
+                                    let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_CALLS, ver);
+                                    if let Some(w) = cache && !live {
+                                        stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, range.end, false, false, Some(s.shell_output_version()), stamp_cache::collect_action_ids(&steps));
+                                    }
+                                    return self.memo_row_hashed(p, shell, ver_hash, || {
                                         let script_step = eff_script.and_then(|sl| sl.step(slice, script_diffs));
                                         let out_after = match &script_step {
                                             Some(st) => turns::output_after_from_script(st, &steps),
@@ -390,25 +433,25 @@ impl RowSpec {
                 }
                 RowContent::User { message, above, below, top } => {
                     let layout = pending::PromptLayout { above: *above, below: *below, top: *top };
-                    if let Some(el) = self.memo_user_row(s, p, t, &cx, shell, (*message, layout)) {
+                    if let Some(el) = self.memo_user_row(s, p, t, proj, ctx, &cx, shell, cache, (*message, layout)) {
                         return el;
                     }
                 }
                 RowContent::Pending { id, above, below, top } => {
                     let layout = pending::PromptLayout { above: *above, below: *below, top: *top };
-                    if let Some(el) = self.memo_pending_row(s, p, t, &cx, shell, (id, layout)) {
+                    if let Some(el) = self.memo_pending_row(s, p, t, ctx, &cx, shell, (id, layout)) {
                         return el;
                     }
                 }
                 RowContent::PendingFooter => {
-                    return self.memo_pending_footer_row(s, p, &cx, shell);
+                    return self.memo_pending_footer_row(s, p, ctx, &cx, shell);
                 }
                 RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
                     let (reply, anchor) = (reply.map(|i| i as usize), *anchor as usize);
-                    let keep_copy = reply.is_some() && latest_copy == reply;
+                    let keep_copy = reply.is_some() && ctx.latest_copy == reply;
                     let meta = reply.map(|i| parts::reply_meta_stamp(s, t, i));
                     let chip = reply.filter(|_| *sources && !*interrupted).and_then(|i| parts::sources_of(s, t, i));
-                    let favicons = (chip.is_some() && k.get(&crate::knobs::SOURCES_ICONS) > 0.5)
+                    let favicons = (chip.is_some() && ctx.sources_icons)
                         .then(|| s.media_store().markdown.version());
                     let footer_ver = s.message_footer_version();
                     let footer_info = (footer_ver != 0)
@@ -423,7 +466,11 @@ impl RowSpec {
                         (meta, chip),
                         (favicons, footer_ver, footer_info),
                     );
-                    return self.memo_row(p, shell, ver, || {
+                    let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_FOOTER, ver);
+                    if let Some(w) = cache {
+                        stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, stamp_cache::turn_dep_end(t, reply.unwrap_or(anchor)), false, false, None, Box::new([]));
+                    }
+                    return self.memo_row_hashed(p, shell, ver_hash, || {
                         self.wrap(s, settled_tail(s, p, t, reply, anchor, *interrupted, *sources, keep_copy))
                     });
                 }
@@ -435,7 +482,18 @@ impl RowSpec {
                     let has_text = reply.is_some();
                     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
                     let is_active = s.active_session_id() == Some(session);
-                    let tk = format!("{session}\u{0}{run}");
+                    let mut tk_buf = [0u8; 160];
+                    let tk_owned;
+                    let tk: &str = if session.len() < tk_buf.len() && run.len() <= tk_buf.len() - 1 - session.len() {
+                        let n = session.len();
+                        tk_buf[..n].copy_from_slice(session.as_bytes());
+                        tk_buf[n] = 0;
+                        tk_buf[n + 1..n + 1 + run.len()].copy_from_slice(run.as_bytes());
+                        std::str::from_utf8(&tk_buf[..n + 1 + run.len()]).unwrap_or("")
+                    } else {
+                        tk_owned = format!("{session}\u{0}{run}");
+                        tk_owned.as_str()
+                    };
                     let draining = reply.is_some_and(|i| s.line_hold().is_draining(session, t.messages[i].id()));
                     let settling = s.working_state().is_settling(session, run);
                     let raw_busy = *busy || draining;
@@ -443,9 +501,9 @@ impl RowSpec {
                     let tail_state = super::tail::tail_state(s, session, run_st, raw_busy, settling, anchor_msg);
                     let shown = tail_state.status().is_none() && has_text;
                     let interrupted = matches!(tail_state, TurnTailState::Interrupted);
-                    let detail = s.timeline_detail();
+                    let detail = ctx.detail;
                     let compacting = super::tail::live_compaction(t, s.session_revert(session));
-                    let fades_mask = super::tail::sync_fades(s, session, &tk, tail_state, &detail, compacting, shown, interrupted, has_text);
+                    let fades_mask = super::tail::sync_fades(s, session, tk, tail_state, &detail, compacting, shown, interrupted, has_text);
                     let footer_vis = fades_mask.is_some_and(|m| m[2]);
                     let words = crate::working::status(s, run_st);
                     let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
@@ -484,11 +542,10 @@ impl RowSpec {
                                     .map(|r| crate::turn_errors::retry_copy_for(s, r))
                             })
                             .flatten();
-                        let sources_on = k.get(&crate::knobs::SOURCES_ENABLED) > 0.5;
-                        let sources = (sources_on && !interrupted)
+                        let sources = (ctx.sources_enabled && !interrupted)
                             .then(|| reply.and_then(|i| parts::sources_of(s, t, i)))
                             .flatten();
-                        let favicons = (sources.is_some() && k.get(&crate::knobs::SOURCES_ICONS) > 0.5)
+                        let favicons = (sources.is_some() && ctx.sources_icons)
                             .then(|| s.media_store().markdown.version());
                         let last_text = reply.and_then(|i| parts::last_reply_text(&t.messages[i]));
                         let copy_y = parts::footer_top(last_text, sources.is_some());
@@ -514,7 +571,7 @@ impl RowSpec {
                             is_active.then(|| s.working_state().transition_gen()),
                         );
                         let ver = (
-                            cx.turn(s, detail, s.full_codemode(session), s.flatten_code_mode()),
+                            ctx.turn(cx.base),
                             &**run,
                             copy_id,
                             [*busy, draining, settling, has_text, is_active, copied, compacting],
@@ -523,7 +580,7 @@ impl RowSpec {
                             (live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
                             (s.turn_tail_extra_version(session), footer_ver, footer_info),
                         );
-                        return self.memo_row(p, shell, ver, || {
+                        return self.memo_row(p, shell, stamp_cache::TAG_TURN_TAIL, ver, || {
                             let (el, fold) = turn_tail(s, p, t, &self.key, run, reply, anchor, *busy, *tail, fade);
                             self.wrap_tail(s, el, fold)
                         });
@@ -536,20 +593,19 @@ impl RowSpec {
                     let show_state = expanded.get_prefixed("turn-diff:", id);
                     let open = show_state == Some(crate::disclosure::Disclosure::Open);
                     let shutting = matches!(show_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
-                    let fold = [crate::style::sticky_top().to_bits(), crate::disclosure::fold(k).duration.to_bits(), k.get(&crate::disclosure::FOLD_FEATHER).to_bits()];
                     let ver = (
                         cx.base,
                         (id, &**from, &*diff.files, diff.pt.to_bits()),
-                        (fold, [open, shutting], expanded.stamp_parts("tool:turn-diff-", id, "/"), s.session_directory(&t.session)),
+                        (ctx.fold, [open, shutting], expanded.stamp_parts("tool:turn-diff-", id, "/"), s.session_directory(&t.session)),
                         crate::turn_diff::state_stamp(&state, open || shutting),
                     );
-                    return self.memo_row(p, shell, ver, || {
+                    return self.memo_row(p, shell, stamp_cache::TAG_TURN_DIFF, ver, || {
                         self.wrap(s, crate::turn_diff::view_state(s, p, &t.session, id, from, &diff.files, diff.pt, state))
                     });
                 }
                 RowContent::TurnDivider(run) => {
-                    let ver = (cx.base, *run, k.get(&crate::compaction::DIVIDER_GAP).to_bits());
-                    return self.memo_row(p, shell, ver, || {
+                    let ver = (cx.base, *run, ctx.divider_gap_bits);
+                    return self.memo_row(p, shell, stamp_cache::TAG_TURN_DIVIDER, ver, || {
                         self.wrap(s, crate::compaction::divider_of(s, p, text(opencode_i18n::t!("ui.message.interrupted")).key("label").font(UI).color(p.faint), *run))
                     });
                 }
@@ -558,18 +614,18 @@ impl RowSpec {
                         && c.status != model::CompactionStatus::Running
                     {
                         let stamp = crate::compaction::memo_stamp(s, c, *piece, *run);
-                        return self.memo_row(p, shell, (cx.base, stamp), || self.wrap(s, crate::compaction::view(s, p, c, *piece, *run)));
+                        return self.memo_row(p, shell, stamp_cache::TAG_COMPACTION, (cx.base, stamp), || self.wrap(s, crate::compaction::view(s, p, c, *piece, *run)));
                     }
                 }
                 _ => {}
             }
         }
-        let el = self.build_unmemoized(s, p, t, proj, fade, latest_copy);
+        let el = self.build_unmemoized(s, p, t, proj, fade, ctx.latest_copy);
         self.apply_shell(p, shell, el)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn build_unmemoized<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
+    pub(super) fn build_unmemoized<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
         let el = match &self.content {
             RowContent::Gap { height, divider } => return Self::gap_el(s, *height, *divider),
@@ -683,7 +739,8 @@ impl RowSpec {
                     }
                     TurnRowKind::Calls { kind: ckind, after_changes, script_loc, group } => {
                         if let Some(last) = group.last() {
-                            let slice = &t.messages[*start..*start + last.entry as usize + 1];
+                            let hi_entry = script_loc.map_or(last.entry, |sl| sl.entry.max(last.entry));
+                            let slice = &t.messages[*start..*start + hi_entry as usize + 1];
                             if let Some(steps) = steps_from_locs(group, slice, script_diffs) {
                                 let after = flat_exec && *after_changes;
                                 let script_step = script_loc.filter(|_| flat_exec).and_then(|sl| sl.step(slice, script_diffs));

@@ -240,28 +240,27 @@ impl Disclosures {
         self.0.is_empty()
     }
 
-    /// What the reader toggled among the keys that start with `prefix`, as a number that moves
-    /// when one of them opens, shuts or follows its default again: for a memo whose row draws
-    /// such a disclosure (`rune::memo` builds again only when its version moves).
-    pub fn stamp(&self, prefix: &str) -> u64 {
-        self.stamp_parts(prefix, "", "")
+    /// Single-pass order-independent stamp of all touched disclosures (including `OpeningTail::skip`).
+    pub(crate) fn all_stamp(&self) -> u64 {
+        if self.0.is_empty() { return 0; }
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let sum = self.0.iter().fold(0u64, |acc, (k, d)| {
+            let mut h = DefaultHasher::new();
+            (k, std::mem::discriminant(d), match d { Disclosure::OpeningTail { skip, .. } => *skip, _ => 0 }).hash(&mut h);
+            acc.wrapping_add(h.finish())
+        });
+        let mut h = DefaultHasher::new(); (self.0.len(), sum).hash(&mut h); h.finish()
     }
 
-    /// Like [`Self::stamp`] for a prefix formed by concatenating `a`, `b`, and `c` without
-    /// allocating a temporary `String`.
+    /// Stamp of toggled keys starting with `prefix`.
+    pub fn stamp(&self, prefix: &str) -> u64 { self.stamp_parts(prefix, "", "") }
+
+    /// Like [`Self::stamp`] for concatenated `a + b + c` without allocating a temporary `String`.
     pub fn stamp_parts(&self, a: &str, b: &str, c: &str) -> u64 {
-        if self.0.is_empty() {
-            return 0;
-        }
+        if self.0.is_empty() { return 0; }
         use std::hash::{DefaultHasher, Hash, Hasher};
-        // The map has no order, so the sum of each one's hash.
-        self.0
-            .iter()
-            .filter(|(key, _)| {
-                key.strip_prefix(a)
-                    .and_then(|r| r.strip_prefix(b))
-                    .is_some_and(|r| r.starts_with(c))
-            })
+        self.0.iter()
+            .filter(|(k, _)| k.strip_prefix(a).and_then(|r| r.strip_prefix(b)).is_some_and(|r| r.starts_with(c)))
             .fold(0, |sum, (key, state)| {
                 let mut h = DefaultHasher::new();
                 (key, std::mem::discriminant(state)).hash(&mut h);

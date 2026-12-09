@@ -65,6 +65,12 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
 /// `window.bottom` / `window.right`) and unrelated sidebar/panel updates reuse the entire session
 /// subtree whole. Inside, `timeline-area` isolates `over_scroll` + `pills` + `timeline-fade` from
 /// composer keystrokes, and `timeline-fade` keeps activity-pill churn from rebuilding the timeline.
+///
+/// Stays `region_with` rather than `RetainedRegion`: Rune's retained splicer rejects subtrees
+/// containing `scroll`, `virtual_rows`, `growth`, `sticky`, `portal`, or `input` and requires
+/// fixed-footprint bounds with unchanged root state, whereas embedding a `RetainedRegion` here
+/// propagates `has_retained` onto enclosing caches and defeats `keeps_windows` / `same_root_el`
+/// flattened-node reuse on composer keystrokes (see also `header.rs`).
 pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, min_h_zero: bool, with_header: bool) -> El {
     // The column's width is a thread-local the composer reads too: set every build, even
     // when the region is reused or held.
