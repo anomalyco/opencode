@@ -57,7 +57,7 @@ const ExecuteFile = Schema.Struct({
 
 const ExecuteCall = Schema.Struct({
   tool: Schema.String,
-  status: Schema.Literals(["running", "completed", "error"]),
+  status: Schema.Literals(["running", "completed", "error", "interrupted"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   // The call's own metadata, so the app shows the row as it would the call made directly (an MCP App view, say).
   metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
@@ -515,7 +515,7 @@ export const suspend: (
       const bytes = CodeMode.toBytes(outcome.state)
       const suspendedSession = outcome.state.header.session?.suspended === true
       const isReplGroup = group.length > 1 && suspendedSession
-      const targets = isReplGroup ? group.filter(([id]) => CodeModeRepl.snapshotContainsRun(outcome.state, id)) : group
+      const targets = isReplGroup ? group.filter(([id]) => outcome.state.header.session?.runIds?.includes(id)) : group
       const writtenRuns: Array<readonly [string, LiveRun]> = []
       let failed = false
       for (const [id, entry] of targets) {
@@ -1129,9 +1129,10 @@ function progressHooks(
   const settle = (call: { readonly key: string }, result: CodeMode.CallResult) => {
     const index = keys.get(call.key)
     if (index === undefined) return Effect.void
+    const status = result.status === "success" ? "completed" : result.status === "interrupted" ? "interrupted" : "error"
     return record((items) => {
       if (index >= items.length) return
-      items[index] = { ...items[index], status: result.status === "success" ? "completed" : "error" }
+      items[index] = { ...items[index], status }
     })
   }
   return {

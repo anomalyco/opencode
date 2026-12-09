@@ -1263,16 +1263,14 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
     const itemPhase = messagePhase(item.phase)
     const phase = itemPhase === undefined && active ? state.message?.phase : itemPhase
     const parts: ReadonlyArray<unknown> = Array.isArray(item.content) ? item.content : []
-    const content: string[] = []
-    for (const part of parts) {
-      const decoded = Option.getOrUndefined(decodeMessagePart(part))
-      if (!decoded) continue
-      content.push(decoded.type === "output_text" ? decoded.text : decoded.refusal)
-    }
+    const decoded = parts.flatMap((part) => Option.toArray(decodeMessagePart(part)))
+    const content = decoded.map((part) => (part.type === "output_text" ? part.text : part.refusal))
     const text = content.length > 0 ? content.join("") : undefined
     const metadata = nativeMetadata(state, { itemId: item.id, ...(phase === undefined ? {} : { phase }) })
     const events: StreamEvent[] = []
-    const lifecycle = text ? Lifecycle.textStart(state.lifecycle, events, item.id, metadata) : state.lifecycle
+    const refused = decoded.some((part) => part.type === "refusal" && part.refusal !== "")
+    const started = refused ? Lifecycle.refused(state.lifecycle) : state.lifecycle
+    const lifecycle = text ? Lifecycle.textStart(started, events, item.id, metadata) : started
     return [
       {
         ...state,
@@ -1480,10 +1478,15 @@ export const step = (state: ParserState, event: NormalizedEvent) => {
     const value = event.type === "response.refusal.delta" ? event.delta : event.refusal
     if (event.item_id === undefined || typeof value !== "string")
       return ProviderShared.eventError(state.id, `${event.type} is malformed`)
+    // Only the active message's refusal reaches its text, as with `output_text`.
+    const refused =
+      state.message?.id === event.item_id && value !== ""
+        ? { ...state, lifecycle: Lifecycle.refused(state.lifecycle) }
+        : state
     return Effect.succeed(
       event.type === "response.refusal.delta"
-        ? onOutputTextDelta(state, event, event.item_id)
-        : onOutputTextDone(state, { ...event, text: value }, event.item_id),
+        ? onOutputTextDelta(refused, event, event.item_id)
+        : onOutputTextDone(refused, { ...event, text: value }, event.item_id),
     )
   }
   if (event.type === "response.reasoning.delta" || event.type === "response.reasoning_summary_text.delta") {

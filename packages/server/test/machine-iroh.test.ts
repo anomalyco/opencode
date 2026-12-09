@@ -192,12 +192,9 @@ const workerEndpoint = Effect.fnUntraced(function* (home: Endpoint, seed?: Uint8
     })
 })
 
+// Checks again after each turn of the event loop; a condition that never holds hangs until the test timeout.
 const until = Effect.fnUntraced(function* (condition: Effect.Effect<boolean>) {
-  const deadline = Date.now() + 10_000
-  while (!(yield* condition)) {
-    if (Date.now() > deadline) return yield* Effect.die(new Error("timed out"))
-    yield* Effect.sleep("10 millis")
-  }
+  while (!(yield* condition)) yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
 })
 
 // Online once the link's hello arrives, but the home's Iroh connection reports its paths a moment later, and the route

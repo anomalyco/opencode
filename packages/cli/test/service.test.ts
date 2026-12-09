@@ -446,11 +446,7 @@ test.concurrent("concurrent service processes elect one server", async () => {
     expect(new URL(info.url).port).toBe(String(port))
     expect((await Bun.file(config).json()).password).toBe(info.password)
     expect(await Bun.file(registration + ".lock").exists()).toBe(false)
-    expect(
-      await fetch(new URL("/api/info", info.url), {
-        headers: { authorization: "Basic " + btoa(`opencode:${info.password}`) },
-      }).then((response) => response.json()),
-    ).toMatchObject({
+    expect(await waitForReady(info)).toMatchObject({
       version: info.version,
       pid: info.pid,
       hostname: os.hostname(),
@@ -583,7 +579,9 @@ test.concurrent.each([
   30_000,
 )
 
-test.concurrent("the original managed service contender binds when the occupied port is released", async () => {
+// Not concurrent, like the next test: each waits 20s for its contender's first probes, which come only after a cold CLI
+// start, and the other service processes this file starts together slowed that start past 20s on a 4-vCPU Windows runner.
+test("the original managed service contender binds when the occupied port is released", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-bind-retry-"))
   const recognizing = Promise.withResolvers<void>()
   const requests: string[] = []
@@ -655,7 +653,7 @@ test.concurrent("the original managed service contender binds when the occupied 
 }, 45_000)
 
 
-test.concurrent("port contender recognizes an incumbent registered during the bind race", async () => {
+test("port contender recognizes an incumbent registered during the bind race", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-bind-race-"))
   const recognizing = Promise.withResolvers<void>()
   const requests = { count: 0 }
@@ -792,6 +790,21 @@ async function waitForInfo(file: string, accept: (info: Info) => boolean = () =>
     await Bun.sleep(50)
   }
   throw new Error("Timed out waiting for service registration")
+}
+
+// The registration is written once the port is bound, before the server has booted. Until then /api/info answers
+// 503 with only the version, pid, URLs and tmp path, so read the full info once it answers 200.
+async function waitForReady(info: Info) {
+  const deadline = Date.now() + 20_000
+  while (true) {
+    const response = await fetch(new URL("/api/info", info.url), {
+      headers: { authorization: "Basic " + btoa(`opencode:${info.password}`) },
+    }).catch(() => undefined)
+    if (response?.status === 200) return response.json()
+    if (Date.now() > deadline)
+      throw new Error(`Timed out waiting for the service to be ready (last status ${response?.status})`)
+    await Bun.sleep(50)
+  }
 }
 
 async function waitForFailed(info: Info) {

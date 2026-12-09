@@ -96,6 +96,8 @@ export type SessionStore = Language.SessionStore
 export type SessionBinding = Language.SessionBinding
 export type SessionBindingKind = Language.SessionBindingKind
 export type UnloadResult = Language.UnloadResult
+export type TrimOptions = Language.TrimOptions
+export type TrimResult = Language.TrimResult
 
 /** Options for `runtime.experimental.session`. */
 export type SessionOptions = ProgramOptions & {
@@ -130,6 +132,7 @@ export type Session<R = never> = {
   ) => Program<R, SnapshotError>
   readonly suspend: (options?: SuspendOptions) => Effect.Effect<Suspended, SuspendError>
   readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
+  readonly trim: (options?: TrimOptions) => Effect.Effect<TrimResult, SuspendError>
   readonly save: (options?: SuspendOptions) => Effect.Effect<Snapshot, SuspendError>
   readonly bindings: () => ReadonlyArray<SessionBinding>
 }
@@ -602,6 +605,7 @@ const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Ses
   },
   suspend: (options) => Effect.map(session.suspend(options), cloneSuspended),
   unload: (names) => session.unload(names),
+  trim: (options) => session.trim(options),
   save: (options) => session.save(options),
   bindings: () => session.bindings(),
 })
