@@ -146,24 +146,27 @@ describe("ai.video.start / OpenRouter", () => {
 })
 
 describe("ai.video.status / result / cancel / OpenRouter", () => {
-  it.effect("maps OpenRouter statuses, keeping unknown ones running", () =>
+  it.effect("maps OpenRouter statuses and fails unknown ones", () =>
     Effect.gen(function* () {
+      const read = (status: string) =>
+        ai.video.status(model, id).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id, status })))))
       const statuses = yield* Effect.forEach(
-        ["pending", "in_progress", "completed", "failed", "cancelled", "expired", "warming_up"],
-        (status) =>
-          ai.video
-            .status(model, id)
-            .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id, status }))))),
+        ["pending", "in_progress", "completed", "failed", "cancelled", "expired"],
+        read,
       )
-      expect(statuses).toEqual([
+      expect(
+        statuses.map((value) =>
+          value.status === "failed" ? { status: "failed", tag: value.error.reason._tag } : value,
+        ),
+      ).toEqual([
         { status: "running" },
         { status: "running" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
-        { status: "error", reason: "expired" },
-        { status: "running" },
+        { status: "failed", tag: "ProviderInternal" },
+        { status: "cancelled" },
+        { status: "expired" },
       ])
+      expect((yield* read("warming_up").pipe(Effect.flip)).reason._tag).toBe("InvalidProviderOutput")
     }),
   )
 
@@ -250,7 +253,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
   it.effect("fails a result read before the job finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(model, id).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.details).toEqual({ kind: "job-incomplete", state: "running", jobId: id })
       expect(error.message).toContain("has not finished")
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id, status: "in_progress" }))))),
   )
@@ -268,13 +271,13 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
     },
     {
       body: { status: "expired", error: "Job exceeded maximum time to live" },
-      tag: "InvalidRequest",
-      message: "OpenRouter Video job gen-vid-1-abc expired: Job exceeded maximum time to live",
+      tag: "JobIncomplete",
+      message: "OpenRouter Video generation gen-vid-1-abc expired: Job exceeded maximum time to live",
     },
     {
       body: { status: "cancelled", error: "Job was cancelled" },
-      tag: "InvalidRequest",
-      message: "OpenRouter Video job gen-vid-1-abc cancelled: Job was cancelled",
+      tag: "JobIncomplete",
+      message: "OpenRouter Video generation gen-vid-1-abc was cancelled: Job was cancelled",
     },
   ]) {
     it.effect(`fails the result of a job that ${terminal.body.status} with "${terminal.body.error}"`, () =>

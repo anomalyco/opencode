@@ -176,31 +176,37 @@ describe("MiniMax Video / H3 start", () => {
 // ---------------------------------------------------------------------------
 
 describe("MiniMax Video / H3 status, result and cancel", () => {
-  it.effect("reads statuses from a JSON round-tripped token and keeps unknown ones running", () =>
+  it.effect("reads statuses from a JSON round-tripped token and fails unknown ones", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const raw: unknown = id
-      const statuses = yield* Effect.forEach(
-        ["queued", "running", "succeeded", "failed", "cancelled", "warming_up", "constructor"],
-        (status) =>
-          ai.video
-            .status(h3, raw)
-            .pipe(
-              Effect.provide(
-                layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, task({ status }))))),
-              ),
+      const statuses = yield* Effect.forEach(["queued", "running", "succeeded", "failed", "cancelled"], (status) =>
+        ai.video
+          .status(h3, raw)
+          .pipe(
+            Effect.provide(
+              layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, task({ status }))))),
             ),
+          ),
       )
-      expect(statuses).toEqual([
+      expect(
+        statuses.map((value) =>
+          value.status === "failed" ? { status: "failed", tag: value.error.reason._tag } : value,
+        ),
+      ).toEqual([
         { status: "running" },
         { status: "running" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
-        { status: "running" },
-        { status: "running" },
+        { status: "failed", tag: "ProviderInternal" },
+        { status: "cancelled" },
       ])
       expect(calls[0].url).toBe("https://minimax.test/v2/query/video_generation/task_1")
+      const unknown = yield* Effect.forEach(["warming_up", "constructor"], (status) =>
+        ai.video
+          .status(h3, raw)
+          .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, task({ status })))))),
+      )
+      expect(unknown.map((error) => error.reason._tag)).toEqual(["InvalidProviderOutput", "InvalidProviderOutput"])
     }),
   )
 
@@ -236,7 +242,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
   it.effect("fails a result read before the task finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(h3, id).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toContain("has not finished")
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, task({ status: "running" })))))),
   )
@@ -272,8 +278,8 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
     },
     {
       body: task({ status: "cancelled" }),
-      tag: "InvalidRequest",
-      message: "MiniMax Video task task_1 was cancelled",
+      tag: "JobIncomplete",
+      message: "MiniMax Video generation task_1 was cancelled",
     },
     {
       body: task({ status: "succeeded" }),

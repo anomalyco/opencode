@@ -24,6 +24,7 @@ export type Checks = [
       | "network"
       | "unsupported"
       | "output-limit"
+      | "job-incomplete"
     >
   }>,
 ]
@@ -64,6 +65,8 @@ export const narrowing = (details: AIErrorDetails) => {
       return [details.operation]
     case "output-limit":
       return [details.partial, details.maxTokens]
+    case "job-incomplete":
+      return [details.state, details.jobId]
     default: {
       const exhaustive: never = details
       return exhaustive

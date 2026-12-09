@@ -82,6 +82,7 @@ export {
   InvalidProviderOutputError,
   UnknownProviderError,
   TimeoutError,
+  JobIncompleteError,
   AIErrorReason,
   AIError,
 } from "./schema/index.js"
@@ -177,7 +178,14 @@ export type {
   EmbeddingValueInput,
 } from "./embedding.js"
 export { SpeechEvent, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
-export type { SpeechFormat, SpeechModel, SpeechModelOptions, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
+export type {
+  SpeechFormat,
+  SpeechModel,
+  SpeechModelOptions,
+  SpeechOptions,
+  SpeechRequest,
+  SpeechRequestInput,
+} from "./speech.js"
 export {
   TranscriptionEvent,
   TranscriptionModelSchema,
@@ -200,7 +208,7 @@ export type { Model } from "./model.js"
 export type { CompactionCapability } from "./api.js"
 export type { AuthSource } from "./auth-source.js"
 export { Secret } from "./secret.js"
-export type { JobOptions, Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
+export type { JobOptions, Status as GenerationStatus } from "./generation.js"
 export type {
   ExecutableTool,
   Tool,

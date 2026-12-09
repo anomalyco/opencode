@@ -355,6 +355,8 @@ const providerFailure = {
   Timeout: "provider",
   // `runText` calls `generate`, not `ai.text`, so it never sees a cut-off answer.
   AnswerCutOff: "provider",
+  // A video job that is still running, or was cancelled or expired, has no output to return.
+  JobIncomplete: "provider",
 } satisfies Record<Exclude<AIError["reason"]["_tag"], "UnsupportedOperation">, typeof ProviderFailure.Type>
 
 function providerError(ref: Model.Ref, error: AIError) {

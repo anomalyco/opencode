@@ -173,7 +173,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
     exchange: Exchange,
     execute: Execute,
   ): GenerationRoute<Response> => {
-    // Only the GET exchange retries: a decoded terminal failure (`output.ended`) can be a `ProviderInternal` too, and
+    // Only the GET exchange retries: a decoded terminal failure (`output.failed`) can be a `ProviderInternal` too, and
     // re-reading it would spin until the caller's deadline.
     const get = (path: string) =>
       transport.call("GET", path, exchange, execute).pipe(
@@ -356,7 +356,11 @@ const makeTransport = <Request extends MediaRequest>(
       execute: Execute,
     ) {
       yield* rejectUnsupported(input.protocol.id, input.protocol.provider, request, protocol.unsupported)
-      const http = mergeTransport({ http: { headers: input.headers, query: input.query } }, request.model.transport, request).http
+      const http = mergeTransport(
+        { http: { headers: input.headers, query: input.query } },
+        request.model.transport,
+        request,
+      ).http
       const timeout = http?.timeout
       const exchange = { http: { ...http, fetch: request.http?.fetch } }
       const native = mergeNativeOptions(request.model.native, request.native)

@@ -2,7 +2,7 @@ import path from "node:path"
 import { expect, test } from "bun:test"
 import { Duration, Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import type { VideoStatus } from "@opencode/ai/effect"
+import { AIError, ContentPolicyError, type VideoStatus } from "@opencode/ai/effect"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Watcher } from "@opencode/core/filesystem/watcher"
@@ -12,7 +12,7 @@ import { KV } from "@opencode/core/kv"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { SessionSchema } from "@opencode/core/session/schema"
-import { VideoID, type VideoJob } from "@opencode/schema/generate"
+import { type VideoError, VideoID, type VideoJob } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -152,6 +152,38 @@ it.effect("waits for a job to finish and cancels a running one", () =>
       expect(yield* generations.wait(VideoID.create()).pipe(Effect.flip)).toMatchObject({
         _tag: "VideoGeneration.NotFoundError",
       })
+    }).pipe(Effect.provide(app(dir, state)))
+  }),
+)
+
+it.effect("records a failed, cancelled or expired job with the provider's reason", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-generation-")).path
+    const state = provider()
+    const rows: ReadonlyArray<readonly [VideoStatus, Omit<VideoError, "id">]> = [
+      [
+        {
+          status: "failed",
+          error: new AIError({ reason: new ContentPolicyError({ message: "The provider withheld the video" }) }),
+        },
+        { status: "error", reason: "failed", error: "The provider withheld the video" },
+      ],
+      [
+        { status: "cancelled" },
+        { status: "error", reason: "cancelled", error: "The provider reported the job as cancelled" },
+      ],
+      [
+        { status: "expired" },
+        { status: "error", reason: "expired", error: "The provider reported the job as expired" },
+      ],
+    ]
+    yield* Effect.gen(function* () {
+      const generations = yield* VideoGeneration.Service
+      for (const [status, expected] of rows) {
+        const job = yield* generations.start({ model, prompt: "a cat" })
+        state.status.set(`remote_${state.submitted}`, status)
+        expect(yield* settled(job.id)).toEqual({ id: job.id, ...expected })
+      }
     }).pipe(Effect.provide(app(dir, state)))
   }),
 )

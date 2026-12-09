@@ -244,6 +244,7 @@ try {
 | `timeout`           | A request, response or caller-supplied deadline elapsed                                | `timeoutMs`                      |
 | `network`           | The connection failed                                                                  | `code`, such as `"ECONNRESET"`   |
 | `unsupported`       | The model's route does not implement the operation; detected before any request        | `operation`                      |
+| `job-incomplete`    | `result` read a queued job that is still running, or was cancelled or expired          | `state`, `jobId`                 |
 
 `status` is absent when the provider reported the failure mid-stream rather than in a failed response. `error.status`,
 `error.code` and `error.retryAfterMs` read the same values without narrowing. `error.message` is the provider's or
@@ -509,8 +510,8 @@ const [refund, department] = response.answers
 `input` is a JSON object or an ordered list of `text`, `json` and `media` parts. Answers come back in question order.
 A `predicate` can say what counts as true and as false with `criteria: { true, false }`; hosts without a criteria field
 read them appended to the instructions.
-A question the host declines is `{ name, type: "error", reason, message? }`, with `reason` such as `"refusal"`; the
-other answers still come back.
+A question the host declines is `{ name, type: "error", reason, raw?, message? }`, with `reason` `"refusal"`, or
+`"unknown"` with the host's own reason in `raw`; the other answers still come back.
 `response.usage` has `inputTokens`, `outputTokens`, `totalTokens` and the host's reported `cost` when it sends one;
 the host's raw usage stays in `native`.
 Media goes wherever the host reads it, and a kind the host has no place for fails the call. Host-specific fields go in
@@ -1225,7 +1226,7 @@ The hosted result is represented as a provider-executed tool call and a tool res
 `ai.image.generate` and `ai.image.stream` poll a queued image route for you. To manage the job yourself, use the same
 calls as video: `start` submits it and returns `{ id }` at once, the provider's job ID as a string you can store and
 read back from another process, and `status`, `result` and `cancel` take the model and that `id`. `status` is one read;
-`result` fails with an `InvalidRequest` reason while the job is still running; `cancel` fails with an
+`result` fails with a `job-incomplete` error while the job is still running; `cancel` fails with an
 `UnsupportedOperation` reason when the provider has no cancel endpoint. No shipped image route is queued yet, so on
 every image model today all four fail with an `UnsupportedOperation` reason before sending anything.
 
@@ -1273,8 +1274,8 @@ const program = Effect.gen(function* () {
   job.id // the provider's job ID: store it with the provider and model ID
 
   const status = yield* ai.video.status(model, job.id)
-  status.status // "running" | "completed" | "error"
-  if (status.status === "error") status.reason // "failed" | "cancelled" | "expired"
+  status.status // "running" | "completed" | "failed" | "cancelled" | "expired"
+  if (status.status === "failed") status.error // the AIError `result` fails with
   if (status.status === "running") status.progress // 0..1, only when the provider reports it
 
   const response = yield* ai.video.result(model, job.id)
@@ -1293,8 +1294,10 @@ may reject, like an unsupported duration or too many references, go to the provi
 `Media.image(...)`, which rejects assets known to be video, audio or documents; URLs and provider file references
 whose type isn't stated are sent and checked by the provider. `references` take any kind.
 
-`status` is one read; `result` fails with an `InvalidRequest` reason when the job hasn't finished, and with the
-provider's reason (and terminal document on `reason.body`) when it failed, was cancelled or expired. Moderation
+`status` is one read, and fails with an `InvalidProviderOutput` reason on a job state the provider never documented
+rather than reporting it as running. `result` fails with a `job-incomplete` error (`details.state` is `running`,
+`cancelled` or `expired`) when the job has no output, and with the provider's reason (and terminal document on
+`reason.body`) when it failed, the same error a `failed` status carries. Moderation
 outcomes (xAI `respect_moderation`) fail with a `ContentPolicy` reason when no video comes back. Status and result reads
 retry transient failures (rate limits, provider 5xx, network errors) with backoff that honors `retry-after`; `start`
 and `cancel` never retry. `cancel` fails with an `UnsupportedOperation` reason on providers without a cancel endpoint,

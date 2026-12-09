@@ -243,22 +243,24 @@ describe("ai.video.status / result / cancel / Seedance", () => {
     }),
   )
 
-  it.effect("maps every documented status and keeps unknown ones running", () =>
+  it.effect("maps every documented status and fails unknown ones", () =>
     Effect.gen(function* () {
-      const raw = ["queued", "running", "succeeded", "failed", "cancelled", "expired", "paused", "constructor"]
-      const statuses = yield* Effect.forEach(raw, (status) =>
-        ai.video.status(model, id).pipe(Effect.provide(reply({ id: "cgt-1", status }))),
-      )
-      expect(statuses).toEqual([
+      const read = (status: string) => ai.video.status(model, id).pipe(Effect.provide(reply({ id: "cgt-1", status })))
+      const statuses = yield* Effect.forEach(["queued", "running", "succeeded", "failed", "cancelled", "expired"], read)
+      expect(
+        statuses.map((value) =>
+          value.status === "failed" ? { status: "failed", tag: value.error.reason._tag } : value,
+        ),
+      ).toEqual([
         { status: "running" },
         { status: "running" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
-        { status: "error", reason: "expired" },
-        { status: "running" },
-        { status: "running" },
+        { status: "failed", tag: "ProviderInternal" },
+        { status: "cancelled" },
+        { status: "expired" },
       ])
+      const unknown = yield* Effect.forEach(["paused", "constructor"], (status) => read(status).pipe(Effect.flip))
+      expect(unknown.map((error) => error.reason._tag)).toEqual(["InvalidProviderOutput", "InvalidProviderOutput"])
     }),
   )
 
@@ -326,7 +328,7 @@ describe("ai.video.status / result / cancel / Seedance", () => {
       const errors = yield* Effect.forEach(["queued", "running"], (status) =>
         ai.video.result(model, id).pipe(Effect.flip, Effect.provide(reply({ id: "cgt-1", status }))),
       )
-      expect(errors.map((error) => error.reason._tag)).toEqual(["InvalidRequest", "InvalidRequest"])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["JobIncomplete", "JobIncomplete"])
       expect(errors[0].message).toBe(
         "Seedance Video generation cgt-1 has not finished; await it before reading the result",
       )
@@ -379,8 +381,8 @@ describe("ai.video.status / result / cancel / Seedance", () => {
       tag: "ContentPolicy",
       message: "Seedance Video generation failed (InputImageSensitiveContentDetected.PrivacyInformation): Real person.",
     },
-    { body: { status: "cancelled" }, tag: "InvalidRequest", message: "Seedance Video task cgt-1 was cancelled" },
-    { body: { status: "expired" }, tag: "InvalidRequest", message: "Seedance Video task cgt-1 expired" },
+    { body: { status: "cancelled" }, tag: "JobIncomplete", message: "Seedance Video generation cgt-1 was cancelled" },
+    { body: { status: "expired" }, tag: "JobIncomplete", message: "Seedance Video generation cgt-1 expired" },
     {
       body: { status: "succeeded", content: {} },
       tag: "InvalidProviderOutput",

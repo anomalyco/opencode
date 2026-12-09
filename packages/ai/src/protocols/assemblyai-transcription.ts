@@ -128,21 +128,25 @@ const fromRequest = Effect.fn("AssemblyAITranscription.fromRequest")(function* (
 
 const decodeTranscript = route.decodeJson(Transcript)
 
+type Output = Effect.Success<ReturnType<typeof decodeTranscript>>
+
+const jobStatus = (output: Output) =>
+  output.status(STATUS, output.value.status, () => {
+    const error = output.value.error ?? undefined
+    return output.failed(`${route.name} transcription failed${error === undefined ? "" : `: ${error}`}`)
+  })
+
 const decodeStart = Effect.fn("AssemblyAITranscription.decodeStart")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeTranscript(response)
-  return {
-    token: output.value.id,
-    status: MediaProtocol.status(STATUS, output.value.status),
-  }
+  return { token: output.value.id, status: yield* jobStatus(output) }
 })
 
 const decodeStatus = Effect.fn("AssemblyAITranscription.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
-  const output = yield* decodeTranscript(response)
-  return MediaProtocol.status(STATUS, output.value.status)
+  return yield* jobStatus(yield* decodeTranscript(response))
 })
 
 const seconds = (milliseconds: number) => milliseconds / 1000
@@ -153,11 +157,8 @@ const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function*
 ) {
   const output = yield* decodeTranscript(response)
   const transcript = output.value
-  const status = MediaProtocol.state(STATUS, transcript.status)
-  const error = transcript.error ?? undefined
-  if (status === "failed")
-    return yield* output.ended("failed", `${route.name} transcription failed${error === undefined ? "" : `: ${error}`}`)
-  if (status !== "completed") return yield* output.pending(context.token)
+  const status = yield* jobStatus(output)
+  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const duration = transcript.audio_duration ?? undefined
   return new TranscriptionResponse({
     text: transcript.text ?? "",

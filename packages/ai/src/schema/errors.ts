@@ -158,6 +158,19 @@ export class AnswerCutOffError extends Schema.TaggedError<AnswerCutOffError>("AI
   maxTokens: Schema.optional(Schema.Number),
 }) {}
 
+/**
+ * `result()` read a queued job that has no output: still `running`, or `cancelled` or `expired` on the provider's side.
+ * A job that `failed` reports the provider's own failure instead.
+ */
+export class JobIncompleteError extends Schema.TaggedError<JobIncompleteError>("AI.Error.JobIncomplete")(
+  "JobIncomplete",
+  {
+    ...ReasonFields,
+    state: Schema.Literals(["running", "cancelled", "expired"]),
+    jobId: Schema.String,
+  },
+) {}
+
 export const AIErrorReason = Schema.Union([
   InvalidRequestError,
   UnsupportedOperationError,
@@ -171,6 +184,7 @@ export const AIErrorReason = Schema.Union([
   UnknownProviderError,
   TimeoutError,
   AnswerCutOffError,
+  JobIncompleteError,
 ]).pipe(Schema.toTaggedUnion("_tag"))
 export type AIErrorReason = Schema.Schema.Type<typeof AIErrorReason>
 
@@ -212,6 +226,7 @@ interface RetryAfter {
  * - `provider`: the provider failed: a server error, an overload, malformed output or an unrecognized error.
  * - `timeout`: a request, response or caller-supplied deadline elapsed. `network`: the connection failed.
  * - `unsupported`: the model's route does not implement the operation; detected before any request.
+ * - `job-incomplete`: `result()` read a queued job that is still `running`, or was `cancelled` or `expired`.
  */
 export type AIErrorDetails =
   | ({ readonly kind: "rate-limit" } & ProviderReport & RetryAfter)
@@ -232,6 +247,7 @@ export type AIErrorDetails =
       readonly code?: string
     }
   | { readonly kind: "unsupported"; readonly operation: string }
+  | { readonly kind: "job-incomplete"; readonly state: "running" | "cancelled" | "expired"; readonly jobId: string }
 
 export type AIErrorKind = AIErrorDetails["kind"]
 
@@ -325,6 +341,8 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
         if (reason.stop === "output-limit") return { kind: "output-limit", ...cutOff, maxTokens: reason.maxTokens }
         return { kind: "content-filter", ...report, ...cutOff }
       }
+      case "JobIncomplete":
+        return { kind: "job-incomplete", state: reason.state, jobId: reason.jobId }
       default: {
         const exhaustive: never = reason
         return exhaustive
@@ -363,6 +381,7 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
       case "UnsupportedOperation":
       case "Timeout":
       case "AnswerCutOff":
+      case "JobIncomplete":
         return false
       default: {
         const exhaustive: never = this.reason

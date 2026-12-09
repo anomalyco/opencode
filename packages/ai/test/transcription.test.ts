@@ -408,7 +408,10 @@ describe("Transcription", () => {
         expect(yield* Transcription.status(assemblyai, job.id)).toEqual({ status: "running" })
         expect(yield* Transcription.status(assemblyai, job.id)).toEqual({ status: "running" })
         const response = yield* Transcription.result(assemblyai, job.id)
-        expect(yield* Transcription.status(assemblyai, "tr_2")).toEqual({ status: "error", reason: "failed" })
+        const status = yield* Transcription.status(assemblyai, "tr_2")
+        expect(status.status === "failed" ? status.error.message : status).toBe(
+          "AssemblyAI transcription failed: Audio file could not be decoded",
+        )
         const failure = yield* Transcription.result(assemblyai, "tr_2").pipe(Effect.flip)
         return { response, failure }
       }).pipe(
@@ -624,7 +627,7 @@ describe("Transcription", () => {
   it.effect("rejects reading an AssemblyAI result before the transcript finishes", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.result(assemblyai, "tr_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.details).toEqual({ kind: "job-incomplete", state: "running", jobId: "tr_1" })
       expect(error.message).toBe("AssemblyAI generation tr_1 has not finished; await it before reading the result")
       expect(error.reason.body).toBe(JSON.stringify({ id: "tr_1", status: "processing" }))
       expect(error.reason.http?.status).toBe(200)
