@@ -2740,7 +2740,7 @@ test("Go usage limit restores the prompt and explains the limit with its reset t
 
 async function goNoticeFrame(
   error: { type: string; message: string; status: number; body: unknown; retryAfterMs?: number },
-  options: { goNotices: boolean; until: string },
+  options: { goNotices: boolean; until: string; providerID?: string },
 ) {
   await using state = await tmpdir()
   const session = {
@@ -2763,6 +2763,14 @@ async function goNoticeFrame(
           location: { directory, project: { id: "proj_test", directory, canonical: directory } },
           data: options.goNotices ? { go_notices: true } : {},
         })
+      if (url.pathname === "/api/provider")
+        return json({
+          location: { directory, project: { id: "proj_test", directory, canonical: directory } },
+          data: [
+            { id: "opencode-go", integrationID: "opencode", name: "OpenCode Go" },
+            { id: "acme", name: "Acme" },
+          ],
+        })
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
       if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
       if (url.pathname === `/api/session/${session.id}/message`)
@@ -2772,7 +2780,7 @@ async function goNoticeFrame(
               id: "msg_go_assistant",
               type: "assistant",
               agent: "build",
-              model: { id: "glm-5-go", providerID: "opencode-go" },
+              model: { id: "glm-5-go", providerID: options.providerID ?? "opencode-go" },
               content: [],
               time: { created: 2 },
             },
@@ -2846,6 +2854,9 @@ test("a Go usage limit on Go links Use balance and Go Plus from the gateway's me
   expect(frame).toContain("Turn on Use balance:")
   expect(frame).toContain(`${goPage}?use_balance=1`)
   expect(frame).toContain(`${goPage}?upgrade=1`)
+  // A blank line keeps each step's label with its own link.
+  const rows = frame.split("\n").map((row) => row.trim())
+  expect(rows[rows.findIndex((row) => row.includes("Upgrade to Go Plus:")) - 1]).toBe("┃")
   expect(frame).not.toContain("Error:")
 })
 
@@ -2887,6 +2898,19 @@ test("an empty balance behind Use balance links Add balance", async () => {
   expect(frame).toContain("Your balance has run out.")
   expect(frame).toContain(billing)
   expect(frame).not.toContain("Error:")
+})
+
+test("another provider's 402 never reads as Go's empty balance", async () => {
+  const frame = await goNoticeFrame(
+    goEmptyBalance({
+      workspace: "wrk_go",
+      source: "go_balance",
+      action: { kind: "add_balance", url: "https://opencode.ai/console/wrk_go/billing?credits=1" },
+    }),
+    { goNotices: true, until: "Error:", providerID: "acme" },
+  )
+  expect(frame).not.toContain("OpenCode Go limit used up")
+  expect(frame).not.toContain("Add balance:")
 })
 
 test("a member at an empty balance hears an owner or admin can add balance", async () => {
@@ -3166,3 +3190,4 @@ test.each([100])(
   },
   15_000,
 )
+

@@ -58,6 +58,8 @@ export function useUsageLimits() {
     /** The workspace's Go allowance, shown at the top of `/usage`. */
     go: () => info()?.go,
     served: (providerID: string) => servedByConsole(providers().get(providerID)),
+    /** Whether OpenCode Console serves the provider, Go included. */
+    fromConsole: (providerID: string) => providers().get(providerID)?.integrationID === "opencode",
     /** A paid model OpenCode Console serves without any limit on it. */
     unlimited: (model: ModelInfo) =>
       Boolean(info()) &&
@@ -299,7 +301,7 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
     const name =
       limits.models().find((item) => item.providerID === value.model.providerID && item.id === value.model.id)?.name ??
       value.model.id
-    const go = goNotice(error, resets, limits.goNotices())
+    const go = goNotice(error, resets, limits.goNotices(), limits.fromConsole(value.model.providerID))
     if (go) return { ...go, key: shortcut() ?? "/models" }
     if (error.type === "provider.go-limit")
       return {
@@ -330,9 +332,15 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
  * steps OpenCode Console offers in its metadata. Without an offered step it is left to the notice or error line shown
  * before, except that a limit or empty balance names who can take the step.
  */
-function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: string, enabled: boolean) {
+function goNotice(
+  error: NonNullable<SessionMessageAssistant["error"]>,
+  resets: string,
+  enabled: boolean,
+  fromConsole: boolean,
+) {
   if (!enabled) return
-  const funding = error.status === 402
+  // Any provider can answer 402 with a body, so only OpenCode Console's own gets Go's wording.
+  const funding = error.status === 402 && fromConsole
   if (!funding && error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
   const refusal = GoRefusal.decode(error.response?.body)
   if (!refusal) return
@@ -429,13 +437,13 @@ export function UsageLimitNotice(props: {
       <Show when={props.notice.links?.length}>
         <box paddingTop={1}>
           <For each={props.notice.links}>
-            {(link) => (
-              <>
+            {(link, index) => (
+              <box paddingTop={index() > 0 ? 1 : 0}>
                 <text fg={theme.text.muted} wrapMode="word">
                   {link.label}
                 </text>
                 <Link href={link.href} fg={theme.text.base} />
-              </>
+              </box>
             )}
           </For>
         </box>
