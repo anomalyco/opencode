@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use rune_kit::diff::Side;
-use rune_kit::syntax::{Highlight, LineStatus, Paint, SyntaxSession};
+use rune_kit::syntax::{Highlight, LineStatus, Paint, Syntax, SyntaxSession};
 
 pub use pool::{
     SYNTAX_POOL_ACTIVE_SWEEP_BYTES, SYNTAX_POOL_MAX_BYTES, SYNTAX_POOL_MAX_SESSIONS,
@@ -137,15 +137,102 @@ impl Drop for SessionLease {
     }
 }
 
+const EXTRA_PAINT_BIT: u32 = 1 << 31;
+
+const SYNTAX_TABLE: [Syntax; 17] = [
+    Syntax::Keyword,
+    Syntax::String,
+    Syntax::Number,
+    Syntax::Comment,
+    Syntax::Type,
+    Syntax::Function,
+    Syntax::Property,
+    Syntax::Punctuation,
+    Syntax::Inserted,
+    Syntax::Deleted,
+    Syntax::Parameter,
+    Syntax::Heading,
+    Syntax::Link,
+    Syntax::Operator,
+    Syntax::Regex,
+    Syntax::Attribute,
+    Syntax::Variable,
+];
+
+const fn encode_syntax(kind: Syntax) -> Option<u32> {
+    Some(match kind {
+        Syntax::Keyword => 0,
+        Syntax::String => 1,
+        Syntax::Number => 2,
+        Syntax::Comment => 3,
+        Syntax::Type => 4,
+        Syntax::Function => 5,
+        Syntax::Property => 6,
+        Syntax::Punctuation => 7,
+        Syntax::Inserted => 8,
+        Syntax::Deleted => 9,
+        Syntax::Parameter => 10,
+        Syntax::Heading => 11,
+        Syntax::Link => 12,
+        Syntax::Operator => 13,
+        Syntax::Regex => 14,
+        Syntax::Attribute => 15,
+        Syntax::Variable => 16,
+        _ => return None,
+    })
+}
+
+fn paint_bit_eq(a: Paint, b: Paint) -> bool {
+    match (a, b) {
+        (Paint::Kind(x), Paint::Kind(y)) => x == y,
+        (Paint::Color(x), Paint::Color(y)) => {
+            [x.r, x.g, x.b, x.a].map(f32::to_bits) == [y.r, y.g, y.b, y.a].map(f32::to_bits)
+        }
+        _ => false,
+    }
+}
+
+fn encode_paint(paint: Paint, extra: &mut Vec<Paint>) -> u32 {
+    if let Paint::Kind(k) = paint
+        && let Some(tag) = encode_syntax(k)
+    {
+        return tag;
+    }
+    if let Some(pos) = extra.iter().position(|&p| paint_bit_eq(p, paint)) {
+        return EXTRA_PAINT_BIT | (pos as u32);
+    }
+    debug_assert!(extra.len() < EXTRA_PAINT_BIT as usize);
+    let idx = extra.len() as u32;
+    extra.push(paint);
+    EXTRA_PAINT_BIT | idx
+}
+
+/// Compact token highlight inside a [`HighlightChunk`]: line-relative byte offset/length plus a
+/// tagged [`Paint`] (`12 B` vs `40 B` for `(Range<usize>, Paint)` on 64-bit, `-70%`).
+///
+/// High bit unset encodes a built-in [`Syntax`] discriminant via [`SYNTAX_TABLE`]; high bit set
+/// indexes `HighlightChunk::extra` so custom linear-sRGB `f32` `Paint::Color` values and future
+/// `Syntax` variants preserve exact bit equality without bloating common token runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PackedSpan {
+    start: u32,
+    len: u32,
+    paint: u32,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<PackedSpan>() == 12);
+
 /// Cached highlight chunk (128 lines for viewers, or a full inline snippet) extracted from a
 /// [`SyntaxSession`].
 ///
-/// Spans in `hl` are already line-relative `(Range<usize>, Paint)` runs ordered and adjacent-merged
-/// by `SyntaxSession::line_highlights_into`; `starts` holds `line_count + 1` slice indices into
-/// `hl` for O(1) lookup without binary search or byte-offset shifting.
+/// Spans in `hl` are already line-relative [`PackedSpan`] runs ordered and adjacent-merged by
+/// `SyntaxSession::line_highlights_into`; `starts` holds `line_count + 1` slice indices into `hl`
+/// for O(1) lookup without binary search or byte-offset shifting.
 pub struct HighlightChunk {
     starts: Box<[u32]>,
-    hl: Box<[Highlight]>,
+    hl: Box<[PackedSpan]>,
+    extra: Box<[Paint]>,
     line_hashes: Box<[u64]>,
     pending: bool,
 }
@@ -181,6 +268,7 @@ impl HighlightChunk {
         Arc::new(Self {
             starts: vec![0u32; line_count.saturating_add(1)].into_boxed_slice(),
             hl: Box::new([]),
+            extra: Box::new([]),
             line_hashes: vec![blank_hash; line_count].into_boxed_slice(),
             pending,
         })
@@ -219,6 +307,7 @@ impl HighlightChunk {
         let count = (last - first) as usize + 1;
         let mut starts = Vec::with_capacity(count + 1);
         let mut hl = Vec::new();
+        let mut extra = Vec::new();
         let mut line_hashes = Vec::with_capacity(count);
         let mut scratch = Vec::new();
         let mut pending = false;
@@ -236,13 +325,25 @@ impl HighlightChunk {
             if use_fallback && let Some(prev) = fallback {
                 let prev_runs = prev.line_slice(offset);
                 if !prev_runs.is_empty() {
-                    hl.extend_from_slice(prev_runs);
+                    if prev.extra.is_empty() {
+                        hl.extend_from_slice(prev_runs);
+                    } else {
+                        hl.extend(prev_runs.iter().map(|&s| PackedSpan {
+                            start: s.start,
+                            len: s.len,
+                            paint: encode_paint(prev.decode_paint(s.paint), &mut extra),
+                        }));
+                    }
                     line_hashes.push(prev.line_hash(offset));
                     continue;
                 }
             }
             if !scratch.is_empty() {
-                hl.extend_from_slice(&scratch);
+                hl.extend(scratch.iter().filter_map(|(r, paint)| {
+                    let start = u32::try_from(r.start).ok()?;
+                    let len = u32::try_from(r.end.saturating_sub(r.start)).ok()?;
+                    Some(PackedSpan { start, len, paint: encode_paint(*paint, &mut extra) })
+                }));
             }
             line_hashes.push(hash_line_runs(&scratch));
         }
@@ -250,12 +351,21 @@ impl HighlightChunk {
         Arc::new(Self {
             starts: starts.into_boxed_slice(),
             hl: hl.into_boxed_slice(),
+            extra: extra.into_boxed_slice(),
             line_hashes: line_hashes.into_boxed_slice(),
             pending,
         })
     }
 
-    fn line_slice(&self, offset: usize) -> &[Highlight] {
+    fn decode_paint(&self, tag: u32) -> Paint {
+        if tag & EXTRA_PAINT_BIT != 0 {
+            self.extra[(tag & !EXTRA_PAINT_BIT) as usize]
+        } else {
+            Paint::Kind(SYNTAX_TABLE[tag as usize])
+        }
+    }
+
+    fn line_slice(&self, offset: usize) -> &[PackedSpan] {
         let (Some(&a), Some(&b)) = (self.starts.get(offset), self.starts.get(offset + 1)) else {
             return &[];
         };
@@ -285,6 +395,7 @@ impl HighlightChunk {
         Arc::new(Self {
             starts: self.starts.clone(),
             hl: self.hl.clone(),
+            extra: self.extra.clone(),
             line_hashes: self.line_hashes.clone(),
             pending: true,
         })
@@ -304,13 +415,20 @@ impl HighlightChunk {
     /// Approximate heap bytes owned by this highlight chunk.
     pub fn estimated_bytes(&self) -> usize {
         self.starts.len() * std::mem::size_of::<u32>()
-            + self.hl.len() * std::mem::size_of::<Highlight>()
+            + self.hl.len() * std::mem::size_of::<PackedSpan>()
+            + self.extra.len() * std::mem::size_of::<Paint>()
             + self.line_hashes.len() * std::mem::size_of::<u64>()
     }
 
     /// Token highlights within `offset` (`0..CHUNK_LINES`), already at line-local byte offsets.
     pub fn line_highlights(&self, offset: usize) -> Vec<Highlight> {
-        self.line_slice(offset).to_vec()
+        self.line_slice(offset)
+            .iter()
+            .map(|&s| {
+                let start = s.start as usize;
+                (start..start.saturating_add(s.len as usize), self.decode_paint(s.paint))
+            })
+            .collect()
     }
 }
 

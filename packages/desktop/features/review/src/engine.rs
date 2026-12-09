@@ -566,26 +566,24 @@ fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDiffs) -> (boo
         let no_git = fetched.no_git || (vcs.as_ref().is_some_and(|v| v.lacks_provider) && prepared.count == 0);
         let cache_key = (!fetched.server_base.is_empty()).then(|| ReviewCacheKey::for_target(&fetched.server_base, &fetched.directory, &fetched.session_id, fetched.mode));
         // Only skip replacing an unchanged cache entry for per-session `Turn` keys; shared `Vcs`
-        // keys always take the freshly built `cache_files` so another session's stale diff is never kept.
+        // keys always update the shared `Rc` entry so another session's stale diff is never kept.
         let skip_unchanged_cache = matches!(&cache_key, Some(k @ ReviewCacheKey::Turn { .. }) if review.cache.contains_key(k));
         review.session_seq = review.session_seq.wrapping_add(1);
-        let use_seq = review.session_seq;
-        let sr = review.sessions.entry(fetched.session_id.clone()).or_default();
-        sr.last_used = use_seq;
-        if sr.mode != fetched.mode {
-            opencode_code_view::prepared::drop_off_ui(prepared);
-            return (false, None);
-        }
-        let applied = sr.apply_prepared(
-            prepared,
-            (fetched.mode, fetched.revision, no_git, cache_key.is_some(), skip_unchanged_cache),
-            (branch_current, branch_default),
-            (diff_mode, expand_mode, wrap),
-        );
-        let file_count = sr.diffs.files().len();
+        let (applied, file_count) = {
+            let ReviewPane { sessions, cache, session_seq, .. } = review;
+            let sr = sessions.entry(fetched.session_id.clone()).or_default();
+            sr.last_used = *session_seq;
+            if sr.mode != fetched.mode {
+                opencode_code_view::prepared::drop_off_ui(prepared);
+                return (false, None);
+            }
+            let existing = cache_key.as_ref().and_then(|k| cache.get(k));
+            let applied = sr.apply_prepared(prepared, (fetched.mode, fetched.revision, no_git, cache_key.is_some(), skip_unchanged_cache), (branch_current, branch_default), (diff_mode, expand_mode, wrap), existing);
+            (applied, sr.diffs.files().len())
+        };
         if let Some(key) = cache_key {
             if let Some(entry) = applied.cache { review.store_cache(key, entry); }
-            else if !applied.within_budget { if let Some(old) = review.cache.remove(&key) { opencode_code_view::prepared::drop_off_ui(old); } }
+            else if !applied.within_budget { if let Some(old) = review.cache.remove(&key) { old.drop_heavy_off_ui(); } }
             else if skip_unchanged_cache { review.touch_cache(&key); }
         }
         review.evict_inactive_sessions(&fetched.session_id, active.as_deref());
@@ -786,10 +784,14 @@ fn related_directory(a: &str, b: &str) -> bool {
 impl ReviewPane {
     /// Approximate heap bytes retained by open session diffs and cached review snapshots.
     pub fn estimated_bytes(&self) -> usize {
+        let mut seen = std::collections::HashSet::new();
         let sessions = self.sessions.values().fold(0usize, |a, sr| {
             let listed = sr.listed.iter().fold(sr.listed.capacity().saturating_mul(std::mem::size_of::<String>()), |b, s| b.saturating_add(s.capacity()));
-            a.saturating_add(sr.diffs.estimated_bytes()).saturating_add(listed)
+            a.saturating_add(sr.diffs.estimated_bytes_dedup(&mut seen)).saturating_add(listed)
         });
-        self.cache.values().fold(sessions, |a, c| a.saturating_add(c.bytes))
+        self.cache.values().fold(sessions, |a, c| {
+            let uniq = if !c.files.is_empty() && seen.insert(std::rc::Rc::as_ptr(&c.files) as usize) { c.bytes } else { 0 };
+            a.saturating_add(uniq)
+        })
     }
 }

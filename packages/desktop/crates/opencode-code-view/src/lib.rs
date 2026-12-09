@@ -519,6 +519,10 @@ pub type ChunkMap<K> = HashMap<K, std::sync::Arc<HighlightChunk>>;
 pub struct RowHeights(std::cell::RefCell<HashMap<String, f32>>);
 
 impl RowHeights {
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
     pub fn get(&self, key: &str) -> Option<f32> {
         self.0.borrow().get(key).copied()
     }

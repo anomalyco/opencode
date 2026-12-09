@@ -5,12 +5,16 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::diff::find::DiffFind;
 use crate::diff::full_texts::FullTextCache;
-use crate::diff::state::{DiffDocState, DiffRow, FileUi, GapSpan};
+use crate::diff::state::{
+    DiffDocState, DiffRow, FileUi, GapSpan, SharedFileDiffs, SharedSoleSides, empty_shared_files,
+    empty_shared_sole_sides,
+};
 use crate::file::state::Slab;
 use crate::highlight::{
     DiffDocGuard, FilePrewarm, PendingFlag, SessionLease, next_content_id, next_doc_id,
@@ -394,8 +398,20 @@ impl SentFileDiff {
             && self.old_mode == other.old_mode
             && self.new_mode == other.new_mode
             && self.binary == other.binary
+            && other.text(rune_kit::diff::Side::Old).is_none_or(str::is_empty)
+            && other.text(rune_kit::diff::Side::New).is_none_or(str::is_empty)
             && self.hunks == other.hunks
     }
+}
+
+/// Unwraps `files` for off-UI disposal when this handle is the sole remaining owner; when another
+/// viewer or cache entry still shares the `Rc`, decrements the refcount in O(1) and returns `None`
+/// without cloning hunks.
+pub fn into_send_files(files: SharedFileDiffs) -> Option<Vec<SentFileDiff>> {
+    Rc::try_unwrap(files)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(|v| v.into_iter().map(SentFileDiff::from_diff).collect())
 }
 
 /// A [`DiffDocState`] built off the UI thread (`Send`), ready to install in O(files).
@@ -418,8 +434,6 @@ pub struct PreparedDiffDoc {
     digits: Vec<u32>,
     columns: u32,
     rows: Vec<DiffRow>,
-    keys: Vec<String>,
-    row_of: HashMap<(u32, rune_kit::diff::Side, u32), u32>,
     file_rows: Vec<u32>,
     hunk_rows: Vec<u32>,
     rev: u64,
@@ -429,8 +443,11 @@ pub struct PreparedDiffDoc {
 }
 
 impl PreparedDiffDoc {
-    pub(crate) fn clone_files(&self) -> Vec<SentFileDiff> {
-        self.files.clone()
+    fn files_match(&self, files: &[rune_kit::diff::FileDiff], sole_sides: &[Option<rune_kit::diff::Side>]) -> bool {
+        self.files.len() == files.len()
+            && self.files.len() == sole_sides.len()
+            && self.files.iter().zip(sole_sides).all(|(a, &sole)| a.sole == sole)
+            && self.files.iter().zip(files).all(|(a, b)| a.matches_diff(b))
     }
 
     /// Whether `self` carries the same diff files, sole sides, full texts, and view modes as
@@ -444,18 +461,11 @@ impl PreparedDiffDoc {
         current.mode == diff_mode
             && current.expand_mode == expand_mode
             && self.only == current.only
-            && self.files.len() == current.files.len()
-            && self.files.len() == current.sole_sides.len()
-            && self.files.iter().zip(&current.sole_sides).all(|(a, &sole)| a.sole == sole)
-            && self.files.iter().zip(&current.files).all(|(a, b)| a.matches_diff(b))
+            && self.files_match(&current.files, &current.sole_sides)
             && self.full_texts.matches(&current.full_texts)
     }
 
-    pub(crate) fn from_state(mut s: DiffDocState) -> Self {
-        let files = std::mem::take(&mut s.files)
-            .into_iter()
-            .map(SentFileDiff::from_diff)
-            .collect();
+    fn from_state_with_files(s: DiffDocState, files: Vec<SentFileDiff>) -> Self {
         Self {
             files,
             full_texts: s.full_texts,
@@ -475,8 +485,6 @@ impl PreparedDiffDoc {
             digits: s.digits,
             columns: s.columns,
             rows: s.rows,
-            keys: s.keys,
-            row_of: s.row_of,
             file_rows: s.file_rows,
             hunk_rows: s.hunk_rows,
             rev: s.rev,
@@ -486,14 +494,51 @@ impl PreparedDiffDoc {
         }
     }
 
+    pub(crate) fn from_state(mut s: DiffDocState) -> Self {
+        let raw = std::mem::replace(&mut s.files, empty_shared_files());
+        let files = Rc::unwrap_or_clone(raw)
+            .into_iter()
+            .map(SentFileDiff::from_diff)
+            .collect();
+        Self::from_state_with_files(s, files)
+    }
+
+    pub(crate) fn from_state_drop(mut s: DiffDocState) -> impl Send + 'static {
+        let raw = std::mem::replace(&mut s.files, empty_shared_files());
+        let files = into_send_files(raw).unwrap_or_default();
+        Self::from_state_with_files(s, files)
+    }
+
     pub fn into_state(self) -> DiffDocState {
-        let mut files = Vec::with_capacity(self.files.len());
-        let mut sole_sides = Vec::with_capacity(self.files.len());
-        for sf in self.files {
-            let (f, sole) = sf.into_diff();
-            files.push(f);
-            sole_sides.push(sole);
-        }
+        self.into_state_reusing(None)
+    }
+
+    /// Converts into a live [`DiffDocState`], reusing an already-resident shared `Rc<Vec<FileDiff>>`
+    /// when `shared` matches `self.files` bit-for-bit (dropping the duplicate `Vec<SentFileDiff>`
+    /// off the UI thread).
+    pub fn into_state_reusing(
+        self,
+        shared: Option<(&SharedFileDiffs, &SharedSoleSides)>,
+    ) -> DiffDocState {
+        let (files, sole_sides) = if let Some((cf, cs)) = shared
+            && self.files_match(cf, cs)
+        {
+            if !self.files.is_empty() {
+                drop_off_ui(self.files);
+            }
+            (Rc::clone(cf), Rc::clone(cs))
+        } else if self.files.is_empty() {
+            (empty_shared_files(), empty_shared_sole_sides())
+        } else {
+            let mut files = Vec::with_capacity(self.files.len());
+            let mut sole_sides = Vec::with_capacity(self.files.len());
+            for sf in self.files {
+                let (f, sole) = sf.into_diff();
+                files.push(f);
+                sole_sides.push(sole);
+            }
+            (Rc::new(files), Rc::from(sole_sides))
+        };
         DiffDocState {
             files,
             sole_sides,
@@ -516,8 +561,6 @@ impl PreparedDiffDoc {
             digits: self.digits,
             columns: self.columns,
             rows: self.rows,
-            keys: self.keys,
-            row_of: self.row_of,
             file_rows: self.file_rows,
             hunk_rows: self.hunk_rows,
             rev: self.rev,

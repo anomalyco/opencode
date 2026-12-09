@@ -68,9 +68,14 @@ impl Fold {
     }
 
     /// Lines shown under the hunk above and over the hunk below, when the range is `len` long.
+    /// Clamps overlapping reveals cleanly to `(n, 0)` so shrinking tail text never emits duplicate rows.
     pub fn shown(self, len: Option<u32>) -> (u32, u32) {
         match self {
-            Fold::Folded { top, bottom } | Fold::Expanding { top, bottom, .. } => (top, bottom),
+            Fold::Folded { top, bottom } | Fold::Expanding { top, bottom, .. } => match len {
+                Some(n) if top.saturating_add(bottom) >= n => (n, 0),
+                Some(_) => (top, bottom),
+                None => (0, 0),
+            },
             Fold::Expanded => (len.unwrap_or(0), 0),
         }
     }
@@ -78,7 +83,7 @@ impl Fold {
     /// Lines still folded, when the range's length is known.
     pub fn hidden(self, len: Option<u32>) -> Option<u32> {
         let (top, bottom) = self.shown(len);
-        len.map(|n| n.saturating_sub(top + bottom))
+        len.map(|n| n.saturating_sub(top.saturating_add(bottom)))
     }
 
     pub fn step(self, event: FoldEvent, g: GapFacts) -> (Fold, Option<FoldEffect>) {
@@ -90,6 +95,11 @@ impl Fold {
             (Fold::Expanding { top, bottom, how }, FoldEvent::TextArrived) if g.has_text => (open(top, bottom, how, g), None),
             (Fold::Expanding { top, bottom, .. }, FoldEvent::TextFailed) => (Fold::Folded { top, bottom }, None),
             (Fold::Folded { top: 0, bottom: 0 }, FoldEvent::TextArrived) => (Fold::initial(g), None),
+            (Fold::Folded { top, bottom }, FoldEvent::TextArrived)
+                if g.has_text && g.len.is_some_and(|n| top.saturating_add(bottom) >= n) =>
+            {
+                (Fold::Expanded, None)
+            }
             (_, FoldEvent::Fold) => (Fold::initial(g), None),
             (Fold::Folded { .. }, FoldEvent::Unfold) if g.has_text && g.len.is_some() => (Fold::Expanded, None),
             (state, _) => (state, None),
@@ -100,7 +110,7 @@ impl Fold {
 /// The range after `how` opens it from `top` and `bottom` shown.
 fn open(mut top: u32, mut bottom: u32, how: Reveal, g: GapFacts) -> Fold {
     let Some(len) = g.len else { return Fold::Folded { top, bottom } };
-    let hidden = len.saturating_sub(top + bottom);
+    let hidden = len.saturating_sub(top.saturating_add(bottom));
     let step = hidden.min(EXPAND_STEP);
     match how {
         Reveal::Step(Expand::All) => return Fold::Expanded,
@@ -114,7 +124,7 @@ fn open(mut top: u32, mut bottom: u32, how: Reveal, g: GapFacts) -> Fold {
             bottom += EXPAND_STEP;
         }
     }
-    if top + bottom >= len { Fold::Expanded } else { Fold::Folded { top, bottom } }
+    if top.saturating_add(bottom) >= len { Fold::Expanded } else { Fold::Folded { top, bottom } }
 }
 
 /// Review's "Show all lines" / "Hide non-diff lines" toggle (`SessionReviewV2`'s expand

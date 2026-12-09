@@ -326,7 +326,7 @@ impl<S: 'static> Inner<S> {
         let notes = self.d.notes.clone();
         // Capture the row's stable key, not its index `i`: expanding or collapsing a fold above
         // shifts `st.rows` while the row's memo reuses this handler (`rune::memo` contract).
-        let row_key = st.keys[i].clone();
+        let row_key = st.row_key(st.rows[i]);
         c.on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
             tx.instant();
             let st = get_mut(s);
@@ -338,7 +338,7 @@ impl<S: 'static> Inner<S> {
                     false
                 }
                 Phase::Move => {
-                    let Some(row_at) = st.keys.iter().position(|k| k == &row_key).and_then(|r| u32::try_from(r).ok()) else {
+                    let Some(row_at) = st.find_row_key(row_key).and_then(|r| u32::try_from(r).ok()) else {
                         return;
                     };
                     let Some(r_idx) = st.row_from(row_at, d.y) else { return };

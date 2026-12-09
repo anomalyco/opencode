@@ -198,8 +198,8 @@ impl<S: 'static> DiffViewer<S> {
 }
 
 fn row_keys<S: 'static>(get: Get<S>) -> impl for<'a> Fn(&'a S, usize) -> Cow<'a, str> + 'static {
-    move |s, i| match get(s).keys.get(i) {
-        Some(k) => Cow::Borrowed(k.as_str()),
+    move |s, i| match get(s).row_key_string(i) {
+        Some(k) => Cow::Owned(k),
         None => Cow::Owned(format!("df-stale-{i}")),
     }
 }
@@ -452,10 +452,11 @@ fn annotation_wrap(pal: &Pal, st: &DiffDocState, f: usize, gutter: f32, line: El
 impl<S: 'static> Inner<S> {
     fn row(&self, s: &S, i: usize) -> El {
         let st = (self.d.get)(s);
-        let (Some(&r), Some(key)) = (st.rows.get(i), st.keys.get(i)) else {
+        let Some(&r) = st.rows.get(i) else {
             return el();
         };
-        let key = key.as_str();
+        let mut key_buf = [0u8; 32];
+        let key = st.row_key(r).fmt_into(&mut key_buf);
         match r {
             DiffRow::File(f) if self.d.header_actions.is_none() => {
                 let fu = f as usize;
