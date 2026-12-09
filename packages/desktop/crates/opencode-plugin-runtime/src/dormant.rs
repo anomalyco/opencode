@@ -113,7 +113,114 @@ pub enum RecordsEffect {
     Write { json: String, forget_old_file: bool },
 }
 
+/// Bounded approximate heap bytes of one `serde_json::Value`.
+pub fn json_value_bytes(root: &serde_json::Value) -> usize {
+    const MAX_NODES: usize = 256;
+    let mut total = 0usize;
+    let mut visited = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        visited += 1;
+        if visited > MAX_NODES {
+            break;
+        }
+        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
+        match v {
+            serde_json::Value::String(s) => total = total.saturating_add(s.capacity()),
+            serde_json::Value::Array(items) => {
+                total = total.saturating_add(items.capacity().saturating_mul(std::mem::size_of::<serde_json::Value>()));
+                for item in items.iter().take(room) {
+                    stack.push(item);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                total = total.saturating_add(
+                    map.len().saturating_mul(std::mem::size_of::<(String, serde_json::Value)>()),
+                );
+                for (k, val) in map.iter().take(room) {
+                    total = total.saturating_add(k.capacity());
+                    stack.push(val);
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+        }
+    }
+    total
+}
+
+impl Entry {
+    /// Approximate heap bytes retained by this recorded contribution entry.
+    pub fn estimated_bytes(&self) -> usize {
+        self.key
+            .capacity()
+            .saturating_add(json_value_bytes(&self.spec))
+            .saturating_add(self.fns.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.fns.iter().fold(0usize, |a, f| a.saturating_add(f.capacity())))
+    }
+}
+
+impl Record {
+    /// Approximate heap bytes retained by this dormant plugin contribution record.
+    pub fn estimated_bytes(&self) -> usize {
+        fn map_bytes(map: &BTreeMap<String, Vec<Entry>>) -> usize {
+            let mut total = map.len().saturating_mul(std::mem::size_of::<(String, Vec<Entry>)>());
+            for (k, entries) in map {
+                total = total
+                    .saturating_add(k.capacity())
+                    .saturating_add(entries.capacity().saturating_mul(std::mem::size_of::<Entry>()));
+                for e in entries {
+                    total = total.saturating_add(e.estimated_bytes());
+                }
+            }
+            total
+        }
+        self.hash
+            .capacity()
+            .saturating_add(self.locale.capacity())
+            .saturating_add(map_bytes(&self.window))
+            .saturating_add(map_bytes(&self.app))
+            .saturating_add(self.events.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.events.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+            .saturating_add(self.signals.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.signals.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+    }
+}
+
+impl Asleep {
+    /// Approximate heap bytes retained by this sleeping plugin record and buffered events.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self.record.estimated_bytes();
+        if let Ok(events) = self.events.try_borrow() {
+            total = total.saturating_add(
+                events
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(String, String, serde_json::Value)>()),
+            );
+            for (srv, ty, data) in events.iter() {
+                total = total
+                    .saturating_add(srv.capacity())
+                    .saturating_add(ty.capacity())
+                    .saturating_add(json_value_bytes(data));
+            }
+        }
+        total
+    }
+}
+
 impl Records {
+    /// Approximate heap bytes retained across all loaded dormant plugin contribution records.
+    pub fn estimated_bytes(&self) -> usize {
+        let map = match self {
+            Self::Unread => return 0,
+            Self::Clean { records, .. } | Self::Dirty { records, .. } => records,
+        };
+        let mut total = map.len().saturating_mul(std::mem::size_of::<(String, Record)>());
+        for (id, rec) in map {
+            total = total.saturating_add(id.capacity()).saturating_add(rec.estimated_bytes());
+        }
+        total
+    }
+
     pub fn is_unread(&self) -> bool {
         matches!(self, Self::Unread)
     }

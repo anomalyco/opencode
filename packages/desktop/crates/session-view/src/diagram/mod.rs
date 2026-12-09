@@ -136,6 +136,30 @@ impl Diagrams {
             self.seen.shrink_to_fit();
         }
     }
+
+    /// Approximate heap bytes retained by cached diagram snapshots (`seen`) and any open lightbox.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut seen_rc: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut total = self
+            .seen
+            .capacity()
+            .saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<Seen>() + 1);
+        let mut add_seen = |s: &Seen| {
+            if seen_rc.insert(Rc::as_ptr(&s.source).cast::<()>() as usize) {
+                total = total.saturating_add(s.source.len());
+            }
+            if seen_rc.insert(Rc::as_ptr(&s.style) as usize) {
+                total = total.saturating_add(std::mem::size_of::<MarkdownStyle>());
+            }
+        };
+        for s in self.seen.values() {
+            add_seen(s);
+        }
+        if let Some(open) = &self.open {
+            add_seen(&open.seen);
+        }
+        total
+    }
 }
 
 /// Opens diagram `id` full size, from where the reply last laid it out. False when no card of

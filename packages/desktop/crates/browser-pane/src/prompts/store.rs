@@ -244,6 +244,35 @@ impl SitePermissions {
     }
 
     /// True if any persisted or session-scoped decision allows `permission`.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .decisions
+            .capacity()
+            .saturating_mul(std::mem::size_of::<SiteDecision>())
+            .saturating_add(
+                self.session_decisions.capacity().saturating_mul(
+                    std::mem::size_of::<(String, String, PermissionKind)>()
+                        + std::mem::size_of::<SiteSetting>()
+                        + 1,
+                ),
+            )
+            .saturating_add(
+                self.pending_resets
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(String, PermissionKind)>()),
+            );
+        for d in &self.decisions {
+            total = total.saturating_add(d.origin.capacity());
+        }
+        for (scope, origin, _) in self.session_decisions.keys() {
+            total = total.saturating_add(scope.capacity()).saturating_add(origin.capacity());
+        }
+        for (origin, _) in &self.pending_resets {
+            total = total.saturating_add(origin.capacity());
+        }
+        total
+    }
+
     pub fn has_any_allowed(&self, permission: PermissionKind) -> bool {
         self.decisions.iter().any(|d| d.permission == permission && d.setting == SiteSetting::Allow)
             || self.session_decisions.iter().any(|((_, _, p), s)| *p == permission && *s == SiteSetting::Allow)

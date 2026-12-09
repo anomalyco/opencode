@@ -27,6 +27,7 @@ use super::{BROWSER_RPC, WorkerMsg};
 use crate::App;
 
 pub(super) struct ActiveTunnel {
+    pub session_id: String,
     pub connection_id: String,
     pub proxy: TunnelProxy,
     pub suspended: bool,
@@ -40,6 +41,13 @@ pub(super) struct RemoteTunnelManager {
 impl RemoteTunnelManager {
     pub(super) fn has_server(&self, key: &ServerKey) -> bool {
         self.tunnels.contains_key(key)
+    }
+
+    /// True when `(key, sid, conn_id)` owns `key`'s active or suspended/reconnecting tunnel.
+    pub(super) fn owns_session(&self, key: &ServerKey, sid: &str, conn_id: Option<&str>) -> bool {
+        self.tunnels.get(key).is_some_and(|t| {
+            t.session_id == sid || conn_id.is_some_and(|c| t.connection_id == c)
+        })
     }
 }
 
@@ -275,7 +283,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                 let tx_closed = worker_tx.clone();
                 let wake_closed = waker.clone();
                 let key_closed = key.clone();
-                let sid_closed = want.session_id;
+                let sid_closed = want.session_id.clone();
                 proxy.activate(
                     &want.capabilities,
                     Box::new(move || {
@@ -314,7 +322,12 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                     .set_partition_proxy(key.as_str(), Some(cfg));
                 if let Some(mut prev) = mgr.tunnels.insert(
                     key,
-                    ActiveTunnel { connection_id: want.connection_id, proxy, suspended: false },
+                    ActiveTunnel {
+                        session_id: want.session_id,
+                        connection_id: want.connection_id,
+                        proxy,
+                        suspended: false,
+                    },
                 ) {
                     prev.proxy.close();
                 }

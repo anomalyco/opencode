@@ -2,7 +2,9 @@
 //! (`packages/app/src/runtime/plugin/host-apis.tsx` `sessions`,
 //! `packages/gui-plugins/src/browser/model.ts` `session.presence`).
 //!
-//! Keeps attachments alive for every open session tab, active route, and active or browser-owning subagent across
+//! Keeps attachments alive for every active route, browser-owning tab, and active/busy session across
+//! active and parked servers, while idle text-only offscreen tabs are pruned after 5 min (`idle_prune`)
+//! and lazily re-attached on focus or background resume; binds each attachment across
 //! both the checked-out server and every parked server in the window, binding each attachment to
 //! its own [`Server`] handle (never substituting `active_server`'s handle for a parked server).
 
@@ -367,6 +369,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     sync_mcp_suppression(app);
     tunnel::sync_remote_tunnels(app);
     drain_start_waiters(app);
+    super::idle_prune::sync_on_reconcile(app, now);
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
     st.reconcile_stamp.set(Some(stamp::reconcile_stamp(app, st)));
     changed
@@ -436,6 +439,7 @@ pub fn dispose_all(app: &mut App) {
         }
         st.reconcile_stamp.set(None);
         st.tabs_sync_stamp.set(None);
+        super::idle_prune::reset(st);
     }
     for mut old in disposed {
         old.dispose_cleanup(app);

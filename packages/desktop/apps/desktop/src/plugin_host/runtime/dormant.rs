@@ -50,13 +50,13 @@ const MAX_WAKE_MARKS: usize = 128;
 pub struct Dormant {
     pub asleep: BTreeMap<String, Asleep>,
     /// Every record read or made this launch; written back when one changed.
-    records: Records,
+    pub(super) records: Records,
     /// Events kept for a plugin that started, handed to it at the next poll: `(server_id, ty, data)`.
     pub catch_up: BTreeMap<String, Vec<(String, String, serde_json::Value)>>,
     /// Wake requests queued by views of this window since the last poll.
-    asked: RefCell<Vec<(String, Wait)>>,
+    pub(super) asked: RefCell<Vec<(String, Wait)>>,
     /// Count of settings-open retries for bundled settings plugins killed by a startup watchdog.
-    watchdog_retries: BTreeMap<String, u8>,
+    pub(super) watchdog_retries: BTreeMap<String, u8>,
     /// Periodic active-window dormancy cadence and per-plugin warmth table.
     pub(super) active: ActiveSleep,
     /// Off-thread precompile state for speculative wakes (cleared on wake/doze/forget).

@@ -9,6 +9,7 @@ mod exec;
 pub mod express;
 mod frames;
 mod hold;
+mod idle_prune;
 mod pending_previews;
 mod reconcile;
 mod router;
@@ -134,6 +135,7 @@ pub struct BrowserRpcState {
     router: router::EventRouter,
     holds: hold::RpcHoldManager,
     wake: std::cell::Cell<hold::RpcWake>,
+    idle_sweep: std::cell::Cell<idle_prune::IdleSweepState>,
     reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
     tabs_sync_stamp: std::cell::Cell<Option<stamp::TabsSyncStamp>>,
     session_summary: std::cell::Cell<Option<(u64, stamp::SessionSummary)>>,
@@ -165,6 +167,7 @@ impl Default for BrowserRpcState {
             router: router::EventRouter::default(),
             holds: hold::RpcHoldManager::default(),
             wake: std::cell::Cell::new(hold::RpcWake::Idle),
+            idle_sweep: std::cell::Cell::new(idle_prune::IdleSweepState::Idle),
             reconcile_stamp: std::cell::Cell::new(None),
             tabs_sync_stamp: std::cell::Cell::new(None),
             session_summary: std::cell::Cell::new(None),
@@ -409,6 +412,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
 
+    // 3b. Periodic idle pruning of offscreen, text-only attachments (60 s sweep, >= 5 min idle).
+    changed |= idle_prune::poll(app, now);
+
     // 4. Start newly fetched commands & step in-flight commands without blocking the UI thread.
     let pre = stamp::step4_pre(app);
     let tabs_stamp = stamp::tabs_sync_stamp(app, pre.rpc_ver);
@@ -416,6 +422,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if fetched_commands.is_empty() {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
         if let Some(earliest) = stamp::step4_quiet(app, st, now, pre.rpc_ver, tabs_stamp) {
+            let earliest = match (earliest, idle_prune::next_wake(st)) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             let mut wake = st.wake.get();
             if let Some(delay) = wake.step(now, earliest) { tx.wake_after(delay); }
             st.wake.set(wake);
@@ -557,6 +567,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         changed |= reconcile_sessions(app, now);
     }
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let earliest_wake = match (earliest_wake, idle_prune::next_wake(st)) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     let mut wake = st.wake.get();
     if let Some(delay) = wake.step(now, earliest_wake) { tx.wake_after(delay); }
     st.wake.set(wake);

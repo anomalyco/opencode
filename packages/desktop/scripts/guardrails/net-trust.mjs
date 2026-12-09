@@ -2,9 +2,11 @@
 // compiled-in list and the operating system's store), so a network that inspects TLS with a company root
 // in the system store works for every path, as it does in Desktop. Flags, outside the allowed files: a ureq agent not
 // started from `net_trust::agent_config()` (`Agent::config_builder()`, `Agent::new_with_defaults`,
-// ureq's default agent `ureq::get(…)` and the like), a hand-made `RootCerts`, and a WebSocket opened
-// with the library's own roots (`tungstenite::connect(…)`, `tungstenite::client_tls(…)`, or
-// `client_tls_with_config(…)` without `net_trust::rustls_client_config()` on the same line).
+// `Agent::new_with_config`, `Agent::from`, ureq's default agent `ureq::get(…)` and the like), an
+// `agent_config*` builder not paired with `net_trust::build_agent(…)` or `net_trust::connector_for(…)`,
+// a hand-made `RootCerts`, and a WebSocket opened with the library's own roots
+// (`tungstenite::connect(…)`, `tungstenite::client_tls(…)`, or `client_tls_with_config(…)` without
+// `net_trust::rustls_client_config()` on the same line).
 // String literals and comments are not code and are skipped.
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/net-trust.mjs
 import { existsSync, readFileSync } from "node:fs";
@@ -18,12 +20,15 @@ const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 // script's download at build time, not a request of the app.
 const ALLOWED = ["crates/net-trust/", "crates/ureq-web/", "crates/terminal/build_support.rs"];
 const RULES = [
-  { re: /\bAgent::(config_builder|new_with_defaults|new_with_config)\s*\(/, use: "net_trust::agent_config()" },
-  { re: /\bureq::(get|post|put|patch|delete|head|request|run)\s*\(/, use: "an agent from net_trust::agent_config()" },
-  { re: /\bRootCerts::/, use: "net_trust::agent_config() (or net_trust::tls_config())" },
+  { re: /\bAgent::(config_builder|new_with_defaults|new_with_config|from)\s*\(/, use: "net_trust::agent_config() with net_trust::build_agent() or net_trust::connector_for()" },
+  { re: /\bureq::(get|post|put|patch|delete|head|request|run)\s*\(/, use: "an agent from net_trust::build_agent(net_trust::agent_config()...build())" },
+  { re: /\bRootCerts::/, use: "net_trust::agent_config() with net_trust::build_agent() or net_trust::connector_for()" },
+  { re: /\bnet_trust::tls_config\s*\(/, use: "net_trust::agent_config() with net_trust::build_agent() or net_trust::connector_for()" },
   { re: /\btungstenite::(connect|client_tls)\s*\(/, use: "client_tls_with_config(…, net_trust::rustls_client_config().map(tungstenite::Connector::Rustls))" },
   { re: /\bclient_tls_with_config\s*\((?![^\n]*net_trust::rustls_client_config)/, use: "net_trust::rustls_client_config() as its connector" },
 ];
+const AGENT_CONFIG_RE = /\bnet_trust::agent_config(?:_for)?\s*\(/;
+const SHARED_CONNECTOR_RE = /\bnet_trust::(build_agent|connector_for)\s*\(/;
 
 // The line's code only: string and char literals emptied, then a `//` comment cut off.
 function code(line) {
@@ -42,12 +47,16 @@ for (const f of files) {
   const full = join(root, f);
   if (!existsSync(full)) continue;
   const lines = readFileSync(full, "utf8").split(/\r?\n/);
+  const stripped = [];
   let block = false;
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
     if (block) {
       const end = line.indexOf("*/");
-      if (end < 0) continue;
+      if (end < 0) {
+        stripped.push("");
+        continue;
+      }
       line = line.slice(end + 2);
       block = false;
     }
@@ -58,10 +67,30 @@ for (const f of files) {
       if (close < 0) block = true;
       c = c.slice(0, open) + (close < 0 ? "" : c.slice(close + 2));
     }
+    stripped.push(c);
     const rule = RULES.find((r) => r.re.test(c));
-    if (!rule) continue;
-    console.error(`  ERROR  ${f}:${i + 1}  use ${rule.use}, so the system store's roots are trusted too: ${line.trim().replace(/\s+/g, " ")}`);
-    found++;
+    if (rule) {
+      console.error(`  ERROR  ${f}:${i + 1}  use ${rule.use}, so the system store's roots are trusted too: ${line.trim().replace(/\s+/g, " ")}`);
+      found++;
+    }
+  }
+  // Every `net_trust::agent_config*` builder must be finalized via `net_trust::build_agent` or
+  // `net_trust::connector_for` so it shares the deduplicated `rustls::ClientConfig` (never `.into()`).
+  for (let i = 0; i < stripped.length; i++) {
+    if (!AGENT_CONFIG_RE.test(stripped[i])) continue;
+    const lo = Math.max(0, i - 2);
+    const hi = Math.min(stripped.length - 1, i + 25);
+    let paired = false;
+    for (let j = lo; j <= hi; j++) {
+      if (SHARED_CONNECTOR_RE.test(stripped[j])) {
+        paired = true;
+        break;
+      }
+    }
+    if (!paired) {
+      console.error(`  ERROR  ${f}:${i + 1}  pair net_trust::agent_config*() with net_trust::build_agent() or net_trust::connector_for(): ${lines[i].trim().replace(/\s+/g, " ")}`);
+      found++;
+    }
   }
 }
 

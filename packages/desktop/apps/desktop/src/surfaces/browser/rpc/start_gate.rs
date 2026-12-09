@@ -24,6 +24,12 @@ pub(super) struct StartWaiter {
     release: Sender<()>,
 }
 
+impl StartWaiter {
+    pub(super) fn matches(&self, server_key: &ServerKey, session_id: &str) -> bool {
+        self.server_key == *server_key && self.session_id == session_id
+    }
+}
+
 impl Drop for StartWaiter {
     fn drop(&mut self) {
         let _ = self.release.send(());

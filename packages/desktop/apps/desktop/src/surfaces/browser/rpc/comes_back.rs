@@ -18,7 +18,7 @@ use crate::App;
 type Key = (ServerKey, String);
 
 /// Depth cap when walking intermediate subagent ancestors of a running/busy child session.
-const MAX_ANCESTOR_DEPTH: usize = 32;
+pub(super) const MAX_ANCESTOR_DEPTH: usize = 32;
 
 /// Whether any tab ID in `ids` refers to a live (including hibernated) non-private browser tab in
 /// `browser.host` (matching `SessionAttachment::sync_tabs`, which excludes `ContextKind::Private`).
@@ -62,7 +62,7 @@ pub(super) fn has_attachment_pin(att: &SessionAttachment) -> bool {
 }
 
 #[inline]
-fn inbox_has_work(inbox: &Inbox) -> bool {
+pub(super) fn inbox_has_work(inbox: &Inbox) -> bool {
     !inbox.items.is_empty() || inbox.compaction.is_some()
 }
 
@@ -105,7 +105,7 @@ fn push_server_busy_seeds(
     }
 }
 
-fn subagent_busy_or_unsynced(
+pub(super) fn subagent_busy_or_unsynced(
     app: &App,
     st: &BrowserRpcState,
     key: &Key,
@@ -402,7 +402,19 @@ pub fn person_came(app: &mut App, session_id: &str) {
     }
 }
 
-fn dispose_keys(app: &mut App, drop_keys: Vec<Key>) {
+/// How disposing local attachment state handles the cached `SessionInfo.browser` grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GrantOnDispose {
+    /// SSE dropped/reconnected or location shut down: optimistically clear non-blocked active-server
+    /// `Held` grants to `Free` locally so reconnect/resume does not wait on stale cached grants.
+    ResetToFree,
+    /// Connected steady-state idle pruning: leave `SessionInfo.browser` untouched so the server's
+    /// `session.permissions` stream remains authoritative and a locally blocked (`RemoteUnproxied`)
+    /// entry can never clear another desktop's live `Held` grant.
+    PreserveServerHeld,
+}
+
+pub(super) fn dispose_keys(app: &mut App, drop_keys: Vec<Key>, grant: GrantOnDispose) {
     if drop_keys.is_empty() {
         return;
     }
@@ -413,12 +425,9 @@ fn dispose_keys(app: &mut App, drop_keys: Vec<Key>) {
         for key in drop_keys {
             st.routed_sessions.remove(&key);
             if let Some(mut old) = st.remove_session(&key) {
-                let replaced = matches!(
-                    old.attach.state,
-                    AttachState::Blocked { reason: BlockReason::Replaced }
-                );
+                let blocked = matches!(old.attach.state, AttachState::Blocked { .. });
                 let _ = old.attach.step(AttachEvent::Dispose, now);
-                disposed.push((old, replaced));
+                disposed.push((old, blocked));
             }
         }
         st.reconcile_stamp.set(None);
@@ -426,19 +435,21 @@ fn dispose_keys(app: &mut App, drop_keys: Vec<Key>) {
     if disposed.is_empty() {
         return;
     }
-    let active_srv = crate::servers::runtime::active(app).clone();
-    let clear_indices: Vec<usize> = disposed
-        .iter()
-        .filter(|(old, replaced)| !*replaced && old.server_key == active_srv)
-        .filter_map(|(old, _)| app.session_index(&old.session_id))
-        .filter(|&idx| rune::Tracked::untracked(&app.sessions)[idx].browser == BrowserGrant::Held)
-        .collect();
-    if !clear_indices.is_empty() {
-        let sessions = &mut *app.sessions;
-        for idx in clear_indices {
-            sessions[idx].browser = BrowserGrant::Free;
+    if grant == GrantOnDispose::ResetToFree {
+        let active_srv = crate::servers::runtime::active(app).clone();
+        let clear_indices: Vec<usize> = disposed
+            .iter()
+            .filter(|(old, blocked)| !*blocked && old.server_key == active_srv)
+            .filter_map(|(old, _)| app.session_index(&old.session_id))
+            .filter(|&idx| rune::Tracked::untracked(&app.sessions)[idx].browser == BrowserGrant::Held)
+            .collect();
+        if !clear_indices.is_empty() {
+            let sessions = &mut *app.sessions;
+            for idx in clear_indices {
+                sessions[idx].browser = BrowserGrant::Free;
+            }
+            crate::windows::peer::touch(app);
         }
-        crate::windows::peer::touch(app);
     }
     for (mut old, _) in disposed {
         old.dispose_cleanup(app);
@@ -479,7 +490,7 @@ pub(super) fn prune_offscreen(app: &mut App, server_key: &ServerKey) {
         })
         .map(|(k, _)| k.clone())
         .collect();
-    dispose_keys(app, drop_keys);
+    dispose_keys(app, drop_keys, GrantOnDispose::ResetToFree);
 }
 
 /// The server evicted `directory` (`location.shutdown`): drop idle, off-screen attachments in
@@ -510,5 +521,5 @@ pub fn on_location_shutdown(app: &mut App, server_key: &ServerKey, directory: &s
         })
         .map(|(k, _)| k.clone())
         .collect();
-    dispose_keys(app, drop_keys);
+    dispose_keys(app, drop_keys, GrantOnDispose::ResetToFree);
 }

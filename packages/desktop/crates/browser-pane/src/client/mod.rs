@@ -1,5 +1,6 @@
 //! Sidecar connection and multi-tab state, including the Rune frame handle for each tab.
 
+mod bytes;
 mod poll;
 mod residency;
 use std::collections::{HashMap, HashSet, VecDeque};

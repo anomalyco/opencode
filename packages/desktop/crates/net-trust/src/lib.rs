@@ -9,9 +9,10 @@
 //! no revocation is fetched online (as before), so no first connection waits on a revocation
 //! server that a network drops.
 //!
-//! The store is read once per process, on the first agent or socket configured for `https`:
-//! never for an agent of a plain `http://` base ([`agent_config_for`]), so the local server's
-//! agents at launch read nothing.
+//! The store is read once per process into a single `Arc<rustls::ClientConfig>` shared by both
+//! `ureq` HTTPS connections (via [`build_agent`] / [`connector_for`]) and `tungstenite` WebSockets
+//! ([`rustls_client_config`]), dropping the raw OS DER bytes immediately after parsing. Plain
+//! `http://` agents built from [`agent_config_for`] never touch the OS certificate store.
 //!
 //! Every ureq agent starts from [`agent_config`] or [`agent_config_for`]
 //! (`scripts/guardrails/net-trust.mjs` fails a `ureq::Agent::config_builder()` or a default agent
@@ -20,7 +21,14 @@
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]
+use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::{Read, Write};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
+
+#[cfg(not(target_arch = "wasm32"))]
+use ureq::unversioned::transport::Buffers as _;
 
 /// Default per-transport input buffer size (`16 KiB`, vs `ureq 3.5.0`'s `128 KiB` default).
 ///
@@ -78,9 +86,9 @@ pub fn with_external_buffers(config: ureq_web::Config) -> ureq_web::Config {
 }
 
 /// A ureq agent's configuration that checks certificates against the compiled-in roots and the
-/// operating system's; the caller adds its timeouts and the rest. Its first call in the process
-/// reads the operating system's store: for an agent that may only ever talk to a plain `http://`
-/// base, use [`agent_config_for`].
+/// operating system's via [`build_agent`] or [`connector_for`]; the caller adds its timeouts and
+/// the rest. For an agent that may only ever talk to a plain `http://` base, use
+/// [`agent_config_for`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     base_config().tls_config(tls_config())
@@ -139,9 +147,9 @@ pub fn is_certificate_refusal(_: &ureq_web::Error) -> bool {
     false
 }
 
-/// Builds a `ureq::Agent` that shares the process-wide default connector (its cached
-/// `rustls::RootCertStore`, `rustls::ClientConfig`, and rustls's bounded 256-entry TLS
-/// session-resumption cache) when `config` uses [`tls_config`].
+/// Builds a `ureq::Agent` that shares the process-wide default connector (and its single
+/// deduplicated `Arc<rustls::ClientConfig>`, `rustls::RootCertStore`, and bounded 256-entry TLS
+/// session-resumption cache shared with WebSockets) when `config` uses [`tls_config`].
 ///
 /// Each agent still owns its own connection pool and shutdown handle list, so
 /// `ureq::Agent::shutdown` only interrupts requests belonging to that agent. Plain `http://`
@@ -178,32 +186,85 @@ pub fn build_agent(config: ureq_web::Config) -> ureq_web::Agent {
     config.into()
 }
 
-/// ureq's TLS settings: the compiled-in roots and the operating system's. Cached once per process
-/// so repeated calls clone the existing `Arc`-backed configuration.
+/// Private ureq shared-TLS sentinel configuration recognized by [`build_agent`] and
+/// [`connector_for`].
+///
+/// Kept private so external callers cannot pass the zero-cert sentinel (`SHARED_MARKER`) to an
+/// unshared `ureq::unversioned::transport::DefaultConnector`.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn tls_config() -> ureq::tls::TlsConfig {
+fn tls_config() -> ureq::tls::TlsConfig {
     static TLS_CONFIG: OnceLock<ureq::tls::TlsConfig> = OnceLock::new();
     TLS_CONFIG
-        .get_or_init(|| ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::Specific(roots())).build())
+        .get_or_init(|| ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::Specific(shared_marker())).build())
         .clone()
 }
 
-/// A rustls client configuration with the same roots, for a WebSocket's own TLS
-/// (`tungstenite::Connector::Rustls`). Made once.
+/// The single process-wide rustls client configuration trusting both compiled-in and OS roots,
+/// shared by WebSockets (`tungstenite::Connector::Rustls`) and all [`build_agent`] /
+/// [`connector_for`] HTTPS connections.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn rustls_client_config() -> Option<Arc<rustls::ClientConfig>> {
-    static CONFIG: OnceLock<Option<Arc<rustls::ClientConfig>>> = OnceLock::new();
-    CONFIG
+    Some(shared_rustls_config())
+}
+
+/// Zero-cert sentinel `Arc` identifying configs produced by [`tls_config`] without retaining raw
+/// DER copies of the root certificates in memory.
+#[cfg(not(target_arch = "wasm32"))]
+static SHARED_MARKER: OnceLock<Arc<Vec<ureq::tls::Certificate<'static>>>> = OnceLock::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_marker() -> Arc<Vec<ureq::tls::Certificate<'static>>> {
+    SHARED_MARKER.get_or_init(|| Arc::new(Vec::new())).clone()
+}
+
+/// Single process-wide `rustls::ClientConfig` built once from compiled-in Mozilla roots plus the
+/// OS trust store.
+#[cfg(not(target_arch = "wasm32"))]
+static SHARED_RUSTLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+
+/// Loads the OS trust store and parses all roots once on a default-stack helper thread (falling
+/// back inline only if spawning the helper thread fails; panics inside initialization propagate
+/// instead of re-running inline) so smaller-stack worker threads never execute OS CryptoAPI /
+/// Security.framework or X.509 parsing on their own stack. Temporary OS DER buffers are dropped
+/// immediately after building the store.
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_rustls_config() -> Arc<rustls::ClientConfig> {
+    SHARED_RUSTLS
         .get_or_init(|| {
-            let mut store = rustls::RootCertStore::empty();
-            store.add_parsable_certificates(roots().iter().map(|c| rustls::pki_types::CertificateDer::from(c.der()).into_owned()));
-            Some(Arc::new(rustls::ClientConfig::builder().with_root_certificates(store).with_no_client_auth()))
+            match std::thread::Builder::new()
+                .name("net-trust-init".into())
+                .spawn(build_rustls_client_config)
+            {
+                Ok(handle) => match handle.join() {
+                    Ok(cfg) => cfg,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                },
+                Err(_) => build_rustls_client_config(),
+            }
         })
         .clone()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-static ROOTS: OnceLock<Arc<Vec<ureq::tls::Certificate<'static>>>> = OnceLock::new();
+fn build_rustls_client_config() -> Arc<rustls::ClientConfig> {
+    let mut store = rustls::RootCertStore::empty();
+    store.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
+    let started = std::time::Instant::now();
+    let system = rustls_native_certs::load_native_certs().certs;
+    let count = system.len();
+    store.add_parsable_certificates(system);
+    eprintln!("net-trust: read {count} roots from the system store in {} us", started.elapsed().as_micros());
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    Arc::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("default TLS protocol versions")
+            .with_root_certificates(store)
+            .with_no_client_auth(),
+    )
+}
 
 // Enumerates all 6 `ureq::tls::TlsConfig` fields in `ureq 3.5.0` (`provider`, `client_cert`,
 // `root_certs`, `use_sni`, `disable_verification`, `rustls_crypto_provider`); re-check on upgrades.
@@ -212,7 +273,7 @@ fn matches_shared_tls(cfg: &ureq::tls::TlsConfig) -> bool {
     let ureq::tls::RootCerts::Specific(certs) = cfg.root_certs() else {
         return false;
     };
-    let Some(shared) = ROOTS.get() else {
+    let Some(shared) = SHARED_MARKER.get() else {
         return false;
     };
     cfg.provider() == ureq::tls::TlsProvider::Rustls
@@ -231,7 +292,7 @@ pub struct AgentConnector(AgentConnectorInner);
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 enum AgentConnectorInner {
-    Shared(&'static ureq::unversioned::transport::DefaultConnector),
+    Shared(&'static SharedConnector),
     Private(ureq::unversioned::transport::DefaultConnector),
 }
 
@@ -258,23 +319,188 @@ impl ureq::unversioned::transport::Connector<()> for AgentConnector {
     }
 }
 
+/// Shared `ConnectProxy -> Tcp -> SharedRustls` connector reusing [`SHARED_RUSTLS`] directly
+/// instead of building a second `rustls::RootCertStore` inside `ureq::DefaultConnector`.
 #[cfg(not(target_arch = "wasm32"))]
-fn shared_connector() -> &'static ureq::unversioned::transport::DefaultConnector {
-    static CONNECTOR: OnceLock<ureq::unversioned::transport::DefaultConnector> = OnceLock::new();
-    CONNECTOR.get_or_init(ureq::unversioned::transport::DefaultConnector::default)
+struct SharedConnector {
+    inner: Box<
+        dyn ureq::unversioned::transport::Connector<
+                (),
+                Out = Box<dyn ureq::unversioned::transport::Transport>,
+            >,
+    >,
 }
 
-/// The compiled-in roots, then the operating system store's: read once per process. A store that
-/// can't be read (or a Linux system without a bundle) leaves the compiled-in roots, as before.
 #[cfg(not(target_arch = "wasm32"))]
-fn roots() -> Arc<Vec<ureq::tls::Certificate<'static>>> {
-    ROOTS
-        .get_or_init(|| {
-            let builtin = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned());
-            let started = std::time::Instant::now();
-            let system = rustls_native_certs::load_native_certs().certs;
-            eprintln!("net-trust: read {} roots from the system store in {} us", system.len(), started.elapsed().as_micros());
-            Arc::new(builtin.chain(system.iter().map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned())).collect())
-        })
-        .clone()
+impl fmt::Debug for SharedConnector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedConnector").finish()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ureq::unversioned::transport::Connector<()> for SharedConnector {
+    type Out = Box<dyn ureq::unversioned::transport::Transport>;
+
+    fn connect(
+        &self,
+        details: &ureq::unversioned::transport::ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        self.inner.connect(details, chained)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct BoxTransportConnector;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<In: ureq::unversioned::transport::Transport> ureq::unversioned::transport::Connector<In>
+    for BoxTransportConnector
+{
+    type Out = Box<dyn ureq::unversioned::transport::Transport>;
+
+    fn connect(
+        &self,
+        _details: &ureq::unversioned::transport::ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        Ok(chained.map(|t| Box::new(t) as Box<dyn ureq::unversioned::transport::Transport>))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct SharedRustlsConnector;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<In: ureq::unversioned::transport::Transport> ureq::unversioned::transport::Connector<In>
+    for SharedRustlsConnector
+{
+    type Out = ureq::unversioned::transport::Either<In, SharedRustlsTransport>;
+
+    fn connect(
+        &self,
+        details: &ureq::unversioned::transport::ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        use ureq::unversioned::transport::{Either, LazyBuffers, TransportAdapter};
+
+        let Some(transport) = chained else {
+            return Err(ureq::Error::Tls("SharedRustlsConnector requires a chained transport"));
+        };
+        if !details.needs_tls() || transport.is_tls() {
+            return Ok(Some(Either::A(transport)));
+        }
+        let authority = details
+            .uri
+            .authority()
+            .ok_or(ureq::Error::Tls("Missing URI authority for TLS"))?;
+        let host = authority.host();
+        let host_bare = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host);
+        let name = rustls::pki_types::ServerName::try_from(host_bare)
+            .map_err(|_| ureq::Error::Tls("Rustls invalid dns name error"))?
+            .to_owned();
+
+        let config = shared_rustls_config();
+        let mut conn = rustls::ClientConnection::new(config, name)?;
+        let mut sock = TransportAdapter::new(Box::new(transport) as Box<dyn ureq::unversioned::transport::Transport>, details.current_time.clone());
+        sock.set_timeout(remaining_connect_timeout(details));
+        conn.complete_io(&mut sock)?;
+        let stream = rustls::StreamOwned { conn, sock };
+        let buffers = LazyBuffers::new(
+            details.config.input_buffer_size(),
+            details.config.output_buffer_size(),
+        );
+        Ok(Some(Either::B(SharedRustlsTransport { buffers, stream })))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn remaining_connect_timeout(
+    details: &ureq::unversioned::transport::ConnectionDetails,
+) -> ureq::unversioned::transport::NextTimeout {
+    use ureq::unversioned::transport::time::{Duration as UreqDuration, Instant as UreqInstant};
+
+    let mut timeout = details.timeout;
+    if let (UreqDuration::Exact(limit), UreqInstant::Exact(now), UreqInstant::Exact(started)) =
+        (timeout.after, (details.current_time)(), details.now)
+    {
+        timeout.after = UreqDuration::Exact(limit.saturating_sub(now.saturating_duration_since(started)));
+    }
+    timeout
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SharedRustlsTransport {
+    buffers: ureq::unversioned::transport::LazyBuffers,
+    stream: rustls::StreamOwned<
+        rustls::ClientConnection,
+        ureq::unversioned::transport::TransportAdapter,
+    >,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl fmt::Debug for SharedRustlsTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedRustlsTransport")
+            .field("chained", &self.stream.sock.inner())
+            .finish()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ureq::unversioned::transport::Transport for SharedRustlsTransport {
+    fn buffers(&mut self) -> &mut dyn ureq::unversioned::transport::Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(
+        &mut self,
+        amount: usize,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<(), ureq::Error> {
+        self.stream.get_mut().set_timeout(timeout);
+        let output = &self.buffers.output()[..amount];
+        self.stream.write_all(output)?;
+        Ok(())
+    }
+
+    fn await_input(
+        &mut self,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<bool, ureq::Error> {
+        self.stream.get_mut().set_timeout(timeout);
+        let input = self.buffers.input_append_buf();
+        let amount = self.stream.read(input)?;
+        self.buffers.input_appended(amount);
+        Ok(amount > 0)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.stream.get_mut().get_mut().is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_connector() -> &'static SharedConnector {
+    use ureq::unversioned::transport::{ConnectProxyConnector, Connector, TcpConnector};
+
+    static CONNECTOR: OnceLock<SharedConnector> = OnceLock::new();
+    CONNECTOR.get_or_init(|| {
+        let chain = ()
+            .chain(ConnectProxyConnector::default())
+            .chain(TcpConnector::default())
+            .chain(SharedRustlsConnector)
+            .chain(BoxTransportConnector);
+        SharedConnector { inner: Box::new(chain) }
+    })
 }

@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bytes;
 mod find;
 mod finish;
 mod funky;

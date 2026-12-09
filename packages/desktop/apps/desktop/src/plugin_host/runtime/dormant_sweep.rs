@@ -161,6 +161,70 @@ impl ActiveSleep {
         let _ = step_sweep(&mut phase, SweepEvent::Reset);
         self.sweep.set(phase);
     }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        let mut total = 0usize;
+        if let Ok(w) = self.warmth.try_borrow() {
+            total = total.saturating_add(w.len().saturating_mul(std::mem::size_of::<(String, Warmth)>()));
+            for id in w.keys() {
+                total = total.saturating_add(id.capacity());
+            }
+        }
+        if let Ok(cb) = self.code_block_cache.try_borrow() {
+            total = total.saturating_add(
+                cb.len().saturating_mul(std::mem::size_of::<(String, (String, u64, bool))>()),
+            );
+            for (id, (sid, _, _)) in cb.iter() {
+                total = total.saturating_add(id.capacity()).saturating_add(sid.capacity());
+            }
+        }
+        total
+    }
+}
+
+impl super::dormant::Dormant {
+    /// Approximate heap bytes retained by dormant contribution records, sleeping plugin buffers,
+    /// catch-up event queues, warmth tables, and precompile metadata.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        use opencode_plugin_runtime::dormant::{Asleep, Wait, json_value_bytes};
+
+        let mut total = self
+            .records
+            .estimated_bytes()
+            .saturating_add(self.active.estimated_bytes())
+            .saturating_add(self.precompile.estimated_bytes())
+            .saturating_add(self.asleep.len().saturating_mul(std::mem::size_of::<(String, Asleep)>()))
+            .saturating_add(
+                self.catch_up
+                    .len()
+                    .saturating_mul(std::mem::size_of::<(String, Vec<(String, String, serde_json::Value)>)>()),
+            )
+            .saturating_add(self.watchdog_retries.len().saturating_mul(std::mem::size_of::<(String, u8)>()));
+        for (id, asleep) in &self.asleep {
+            total = total.saturating_add(id.capacity()).saturating_add(asleep.estimated_bytes());
+        }
+        for (id, evs) in &self.catch_up {
+            total = total
+                .saturating_add(id.capacity())
+                .saturating_add(evs.capacity().saturating_mul(std::mem::size_of::<(String, String, serde_json::Value)>()));
+            for (srv, ty, data) in evs {
+                total = total
+                    .saturating_add(srv.capacity())
+                    .saturating_add(ty.capacity())
+                    .saturating_add(json_value_bytes(data));
+            }
+        }
+        if let Ok(asked) = self.asked.try_borrow() {
+            total = total.saturating_add(asked.capacity().saturating_mul(std::mem::size_of::<(String, Wait)>()));
+            for (id, _) in asked.iter() {
+                total = total.saturating_add(id.capacity());
+            }
+        }
+        for id in self.watchdog_retries.keys() {
+            total = total.saturating_add(id.capacity());
+        }
+        total
+    }
 }
 
 /// Marks plugin `id` as actively used right now (e.g. command, action, or MCP tool dispatch)

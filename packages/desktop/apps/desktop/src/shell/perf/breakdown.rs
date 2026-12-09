@@ -15,7 +15,7 @@
 //! - **Frozen captures:** `app.*` and `native.*` entries are sampled live at export time even when
 //!   exporting a frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
 //! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.session_view.timeline_tls`, `app.storage.cache`,
-//!   `native.storage.sqlite`, `app.plugins.vm_app`, `app.model.interners`, and `PickerReads`'s
+//!   `native.storage.sqlite`, `app.plugins.vm_app`, `app.model.interners`, `app.model.user_files`, and `PickerReads`'s
 //!   `GLOBAL_INTERN` pool are process-wide (or UI-thread-wide); `app.terminal` combines window-owned
 //!   terminal workspaces with process-wide `persist::CACHE` and UI-thread-wide `GRID_ROWS`; the
 //!   remaining `app.*` keys reflect the exporting window (including its active and parked server
@@ -40,7 +40,7 @@ use crate::App;
 
 /// Collects disjoint, non-zero `("app.*" | "native.*", bytes)` rows for `CaptureExport::with_memory_breakdown`.
 pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
-    let mut out = Vec::with_capacity(37);
+    let mut out = Vec::with_capacity(42);
     let mut push = |key: &'static str, bytes: usize| {
         if bytes > 0 {
             out.push((key, bytes as u64));
@@ -53,6 +53,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     push("app.pages", srv.pages);
     push("app.sessions", srv.sessions);
     push("app.model.interners", opencode_kit::model::interner_table_bytes());
+    push("app.model.user_files", opencode_kit::model::user_files_bytes(&mut seen_bytes));
     push("app.servers.search", srv.search);
     push("app.servers.inboxes", srv.inboxes);
     let picker_catalogs = srv.pickers;
@@ -71,6 +72,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     push("app.plugins.resources", plugins.resources);
     push("app.plugins.host_caches", plugins.host_caches);
     push("app.plugins.completions", plugins.completions);
+    push("app.plugins.dormant", plugins.dormant);
 
     if let Some(files) = app.kernel.slots.try_untracked(&crate::files::FILES) {
         let (docs, images, paths) = files.estimated_bytes();
@@ -93,7 +95,9 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
             push("app.browser.captures", captures);
             push("app.browser.diagnostics", diagnostics);
         }
-        if let Ok(hist) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow()
+        let browser = Tracked::untracked(&app.workspace_panes.browser);
+        push("app.browser.host", browser_pane_bytes(browser));
+        if let Ok(hist) = browser.history.try_borrow()
             && let Some(store) = hist.as_ref()
         {
             push("app.browser.history", store.index_bytes());
@@ -115,6 +119,8 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
         push("app.terminal", terminal.estimated_bytes());
     }
     push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
+    push("app.project_icons", Tracked::untracked(&app.appearance_state.icons).estimated_bytes(&mut seen_bytes));
+    push("app.diagrams", Tracked::untracked(&app.timeline_fx.diagram).estimated_bytes());
     push("app.turn_diffs", Tracked::untracked(&app.turn_diffs).estimated_bytes());
     push("app.context_windows", Tracked::untracked(&app.context_windows).estimated_bytes());
     if let Some(find) = app.kernel.slots.try_untracked(&crate::find::FIND) {
@@ -201,6 +207,7 @@ struct PluginBreakdown {
     resources: usize,
     host_caches: usize,
     completions: usize,
+    dormant: usize,
 }
 
 fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdown {
@@ -351,7 +358,8 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
         host_caches = host_caches.saturating_add(images.estimated_bytes(seen_bytes));
     }
 
-    PluginBreakdown { vm_window, vm_app, resources, host_caches, completions }
+    let dormant = plugins.dormant.estimated_bytes();
+    PluginBreakdown { vm_window, vm_app, resources, host_caches, completions, dormant }
 }
 
 fn transcripts_bytes(map: &HashMap<String, Transcript>, seen_bytes: &mut HashSet<usize>) -> usize {
@@ -668,6 +676,59 @@ fn data_bytes(root: &Data) -> usize {
                 }
             }
             Data::Nil | Data::Bool(_) | Data::Integer(_) | Data::Number(_) => {}
+        }
+    }
+    total
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn browser_pane_bytes(browser: &crate::browser::BrowserPane) -> usize {
+    let mut total = browser.host.estimated_bytes();
+    total = total
+        .saturating_add(
+            browser
+                .session_tabs
+                .capacity()
+                .saturating_mul(size_of::<String>() + size_of::<Vec<u64>>() + 1),
+        )
+        .saturating_add(
+            browser
+                .devtools
+                .capacity()
+                .saturating_mul(size_of::<u64>() + size_of::<crate::browser::PendingDevtools>() + 1),
+        )
+        .saturating_add(
+            browser
+                .preview_bindings
+                .capacity()
+                .saturating_mul(size_of::<u64>() + size_of::<crate::browser::preview::PreviewTabBinding>() + 1),
+        )
+        .saturating_add(
+            browser
+                .proxy_wake_tried
+                .capacity()
+                .saturating_mul(size_of::<u64>() + size_of::<String>() + 1),
+        )
+        .saturating_add(browser.unseen_tabs.capacity().saturating_mul(size_of::<u64>() + 1))
+        .saturating_add(browser.closing_tabs.capacity().saturating_mul(size_of::<u64>() + 1))
+        .saturating_add(browser.page_opened_tabs.capacity().saturating_mul(size_of::<u64>() + 1));
+    for (sid, ids) in &browser.session_tabs {
+        total = total
+            .saturating_add(sid.capacity())
+            .saturating_add(ids.capacity().saturating_mul(size_of::<u64>()));
+    }
+    for s in browser.proxy_wake_tried.values() {
+        total = total.saturating_add(s.capacity());
+    }
+    if let Ok(ps) = browser.panel_surfaces.try_borrow() {
+        total = total.saturating_add(
+            ps.capacity().saturating_mul(size_of::<(String, String)>() + size_of::<Vec<u64>>() + 1),
+        );
+        for ((sid, key), ids) in ps.iter() {
+            total = total
+                .saturating_add(sid.capacity())
+                .saturating_add(key.capacity())
+                .saturating_add(ids.capacity().saturating_mul(size_of::<u64>()));
         }
     }
     total

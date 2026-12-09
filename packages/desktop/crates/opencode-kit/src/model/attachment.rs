@@ -175,6 +175,35 @@ pub fn has_user_files() -> bool {
     !user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
 }
 
+/// Approximate heap bytes retained by the global `USER_FILES` store, deduplicating shared
+/// `Arc<[u8]>` payloads against `seen_bytes`.
+pub fn user_files_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+    let store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut total = store
+        .capacity()
+        .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<UserFileEntry>() + 1);
+    for (id, entry) in store.iter() {
+        total = total
+            .saturating_add(id.capacity())
+            .saturating_add(entry.files.len().saturating_mul(std::mem::size_of::<Attachment>()));
+        for att in entry.files.iter() {
+            let raw = if !att.bytes.is_empty()
+                && seen_bytes.insert(Arc::as_ptr(&att.bytes).cast::<()>() as usize)
+            {
+                att.bytes.len()
+            } else {
+                0
+            };
+            total = total
+                .saturating_add(att.mime.capacity())
+                .saturating_add(att.name.capacity())
+                .saturating_add(raw)
+                .saturating_add(att.media.as_ref().map_or(0, String::capacity));
+        }
+    }
+    total
+}
+
 /// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).
 pub(crate) fn retain_user_files(keep: &dyn Fn(&str) -> bool) -> bool {
     let mut store = user_file_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);

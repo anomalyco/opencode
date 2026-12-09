@@ -108,6 +108,17 @@ mod imp {
                 _ => None,
             }
         }
+
+        pub(in crate::plugin_host::runtime) fn estimated_bytes(&self) -> usize {
+            let Ok(states) = self.states.try_borrow() else { return 0 };
+            let mut total = states
+                .len()
+                .saturating_mul(std::mem::size_of::<(String, State)>());
+            for id in states.keys() {
+                total = total.saturating_add(id.capacity());
+            }
+            total
+        }
     }
 
     pub(super) fn needs(app: &App, id: &str) -> bool {
@@ -206,6 +217,7 @@ mod imp {
         pub(in crate::plugin_host::runtime) fn pool_wait(&self, _now: Instant) -> Option<Duration> { None }
         pub(in crate::plugin_host::runtime) fn peek(&self, _id: &str, _origin: &Origin) -> Option<Compiled> { None }
         pub(in crate::plugin_host::runtime) fn take(&self, _id: &str, _origin: &Origin) -> Option<Compiled> { None }
+        pub(in crate::plugin_host::runtime) fn estimated_bytes(&self) -> usize { 0 }
     }
 
     pub(super) fn needs(_app: &App, _id: &str) -> bool { false }

@@ -22,6 +22,20 @@ struct Key {
 #[derive(Default)]
 pub(super) struct Tiles(HashMap<Key, Pixels>);
 
+impl Tiles {
+    pub(super) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .0
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Key>() + std::mem::size_of::<Pixels>() + 1);
+        for px in self.0.values() {
+            let (w, h) = px.size();
+            total = total.saturating_add((w as usize).saturating_mul(h as usize).saturating_mul(4));
+        }
+        total
+    }
+}
+
 fn color(c: Color) -> [u32; 4] { [c.r, c.g, c.b, c.a].map(f32::to_bits) }
 
 impl Icons {

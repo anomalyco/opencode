@@ -52,9 +52,9 @@ use super::session::SessionAttachment;
 
 /// Stack reservation for each held `browser-rpc-attach` blocking HTTP thread.
 /// Rust's `std::thread` defaults to `2 MiB` on Windows when no size is given; `1 MiB` in release
-/// halves per-attachment virtual address space while leaving headroom for `ureq` + `rustls` /
-/// `webpki` (`net-trust`). Debug keeps `2 MiB` for unoptimized (`opt-level = 0`) frames and
-/// `net_trust::roots()` initialization.
+/// halves per-attachment virtual address space (zero resident RAM for untouched stack pages) while
+/// keeping safe headroom for `ureq` + `rustls` / `webpki` peer-chain verification. Debug keeps
+/// `2 MiB` for unoptimized (`opt-level = 0`) frames.
 #[cfg(debug_assertions)]
 const ATTACH_STACK_BYTES: usize = 2 * 1024 * 1024;
 #[cfg(not(debug_assertions))]

@@ -57,6 +57,17 @@ impl SiteZoom {
         }
     }
 
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let levels = match self {
+            Self::Memory { levels } | Self::Read { levels, .. } => levels,
+            Self::Unread { .. } => return 0,
+        };
+        levels.iter().fold(
+            levels.capacity().saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<f64>() + 1),
+            |acc, (k, _)| acc.saturating_add(k.capacity()),
+        )
+    }
+
     pub(crate) fn set(&mut self, url: &str, zoom: f64) {
         self.prepare();
         let Some(site) = site_of(url) else { return };

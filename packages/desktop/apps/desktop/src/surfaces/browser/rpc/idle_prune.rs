@@ -1,0 +1,461 @@
+//! Steady-state idle pruning for offscreen, text-only `browser-rpc-attach` sessions.
+//!
+//! Official `packages/app/src/runtime/plugin/host-apis.tsx:557` (`sessions`) keeps every visited
+//! session tab attached until that shell tab closes. Intentionally deviates here: each desktop
+//! attachment holds a dedicated blocking `browser-rpc-attach` OS thread and TCP socket, so keeping
+//! idle text-only background tabs attached indefinitely leaks threads and sockets across multi-tab
+//! runs. This module runs a bounded 60 s sweep via `browser_rpc::poll` and prunes text-only
+//! offscreen attachments once they remain unfocused and idle for at least 5 minutes, while
+//! strictly preserving:
+//! - every session visible in this window or any sibling window (and its root),
+//! - every running, busy, starting, or unsynced session — and every ancestor of a busy descendant
+//!   across both active and parked servers — plus any session with a pending `StartWaiter` gate,
+//! - every session owning a live or hibernated in-app browser tab (`has_live_browser_tab`),
+//! - every session pinned by wire tabs, captures, previews, outbound results, or active RPC work
+//!   (`has_attachment_pin`), and
+//! - the remote tunnel owner (including while suspended/reconnecting) while that remote server
+//!   owns live remote browser tabs.
+//!
+//! Pruned tabs preserve server-authoritative `BrowserGrant::Held` (`GrantOnDispose::PreserveServerHeld`)
+//! and re-attach lazily on focus (`reconcile_sessions`) or background agent wake
+//! (`comes_back::unopened`).
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use opencode_kit::servers::ServerKey;
+use rune::Tracked;
+use rune::time::Instant;
+
+use super::comes_back::{
+    GrantOnDispose, MAX_ANCESTOR_DEPTH, dispose_keys, has_attachment_pin, has_live_browser_tab,
+    inbox_has_work, subagent_busy_or_unsynced,
+};
+use super::reconcile::session_root_on;
+use super::session::SessionAttachment;
+use super::{BROWSER_RPC, BrowserRpcState};
+use crate::App;
+
+type Key = (ServerKey, String);
+
+/// Interval between periodic steady-state idle sweeps.
+const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Continuous unfocused/idle duration before a text-only offscreen attachment is pruned.
+const IDLE_PRUNE_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// Explicit per-attachment idle residency state machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum IdleResidency {
+    /// Visible in a window, busy/running, or pinned by browser tabs/captures/work.
+    #[default]
+    Active,
+    /// Offscreen, idle, and text-only since `since`.
+    OffscreenIdle { since: Instant },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdleEvent {
+    KeepActive,
+    ObserveOffscreenIdle { now: Instant, last_activity: Instant },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdleEffect {
+    Keep { due: Option<Instant> },
+    Prune,
+}
+
+fn step_idle(state: &mut IdleResidency, event: IdleEvent) -> IdleEffect {
+    match (*state, event) {
+        (_, IdleEvent::KeepActive) => {
+            *state = IdleResidency::Active;
+            IdleEffect::Keep { due: None }
+        }
+        (IdleResidency::Active, IdleEvent::ObserveOffscreenIdle { now, last_activity }) => {
+            let since = now.max(last_activity);
+            *state = IdleResidency::OffscreenIdle { since };
+            IdleEffect::Keep { due: Some(since + IDLE_PRUNE_AFTER) }
+        }
+        (IdleResidency::OffscreenIdle { since }, IdleEvent::ObserveOffscreenIdle { now, last_activity }) => {
+            let effective_since = since.max(last_activity);
+            if now.saturating_duration_since(effective_since) >= IDLE_PRUNE_AFTER {
+                IdleEffect::Prune
+            } else {
+                *state = IdleResidency::OffscreenIdle { since: effective_since };
+                IdleEffect::Keep { due: Some(effective_since + IDLE_PRUNE_AFTER) }
+            }
+        }
+    }
+}
+
+/// Explicit cadence state machine for periodic idle-attachment sweeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum IdleSweepState {
+    #[default]
+    Idle,
+    /// Next periodic sweep at `next_at`; `wake_at` is `Some(at)` when at least one offscreen
+    /// text-only attachment is either waiting to cross `IDLE_PRUNE_AFTER` or temporarily blocked
+    /// by a non-local guard (e.g. sibling-window visibility), and `None` when nothing offscreen
+    /// text-only is attached (zero idle wakes).
+    Armed { next_at: Instant, wake_at: Option<Instant> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SweepEvent {
+    Poll { now: Instant, has_sessions: bool },
+    Observed {
+        now: Instant,
+        has_sessions: bool,
+        earliest_due: Option<Instant>,
+        has_watchable_offscreen: bool,
+    },
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SweepEffect {
+    None,
+    Sweep,
+}
+
+fn step_sweep(state: &mut IdleSweepState, event: SweepEvent) -> SweepEffect {
+    match (*state, event) {
+        (_, SweepEvent::Reset)
+        | (_, SweepEvent::Poll { has_sessions: false, .. })
+        | (_, SweepEvent::Observed { has_sessions: false, .. }) => {
+            *state = IdleSweepState::Idle;
+            SweepEffect::None
+        }
+        (IdleSweepState::Idle, SweepEvent::Poll { now, has_sessions: true }) => {
+            *state = IdleSweepState::Armed { next_at: now + IDLE_SWEEP_INTERVAL, wake_at: None };
+            SweepEffect::None
+        }
+        (IdleSweepState::Armed { next_at, wake_at }, SweepEvent::Poll { now, has_sessions: true })
+            if now >= next_at || wake_at.is_some_and(|w| now >= w) =>
+        {
+            *state = IdleSweepState::Armed { next_at: now + IDLE_SWEEP_INTERVAL, wake_at: None };
+            SweepEffect::Sweep
+        }
+        (IdleSweepState::Armed { .. }, SweepEvent::Poll { has_sessions: true, .. }) => {
+            SweepEffect::None
+        }
+        (
+            prev,
+            SweepEvent::Observed { now, has_sessions: true, earliest_due, has_watchable_offscreen },
+        ) => {
+            let next_at = match prev {
+                IdleSweepState::Armed { next_at, .. } if next_at > now => next_at,
+                _ => now + IDLE_SWEEP_INTERVAL,
+            };
+            let wake_at = match (earliest_due, has_watchable_offscreen) {
+                (Some(due), true) => Some(due.min(next_at)),
+                (Some(due), false) => Some(due),
+                (None, true) => Some(next_at),
+                (None, false) => None,
+            };
+            *state = IdleSweepState::Armed { next_at, wake_at };
+            SweepEffect::None
+        }
+    }
+}
+
+/// Resets the sweep cadence when all attachments are disposed.
+pub(super) fn reset(st: &BrowserRpcState) {
+    let mut sweep = st.idle_sweep.get();
+    let _ = step_sweep(&mut sweep, SweepEvent::Reset);
+    st.idle_sweep.set(sweep);
+}
+
+/// Earliest wake deadline for idle pruning, or `None` when no offscreen text-only attachment is
+/// attached.
+pub(super) fn next_wake(st: &BrowserRpcState) -> Option<Instant> {
+    match st.idle_sweep.get() {
+        IdleSweepState::Idle => None,
+        IdleSweepState::Armed { wake_at, .. } => wake_at,
+    }
+}
+
+struct SweepContext<'a> {
+    active_srv: &'a ServerKey,
+    active_synced: bool,
+    /// Sessions (and roots) visible in THIS window only.
+    self_visible: HashSet<Key>,
+    /// Sessions (and roots) visible in THIS window or any sibling window, keyed by server.
+    visible_by_server: HashMap<ServerKey, HashSet<String>>,
+    /// Ancestors of running/busy descendants on parked servers (active server uses `subtree_busy`).
+    parked_busy_ancestors: HashMap<ServerKey, HashSet<String>>,
+    /// Remote `ServerKey` strings that currently own at least one live/hibernated remote browser tab.
+    remote_servers_with_tabs: HashSet<String>,
+}
+
+impl<'a> SweepContext<'a> {
+    fn build(app: &'a App, st: &BrowserRpcState) -> Self {
+        let active_srv = crate::servers::runtime::active(app);
+        let active_synced = Tracked::untracked(&app.stops).active_sync.synced();
+        let mut self_visible = HashSet::new();
+        let mut visible_by_server: HashMap<ServerKey, HashSet<String>> = HashMap::new();
+
+        for (srv, _) in st.sessions.keys() {
+            visible_by_server.entry(srv.clone()).or_insert_with(|| {
+                let mut set = HashSet::new();
+                for sid in crate::windows::other_windows_shown(&app.window.id, srv) {
+                    let root = session_root_on(app, srv, &sid);
+                    set.insert(sid);
+                    set.insert(root);
+                }
+                set
+            });
+        }
+        if let crate::Route::Session { server, id } = Tracked::untracked(&app.route) {
+            let root = session_root_on(app, server, id);
+            self_visible.insert((server.clone(), id.clone()));
+            self_visible.insert((server.clone(), root.clone()));
+            if let Some(set) = visible_by_server.get_mut(server) {
+                set.insert(id.clone());
+                set.insert(root);
+            }
+        }
+
+        let parked_busy_ancestors = collect_parked_busy_ancestors(app, st, active_srv);
+        let browser = Tracked::untracked(&app.workspace_panes.browser);
+        let mut remote_servers_with_tabs = HashSet::new();
+        for t in browser.host.tabs() {
+            if let browser_pane::ContextKind::RemoteServer { server_id, .. } = &t.context {
+                remote_servers_with_tabs.insert(server_id.clone());
+            }
+        }
+
+        Self {
+            active_srv,
+            active_synced,
+            self_visible,
+            visible_by_server,
+            parked_busy_ancestors,
+            remote_servers_with_tabs,
+        }
+    }
+
+    fn is_eligible(&self, app: &App, st: &BrowserRpcState, key: &Key, att: &SessionAttachment) -> bool {
+        let (srv, sid) = (&key.0, key.1.as_str());
+        let root = session_root_on(app, srv, sid);
+        if self
+            .visible_by_server
+            .get(srv)
+            .is_some_and(|vis| vis.contains(sid) || vis.contains(&root))
+        {
+            return false;
+        }
+        if subagent_busy_or_unsynced(app, st, key, self.active_srv, self.active_synced) {
+            return false;
+        }
+        if srv == self.active_srv {
+            if app.session_busy(sid) || app.subtree_busy(sid) {
+                return false;
+            }
+        } else if self
+            .parked_busy_ancestors
+            .get(srv)
+            .is_some_and(|anc| anc.contains(sid))
+        {
+            return false;
+        }
+        if st.start_waiters.iter().any(|w| w.matches(srv, sid)) {
+            return false;
+        }
+        if has_live_browser_tab(app, sid) {
+            return false;
+        }
+        if has_attachment_pin(att) {
+            return false;
+        }
+        if self.remote_servers_with_tabs.contains(srv.as_str())
+            && st.tunnels.owns_session(srv, sid, att.attach.connection_id())
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// Collects every ancestor of a busy/running descendant on each parked server represented in
+/// `st.sessions` so an idle intermediate parent of a running child on a parked server is never
+/// pruned.
+fn collect_parked_busy_ancestors(
+    app: &App,
+    st: &BrowserRpcState,
+    active_srv: &ServerKey,
+) -> HashMap<ServerKey, HashSet<String>> {
+    let starts = Tracked::untracked(&app.queue.starts);
+    let mut parked_srvs: HashSet<ServerKey> = HashSet::new();
+    for (srv, _) in st.sessions.keys() {
+        if srv != active_srv {
+            parked_srvs.insert(srv.clone());
+        }
+    }
+    let mut out: HashMap<ServerKey, HashSet<String>> = HashMap::new();
+    for srv in parked_srvs {
+        let mut seeds: HashSet<String> = HashSet::new();
+        for (k_srv, sid) in st.sessions.keys() {
+            if *k_srv == srv && starts.has(sid) {
+                seeds.insert(sid.clone());
+            }
+        }
+        crate::servers::runtime::with_parked_browser_rpc_data(
+            app,
+            &srv,
+            |synced, running, inboxes, pending, requests| {
+                if !synced {
+                    return;
+                }
+                for sid in running {
+                    seeds.insert(sid.clone());
+                }
+                for (sid, inbox) in inboxes {
+                    if inbox_has_work(inbox) {
+                        seeds.insert(sid.clone());
+                    }
+                }
+                for p in pending {
+                    seeds.insert(p.session().to_owned());
+                }
+                for (sid, _) in requests {
+                    seeds.insert(sid.clone());
+                }
+            },
+        );
+        if seeds.is_empty() {
+            continue;
+        }
+        let mut ancestors: HashSet<String> = HashSet::new();
+        crate::servers::runtime::with_parked_session_data(app, &srv, |sessions, _| {
+            for seed in &seeds {
+                let mut cur = seed.as_str();
+                for _ in 0..MAX_ANCESTOR_DEPTH {
+                    let Some(parent) = sessions
+                        .iter()
+                        .find(|s| s.id == cur)
+                        .and_then(|s| s.parent.as_deref())
+                        .filter(|p| !p.is_empty() && *p != cur)
+                    else {
+                        break;
+                    };
+                    if !ancestors.insert(parent.to_owned()) {
+                        break;
+                    }
+                    cur = parent;
+                }
+            }
+        });
+        if !ancestors.is_empty() {
+            out.insert(srv, ancestors);
+        }
+    }
+    out
+}
+
+struct ObserveOut {
+    drop_keys: Vec<Key>,
+    earliest_due: Option<Instant>,
+    has_watchable_offscreen: bool,
+}
+
+fn observe_sessions(app: &App, st: &BrowserRpcState, now: Instant, allow_prune: bool) -> ObserveOut {
+    let ctx = SweepContext::build(app, st);
+    let mut drop_keys = Vec::new();
+    let mut earliest_due: Option<Instant> = None;
+    let mut has_watchable_offscreen = false;
+
+    for (key, att) in &st.sessions {
+        let mut res = att.idle.get();
+        let eligible = ctx.is_eligible(app, st, key, att);
+        let ev = if eligible {
+            IdleEvent::ObserveOffscreenIdle { now, last_activity: att.last_activity }
+        } else {
+            IdleEvent::KeepActive
+        };
+        match step_idle(&mut res, ev) {
+            IdleEffect::Prune if allow_prune => drop_keys.push(key.clone()),
+            IdleEffect::Prune => {
+                earliest_due = Some(earliest_due.map_or(now, |cur| cur.min(now)));
+            }
+            IdleEffect::Keep { due } => {
+                if let Some(d) = due {
+                    earliest_due = Some(earliest_due.map_or(d, |cur| cur.min(d)));
+                } else if !ctx.self_visible.contains(key) && !has_live_browser_tab(app, &key.1) {
+                    // Offscreen in this window without a browser tab, currently held active by a
+                    // non-local or transient guard (e.g. sibling-window visibility or parked activity):
+                    // wake on the next 60 s cadence so we notice when that guard clears.
+                    has_watchable_offscreen = true;
+                }
+            }
+        }
+        att.idle.set(res);
+    }
+
+    ObserveOut { drop_keys, earliest_due, has_watchable_offscreen }
+}
+
+/// Observes current offscreen/idle state on structural reconcile changes (tab switch, agent
+/// finish, browser tab close) without disposing or mutating `Tracked` state, so leaving a tab
+/// starts its 5-minute clock immediately.
+pub(super) fn sync_on_reconcile(app: &App, now: Instant) {
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    if st.sessions.is_empty() {
+        reset(st);
+        return;
+    }
+    let obs = observe_sessions(app, st, now, false);
+    let mut sweep = st.idle_sweep.get();
+    let _ = step_sweep(
+        &mut sweep,
+        SweepEvent::Observed {
+            now,
+            has_sessions: true,
+            earliest_due: obs.earliest_due,
+            has_watchable_offscreen: obs.has_watchable_offscreen,
+        },
+    );
+    st.idle_sweep.set(sweep);
+}
+
+/// Runs the O(1) cadence check on every `browser_rpc::poll` and, once due, sweeps and prunes
+/// text-only offscreen attachments that have remained idle for at least [`IDLE_PRUNE_AFTER`].
+pub(super) fn poll(app: &mut App, now: Instant) -> bool {
+    if !app.live() || app.browser_unsupported() {
+        return false;
+    }
+    {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let mut sweep = st.idle_sweep.get();
+        let eff = step_sweep(&mut sweep, SweepEvent::Poll { now, has_sessions: !st.sessions.is_empty() });
+        st.idle_sweep.set(sweep);
+        if eff == SweepEffect::None {
+            return false;
+        }
+    }
+
+    let obs = {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        observe_sessions(app, st, now, true)
+    };
+
+    let pruned = !obs.drop_keys.is_empty();
+    if pruned {
+        dispose_keys(app, obs.drop_keys, GrantOnDispose::PreserveServerHeld);
+    }
+
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let mut sweep = st.idle_sweep.get();
+    let _ = step_sweep(
+        &mut sweep,
+        SweepEvent::Observed {
+            now,
+            has_sessions: !st.sessions.is_empty(),
+            earliest_due: obs.earliest_due,
+            has_watchable_offscreen: obs.has_watchable_offscreen,
+        },
+    );
+    st.idle_sweep.set(sweep);
+    pruned
+}
