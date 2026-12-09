@@ -233,6 +233,9 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
     return yield* route.unsupported("media.mask", `${request.model.provider} image edits take no mask`)
   if (mask !== undefined && images.length === 0)
     return yield* ProviderShared.invalidRequest("An OpenAI image mask requires at least one input image")
+  // A single upload field keeps only one of several images (FastAPI reads the last), so the rest would be dropped.
+  if (options.imageField === "image" && images.length > 1)
+    return yield* route.unsupported("media.images", `${request.model.provider} image edits take one input image`)
   if (request.native?.size !== undefined && ImageSizing.isRequested(request))
     return yield* ProviderShared.invalidRequest(
       "OpenAI native.size replaces aspect and resolution; set one or the other",

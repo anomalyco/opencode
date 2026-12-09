@@ -9,7 +9,7 @@ import { dynamicResponse } from "../lib/http.js"
 describe("DeepInfra Images", () => {
   // Request and response shapes from https://docs.deepinfra.com/apis/image-generation and the `/images/edits` OpenAPI
   // schema, which names its upload `image`; a live edit sent as `image[]` fails with 422 `body.image` "Field required".
-  it.effect("generates and edits through DeepInfra's OpenAI Images API", () =>
+  it.effect("generates and edits one image through DeepInfra's OpenAI Images API", () =>
     Effect.gen(function* () {
       const image = model("PrunaAI/p-image-Edit", { apiKey: "test" })
       const generated = yield* ai.image.generate({ model: image, prompt: "An astronaut riding a horse", aspect: "1:1" })
@@ -18,6 +18,14 @@ describe("DeepInfra Images", () => {
         prompt: "Add a hat",
         images: [Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
       })
+      const several = yield* ai.image
+        .generate({
+          model: image,
+          prompt: "Add a hat",
+          images: [Media.bytes(new Uint8Array([1]), "image/png"), Media.bytes(new Uint8Array([2]), "image/png")],
+        })
+        .pipe(Effect.flip)
+      expect(several.message).toContain("take one input image")
       expect(yield* generated.images[0].bytes()).toEqual(new Uint8Array([1, 2, 3]))
       expect(yield* edited.images[0].bytes()).toEqual(new Uint8Array([4, 5, 6]))
     }).pipe(
