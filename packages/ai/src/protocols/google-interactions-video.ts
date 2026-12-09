@@ -90,15 +90,15 @@ const Interaction = Schema.Struct({
   ),
 })
 
-// `incomplete` is terminal ("completed, but contains incomplete results"), as are `idle` (all processing done, which
-// replaces `requires_action`) and the deprecated `budget_exceeded` (now sent as `incomplete`); the result read decides
-// whether a video came back. `queued` waits for off-peak capacity (the flex tier). `requires_action` and
-// `requires_continuation` are not documented for video and stay running.
+// `incomplete` is terminal ("completed, but contains incomplete results"), as are `idle` (all processing done), the
+// deprecated `requires_action` it replaces, and the deprecated `budget_exceeded` (now sent as `incomplete`); the
+// result read decides whether a video came back. `queued` waits for off-peak capacity (the flex tier).
+// `requires_continuation` is not documented for video and stays running.
 const STATUS = {
   queued: "running",
   in_progress: "running",
-  requires_action: "running",
   requires_continuation: "running",
+  requires_action: "completed",
   completed: "completed",
   incomplete: "completed",
   idle: "completed",

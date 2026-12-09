@@ -244,7 +244,7 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
         { status: "completed" },
         expect.objectContaining({ status: "failed" }),
         { status: "cancelled" },
-        { status: "running" },
+        { status: "completed" },
         { status: "running" },
         { status: "completed" },
         { status: "completed" },
