@@ -89,10 +89,14 @@ pub trait FindHost: opencode_kernel::AppEnv {
     fn timeline_page_rect(&self) -> Option<[f32; 4]> {
         None
     }
-    /// Whether the window is in its narrow/mobile layout.
-    fn is_narrow(&self) -> bool {
-        false
+    /// Whether the active session's timeline (and its Find bar) is currently shown.
+    /// In narrow windows this is false while a panel tab (such as Changes or Terminal) is active.
+    fn timeline_visible(&self) -> bool {
+        true
     }
+    /// Ensures the active session's timeline is visible before Find opens (for example switching
+    /// back from a narrow-window panel tab and closing narrow drawers covering the conversation).
+    fn reveal_timeline(&mut self, _session: &str, _tx: &mut Tx) {}
 
     /// Whether `session` may still have older unloaded transcript pages above the loaded slice.
     fn has_unloaded_older_messages(&self, _session: &str) -> bool {
@@ -229,6 +233,7 @@ fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
 /// Opens Find in the active session (or focuses and selects its query when already open).
 pub fn open(s: &mut dyn FindHost, tx: &mut Tx) {
     let Some(id) = s.active_session_id().map(str::to_owned) else { return };
+    s.reveal_timeline(&id, tx);
     s.prepare_full_transcript(&id);
     s.close_picker();
     sync_index(s);
@@ -284,6 +289,9 @@ pub fn close(s: &mut dyn FindHost, tx: &mut Tx) {
 
 /// Steps forward (`1`) or backward (`-1`) through the session's matches, wrapping around.
 pub fn step(s: &mut dyn FindHost, delta: i32, tx: &mut Tx) {
+    if !s.timeline_visible() {
+        return;
+    }
     sync_index(s);
     let count = s.find().count();
     apply_event(s, Event::Move { delta, count }, tx);
@@ -350,11 +358,6 @@ pub fn shortcut(s: &mut dyn FindHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if Bind::Find.matches_tx(ev, tx) {
-        // The narrow session has no inline Find bar. Leave the editor as the input destination;
-        // the explicit Find command remains available independently of this shortcut.
-        if s.is_narrow() && s.active_session_id().is_some() {
-            return false;
-        }
         if s.active_session_id().is_some() {
             open(s, tx);
             return true;
@@ -366,7 +369,7 @@ pub fn shortcut(s: &mut dyn FindHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let delta = [(Bind::FindNext, 1), (Bind::FindPrev, -1)].into_iter().find(|(b, _)| b.matches_tx(ev, tx));
-    if let Some((_, d)) = delta.filter(|_| s.active_session_id().is_some() && s.find().is_open()) {
+    if let Some((_, d)) = delta.filter(|_| s.active_session_id().is_some() && s.find().is_open() && s.timeline_visible()) {
         step(s, d, tx);
         return true;
     }
@@ -375,7 +378,7 @@ pub fn shortcut(s: &mut dyn FindHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Escape when Find is open (outside a busy composer's stop).
 pub fn dismiss_key(s: &mut dyn FindHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let take = ev.key == Key::Escape && s.find().is_open() && s.active_session_id().is_some();
+    let take = ev.key == Key::Escape && s.find().is_open() && s.active_session_id().is_some() && s.timeline_visible();
     // Desktop leaves nothing focused once Escape closes the bar (`esc-find`).
     if take {
         close(s, tx);

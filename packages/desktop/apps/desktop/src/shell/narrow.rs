@@ -150,6 +150,10 @@ impl NarrowHost for App {
     }
 
     fn on_enter_narrow_view(&mut self, session_id: &str, view: &str, tx: &mut Tx) {
+        if view != CONVERSATION && self.kernel.slots.untracked(&crate::find::FIND).input.focused {
+            self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+            tx.blur();
+        }
         if view == "terminal:main" && self.active_session_id() == Some(session_id) {
             self.first_terminal(tx);
         }
@@ -206,11 +210,20 @@ impl App {
     }
 
     pub fn select_narrow_view(&mut self, session: &str, view: &str, tx: &mut Tx) {
+        if view != CONVERSATION && self.kernel.slots.untracked(&crate::find::FIND).input.focused {
+            self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+            tx.blur();
+        }
         select_narrow_view(self, session, view, tx);
     }
 
     pub fn place_narrow(&mut self, session: &str, key: &str, was: (crate::panels::state::Visibility, bool)) -> bool {
         if place_narrow(self, session, key) {
+            if self.narrow_view() != CONVERSATION
+                && self.kernel.slots.untracked(&crate::find::FIND).input.focused
+            {
+                self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+            }
             let st = self.session_side_mut(session);
             (st.visibility, st.bottom_open) = was;
             return true;

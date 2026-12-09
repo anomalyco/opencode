@@ -480,6 +480,7 @@ impl App {
         let was_open = self.side_open();
         toggle_side_region(self, tx);
         if !was_open
+            && self.side_open()
             && self.is_review_active()
             && let Some(sid) = self.active_session_id().map(str::to_owned)
         {
@@ -780,7 +781,7 @@ impl Feature<App> for PanelsFeature {
                 |s, tx| s.toggle_side_region(tx),
             )
             .bind_id(Bind::SideToggle.id())
-            .when(App::in_root_session),
+            .when(|s| s.in_root_session() && !s.narrow()),
         );
         focus::register(builder);
         builder.schedule(crate::tick::stage::REACT_PANELS, "panels.poll", |s, _, tx| {

@@ -187,6 +187,11 @@ pub fn press_side_toggle(host: &mut dyn PanelsHost, tx: &mut Tx) {
 }
 
 fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle: bool) {
+    // Narrow windows fold the side region into the mobile view switcher (`side_open` is false),
+    // so toggling it must not alter stored visibility or steal focus onto an unmounted panel (#2792).
+    if host.narrow() {
+        return;
+    }
     host.wake_panel_launchers();
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let was = panes_shown(host);
@@ -280,6 +285,11 @@ pub fn sync_empty_side(host: &mut dyn PanelsHost) -> bool {
 }
 
 pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
+    // Narrow windows hide the bottom pane (`bottom_open` is false), so toggling it must not alter
+    // stored visibility or steal focus onto an unmounted panel (#2792).
+    if host.narrow() {
+        return;
+    }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let was = panes_shown(host);
     {

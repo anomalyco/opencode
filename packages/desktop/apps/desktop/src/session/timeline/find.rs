@@ -85,8 +85,23 @@ impl FindHost for App {
         self.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).page.get()
     }
 
-    fn is_narrow(&self) -> bool {
-        self.narrow()
+    fn timeline_visible(&self) -> bool {
+        !self.narrow() || self.narrow_view() == crate::narrow::CONVERSATION
+    }
+
+    fn reveal_timeline(&mut self, session: &str, tx: &mut Tx) {
+        if !self.narrow() {
+            return;
+        }
+        if self.layout.narrow.tabs.is_open() {
+            self.tabs_drawer(crate::narrow::TabsEvent::Changed { open: false }, tx);
+        }
+        if self.layout.narrow.more.is_open() {
+            self.more_drawer(crate::narrow::MoreEvent::Close, tx);
+        }
+        if self.narrow_view() != crate::narrow::CONVERSATION {
+            self.select_narrow_view(session, crate::narrow::CONVERSATION, tx);
+        }
     }
 
     fn has_unloaded_older_messages(&self, session: &str) -> bool {
@@ -166,7 +181,11 @@ impl Feature<App> for FindFeature {
             EscapeLayer::<App>::new(
                 "escape.find",
                 crate::overlays::escape_band::PAGE_POPOVER,
-                |s| s.kernel.slots.get(&FIND).is_open() && matches!(*s.route, Route::Session { .. }),
+                |s| {
+                    s.kernel.slots.get(&FIND).is_open()
+                        && matches!(*s.route, Route::Session { .. })
+                        && (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
+                },
                 |s, ev, tx| {
                     dismiss_key(s, ev, tx);
                 },

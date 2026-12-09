@@ -186,6 +186,12 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             // Applied inside `timeline-area` so the region's placeholder stays unmodified for `same_root_el`.
             if opening_inert { area.inert() } else { area }
         });
+        // In the narrow layout the wide sticky header (which hosts `find-bar`) is hidden, so mount
+        // the Find bar as a full-width strip directly above the timeline (#2792).
+        let narrow_find = (s.narrow() && !with_header)
+            .then(|| narrow_find_bar(s, p, chrome_now.hairline))
+            .flatten()
+            .map(|bar| if opening_inert { bar.inert() } else { bar });
         let mut page = col().key(page_key).grow(1.0).w_full();
         if min_h_zero {
             page = page.min_h(0.0);
@@ -198,10 +204,33 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                 }
                 tx.live_only();
             })
+            .children(narrow_find)
             .child(timeline)
             .child(composer_dock_with(s, p, composer_hash));
         page.children(s.diag.debug.then(|| status_bar(s, p, info)))
     })
+}
+
+/// Full-width inline Find bar row shown under `narrow-location` in narrow windows so Find works
+/// at every narrow/mobile width with the same `find-bar` / `find-input` keys as the wide header.
+fn narrow_find_bar(s: &App, p: &Pal, hairline: f32) -> Option<El> {
+    let bar = crate::find::bar(s, p)?
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
+    Some(
+        row()
+            .key("narrow-find")
+            .w_full()
+            .h(40.0)
+            .min_h(40.0)
+            .px(8.0)
+            .pb(hairline)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+            .child(bar),
+    )
 }
 
 /// The pills over the composer: the subagent capsule, then the todo pill beside it.
