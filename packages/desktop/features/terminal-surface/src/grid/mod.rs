@@ -447,7 +447,7 @@ fn build_canvas_layer(
 
     // Phase-locked cursor overlay (kept mounted with transparent fill during off-half).
     if snap.cursor.visible && snap.cursor.in_viewport {
-        let lit = if focused && snap.cursor.blinking {
+        let lit = if focused && !host.is_window_blurred() && snap.cursor.blinking {
             host.terminal().cursor_lit(host.clock())
         } else {
             true

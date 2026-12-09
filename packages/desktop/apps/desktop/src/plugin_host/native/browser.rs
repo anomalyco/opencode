@@ -790,5 +790,9 @@ pub fn ime(app: &mut App, ime: &Ime) -> bool {
             .host
             .tab(id)
             .is_some_and(|t| t.prompts.dialog.open().is_some() || t.prompts.auth.active().is_some());
-    !blocked && app.workspace_panes.browser.host.send_tab_ime(id, ime)
+    !blocked
+        && rune::Tracked::untracked(&app.workspace_panes.browser)
+            .host
+            .send_tab_ime_needs_dispatch(id, ime)
+        && app.workspace_panes.browser.host.send_tab_ime(id, ime)
 }

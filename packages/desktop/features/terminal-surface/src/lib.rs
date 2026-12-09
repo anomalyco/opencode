@@ -244,6 +244,8 @@ impl Bell {
     }
 }
 
+/// Seconds of terminal inactivity after which cursor blinking rests solid (matches Rune's `CaretBlink`).
+pub const BLINK_IDLE_SECS: f64 = 60.0;
 /// Phase-locked cursor blink: `epoch` anchors the 0.5 s cadence; the variant records the last
 /// phase observed by polling so each half-period edge triggers one redraw.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -273,7 +275,8 @@ impl CursorBlink {
         match self { Self::Lit { epoch } | Self::Dim { epoch } => epoch }
     }
 
-    pub fn is_lit(self, clock: f64) -> bool { ((clock - self.epoch()).max(0.0) % 1.0) < 0.5 }
+    pub fn is_resting(self, clock: f64) -> bool { (clock - self.epoch()).max(0.0) >= BLINK_IDLE_SECS }
+    pub fn is_lit(self, clock: f64) -> bool { self.is_resting(clock) || ((clock - self.epoch()).max(0.0) % 1.0) < 0.5 }
 
     pub fn next_edge(self, clock: f64) -> Duration {
         let dt = (clock - self.epoch()).max(0.0);
@@ -290,9 +293,11 @@ impl CursorBlink {
             }
             BlinkEvent::Tick { now } => {
                 let epoch = self.epoch();
-                let next = if self.is_lit(now) { Self::Lit { epoch } } else { Self::Dim { epoch } };
+                let resting = self.is_resting(now);
+                let next = if resting || self.is_lit(now) { Self::Lit { epoch } } else { Self::Dim { epoch } };
                 let flipped = next != *self;
                 *self = next;
+                if resting { return if flipped { Effects::one(BlinkEffect::Redraw) } else { Effects::none() }; }
                 let wake = self.next_edge(now);
                 if flipped { Effects::two(BlinkEffect::Redraw, BlinkEffect::Wake(wake)) } else { Effects::one(BlinkEffect::Wake(wake)) }
             }

@@ -191,6 +191,12 @@ pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
         let Some(tid) = app.kernel.slots.get(&EMBEDS).focused_embed_tab else {
             return false;
         };
+        if !rune::Tracked::untracked(&app.workspace_panes.browser)
+            .host
+            .tab_ime_needs_dispatch(tid, ime)
+        {
+            return false;
+        }
         app.workspace_panes.browser.host.embed_ime(tid, ime)
     }
 }

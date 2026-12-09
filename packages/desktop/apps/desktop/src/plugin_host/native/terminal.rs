@@ -312,7 +312,7 @@ pub fn screen_version(app: &App, session: &str) -> u64 {
     let side = app.kernel.slots.get(&crate::panels::SIDE);
     (
         term.bell.is_ringing(now),
-        term.cursor_lit(now),
+        app.plugins.window_blurred.get() || term.cursor_lit(now),
         app.composer.focused,
         side.focus.is_focused(),
         side.active_pane_focus,

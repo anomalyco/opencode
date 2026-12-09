@@ -301,7 +301,12 @@ fn on_aux_ime(s: &mut App, ime: &rune::Ime, _: &mut Tx) -> bool {
     let parent = cfg.parent_app.clone();
     let ime = ime.clone();
     parent.update_if(move |p: &mut App, _| {
-        let _ = p.workspace_panes.browser.host.embed_ime(tab_id, &ime);
+        if rune::Tracked::untracked(&p.workspace_panes.browser)
+            .host
+            .tab_ime_needs_dispatch(tab_id, &ime)
+        {
+            let _ = p.workspace_panes.browser.host.embed_ime(tab_id, &ime);
+        }
         false
     });
     true

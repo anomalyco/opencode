@@ -180,21 +180,31 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
 
     changed |= sync_terminal_mounts(host);
 
+    let now = host.clock();
     // Focus reports (`?1004`): the program hears its terminal gain and lose the keyboard, the
     // window's included (vim's FocusGained reloads a file the agent changed).
+    let mut focus_gained = false;
+    let mut focus_lost = false;
     if !host.terminal().workspaces.is_empty() {
         let focus = if host.is_window_blurred() { None } else { side_ops::terminal_focus(host) };
         for (wk, ws) in &host.terminal().workspaces {
             for tab in &ws.tabs {
                 let has = focus.as_ref().is_some_and(|(fw, fid)| fw == wk && *fid == tab.id);
-                if tab.focused.replace(has) != has && tab.session.peek().focus_reporting {
-                    tab.session.write_bytes(if has { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+                if tab.focused.replace(has) != has {
+                    focus_gained |= has;
+                    focus_lost |= !has;
+                    if tab.session.peek().focus_reporting {
+                        tab.session.write_bytes(if has { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+                    }
                 }
             }
         }
     }
+    if focus_gained || (focus_lost && !matches!(host.terminal().blink, crate::CursorBlink::Lit { .. })) {
+        host.terminal_mut().reset_blink(now);
+        changed = true;
+    }
 
-    let now = host.clock();
     if host.terminal().bell.expired(now) {
         for effect in host.terminal_mut().bell.step(BellEvent::Tick { now }) {
             match effect {
@@ -209,7 +219,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     } else if host.is_story_stage() {
         host.terminal().story.is_focused()
     } else {
-        side_ops::terminal_focus(host).is_some()
+        !host.is_window_blurred() && side_ops::terminal_focus(host).is_some()
     };
 
     if visible_and_focused {
@@ -232,15 +242,16 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
         };
 
         if blinks {
-            if host.terminal().blink.flips_at(now) {
+            let blink = host.terminal().blink;
+            if blink.flips_at(now) {
                 for effect in host.terminal_mut().blink.step(BlinkEvent::Tick { now }) {
                     match effect {
                         BlinkEffect::Redraw => changed = true,
                         BlinkEffect::Wake(after) => tx.wake_after(after),
                     }
                 }
-            } else {
-                tx.wake_after(host.terminal().blink.next_edge(now));
+            } else if !blink.is_resting(now) {
+                tx.wake_after(blink.next_edge(now));
             }
         }
     }
