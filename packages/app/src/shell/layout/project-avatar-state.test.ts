@@ -225,4 +225,50 @@ describe("project-avatar-state", () => {
     expect(rootRequests.permission?.id).toBe("perm_root")
     expect(state.env.listCalls()).toBe(0)
   })
+
+  test("sessionStatus isolates a subagent tab from parent and sibling activity", () => {
+    const state = createRoot((dispose) => {
+      restores.push(dispose)
+
+      const env = createTestCtx()
+
+      env.data.session.remember(sessionInfo("root"))
+      env.data.session.remember(sessionInfo("a", { parentID: "root" }))
+      env.data.session.remember(sessionInfo("grand_a", { parentID: "a" }))
+      env.data.session.remember(sessionInfo("b", { parentID: "root" }))
+
+      return { env }
+    })
+
+    const status = (id: string) => sessionStatus(state.env.ctx, id, { root: true, autoApprove: false })
+
+    // Parent running does not mark an idle subagent tab as running.
+    state.env.data.session.setStatus("root", "running")
+    expect(status("root")).toBe("running")
+    expect(status("a")).toBe("idle")
+    expect(status("b")).toBe("idle")
+
+    // Sibling running does not mark another subagent tab as running.
+    state.env.data.session.setStatus("root", "idle")
+    state.env.data.session.setStatus("b", "running")
+    expect(status("root")).toBe("running")
+    expect(status("a")).toBe("idle")
+    expect(status("b")).toBe("running")
+
+    // Subagent running marks itself and its root, not its sibling.
+    state.env.data.session.setStatus("b", "idle")
+    state.env.data.session.setStatus("a", "running")
+    expect(status("root")).toBe("running")
+    expect(status("a")).toBe("running")
+    expect(status("b")).toBe("idle")
+
+    // Descendant running marks its ancestor subagent and root, not an unrelated sibling.
+    state.env.data.session.setStatus("a", "idle")
+    state.env.data.session.setStatus("grand_a", "running")
+    expect(status("root")).toBe("running")
+    expect(status("a")).toBe("running")
+    expect(status("b")).toBe("idle")
+
+    expect(state.env.listCalls()).toBe(0)
+  })
 })
