@@ -173,9 +173,11 @@ const decodeStart = route.decodeStarted(StartResponse, (value) => ({
 const decodeTask = route.decodeJson(TaskResponse)
 
 const jobStatus = (output: Output, task: Schema.Schema.Type<typeof Task>) =>
-  output.status(STATUS, task.status ?? "", () =>
-    failed(output, route.name, task.error?.code ?? undefined, task.error?.message ?? undefined),
-  )
+  task.status === undefined || task.status === null
+    ? Effect.fail(output.invalid(`${route.name} returned a task without a status`))
+    : output.status(STATUS, task.status, () =>
+        failed(output, route.name, task.error?.code ?? undefined, task.error?.message ?? undefined),
+      )
 
 const decodeStatus = Effect.fn("MiniMaxVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
