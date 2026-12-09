@@ -36,8 +36,8 @@ const SHEEN_TRAVEL: &[[f32; 2]] = &[
     [1.0, 1.0],
 ];
 
-/// Subtle 1.6–2.6 s monochrome opacity cycles read smoothly at 30 Hz (matching `agent_start`).
-const CYCLE_FPS: f32 = 30.0;
+/// Nominal sample rate for running tile indicators (opacity cycles, 8 px corner arc, and sheen sweep).
+const TILE_FPS: f32 = rune::AnimRate::DEFAULT_ICON_FPS;
 const BREATH_PERIOD: f32 = 2.6;
 const BREATH_STILL: f32 = 0.62;
 const DOT_PERIOD: f32 = 2.2;
@@ -72,7 +72,7 @@ fn breath_cycle(stagger: usize) -> Cycle {
         phase: ((stagger % 4) as f32) * 0.22,
         stops,
         still: BREATH_STILL,
-        fps: CYCLE_FPS,
+        fps: TILE_FPS,
     }
 }
 
@@ -84,7 +84,7 @@ fn dot_cycle(stagger: usize) -> Cycle {
         phase: ((stagger % 4) as f32) * 0.20,
         stops,
         still: DOT_STILL,
-        fps: CYCLE_FPS,
+        fps: TILE_FPS,
     }
 }
 
@@ -113,7 +113,7 @@ fn micro_grid(p: &Pal, stagger: usize, reduced_motion: bool) -> El {
             phase: (base_phase + step as f32 * 0.25).rem_euclid(1.0),
             stops,
             still,
-            fps: CYCLE_FPS,
+            fps: TILE_FPS,
         };
         g = g.child(with_cycle(px, cycle, still, reduced_motion));
     }
@@ -142,7 +142,7 @@ pub(super) fn corner_badge(p: &Pal, opts: TileOpts, kind: TileKind, state: TileS
             TileRunning::CornerSpinner => {
                 let mut arc = icon(&RUN_ARC, PIP).key("arc").absolute(0.0, 0.0).color(p.icon);
                 if !opts.reduced_motion {
-                    arc = arc.looping(LoopSpec::rotation(0.9));
+                    arc = arc.looping(LoopSpec::rotation(0.9).fps(TILE_FPS));
                 }
                 let inner = el()
                     .size(PIP, PIP)
@@ -197,7 +197,8 @@ pub(super) fn sheen_layer(p: &Pal, opts: TileOpts) -> El {
         p.text.alpha(0.11)
     };
     let mut spec = LoopSpec::slide(SHEEN_PERIOD, [-1.0, 0.0], [SIZE / SHEEN_BAND, 0.0])
-        .easing(Easing::Piecewise(SHEEN_TRAVEL));
+        .easing(Easing::Piecewise(SHEEN_TRAVEL))
+        .fps(TILE_FPS);
     spec.delay = (opts.stagger % 4) as f64 * SHEEN_STAGGER_S;
     el().key("sheen")
         .absolute(0.0, 0.0)
