@@ -263,26 +263,20 @@ impl PluginHostFeature {
         Self::prune_caches_with_mode(s, keep, mode)
     }
 
-    /// Quiet 5-minute maintenance trim for `plugins.shared.images`: explicitly pins every
-    /// `Dep::Image` owned by currently visible surfaces (open aux windows, dialogs, popovers,
-    /// flyouts, pill menus, non-empty/non-failed window-edge/sidebar/home/draft slots, active
-    /// session panels/viewers/code/header/footer surfaces, and the currently active Settings page)
-    /// without falsely pinning hidden Settings pages or background sessions, then dehydrates
-    /// unpinned decoded pixels down to `16 MiB` (source-keyed) and `2 MiB`/plugin (idle VM-scoped)
-    /// while keeping every live `ImageId` handle intact for transparent on-demand re-decode.
-    pub(crate) fn trim_images_maintenance(s: &mut App) -> bool {
-        let plugins = rune::Tracked::untracked(&s.plugins);
-        let mut images = plugins.shared.images.borrow_mut();
-        if images.frame_gen() == 0 {
-            return false;
-        }
+    /// Explicitly pins every `Dep::Image` owned by currently visible plugin surfaces without
+    /// falsely pinning hidden Settings pages or background sessions.
+    fn pin_visible_images(
+        s: &App,
+        plugins: &crate::plugin_host::PluginHost,
+        images: &mut opencode_plugin_runtime::images::Images,
+    ) {
         let settings_open = s.settings_open();
         let active_page = settings_open
             .then(|| &s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).page);
         let popup_open = s.popup.is_open();
         let route = rune::Tracked::untracked(&s.route);
-        let on_home = matches!(&*route, crate::Route::Home);
-        let on_draft = matches!(&*route, crate::Route::Draft(_));
+        let on_home = matches!(route, crate::Route::Home);
+        let on_draft = matches!(route, crate::Route::Draft(_));
         let active_sid = s.active_session_id();
         let shown_sid = active_sid.and_then(|id| s.displayed_session(id));
         let panel_sid = active_sid.map(|id| s.panel_root(id));
@@ -390,6 +384,36 @@ impl PluginHostFeature {
                 }
             }
         }
+    }
+
+    /// Active 30-second unpinned source-image trim (`App::on_active_trim`): skips visibility scans
+    /// completely when decoded source-keyed plugin images are within `MAX_REST_SOURCE_PIXELS`
+    /// (`16 MiB`); otherwise pins visible surfaces and dehydrates excess unpinned encoded sources
+    /// down to `16 MiB` while leaving live surfaces, raw RGBA, and VM captures untouched.
+    pub(crate) fn trim_source_images_active(s: &mut App) -> bool {
+        let plugins = rune::Tracked::untracked(&s.plugins);
+        let mut images = plugins.shared.images.borrow_mut();
+        if !images.has_excess_source_pixels(opencode_plugin_runtime::images::MAX_REST_SOURCE_PIXELS) {
+            return false;
+        }
+        Self::pin_visible_images(s, plugins, &mut images);
+        images.trim_active_sources()
+    }
+
+    /// Quiet 5-minute maintenance trim for `plugins.shared.images`: pins every `Dep::Image`
+    /// owned by currently visible surfaces (open aux windows, dialogs, popovers, flyouts, pill
+    /// menus, non-empty/non-failed window-edge/sidebar/home/draft slots, active session
+    /// panels/viewers/code/header/footer surfaces, and the currently active Settings page)
+    /// without falsely pinning hidden Settings pages or background sessions, then dehydrates
+    /// unpinned decoded pixels down to `16 MiB` (source-keyed) and `2 MiB`/plugin (idle VM-scoped)
+    /// while keeping every live `ImageId` handle intact for transparent on-demand re-decode.
+    pub(crate) fn trim_images_maintenance(s: &mut App) -> bool {
+        let plugins = rune::Tracked::untracked(&s.plugins);
+        let mut images = plugins.shared.images.borrow_mut();
+        if images.frame_gen() == 0 {
+            return false;
+        }
+        Self::pin_visible_images(s, plugins, &mut images);
         images.trim_maintenance()
     }
 

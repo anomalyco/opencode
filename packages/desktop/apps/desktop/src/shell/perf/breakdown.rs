@@ -4,10 +4,14 @@
 //!   turn outside exported frames, where `Script::allocated_bytes_dedup` walks live VMs).
 //! - Emits strictly compile-time `&'static str` keys and non-zero byte counts (no paths, URLs,
 //!   session IDs, or non-byte counts) so callers can compare `sum(app.* + rune.*)` against `heapLive`.
-//! - **Off-allocator rows:** `native.storage.sqlite` (C `malloc`, falling back to SQLite's page-cache
-//!   ceiling up to `2 MiB` when `alloc-sites` memstatus is off) and `app.office.shared_surfaces`
-//!   (macOS IOSurfaces) live outside Rust `GlobalAlloc` (`heapLive`) and should be excluded when
-//!   comparing against `heapLive` (they reconcile against OS `rss`/`footprint`).
+//! - **Off-allocator rows & GPU residency separation:** `native.storage.sqlite` (C `malloc`,
+//!   falling back to SQLite's page-cache ceiling up to `2 MiB` when `alloc-sites` memstatus is
+//!   off) and `app.office.shared_surfaces` (macOS host Mach IOSurface receiver table) live outside
+//!   Rust `GlobalAlloc` (`heapLive`) and should be excluded when comparing against `heapLive`
+//!   (they reconcile against OS `rss`/`footprint`). Logical GPU resources (`MemoryDomain::GpuLogical`
+//!   in `memory.residency`) are strictly separate from both `memory.breakdown` / `heapLive` and
+//!   OS `Private WS` / `RssAnon` / `phys_footprint`, and never double-count
+//!   `app.office.shared_surfaces`.
 //! - **Plugin VM accounting:** `app.plugins.vm_window` and `app.plugins.vm_app` report
 //!   `Script::allocated_bytes_dedup().total()` (full VM capacity, unlike `Script::memory()`'s logical
 //!   JS quota meter), with shared `BootImage`/`Arc<ProtoMeta>` bytes attributed to the first visited
@@ -71,6 +75,7 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     push("app.plugins.vm_app", plugins.vm_app);
     push("app.plugins.resources", plugins.resources);
     push("app.plugins.host_caches", plugins.host_caches);
+    push("app.plugins.images", plugins.images);
     push("app.plugins.completions", plugins.completions);
     push("app.plugins.dormant", plugins.dormant);
 
@@ -137,6 +142,16 @@ pub(super) fn collect(app: &App) -> Vec<(&'static str, u64)> {
     }
 
     out
+}
+
+/// Collects the exporting window's per-owner CPU/GPU residency snapshot (`memory.residency`),
+/// kept strictly separate from `memory.breakdown` (`heapLive`) and OS process memory columns.
+pub(super) fn collect_residency(
+    app: &App,
+    frozen: Option<rune::render::WindowResidency>,
+    is_frozen: bool,
+) -> Option<rune::render::WindowResidency> {
+    super::super::residency::export_snapshot(app, frozen, is_frozen)
 }
 
 struct ServerBreakdown {
@@ -206,6 +221,7 @@ struct PluginBreakdown {
     vm_app: usize,
     resources: usize,
     host_caches: usize,
+    images: usize,
     completions: usize,
     dormant: usize,
 }
@@ -354,12 +370,22 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> PluginBreakdow
     if let Ok(sweep) = plugins.session_sweep.try_borrow() {
         host_caches = host_caches.saturating_add(sweep.estimated_bytes(seen_bytes));
     }
+    let mut plugin_images = 0usize;
     if let Ok(images) = plugins.shared.images.try_borrow() {
         host_caches = host_caches.saturating_add(images.estimated_bytes(seen_bytes));
+        plugin_images = images.decoded_pixel_bytes();
     }
 
     let dormant = plugins.dormant.estimated_bytes();
-    PluginBreakdown { vm_window, vm_app, resources, host_caches, completions, dormant }
+    PluginBreakdown {
+        vm_window,
+        vm_app,
+        resources,
+        host_caches,
+        images: plugin_images,
+        completions,
+        dormant,
+    }
 }
 
 fn transcripts_bytes(map: &HashMap<String, Transcript>, seen_bytes: &mut HashSet<usize>) -> usize {

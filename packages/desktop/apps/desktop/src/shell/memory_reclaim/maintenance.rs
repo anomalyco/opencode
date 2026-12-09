@@ -317,6 +317,7 @@ pub(super) fn run_tail_hooks(
             let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s, input_waiting);
         }
         SweepMode::Active => {
+            let _ = crate::plugin_host::PluginHostFeature::trim_source_images_active(s);
             let _ = crate::plugin_host::PluginHostFeature::prune_caches(
                 s,
                 &|id| kept_ids.contains(id),

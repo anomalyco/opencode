@@ -23,7 +23,7 @@ const MAX_SOURCE_ENTRIES: usize = 128;
 /// Maximum decoded pixel bytes kept for source-keyed plugin images while active (64 MiB).
 const MAX_ACTIVE_SOURCE_PIXELS: usize = 64 << 20;
 /// Maximum decoded pixel bytes kept for source-keyed plugin images across rest (16 MiB).
-const MAX_REST_SOURCE_PIXELS: usize = 16 << 20;
+pub const MAX_REST_SOURCE_PIXELS: usize = 16 << 20;
 /// Maximum width or height of a plugin RGBA surface (matches Rune's atlas limit).
 const MAX_SURFACE_SIDE: u32 = 8192;
 /// Maximum width or height for direct un-mipped `Pixels::set` streaming; larger surfaces fall back
@@ -723,6 +723,27 @@ impl Images {
                     Err(msg) => total = total.saturating_add(msg.capacity()),
                     _ => {}
                 }
+            }
+        }
+        total
+    }
+
+    /// Approximate decoded CPU pixel bytes held across loaded plugin images and live RGBA surfaces
+    /// (deduplicated by `rune::ImageId`, strictly disjoint from encoded `estimated_bytes`).
+    pub fn decoded_pixel_bytes(&self) -> usize {
+        let mut seen: std::collections::HashSet<rune::ImageId> = std::collections::HashSet::new();
+        let mut total = 0usize;
+        for e in self.map.values() {
+            match &e.load {
+                Load::Loaded { image, .. } | Load::Decoding { image, .. } => {
+                    if seen.insert(image.id()) {
+                        total = total.saturating_add(image.decoded_bytes());
+                    }
+                }
+                Load::Surface { size: [w, h], .. } => {
+                    total = total.saturating_add((*w as usize).saturating_mul(*h as usize).saturating_mul(4));
+                }
+                Load::Fetching | Load::Dehydrated { .. } | Load::Failed(_) => {}
             }
         }
         total

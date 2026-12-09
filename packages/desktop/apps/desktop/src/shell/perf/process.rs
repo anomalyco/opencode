@@ -11,7 +11,6 @@
 //! - Dropping the last active [`rune_perf_monitor::SamplingLease`] clears retained history and
 //!   releases export memory so reopening hours later never fits an OLS slope across an idle gap.
 
-use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
 
 use rune::time::Instant;
@@ -58,16 +57,6 @@ impl AllocatorGauges {
     #[inline]
     pub fn as_slice(&self) -> &[PerfByteGauge<'static>] {
         &self.items[..self.len]
-    }
-
-    /// Stable hash digest for `rune::region_with` invalidation.
-    pub fn digest(&self) -> u64 {
-        let mut h = std::hash::DefaultHasher::new();
-        self.len.hash(&mut h);
-        for g in self.as_slice() {
-            (g.name, g.bytes, g.detail).hash(&mut h);
-        }
-        h.finish()
     }
 }
 
@@ -376,9 +365,11 @@ impl SharedFeed {
             if !self.had_lease {
                 self.had_lease = true;
                 self.feed.history_mut().set_export_recording(true);
+                super::residency::sync_panel_leases(true);
             }
         } else if self.had_lease {
             self.had_lease = false;
+            super::residency::sync_panel_leases(false);
             self.feed.clear();
             self.feed.history_mut().release_export_history();
             #[cfg(not(target_arch = "wasm32"))]

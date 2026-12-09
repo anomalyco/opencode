@@ -230,8 +230,15 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, CaptureExport
     if capture.frame_count() == 0 {
         return Err("No captured frames to export yet".to_owned());
     }
-    // `app.*` rows are sampled live at export time (even for frozen captures whose `rune.*` gauges stay frozen).
+    // `app.*` rows are sampled live at export time (even for frozen captures whose `rune.*` gauges
+    // stay frozen). No frame draws synchronously inside `prepare_capture`, so `memory.residency`
+    // attaches the freeze-time snapshot or the window host's latest published snapshot, keeping
+    // logical GPU bytes strictly separate from `heapLive`.
     let capture = capture.with_memory_breakdown(breakdown::collect(app));
+    let capture = match breakdown::collect_residency(app, slot.frozen_residency, slot.state.is_frozen()) {
+        Some(res) => capture.with_residency(res),
+        None => capture,
+    };
     Ok((guard, stem, capture))
 }
 

@@ -1,19 +1,88 @@
 //! Native [`PerfPanel`] shell rendering, action dispatch, theme mapping, and layout persistence.
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_storage::Lookup;
-use rune::{Cx, El, Tx, col, el, row};
+use rune::{Cx, El, Shape, Tx, col, el, row};
 use rune_perf_monitor::ui::{
-    PerfAction, PerfAttribution, PerfLayout, PerfPanel, PerfSpanEntry, PerfTheme,
-    format_summary_text,
+    ChartOpts, LiveRing, PerfAction, PerfAttribution, PerfChartKind, PerfLayout, PerfPanel,
+    PerfPanelState, PerfSpanEntry, PerfTheme, build_live_shape, format_summary_text,
 };
 
-use super::process::allocator_gauges;
+use super::residency;
 use super::{PERF, PanelMode, SlotEdge, apply_control, export, hide_panel};
 use crate::App;
 use crate::palette::Pal;
+
+/// Lazily allocated live bar ring backing third-party `ui.perfChart` callers through upstream
+/// [`build_live_shape`]. Remains `None` (zero bytes, zero per-frame work) unless a plugin mounts
+/// a live bar chart.
+pub(crate) struct PluginLiveChart {
+    pub(crate) drawn_gen: Rc<Cell<u64>>,
+    ring: RefCell<LiveRing>,
+    ceil_ms: Cell<f32>,
+    last_seq: Cell<u64>,
+    budget_ms: f32,
+}
+
+impl PluginLiveChart {
+    pub(super) fn new(state: &PerfPanelState, drawn_seq: u64, budget_ms: f32) -> Self {
+        let live = Self {
+            drawn_gen: Rc::new(Cell::new(0)),
+            ring: RefCell::new(LiveRing::new()),
+            ceil_ms: Cell::new(state.ceil_ms()),
+            last_seq: Cell::new(u64::MAX),
+            budget_ms,
+        };
+        live.sync(state, drawn_seq, true);
+        live
+    }
+
+    pub(super) fn sync(&self, state: &PerfPanelState, drawn_seq: u64, force: bool) {
+        if !force && self.last_seq.get() == drawn_seq {
+            return;
+        }
+        let Ok(mut ring) = self.ring.try_borrow_mut() else {
+            return;
+        };
+        ring.clear();
+        for bar in state.live_ring_bars() {
+            ring.push(bar);
+        }
+        self.ceil_ms.set(state.ceil_ms());
+        self.last_seq.set(drawn_seq);
+        self.drawn_gen.set(self.drawn_gen.get().wrapping_add(1));
+    }
+
+    /// Paints a live chart into Rune's recycled [`Shape`] buffer using upstream `build_live_shape`.
+    pub(crate) fn build_shape(
+        &self,
+        kind: PerfChartKind,
+        theme: &PerfTheme,
+        size: [f32; 2],
+        scale: f32,
+        opts: &ChartOpts,
+        shape: Shape,
+    ) -> Shape {
+        let Ok(ring) = self.ring.try_borrow() else {
+            return shape;
+        };
+        build_live_shape(
+            kind,
+            &ring,
+            self.budget_ms,
+            self.ceil_ms.get(),
+            theme,
+            size,
+            scale,
+            opts,
+            shape,
+        )
+    }
+}
 
 const PANEL_TITLE: &str = "OpenCode Performance";
 const PREF_NS: &str = "opencode.global.dat";
@@ -146,7 +215,17 @@ fn render_edge_inner(
         (s.window.revision, s.process.revision, s.process.latest().and_then(|m| m.heap_live_bytes))
     });
     let pub_rev = slot.state.pub_rev();
-    let gauges = allocator_gauges(slot.current_allocator(), heap_live);
+    let cached_res = (slot.mode != PanelMode::Seeded)
+        .then(|| {
+            slot.cached_residency.borrow_mut().refresh(
+                pub_rev,
+                app,
+                slot.frozen_residency,
+                slot.state.is_frozen(),
+            )
+        })
+        .flatten();
+    let gauges = residency::memory_gauges(slot.current_allocator(), heap_live, cached_res);
     // Show cached host sub-spans strictly in expanded `RightFull`:
     // - `BottomTape` / `RightTape` (incl. auto-collapsed) never display host spans.
     // - Upstream `layout_full.rs:132` hides `BottomFull`'s 3-column `Cache` footer whenever
@@ -226,10 +305,15 @@ fn handle_action(app: &mut App, action: PerfAction, tx: &mut Tx) {
             let copied = app.kernel.slots.try_untracked(&PERF).and_then(|slot| {
                 let snap = slot.state.snapshot()?;
                 let heap_live = snap.process.latest().and_then(|m| m.heap_live_bytes);
-                let gauges = allocator_gauges(slot.current_allocator(), heap_live);
+                let res = (slot.mode != PanelMode::Seeded)
+                    .then(|| residency::export_snapshot(app, slot.frozen_residency, slot.state.is_frozen()))
+                    .flatten();
+                let gauges = residency::memory_gauges(slot.current_allocator(), heap_live, res);
                 let spans = slot.state.recent_host_spans();
                 let attr = PerfAttribution { spans: &spans, gauges: gauges.as_slice() };
-                Some(format_summary_text(Some(PANEL_TITLE), &snap, attr))
+                let mut text = format_summary_text(Some(PANEL_TITLE), &snap, attr);
+                residency::append_summary(&mut text, res);
+                Some(text)
             });
             if let Some(text) = copied {
                 tx.copy(text);

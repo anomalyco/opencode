@@ -63,6 +63,44 @@ impl Images {
         dehydrated
     }
 
+    /// Returns `true` when source-keyed plugin images currently hold more than `max_pixels`
+    /// decoded pixel bytes (`Load::Loaded` / `Load::Decoding`), letting active 30 s sweeps skip
+    /// visibility-pin walks completely when already under budget.
+    pub fn has_excess_source_pixels(&self, max_pixels: usize) -> bool {
+        if self.frame_gen.get() == 0 {
+            return false;
+        }
+        let mut total = 0usize;
+        for e in self.map.values() {
+            if e.source_key.is_none() {
+                continue;
+            }
+            let w = match &e.load {
+                Load::Loaded { size: [w, h], .. } => {
+                    (*w as usize).saturating_mul(*h as usize).saturating_mul(16) / 3
+                }
+                Load::Decoding { bytes, .. } => bytes.len(),
+                _ => 0,
+            };
+            total = total.saturating_add(w);
+            if total > max_pixels {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Active 30-second unpinned source-image trim: dehydrates unpinned encoded source-keyed
+    /// plugin images down to `MAX_REST_SOURCE_PIXELS` (`16 MiB`) while leaving live surfaces,
+    /// raw RGBA, VM-scoped captures, and visibly pinned images untouched.
+    pub fn trim_active_sources(&mut self) -> bool {
+        let trimmed = self.trim_sources_unpinned(MAX_REST_SOURCE_PIXELS);
+        if trimmed {
+            self.shrink_tables();
+        }
+        trimmed
+    }
+
     /// Quiet active-session 5-minute maintenance trim (100% lossless for live `ImageId` handles):
     /// 1. Dehydrates unpinned source-keyed `Load::Loaded` images down to `MAX_REST_SOURCE_PIXELS`
     ///    (`16 MiB`), dropping decoded RGBA8+mip pixels while keeping encoded bytes and dimensions.
