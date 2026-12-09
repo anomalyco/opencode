@@ -490,6 +490,19 @@ describe("integration policy", () => {
     }),
   )
 
+  it.effect("removes Claude Agent's web search when Anthropic's integration is denied", () =>
+    Effect.gen(function* () {
+      const websearch = yield* WebSearch.Service
+      const host = yield* PluginHost.make(yield* Plugin.Service, "test")
+      yield* host.websearch.transform((editor) => {
+        editor.add({ id: Provider.ID.claudeAgent, name: "Claude Agent", execute: () => Effect.succeed([]) })
+        editor.add({ id: "acme-search", name: "Acme Search", execute: () => Effect.succeed([]) })
+      })
+      yield* addPlugin([document(integration("integration.use", "deny", "anthropic"))])
+      expect((yield* websearch.providers()).map((item): string => item.id)).toEqual(["acme-search"])
+    }),
+  )
+
   it.effect("converts legacy statements in Console config before enforcement sees them", () =>
     Effect.sync(() => {
       const remote = Schema.decodeUnknownSync(ConfigIntegration.Remote)({

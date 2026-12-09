@@ -6,6 +6,7 @@ import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
+import { Provider } from "../../provider.js"
 import { State } from "../../state.js"
 import { WebSearch } from "../../websearch.js"
 import { ConfigIntegration } from "../integration.js"
@@ -71,13 +72,15 @@ export const Plugin = define({
       }
       if (denied.length) runSync(Effect.logDebug("providers denied by policy", { providers: denied }))
     })
-    // Every built-in web search provider shares its integration's ID.
+    // Every built-in web search provider shares its integration's ID, except Claude Agent's, which is a login of
+    // Anthropic.
+    const claudeAgent = WebSearch.ID.make(Provider.ID.claudeAgent)
     yield* websearch.transform((editor) => {
       const statements = policies()
       for (const provider of editor.list()) {
         if (
           ManagedPolicy.decision(statements, "websearch.use", provider.id) === "deny" ||
-          integrationDenied(statements, provider.id)
+          integrationDenied(statements, provider.id === claudeAgent ? Provider.ID.anthropic : provider.id)
         )
           editor.remove(provider.id)
       }
