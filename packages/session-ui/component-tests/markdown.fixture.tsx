@@ -95,7 +95,7 @@ export async function mountMarkdown(options: {
           <MarkdownProvider
             readImage={(path, signal) =>
               options.images
-                ? readLocalImage(api, "C:/project", path, signal, { lookup: !!options.media })
+                ? readLocalImage(api, "C:/project", path, signal, { lookup: !!options.media, media: !!options.media })
                 : Promise.resolve(undefined)
             }
             localFileExists={(path) =>

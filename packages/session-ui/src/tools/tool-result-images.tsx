@@ -22,8 +22,9 @@ export function ToolResultImages(props: { images: readonly ToolImage[]; onConten
   const shown = useTurnShownMedia()
 
   // An image a reply of the turn names shows there, larger, so its thumbnail here would be a second copy.
+  // With the experiment off, the images pass through as they arrive.
   const images = createMemo(() => shownToolImages(props.images, shown?.named() ?? []), props.images, {
-    equals: sameToolImages,
+    equals: (a, b) => (mediaExperiment.enabled ? sameToolImages(a, b) : a === b),
   })
 
   // With the media experiment on, a later reply can take a tile away or make one larger, so the row is measured again.

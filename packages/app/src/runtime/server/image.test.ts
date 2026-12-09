@@ -285,8 +285,19 @@ describe("readLocalImage", () => {
     ["m4a", "audio/mp4"],
   ])("reads .%s media as %s", async (extension, type) => {
     const { api } = setup()
-    const blob = await readLocalImage(api, "/repo", `out/clip.${extension}`, new AbortController().signal)
+
+    const blob = await readLocalImage(api, "/repo", `out/clip.${extension}`, new AbortController().signal, {
+      media: true,
+    })
+
     expect(blob?.type).toBe(type)
+  })
+
+  test("reads no video or audio unless asked, as other hosts such as the composer only show images", async () => {
+    const { api, requests } = setup()
+
+    expect(await readLocalImage(api, "/repo", "out/clip.mp4", new AbortController().signal)).toBeUndefined()
+    expect(requests).toHaveLength(0)
   })
 
   // Each row: the path an agent wrote, then every place read in order as [location, path] until one has the file.
@@ -323,7 +334,10 @@ describe("readLocalImage", () => {
     )
     // oxlint-enable anti-slop-effect/no-manual-tagged-construction
 
-    const blob = await readLocalImage(api, "/work/app", path, new AbortController().signal, { lookup: true })
+    const blob = await readLocalImage(api, "/work/app", path, new AbortController().signal, {
+      lookup: true,
+      media: true,
+    })
 
     expect(await blob?.text()).toBe("video")
     expect(
@@ -357,7 +371,7 @@ describe("readLocalImage", () => {
     // oxlint-enable anti-slop-effect/no-manual-tagged-construction
 
     const signal = new AbortController().signal
-    const options = { lookup: true, missingIsEmpty: true }
+    const options = { lookup: true, missingIsEmpty: true, media: true }
 
     // Inside the project, the path as written and the path under the project are one file.
     expect(await readLocalImage(api, "/work/app", "/work/app/out/demo.mp4", signal, options)).toBeUndefined()
@@ -400,13 +414,17 @@ describe("readLocalImage", () => {
 
     const signal = new AbortController().signal
 
-    await expect(readLocalImage(api, "/work/app", "/out/demo.mp4", signal, { lookup: true })).rejects.toMatchObject({
+    await expect(
+      readLocalImage(api, "/work/app", "/out/demo.mp4", signal, { lookup: true, media: true }),
+    ).rejects.toMatchObject({
       path: "place 1",
     })
     expect(requests).toHaveLength(2)
 
     // Without the lookup only the path as written is read.
-    await expect(readLocalImage(api, "/work/app", "/out/demo.mp4", signal)).rejects.toMatchObject({ path: "place 3" })
+    await expect(readLocalImage(api, "/work/app", "/out/demo.mp4", signal, { media: true })).rejects.toMatchObject({
+      path: "place 3",
+    })
     expect(requests).toHaveLength(3)
   })
 })

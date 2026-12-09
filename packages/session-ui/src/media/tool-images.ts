@@ -1,7 +1,13 @@
 import { sameMediaFile } from "../components/markdown-image"
 import type { MediaStrip } from "./experiment"
 
-type Named = { readonly name?: string | null; readonly callID: string; readonly index: number; readonly uri: string }
+type Named = {
+  readonly name?: string | null
+  readonly callID: string
+  readonly index: number
+  readonly uri: string
+  readonly mime?: string
+}
 
 /** A tool call's images without those a reply of the turn shows instead, which `named` lists. */
 export function shownToolImages<T extends Named>(images: readonly T[], named: readonly string[]) {
@@ -10,14 +16,21 @@ export function shownToolImages<T extends Named>(images: readonly T[], named: re
   return images.filter((image) => !image.name || !named.some((file) => sameMediaFile(file, image.name ?? "")))
 }
 
-/** Whether two lists hold the same images, so a call's update that changed none of them changes nothing. */
+/** Whether two lists hold the same images, to the fields a tile shows, so an update that changed none changes nothing. */
 export function sameToolImages(a: readonly Named[], b: readonly Named[]) {
   return (
     a.length === b.length &&
     a.every((image, index) => {
       const other = b[index]
 
-      return !!other && image.callID === other.callID && image.index === other.index && image.uri === other.uri
+      return (
+        !!other &&
+        image.callID === other.callID &&
+        image.index === other.index &&
+        image.uri === other.uri &&
+        image.name === other.name &&
+        image.mime === other.mime
+      )
     })
   )
 }

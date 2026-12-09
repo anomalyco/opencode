@@ -2,7 +2,7 @@ import { getDirectory, getFilename, isMachinePath } from "@opencode/util/path"
 import type { OpenCodeClient } from "@opencode/client/promise"
 import { Predicate } from "effect"
 
-const types = new Map([
+const imageTypes = new Map([
   ["png", "image/png"],
   ["jpeg", "image/jpeg"],
   ["jpg", "image/jpeg"],
@@ -12,6 +12,9 @@ const types = new Map([
   ["avif", "image/avif"],
   ["bmp", "image/bmp"],
   ["ico", "image/x-icon"],
+])
+
+const mediaTypes = new Map([
   ["mp4", "video/mp4"],
   ["m4v", "video/mp4"],
   ["mov", "video/quicktime"],
@@ -27,22 +30,23 @@ const types = new Map([
 ])
 
 /**
- * Reads a local image, video or audio file a message names. With `lookup`, a path that has no file is also looked for
- * in the places agents commonly mean. With `missingIsEmpty`, a file found nowhere reads as nothing rather than failing,
- * so it is not read again and again.
+ * Reads a local image a message names, or with `media` also a video or audio file. With `lookup`, a path that has no
+ * file is also looked for in the places agents commonly mean. With `missingIsEmpty`, a file found nowhere reads as
+ * nothing rather than failing, so it is not read again and again.
  */
 export async function readLocalImage(
   api: Pick<OpenCodeClient, "file" | "experimental">,
   directory: string,
   path: string,
   signal: AbortSignal,
-  options?: { readonly lookup?: boolean; readonly missingIsEmpty?: boolean },
+  options?: { readonly lookup?: boolean; readonly missingIsEmpty?: boolean; readonly media?: boolean },
 ): Promise<Blob | undefined> {
   const drive = /^[a-z]:[\\/]/i.test(path)
   const machine = isMachinePath(path)
 
   if (/^[\\/]{2}/.test(path) || (!drive && !machine && /^[a-z][a-z\d+.-]*:/i.test(path))) return
-  const type = types.get(path.match(/\.([^./]+)$/)?.[1]?.toLowerCase() ?? "")
+  const extension = path.match(/\.([^./]+)$/)?.[1]?.toLowerCase() ?? ""
+  const type = imageTypes.get(extension) ?? (options?.media ? mediaTypes.get(extension) : undefined)
 
   if (!type) return
 
