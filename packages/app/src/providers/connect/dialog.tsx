@@ -1089,9 +1089,6 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     return (
       <form onSubmit={(event) => submitEntry(event, "code")} class={STEP_CLASS}>
         <p>{language.t("provider.connect.oauth.code.description", { provider: name() })}</p>
-        <Show when={connect().authorization?.notice}>
-          {(notice) => <p class="text-v2-text-text-muted">{notice()}</p>}
-        </Show>
         <EntryField
           name="code"
           label={language.t("provider.connect.oauth.code.label", { method: connect().method?.label ?? "" })}
@@ -1118,9 +1115,6 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     return (
       <div class={STEP_CLASS}>
         <p>{language.t("provider.connect.oauth.auto.description", { provider: name() })}</p>
-        <Show when={connect().authorization?.notice}>
-          {(notice) => <p class="text-v2-text-text-muted">{notice()}</p>}
-        </Show>
         <Show when={code()}>
           {(value) => (
             <label class="flex w-full flex-col gap-2 font-[530] leading-4 text-v2-text-text-base">
