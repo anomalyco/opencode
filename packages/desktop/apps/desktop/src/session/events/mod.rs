@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::{App, Route, Source, pickers, servers};
 
+mod child_summary;
 mod edits;
 pub mod incoming;
 mod invalidate;
@@ -116,6 +117,8 @@ pub struct Done {
     pub selected: Option<Box<pickers::Selection>>,
     /// The session's transcript.
     pub transcript: bool,
+    /// Whether the transcript edit may change a child session's parent-visible card summary.
+    pub child_summary: bool,
     pub renamed: bool,
     pub project: bool,
     /// Session and descendant IDs removed by `session.deleted`.
@@ -335,25 +338,22 @@ impl App {
         }
         if Transcript::may_apply(ty) {
             let has_gap = self.kernel.slots.untracked(&STREAM_GAPS).0.contains_key(&sid);
+            let is_running = rune::Tracked::untracked(&self.running).contains(&sid);
             let gaps_slot = &mut self.kernel.slots;
-            if let Some((applied, reread)) = self.transcript_edits.edit(&mut self.transcripts, &sid, |t| {
+            if let Some(((applied, reread), child_summary)) = self.transcript_edits.edit_event(&mut self.transcripts, &sid, ty, data, is_running, |t| {
                 let (dirty, reread) = if has_gap {
                     let gaps = gaps_slot.get_mut(&STREAM_GAPS);
                     let Some(gapped) = gaps.0.get_mut(&sid) else { unreachable!("checked contains_key") };
                     let res = t.apply_caught_from(ty, data, now, gapped);
-                    if gapped.is_empty() {
-                        gaps.0.remove(&sid);
-                    }
+                    if gapped.is_empty() { gaps.0.remove(&sid); }
                     res
                 } else {
                     (t.apply_from(ty, data, now), false)
                 };
                 (dirty, (dirty.is_some(), reread))
             }) {
-                done.transcript = applied;
-                if reread {
-                    self.reload_session(&sid);
-                }
+                (done.transcript, done.child_summary) = (applied, child_summary);
+                if reread { self.reload_session(&sid); }
             }
         }
         // A user's message can reach the transcript before the separate inbox delivery.
@@ -540,6 +540,9 @@ impl App {
     fn shows_transcript(&self, sid: &str) -> bool {
         matches!(&*self.route, Route::Session { id: open, .. } if self.root_of(open) == self.root_of(sid))
     }
+    fn showing_transcript_directly(&self, sid: &str) -> bool {
+        matches!(&*self.route, Route::Session { id: open, .. } if open == sid || self.displayed_session(open) == Some(sid))
+    }
 
     /// An event the server's copy took, in this window: what it shows and does. True when its
     /// view changed.
@@ -589,9 +592,9 @@ impl App {
         if ty == "session.text.delta" && self.shows_transcript(&sid) {
             crate::telemetry::streamed(&self.window.id, &sid, data);
         }
-        // A transcript shows only in its own family's page, so another session's stream
-        // updates its state without rebuilding the view.
-        changed |= done.transcript && self.shows_transcript(&sid);
+        // A transcript shows only in its own family's page, and a child's steady text/reasoning
+        // deltas leave its parent card unchanged unless the child itself is open.
+        changed |= done.transcript && (self.showing_transcript_directly(&sid) || (self.shows_transcript(&sid) && done.child_summary));
         if ty == "session.step.failed" {
             changed |= crate::free_limit::on_step_failed(self, data);
             if matches!(&*self.route, Route::Session { id, .. } if id == &sid) {

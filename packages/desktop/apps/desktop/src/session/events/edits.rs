@@ -3,16 +3,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use opencode_kit::model::{Message, Part, Transcript};
+use opencode_kit::model::Transcript;
+use serde_json::Value;
 
+use super::child_summary::{ChildStampCache, EventPreCheck, SummaryImpact};
 use crate::App;
 
 const RING_CAP: usize = 16;
 const MAP_RING_CAP: usize = 32;
-const STAMP_CACHE_KEPT: usize = 16;
 const LOCAL_BITS: u32 = 26;
 const LOCAL_MASK: u64 = (1 << LOCAL_BITS) - 1;
 const EPOCH_MASK: u64 = (1 << (64 - LOCAL_BITS)) - 1;
@@ -39,29 +39,15 @@ struct RingSpan {
     low: usize,
 }
 
-struct SessionEditLog {
-    epoch: u64,
-    /// `own_version` held right before edit 1 when this log started on an already-present
-    /// transcript (`Some(pack_version(base_epoch, 0))`), or `None` when freshly inserted.
-    prev_base: Option<u64>,
+#[derive(Default)]
+struct EditRing {
     edits: u64,
     ring: [RingSpan; RING_CAP],
     head: usize,
     len: usize,
 }
 
-impl SessionEditLog {
-    fn new(prev_base: Option<u64>) -> Self {
-        Self {
-            epoch: next_epoch(),
-            prev_base,
-            edits: 0,
-            ring: [RingSpan::default(); RING_CAP],
-            head: 0,
-            len: 0,
-        }
-    }
-
+impl EditRing {
     fn note(&mut self, low: usize) -> bool {
         if self.edits >= LOCAL_MASK {
             return false;
@@ -108,48 +94,59 @@ impl SessionEditLog {
     }
 }
 
+struct SessionEditLog {
+    epoch: u64,
+    /// `own_version` held right before edit 1 when this log started on an already-present
+    /// transcript (`Some(pack_version(base_epoch, 0))`), or `None` when freshly inserted.
+    prev_base: Option<u64>,
+    /// All accounted edits to this session's transcript (`own_version` / `changed_from`).
+    all: EditRing,
+    /// Accounted edits that may change parent-visible child-card summary bits
+    /// (`SummaryImpact::From(low)`).
+    summary: EditRing,
+    /// Monotonic local counter bumped whenever a settled (`!is_running`) open-assistant
+    /// `first_line_trimmed` digest may have changed (`RunningInvariant` or `From`).
+    settled_edits: u64,
+}
+
+impl SessionEditLog {
+    fn new(prev_base: Option<u64>) -> Self {
+        Self {
+            epoch: next_epoch(),
+            prev_base,
+            all: EditRing::default(),
+            summary: EditRing::default(),
+            settled_edits: 0,
+        }
+    }
+
+    fn note(&mut self, low: usize, impact: SummaryImpact) -> bool {
+        if !self.all.note(low) {
+            return false;
+        }
+        match impact {
+            SummaryImpact::None => true,
+            SummaryImpact::RunningInvariant => {
+                if self.settled_edits >= LOCAL_MASK {
+                    return false;
+                }
+                self.settled_edits += 1;
+                true
+            }
+            SummaryImpact::From(at) => {
+                if self.settled_edits >= LOCAL_MASK {
+                    return false;
+                }
+                self.settled_edits += 1;
+                self.summary.note(at)
+            }
+        }
+    }
+}
+
 struct MapEditSpan {
     to_ver: u64,
     session: String,
-}
-
-type CellStamp = (u64, u64);
-
-struct LastStampMemo {
-    shown: String,
-    transcripts: CellStamp,
-    sessions: CellStamp,
-    running: CellStamp,
-    out: (u64, u64, u64),
-    last_used: u64,
-}
-
-struct FamilyEntry {
-    shown: String,
-    keys_epoch: u64,
-    sessions: CellStamp,
-    kids: Vec<String>,
-    last_used: u64,
-}
-
-#[derive(Default)]
-struct ChildStampCache {
-    tick: u64,
-    /// Bounded LRU of confirmed loaded descendant IDs keyed by `shown`, valid while
-    /// `(keys_epoch, sessions_stamp)` matches.
-    family: Vec<FamilyEntry>,
-    /// Per-child `(own_version, is_running, summary_hash)`.
-    per_child: HashMap<String, (u64, bool, u64)>,
-    /// Bounded LRU whole-call memo keyed by `shown`, valid while
-    /// `(transcripts_stamp, sessions_stamp, running_stamp)` matches.
-    last: Vec<LastStampMemo>,
-}
-
-impl ChildStampCache {
-    fn next_tick(&mut self) -> u64 {
-        self.tick = self.tick.wrapping_add(1);
-        self.tick
-    }
 }
 
 /// Per-session edit ledger over `App::transcripts`. Unaccounted writes (stories, local echoes,
@@ -172,7 +169,7 @@ pub(crate) struct TranscriptEdits {
     last_write_ver: u64,
     sessions: HashMap<String, SessionEditLog>,
     map_ring: VecDeque<MapEditSpan>,
-    stamp_cache: RefCell<ChildStampCache>,
+    pub(super) stamp_cache: RefCell<ChildStampCache>,
 }
 
 impl TranscriptEdits {
@@ -187,6 +184,9 @@ impl TranscriptEdits {
                 self.base_epoch = next_epoch();
                 self.absent_epoch = next_epoch();
                 self.keys_epoch = next_epoch();
+                if let Ok(mut cache) = self.stamp_cache.try_borrow_mut() {
+                    cache.clear_children();
+                }
             }
             self.cell = cell;
             self.map_covered_from = before;
@@ -230,9 +230,44 @@ impl TranscriptEdits {
         let t = rows.get_mut(id)?;
         let (dirty, out) = f(t);
         if let Some(at) = dirty {
-            self.touched(id, at);
+            self.touched_with(id, at, SummaryImpact::From(at));
         }
         Some(out)
+    }
+
+    /// Mutates an existing loaded transcript `id` for one live SSE event `(ty, data)`, classifying
+    /// its parent-visible child-card summary impact in O(1) before and after `f` runs.
+    /// Returns `(out, child_summary_may_have_changed)` when `id` is present.
+    pub(super) fn edit_event<R>(
+        &mut self,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
+        id: &str,
+        ty: &str,
+        data: &Value,
+        is_running: bool,
+        f: impl FnOnce(&mut Transcript) -> (Option<usize>, R),
+    ) -> Option<(R, bool)> {
+        if !rune::Tracked::untracked(map).contains_key(id) {
+            return None;
+        }
+        let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
+        let rows = &mut **map;
+        self.sync_before_write(cell, before);
+        let t = rows.get_mut(id)?;
+        let pre = EventPreCheck::before(ty, data, t);
+        let (dirty, out) = f(t);
+        let summary_changed = if let Some(at) = dirty {
+            let impact = pre.after(ty, data, dirty, t);
+            self.touched_with(id, at, impact);
+            match impact {
+                SummaryImpact::None => false,
+                SummaryImpact::RunningInvariant => !is_running,
+                SummaryImpact::From(_) => true,
+            }
+        } else {
+            false
+        };
+        Some((out, summary_changed))
     }
 
     /// Mutates or inserts transcript `id` (`f` receives `(transcript, is_first_insert)`),
@@ -258,9 +293,9 @@ impl TranscriptEdits {
             .or_insert_with(|| Transcript::new(id.to_owned(), Vec::new()));
         let (dirty, out) = f(t, first);
         if first {
-            self.touched(id, 0);
+            self.touched_with(id, 0, SummaryImpact::From(0));
         } else if let Some(at) = dirty {
-            self.touched(id, at);
+            self.touched_with(id, at, SummaryImpact::From(at));
         }
         out
     }
@@ -275,6 +310,9 @@ impl TranscriptEdits {
         self.sync_before_write(cell, before);
         let removed = rows.remove(id).is_some();
         self.sessions.remove(id);
+        if let Ok(mut cache) = self.stamp_cache.try_borrow_mut() {
+            cache.forget_child(id);
+        }
         if removed {
             // Keep `base_epoch` untouched so every other open/loaded session retains warm caches;
             // rotate only `absent_epoch` for removed sessions (and if `id` ever reopens,
@@ -286,14 +324,15 @@ impl TranscriptEdits {
         }
     }
 
-    /// Records that the preceding accounted write mutated `id` starting at message `at`.
-    fn touched(&mut self, id: &str, at: usize) {
+    /// Records that the preceding accounted write mutated `id` starting at message `at` with the
+    /// given parent-visible child-card summary impact.
+    fn touched_with(&mut self, id: &str, at: usize, impact: SummaryImpact) {
         let base_ver = pack_version(self.base_epoch, 0);
         let ok = match self.sessions.get_mut(id) {
-            Some(log) => log.note(at),
+            Some(log) => log.note(at, impact),
             None => {
                 let mut log = SessionEditLog::new(Some(base_ver));
-                let ok = log.note(at);
+                let ok = log.note(at, impact);
                 self.sessions.insert(id.to_owned(), log);
                 ok
             }
@@ -305,6 +344,9 @@ impl TranscriptEdits {
             self.map_covered_from = self.accounted_to;
             self.sessions.clear();
             self.map_ring.clear();
+            if let Ok(mut cache) = self.stamp_cache.try_borrow_mut() {
+                cache.clear_children();
+            }
             return;
         }
         self.record_map_edit(id);
@@ -347,7 +389,37 @@ impl TranscriptEdits {
                 return pack_version(self.absent_epoch, 0);
             }
             match self.sessions.get(session) {
-                Some(log) => pack_version(log.epoch, log.edits),
+                Some(log) => pack_version(log.epoch, log.all.edits),
+                None => pack_version(self.base_epoch, 0),
+            }
+        } else {
+            self.unaccounted_version(cell, now, present)
+        }
+    }
+
+    pub(super) fn summary_version(&self, cell: u64, now: u64, session: &str, present: bool) -> u64 {
+        if self.base_epoch != 0 && cell == self.cell && now == self.accounted_to {
+            if !present {
+                return pack_version(self.absent_epoch, 0);
+            }
+            match self.sessions.get(session) {
+                Some(log) if log.summary.edits > 0 => pack_version(log.epoch, log.summary.edits),
+                Some(log) => log.prev_base.unwrap_or_else(|| pack_version(log.epoch, 0)),
+                None => pack_version(self.base_epoch, 0),
+            }
+        } else {
+            self.unaccounted_version(cell, now, present)
+        }
+    }
+
+    pub(super) fn settled_version(&self, cell: u64, now: u64, session: &str, present: bool) -> u64 {
+        if self.base_epoch != 0 && cell == self.cell && now == self.accounted_to {
+            if !present {
+                return pack_version(self.absent_epoch, 0);
+            }
+            match self.sessions.get(session) {
+                Some(log) if log.settled_edits > 0 => pack_version(log.epoch, log.settled_edits),
+                Some(log) => log.prev_base.unwrap_or_else(|| pack_version(log.epoch, 0)),
                 None => pack_version(self.base_epoch, 0),
             }
         } else {
@@ -374,9 +446,36 @@ impl TranscriptEdits {
         let since_epoch = (since >> LOCAL_BITS) & EPOCH_MASK;
         let since_local = since & LOCAL_MASK;
         if since_epoch == log.epoch {
-            log.changed_from(since_local)
+            log.all.changed_from(since_local)
         } else if log.prev_base == Some(since) {
-            log.changed_from(0)
+            log.all.changed_from(0)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn summary_changed_from(
+        &self,
+        cell: u64,
+        now: u64,
+        session: &str,
+        present: bool,
+        since: u64,
+    ) -> Option<usize> {
+        let current = self.summary_version(cell, now, session, present);
+        if since == current {
+            return Some(usize::MAX);
+        }
+        if !present || self.base_epoch == 0 || cell != self.cell || now != self.accounted_to {
+            return None;
+        }
+        let log = self.sessions.get(session)?;
+        let since_epoch = (since >> LOCAL_BITS) & EPOCH_MASK;
+        let since_local = since & LOCAL_MASK;
+        if since_epoch == log.epoch {
+            log.summary.changed_from(since_local)
+        } else if log.prev_base == Some(since) {
+            log.summary.changed_from(0)
         } else {
             None
         }
@@ -385,7 +484,12 @@ impl TranscriptEdits {
     /// Unique session IDs whose transcripts mutated (or were removed) between map versions `from`
     /// and `to`, when every write in `(from, to]` was accounted and still fits in `map_ring`.
     pub(crate) fn edited_sessions(&self, cell: u64, from: u64, to: u64) -> Option<Vec<&str>> {
-        if self.base_epoch == 0 || cell != self.cell || to != self.accounted_to || from > to || from < self.map_covered_from {
+        if self.base_epoch == 0
+            || cell != self.cell
+            || to != self.accounted_to
+            || from > to
+            || from < self.map_covered_from
+        {
             return None;
         }
         let mut out: Vec<&str> = Vec::new();
@@ -396,10 +500,8 @@ impl TranscriptEdits {
         }
         Some(out)
     }
-}
 
-impl TranscriptEdits {
-    fn keys_epoch(&self, cell: u64, now: u64) -> u64 {
+    pub(super) fn keys_epoch(&self, cell: u64, now: u64) -> u64 {
         if self.base_epoch != 0 && cell == self.cell && now == self.accounted_to {
             self.keys_epoch
         } else {
@@ -413,36 +515,22 @@ impl TranscriptEdits {
             }
         }
     }
-}
 
-fn first_line_trimmed(text: &str) -> Option<&str> {
-    text.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .map(|l| l.trim_start_matches(['#', '*', '-', ' ']))
-}
-
-fn hash_child_transcript(cid: &str, ct: &Transcript, is_running: bool) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
-    cid.hash(&mut h);
-    ct.messages.len().hash(&mut h);
-    for m in &ct.messages {
-        let Message::Assistant(a) = m else { continue };
-        (&a.id, a.created, a.completed, a.has_error(), a.failure().is_some(), a.parts.len()).hash(&mut h);
-        let settle_text = !is_running || a.completed.is_some();
-        for p in &a.parts {
-            match p {
-                Part::Tool { id, name, status, payload, .. } => {
-                    (0u8, id.as_str(), std::mem::discriminant(status), crate::agent_rows::step_of_summary(name, payload.summary())).hash(&mut h);
-                }
-                Part::Text { text } => {
-                    (1u8, !text.trim().is_empty(), settle_text.then(|| first_line_trimmed(text))).hash(&mut h);
-                }
-                Part::Reasoning { .. } => {}
-            }
-        }
+    /// Approximate heap bytes owned by the edit ledger and incremental child-summary cache.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let sessions_bytes = self
+            .sessions
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<SessionEditLog>() + 1)
+            .saturating_add(self.sessions.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+        let ring_bytes = self
+            .map_ring
+            .capacity()
+            .saturating_mul(size_of::<MapEditSpan>())
+            .saturating_add(self.map_ring.iter().fold(0usize, |a, s| a.saturating_add(s.session.capacity())));
+        let cache_bytes = self.stamp_cache.try_borrow().map_or(0, |c| c.estimated_bytes());
+        sessions_bytes.saturating_add(ring_bytes).saturating_add(cache_bytes)
     }
-    h.finish()
 }
 
 impl App {
@@ -460,127 +548,5 @@ impl App {
         let (cell, now) = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
         let present = rune::Tracked::untracked(&self.transcripts).contains_key(session);
         self.transcript_edits.changed_from(cell, now, session, present, since)
-    }
-
-    /// Stamp for `"timeline-fade"` covering `shown`'s own transcript plus the exact summary bits
-    /// mounted `a-*` subagent cards can read from loaded child transcripts via `agent_run`
-    /// (last tool step and, once idle, first line of the child's final answer — never child
-    /// text/reasoning token deltas while running).
-    pub(crate) fn shown_transcript_stamp(&self, shown: &str) -> (u64, u64, u64) {
-        let t_stamp = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
-        let s_stamp = (rune::Tracked::id(&self.sessions), rune::Tracked::version(&self.sessions));
-        let r_stamp = (rune::Tracked::id(&self.running), rune::Tracked::version(&self.running));
-        let mut cache = self.transcript_edits.stamp_cache.borrow_mut();
-        let tick = cache.next_tick();
-        let last_pos = cache.last.iter().position(|m| m.shown == shown);
-        if let Some(idx) = last_pos {
-            let m = &mut cache.last[idx];
-            if m.transcripts == t_stamp && m.sessions == s_stamp && m.running == r_stamp {
-                m.last_used = tick;
-                return m.out;
-            }
-        }
-        let transcripts = rune::Tracked::untracked(&self.transcripts);
-        let own = self.transcript_edits.own_version(t_stamp.0, t_stamp.1, shown, transcripts.contains_key(shown));
-        let keys_ep = self.transcript_edits.keys_epoch(t_stamp.0, t_stamp.1);
-        let fam_pos = cache.family.iter().position(|f| f.shown == shown);
-        let fam_idx = match fam_pos {
-            Some(idx) if cache.family[idx].keys_epoch == keys_ep && cache.family[idx].sessions == s_stamp => {
-                cache.family[idx].last_used = tick;
-                idx
-            }
-            existing => {
-                let mut kids: Vec<String> = transcripts
-                    .keys()
-                    .filter(|cid| {
-                        cid.as_str() != shown
-                            && self.session(cid).is_some_and(|info| {
-                                info.parent.as_deref() == Some(shown) || self.descends(cid, shown)
-                            })
-                    })
-                    .cloned()
-                    .collect();
-                kids.sort_unstable();
-                if cache.per_child.len() > transcripts.len().saturating_mul(2).saturating_add(16) {
-                    cache.per_child.retain(|k, _| transcripts.contains_key(k));
-                }
-                if let Some(idx) = existing {
-                    let f = &mut cache.family[idx];
-                    f.keys_epoch = keys_ep;
-                    f.sessions = s_stamp;
-                    f.kids = kids;
-                    f.last_used = tick;
-                    idx
-                } else {
-                    let entry = FamilyEntry {
-                        shown: shown.to_owned(),
-                        keys_epoch: keys_ep,
-                        sessions: s_stamp,
-                        kids,
-                        last_used: tick,
-                    };
-                    if cache.family.len() >= STAMP_CACHE_KEPT {
-                        let victim = cache
-                            .family
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, f)| f.last_used)
-                            .map_or(0, |(i, _)| i);
-                        cache.family[victim] = entry;
-                        victim
-                    } else {
-                        cache.family.push(entry);
-                        cache.family.len() - 1
-                    }
-                }
-            }
-        };
-        let running = rune::Tracked::untracked(&self.running);
-        let ChildStampCache { ref family, ref mut per_child, .. } = *cache;
-        let mut child_acc: u64 = 0;
-        for cid in &family[fam_idx].kids {
-            let Some(ct) = transcripts.get(cid) else { continue };
-            let c_own = self.transcript_edits.own_version(t_stamp.0, t_stamp.1, cid, true);
-            let is_running = running.contains(cid);
-            let hash = match per_child.get(cid) {
-                Some(&(pv, pr, ph)) if pv == c_own && pr == is_running => ph,
-                _ => {
-                    let h = hash_child_transcript(cid, ct, is_running);
-                    per_child.insert(cid.clone(), (c_own, is_running, h));
-                    h
-                }
-            };
-            child_acc = child_acc.wrapping_add(hash);
-        }
-        let out = (t_stamp.0, own, child_acc);
-        if let Some(idx) = last_pos {
-            let m = &mut cache.last[idx];
-            m.transcripts = t_stamp;
-            m.sessions = s_stamp;
-            m.running = r_stamp;
-            m.out = out;
-            m.last_used = tick;
-        } else {
-            let memo = LastStampMemo {
-                shown: shown.to_owned(),
-                transcripts: t_stamp,
-                sessions: s_stamp,
-                running: r_stamp,
-                out,
-                last_used: tick,
-            };
-            if cache.last.len() >= STAMP_CACHE_KEPT {
-                let victim = cache
-                    .last
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, m)| m.last_used)
-                    .map_or(0, |(i, _)| i);
-                cache.last[victim] = memo;
-            } else {
-                cache.last.push(memo);
-            }
-        }
-        out
     }
 }

@@ -3,7 +3,7 @@
 //! (`windows::peer`, `events`).
 
 use opencode_kit::client::{Incoming, Ticket, TicketKind};
-use opencode_kit::model::{Pending, SessionInfo, Transcript};
+use opencode_kit::model::{Pending, SessionInfo};
 use rune::{Tracked, Tx};
 
 use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, stop, windows};
@@ -298,16 +298,25 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if cold {
                 s.launch.cold_transcripts.remove(&session);
             }
-            let first = !s.transcripts.contains_key(&session);
-            let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript::new(session.clone(), vec![]));
-            attachments::reconcile(&mut s.composer_ext.attach.echoes, t, &messages);
-            let delivered: Vec<String> = messages.iter().map(|m| m.id().to_owned()).collect();
+            let echoes = &mut s.composer_ext.attach.echoes;
             let has_gap = s.kernel.slots.untracked(&crate::events::STREAM_GAPS).0.contains_key(&session);
-            if has_gap && let Some(gapped) = s.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0.get_mut(&session) {
-                t.merge_caught(messages, gapped);
-            } else {
-                t.merge(messages);
-            }
+            let gaps_slot = &mut s.kernel.slots;
+            let (first, delivered) = s.transcript_edits.edit_or_insert(&mut s.transcripts, &session, |t, first| {
+                let before_reconcile = t.messages.len();
+                attachments::reconcile(echoes, t, &messages);
+                let echo_dropped = t.messages.len() != before_reconcile;
+                let delivered: Vec<String> = messages.iter().map(|m| m.id().to_owned()).collect();
+                let dirty = if has_gap
+                    && let Some(gapped) = gaps_slot.get_mut(&crate::events::STREAM_GAPS).0.get_mut(&session)
+                {
+                    t.merge_caught(messages, gapped);
+                    0
+                } else {
+                    t.merge_from(messages)
+                };
+                let dirty = if echo_dropped { 0 } else { dirty };
+                ((dirty != usize::MAX).then_some(dirty), (first, delivered))
+            });
             crate::subagents::marks::note_transcript(s, &session);
             reconnect::page_in(s, &session);
             s.settle_inbox(&session, &delivered);
