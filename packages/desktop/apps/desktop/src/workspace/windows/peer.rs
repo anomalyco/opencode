@@ -374,27 +374,43 @@ impl Link {
         }
     }
 
-    /// O(1) untracked version stamp of `sessions` and `running` for parked `browser_rpc` reconcile
-    /// (omits `transcripts` so streaming deltas never invalidate the stamp).
+    /// Reads parked browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
+    /// `requests`) without swapping or subscribing. Returns `None` when checked out.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_browser_rpc_data<R>(
+        &self,
+        f: impl FnOnce(bool, &HashSet<String>, &HashMap<String, Inbox>, &[Pending], &HashSet<(String, String)>) -> R,
+    ) -> Option<R> {
+        let read = |d: &ServerData| f(
+            Tracked::untracked(&d.stops).active_sync.synced(),
+            Tracked::untracked(&d.running), Tracked::untracked(&d.inboxes),
+            Tracked::untracked(&d.pending), Tracked::untracked(&d.requests),
+        );
+        match &self.peer {
+            Some(p) => { let v = p.vault.borrow(); (v.at == At::Home).then(|| read(&v.data)) }
+            None => Some(read(&self.local.borrow())),
+        }
+    }
+
+    /// O(1) untracked version stamp of `sessions`, `running`, `stops`, `inboxes`, `pending`, and
+    /// `requests` for parked `browser_rpc` reconcile (omits `transcripts`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn browser_rpc_stamp(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let hash_data = |d: &ServerData| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (
-                Tracked::id(&d.sessions),
-                Tracked::version(&d.sessions),
-                Tracked::id(&d.running),
-                Tracked::version(&d.running),
-            )
-                .hash(&mut h);
+                (Tracked::id(&d.sessions), Tracked::version(&d.sessions)),
+                (Tracked::id(&d.running), Tracked::version(&d.running)),
+                (Tracked::id(&d.stops), Tracked::version(&d.stops)),
+                (Tracked::id(&d.inboxes), Tracked::version(&d.inboxes)),
+                (Tracked::id(&d.pending), Tracked::version(&d.pending)),
+                (Tracked::id(&d.requests), Tracked::version(&d.requests)),
+            ).hash(&mut h);
             h.finish()
         };
         match &self.peer {
-            Some(peer) => {
-                let v = peer.vault.borrow();
-                if v.at == At::Home { hash_data(&v.data) } else { 0 }
-            }
+            Some(peer) => { let v = peer.vault.borrow(); if v.at == At::Home { hash_data(&v.data) } else { 0 } }
             None => hash_data(&self.local.borrow()),
         }
     }

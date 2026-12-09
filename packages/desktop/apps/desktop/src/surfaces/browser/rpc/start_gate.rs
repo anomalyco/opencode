@@ -90,6 +90,7 @@ pub fn hold_start_gate(app: &mut App, session_id: &str, directory: &str, release
                 st.next_diag_scope = st.next_diag_scope.saturating_add(1);
                 st.next_diag_scope
             };
+            let waker = st.waker.clone();
             let att = st.sessions.entry(key.clone()).or_insert_with(|| {
                 SessionAttachment::new(
                     active_server.clone(),
@@ -97,6 +98,7 @@ pub fn hold_start_gate(app: &mut App, session_id: &str, directory: &str, release
                     LocationRef::new(dir.clone(), None),
                     server.clone(),
                     scope_seed,
+                    waker,
                 )
             });
             if att.location.directory != dir {

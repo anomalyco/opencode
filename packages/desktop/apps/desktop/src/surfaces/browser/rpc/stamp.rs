@@ -29,10 +29,15 @@ pub(super) struct ReconcileStamp {
     route: (u32, u64),
     sessions: (u32, u64),
     running: (u32, u64),
+    inboxes: (u32, u64),
+    pending: (u32, u64),
+    requests: (u32, u64),
     launch: (u32, u64),
     rune_mcp_ver: u64,
     default_dir_ver: u64,
     browser_remote_ver: u64,
+    live_browser_tabs: (u64, u32),
+    outbound_results_ver: u64,
     connected_bases_ver: u64,
     server_runtime_ver: u64,
     parked_stamp: u64,
@@ -91,6 +96,26 @@ pub(super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bool, had_ti
     st.tabs_sync_stamp.set(settled.then(|| tabs_sync_stamp(app, post_rpc_ver)));
 }
 
+/// Order-independent `(xor, count)` of sessions owning at least one live non-private browser tab,
+/// avoiding invalidating `ReconcileStamp` on CEF frame paints, URL edits, or title ticks.
+fn live_browser_tabs_stamp(app: &App) -> (u64, u32) {
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    if browser.session_tabs.is_empty() {
+        return (0, 0);
+    }
+    use std::hash::{Hash, Hasher};
+    let (mut xor, mut count) = (0u64, 0u32);
+    for (sid, ids) in &browser.session_tabs {
+        if super::comes_back::has_live_non_private_tab(browser, ids) {
+            let mut h = std::hash::DefaultHasher::new();
+            sid.hash(&mut h);
+            xor ^= h.finish();
+            count = count.wrapping_add(1);
+        }
+    }
+    (xor, count)
+}
+
 pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp {
     let host = &Tracked::untracked(&app.workspace_panes.browser).host;
     let any_remote = st.sessions.iter().any(|((k, _), att)| !(k.is_sidecar() && att.server.is_local()));
@@ -108,10 +133,15 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
         route: cell(&app.route),
         sessions: crate::session_cost::sessions_structural_version(app),
         running: cell(&app.running),
+        inboxes: cell(&app.inboxes),
+        pending: cell(&app.pending),
+        requests: cell(&app.requests),
         launch: cell(&app.launch),
         rune_mcp_ver: app.kernel.slots.version(&crate::rune_mcp::RUNE_MCP),
         default_dir_ver: Tracked::version(&app.default_dir),
         browser_remote_ver: if any_remote { Tracked::version(&app.workspace_panes.browser) } else { 0 },
+        live_browser_tabs: live_browser_tabs_stamp(app),
+        outbound_results_ver: super::session::outbound_results_version(),
         connected_bases_ver: connected_bases_version(),
         server_runtime_ver: crate::servers::runtime::version(),
         parked_stamp: app.checkout.parked_browser_rpc_stamp(),

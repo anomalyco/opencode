@@ -4,11 +4,21 @@
 //! transient state-publish retries never sleep on a worker thread.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use opencode_kit::browser_rpc::{BrowserState, LocationRef, Outcome, RpcCallError, failure_code};
 use opencode_kit::client::Server;
+use rune::Waker;
+
+/// Monotonic counter bumped whenever any `OutboundWorker` drains its last queued/in-flight
+/// `OutboundMsg::Result` to zero, allowing `ReconcileStamp` to re-run without per-frame polling.
+static OUTBOUND_RESULTS_VER: AtomicU64 = AtomicU64::new(0);
+
+pub(in super::super) fn outbound_results_version() -> u64 {
+    OUTBOUND_RESULTS_VER.load(Ordering::Acquire)
+}
 
 const STATE_RETRY_MIN_MS: u64 = 250;
 const STATE_RETRY_MAX_MS: u64 = 10_000;
@@ -101,9 +111,25 @@ struct QueueInner {
     state: DrainState,
     pending: VecDeque<OutboundMsg>,
     cancelled: VecDeque<String>,
+    in_flight_result: bool,
 }
 
 impl QueueInner {
+    /// Queued results actively being drained/retry-scheduled plus any currently in-flight result.
+    /// Excludes orphaned items in `Idle` (after `SpawnFailed`) or `Stopped` so disposal never wedges.
+    fn active_results(&self) -> usize {
+        let in_flight = usize::from(self.in_flight_result);
+        if matches!(self.state, DrainState::Stopped | DrainState::Idle) {
+            return in_flight;
+        }
+        let queued = self
+            .pending
+            .iter()
+            .filter(|m| matches!(m, OutboundMsg::Result { .. }))
+            .count();
+        queued + in_flight
+    }
+
     fn coalesce_front_state(&mut self, mut state: BrowserState, dropped: &mut Dropped) -> BrowserState {
         while matches!(self.pending.front(), Some(OutboundMsg::State(_))) {
             if let Some(OutboundMsg::State(newer)) = self.pending.pop_front() {
@@ -191,6 +217,7 @@ impl QueueInner {
                         }
                     }
                     Some(res @ OutboundMsg::Result { .. }) => {
+                        self.in_flight_result = true;
                         DrainEffect::RunItem { msg: res, retry_delay_ms: None }
                     }
                 }
@@ -254,6 +281,8 @@ struct Shared {
     location: LocationRef,
     session_id: String,
     connection_id: String,
+    waker: Option<Waker>,
+    pending_results: AtomicUsize,
     inner: Mutex<QueueInner>,
 }
 
@@ -262,9 +291,32 @@ impl Shared {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn sync_pending_results(&self, count: usize) -> bool {
+        let prev = self.pending_results.swap(count, Ordering::AcqRel);
+        if prev > 0 && count == 0 {
+            OUTBOUND_RESULTS_VER.fetch_add(1, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    fn notify_if_drained(&self, drained: bool) {
+        if drained
+            && let Some(w) = &self.waker
+        {
+            w();
+        }
+    }
+
     fn step(&self, event: DrainEvent) -> DrainEffect {
-        let (effect, dropped) = self.lock_inner().step(event);
+        let (effect, dropped, drained) = {
+            let mut inner = self.lock_inner();
+            let (effect, dropped) = inner.step(event);
+            let drained = self.sync_pending_results(inner.active_results());
+            (effect, dropped, drained)
+        };
         drop(dropped);
+        self.notify_if_drained(drained);
         effect
     }
 
@@ -306,16 +358,20 @@ impl OutboundWorker {
         location: LocationRef,
         session_id: String,
         connection_id: String,
+        waker: Option<Waker>,
     ) -> Self {
         let shared = Arc::new(Shared {
             server,
             location,
             session_id,
             connection_id: connection_id.clone(),
+            waker,
+            pending_results: AtomicUsize::new(0),
             inner: Mutex::new(QueueInner {
                 state: DrainState::Idle,
                 pending: VecDeque::new(),
                 cancelled: VecDeque::new(),
+                in_flight_result: false,
             }),
         });
         Self { connection_id, shared }
@@ -327,6 +383,10 @@ impl OutboundWorker {
 
     pub(super) fn is_stopped(&self) -> bool {
         self.shared.is_stopped()
+    }
+
+    pub(super) fn has_pending_results(&self) -> bool {
+        self.shared.pending_results.load(Ordering::Acquire) > 0
     }
 
     pub(super) fn enqueue(&self, msg: OutboundMsg) {
@@ -432,6 +492,18 @@ fn run_drain(shared: Arc<Shared>, mut first: Option<(OutboundMsg, Option<u64>)>)
                 }
             }
             OutboundMsg::Result { request_id, outcome } => {
+                struct FinishResult<'a>(&'a Shared);
+                impl Drop for FinishResult<'_> {
+                    fn drop(&mut self) {
+                        let drained = {
+                            let mut inner = self.0.lock_inner();
+                            inner.in_flight_result = false;
+                            self.0.sync_pending_results(inner.active_results())
+                        };
+                        self.0.notify_if_drained(drained);
+                    }
+                }
+                let _finish = FinishResult(&shared);
                 if !shared.should_skip_result(&request_id) {
                     send_result(&shared, &request_id, &outcome);
                 }

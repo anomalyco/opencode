@@ -2,7 +2,7 @@
 //! (`packages/app/src/runtime/plugin/host-apis.tsx` `sessions`,
 //! `packages/gui-plugins/src/browser/model.ts` `session.presence`).
 //!
-//! Keeps attachments alive for every open session tab, active route, and routed subagent across
+//! Keeps attachments alive for every open session tab, active route, and active or browser-owning subagent across
 //! both the checked-out server and every parked server in the window, binding each attachment to
 //! its own [`Server`] handle (never substituting `active_server`'s handle for a parked server).
 
@@ -202,6 +202,15 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     }
 
     comes_back::keep_subagents(app, &mut open_dirs);
+    if routed_now.is_none()
+        && let Route::Session { server: rk, id } = &*app.route
+        && !pending_create(rk, id)
+    {
+        let key = (rk.clone(), id.clone());
+        if open_dirs.contains_key(&key) {
+            routed_now = Some(key);
+        }
+    }
     let (unopened, released) = (comes_back::unopened(app, &open_dirs), comes_back::released(app));
     let mut resolved_servers: BTreeMap<ServerKey, Option<Server>> = BTreeMap::new();
     for (srv_key, _) in open_dirs.keys() {
@@ -309,6 +318,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
             let same_machine = key.0.is_sidecar() && srv.is_local();
             let sse_ready = st.sse_connected.get(&key.0).copied().unwrap_or(false)
                 || is_base_connected(&srv.base);
+            let waker = st.waker.clone();
             let next_scope = &mut st.next_diag_scope;
             let att = st.sessions.entry(key.clone()).or_insert_with(|| {
                 changed = true;
@@ -319,6 +329,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                     LocationRef::new(dir.clone(), None),
                     srv.clone(),
                     *next_scope,
+                    waker,
                 )
             });
             if att.location.directory != dir {

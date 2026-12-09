@@ -31,6 +31,7 @@ mod captures;
 mod outbound;
 mod refs;
 pub(super) use captures::{MAX_GLOBAL_IDLE_CAPTURE_BYTES, is_idle_evictable, prune_idle_captures};
+pub(super) use outbound::outbound_results_version;
 use outbound::{OutboundMsg, OutboundWorker};
 pub(super) use refs::TabRefs;
 
@@ -101,6 +102,7 @@ pub(super) struct SessionAttachment {
     pub attach: AttachMachine,
     pub attach_abort: Option<(u64, AbortHandle)>,
     pub outbound: Option<OutboundWorker>,
+    pub waker: Option<rune::Waker>,
     pub fetch_aborts: HashMap<String, AbortHandle>,
     pub wire_to_host: BTreeMap<String, u64>,
     pub host_to_wire: BTreeMap<u64, String>,
@@ -134,6 +136,7 @@ impl SessionAttachment {
         location: LocationRef,
         server: Server,
         diag_scope_seed: u64,
+        waker: Option<rune::Waker>,
     ) -> Self {
         Self {
             server_key,
@@ -144,6 +147,7 @@ impl SessionAttachment {
             attach: AttachMachine::new(),
             attach_abort: None,
             outbound: None,
+            waker,
             fetch_aborts: HashMap::new(),
             wire_to_host: BTreeMap::new(),
             host_to_wire: BTreeMap::new(),
@@ -210,6 +214,10 @@ impl SessionAttachment {
         }
     }
 
+    pub fn has_pending_outbound(&self) -> bool {
+        self.outbound.as_ref().is_some_and(OutboundWorker::has_pending_results)
+    }
+
     pub fn ensure_outbound(&mut self, connection_id: &str) {
         if self.outbound.as_ref().is_some_and(|w| w.connection_id() == connection_id && !w.is_stopped()) {
             return;
@@ -220,6 +228,7 @@ impl SessionAttachment {
             self.location.clone(),
             self.session_id.clone(),
             connection_id.to_owned(),
+            self.waker.clone(),
         ));
     }
 

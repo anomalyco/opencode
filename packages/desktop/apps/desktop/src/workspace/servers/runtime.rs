@@ -412,6 +412,28 @@ pub(crate) fn with_parked_session_data<R>(
         .and_then(|(_, _, half)| Tracked::untracked(&half.store).with_server_data(f))
 }
 
+/// Reads a parked server's browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
+/// `requests`) without swapping checkouts or subscribing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn with_parked_browser_rpc_data<R>(
+    s: &App,
+    key: &ServerKey,
+    f: impl FnOnce(
+        bool,
+        &std::collections::HashSet<String>,
+        &std::collections::HashMap<String, opencode_kit::model::Inbox>,
+        &[opencode_kit::model::Pending],
+        &std::collections::HashSet<(String, String)>,
+    ) -> R,
+) -> Option<R> {
+    s.checkout
+        .slot
+        .parked
+        .iter()
+        .find(|(k, ..)| k == key)
+        .and_then(|(_, _, half)| Tracked::untracked(&half.store).with_browser_rpc_data(f))
+}
+
 /// True when any server half other than `except` still targets `base`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn other_server_uses_base(s: &App, except: &ServerKey, base: &str) -> bool {

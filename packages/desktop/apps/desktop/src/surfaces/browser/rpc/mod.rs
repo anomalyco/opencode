@@ -527,8 +527,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         (std::mem::take(&mut st.sessions), std::mem::take(&mut st.holds), st.ref_counter, st.waker.clone())
     };
 
+    let mut released_pin = false;
     for (key, conn_id, req_id, res) in fetched_commands {
         if let Some(att) = sessions.get_mut(&key) {
+            let was_pinned = comes_back::has_attachment_pin(att);
             att.fetch_aborts.remove(&req_id);
             match res {
                 Ok(cmd) => exec::start_command(att, app, conn_id, req_id, cmd, now, waker.clone(), tx),
@@ -546,12 +548,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
                 }
             }
+            if was_pinned && !comes_back::has_attachment_pin(att) { released_pin = true; }
         }
     }
 
     let mut tick_effects = Vec::new();
     let mut earliest_wake: Option<Instant> = None;
     for (key, att) in &mut sessions {
+        let was_pinned = comes_back::has_attachment_pin(att);
         if att.drain_bootstrap_frames(app) {
             let retry_at = now + std::time::Duration::from_millis(25);
             earliest_wake = Some(earliest_wake.map_or(retry_at, |cur| cur.min(retry_at)));
@@ -595,10 +599,15 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 earliest_wake = Some(earliest_wake.map_or(deadline, |cur| cur.min(deadline)));
             }
         }
+        if was_pinned && !comes_back::has_attachment_pin(att) {
+            step4_mutated_state = true;
+            released_pin = true;
+        }
     }
 
     let active_server = crate::servers::runtime::active(app).clone();
     let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
+    let had_capture_owners = sessions.values().filter(|a| !a.captures.is_empty()).count();
     session::prune_idle_captures(&mut sessions, |srv, sid| {
         if *srv == active_server {
             active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
@@ -606,6 +615,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             session_running_on(app, srv, sid)
         }
     });
+    if had_capture_owners > 0 && sessions.values().filter(|a| !a.captures.is_empty()).count() < had_capture_owners {
+        step4_mutated_state = true;
+        released_pin = true;
+    }
     if let Some(w) = holds.sync(app, &mut sessions, now) { earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w))); }
     {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
@@ -616,6 +629,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let had_tick_effects = !tick_effects.is_empty();
     apply_batch_effects(app, tick_effects, Some(tx));
     stamp::finish_step4(app, pre, step4_mutated_state, had_tick_effects);
+    if released_pin {
+        changed |= reconcile_sessions(app, now);
+    }
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
     let mut wake = st.wake.get();
     if let Some(delay) = wake.step(now, earliest_wake) { tx.wake_after(delay); }
