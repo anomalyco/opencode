@@ -1231,8 +1231,9 @@ fn rich() -> Info {
     support::decode(r#"{ "experimental": { "rich_media": true }, "session": { "verbosity": "high" } }"#)
 }
 
-/// `<leader>i` adds the media of a page the window left out behind the current item, holding a hash for its image
-/// rather than the bytes, whose message is read once when the image shows.
+/// `<leader>i` with no media loaded opens on the newest page with some and adds older pages around the current item,
+/// whose picture still shows when it lands after they moved it. An unloaded image holds a hash rather than its bytes,
+/// and its message is read once.
 #[test]
 fn the_viewer_adds_unloaded_pages_without_their_bytes() {
     let picture = |id: &str, name: &str, data: &str| {
@@ -1241,23 +1242,36 @@ fn the_viewer_adds_unloaded_pages_without_their_bytes() {
         prompt
     };
     let old = picture("msg_1", "old.png", &fixture("image.png"));
-    let new = picture("msg_2", "new.png", &fixture("image.png"));
-    let (h, _home, log) = mount(100, 40, rich(), move |seen| match seen.path.rsplit('/').next() {
-        Some("message") if seen.query.contains("cursor=older") => Some(json!({ "data": [old], "cursor": {} })),
-        Some("message") => Some(json!({ "data": [new], "cursor": { "next": "older" } })),
-        Some("msg_1") => Some(json!({ "data": old })),
+    let new = picture(
+        "msg_2",
+        "new.png",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+    );
+    // The newest image's message is read only once the older page has moved it.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    let (h, _home, log) = mount(100, 40, rich(), move |seen| match (seen.path.rsplit('/').next(), &seen.query) {
+        (Some("message"), query) if query.contains("cursor=c2") => Some(json!({ "data": [old], "cursor": {} })),
+        (Some("message"), query) if query.contains("cursor=c1") => {
+            Some(json!({ "data": [new], "cursor": { "next": "c2" } }))
+        }
+        (Some("message"), _) => Some(json!({ "data": [user("msg_3", 1000, "Hi")], "cursor": { "next": "c1" } })),
+        (Some("msg_1"), _) => Some(json!({ "data": old })),
+        (Some("msg_2"), _) => gate.lock().unwrap().recv().ok().map(|()| json!({ "data": new })),
         _ => None,
     });
-    h.wait_for("new.png");
+    h.wait_for("Hi");
     h.dispatch("session.media.view");
     h.wait_for("2 of 2");
+    release.send(()).unwrap();
+    h.app.press("i");
+    h.wait_for("1×1");
     let gallery = opencode_tui::media::gallery(&h.tui, &opencode_api::generated::SessionID(ID.into()));
-    assert!(gallery[0].uri.starts_with("lazy:ses_media:") && gallery[1].uri.starts_with("data:"), "{gallery:?}");
+    assert!(gallery.iter().all(|item| item.uri.starts_with("lazy:ses_media:")), "{gallery:?}");
     h.app.press("left");
     h.wait_for("1 of 2");
-    let reads = || log.lock().unwrap().iter().filter(|seen| seen.path.ends_with("/msg_1")).count();
-    assert!(h.app.wait_until(support::WAIT, || reads() == 1));
-    assert!(!h.app.text().contains("Couldn't load"));
+    let reads = |id: &str| log.lock().unwrap().iter().filter(|seen| seen.path.ends_with(id)).count();
+    assert!(h.app.wait_until(support::WAIT, || reads("/msg_1") == 1 && reads("/msg_2") == 1));
 }
 
 /// `<leader>i` stays on while pages no scan has read may hold media, and goes off once one finds none, as for a whole

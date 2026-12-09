@@ -178,8 +178,8 @@ struct Model {
     resize_gen: u64,
     /// Counts the times a toggle stopped following, so only the latest one's release after layout follows again.
     holds: u64,
-    /// The height of the rows dropped since the last layout, and the frame number then. The content's rect still
-    /// counts them, so a pin set before the next layout takes them off.
+    /// The height of the rows dropped and of the bodies of groups closed since the last layout, and the frame number
+    /// then. The content's rect still counts them, so a pin set before the next layout takes them off.
     dropped: Option<(u64, f32)>,
     /// The height of the rows dropped above the view since the last layout, and the frame number then, so a same-frame
     /// resize anchors against the kept rows' future positions.
@@ -240,8 +240,9 @@ pub enum RowEvent {
     Switched(MessageKey),
     /// A claimed row whose top is at `top` on screen changed height by `grown`.
     Reflowed { top: f64, grown: f32 },
-    /// The reader opened or closed a group, whose header keeps its line if it is given.
-    Toggled(Option<grouping::GroupId>),
+    /// The reader opened or closed a group, whose header keeps its line if `held` gives it. A group that closed takes
+    /// `closed` rows of body with it.
+    Toggled { held: Option<grouping::GroupId>, closed: f32 },
     /// A top-level group's body was laid out, so the group's header and body have their places in this layout round.
     Placed,
 }
@@ -1113,10 +1114,12 @@ impl Inner {
                     self.scroll.scroll_by(0.0, f64::from(grown));
                 }
             }
-            RowEvent::Toggled(held) => {
+            RowEvent::Toggled { held, closed } => {
                 if let Some(session) = self.model.borrow().session.as_ref() {
                     tui.tabs.set_expanded_groups(&session.0, self.groups.expanded.borrow().clone());
                 }
+                // The closed body leaves in this render, which may also mount rows above as the group's weight falls.
+                self.dropped(&tui, closed);
                 if let Some(group) = held {
                     self.keep_header(&tui, group);
                 }
@@ -1232,6 +1235,14 @@ impl Inner {
     fn row_y(&self, key: &RowKey) -> Option<f64> {
         let rect = self.rows.borrow().get(key)?.wrapper.rect();
         (rect.height > 0.0).then(|| rect.screen_y - self.scroll.content_view().rect().screen_y)
+    }
+
+    /// Scrolls by what the rows mounted above added to the content, now `height` tall (`pinAbove`).
+    fn release(&self, pin: &Pin, height: f32) {
+        let grown = height - pin.height;
+        if grown > 0.0 {
+            self.scroll.scroll_by(0.0, f64::from(grown));
+        }
     }
 
     /// Whether a live mount-above [`Pin`] holds the view.
@@ -1429,10 +1440,7 @@ impl Inner {
                 return;
             }
             drop(model);
-            let grown = rect.height - pin.height;
-            if grown > 0.0 {
-                inner.scroll.scroll_by(0.0, f64::from(grown));
-            }
+            inner.release(&pin, rect.height);
         }));
         // The pinned header follows what the view shows: after a frame's layout changed (rows mounted, opened, closed or
         // grown, the view followed new rows, the terminal resized), on a scroll below, and when a group's body is laid
@@ -1915,11 +1923,19 @@ impl Inner {
 
     /// While a [`ResizePin`] holds the reader's row, updates the scroll target from `anchor`'s own settled geometry or
     /// shifts it when a row above changes height during `refit`, scrolling to the absolute target so an earlier clamp
-    /// by `ScrollBox` never double-shifts the view.
+    /// by `ScrollBox` never double-shifts the view. The window's first row, laid out for the first time, takes a
+    /// [`Pin`] that the content's resize, which comes before it, left.
     fn hold(&self, wrapper: &View, key: RowKey) {
         let laid = Cell::new(None);
         wrapper.on_resize(bind!(self.this, |inner, cx, rect| {
             let before = laid.replace(Some(rect.height));
+            // Rows mounted above as tall as a body closed below leave the content's size, so it does not resize.
+            if before.is_none() && inner.model.borrow().mounted.first() == Some(&key) {
+                let pin = inner.model.borrow_mut().pin.take_if(|pin| pin.live(cx.app().frame_number()));
+                if let Some(pin) = pin {
+                    inner.release(&pin, inner.scroll.content_view().rect().height);
+                }
+            }
             if inner.model.borrow().resize.is_none() {
                 return;
             }
@@ -2079,6 +2095,10 @@ impl Inner {
         let mut model = self.model.borrow_mut();
         let before = model.dropped.filter(|(at, _)| *at == frame).map_or(0.0, |(_, before)| before);
         model.dropped = Some((frame, before + height));
+        // A pin set earlier in this frame measured the content with them.
+        if let Some(pin) = model.pin.as_mut().filter(|pin| pin.frame == frame) {
+            pin.height -= height;
+        }
     }
 
     /// Notes rows of `height` dropped above the kept rows before the next layout (see `Model::dropped_above`).
