@@ -201,11 +201,9 @@ impl StateSlots {
             .map(|entry| &mut **downcast_tracked_mut::<T>(entry))
     }
 
-    /// Returns a mutable reference to `slot`, inserting `T::default()` if absent, and bumps its
-    /// [`Tracked`] cell version.
-    #[inline]
-    pub fn get_or_default<T: Default + 'static>(&mut self, slot: &'static Slot<T>) -> &mut T {
-        let idx = slot.index();
+    #[cold]
+    #[inline(never)]
+    fn insert_default<T: Default + 'static>(&mut self, idx: usize) {
         if idx >= self.entries.len() {
             self.entries.resize_with(idx + 1, || None);
         }
@@ -214,8 +212,32 @@ impl StateSlots {
             self.count += 1;
             Tracked::touch(&self.presence);
         }
+    }
+
+    /// Returns a mutable reference to `slot`, inserting `T::default()` if absent, and bumps its
+    /// [`Tracked`] cell version.
+    #[inline]
+    pub fn get_or_default<T: Default + 'static>(&mut self, slot: &'static Slot<T>) -> &mut T {
+        let idx = slot.index();
+        if self.entries.get(idx).is_none_or(Option::is_none) {
+            self.insert_default::<T>(idx);
+        }
         match self.entries[idx].as_deref_mut() {
             Some(entry) => downcast_tracked_mut::<T>(entry),
+            None => unreachable!("slot populated immediately above"),
+        }
+    }
+
+    /// Returns an untracked shared reference to `slot`, inserting `T::default()` if absent
+    /// without bumping `slot`'s [`Tracked`] version when already populated.
+    #[inline]
+    pub fn get_or_default_untracked<T: Default + 'static>(&mut self, slot: &'static Slot<T>) -> &T {
+        let idx = slot.index();
+        if self.entries.get(idx).is_none_or(Option::is_none) {
+            self.insert_default::<T>(idx);
+        }
+        match self.entries[idx].as_deref() {
+            Some(entry) => Tracked::untracked(downcast_tracked::<T>(entry)),
             None => unreachable!("slot populated immediately above"),
         }
     }
