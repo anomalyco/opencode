@@ -125,13 +125,13 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   experimental: ConfigExperimental.Info.pipe(optional),
 }) {}
 
+const AgentPatch = Schema.Struct({
+  model: Schema.NullOr(ConfigModel.Short).pipe(optional),
+})
+
 export const Patch = Schema.Struct({
   shell: Schema.NullOr(Schema.String).pipe(optional),
-  agents: Schema.Struct({
-    title: Schema.Struct({
-      model: Schema.NullOr(ConfigModel.Short).pipe(optional),
-    }).pipe(optional),
-  }).pipe(optional),
+  agents: Schema.Record(Schema.NonEmptyString, AgentPatch).pipe(optional),
   experimental: Schema.Struct({
     mcp_apps: Schema.NullOr(Schema.Boolean).pipe(optional),
   }).pipe(optional),
