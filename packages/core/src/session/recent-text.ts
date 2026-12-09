@@ -49,7 +49,7 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
           if (part.state.status === "completed") {
             return [call, `[Tool result]: ${truncateToolOutput(serializeToolContent(part.state.content))}`]
           }
-          if (part.state.status === "error") return [call, `[Tool error]: ${part.state.error.message}`]
+          if (part.state.status === "error") return [call, `[Tool error]: ${truncateToolOutput(part.state.error.message)}`]
           return [call]
         })
         .join("\n")

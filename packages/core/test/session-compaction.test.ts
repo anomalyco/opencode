@@ -165,6 +165,20 @@ it.effect("compaction truncation does not split surrogate pairs", () =>
   }),
 )
 
+it.effect("compaction truncates failed tool output", () =>
+  Effect.gen(function* () {
+    const prefix = "a".repeat(1_250)
+    const recent = yield* recentWithToolState(Session.ID.make("ses_truncate_error"), {
+      status: "error",
+      input: {},
+      error: { type: "unknown", message: `${prefix}final diagnostic line` },
+    })
+
+    expect(recent).toEndWith(`[Tool error]: ${prefix}\n[truncated]`)
+    expect(recent).not.toContain("final diagnostic line")
+  }),
+)
+
 it.effect("summaries written before kept-message references keep their stored recent text", () =>
   Effect.gen(function* () {
     const id = Session.ID.make("ses_legacy_recent")
@@ -637,6 +651,9 @@ const storeMessages = (sessionID: Session.ID, messages: readonly SessionMessage.
 
 /** The recent text a manual compaction keeps when the latest exchange is one tool call with this output. */
 const recentWithToolOutput = (id: Session.ID, content: SessionMessage.ToolStateCompleted["content"]) =>
+  recentWithToolState(id, { status: "completed", input: {}, content })
+
+const recentWithToolState = (id: Session.ID, state: unknown) =>
   Effect.gen(function* () {
     const session = yield* insertSession(id)
     const user = (text: string) =>
@@ -656,7 +673,7 @@ const recentWithToolOutput = (id: Session.ID, content: SessionMessage.ToolStateC
           type: "tool",
           id: "call_read",
           name: "read",
-          state: { status: "completed", input: {}, content },
+          state,
           time: { created: 0 },
         },
       ],
