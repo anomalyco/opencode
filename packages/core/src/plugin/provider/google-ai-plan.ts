@@ -283,6 +283,8 @@ const authorize = (http: HttpClient.HttpClient, storage: Context["storage"]) =>
         ...(reconsent ? { prompt: "consent" } : {}),
       }).toString()}`,
       instructions: "Complete Google sign-in in your browser.",
+      notice:
+        "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services",
       callback: flow.callback((received) =>
         signIn(http, storage, { code: received.code, redirect: flow.redirect, verifier: flow.verifier, nonce, key }),
       ),

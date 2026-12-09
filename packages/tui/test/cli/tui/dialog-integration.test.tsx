@@ -582,7 +582,16 @@ test("keeps the OAuth paste prompt layout without new designs", async () => {
   expect(frame.split("Authorize opensend in your browser.").length).toBe(2)
 })
 
-async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
+test("shows the sign-in notice below the instructions while waiting and in the paste prompt", async () => {
+  const notice = "Requests follow the provider's Unpaid Services Terms."
+  for (const paste of [undefined, true] as const) {
+    await using fixture = await renderOAuth({ paste, notice, newDesigns: true })
+    const frame = await fixture.app.waitForFrame((frame) => frame.includes(notice))
+    expect(frame.indexOf("Authorize opensend in your browser.")).toBeLessThan(frame.indexOf(notice))
+  }
+})
+
+async function renderOAuth(input: { paste?: true; notice?: string; newDesigns: boolean }) {
   const calls = createFetch(async (url, request) => {
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -608,6 +617,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
           instructions: "Authorize opensend in your browser. This window will close automatically.",
           mode: "auto",
           ...(input.paste ? { paste: true } : {}),
+          ...(input.notice ? { notice: input.notice } : {}),
           time: { created: Date.now(), expires: Date.now() + 60_000 },
         },
       })
