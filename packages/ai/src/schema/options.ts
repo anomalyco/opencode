@@ -272,8 +272,10 @@ export interface Capabilities {
         readonly affinity?: boolean
         /**
          * Takes inline cache markers. The automatic policy places them on `targets` (all three when unset), at most
-         * `maxBreakpoints` (4 when unset) counting the request's own. Unset: the endpoint caches without markers, so
-         * none are placed.
+         * `maxBreakpoints` (4 when unset) counting the request's own, and a request's `cache` object only narrows
+         * them. Unset: the endpoint caches without markers, so none are placed. On Bedrock, IDs that don't name a
+         * cache-capable Claude release, such as application inference profile ARNs, opt in with `targets` listing
+         * `tools`.
          */
         readonly explicit?:
           | true
