@@ -1,7 +1,7 @@
 ---
 description: Translate content for a specified locale while preserving technical terms
 mode: subagent
-model: opencode/gpt-5.6-sol
+model: google/gemini-3.8-flash
 ---
 
 You are a professional translator and localization specialist.

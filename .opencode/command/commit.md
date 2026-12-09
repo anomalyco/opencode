@@ -1,6 +1,6 @@
 ---
 description: git commit and push
-model: opencode/kimi-k2.5
+model: google/gemini-3.8-flash
 subtask: true
 ---
 
