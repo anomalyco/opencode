@@ -306,7 +306,18 @@ export const layer = Layer.effect(
       video: {
         // Submitting is paid and not idempotent, so it is never retried.
         start: (input) => credentials(video(input.model, (model) => ai.video.start({ ...input, model }))),
-        status: (model, id) => credentials(video(model, (resolved) => ai.video.status(resolved, id))),
+        status: (model, id) =>
+          credentials(
+            video(model, (resolved) =>
+              ai.video.status(resolved, id).pipe(
+                // An unreadable job state won't become readable on the next poll.
+                Effect.catchIf(
+                  (error) => error.reason._tag === "InvalidProviderOutput" && !error.isRetryable,
+                  (error) => Effect.succeed<VideoStatus>({ status: "failed", error }),
+                ),
+              ),
+            ),
+          ),
         result: (model, id) => credentials(videoResult(model, id)),
         cancel: (model, id) => credentials(video(model, (resolved) => ai.video.cancel(resolved, id))),
       },
@@ -355,6 +366,7 @@ const providerFailure = {
   Timeout: "provider",
   // `runText` calls `generate`, not `ai.text`, so it never sees a cut-off answer.
   AnswerCutOff: "provider",
+  JobIncomplete: "provider",
 } satisfies Record<Exclude<AIError["reason"]["_tag"], "UnsupportedOperation">, typeof ProviderFailure.Type>
 
 function providerError(ref: Model.Ref, error: AIError) {

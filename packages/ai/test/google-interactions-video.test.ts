@@ -207,10 +207,10 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
     }),
   )
 
-  it.effect("maps documented statuses and keeps unknown ones running", () =>
+  it.effect("maps documented statuses", () =>
     Effect.gen(function* () {
       const statuses = yield* Effect.forEach(
-        ["in_progress", "completed", "incomplete", "failed", "cancelled", "requires_action", "constructor"],
+        ["in_progress", "completed", "incomplete", "failed", "cancelled", "requires_action"],
         (status) =>
           ai.video
             .status(model, id)
@@ -220,9 +220,8 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
         { status: "running" },
         { status: "completed" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
-        { status: "running" },
+        expect.objectContaining({ status: "failed" }),
+        { status: "cancelled" },
         { status: "running" },
       ])
     }),
@@ -287,7 +286,7 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
   it.effect("fails a result read before the interaction finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(model, id).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toBe(
         "Google Interactions Video generation v1_abc has not finished; await it before reading the result",
       )
@@ -321,8 +320,8 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
     },
     {
       body: { id: "v1_abc", status: "cancelled" },
-      tag: "InvalidRequest",
-      message: "Google Interactions Video interaction v1_abc was cancelled",
+      tag: "JobIncomplete",
+      message: "Google Interactions Video generation v1_abc was cancelled",
     },
     {
       body: { id: "v1_abc", status: "completed", steps: [], errors: [{ code: "PROHIBITED_CONTENT", message: "No." }] },

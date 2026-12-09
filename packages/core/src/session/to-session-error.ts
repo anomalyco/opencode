@@ -88,6 +88,9 @@ export function toSessionError(cause: unknown): SessionError.Error {
           cause.reason.stop === "content-filter" ? "provider.content-filter" : "output-limit",
           cause.reason,
         )
+      // Only media job results fail this way, and sessions don't read them.
+      case "JobIncomplete":
+        return providerError("provider.invalid-request", cause.reason)
       default: {
         const exhaustive: never = cause.reason
         return exhaustive
