@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use rune::NativeSurface;
+use crate::frame::TabSurface;
 use rune::native_surface::ColorInfo;
 
 pub type MachPort = u32;
@@ -253,7 +253,7 @@ impl MachReceiver {
     // Allocates a Mach receive port and receives IOSurface frames via FFI.
     #[allow(unsafe_code)]
     pub fn start(
-        surfaces: Arc<Mutex<HashMap<u64, NativeSurface>>>,
+        surfaces: Arc<Mutex<HashMap<u64, TabSurface>>>,
         unique_tag: u64,
     ) -> Result<Self, String> {
         let service_name = format!(
