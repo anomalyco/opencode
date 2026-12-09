@@ -134,10 +134,20 @@ export const Plugin = {
           fs.resolve(root),
         )
         const real = path.join(yield* fs.resolve(path.dirname(absolute)), path.basename(absolute))
-        const linked = (yield* fs.existsSafe(absolute)) ? yield* fs.resolve(absolute) : real
+        const exists = yield* fs.existsSafe(absolute)
+        const linked = exists ? yield* fs.resolve(absolute) : real
+        // A symlink whose target doesn't exist would be followed to wherever it points when the file is written.
+        const dangling =
+          !exists &&
+          (yield* Effect.promise(() =>
+            lstat(absolute).then(
+              (stat) => stat.isSymbolicLink(),
+              () => false,
+            ),
+          ))
         const inside = (candidate: string) =>
           roots.some((root) => root !== path.parse(root).root && FSUtil.contains(root, candidate) && candidate !== root)
-        if (target.externalDirectory || !inside(real) || !inside(linked) || (yield* dangling(absolute)))
+        if (target.externalDirectory || !inside(real) || !inside(linked) || dangling)
           return yield* new ToolFailure({ message: `Refusing to write a secret outside the project: ${file}` })
         yield* fileWrite
           .authorize(target, context)
@@ -373,19 +383,6 @@ const askValue = Effect.fnUntraced(function* (
     })
   return value
 })
-
-// A symlink whose target doesn't exist would be followed to wherever it points when the file is written.
-const dangling = (file: string) =>
-  Effect.promise(() =>
-    lstat(file).then(
-      (stat) =>
-        stat.isSymbolicLink() &&
-        Bun.file(file)
-          .exists()
-          .then((exists) => !exists),
-      () => false,
-    ),
-  )
 
 /** Sets `key` in dotenv text: every existing line for it is replaced, other lines are left alone. */
 export function upsertDotenv(text: string, key: string, value: string) {
