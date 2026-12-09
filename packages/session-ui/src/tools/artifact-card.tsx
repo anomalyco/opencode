@@ -56,7 +56,7 @@ function ArtifactCard(props: { artifact: ToolArtifact }) {
           <span data-slot="artifact-card-meta">{meta()}</span>
         </Show>
       </span>
-      {/* Opens as the session's links do: in the session's browser, which also serves a local artifact's page. */}
+      {/* Opens in the session's browser, which also serves a local artifact's page, drawn there as the artifact. */}
       <Show
         when={data.openLink}
         fallback={
@@ -77,7 +77,12 @@ function ArtifactCard(props: { artifact: ToolArtifact }) {
             size="small"
             variant="neutral"
             onClick={() => {
-              if (!openLink()(props.artifact.url) && web()) data.openExternal?.(props.artifact.url)
+              const url = props.artifact.url
+
+              // The artifact viewer where the app has one, else as the session's other links, else the system browser.
+              if (openLink()(url, "artifact") || openLink()(url)) return
+
+              if (web()) data.openExternal?.(url)
             }}
           >
             {i18n.t("ui.artifact.open")}
