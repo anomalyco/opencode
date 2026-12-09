@@ -134,6 +134,7 @@ export const Patch = Schema.Struct({
   agents: Schema.Record(Schema.NonEmptyString, AgentPatch).pipe(optional),
   experimental: Schema.Struct({
     mcp_apps: Schema.NullOr(Schema.Boolean).pipe(optional),
+    env_secrets: Schema.NullOr(Schema.Boolean).pipe(optional),
   }).pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}
