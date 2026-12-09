@@ -307,9 +307,7 @@ export function DialogCustomProvider(props: {
                       size="small"
                       variant="ghost-muted"
                       disabled={busy()}
-                      onClick={() =>
-                        setStore("picked", allPicked() ? [] : store.models.map((model) => model.id))
-                      }
+                      onClick={() => setStore("picked", allPicked() ? [] : store.models.map((model) => model.id))}
                     >
                       {language.t(
                         allPicked() ? "settings.providers.custom.selectNone" : "settings.providers.custom.selectAll",
@@ -373,7 +371,14 @@ export function DialogCustomProvider(props: {
                     addManual()
                   }}
                 />
-                <Button type="button" size="normal" variant="ghost-muted" icon="plus" disabled={busy()} onClick={addManual}>
+                <Button
+                  type="button"
+                  size="normal"
+                  variant="ghost-muted"
+                  icon="plus"
+                  disabled={busy()}
+                  onClick={addManual}
+                >
                   {language.t("settings.providers.custom.addModel")}
                 </Button>
               </div>

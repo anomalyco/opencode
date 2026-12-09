@@ -74,9 +74,7 @@ export function savedCustomProviders(entries: readonly ConfigEntry[]) {
   )
 
   return [...latest].flatMap(([id, provider]) => {
-    const api = CUSTOM_PROVIDER_APIS.find(
-      (key) => CUSTOM_PROVIDER_PACKAGES[key] === provider.package,
-    )
+    const api = CUSTOM_PROVIDER_APIS.find((key) => CUSTOM_PROVIDER_PACKAGES[key] === provider.package)
 
     if (!api) return []
 

@@ -54,14 +54,10 @@ export const discover = Effect.fn("ProviderDiscovery.discover")(function* (input
         : (value) => value,
       authorize,
     )
-    const response = yield* http
-      .execute(request)
-      .pipe(
-        Effect.timeout("15 seconds"),
-        Effect.mapError(
-          (cause) => new DiscoveryError({ message: `Could not reach ${endpoint}: ${cause.message}` }),
-        ),
-      )
+    const response = yield* http.execute(request).pipe(
+      Effect.timeout("15 seconds"),
+      Effect.mapError((cause) => new DiscoveryError({ message: `Could not reach ${endpoint}: ${cause.message}` })),
+    )
     const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined))
     if (response.status < 200 || response.status >= 300) {
       const detail = Option.match(decodeErrorMessage(body), {
@@ -73,17 +69,22 @@ export const discover = Effect.fn("ProviderDiscovery.discover")(function* (input
       })
     }
     const decoded = decodePage(body)
-    if (Option.isNone(decoded))
-      return yield* new DiscoveryError({ message: `${endpoint} did not return a model list` })
+    if (Option.isNone(decoded)) return yield* new DiscoveryError({ message: `${endpoint} did not return a model list` })
     return decoded.value
   })
 
-  const collect = (after: string | undefined, found: Contract.Model[], remaining: number): Effect.Effect<Contract.Model[], DiscoveryError> =>
+  const collect = (
+    after: string | undefined,
+    found: Contract.Model[],
+    remaining: number,
+  ): Effect.Effect<Contract.Model[], DiscoveryError> =>
     page(after).pipe(
       Effect.flatMap((current) => {
         const next = [
           ...found,
-          ...current.data.map((item) => (item.display_name ? { id: item.id, name: item.display_name } : { id: item.id })),
+          ...current.data.map((item) =>
+            item.display_name ? { id: item.id, name: item.display_name } : { id: item.id },
+          ),
         ]
         return input.api === "anthropic" && current.has_more && current.last_id && remaining > 1
           ? collect(current.last_id, next, remaining - 1)
@@ -92,7 +93,5 @@ export const discover = Effect.fn("ProviderDiscovery.discover")(function* (input
     )
 
   const models = yield* collect(undefined, [], maxPages)
-  return [...new Map(models.map((model) => [model.id, model])).values()].toSorted((a, b) =>
-    a.id.localeCompare(b.id),
-  )
+  return [...new Map(models.map((model) => [model.id, model])).values()].toSorted((a, b) => a.id.localeCompare(b.id))
 })

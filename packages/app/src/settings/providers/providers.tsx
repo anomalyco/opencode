@@ -22,6 +22,7 @@ import {
 } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
+import { useData } from "@/runtime/server/current"
 import { formatServerError } from "@/runtime/server/errors"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
@@ -180,6 +181,17 @@ export const SettingsProviders: Component<{
             ),
     })
   }
+
+  const data = useData()
+  const flagLocation = () => (props.directory ? { directory: props.directory } : data.location.default())
+
+  createEffect(() => {
+    if (serverSdk.connection.status() !== "connected") return
+    void data.location.flags.sync(flagLocation()).catch(() => undefined)
+  })
+
+  // Guarded by the `custom_providers` flag until it ships.
+  const customEnabled = () => data.location.flag("custom_providers", flagLocation())
 
   // Custom providers live in the global config, which Settings reads again whenever it changes.
   const customLoad = createExtensionLoad({
@@ -681,72 +693,74 @@ export const SettingsProviders: Component<{
           </button>
         </div>
 
-        <div class="settings-section" data-component="custom-providers-section">
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex min-w-0 flex-col gap-1">
-              <h3 class="settings-section-title">{language.t("settings.providers.section.custom")}</h3>
-              <span class="text-11-regular text-v2-text-text-muted">
-                {language.t("settings.providers.custom.description")}
-              </span>
+        <Show when={customEnabled()}>
+          <div class="settings-section" data-component="custom-providers-section">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex min-w-0 flex-col gap-1">
+                <h3 class="settings-section-title">{language.t("settings.providers.section.custom")}</h3>
+                <span class="text-11-regular text-v2-text-text-muted">
+                  {language.t("settings.providers.custom.description")}
+                </span>
+              </div>
+              <Button
+                size="normal"
+                variant="neutral"
+                icon="plus"
+                class="shrink-0"
+                data-action="custom-provider-add"
+                onClick={() => editCustom()}
+              >
+                {language.t("settings.providers.custom.add")}
+              </Button>
             </div>
-            <Button
-              size="normal"
-              variant="neutral"
-              icon="plus"
-              class="shrink-0"
-              data-action="custom-provider-add"
-              onClick={() => editCustom()}
-            >
-              {language.t("settings.providers.custom.add")}
-            </Button>
-          </div>
-          <SettingsList variant="catalog">
-            <Show
-              when={customProviders().length > 0}
-              fallback={<div class="settings-provider-empty">{language.t("settings.providers.custom.empty")}</div>}
-            >
-              <For each={customProviders()}>
-                {(item) => (
-                  <div class="settings-provider-row" data-provider={item.id}>
-                    <div class="settings-provider-lead">
-                      <ProviderModelIcon provider={item} class="settings-provider-icon shrink-0" />
-                      <div class="settings-provider-copy">
-                        <div class="settings-provider-main">
-                          <span class="settings-provider-name truncate">{item.name}</span>
-                          <Badge>
-                            {language.t(
-                              item.api === "anthropic"
-                                ? "settings.providers.custom.api.anthropic"
-                                : "settings.providers.custom.api.openai",
-                            )}
-                          </Badge>
+            <SettingsList variant="catalog">
+              <Show
+                when={customProviders().length > 0}
+                fallback={<div class="settings-provider-empty">{language.t("settings.providers.custom.empty")}</div>}
+              >
+                <For each={customProviders()}>
+                  {(item) => (
+                    <div class="settings-provider-row" data-provider={item.id}>
+                      <div class="settings-provider-lead">
+                        <ProviderModelIcon provider={item} class="settings-provider-icon shrink-0" />
+                        <div class="settings-provider-copy">
+                          <div class="settings-provider-main">
+                            <span class="settings-provider-name truncate">{item.name}</span>
+                            <Badge>
+                              {language.t(
+                                item.api === "anthropic"
+                                  ? "settings.providers.custom.api.anthropic"
+                                  : "settings.providers.custom.api.openai",
+                              )}
+                            </Badge>
+                          </div>
+                          <p class="settings-provider-description truncate">
+                            {[
+                              item.baseURL,
+                              language.plural("settings.providers.custom.modelCount", item.models.length, {
+                                count: item.models.length,
+                              }),
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
                         </div>
-                        <p class="settings-provider-description truncate">
-                          {[
-                            item.baseURL,
-                            language.plural("settings.providers.custom.modelCount", item.models.length, {
-                              count: item.models.length,
-                            }),
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </p>
+                      </div>
+                      <div class="flex items-center gap-1">
+                        <Button size="normal" variant="ghost-muted" onClick={() => editCustom(item)}>
+                          {language.t("common.edit")}
+                        </Button>
+                        <Button size="normal" variant="ghost-muted" onClick={() => removeCustom(item)}>
+                          {language.t("dialog.provider.accounts.remove")}
+                        </Button>
                       </div>
                     </div>
-                    <div class="flex items-center gap-1">
-                      <Button size="normal" variant="ghost-muted" onClick={() => editCustom(item)}>
-                        {language.t("common.edit")}
-                      </Button>
-                      <Button size="normal" variant="ghost-muted" onClick={() => removeCustom(item)}>
-                        {language.t("dialog.provider.accounts.remove")}
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </For>
-            </Show>
-          </SettingsList>
-        </div>
+                  )}
+                </For>
+              </Show>
+            </SettingsList>
+          </div>
+        </Show>
       </div>
     </>
   )
