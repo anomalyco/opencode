@@ -88,6 +88,19 @@ const loopedObject = ai.loop({ model, prompt: "Hello", tools: [], schema: Schema
 type LoopObjectValue = Assert<
   Equal<
     Extract<StreamEvent<typeof loopedObject>, { readonly type: "finish" }>,
+    Finish & { readonly object: { readonly answer: string } }
+  >
+>
+const untilObject = ai.loop({
+  model,
+  prompt: "Hello",
+  tools: [],
+  schema: Schema.Struct({ answer: Schema.String }),
+  until: () => true,
+})
+type UntilObjectValue = Assert<
+  Equal<
+    Extract<StreamEvent<typeof untilObject>, { readonly type: "finish" }>,
     Finish & { readonly object?: { readonly answer: string } }
   >
 >
@@ -108,6 +121,22 @@ void (true satisfies StructuredOutputMessage)
 void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)
+void (true satisfies UntilObjectValue)
+declare const loopOptions: { readonly until?: (state: { readonly steps: ReadonlyArray<unknown> }) => boolean }
+const optionalUntil = ai.loop({
+  model,
+  prompt: "Hello",
+  tools: [],
+  schema: Schema.Struct({ answer: Schema.String }),
+  ...loopOptions,
+})
+type OptionalUntilValue = Assert<
+  Equal<
+    Extract<StreamEvent<typeof optionalUntil>, { readonly type: "finish" }>,
+    Finish & { readonly object?: { readonly answer: string } }
+  >
+>
+void (true satisfies OptionalUntilValue)
 
 void PromiseAPI.ai
   .generate({ model, prompt: "Hello", schema: Schema.Struct({ answer: Schema.String }) })

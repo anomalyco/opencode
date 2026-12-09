@@ -83,7 +83,10 @@ export const handlerFetch = (handler: Handler): typeof globalThis.fetch =>
     { preconnect: globalThis.fetch.preconnect },
   )
 
-export type RuntimeEnv = RequestExecutorService | AI.Service
+/** An HTTP client for tests that must not send HTTP. */
+export const noHttp = Layer.suspend(() => handlerLayer(() => Effect.die("unexpected HTTP request")))
+
+export type RuntimeEnv = RequestExecutorService | AI.Services
 
 export interface SystemError extends Error {
   readonly code: string
@@ -93,7 +96,7 @@ export const systemError = (code: string, message: string): SystemError => Objec
 
 export const runtimeLayer = (layer: Layer.Layer<HttpClient.HttpClient>): Layer.Layer<RuntimeEnv> => {
   const requestExecutorLayer = RequestExecutor.layer.pipe(Layer.provide(layer))
-  return Layer.mergeAll(requestExecutorLayer, AI.layer.pipe(Layer.provide(requestExecutorLayer)))
+  return Layer.mergeAll(requestExecutorLayer, AI.layerWith(layer))
 }
 
 const SSE_HEADERS = { "content-type": "text/event-stream" } as const

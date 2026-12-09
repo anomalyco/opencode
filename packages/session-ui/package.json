@@ -1,6 +1,6 @@
 {
   "name": "@opencode/session-ui",
-  "version": "2.4.6",
+  "version": "2.5.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -49,6 +49,8 @@
     "./styles": "./src/styles/index.css",
     "./lab": "./src/lab/index.ts",
     "./tools/ansi": "./src/tools/ansi.ts",
+    "./tools/mcp-app-panel": "./src/tools/mcp-app-panel.ts",
+    "./tools/mcp-app-view": "./src/tools/mcp-app-view.tsx",
     "./tools/shell-output": "./src/tools/shell-output.ts",
     "./v2/*.css": "./src/v2/components/*.css",
     "./v2/*": "./src/v2/components/*.tsx"

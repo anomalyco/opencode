@@ -80,7 +80,13 @@ impl Controls {
         prompt.on_submit(move |tui| {
             let keep =
                 tui.settings.info().session.and_then(|session| session.submit_scroll) == Some(SubmitScroll::Keep);
-            if let Some(inner) = weak.upgrade().filter(|_| !keep) {
+            // Short of the tail, the window would not show the submission at all.
+            let Some(inner) = weak.upgrade() else { return };
+            let detached = inner
+                .transcript
+                .session()
+                .is_some_and(|session| tui.data.read(|state| state.has_newer_messages(&session)));
+            if !keep || detached {
                 inner.to_bottom(tui);
             }
         });
@@ -90,10 +96,12 @@ impl Controls {
     /// moved meanwhile (`restoreScrollPosition`).
     pub fn restore(&self, tui: &Tui) {
         let inner = &self.0;
-        if inner.restored.replace(true) || inner.is_away() {
+        let Some(session) = inner.transcript.session() else { return };
+        // A window short of the tail is away from the bottom without a move of the reader's.
+        let detached = tui.data.read(|state| state.has_newer_messages(&session));
+        if inner.restored.replace(true) || inner.is_away() && !detached {
             return;
         }
-        let Some(session) = inner.transcript.session() else { return };
         let Some(anchor) =
             tui.tabs.scroll_anchor(tui, &session.0).filter(|anchor| inner.transcript.mount_around(tui, anchor))
         else {
@@ -318,14 +326,18 @@ impl Inner {
             })
         };
         let layers = [
-            KeymapLayer::global(commands).bindings([
-                "session.page.up",
-                "session.page.down",
-                "session.line.up",
-                "session.line.down",
-                "session.half.page.up",
-                "session.half.page.down",
-            ]),
+            KeymapLayer::global(commands),
+            // Not while the media viewer covers the transcript.
+            KeymapLayer::global(Vec::new())
+                .enabled(Condition::when(bind!(tui, |tui| !tui.media.viewer_open())))
+                .bindings([
+                    "session.page.up",
+                    "session.page.down",
+                    "session.line.up",
+                    "session.line.down",
+                    "session.half.page.up",
+                    "session.half.page.down",
+                ]),
             // In composer mode (a subagent session's open composer has no prompt), so Home and End still jump.
             KeymapLayer::default()
                 .mode(crate::composer::MODE)
@@ -387,8 +399,8 @@ impl Inner {
         self.update_away();
     }
 
-    /// `session.first`: loads every older page, mounts the oldest rows, and scrolls to the top. The
-    /// history hint shows meanwhile.
+    /// `session.first`: reads the first page in place of the loaded ones (unless they hold it), mounts the oldest rows,
+    /// and scrolls to the top. The history hint shows meanwhile.
     fn first(&self, tui: &Tui) {
         if self.first_jump.get() {
             return;
@@ -398,8 +410,9 @@ impl Inner {
         self.transcript.hint().visible(true);
         self.update_away();
         let weak = self.this.clone();
-        self.transcript.load_all(
+        self.transcript.load_window(
             tui,
+            None,
             bind!(weak, |inner, tui, result| {
                 if !inner.first_jump.get() {
                     return;
@@ -435,6 +448,18 @@ impl Inner {
 
     pub(super) fn to_bottom(&self, tui: &Tui) {
         self.clear_navigation();
+        // A window short of the tail stays so until the newest page lands, and "Jump to latest" with it.
+        if let Some(session) = self.transcript.session() {
+            tui.app.spawn(
+                tui.data.message_latest(&session),
+                bind!(self.this, |inner, _, result: Result<(), opencode_store::Error>| {
+                    if let (Err(error), Some(tui)) = (result, inner.tui.upgrade()) {
+                        tui.toasts.error(error.tui_message());
+                    }
+                    inner.update_away();
+                }),
+            );
+        }
         self.transcript.to_tail(tui);
         self.away.set(false);
         self.latest.visible(false);
@@ -481,6 +506,10 @@ impl Inner {
     pub(super) fn clear_navigation(&self) {
         if self.first_jump.replace(false) {
             self.transcript.hint().visible(false);
+            // The first page, if it still comes, moves nothing now.
+            if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
+                tui.data.message_window_cancel(&session);
+            }
         }
         let had = self.navigation.replace(None).is_some() || self.slack_height.get() > 0.0;
         if had {

@@ -7,7 +7,8 @@ use std::rc::Rc;
 use opencode_plugin_abi::{Color, Fenced, Plugin, Rgba, Setup, Span};
 
 use crate::flowchart::drawing::{bold, italic};
-use crate::{Diagram, Kind, Palette, Rendered, render};
+use crate::render::layout_width;
+use crate::{Diagram, Kind, Palette, Rendered, draws, render};
 
 pub const ID: &str = "opencode.merman";
 
@@ -15,8 +16,17 @@ pub fn plugin() -> Plugin {
     Plugin { id: ID, setup }
 }
 
-/// The kind each block shows and the text that drew it, by fence key.
-type Shown = Rc<RefCell<HashMap<u64, (Kind, String)>>>;
+/// What each block shows, by fence key.
+type Shown = Rc<RefCell<HashMap<u64, Drew>>>;
+
+/// The kind of a block's diagram and what drew it: the text, the layout width and the palette.
+#[derive(Debug)]
+struct Drew {
+    kind: Kind,
+    code: String,
+    width: i32,
+    palette: Palette,
+}
 
 /// The `mermaid` fence render. It remembers what each block shows, so a fence whose newest text does not parse keeps
 /// its last diagram of the same kind while it streams, and forgets it once the block goes. The text that drew the
@@ -31,40 +41,21 @@ fn register(setup: &mut Setup, shown: Shown) {
     setup.on_fence_gone(move |key| {
         forget.borrow_mut().remove(&key);
     });
-    setup.code_block_draws("mermaid", |code, width| {
-        const NEUTRAL: Rgba = Rgba::new(0, 0, 0, 255);
-        const PALETTE: Palette = Palette {
-            text: NEUTRAL,
-            primary: NEUTRAL,
-            secondary: NEUTRAL,
-            muted: NEUTRAL,
-            warning: NEUTRAL,
-            background: NEUTRAL,
-            request: NEUTRAL,
-            response: NEUTRAL,
-            note: NEUTRAL,
-            note_background: NEUTRAL,
-            box_text: NEUTRAL,
-            box_border: NEUTRAL,
-            line: NEUTRAL,
-            label_background: NEUTRAL,
-            group: NEUTRAL,
-            group_text: NEUTRAL,
-            marker: NEUTRAL,
-            note_border: NEUTRAL,
-            note_text: NEUTRAL,
-            note_connector: NEUTRAL,
-        };
-        matches!(render(code, width, &PALETTE), Rendered::Diagram(_) | Rendered::Syntax { prefix: Some(_), .. })
-    });
+    setup.code_block_draws("mermaid", draws);
     setup.code_block("mermaid", move |read, fence| {
         let mut shown = shown.borrow_mut();
+        let (width, palette) = (layout_width(fence.width), Palette::read(read));
+        // A resize that leaves the layout width as it was, as any past 120 columns does, draws the same rows.
+        let same = |last: &Drew| last.code == fence.code && last.width == width && last.palette == palette;
+        if shown.get(&fence.key).is_some_and(same) {
+            return Fenced::Keep;
+        }
         let previous = shown.remove(&fence.key);
-        let diagram = match render(&fence.code, fence.width, &Palette::read(read)) {
+        let diagram = match render(&fence.code, fence.width, &palette) {
             Rendered::Diagram(diagram) => diagram,
             Rendered::Code => return Fenced::Code,
             Rendered::Syntax { kind, prefix } => {
-                if let Some(previous) = previous.filter(|(last, code)| *last == kind && *code != fence.code) {
+                if let Some(previous) = previous.filter(|last| last.kind == kind && last.code != fence.code) {
                     shown.insert(fence.key, previous);
                     return Fenced::Keep;
                 }
@@ -72,7 +63,7 @@ fn register(setup: &mut Setup, shown: Shown) {
                 prefix
             }
         };
-        shown.insert(fence.key, (diagram.kind, fence.code.clone()));
+        shown.insert(fence.key, Drew { kind: diagram.kind, code: fence.code.clone(), width, palette });
         fenced(&diagram)
     });
 }
@@ -107,6 +98,13 @@ mod tests {
     use opencode_ui::theme::{Catalog, ThemeMode};
     use opentui::prelude::*;
     use opentui::testing::TestApp;
+
+    /// A header before a syntax error draws no rows, so the fence shows its source.
+    #[test]
+    fn bare_header_does_not_draw() {
+        assert!(!draws("gitGraph\n\nnotACommand", 80));
+        assert!(draws("gitGraph\n  commit\n\nnotACommand", 80));
+    }
 
     #[test]
     fn removed_diagrams_leave_no_kinds() {

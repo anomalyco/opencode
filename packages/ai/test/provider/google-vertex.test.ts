@@ -589,18 +589,10 @@ describe("Google Vertex providers", () => {
   )
 
   it.effect("rejects tuned Gemini models in express mode", () =>
-    Effect.gen(function* () {
-      const error = yield* generateResponse(
-        ai.request({
-          model: GoogleVertex.googleVertex({ apiKey: "fixture" }).model("endpoints/1234567890"),
-          prompt: "Say hello.",
-        }),
-      ).pipe(Effect.provide(fixedResponse("")), Effect.flip)
-
-      expect(error.reason).toMatchObject({
-        _tag: "InvalidRequest",
-        message: "Google Vertex tuned models do not support Express Mode API keys",
-      })
+    Effect.sync(() => {
+      expect(() => GoogleVertex.googleVertex({ apiKey: "fixture" }).model("endpoints/1234567890")).toThrow(
+        "Google Vertex tuned models do not support Express Mode API keys",
+      )
     }),
   )
 })

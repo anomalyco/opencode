@@ -10,7 +10,7 @@ import {
   UnknownProviderError,
   type HttpContext,
   type HttpRateLimitDetails,
-} from "./schema/index.js"
+} from "./schema/errors.js"
 import { awsErrorType, providerCodes } from "./utils/provider-codes.js"
 
 const patterns = [
@@ -69,6 +69,8 @@ const payloadPatterns = [
   /\brequest size exceeds the limit of\b/i,
   /\bexceeds the body size limit\b/i,
   /\brequest exceeds the maximum (?:size|number of bytes)\b/i,
+  // GitHub Copilot answers a body it can't read in time with HTTP 408 user_request_timeout and this hint.
+  /\buse a smaller request size\b/i,
 ]
 
 const MEDIA_LIMIT_CODES = new Set(["too_many_images", "too_many_videos", "too_many_pdfs", "too_many_audios"])
@@ -268,7 +270,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   if (
     input.status !== 429 &&
     !codes.includes("throttlingexception") &&
-    (codes.includes("request_too_large") || isPayloadTooLarge(text))
+    (codes.includes("request_too_large") || codes.includes("user_request_timeout") || isPayloadTooLarge(text))
   )
     return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (

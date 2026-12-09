@@ -62,7 +62,7 @@ pub fn connect(inner: &Rc<Inner>) {
             from_clipboard(&prompt);
             return;
         }
-        enqueue(&prompt, Job::Text(text.replace("\r\n", "\n").replace('\r', "\n")));
+        enqueue(&prompt, Job::Text(unix_lines(text.to_owned())));
     }));
     // Losing composer focus ends its plugin mode and any pointer capture started there.
     let (tui, id) = (inner.tui.clone(), inner.textarea.id());
@@ -164,17 +164,35 @@ fn read_clipboard(app: &App, done: impl FnOnce(ClipboardOutcome) + 'static) {
     app.read_clipboard_as(&["image/png", "text/plain"], move |_, outcome| done(outcome));
 }
 
+/// `text` with each CRLF and lone CR as LF, in one pass, and moved through untouched when it has neither.
+fn unix_lines(text: String) -> String {
+    if !text.contains('\r') {
+        return text;
+    }
+    let mut pieces = text.split('\r');
+    let mut out = String::with_capacity(text.len());
+    out.push_str(pieces.next().unwrap_or_default());
+    for piece in pieces {
+        out.push('\n');
+        out.push_str(piece.strip_prefix('\n').unwrap_or(piece));
+    }
+    out
+}
+
 fn paste_input_text(prompt: &Rc<Inner>, text: String, before: Before) {
-    let normalized = strip_ansi_sequences(&text).replace("\r\n", "\n").replace('\r', "\n");
-    let pasted = normalized.trim().to_owned();
+    // Only an escape or a C1 control starts a sequence `strip_ansi_sequences` removes.
+    let escaped =
+        ['\x1b', '\u{90}', '\u{98}', '\u{9b}', '\u{9d}', '\u{9e}', '\u{9f}'].iter().any(|c| text.contains(*c));
+    let normalized = unix_lines(if escaped { strip_ansi_sequences(&text) } else { text });
+    let pasted = normalized.trim();
     let windows = cfg!(windows);
     let video = prompt.tui.upgrade().is_some_and(|tui| tui.rich_media());
-    if !attach::may_attach(&pasted, windows, video) {
-        insert(prompt, &normalized, &pasted);
+    if !attach::may_attach(pasted, windows, video) {
+        insert(prompt, &normalized, pasted);
         finish(prompt);
         return;
     }
-    let input = pasted.clone();
+    let input = pasted.to_owned();
     prompt.app.spawn(
         async move {
             tokio::task::spawn_blocking(move || {
@@ -217,7 +235,7 @@ fn paste_input_text(prompt: &Rc<Inner>, text: String, before: Before) {
                         }
                     }
                 }
-                None => insert(&prompt, &normalized, &pasted),
+                None => insert(&prompt, &normalized, normalized.trim()),
             }
             finish(&prompt);
         }),

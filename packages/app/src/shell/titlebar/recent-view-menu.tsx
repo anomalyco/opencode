@@ -14,6 +14,8 @@ import {
 /** Recent's Group and sort menu, opened from the icon on its headings. */
 export function RecentViewMenu(props: {
   view: RecentView
+  /** Server is offered only once there are two servers to group by. */
+  servers: number
   onChange: (next: Partial<RecentView>) => void
   onViewAll: () => void
 }): JSX.Element {
@@ -54,7 +56,7 @@ export function RecentViewMenu(props: {
                     if (next) props.onChange({ groupBy: next })
                   }}
                 >
-                  <For each={RECENT_GROUP_BYS}>
+                  <For each={RECENT_GROUP_BYS.filter((value) => value !== "server" || props.servers > 1)}>
                     {(value) => (
                       <Menu.RadioItem value={value}>
                         {language.t(`sidebar.recent.view.groupBy.${value}`)}

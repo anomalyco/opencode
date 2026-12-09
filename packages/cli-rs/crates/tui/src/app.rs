@@ -245,6 +245,10 @@ impl Tui {
             None
         };
         let before = self.route.replace(Rc::new(route.clone()));
+        // The viewer shows the media of the route it was opened over.
+        if *before != route {
+            crate::media::viewer::close(self);
+        }
         match &route {
             Route::Plugin { .. } if *before != route => {
                 self.before_plugin.borrow_mut().push(Rc::unwrap_or_clone(before))
@@ -345,7 +349,7 @@ impl Tui {
             crate::features::events::deltas(self);
             let changes = Changes::new(&dirty, &self.data);
             if !changes.is_empty() {
-                self.sync_changes(&changes);
+                opencode_plugin::ticking(true, || self.sync_changes(&changes));
             }
             self.dirty.set(dirty);
         }
@@ -353,6 +357,7 @@ impl Tui {
     }
 
     fn sync_changes(&self, changes: &Changes) {
+        let statuses = crate::tabs::sync_statuses(self, changes);
         if let Some(view) = self.view.borrow().as_ref() {
             view.sync(self, changes);
         }
@@ -371,8 +376,8 @@ impl Tui {
         crate::features::events::sync(self, changes);
         crate::plugins::host::sync(self);
         self.local.sync(changes);
-        crate::tabs::sync(self, changes);
-        crate::frame::refresh(self);
+        crate::tabs::sync(self, changes, statuses);
+        crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
         // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
         if changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
@@ -633,6 +638,8 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         this: this.clone(),
     });
 
+    // First, so that it sees every key: a key handler that stops a key stops the capture handlers after it.
+    crate::features::release::install(&tui.app);
     install_keys(&tui);
     install_theme(&tui);
     crate::plugins::host::count_local(&tui);
@@ -854,7 +861,6 @@ fn install_keys(tui: &Rc<Tui>) {
             .title("Automations")
             .group("System")
             .palette()
-            .enabled(Condition::when(bind!(tui, |tui| tui.settings.experiment("automations"))))
             .slash(slash("automations", &[])),
         command(COMMAND_PALETTE_COMMAND, crate::dialogs::palette::show),
     ]);
@@ -873,7 +879,10 @@ fn install_keys(tui: &Rc<Tui>) {
     let layers = [
         commands,
         KeymapLayer::default().bindings([COMMAND_PALETTE_COMMAND, "help.show", "opencode.settings"]),
-        KeymapLayer::global(Vec::new()).bindings(["session.list", "session.new", "open.menu"]),
+        // Not while the media viewer is open: it shows one session's media, over that session.
+        KeymapLayer::global(Vec::new())
+            .enabled(Condition::when(bind!(tui, |tui| !tui.media.viewer_open())))
+            .bindings(["session.list", "session.new", "open.menu"]),
         exit,
     ];
     for layer in layers {

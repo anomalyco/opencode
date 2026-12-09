@@ -418,21 +418,18 @@ describe("MachineTools", () => {
         registry,
         `return await tools.machine.copy({ from: "gpu:/big.bin", to: ${JSON.stringify(path.join(work, "out.bin"))} })`,
       )
-      expect(writes).toEqual([
-        { op: "write", bytes: 4 * 1024 * 1024 },
-        { op: "append", bytes: 100 },
-      ])
+      expect(writes[0]?.op).toBe("write")
+      expect(writes.slice(1).every((w) => w.op === "append")).toBe(true)
+      expect(writes.every((w) => w.bytes <= 1024 * 1024)).toBe(true)
+      expect(writes.reduce((sum, w) => sum + w.bytes, 0)).toBe(4 * 1024 * 1024 + 100)
       expect((yield* environment.files.stat(path.join(work, "out.bin"))).size).toBe(4 * 1024 * 1024 + 100)
 
+      const beforeEmpty = writes.length
       yield* run(
         registry,
         `return await tools.machine.copy({ from: "gpu:/empty.bin", to: ${JSON.stringify(path.join(work, "empty.bin"))} })`,
       )
-      expect(writes).toEqual([
-        { op: "write", bytes: 4 * 1024 * 1024 },
-        { op: "append", bytes: 100 },
-        { op: "write", bytes: 0 },
-      ])
+      expect(writes.slice(beforeEmpty)).toEqual([{ op: "write", bytes: 0 }])
       expect((yield* environment.files.stat(path.join(work, "empty.bin"))).size).toBe(0)
       expect((yield* environment.files.list(work)).every((entry) => !entry.name.startsWith(".opencode-copy-"))).toBe(
         true,
@@ -987,6 +984,45 @@ describe("MachineTools", () => {
 
       expect(gpuWrites).toEqual([64 * 1024, 200_000 - 64 * 1024])
       expect((yield* gpu.files.read("/out/failover.bin")).bytes).toEqual(payload)
+    }).pipe(Effect.provide(makeGraph({ environment, directory: work })))
+  })
+
+  on.effect("shrinks readAhead chunks when a direct download fails over to relayed mid-copy", () => {
+    const work = path.join(filesystemRoot, "opencode-machine-download-failover-copy")
+    const base = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
+    let pathMode: "relayed" | "direct" = "direct"
+    const writtenChunks: number[] = []
+    const environment = {
+      ...base,
+      files: {
+        ...base.files,
+        write: (file: string, bytes: Uint8Array) => {
+          writtenChunks.push(bytes.length)
+          pathMode = "relayed"
+          return base.files.write(file, bytes)
+        },
+        append: (file: string, bytes: Uint8Array) => {
+          writtenChunks.push(bytes.length)
+          return base.files.append(file, bytes)
+        },
+      },
+    }
+    return Effect.gen(function* () {
+      yield* base.files.mkdir(work)
+      const payload = makePayload(2 * 1024 * 1024)
+      const registry = yield* setup("machines")
+      const machines = yield* Machines.Service
+      const gpu = yield* paired(machines, "gpu", undefined, {
+        describe: () => ({ type: "iroh", route: { path: pathMode, rtt: pathMode === "relayed" ? 180 : 12 } }),
+      })
+      yield* gpu.files.mkdir("/src")
+      yield* gpu.files.write("/src/big.bin", payload)
+
+      const dest = path.join(work, "big.bin")
+      yield* copyCall(registry, "gpu:/src/big.bin", dest, "call-download-failover")
+
+      expect(writtenChunks.at(-1)).toBeLessThanOrEqual(64 * 1024)
+      expect((yield* base.files.read(dest)).bytes).toEqual(payload)
     }).pipe(Effect.provide(makeGraph({ environment, directory: work })))
   })
 })

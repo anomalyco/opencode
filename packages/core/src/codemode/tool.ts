@@ -41,8 +41,8 @@ import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
-import { CodeModeJob } from "./job.js"
-import type { ServerHandoff } from "./handoff-signal.js"
+import { CodeModeJobRun } from "./job-run.js"
+import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 import type { Database } from "../database/database.js"
@@ -59,6 +59,8 @@ const ExecuteCall = Schema.Struct({
   tool: Schema.String,
   status: Schema.Literals(["running", "completed", "error"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  // The call's own metadata, so the app shows the row as it would the call made directly (an MCP App view, say).
+  metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 
 type ExecuteCall = typeof ExecuteCall.Type
@@ -220,24 +222,23 @@ const executionServices = (
 const description = (full: boolean, repl: boolean) =>
   [
     full
-      ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose their results."
+      ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
       : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
-    "Write plain JavaScript and send it exactly as written: no code fence, and no JSON or other wrapper around it.",
+    "Send plain JavaScript exactly as written: no code fence, JSON or other wrapper.",
     repl
-      ? "This is a persistent JavaScript REPL: top-level variables, functions, and classes persist across calls (and can be redeclared), so keep data you'll reuse in variables instead of re-reading files or re-running commands."
+      ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable); keep reused data in variables instead of re-reading files or re-running commands."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
-      ? "`fetch` is available for HTTP requests, and Bun's file APIs (`Bun.file`, `Bun.write`, `Bun.Glob`) for files, in place of Node's `fs`. Imports and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`."
-      : "`fetch` is available for HTTP requests. Imports, direct filesystem access, and timers are unavailable: there is no `setTimeout` or sleep. All other external access goes through `tools`.",
-    "Inside `execute`, the only callable tools are those explicitly listed in the Code Mode catalog instructions or returned by the `search` function. Ignore tools shown outside the Code Mode catalog. They are not available in the Code Mode runtime.",
-    'Call tools through `tools` using only exact paths and signatures from the catalog. Do not infer or normalize tool names; preserve bracket notation such as `tools.<namespace>["tool-name"](input)`.',
+      ? "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`."
+      : "`fetch` does HTTP. No imports, direct filesystem access or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
+    'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
-    "Await every call whose completion matters; pending calls are interrupted when execution ends. Do as much as you can in one script: start independent calls together with `Promise.allSettled`, and run dependent steps in order.",
+    "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
       ? [
-          "A script still running after its timeout (2 minutes by default) moves to the background and keeps running; with `background: true` it starts there. Its result arrives later as a <background-result> message that wakes this session, even after your turn ends. Meanwhile, do other work or end your turn. Don't poll, sleep, or run it again.",
+          "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Its result arrives later as a <background-result> message that wakes this session, even after your turn ends. Until then, do other work or end your turn. Don't poll, sleep, or run it again.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
-          "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag that doesn't appear in the text. To end the text with a newline, leave an empty line before the closing tag.",
+          "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
           "Run `npm run ${task}` from C:\\work\\app",
           "END",
@@ -461,7 +462,7 @@ export const discard = (input: {
     // another build may still know the tool: this is best effort.
     if (snapshot.value.header.runID !== input.runID || snapshot.value.header.sessionID !== input.context.sessionID)
       return
-    if (repl !== undefined && CodeModeRepl.isSuspendedSession(snapshot.value.bytes)) {
+    if (repl !== undefined && snapshot.value.header.repl !== false) {
       yield* repl.dropResumed(input.context.sessionID, input.runID, snapshot.value.bytes)
     }
     const state = decodeRunState(snapshot.value.header.state)
@@ -512,7 +513,8 @@ export const suspend: (
       const outcome = yield* program.suspend()
       if (outcome.ok !== "suspended") return false
       const bytes = CodeMode.toBytes(outcome.state)
-      const isReplGroup = group.length > 1 && CodeModeRepl.isSuspendedSession(bytes)
+      const suspendedSession = outcome.state.header.session?.suspended === true
+      const isReplGroup = group.length > 1 && suspendedSession
       const targets = isReplGroup ? group.filter(([id]) => CodeModeRepl.snapshotContainsRun(outcome.state, id)) : group
       const writtenRuns: Array<readonly [string, LiveRun]> = []
       let failed = false
@@ -525,6 +527,7 @@ export const suspend: (
               runID: id,
               sessionID: entry.sessionID,
               state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,
+              repl: suspendedSession,
             },
             bytes,
           ),
@@ -668,6 +671,8 @@ export const create = (options: {
       // Changed only under the lock; each publish and the result take a copy.
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
+      // How much of the rows' budget their inputs and views have used.
+      const shown = { chars: 0 }
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
       const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
@@ -771,6 +776,21 @@ export const create = (options: {
                   }),
                 )
                 yield* collect(index, executed)
+                const metadata = rowMetadata(executed.metadata)
+                if (metadata !== undefined)
+                  yield* record((items) => {
+                    const row = keys.get(key)
+                    if (row === undefined || row >= items.length) return
+                    // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
+                    // row's capped copy. Both count toward the rows' budget, since every update resends them; past
+                    // it, the row keeps no metadata.
+                    const args = displayInput(input)
+                    const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
+                    if (shown.chars + size > ROW_BUDGET_CHARS) return
+                    shown.chars += size
+                    const entry = { ...items[row], metadata }
+                    items[row] = args === undefined ? entry : { ...entry, input: args }
+                  })
                 return resultValue(executed)
               }),
             durable:
@@ -799,7 +819,7 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(record, keys, (call, result) =>
+            hooks: progressHooks(record, keys, shown, (call, result) =>
               Effect.gen(function* () {
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
@@ -837,7 +857,8 @@ export const create = (options: {
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
           output: formatResult(executed, toolCalls),
-          toolCalls,
+          // A call's metadata is for the app, which reads it from the execute call's metadata.
+          toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
@@ -852,7 +873,7 @@ export const create = (options: {
         ]
         const changed = diffs.files()
         const metadata: Metadata = {
-          toolCalls: value.toolCalls,
+          toolCalls,
           ...(value.error ? { error: true } : {}),
           ...(changed.length > 0 ? { files: changed } : {}),
         }
@@ -938,7 +959,7 @@ export const create = (options: {
       const launched = yield* launch(
         runID,
         context,
-        options.repl !== undefined && CodeModeRepl.isSuspendedSession(bytes)
+        options.repl !== undefined && (saved.value.saved.header.repl ?? CodeModeRepl.isSuspendedSession(bytes))
           ? options.repl.resume({
               db: options.db,
               sessionID: context.sessionID,
@@ -977,13 +998,10 @@ export const create = (options: {
     start: ({ code }: CodeMode.Input, context) =>
       Effect.gen(function* () {
         if (options.mode.full && options.handoff?.active() === true)
-          return yield* new ToolError({
-            message:
-              "The server is restarting, so this Code Mode script was not started. Run it again after the restart.",
-          })
+          return yield* new ToolError({ message: ServerHandoff.REFUSED })
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
-        const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
+        const runID = (yield* CodeModeJobRun.RunID) ?? `cmr_${Identifier.ascending()}`
         if (options.mode.full && options.mode.repl === true && options.repl !== undefined) {
           const blocks = CodeModeInputBlocks.parse(code)
           if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
@@ -1094,10 +1112,10 @@ export function jsonClone(value: unknown): Schema.Json {
 function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
+  shown: { chars: number },
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
   settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
-  const shown = { chars: 0 }
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
       const known = keys.get(call.key)
@@ -1401,6 +1419,14 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
   if (typeof input !== "object" || Array.isArray(input)) return { input: input as typeof Schema.Json.Type }
   if (Object.keys(input).length === 0) return
   return input as Record<string, typeof Schema.Json.Type>
+}
+
+// A call's metadata as its row keeps it. Edits leave out their diffs, which the execute call lists in its own `files`.
+function rowMetadata(metadata: Metadata | undefined) {
+  const { files: _, ...rest } = metadata ?? {}
+  if (Object.keys(rest).length === 0) return
+  // An object stays one through the JSON round trip, so the cast is a boundary fact.
+  return jsonValue(rest) as Record<string, typeof Schema.Json.Type> | undefined
 }
 
 // Rows are display only, since the tools already got the full input: each string keeps a head, and once one script's
