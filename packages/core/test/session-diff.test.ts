@@ -9,6 +9,7 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
+import { Plugin } from "@opencode/core/plugin"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
@@ -69,6 +70,8 @@ describe("Session.diff", () => {
         expect(yield* diff()).toEqual([])
 
         yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
           const snapshot = yield* Snapshot.Service
           const usage = {
             cost: Money.USD.zero,
@@ -198,7 +201,8 @@ describe("Session.diff", () => {
           })
         }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
       }),
-    // Real Location/plugin startup and Git snapshots can exceed five seconds under CI load.
-    { timeout: 30_000 },
+    // Activates the Location's plugins and runs about 120 git processes for its snapshots and diffs: about 1s locally,
+    // but past core's 30s default on a loaded Windows runner, where each git process costs tens of milliseconds.
+    { timeout: 60_000 },
   )
 })
