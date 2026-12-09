@@ -1,6 +1,6 @@
 import { createSimpleContext } from "@opencode/ui/context"
 import { base64Encode } from "@opencode/util/encode"
-import { useParams } from "@solidjs/router"
+import { useParams, useSearchParams } from "@solidjs/router"
 import { batch, createEffect, createMemo, createRoot, createSignal, onCleanup, untrack } from "solid-js"
 import { Predicate, Schema, SchemaGetter } from "effect"
 import { useModels } from "@/providers/models/models"
@@ -43,6 +43,7 @@ import { normalizeAgentList } from "@/runtime/server/global-sync/utils"
 import { useServerSDK } from "@/runtime/server/client"
 import { ScopedKey, type ServerScope } from "@/runtime/server/scope"
 import { useConfiguredModel } from "./configured"
+import { useTabs, type Tab } from "@/shell/tabs/tabs"
 
 const ModelKeySchema = Schema.Struct({
   providerID: Schema.String,
@@ -155,6 +156,20 @@ type Workspace = ReturnType<typeof openWorkspace>
 // Selections belong to a workspace, not to the provider showing it: a draft promotes into a workspace no provider shows
 // yet, and providers for the same workspace share one machine. The entry closes when the last holder releases it.
 const workspaces = new Map<string, Workspace>()
+
+type DraftTabs = {
+  store: readonly Tab[]
+  state<T>(tab: Tab, name: string, init: () => T): T
+}
+
+// A draft's selection lives in its tab's memory: leaving the draft for another route (e.g. Settings) unmounts this
+// provider, and coming back must restore the agent and model chosen before the first message. The tab drops it when
+// the draft closes or becomes a Session. Without a draft tab (Session routes, Lab) it is the provider's own.
+export function draftSelection(tabs: DraftTabs, draftID: string | undefined) {
+  const tab = draftID ? tabs.store.find((item) => item.type === "draft" && item.draftID === draftID) : undefined
+
+  return tab ? tabs.state(tab, "model-selection", () => createSignal<Selection>()) : createSignal<Selection>()
+}
 
 function acquireWorkspace(scope: ServerScope, directory: string, platform: Platform) {
   const key = ScopedKey.from(scope, pathKey(directory))
@@ -310,6 +325,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
   init: () => {
     const params = useParams()
+    const [search] = useSearchParams<{ draftId?: string }>()
+    const tabs = useTabs()
     const sdk = useWorkspaceLocation()
     const data = useData()
     const serverSDK = useServerSDK()
@@ -361,8 +378,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       if (session) onCleanup(workspace().view(session))
     })
 
-    // A draft's selection is this provider's own, so two drafts on one workspace choose independently.
-    const [draft, setDraft] = createSignal<Selection>()
+    // Each draft tab holds its own selection, so two drafts on one workspace choose independently.
+    const [draft, setDraft] = untrack(() => draftSelection(tabs, search.draftId))
 
     const validModel = (model: Pick<ModelKey, "providerID" | "modelID">) => {
       const provider = providers.all().get(model.providerID)
