@@ -2,7 +2,6 @@ import { Component, Show, createMemo } from "solid-js"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
-import { Checkbox } from "@opencode/ui/checkbox"
 import { Icon } from "@opencode/ui/icon"
 import { TimelineDetailControl } from "@/settings/timeline-detail"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -76,11 +75,6 @@ const WorkspaceDestinationSetting: Component = () => {
 
   const base = createMemo(() => bases().find((option) => option.value === settings.workspaces.baseBranch()))
 
-  const description = () =>
-    settings.workspaces.baseBranch() === "default" && settings.workspaces.baseFromRemote()
-      ? language.t("settings.workspaces.base.default.remote.description")
-      : (base()?.description ?? "")
-
   // Local never creates a worktree; last-used may, so the base row stays for it.
   const creates = () => settings.workspaces.defaultDestination() !== "local"
 
@@ -103,31 +97,39 @@ const WorkspaceDestinationSetting: Component = () => {
         />
       </SettingsRow>
       <Show when={creates()}>
-        <SettingsRow title={language.t("settings.workspaces.base.title")} description={description()} nested="child">
-          <div data-slot="settings-workspace-base-controls">
-            <Show when={settings.workspaces.baseBranch() === "default"}>
-              <div data-action="settings-workspace-base-remote">
-                <Checkbox
-                  appearance="compact"
-                  checked={settings.workspaces.baseFromRemote()}
-                  onChange={(checked: boolean) => settings.workspaces.setBaseFromRemote(checked)}
-                >
-                  {language.t("settings.workspaces.base.remote")}
-                </Checkbox>
-              </div>
-            </Show>
-            <Select
-              data-action="settings-workspace-base-branch"
-              options={bases()}
-              current={base()}
-              value={(option) => option.value}
-              label={(option) => option.label}
-              placement="bottom-end"
-              gutter={6}
-              onSelect={(option) => option && settings.workspaces.setBaseBranch(option.value)}
-            />
-          </div>
+        <SettingsRow
+          title={language.t("settings.workspaces.base.title")}
+          description={base()?.description ?? ""}
+          nested="child"
+        >
+          <Select
+            data-action="settings-workspace-base-branch"
+            options={bases()}
+            current={base()}
+            value={(option) => option.value}
+            label={(option) => option.label}
+            placement="bottom-end"
+            gutter={6}
+            onSelect={(option) => option && settings.workspaces.setBaseBranch(option.value)}
+          />
         </SettingsRow>
+        <Show when={settings.workspaces.baseBranch() === "default"}>
+          <SettingsRow
+            title={language.t("settings.workspaces.base.remote")}
+            description={language.t("settings.workspaces.base.remote.description")}
+            nested="child"
+          >
+            <div data-action="settings-workspace-base-remote">
+              <Switch
+                checked={settings.workspaces.baseFromRemote()}
+                onChange={(checked) => settings.workspaces.setBaseFromRemote(checked)}
+                hideLabel
+              >
+                {language.t("settings.workspaces.base.remote")}
+              </Switch>
+            </div>
+          </SettingsRow>
+        </Show>
       </Show>
     </>
   )

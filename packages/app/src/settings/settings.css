@@ -2387,8 +2387,16 @@
   padding-inline: 8px;
 }
 
-[data-slot="settings-workspace-base-controls"] {
-  display: flex;
-  align-items: center;
-  gap: 16px;
+/* A child followed by another child of the same parent: no divider between them, and its connector runs on to the next. */
+[data-component="settings-row"][data-nested="child"]:has(+ [data-nested="child"]) {
+  padding-block-end: 16px;
+  border-bottom: none;
+}
+
+[data-component="settings-row"][data-nested="child"]:has(+ [data-nested="child"])::before {
+  content: "";
+  position: absolute;
+  inset-block: -10px 0;
+  inset-inline-start: 4px;
+  border-inline-start: 1px solid var(--v2-border-border-base);
 }
